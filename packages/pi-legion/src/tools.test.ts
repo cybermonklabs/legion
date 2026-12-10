@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { type LegionRole, roleToken } from "@legion/contracts";
+import { type LegionRole, type LegionStepRole, roleToken } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASES,
@@ -76,7 +76,7 @@ const noControllerGrant = async (sessionId: string): Promise<never> => {
 };
 
 /** The handoff report of a tool that must never complete a phase. */
-const noHandoffReport = async (phase: LegionPhase, role: LegionRole): Promise<never> => {
+const noHandoffReport = async (phase: LegionPhase, role: LegionStepRole): Promise<never> => {
   throw new Error(`no handoff report expected for the ${role} at ${phase}`);
 };
 
@@ -119,6 +119,8 @@ function recordingDaemon(options: {
     "phaseBackward",
     "phaseRetry",
     "signOff",
+    "reportDefect",
+    "withdrawDefect",
     "rootClose",
     "childRerun",
     "planRegister",
@@ -268,6 +270,8 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "request_backward_move",
         "retry_or_escalate",
         "sign_off",
+        "report_defect",
+        "withdraw_defect",
         "close_root",
         "rerun_child",
         "read_record",
@@ -296,7 +300,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     since: { type: "string" },
     artifactId: { type: "string" },
     version: { type: "number" },
-    step: { type: "string", enum: ["decisions", "criteria", "spec"] },
+    step: { type: "string", enum: ["criteria", "spec"] },
     basis: { type: "string" },
     basisVersion: { type: "number" },
     issues: { type: "array", items: { type: "string" } },
@@ -328,7 +332,11 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     // Zod renders a whole number with no stated bound above as the largest safe integer.
     return_to: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     round: { type: "string" },
+    defect: { type: "string" },
+    head: { type: "string" },
+    check: { type: "string" },
     status: { type: "string", enum: ["todo", "backlog", "icebox"] },
+    sequence: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     phase: { type: "string", enum: [...LEGION_PHASES] },
     settings: { type: "boolean" },
     role: {
@@ -349,7 +357,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
  * operations, fields, flags and values that description names. */
 const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   artifactId: ["register_gate", "register_plan", "--artifact"],
-  step: ["register_gate", "decisions", "criteria", "spec"],
+  step: ["register_gate", "criteria", "spec"],
   basis: ["register_gate", "basisVersion", "reason"],
   basisVersion: ["register_gate"],
   task: ["stop_task", "plan_task", "default"],
@@ -357,6 +365,7 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "close_root",
     "request_backward_move",
     "retry_or_escalate",
+    "withdraw_defect",
     "pause",
     "set_p0_bound",
     "clear_p0_bound",
@@ -365,6 +374,13 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "replay_give_up",
     "rerun_child",
     "issue",
+  ],
+  sequence: [
+    "set_status",
+    "last_seq",
+    "legion",
+    "dispatch api --path /api/v1/issues/<KEY>",
+    "dispatch api --path '/api/v1/issues?project=<PROJECT>'",
   ],
   giveUp: ["replay_give_up", "discard_give_up", "consumer", "throughSeq"],
   consumer: ["replay_give_up", "discard_give_up", "read_state", "throughSeq"],
@@ -605,7 +621,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
       ],
     });
     await expect(
-      run(session, { op: "set_status", issue: "LEGION-208", status: "todo" })
+      run(session, { op: "set_status", issue: "LEGION-208", status: "todo", sequence: 10 })
     ).resolves.toMatchObject({ isError: true });
     await expect(run(session, { op: "replace_pod", issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
@@ -681,6 +697,78 @@ test("retry_or_escalate takes a reason", async () => {
   });
   expect(calls).toHaveLength(before);
 });
+// The owner-acts-task contract entry: where two or more tasks of the issue's plan stand at the act
+// a call answers, the architect names the task with `task`: sign_off's and request_backward_move's
+// task at accepting, and retry_or_escalate's held task. The tool carries it to the daemon as given,
+// a call that names none carries no key at all, so the one task at the act is the daemon's to read,
+// and a blank one is refused before the grant is minted.
+test("sign_off, retry_or_escalate and request_backward_move send the task they name", async () => {
+  const { calls, daemon } = recordingDaemon({});
+  const run = async (parameters: Record<string, unknown>) =>
+    createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => claimSession("architect"),
+    }).execute("", parameters, undefined, undefined, context());
+
+  await expect(run({ op: "sign_off", issue: "LEGION-208", task: "a" })).resolves.toMatchObject({
+    details: {},
+  });
+  expect(calls.at(-1)).toEqual([
+    "signOff",
+    { grantId: "grant-208", issue: "LEGION-208", task: "a" },
+  ]);
+  await expect(
+    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", task: "b" })
+  ).resolves.toMatchObject({ details: {} });
+  expect(calls.at(-1)).toEqual([
+    "phaseRetry",
+    { grantId: "grant-208", issue: "LEGION-208", decision: "retry", task: "b" },
+  ]);
+  await expect(
+    run({
+      op: "request_backward_move",
+      issue: "LEGION-208",
+      to: "implementing",
+      reason: "needs another pass",
+      task: "b",
+    })
+  ).resolves.toMatchObject({ details: {} });
+  expect(calls.at(-1)).toEqual([
+    "phaseBackward",
+    {
+      grantId: "grant-208",
+      to: "implementing",
+      reason: "needs another pass",
+      issue: "LEGION-208",
+      task: "b",
+    },
+  ]);
+  await expect(run({ op: "sign_off", issue: "LEGION-208" })).resolves.toMatchObject({
+    details: {},
+  });
+  expect(calls.at(-1)).toEqual(["signOff", { grantId: "grant-208", issue: "LEGION-208" }]);
+
+  const before = calls.length;
+  for (const [parameters, text] of [
+    [{ op: "sign_off", issue: "LEGION-208", task: " " }, "sign_off requires task"],
+    [
+      { op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", task: "" },
+      "retry_or_escalate requires task",
+    ],
+  ] as const) {
+    await expect(run(parameters)).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text }],
+    });
+  }
+  expect(calls).toHaveLength(before);
+});
 
 // Architects sent a child operation a `reason`, as close_root and request_backward_move take one,
 // and were told only that the field is refused: five refusals over four days of architect
@@ -708,7 +796,7 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     // Every field the operation does not take is named, as a phase op's refusal names them.
     [
       { op: "sign_off", issue: "LEGION-208", reason: "approved", note: "x" },
-      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue',
+      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task',
     ],
     [
       { op: "release_children", issues: ["LEGION-209"], reason: "wave 2" },
@@ -842,18 +930,39 @@ test("read_release_records reads the window with this session's claim, and repor
   });
 });
 
-// Every phase worker reads one description of the tool, whatever its role, and the daemon alone
-// decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN, held by internal/api's handoff tests):
-// no phase worker is given a description of its own. That one description names the `verdict`
-// field and its two values, each once in it. The tester, the role the verdict is taken from, is not
-// held: the description names the tester in other sentences too, so a check of it could not fail.
-// The case holds no word of it.
-test("every phase worker is given the same description of the legion tool", () => {
+// Every phase worker receives the same tool description. Role-specific request rules are enforced
+// when the tool runs.
+test("every phase worker is given the same description of the legion tool", async () => {
   const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
     (role) => toolFor(claimSession(role)).description
   );
   expect(new Set(described).size).toBe(1);
-  expect(namesMissing(described[0] ?? "", ["`verdict`", "pass|fail"])).toEqual([]);
+  // Each worker's tool, built as toolFor builds it, refuses a step's completion carrying a
+  // verdict before it asks the daemon anything.
+  for (const role of ["planner", "implementer", "tester", "reviewer", "merger"] as const) {
+    const { calls, daemon } = recordingDaemon({});
+    const result = await createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => claimSession(role),
+    }).execute(
+      "",
+      { op: "handoff_complete", summary: "Done.", verdict: "pass" },
+      undefined,
+      undefined,
+      context()
+    );
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+    });
+    expect(calls).toEqual([]);
+  }
 });
 
 test("a workflow refusal tells the agent both its code and message", async () => {
@@ -896,16 +1005,65 @@ const ROOT_VERIFICATION = "3b9e7f10-5c2d-4e8a-9f61-0a7d2c4b8e15";
 const ANCESTOR_SPEC = "6f4a2c8e-1b3d-4f5a-8c7e-9d0b1a2c3e4f";
 const ANCESTOR_VERIFICATION = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 
-/** The question the root's spec puts to a person in its one decision block. */
+/** The question the root's spec puts to a person in its one ask block. */
 const OPEN_QUESTION = "Which store holds the export?";
+
+/** The ask of the root's ask block b-1 as the issue's asks list answers it: in `state`, with
+ * `answer`, who answered and when, where it has one. */
+const ownAsk = (
+  state: "open" | "answered",
+  answer?: { readonly user: string; readonly at: string }
+) => ({
+  id: "ask-b-1",
+  kind: "question",
+  block_id: "b-1",
+  block_artifact: { id: ROOT_SPEC },
+  state,
+  question: OPEN_QUESTION,
+  ...(answer === undefined ? {} : { answer: { ...answer, selected: [], text: null } }),
+});
+
+/** The root's one ask block, b-1, as a Dispatch serves it: `asks`, the issue's asks list;
+ * `versionOpener`, the block's opening line in the spec's version 4; `liveAsks`, the `asks` of
+ * the spec's live text; and `liveOpener`, the block's opening line in that text, one with none of
+ * an ask's attributes where there is no `liveOpener`. A Dispatch of the release before serves no
+ * `asks` and writes them on that line instead: such a block gives no `liveAsks`. `routes` are
+ * further routes the Dispatch answers, such as a copy's source ask and its document. */
+interface AskBlock {
+  readonly asks: readonly unknown[];
+  readonly versionOpener: string;
+  readonly liveAsks?: readonly unknown[];
+  readonly liveOpener?: string;
+  readonly routes?: Readonly<Record<string, unknown>>;
+}
+
+/** The root's ask block with its ask open: in the asks list, in version 4 and live. */
+const OPEN_BLOCK: AskBlock = {
+  asks: [ownAsk("open")],
+  versionOpener: ':::ask{#b-1 urgency="med" multiple="false" state="open"}',
+  liveAsks: [{ block_id: "b-1", state: "open" }],
+};
+
+/** A register_gate call on a basis: the root's spec at version 4, on its ancestor LEGION-100's
+ * spec at version 3, which the tool makes only once the root's spec holds no open ask block. */
+const basisCall = {
+  op: "register_gate",
+  issue: "LEGION-208",
+  artifactId: "spec",
+  version: 4,
+  step: "spec",
+  basis: "dispatch://LEGION-100/spec",
+  basisVersion: 3,
+  reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
+};
 
 /**
  * A Dispatch holding the root LEGION-208 and its ancestor LEGION-100, each with a spec and a
- * Verification document. The root's spec holds one decision block, open at its version 4, where
- * `openBlock`, and none otherwise; its Verification document holds none. `paths` is every request
- * the tool sent it.
+ * Verification document. The root's spec holds one ask block, as `block` gives it, and none
+ * where there is no `block`; its Verification document holds none. `paths` is every request the
+ * tool sent it.
  */
-function treeDispatch(openBlock = false) {
+function treeDispatch(block?: AskBlock) {
   const document = (id: string, slug: string, name: string, primary: boolean, latest: number) => ({
     id,
     slug,
@@ -932,24 +1090,25 @@ function treeDispatch(openBlock = false) {
           document(ANCESTOR_VERIFICATION, "verification-md", "verification.md", false, 5),
         ],
       },
-      [`/api/v1/artifacts/${ROOT_SPEC}/blocks`]: openBlock
-        ? [{ id: "b-1", type: "ask", from: 0, to: 90 }]
-        : [],
+      [`/api/v1/artifacts/${ROOT_SPEC}/blocks`]:
+        block === undefined ? [] : [{ id: "b-1", type: "ask", from: 0, to: 90 }],
       [`/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`]: [],
-      "/api/v1/issues/LEGION-208/asks": [
-        {
-          id: "ask-b-1",
-          kind: "question",
-          block_id: "b-1",
-          block_artifact: { id: ROOT_SPEC },
-          state: "open",
-          question: OPEN_QUESTION,
-        },
-      ],
-      [`/api/v1/artifacts/${ROOT_SPEC}/versions/4`]: {
-        number: 4,
-        markdown: `## Export\n\n:::ask{#b-1 urgency="med" multiple="false" state="open"}\n${OPEN_QUESTION}\n:::`,
-      },
+      ...(block === undefined
+        ? {}
+        : {
+            "/api/v1/issues/LEGION-208/asks": block.asks,
+            [`/api/v1/artifacts/${ROOT_SPEC}/versions/4`]: {
+              number: 4,
+              markdown: `## Export\n\n${block.versionOpener}\n${OPEN_QUESTION}\n:::`,
+            },
+            [`/api/v1/artifacts/${ROOT_SPEC}/text`]: {
+              markdown: `## Export\n\n${block.liveOpener ?? ':::ask{#b-1 urgency="med" multiple="false"}'}\n${OPEN_QUESTION}\n:::`,
+              token: "sha256:live",
+              version: 4,
+              ...(block.liveAsks === undefined ? {} : { asks: block.liveAsks }),
+            },
+            ...block.routes,
+          }),
     },
   });
   return {
@@ -1037,8 +1196,8 @@ test("register_gate takes the document reference the Dispatch tools take, and re
 
 // A basis names the ancestor's document for the same step (dispatch://INFRA-3320, R1). Its
 // reference names its own issue, the ancestor's, so the tool looks it up there, never on the root;
-// an artifact id goes to the daemon as it is. The root's own document is read for an open
-// decision block first, as `dispatch request-approval` reads it.
+// an artifact id goes to the daemon as it is. The root's own document is read for an open ask
+// block first, as `dispatch request-approval` reads it.
 test("register_gate resolves a basis reference on the issue it names, and sends the basis, its version and the reason", async () => {
   const { calls, daemon } = recordingDaemon({});
   const { paths, dispatch } = treeDispatch();
@@ -1241,19 +1400,9 @@ test("register_gate refuses a basis named in part, or one that names no issue's 
 // document still puts to a person refuses the call with the test `dispatch request-approval`
 // makes, and the daemon is asked nothing: no grant, no registration. A registration with no basis
 // opens the step only on a person's approval, which the approval request's own refusal guards.
-test("register_gate refuses a basis while the root's document holds an open decision block, before the daemon is asked anything", async () => {
+test("register_gate refuses a basis while the root's document holds an open ask block, before the daemon is asked anything", async () => {
   const { calls, daemon } = recordingDaemon({});
-  const { paths, dispatch } = treeDispatch(true);
-  const basisCall = {
-    op: "register_gate",
-    issue: "LEGION-208",
-    artifactId: "spec",
-    version: 4,
-    step: "spec",
-    basis: "dispatch://LEGION-100/spec",
-    basisVersion: 3,
-    reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
-  };
+  const { paths, dispatch } = treeDispatch(OPEN_BLOCK);
 
   const refused = await gateTool(daemon, dispatch).execute(
     "",
@@ -1266,7 +1415,7 @@ test("register_gate refuses a basis while the root's document holds an open deci
   const [refusal] = refused.content;
   const lines = refusal?.type === "text" ? refusal.text.split("\n") : [];
   expect(lines.slice(0, 2)).toEqual([
-    "legion register_gate was not called: spec.md (version 4) has 1 open decision block. A basis opens the step with no person's review of this document, so its open question would go unanswered, and answering one writes a new version, which this registration does not name.",
+    "legion register_gate was not called: spec.md (version 4) has 1 open ask block. A basis opens the step with no person's review of this document, so its open question would go unanswered, and answering one writes a new version, which this registration does not name.",
     `- ${JSON.stringify(OPEN_QUESTION)} (block b-1, ask ask-b-1)`,
   ]);
   expect(lines[2]).toStartWith("Do not register on a basis over an open block.");
@@ -1288,7 +1437,7 @@ test("register_gate refuses a basis while the root's document holds an open deci
     content: [
       {
         type: "text",
-        text: "register_gate cannot register LEGION-208 on a basis: this pane has no Dispatch configured, where the tool reads the root's document for an open decision block",
+        text: "register_gate cannot register LEGION-208 on a basis: this pane has no Dispatch configured, where the tool reads the root's document for an open ask block",
       },
     ],
     details: {},
@@ -1312,6 +1461,344 @@ test("register_gate refuses a basis while the root's document holds an open deci
     { grantId: "grant-208", issue: "LEGION-208", artifactId: ROOT_SPEC, version: 4, step: "spec" },
   ]);
   expect(paths).toHaveLength(read);
+});
+
+// A basis registers a specific saved version, and an answer settles into a new version that ends
+// the basis: unlike `dispatch request-approval` (whose open request carries forward), a basis waits
+// until the saved version itself records each ask block — own ask or copy — settled, with the
+// answer the server holds: who answered and when. A person may change an answer while the ask
+// stays answered, and settlement then writes a version with the new time, so a version that
+// records the earlier one waits too. Each case holds for a first answer and a changed one, on a
+// Dispatch of this release, whose live text serves `asks`, and on one of the release before, which
+// serves none and writes each answer on the block's opening lines. For a copy, the answer the
+// server holds is its source ask's: the live text's `asks` give it on a Dispatch of this release,
+// and on one of the release before, which writes it onto the copy's lines only at the copy's own
+// settlement, the source ask's own route does.
+test("register_gate on a basis waits for the saved version to record an answered ask or copy settled", async () => {
+  const runWith = async (block: AskBlock) => {
+    const { calls, daemon } = recordingDaemon({});
+    const { dispatch, paths } = treeDispatch(block);
+    const result = await gateTool(daemon, dispatch).execute(
+      "",
+      basisCall,
+      undefined,
+      undefined,
+      context()
+    );
+    const [first] = result.content;
+    return {
+      calls,
+      paths,
+      isError: result.isError === true,
+      text: first?.type === "text" ? first.text : "",
+    };
+  };
+  const answer = { user: "alice", at: "2026-11-20T10:00:00Z" };
+  const changed = { user: "alice", at: "2026-11-20T10:05:00Z" };
+  const answeredLive = (at: string) => ({
+    block_id: "b-1",
+    state: "answered",
+    answered_by: answer.user,
+    answered_at: at,
+    selected: [],
+  });
+  // What an opening line records of the answer given at `at`, as the kept form writes it on a
+  // saved version, and a Dispatch of the release before on the live text too.
+  const answerAt = (at: string) =>
+    ` state="answered" answered_by="${answer.user}" answered_at="${at}"`;
+  const recordedAnswer = answerAt(answer.at);
+  const ownOpener = (recorded = "") => `:::ask{#b-1 urgency="med" multiple="false"${recorded}}`;
+  const copySource = {
+    copied_from: "ask-source",
+    copied_from_document: "dispatch://LEGION-100/spec",
+  };
+  const copyOpener = (recorded = "") =>
+    `:::ask{#b-1 urgency="med" multiple="false"${recorded} copied_from="${copySource.copied_from}" copied_from_document="${copySource.copied_from_document}"}`;
+  // The copy's source ask as a Dispatch of the release before serves it
+  // (`GET /api/v1/asks/{id}`) once the source holds the answer given at `at`.
+  const sourceAnswered = (at: string) => ({
+    "/api/v1/asks/ask-source": {
+      ask: {
+        id: "ask-source",
+        kind: "question",
+        block_id: "b-src",
+        block_artifact: { id: ANCESTOR_SPEC },
+        state: "answered",
+        question: OPEN_QUESTION,
+        answer: { user: answer.user, at, selected: [], text: null },
+      },
+    },
+  });
+
+  // Control: an unanswered own ask is refused before calling the daemon.
+  const unansweredOwn = await runWith({
+    asks: [ownAsk("open")],
+    versionOpener: ownOpener(),
+    liveAsks: [{ block_id: "b-1", state: "open" }],
+  });
+  expect(unansweredOwn.isError).toBe(true);
+  expect(unansweredOwn.calls).toEqual([]);
+  expect(unansweredOwn.text).toContain("legion register_gate was not called");
+  expect(unansweredOwn.text).toContain("(block b-1, ask ask-b-1)");
+  expect(unansweredOwn.text).not.toContain("still open in version 4");
+
+  // An answered own ask whose saved version holds no state is refused, naming the wait.
+  const unsettledOwn = await runWith({
+    asks: [ownAsk("answered", answer)],
+    versionOpener: ownOpener(),
+    liveAsks: [answeredLive(answer.at)],
+  });
+  expect(unsettledOwn.isError).toBe(true);
+  expect(unsettledOwn.calls).toEqual([]);
+  expect(unsettledOwn.text).toContain("answered but still open in version 4");
+  expect(unsettledOwn.text).toContain("wait for that version");
+
+  // An own ask whose answer changed after the saved version: the version records the earlier
+  // time, the ask holds the newer one, and the call is refused, naming the wait.
+  const changedOwn = await runWith({
+    asks: [ownAsk("answered", changed)],
+    versionOpener: ownOpener(recordedAnswer),
+    liveAsks: [answeredLive(changed.at)],
+  });
+  expect(changedOwn.isError).toBe(true);
+  expect(changedOwn.calls).toEqual([]);
+  expect(changedOwn.text).toContain("answered but still open in version 4");
+  expect(changedOwn.text).toContain("wait for that version");
+
+  // Once the saved version records state="answered" with the answer the ask holds, registration
+  // proceeds.
+  const settledOwn = await runWith({
+    asks: [ownAsk("answered", answer)],
+    versionOpener: ownOpener(recordedAnswer),
+    liveAsks: [answeredLive(answer.at)],
+  });
+  expect(settledOwn.isError).toBe(false);
+  expect(registrations(settledOwn.calls)).toHaveLength(1);
+
+  // So it does once the saved version records the changed answer the ask holds.
+  const changedSettledOwn = await runWith({
+    asks: [ownAsk("answered", changed)],
+    versionOpener: ownOpener(answerAt(changed.at)),
+    liveAsks: [answeredLive(changed.at)],
+  });
+  expect(changedSettledOwn.isError).toBe(false);
+  expect(registrations(changedSettledOwn.calls)).toHaveLength(1);
+
+  // A Dispatch of the release before serves no `asks` and writes an own ask's answer onto the
+  // block's live opening line at once, and into a version at settlement; its asks list holds the
+  // answer as this release's does. A saved version that still records the block open is refused,
+  // naming the wait.
+  const unsettledOwnBefore = await runWith({
+    asks: [ownAsk("answered", answer)],
+    versionOpener: ownOpener(' state="open"'),
+    liveOpener: ownOpener(recordedAnswer),
+  });
+  expect(unsettledOwnBefore.isError).toBe(true);
+  expect(unsettledOwnBefore.calls).toEqual([]);
+  expect(unsettledOwnBefore.text).toContain("(block b-1, ask ask-b-1), answered but still open");
+  expect(unsettledOwnBefore.text).toContain("wait for that version");
+
+  // So is one there that records the earlier answer while the ask holds the changed one.
+  const changedOwnBefore = await runWith({
+    asks: [ownAsk("answered", changed)],
+    versionOpener: ownOpener(recordedAnswer),
+    liveOpener: ownOpener(answerAt(changed.at)),
+  });
+  expect(changedOwnBefore.isError).toBe(true);
+  expect(changedOwnBefore.calls).toEqual([]);
+  expect(changedOwnBefore.text).toContain("(block b-1, ask ask-b-1), answered but still open");
+  expect(changedOwnBefore.text).toContain("wait for that version");
+
+  // Once the saved version there records the answer the ask holds, the first or the changed one,
+  // registration proceeds.
+  const settledOwnBefore = await runWith({
+    asks: [ownAsk("answered", answer)],
+    versionOpener: ownOpener(recordedAnswer),
+    liveOpener: ownOpener(recordedAnswer),
+  });
+  expect(settledOwnBefore.isError).toBe(false);
+  expect(registrations(settledOwnBefore.calls)).toHaveLength(1);
+  const changedSettledOwnBefore = await runWith({
+    asks: [ownAsk("answered", changed)],
+    versionOpener: ownOpener(answerAt(changed.at)),
+    liveOpener: ownOpener(answerAt(changed.at)),
+  });
+  expect(changedSettledOwnBefore.isError).toBe(false);
+  expect(registrations(changedSettledOwnBefore.calls)).toHaveLength(1);
+
+  // Control: an open copy is refused with its source's ask.
+  const openCopy = await runWith({
+    asks: [],
+    versionOpener: copyOpener(),
+    liveAsks: [{ block_id: "b-1", state: "open", ...copySource }],
+  });
+  expect(openCopy.isError).toBe(true);
+  expect(openCopy.calls).toEqual([]);
+  expect(openCopy.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
+  expect(openCopy.text).toContain("answer it there");
+
+  // A settled copy whose saved version holds no state is refused, naming the wait.
+  const unsettledCopy = await runWith({
+    asks: [],
+    versionOpener: copyOpener(),
+    liveAsks: [{ ...answeredLive(answer.at), ...copySource }],
+  });
+  expect(unsettledCopy.isError).toBe(true);
+  expect(unsettledCopy.calls).toEqual([]);
+  expect(unsettledCopy.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
+  expect(unsettledCopy.text).toContain("answered but still open in version 4");
+  expect(unsettledCopy.text).toContain("wait for that version");
+
+  // A copy whose source's answer changed after the saved version: the version records the
+  // earlier time, the live text the newer one, and the call is refused, naming the wait.
+  const changedCopy = await runWith({
+    asks: [],
+    versionOpener: copyOpener(recordedAnswer),
+    liveAsks: [{ ...answeredLive(changed.at), ...copySource }],
+  });
+  expect(changedCopy.isError).toBe(true);
+  expect(changedCopy.calls).toEqual([]);
+  expect(changedCopy.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
+  expect(changedCopy.text).toContain("answered but still open in version 4");
+  expect(changedCopy.text).toContain("wait for that version");
+
+  // A resolved copy whose saved version holds no state is told what a resolved own ask is told.
+  const resolvedCopy = await runWith({
+    asks: [],
+    versionOpener: copyOpener(),
+    liveAsks: [{ block_id: "b-1", state: "resolved", ...copySource }],
+  });
+  expect(resolvedCopy.isError).toBe(true);
+  expect(resolvedCopy.calls).toEqual([]);
+  expect(resolvedCopy.text).toContain(
+    "a copy of ask dispatch://LEGION-100/ask/ask-source on LEGION-100 spec, resolved but still open in version 4: write the decision into the text with dispatch doc-edit, which writes a version that carries it"
+  );
+
+  // Once the saved version records state="answered" on the copy with the answer its source
+  // holds, registration proceeds.
+  const settledCopy = await runWith({
+    asks: [],
+    versionOpener: copyOpener(recordedAnswer),
+    liveAsks: [{ ...answeredLive(answer.at), ...copySource }],
+  });
+  expect(settledCopy.isError).toBe(false);
+  expect(registrations(settledCopy.calls)).toHaveLength(1);
+
+  // So it does once the saved version records the changed answer its source holds, and a Dispatch
+  // of this release is never asked for the source ask itself: the live text's `asks` give it.
+  const changedSettledCopy = await runWith({
+    asks: [],
+    versionOpener: copyOpener(answerAt(changed.at)),
+    liveAsks: [{ ...answeredLive(changed.at), ...copySource }],
+  });
+  expect(changedSettledCopy.isError).toBe(false);
+  expect(registrations(changedSettledCopy.calls)).toHaveLength(1);
+  expect(changedSettledCopy.paths).not.toContain("/api/v1/asks/ask-source");
+
+  // A Dispatch of the release before serves no `asks`. Its source ask's route answers the
+  // source's first answer while the copy's lines, live and in the saved version, still record the
+  // copy open: the copy is judged by the source ask, and the call is refused, naming the wait. The
+  // next test holds the same for a changed answer.
+  const unsettledCopyBefore = await runWith({
+    asks: [],
+    versionOpener: copyOpener(' state="open"'),
+    liveOpener: copyOpener(' state="open"'),
+    routes: sourceAnswered(answer.at),
+  });
+  expect(unsettledCopyBefore.isError).toBe(true);
+  expect(unsettledCopyBefore.calls).toEqual([]);
+  expect(unsettledCopyBefore.text).toContain(
+    "a copy of ask dispatch://LEGION-100/ask/ask-source on LEGION-100 spec, answered but still open in version 4"
+  );
+  expect(unsettledCopyBefore.text).toContain("wait for that version");
+
+  // Once the copy's settlement has written the source's answer into the saved version, the call
+  // registers, and the source ask was read once.
+  const settledCopyBefore = await runWith({
+    asks: [],
+    versionOpener: copyOpener(recordedAnswer),
+    liveOpener: copyOpener(recordedAnswer),
+    routes: sourceAnswered(answer.at),
+  });
+  expect(settledCopyBefore.isError).toBe(false);
+  expect(registrations(settledCopyBefore.calls)).toHaveLength(1);
+  expect(settledCopyBefore.paths.filter((path) => path === "/api/v1/asks/ask-source")).toHaveLength(
+    1
+  );
+});
+
+// A Dispatch of the release before writes a changed answer at once onto the source ask and onto the
+// source block's live opening line. A copy's opening lines, live and in its latest version, keep
+// the earlier answer until the copy's own settlement writes it: the slice's tester observed this
+// on envoy-dispatch built at main e40deb104a, with the copy's live opener holding the earlier
+// answered_at while GET /api/v1/asks/{id} and the source's live opener held the new one. The
+// copy's latest version does not record the answer the server holds, and the version that copy's
+// settlement writes next ends a basis registered on this one. So register_gate on a basis is
+// refused, before the daemon is asked anything, and goes ahead once the source holds the answer
+// the copy's version records.
+test("register_gate on a basis waits for a copy whose source's answer changed on a Dispatch of the release before", async () => {
+  const earlier = { user: "alice", at: "2026-11-20T10:00:00Z" };
+  const changed = { user: "alice", at: "2026-11-20T10:05:00Z" };
+  const recorded = (at: string) => ` state="answered" answered_by="alice" answered_at="${at}"`;
+  const copyOpener = (at: string) =>
+    `:::ask{#b-1 urgency="med" multiple="false"${recorded(at)} copied_from="ask-source" copied_from_document="dispatch://LEGION-100/spec"}`;
+  // The source ask and its document as a Dispatch of the release before serves them once the
+  // source holds the answer given at `at`.
+  const source = (answer: { readonly user: string; readonly at: string }) => ({
+    "/api/v1/asks/ask-source": {
+      ask: {
+        id: "ask-source",
+        kind: "question",
+        block_id: "b-src",
+        block_artifact: { id: ANCESTOR_SPEC },
+        state: "answered",
+        question: OPEN_QUESTION,
+        answer: { ...answer, selected: [], text: null },
+      },
+    },
+    [`/api/v1/artifacts/${ANCESTOR_SPEC}/text`]: {
+      markdown: `## Source\n\n:::ask{#b-src urgency="med" multiple="false"${recorded(answer.at)}}\n${OPEN_QUESTION}\n:::`,
+      token: "sha256:source",
+      version: 3,
+    },
+  });
+  const runWith = async (block: AskBlock) => {
+    const { calls, daemon } = recordingDaemon({});
+    const { dispatch } = treeDispatch(block);
+    const result = await gateTool(daemon, dispatch).execute(
+      "",
+      basisCall,
+      undefined,
+      undefined,
+      context()
+    );
+    const [first] = result.content;
+    return {
+      calls,
+      isError: result.isError === true,
+      text: first?.type === "text" ? first.text : "",
+    };
+  };
+
+  const lagging = await runWith({
+    asks: [],
+    versionOpener: copyOpener(earlier.at),
+    liveOpener: copyOpener(earlier.at),
+    routes: source(changed),
+  });
+  expect(lagging.calls).toEqual([]);
+  expect(lagging.isError).toBe(true);
+  expect(lagging.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
+  expect(lagging.text).toContain("wait for that version");
+
+  const settled = await runWith({
+    asks: [],
+    versionOpener: copyOpener(changed.at),
+    liveOpener: copyOpener(changed.at),
+    routes: source(changed),
+  });
+  expect(settled.isError).toBe(false);
+  expect(registrations(settled.calls)).toHaveLength(1);
 });
 
 // The owner's plan (contract 219): register_plan names its document as register_gate does, for any
@@ -1582,13 +2069,235 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
   ]);
   await tool.execute(
     "",
-    { op: "handoff_complete", summary: "tested", verdict: "pass" },
+    { op: "handoff_complete", summary: "tested" },
     undefined,
     undefined,
     context()
   );
   expect(calls.at(-1)?.[1]).not.toHaveProperty("checkOpenedAt");
   expect(calls.at(-1)?.[1]).not.toHaveProperty("lookId");
+  // A step's completion carrying a verdict is refused before any daemon call.
+  const sent = calls.length;
+  const refused = await tool.execute(
+    "",
+    { op: "handoff_complete", summary: "tested", verdict: "pass" },
+    undefined,
+    undefined,
+    context()
+  );
+  expect(refused).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+  });
+  expect(calls).toHaveLength(sent);
+});
+
+/** A report_defect call whose every field holds, at the head `TIP`. */
+const DEFECT_REPORT = {
+  op: "report_defect",
+  issue: "LEGION-208",
+  defect: "The merged widget drops its last row: `bun test widget` fails on row 12.",
+  head: TIP,
+} as const;
+
+/** The tool over `daemon` for `active`, refusing to tell the session of an update's answer. */
+const defectTool = (daemon: () => LegionDaemonClient, active: LegionToolSession) =>
+  createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => {
+      throw new Error("no update answer expected");
+    },
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => active,
+  });
+
+// report_defect records a defect of the change, found once its task's last step passed, and moves
+// no phase: the role goes on with its step. The implementer in retro, the merger in merging and
+// the owning architect report through the one phase op, and no report tells the session anything.
+// The plugin holds no phase input (INFRA-3136), so the one way the tool could close or move a
+// phase is a daemon phase op, handoffComplete or phaseBackward among them: the case holds the
+// tool to a grant and the report for each call, and any other route it posts fails it.
+test("report_defect moves no phase", async () => {
+  const recorded = { defect: "41", state: "recorded", nextChange: 4 };
+  const { calls, daemon } = recordingDaemon({ answers: { reportDefect: recorded } });
+  for (const role of ["implementer", "merger", "architect"] as const) {
+    const result = await defectTool(daemon, claimSession(role)).execute(
+      "",
+      DEFECT_REPORT,
+      undefined,
+      undefined,
+      context()
+    );
+    expect(result, role).not.toHaveProperty("isError", true);
+    expect(result, role).toMatchObject({ details: recorded });
+  }
+  const sent = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    defect: DEFECT_REPORT.defect,
+    head: TIP,
+  };
+  expect(calls.filter(([name]) => name === "reportDefect")).toEqual([
+    ["reportDefect", sent],
+    ["reportDefect", sent],
+    ["reportDefect", sent],
+  ]);
+  expect(calls.map(([name]) => name)).toEqual([
+    "grant",
+    "reportDefect",
+    "grant",
+    "reportDefect",
+    "grant",
+    "reportDefect",
+  ]);
+});
+
+// withdraw_defect is the owning architect's: it takes back a defect report by the id the report
+// answered, with why, and answers the daemon's answer whole. It moves no phase either, and a
+// refusal is the tool's failure with the daemon's code and sentence.
+test("withdraw_defect posts the defect's id and its reason with a fresh grant, and answers the daemon's answer", async () => {
+  const withdrawn = { defect: "41", state: "withdrawn" };
+  const withdrawal = {
+    op: "withdraw_defect",
+    issue: "LEGION-209",
+    defect: "41",
+    reason: "The row the report names is the fixture's own, not the widget's.",
+  };
+  const { calls, daemon } = recordingDaemon({ answers: { withdrawDefect: withdrawn } });
+  await expect(
+    defectTool(daemon, claimSession("architect")).execute(
+      "",
+      withdrawal,
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toMatchObject({ details: withdrawn });
+  expect(calls).toEqual([
+    [
+      "grant",
+      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
+    ],
+    [
+      "withdrawDefect",
+      {
+        grantId: "grant-208",
+        issue: "LEGION-209",
+        defect: "41",
+        reason: withdrawal.reason,
+      },
+    ],
+  ]);
+
+  const sentence = "defect 41 of LEGION-209 is the merger's report, not yours";
+  const refusing = recordingDaemon({
+    answers: {
+      withdrawDefect: new LegionDaemonApiError(
+        "POST",
+        "/legion/v1/defects/withdraw",
+        403,
+        "DEFECT_WITHDRAW_NOT_OWNER",
+        sentence,
+        true,
+        0
+      ),
+    },
+  });
+  await expect(
+    defectTool(refusing.daemon, claimSession("architect")).execute(
+      "",
+      withdrawal,
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toEqual({
+    content: [
+      {
+        type: "text",
+        text: `POST /legion/v1/defects/withdraw failed with 403 DEFECT_WITHDRAW_NOT_OWNER: ${sentence}`,
+      },
+    ],
+    details: {},
+    isError: true,
+  });
+});
+
+// Each field the two operations require is refused by its name, and report_defect's head is the
+// full lower-case commit, before a grant is minted or a request sent. withdraw_defect is the
+// architect's alone: a phase worker's call is refused by the operation's name.
+test("report_defect and withdraw_defect refuse each field they require by name, and a head that is no full commit, before any grant", async () => {
+  const { calls, daemon } = recordingDaemon({});
+  const withdrawal = {
+    op: "withdraw_defect",
+    issue: "LEGION-209",
+    defect: "41",
+    reason: "The row the report names is the fixture's own, not the widget's.",
+  };
+  const { defect, head } = DEFECT_REPORT;
+  const { reason } = withdrawal;
+  const refusals: ReadonlyArray<readonly [LegionToolSession, Record<string, unknown>, string]> = [
+    [claimSession("merger"), { op: "report_defect", defect, head }, "report_defect requires issue"],
+    [
+      claimSession("merger"),
+      { op: "report_defect", issue: "LEGION-208", head },
+      "report_defect requires defect",
+    ],
+    [
+      claimSession("merger"),
+      { op: "report_defect", issue: "LEGION-208", defect },
+      "report_defect requires head",
+    ],
+    [
+      claimSession("implementer"),
+      { ...DEFECT_REPORT, head: TIP.slice(0, 12) },
+      "report_defect's head is the 40-character lower-case commit",
+    ],
+    [
+      claimSession("architect"),
+      { ...DEFECT_REPORT, head: TIP.toUpperCase() },
+      "report_defect's head is the 40-character lower-case commit",
+    ],
+    [
+      claimSession("architect"),
+      { op: "withdraw_defect", defect: "41", reason },
+      "withdraw_defect requires issue",
+    ],
+    [
+      claimSession("architect"),
+      { op: "withdraw_defect", issue: "LEGION-209", reason },
+      "withdraw_defect requires defect",
+    ],
+    [
+      claimSession("architect"),
+      { op: "withdraw_defect", issue: "LEGION-209", defect: "41" },
+      "withdraw_defect requires reason",
+    ],
+    [claimSession("architect"), { ...withdrawal, defect: "  " }, "withdraw_defect requires defect"],
+    [
+      claimSession("architect"),
+      { ...withdrawal, head: TIP },
+      'withdraw_defect does not accept field "head"',
+    ],
+    [
+      claimSession("merger"),
+      withdrawal,
+      "withdraw_defect is not available to a phase-worker session",
+    ],
+  ];
+  for (const [active, parameters, refusal] of refusals) {
+    await expect(
+      defectTool(daemon, active).execute("", parameters, undefined, undefined, context())
+    ).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining(refusal) }],
+    });
+  }
+  expect(calls).toEqual([]);
 });
 
 test("handoff_complete finds the phase's handoff record and the pushed tip, and posts them with a fresh grant", async () => {
@@ -1640,17 +2349,17 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
   expect(reads).toEqual(["LEGION-208 implement"]);
 
   // A role that does not work the issue's phase reports its own newest record of the phase it
-  // left: the tester at implementing its test record and the head it names, with the verdict as
-  // given. A role whose left phase writes no record reports the commit the workspace stands on and
+  // left: the tester at implementing reports its test record and the head it names.
+  // A role whose left phase writes no record reports the commit the workspace stands on and
   // no record: the merger, and a sub-architect, which leaves no phase, each posting @- (the daemon
   // then refuses the sub-architect's, ACCEPTANCE_IS_SIGN_OFF; this stand-in daemon records it).
-  await run(claimSession("tester"), { op: "handoff_complete", summary: "Red.", verdict: "fail" });
+  await run(claimSession("tester"), { op: "handoff_complete", summary: "Tests finished." });
   expect(calls.at(-1)).toEqual([
     "handoffComplete",
     {
       grantId: "grant-208",
-      summary: "Red.",
-      verdict: "fail",
+      summary: "Tests finished.",
+      verdict: "",
       commit: TIP,
       handoffId: RECORD.id,
       handoffVersion: RECORD.version,
@@ -1706,7 +2415,7 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
   expect(pendingOnPhase.content).toEqual([
     {
       type: "text",
-      text: "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a step, send pass or fail.",
+      text: expect.stringContaining("VERDICT_NOT_TAKEN"),
     },
   ]);
   expect(calls).toHaveLength(before);
@@ -1768,7 +2477,7 @@ test("the planner, the tester and the reviewer post their phase's handoff record
   ] as const) {
     const reads: string[] = [];
     const { calls, daemon } = recordingDaemon({ state: stateAt(phase) });
-    const result = await createLegionTool({
+    const tool = createLegionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -1786,12 +2495,12 @@ test("the planner, the tester and the reviewer post their phase's handoff record
       branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession(role),
-    }).execute(
+    });
+    const result = await tool.execute(
       "",
       {
         op: "handoff_complete",
         summary: "Done.",
-        ...(role === "tester" ? { verdict: "pass" } : {}),
       },
       undefined,
       undefined,
@@ -1804,12 +2513,27 @@ test("the planner, the tester and the reviewer post their phase's handoff record
       {
         grantId: "grant-208",
         summary: "Done.",
-        verdict: role === "tester" ? "pass" : "",
+        verdict: "",
         commit: TIP,
         handoffId: RECORD.id,
         handoffVersion: RECORD.version,
       },
     ]);
+    // The same completion carrying a verdict is refused before any read or daemon call.
+    const sent = calls.length;
+    const refused = await tool.execute(
+      "",
+      { op: "handoff_complete", summary: "Done.", verdict: "pass" },
+      undefined,
+      undefined,
+      context()
+    );
+    expect(refused).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+    });
+    expect(calls).toHaveLength(sent);
+    expect(reads).toEqual([`LEGION-208 ${word}`]);
   }
 });
 
@@ -1876,7 +2600,7 @@ test("a completion once the issue moved on posts the role's own newest record of
     const { calls, daemon } = recordingDaemon({
       state: { issues: { [issue]: { key: issue, phase } } },
     });
-    const result = await createLegionTool({
+    const tool = createLegionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -1892,12 +2616,12 @@ test("a completion once the issue moved on posts the role's own newest record of
       branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession(role, issue),
-    }).execute(
+    });
+    const result = await tool.execute(
       "",
       {
         op: "handoff_complete",
         summary: "Done.",
-        ...(role === "tester" ? { verdict: "pass" } : {}),
       },
       undefined,
       undefined,
@@ -1910,10 +2634,25 @@ test("a completion once the issue moved on posts the role's own newest record of
       {
         grantId: "grant-208",
         summary: "Done.",
-        verdict: role === "tester" ? "pass" : "",
+        verdict: "",
         ...report,
       },
     ]);
+    // The same completion carrying a verdict is refused before any read or daemon call.
+    const sent = calls.length;
+    const refused = await tool.execute(
+      "",
+      { op: "handoff_complete", summary: "Done.", verdict: "pass" },
+      undefined,
+      undefined,
+      context()
+    );
+    expect(refused).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+    });
+    expect(calls).toHaveLength(sent);
+    expect(reads).toEqual([...read]);
   }
 });
 
@@ -1979,7 +2718,7 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
     state: stateAt("held"),
     answers: { handoffComplete: refusal },
   });
-  const result = await createLegionTool({
+  const tool = createLegionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
@@ -1997,9 +2736,10 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
     branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
-  }).execute(
+  });
+  const result = await tool.execute(
     "",
-    { op: "handoff_complete", summary: "Tests pass.", verdict: "pass" },
+    { op: "handoff_complete", summary: "Tests finished." },
     undefined,
     undefined,
     context()
@@ -2007,16 +2747,33 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
   expect(reads).toEqual(["LEGION-208 test"]);
   expect(calls.at(-1)).toEqual([
     "handoffComplete",
-    { grantId: "grant-208", summary: "Tests pass.", verdict: "pass", commit: STANDING },
+    { grantId: "grant-208", summary: "Tests finished.", verdict: "", commit: STANDING },
   ]);
   expect(result).toMatchObject({
     isError: true,
     content: [{ type: "text", text: expect.stringContaining("409 HANDOFF_NOT_CURRENT_PHASE") }],
   });
+  // The same completion carrying a verdict is refused before any read or daemon call: the agent
+  // is told VERDICT_NOT_TAKEN, not the daemon's answer.
+  const sent = calls.length;
+  const refused = await tool.execute(
+    "",
+    { op: "handoff_complete", summary: "Tests finished.", verdict: "pass" },
+    undefined,
+    undefined,
+    context()
+  );
+  expect(refused).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+  });
+  expect(calls).toHaveLength(sent);
+  expect(reads).toEqual(["LEGION-208 test"]);
 });
 
-/** LEGION-208 closed by its merge, with its production check open on its second look: `role` is
- * the role the check records as the one that works it, and `last` false says a look follows. */
+/** LEGION-208, which an earlier release closed at its merge, with its production check open on its
+ * second look: `role` is the role the check records as the one that works it, and `last` false says
+ * a look follows. */
 const openCheck = {
   repo: "acme/widgets",
   pullRequest: 1239,
@@ -2037,7 +2794,7 @@ const openCheck = {
 /** The time a pending report names for its next look. */
 const NEXT_LOOK = "2026-09-29T09:00:00Z";
 
-test("a report on its closed issue's production check carries a verdict and no commit, and a pending its next look", async () => {
+test("a report on its issue's production check carries a verdict and no commit, and a pending its next look", async () => {
   const { calls, daemon } = recordingDaemon({
     state: {
       issues: {
@@ -2534,14 +3291,18 @@ test("the controller reads the state without a grant and sets an issue's status 
   expect(calls).toEqual([["state", undefined]]);
   expect(minted).toEqual([]);
 
-  await expect(run({ op: "set_status", issue: "LEGION-208", status: "backlog" })).resolves.toEqual({
+  // The status write names the last_seq of the reading it was decided on, which the request
+  // carries as expectedSequence: the daemon writes the status at that sequence.
+  await expect(
+    run({ op: "set_status", issue: "LEGION-208", status: "backlog", sequence: 10 })
+  ).resolves.toEqual({
     content: [{ type: "text", text: "{}" }],
     details: {},
   });
   expect(minted).toEqual(["ses_controller"]);
   expect(calls.at(-1)).toEqual([
     "issueStatus",
-    { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog" },
+    { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog", expectedSequence: 10 },
   ]);
 
   // fresh_session names the claim by its issue and role, and mints the controller's grant as
@@ -2569,12 +3330,20 @@ test("the controller reads the state without a grant and sets an issue's status 
     "compact",
     { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer" },
   ]);
-  // Refused before any mint: a status the board does not have, a missing issue, a role no claim
-  // is on — the controller's own among them — and every operation of a claim.
+  // Refused before any mint: a status the board does not have, a missing issue, a missing
+  // sequence or one below 1, a role no claim is on — the controller's own among them — and every
+  // operation of a claim.
   const before = calls.length;
+  const noSequence =
+    "set_status requires sequence, the last_seq of your newest reading of the issue";
   const refusals = [
-    [{ op: "set_status", issue: "LEGION-208", status: "done" }, "todo, backlog, icebox"],
-    [{ op: "set_status", status: "todo" }, "set_status requires issue"],
+    [
+      { op: "set_status", issue: "LEGION-208", status: "done", sequence: 10 },
+      "todo, backlog, icebox",
+    ],
+    [{ op: "set_status", status: "todo", sequence: 10 }, "set_status requires issue"],
+    [{ op: "set_status", issue: "LEGION-208", status: "todo" }, noSequence],
+    [{ op: "set_status", issue: "LEGION-208", status: "todo", sequence: 0 }, noSequence],
     [{ op: "fresh_session", issue: "LEGION-209" }, "fresh_session requires role architect"],
     [
       { op: "fresh_session", issue: "LEGION-209", role: "controller" },
@@ -2777,7 +3546,7 @@ test("an architect's operation set is the tree's operations and none of the agen
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
-  expect(declared).toHaveLength(29);
+  expect(declared).toHaveLength(31);
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];
@@ -2797,6 +3566,8 @@ test("an architect's operation set is the tree's operations and none of the agen
       "request_backward_move",
       "retry_or_escalate",
       "sign_off",
+      "report_defect",
+      "withdraw_defect",
       "close_root",
       "rerun_child",
       "read_record",
@@ -3681,9 +4452,9 @@ test("read_state's summary names the live trees and each held issue with its rea
 
   const golden = await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon);
   expect(admissionLines(golden)).toEqual([
-    "active LEGION-208 LEGION-210 LEGION-212 LEGION-218 LEGION-219 LEGION-220",
+    "active LEGION-208 LEGION-210 LEGION-212 LEGION-218 LEGION-219 LEGION-220 LEGION-240 LEGION-241",
     "waiting LEGION-212 LEGION-211 LEGION-216",
-    "trees LEGION-208 LEGION-210 LEGION-211 LEGION-212 LEGION-215 LEGION-216 LEGION-218 LEGION-219",
+    "trees LEGION-208 LEGION-210 LEGION-211 LEGION-212 LEGION-215 LEGION-216 LEGION-218 LEGION-219 LEGION-240 LEGION-241",
     "blocked LEGION-209 on LEGION-210 LEGION-213",
     "blocked LEGION-216 on LEGION-210",
     "held LEGION-209 dispatch_blocker by LEGION-210 LEGION-213",
@@ -3732,7 +4503,7 @@ test("read_state's summary names the live trees and each held issue with its rea
 
 // What the controller reads of the pause in `read_state` with no field (dispatch://INFRA-3759,
 // R6): one line while the project is paused, naming the pause, since when, by whom and why, the
-// roles whose stop it still waits on and how many rows it holds; one line while the project
+// claims whose stop it still waits on and how many rows it holds; one line while the project
 // runs after a pause, naming that pause and when and by whom it was ended; and neither before
 // the project's first pause. The three states are the daemon's goldens, read through the client.
 test("read_state's summary prints the pause's line while the project is paused and the last pause's line while it runs", async () => {
@@ -3744,7 +4515,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   );
   const pausedLine =
     "paused: pause 1 since 2126-09-22T09:18:00Z by the controller (session ses_controller): " +
-    "the model provider is refusing every turn; waits on 8 roles — LEGION-207 implementer, " +
+    "the model provider is refusing every turn; waits on 8 claims — LEGION-207 implementer, " +
     "LEGION-208 architect, LEGION-208 implementer, LEGION-218 implementer, LEGION-218 reviewer, " +
     "LEGION-219 implementer, LEGION-219 reviewer, LEGION-220 implementer; holds 2 rows";
   expect(pauseLines(paused)).toEqual([pausedLine]);
@@ -3764,7 +4535,8 @@ test("read_state's summary prints the pause's line while the project is paused a
   const unpaused = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
   expect(pauseLines(unpaused)).toEqual([]);
 
-  // A pause every role has stopped for, with nothing held yet, and one that waits on two roles
+  // A pause every role has stopped for, with nothing held yet, and one that waits on three claims,
+  // one of them a second agent's (`implementer-2`), named with its token as `legion state` names it,
   // and holds one row.
   const pause = {
     id: 9,
@@ -3775,7 +4547,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   const settled = legionState({ paused: { ...pause, waitsOn: [], held: [] } });
   expect(pauseLines(await summaryLinesOf(recordingDaemon({ state: settled }).daemon))).toEqual([
     "paused: pause 9 since 2026-11-16T08:00:00Z by the operator: a provider outage; " +
-      "waits on no role; holds no row",
+      "waits on no claim; holds no row",
   ]);
   const waiting = legionState({
     paused: {
@@ -3793,30 +4565,44 @@ test("read_state's summary prints the pause's line while the project is paused a
           role: "tester",
           askedAt: "2026-11-16T08:00:00Z",
         },
+        {
+          claim: "legion-infra-infra-102-implementer-2",
+          issue: "INFRA-102",
+          role: "implementer",
+          askedAt: "2026-11-16T08:00:00Z",
+        },
       ],
       held: [{ id: 41, kind: "notice", issue: "INFRA-100", waitedSeconds: 30 }],
     },
   });
   expect(pauseLines(await summaryLinesOf(recordingDaemon({ state: waiting }).daemon))).toEqual([
     "paused: pause 9 since 2026-11-16T08:00:00Z by the operator: a provider outage; " +
-      "waits on 2 roles — INFRA-100 architect, INFRA-101 tester; holds 1 row",
+      "waits on 3 claims — INFRA-100 architect, INFRA-101 tester, " +
+      "INFRA-102 implementer (claim legion-infra-infra-102-implementer-2); holds 1 row",
   ]);
 });
 
 // What the controller reads of the wake pacing in `read_state` with no field: one line with how
-// many wakes the pacing holds until their turn and when the earliest of them is due. The
-// controller's skill has it read that count before it asks for a start again
-// (`skills/legion-controller/references/operations.md`, step 3 of "Actions on an agent"), so a
-// summary without the line leaves that step with nothing to read.
-test("read_state's summary counts the wakes the pacing holds and says when the earliest is due", async () => {
+// many wakes the pacing holds until their turn and when the earliest of them is due, or, where the
+// daemon served no count, a line that says so. The controller's skill has it read that count
+// before it asks for a start again (`skills/legion-controller/references/operations.md`, step 3
+// of "Actions on an agent"), so a summary without the line leaves that step with nothing to read.
+test("read_state's summary counts the wakes the pacing holds and says when the earliest is due, or that the daemon served no count", async () => {
   const wakesLines = (lines: readonly string[]) =>
     lines.filter((line) => line.startsWith("wakes waiting"));
 
-  // A state without the key says nothing of what waits, so the summary has no such line: the
-  // daemon leaves the key off the state it serves a caller it reads as below the contract that
-  // added the key (`LegionStateResponse`).
-  const unsaid = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
-  expect(wakesLines(unsaid)).toEqual([]);
+  // A state without the key says nothing of what waits, and the summary says that rather than
+  // leaving the line out: a summary with no such line reads as a moment no wave holds the
+  // starts.
+  // The daemon leaves the key off the state it serves a caller it reads as below contract 53,
+  // the contract that added it (`LegionStateResponse`), so the line names the key and that
+  // contract, and carries no count a reader could take for the pacing's.
+  const unsaid = wakesLines(await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon));
+  expect(unsaid).toHaveLength(1);
+  const [unserved = ""] = unsaid;
+  expect(unserved).not.toMatch(/^wakes waiting \d/);
+  expect(unserved).toContain("wakesWaiting");
+  expect(unserved).toMatch(/\b53\b/);
 
   // Outside a wave the list is empty, and the line says so and names no moment.
   const none = legionState({ wakesWaiting: [] });
@@ -3867,11 +4653,79 @@ test("read_state's summary counts the wakes the pacing holds and says when the e
   expect(wakesLines(golden)).toEqual(["wakes waiting 3 next 2126-09-22T09:17:56Z"]);
 });
 
+// What the controller reads of the slots in `read_state` with no field: the slots line
+// the daemon wrote, on the line after the admission cap, and the legend naming it. A summary that
+// leaves the line out, or prints another, gives the controller another reading than the one
+// `legion state` prints and the tick notice carries. The state is the daemon's golden, read
+// through the client.
+test("read_state's summary prints the slots line", async () => {
+  const { admission } = daemonFixture("state.json") as {
+    readonly admission: { readonly cap: number; readonly slots: { readonly line: string } };
+  };
+  const lines = await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon);
+
+  const capLine = lines.indexOf(`admission cap ${admission.cap}`);
+  expect(capLine).toBeGreaterThan(0);
+  expect(lines[capLine + 1]).toBe(admission.slots.line);
+  expect(lines.filter((line) => line.startsWith("slots: "))).toEqual([admission.slots.line]);
+  // The legend says what each line of the summary is, the slots line among them.
+  expect(lines[0]).toContain("slots");
+});
+
+// The slots line gives the number of P0 holders after the slots in use: every holder is
+// a slot in use, a P0 holder too, so a project can stand at `160 of 157 in use (3 P0)`. The
+// summary prints the daemon's line as it wrote it, so the number the controller reads is the
+// body's own: the line's P0 count, `admission.slots.p0` and `admission.p0Holders` are one number,
+// and the reader keeps `p0` rather than dropping a key it does not name.
+test("read_state's summary prints a slots line that counts its P0 holders, and slots in use above the cap", async () => {
+  const line =
+    "slots: 160 of 157 in use (3 P0): 100 working (oldest 2026-11-20T09:00Z), 1 stopped, 0 person, 0 issue, 59 idle (oldest 2026-11-20T08:00Z). Started work without a slot: 0 wait only for a slot, 0 in all. No issue waits for a slot.";
+  const state = legionState({
+    admission: {
+      cap: 157,
+      p0Holders: 3,
+      p0Bound: { bound: null },
+      active: [],
+      waiting: [],
+      blocked: [],
+      slots: {
+        inUse: 160,
+        cap: 157,
+        p0: 3,
+        working: { count: 100, oldest: "2026-11-20T09:00:00Z" },
+        stopped: { count: 1 },
+        person: { count: 0 },
+        issue: { count: 0 },
+        idle: { count: 59, oldest: "2026-11-20T08:00:00Z" },
+        waitOnlyForSlot: { count: 0 },
+        startedWithoutSlot: { count: 0 },
+        belowFirstWaiting: { count: 0 },
+        line,
+      },
+    },
+  });
+  expect(state.admission?.slots?.p0).toBe(3);
+
+  const { daemon } = recordingDaemon({ state });
+  const lines = await summaryLinesOf(daemon);
+  const capLine = lines.indexOf("admission cap 157");
+  expect(capLine).toBeGreaterThan(0);
+  expect(lines[capLine + 1]).toBe(line);
+  expect(lines[capLine + 1]).toContain("160 of 157 in use (3 P0):");
+  expect(lines[capLine + 2]).toBe("p0 holders 3 bound none");
+  expect(lines.filter((each) => each.startsWith("slots: "))).toEqual([line]);
+  // The P0 count the summary prints is the body's own `admission.p0Holders`.
+  const printedP0 = Number(/in use \((\d+) P0\)/.exec(lines[capLine + 1] ?? "")?.[1]);
+  expect(state.admission?.p0Holders).toBe(printedP0);
+  expect(state.admission?.slots?.p0).toBe(printedP0);
+});
+
 // What the controller reads of the intake's give-ups in `read_state` with no field: one line for
 // each consumer with open give-ups, with how many and the newest stream sequence among them, which
 // is the throughSeq of a replay or a discard of all of them, and one line saying none is open.
-// A state without the key, served to a caller below the contract that added it, says nothing.
-test("the read_state summary prints each consumer's open give-ups and their newest sequence", async () => {
+// A state without the key, served to a caller below the contract that added it, has a line that
+// says the daemon served no give-ups.
+test("the read_state summary prints each consumer's open give-ups and their newest sequence, or that the daemon served none", async () => {
   const giveUpLines = (lines: readonly string[]) =>
     lines.filter((line) => line.startsWith("intake give-ups"));
 
@@ -3889,8 +4743,19 @@ test("the read_state summary prints each consumer's open give-ups and their newe
   );
   expect(giveUpLines(none)).toEqual(["intake give-ups (none)"]);
 
-  const unsaid = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
-  expect(giveUpLines(unsaid)).toEqual([]);
+  // The daemon leaves the key off the state it serves a caller it reads as below contract 228,
+  // the contract that added it (`LegionStateResponse`). A summary with no give-ups line reads as
+  // one with none open, so the line names the key and that contract, and is neither
+  // `intake give-ups (none)` nor a consumer's count.
+  const unsaid = giveUpLines(
+    await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon)
+  );
+  expect(unsaid).toHaveLength(1);
+  const [unserved = ""] = unsaid;
+  expect(unserved).not.toBe("intake give-ups (none)");
+  expect(unserved).not.toMatch(/ open \d+ newest seq \d+$/);
+  expect(unserved).toContain("intakeGiveUps");
+  expect(unserved).toMatch(/\b228\b/);
 });
 
 test("read_state's filters answer full records, and name what they cannot select", async () => {

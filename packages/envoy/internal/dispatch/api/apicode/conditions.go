@@ -20,8 +20,9 @@ type Refusal struct {
 }
 
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
-// {attempt} names a row Dispatch stores, and that row does not exist (dispatch://INFRA-4071/spec
-// R7).
+// {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
+// version a Define body names (POST /api/v2/definitions's version) that its document does not
+// have, which the version routes answer the same way.
 var (
 	IssueMissing             = Condition{"issue missing"}
 	ProjectMissing           = Condition{"project missing"}
@@ -60,6 +61,13 @@ var (
 	// DeployRunMissing is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that names no
 	// run of the deployment's deploy repository Dispatch holds.
 	DeployRunMissing = Condition{"deploy run missing"}
+	// SearchRecordMissing is the {id} of a search record (POST
+	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
+	// search's record is not stored yet, which a hit opened before that store ends meets.
+	SearchRecordMissing = Condition{"search record missing"}
+	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
+	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
+	SourceMapMissing = Condition{"source map missing"}
 )
 
 // The conditions of a path value written in no form the object it names takes.
@@ -71,7 +79,26 @@ var (
 	// whitespace, a control character or <>"'`[]| (text.IsSessionID).
 	SessionIDMalformed = Condition{"session id malformed"}
 	// SessionIDBlank is a {session_id} of a session's conversations that is blank.
-	SessionIDBlank = Condition{"session id blank"}
+	SessionIDBlank          = Condition{"session id blank"}
+	InterruptSessionNotUUID = Condition{"interrupt session id is not a uuid"}
+	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
+	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
+	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
+)
+
+// The conditions of a request's headers.
+var (
+	// IfMatchMissing is a write that takes effect only over the state its caller read, sent with
+	// no If-Match naming an ETag of that state: none at all, an empty one, or `*`.
+	IfMatchMissing = Condition{"If-Match missing"}
+)
+
+// The conditions of an earlier page of an agent's conversation.
+var (
+	HistorySessionNotUUID = Condition{"agent history session id is not a UUID"}
+	HistoryCursorInvalid  = Condition{"agent history cursor missing or invalid"}
+	HistoryUnanswered     = Condition{"session did not answer with a valid history page"}
+	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
 // The conditions of what the object a request's path names is, where the route serves another.
@@ -98,6 +125,8 @@ var (
 
 // The conditions of the state the object a request's path names stands in.
 var (
+	// MapWalkTooLarge is an issue map walk that reads more descendants than its bound.
+	MapWalkTooLarge = Condition{"issue map walk too large"}
 	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
 	OwnerIssueClosed = Condition{"issue closed"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
@@ -130,12 +159,18 @@ var (
 	SessionNotSubscribed = Condition{"session not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
+	// CheckStatesUnpublished is a test handoff whose issue still owes, past the handoff's wait, a
+	// check state its results changed.
+	CheckStatesUnpublished = Condition{"check states unpublished"}
 )
 
 // The conditions of a request body's members.
 var (
 	// ValuePastBound is a request value longer, or holding more items, than its bound.
 	ValuePastBound = Condition{"value past its bound"}
+	// DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key
+	// twice, or naming a waiting key that is not a key of its line.
+	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
 	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
 	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
 	// CommentInvalid is a comment's body or thread members the write refuses: no body, a reply
@@ -166,7 +201,7 @@ var (
 	// UploadKindMismatch is an upload under the name of an artifact of another kind.
 	UploadKindMismatch = Condition{"upload of another kind than its artifact"}
 	// RoleDocumentName is a file, or a document with no content, under the name of an issue's
-	// plan, Verification document or decisions document, or a title giving another document one.
+	// plan or Verification document, or a title giving another document one.
 	RoleDocumentName = Condition{"name of a role document"}
 	// ArtifactNameInvalid is a title that is empty or past its bound.
 	ArtifactNameInvalid = Condition{"artifact name invalid"}
@@ -213,7 +248,9 @@ var (
 	// SnoozeInvalid is an ask mark's snoozed_until left out or not in the future.
 	SnoozeInvalid = Condition{"snooze invalid"}
 	// RoleHoldersInvalid is a role-holder set the write refuses: holders left out,
-	// a session that is no session id, a role or a session named twice.
+	// a session that is no session id, a session or a claim named twice, a claim that is no claim
+	// token of the issue, works_step with no claim, or a role named twice where the route folds to
+	// one session per role.
 	RoleHoldersInvalid = Condition{"role holders invalid"}
 )
 
@@ -307,6 +344,9 @@ var (
 	SuggestionDecided = Condition{"suggestion already decided"}
 	// MarkStateMoved is a mark write under a token or version the mark no longer stands at.
 	MarkStateMoved = Condition{"mark state moved"}
+	// CommentBodyMoved is a PUT of a comment's body whose If-Match names no ETag of the body the
+	// comment holds now: another save, or an index of its blocks, changed it after the editor read it.
+	CommentBodyMoved = Condition{"comment body moved"}
 )
 
 // The conditions of what a request names that nothing holds, or that names more than one thing.
@@ -317,6 +357,9 @@ var (
 	BroadcastReachesNobody = Condition{"broadcast reaches no session"}
 	// ReferenceNodeMissing is a reference read of a node nothing holds.
 	ReferenceNodeMissing = Condition{"reference node missing"}
+	// ReferencedBlockIndexOwed is a reference read of a block of a document whose block index is
+	// owed, one no node of a decision or a reading the store holds answers for.
+	ReferencedBlockIndexOwed = Condition{"referenced block index owed"}
 	// RefPrefixAmbiguous is a reference's id written short that two items or more carry.
 	RefPrefixAmbiguous = Condition{"reference prefix ambiguous"}
 	// QuestionSourceWithoutDocument is an ask list's source whose text belongs to no document.
@@ -363,7 +406,8 @@ var (
 	// or a write that changes or drops the block of an open ask.
 	AskBlockRefused = Condition{"ask block refused"}
 	// CICheckRuleBroken is a check block a write puts into a document that carries ci_check and
-	// breaks one of the rules of a check CI proves.
+	// breaks one of the rules of a check CI proves, or that carries ci_repo and breaks one of its
+	// rules: no ci_check beside it, or a value that is not one GitHub owner/repo.
 	CICheckRuleBroken = Condition{"ci check rule broken"}
 	// DocumentPastSizeBound is a write that would leave a document, its margin or the marks on its
 	// text larger than the server stores.
@@ -378,6 +422,15 @@ var (
 	QuoteSpansBlocks = Condition{"quote spans blocks"}
 	// TableRowsTooWide is table rows an edit inserts that hold more cells than the table is wide.
 	TableRowsTooWide = Condition{"table rows too wide"}
+	// FindCrossesMarkedSpan is an edit's find that crosses a marked span's edge without spelling
+	// the span's markup, that would leave a bold or italic span ending or starting on a space beside
+	// the written text, or that spells a link with another URL or title where the edit removes the
+	// link whole.
+	FindCrossesMarkedSpan = Condition{"find crosses a marked span"}
+	// InsertParentCannotHold is an edit's insert whose markdown, or a move whose block, the content
+	// rule of its anchor's parent, the innermost typed block, list item or blockquote holding the
+	// anchor, cannot hold there.
+	InsertParentCannotHold = Condition{"insert its parent cannot hold"}
 	// EditPreconditionMalformed is an edit's precondition that names neither or both of document
 	// and blocks, a block without its id or token or twice, or no token for a block or a quote
 	// spanning blocks that its operations resolve.
@@ -393,6 +446,7 @@ var (
 	AssigneeNotSignedIn      = Condition{"assignee nobody signed in as"}
 	BlockedByInvalid         = Condition{"blocked_by invalid"}
 	ComponentsInvalid        = Condition{"components invalid"}
+	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
 	PriorityInvalid          = Condition{"priority invalid"}
 	LabelsInvalid            = Condition{"labels invalid"}
@@ -421,6 +475,15 @@ var (
 	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
 	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
 	StatusCascadeNeedsBrowser  = Condition{"closing descendants requires a signed-in browser"}
+	// StatusWriteInputInvalid is a marked status write's body (POST
+	// /api/v2/issues/{key}/status-writes) without status or expected_sequence, or whose write_id
+	// is no UUID: the write stores write_id on its own event, so it writes nothing without the
+	// three.
+	StatusWriteInputInvalid = Condition{"marked status write without status, expected sequence or a uuid write id"}
+	// WriteIDCarried is a marked status write whose write_id an event already carries, on that
+	// issue or another: the unique key of event_write_ids, which the write's own transaction meets,
+	// refuses it, so the transaction writes no event.
+	WriteIDCarried = Condition{"marked status write whose uuid an event already carries"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
 	RankInvalid           = Condition{"rank invalid"}
@@ -447,15 +510,18 @@ var (
 	ResultInputInvalid     = Condition{"result input invalid"}
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
 	ResultOfCICheck        = Condition{"result of a check CI proves"}
-	CheckReworded          = Condition{"check reworded while its result was written"}
-	ResultRetractedBefore  = Condition{"result retracted before"}
-	RetractionByOther      = Condition{"retraction by a caller the result is not open to"}
-	RetractionReasonBlank  = Condition{"retraction reason blank"}
-	StepInputInvalid       = Condition{"step input invalid"}
-	StepOfAnotherIssue     = Condition{"step of another issue"}
-	StepWriterNotTheDaemon = Condition{"step or plan written by another than the project's daemon"}
-	PlanInputInvalid       = Condition{"plan input invalid"}
-	PlanOfAnotherIssue     = Condition{"plan of another issue"}
+	// ResultPassWithoutNegativeControl is a pass of a before_merge check whose negative_control is
+	// absent, empty or whitespace alone.
+	ResultPassWithoutNegativeControl = Condition{"pass of a before_merge check with no negative control"}
+	CheckReworded                    = Condition{"check reworded while its result was written"}
+	ResultRetractedBefore            = Condition{"result retracted before"}
+	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
+	RetractionReasonBlank            = Condition{"retraction reason blank"}
+	StepInputInvalid                 = Condition{"step input invalid"}
+	StepOfAnotherIssue               = Condition{"step of another issue"}
+	StepWriterNotTheDaemon           = Condition{"step or plan written by another than the project's daemon"}
+	PlanInputInvalid                 = Condition{"plan input invalid"}
+	PlanOfAnotherIssue               = Condition{"plan of another issue"}
 )
 
 // The conditions of an ask's write: its reword, its answer, its decline and resolution, its
@@ -480,7 +546,7 @@ var (
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 
-// The conditions of what a search, a going request and a related search name.
+// The conditions of what a search, a going request, a related search and an opened hit name.
 var (
 	// SearchAuthorInvalid is a search's author filter that is no one actor id.
 	SearchAuthorInvalid = Condition{"search author invalid"}
@@ -494,6 +560,8 @@ var (
 	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
 	// into the counts it reads than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
+	// SearchAtCapacity is a meaning search refused before it can take a slot.
+	SearchAtCapacity = Condition{"meaning search at capacity"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
 	// CredentialNamesNobody is a going request from a credential that names nobody, whose run
@@ -507,6 +575,13 @@ var (
 	// ExcludeIssueInvalid is an issue a related search excludes that is no issue key of the
 	// project, or a list of them longer than the bound.
 	ExcludeIssueInvalid = Condition{"excluded issue invalid"}
+	// OpenedHitNotAtItsRank is an opened hit whose search's record holds no result of the hit's
+	// kind and id at the hit's rank, its place in the answer's results plus the answer's offset.
+	OpenedHitNotAtItsRank = Condition{"opened hit not at its rank"}
+	// SearchRecordsWindowOverADay is a read of the search records (GET /api/v2/search-records)
+	// whose window is no window of at most 24 hours: from or to left out, or to more than 24 hours
+	// after from.
+	SearchRecordsWindowOverADay = Condition{"search records window over 24 hours"}
 )
 
 // The conditions of what a session group, a project, an architecture source and a priority write
@@ -576,6 +651,7 @@ var (
 	BrokerApproverIsGroup          = Condition{"APPROVER_IS_GROUP relayed from the secrets broker"}
 	BrokerApproverReplaced         = Condition{"APPROVER_REPLACED relayed from the secrets broker"}
 	BrokerApproverRequired         = Condition{"APPROVER_REQUIRED relayed from the secrets broker"}
+	BrokerBrowserSignInRequired    = Condition{"BROWSER_SIGN_IN_REQUIRED relayed from the secrets broker"}
 	BrokerCodeMismatch             = Condition{"CODE_MISMATCH relayed from the secrets broker"}
 	BrokerCodeRequired             = Condition{"CODE_REQUIRED relayed from the secrets broker"}
 	BrokerCredentialIDInput        = Condition{"CREDENTIAL_ID_INPUT relayed from the secrets broker"}
@@ -588,6 +664,7 @@ var (
 	BrokerInvalidDismissal         = Condition{"INVALID_DISMISSAL relayed from the secrets broker"}
 	BrokerInvalidLookup            = Condition{"INVALID_LOOKUP relayed from the secrets broker"}
 	BrokerInvalidRevoke            = Condition{"INVALID_REVOKE relayed from the secrets broker"}
+	BrokerIssuerUnavailable        = Condition{"ISSUER_UNAVAILABLE relayed from the secrets broker"}
 	BrokerJudgeDecides             = Condition{"JUDGE_DECIDES relayed from the secrets broker"}
 	BrokerKeyBindsReadToken        = Condition{"KEY_BINDS_READ_TOKEN relayed from the secrets broker"}
 	BrokerKeyHoldsLiveCredential   = Condition{"KEY_HOLDS_LIVE_CREDENTIAL relayed from the secrets broker"}
@@ -639,6 +716,10 @@ var (
 	DocumentNewerContent = Condition{"document holds newer content"}
 	// DocumentOutsideSchema is a document whose tree is outside the Proof schema.
 	DocumentOutsideSchema = Condition{"document outside the schema"}
+	// SourceMapReadsAtCapacity is a source map read (GET /api/v2/source-maps/{file}) that took none
+	// of the slots of the reads one process runs at once within its wait, or whose read of the
+	// store, in a slot, did not end within its bound while its caller still waited.
+	SourceMapReadsAtCapacity = Condition{"source map reads at capacity"}
 )
 
 // The conditions many v2 routes share (R4, R5 and R7 of dispatch://INFRA-4071/spec).
@@ -668,6 +749,11 @@ var (
 	// of: GET /api/v2/artifacts/{id}/changes's version_from and version_to, each answered as GET
 	// /api/v1/artifacts/{id}/changes answers its from and to, since the path names no version.
 	QueryVersionMissing = Condition{"query version missing"}
+	// QueryVersionStoresFile is a version a request's query names that stores a file's bytes and
+	// no Markdown, one a document holds from before a Markdown upload made the file or the image
+	// it was that document: GET /api/v2/artifacts/{id}/changes's version_from and version_to,
+	// which compare two versions' Markdown.
+	QueryVersionStoresFile = Condition{"query version stores a file"}
 	// ArtifactNotDocument is an artifact a route reads as a document that is a file or an image.
 	ArtifactNotDocument = Condition{"artifact not a document"}
 	// QueryProjectMalformed is a project a request's query names that is no project key: the
@@ -686,16 +772,37 @@ var (
 	// project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write
 	// belongs to the deployment is refused the same code in front of its handler, from its class.
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
+	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
+	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
 
 // The conditions of who wrote what a request's path names.
 var (
 	// NotTheAuthor is a write only the author of the post or the ask the path names may make,
 	// from a caller that is not that author: the edit and the delete of a comment and of an issue
-	// message (PATCH and DELETE /api/v2/comments/{id} and /api/v2/messages/{id}), and another
-	// session's reword of an ask (PATCH /api/v2/asks/{id}). Whether the caller wrote the post is
-	// read from the post's row, so the handler decides it, after the post is found.
+	// message (PATCH and DELETE /api/v2/comments/{id} and /api/v2/messages/{id}), another
+	// session's reword of an ask (PATCH /api/v2/asks/{id}), and another session's resolve or
+	// retraction of an approval request, from a credential without the person scope (POST
+	// /api/v1/asks/{id}/resolve, and PUT /api/v2/asks/{id}/state with resolved or retracted).
+	// Whether the caller wrote the post or the ask is read from its row, so the handler decides
+	// it, after the row is found.
 	NotTheAuthor = Condition{"caller not the author"}
+	// SearchRecordOfAnotherCaller is an opened hit of a search another caller made (POST
+	// /api/v2/search-records/{id}/opened-hits): the record's caller kind and id, as the search's
+	// access-log line named them, are not those of the caller that reports the hit.
+	SearchRecordOfAnotherCaller = Condition{"search record of another caller"}
+)
+
+// The conditions of who may see a node a write makes.
+var (
+	// VisibilityNotAdmittedForKind is a write that names a visibility the kind of node it writes
+	// does not take: `author` on a comment (POST /api/v2/issues/{key}/comments and
+	// /api/v2/artifacts/{id}/comments), since not every read of a comment binds the visibility
+	// predicate.
+	VisibilityNotAdmittedForKind = Condition{"visibility not admitted for the kind"}
+	// AuthorProvedByNobody is a write that keeps a node for its author, from a credential that
+	// proves no author: the deployment's shared agent bearer.
+	AuthorProvedByNobody = Condition{"author proved by nobody"}
 )
 
 // The conditions of what a deployment configures.
@@ -706,4 +813,35 @@ var (
 	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
 	// on a Dispatch that holds none (no delivery_settings row).
 	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
+	// RewriteModelUnconfigured and DefineModelUnconfigured are a person's Rewrite and Define on a
+	// Dispatch that sets no model group for them (DISPATCH_REWRITE_DEFINE_MODEL_* unset): one
+	// condition for each route, since a Rewrite answers it RewriteNoModel and a Define DefineNoModel.
+	RewriteModelUnconfigured = Condition{"model group of Rewrite unconfigured"}
+	DefineModelUnconfigured  = Condition{"model group of Define unconfigured"}
+	// TestModelUnserved is a request whose Dispatch-Test-Model header names a test model, on a
+	// Dispatch that runs without its test hooks or that lists no test model of that name
+	// (DISPATCH_TEST_MODELS).
+	TestModelUnserved = Condition{"test model not served"}
+)
+
+// The conditions of a person's Define and of the words a person asked about.
+var (
+	// DefinitionInvalid is a Define body no definition can be made of: no words, too many
+	// selections or one too long, neither or both of an ask and a document, an id of neither, a
+	// document that holds no words of an issue or a project, or a version with an ask that is no
+	// decision block's.
+	DefinitionInvalid = Condition{"definition input invalid"}
+	// DefinitionMissing is a definition's {id} (GET /api/v2/definitions/{id}) that names none of
+	// the caller's own definitions: another person's reads as none.
+	DefinitionMissing = Condition{"definition missing"}
+	// DefinedAskMissing and DefinedDocumentMissing are the ask or the document a Define body
+	// names (ask_id, document) that Dispatch does not hold.
+	DefinedAskMissing      = Condition{"ask of a definition missing"}
+	DefinedDocumentMissing = Condition{"document of a definition missing"}
+	// ReaderUnnamed is a read of a reader's words that names no reader (GET /api/v2/words with
+	// no reader).
+	ReaderUnnamed = Condition{"reader unnamed"}
+	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
+	// of another person.
+	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
 )

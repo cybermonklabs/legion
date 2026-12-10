@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
@@ -60,13 +61,13 @@ func init() {
 		{command{"secret create", "agent-secrets secret create NAME --owner me|shared|EMAIL|group:EMAIL --tier agent|human [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS] [--requesters LIST] [--scopes LIST] [--admin true] [--project KEY] [--project-channels slack] [--max-grant DURATION] [--default-grant session] [--judge SECONDS] [--guidance TEXT] [--proxy KIND] [--proxy-narrowed true]",
 			"Create an agent secret under the environment's cloud credential, then ask the broker to serve it.\n--owner me is the email of the person that credential names, and is refused where it names\nnone; --owner EMAIL names the owning person by email; --owner group:EMAIL names the owning\nGoogle group by its lowercase email. --project KEY makes it a secret of that\nDispatch project: a private project's secret goes only to a session that names the project.\n--project-channels slack marks a Slack bot token: a session whose credential names a private\nproject posts with it only to the Slack channels that project's owner named. Beside either,\nthe requesters tag also holds " + policy.RequestersRollbackGuard + ", which a broker from before\nthose tags refuses rather than serve the secret to every session. --judge SECONDS (1 to 900)\nlets the model judge decide a request for it, granting at most that long, against --guidance\nTEXT; a person decides any other. --proxy KIND names a kind of the broker's profiles\nfile: a session then gets a placeholder, and the broker's proxy puts the credential\ninto the calls the kind allows. --proxy-narrowed true marks a secret served only through\nits one profile, whose allow narrows the kind's. Beside either, the requesters tag also\nholds " + policy.KindsRollbackGuard + ", which a broker from before the kinds refuses rather\nthan release the secret as its value. Read its value from standard input, or\ntype it at a prompt with echo off."}, cmdSecretCreate},
 		{command{"secret set", "agent-secrets secret set NAME",
-			"Set a new agent-secret value under the environment's cloud credential. Then ask the broker to\nserve it. Read the value from standard input, or type it at a prompt with echo off."}, cmdSecretSet},
+			"Set a new agent-secret value under the environment's cloud credential. Then ask the broker to\nserve it. Read the value from standard input, or type it at a prompt with echo off.\nWhen the store's answer leaves open whether the write landed, this form says so, asks the broker\nto reread the secret, and exits 1; run this set again to be sure the value is stored, since\nsecret show reads no values."}, cmdSecretSet},
 		{command{"secret retag", "agent-secrets secret retag NAME [--owner me|shared|EMAIL|group:EMAIL] [--tier agent|human] [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS|none] [--requesters LIST|none] [--scopes LIST|none] [--admin true|none] [--project KEY|none] [--project-channels slack|none] [--max-grant DURATION|none] [--default-grant session|none] [--judge SECONDS|none] [--guidance TEXT|none] [--proxy KIND|none] [--proxy-narrowed true|none]",
 			"Change an agent secret's owner, tier, type, GitHub owners, requesters, scopes, admin mark,\nproject, project channels, max grant, default grant, judge, guidance, proxy kind or proxy\nnarrowing under the environment's cloud credential. Then ask the broker to reread it.\nnone removes a type, GitHub owners, requesters, scopes, the admin mark, a project,\nproject channels, a max grant, a default grant, the judge, the guidance, the proxy kind\nor the proxy narrowing, in a retag of its own.\nWhile the secret carries a project or project channels, the requesters tag holds\n" + policy.RequestersRollbackGuard + " after its list, and --requesters none keeps it; it goes with\nthe last of those two tags. While it carries a proxy kind or proxy narrowing, the requesters\ntag holds " + policy.KindsRollbackGuard + " after its list and that guard, kept and taken out\nthe same way. An administrator changes a shared secret's owner and tier. This\nCLI cannot tell whether a requesters entry naming a service is one the deployment registers: it\nholds no list of them, so the broker's answer to the reread is what catches an unregistered name,\nprinting its refusal and its reason, and the retag exits 1 with the tag written."}, cmdSecretRetag},
 		{command{"secret delete", "agent-secrets secret delete NAME",
-			"Schedule the agent secret NAME's deletion, restorable for 30 days, under the environment's\ncloud credential, then ask the broker to stop serving it at once."}, cmdSecretDelete},
+			"Schedule the agent secret NAME's deletion, restorable for 30 days, under the environment's\ncloud credential, then ask the broker to stop serving it at once.\nWhen the store's answer leaves open whether the write landed, this form says so, asks the broker\nto reread the secret, and exits 1; read whether it is deleted now with secret show."}, cmdSecretDelete},
 		{command{"secret restore", "agent-secrets secret restore NAME",
-			"Cancel the agent secret NAME's scheduled deletion under the environment's cloud credential,\nthen ask the broker to serve it again at once."}, cmdSecretRestore},
+			"Cancel the agent secret NAME's scheduled deletion under the environment's cloud credential,\nthen ask the broker to serve it again at once.\nWhen the store's answer leaves open whether the write landed, this form says so, asks the broker\nto reread the secret, and exits 1; read whether it is deleted now with secret show."}, cmdSecretRestore},
 	}
 	execForm := commands[len(commands)-1]
 	commands = commands[:len(commands)-1]
@@ -341,6 +342,13 @@ func keyName(c byte) string {
 // outlasts the broker's window, and hands readSecretValue the moment it ends. Tests shorten it.
 var valueReadWindow = policy.PendingValueWindow
 
+// promptClock is the clock of a create's value window and of the prompt's value deadline: the
+// window's start (runCreate), the refusal of a value read whole after its deadline
+// (readSecretValue), the bound of a piped value's read (readAllBy), and the prompt's reads of the
+// deadline and the timer that wakes it there (readHiddenAtTerminal). Tests swap it for a
+// clocktest fake; production never sets it.
+var promptClock = clock.Real()
+
 // errNoForeground is readHidden's answer when its process group is orphaned while it waits in the
 // background (the shell that started it has gone): no shell can ever hand it the terminal, so it
 // refuses before showing anything rather than waiting forever.
@@ -485,7 +493,7 @@ func readSecretValue(name, pipeTo string, deadline time.Time, stderr io.Writer) 
 	// The prompt reads on through a paste, and through what follows the line, however long that
 	// takes, so a value can come whole only after the deadline: it did not come in time, and a
 	// create stores no value once the broker has stopped holding its secret as waiting for one.
-	if !deadline.IsZero() && !time.Now().Before(deadline) {
+	if !deadline.IsZero() && !promptClock.Now().Before(deadline) {
 		return "", valueTimedOut(pipeTo)
 	}
 	if !utf8.ValidString(value) {
@@ -533,12 +541,12 @@ func readAllBy(r io.Reader, deadline time.Time) ([]byte, error) {
 		data, err := io.ReadAll(r)
 		done <- read{data, err}
 	}()
-	timer := time.NewTimer(time.Until(deadline))
+	timer := promptClock.NewTimer(deadline.Sub(promptClock.Now()))
 	defer timer.Stop()
 	select {
 	case got := <-done:
 		return got.data, got.err
-	case <-timer.C:
+	case <-timer.C():
 		return nil, errValueTimedOut
 	}
 }
@@ -836,6 +844,30 @@ func (s *secretSession) ownerTag(owner string) (string, error) {
 // plain call, never a method's.
 func secretFailIn(stderr io.Writer, form string, s *secretSession, err error) int {
 	return secretFail(stderr, form, fmt.Errorf("%w; looked in %s", s.refusedAs(err), s.storeName()))
+}
+
+// failWrite and failOpen are plain functions so cipher-refgen can follow their exit codes.
+func failWrite(s *secretSession, stdout, stderr io.Writer, form, name string, err error, valueWrite bool) int {
+	if secretstore.Unknown(err) {
+		return failOpen(s, stdout, stderr, form, name, err, valueWrite)
+	}
+	return secretFailIn(stderr, form, s, err)
+}
+
+// failOpen prints the store's error and the next step, asks the broker to reread, and exits 1
+// without claiming what the store holds. It prints err without refusedAs: an open outcome is no
+// refusal. After a set, secret show reads no value, so only another set ensures it was stored.
+func failOpen(s *secretSession, stdout, stderr io.Writer, form, name string, err error, valueWrite bool) int {
+	show := secretShowCommand(s, name)
+	var next string
+	if valueWrite {
+		next = fmt.Sprintf("Run this set again to be sure the value is stored: `%s` does not read values", show)
+	} else {
+		next = fmt.Sprintf("Read whether it is deleted now with `%s`", show)
+	}
+	fmt.Fprintf(stderr, "agent-secrets %s: %v; looked in %s. %s\n", form, err, s.storeName(), next)
+	rereadOpen(s, stdout, stderr, form, name)
+	return 1
 }
 
 // openSession reads the broker's settings from AGENT_SECRETS_URL, opens the backend its `store`
@@ -1519,7 +1551,7 @@ func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr 
 		return secretFailIn(stderr, form, s, err)
 	}
 	if err := s.backend.Set(s.ctx, s.id(slug), value); err != nil {
-		return secretFailIn(stderr, form, s, err)
+		return failWrite(s, stdout, stderr, form, name, err, true)
 	}
 	fmt.Fprintf(stdout, "set a new value of %s in %s\n", name, s.storeName())
 	noteEdgeSpaces(stderr, form, name, value)
@@ -1551,7 +1583,7 @@ func cmdSecretDelete(opts secretstore.WriterOptions, args []string, stdout, stde
 	defer s.Close()
 	deletion, err := s.backend.Delete(s.ctx, s.id(slug))
 	if err != nil {
-		return secretFailIn(stderr, form, s, err)
+		return failWrite(s, stdout, stderr, form, name, err, false)
 	}
 	fmt.Fprintf(stdout, "deleted %s in %s\n", name, s.storeName())
 	return rereadAfter(s, stdout, stderr, form, name, false, timeOrNil(deletion))
@@ -1574,7 +1606,7 @@ func cmdSecretRestore(opts secretstore.WriterOptions, args []string, stdout, std
 	}
 	defer s.Close()
 	if err := s.backend.Restore(s.ctx, s.id(slug)); err != nil {
-		return secretFailIn(stderr, form, s, err)
+		return failWrite(s, stdout, stderr, form, name, err, false)
 	}
 	fmt.Fprintf(stdout, "restored %s in %s\n", name, s.storeName())
 	return rereadAfter(s, stdout, stderr, form, name, true, nil)

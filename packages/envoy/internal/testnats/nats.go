@@ -54,23 +54,43 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Image is ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml), whose
-// server, v2.10.29, Envoy refuses to run its session consumers on (natsversion.Refusal): a test
-// names it only for a behaviour of that server itself, the listener's refusal of it among them,
-// and the consumer cap's on a server older than 2.15. The envoy-go CI job reads this declaration
-// and pulls the image before its first test step, so no test reaches the registry mid-run; keep it
-// a single-line string constant.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
+// Image is one of the NATS server images Envoy's test containers run, beside HubImage,
+// VMHubImage and LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1
+// (.github/ci-images.yaml), the release the VM hub runs. The envoy-go CI job reads this
+// declaration and pulls the image before its first test step, so no test reaches the registry
+// mid-run; keep it a single-line string constant.
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a"
 
-// HubImage is the NATS server image the GCP hub runs: ghcr.io/cybermonklabs/legion/ci, the copy of
-// nats:2.15.1-alpine (.github/ci-images.yaml). The envoy-go and envoy-infra-go CI jobs read this
-// declaration and pull the image before their tests run; keep it a single-line string constant.
-const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6"
+// HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the
+// copy of nats:2.15.3-alpine (.github/ci-images.yaml). The envoy-go and envoy-infra-go CI jobs read
+// this declaration and pull the image before their tests run; keep it a single-line string
+// constant.
+const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
 
-// Images are the NATS server images the real-server tests run Envoy on, each with the short name
-// its subtest takes: the hub's alone, since Envoy requires a server whose scan of a consumer's
-// stored messages reads every filter (natsversion), which nats:2.10 is not.
-var Images = []struct{ Name, Ref string }{{"hub", HubImage}}
+// VMHubImage is the NATS server image the VM hub runs: ghcr.io/cybermonklabs/legion/ci, the copy of
+// nats:2.15.1-alpine (.github/ci-images.yaml). That server answers a JetStream reply aimed at
+// $JS.API., which nats-server 2.15.3 refuses, so the natsgrant rows that pin those reaches run on
+// it as well as on HubImage; it and those rows' 2.15.1 half go when the VM hub is removed. The
+// envoy-go CI job reads this declaration and pulls the image before its tests run; keep it a
+// single-line string constant.
+const VMHubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6"
+
+// LegacyImage is the copy of nats:2.10 (.github/ci-images.yaml), whose server, v2.10.29, Envoy
+// refuses to run its session consumers on (natsversion.Refusal), and the one server older than the
+// v2.15.0 the listener requires that a test can still start. A test names it only for a behaviour
+// of that server itself: the listener's refusal of it and that refusal's control
+// (session_consumer_scan_live_test.go), and internal/bus's natslive rows that read the
+// consumer-cap behaviour of a server that caps no stream which sets none, and that refuses a
+// change of MaxConsumers on a stream it already holds. The envoy-go CI job reads this declaration
+// and pulls the image before its first test step; keep it a single-line string constant.
+const LegacyImage = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
+
+// Images are the two NATS server images the real-server tests run Envoy on, Image and HubImage,
+// each with the short name its subtest takes: nats:2.15.1 and the clustered hub's
+// nats:2.15.3-alpine, two official variants that take their configuration by different default
+// commands and paths. No nats:2.10 is among them: Envoy requires a server whose scan of a
+// consumer's stored messages reads every filter (natsversion), which nats:2.10 is not.
+var Images = []struct{ Name, Ref string }{{"2.15.1", Image}, {"hub", HubImage}}
 
 var (
 	mainRuns      bool
@@ -287,29 +307,63 @@ func accountsConfig(n int) string {
 }
 
 // deleteStreams deletes every stream in the account uri names, as its test ends.
+// The listing and deletes share one context bounded by the end of the test's waits
+// on a server's own fact (Context, testDeadline). Without an explicit deadline,
+// nats.go gives a JetStream request five seconds of its own (v1.55.0). A server can
+// answer later than that.
+//
+// The jetstream client exposes a failed listing through StreamNames' Err method.
+// The legacy listing returns only a channel and discards the listing error. A
+// listing failure therefore fails the test, as a delete failure does, rather than
+// leaving the account's streams in place without reporting the failure.
+// A request cut off by the context's deadline names that end as an RFC 3339 time:
+// "no answer by <end>, short of the test's deadline".
+//
+// The server answers a delete before its background goroutines remove the
+// stream's files and, after the account's last stream, the account's directories
+// (filestore.go:12246 and stream.go:8927-8931 in nats-server v2.15.1).
+// No step here waits for them because URL never reuses the account.
 func deleteStreams(t testing.TB, uri string) {
 	t.Helper()
-	conn := Connect(t, uri)
+	deleteStreamsOn(t, Connect(t, uri))
+}
+
+// deleteStreamsOn deletes the account's streams and closes conn before returning.
+func deleteStreamsOn(t testing.TB, conn *natsgo.Conn) {
+	t.Helper()
 	defer conn.Close()
-	js, err := conn.JetStream(MaxWait(t))
+	js, err := jetstream.New(conn, RequestTimeout(t))
 	if err != nil {
 		t.Errorf("open JetStream to delete the test's streams: %v", err)
 		return
 	}
+	ctx := Context(t)
+	end, _ := ctx.Deadline()
+	unanswered := func(err error) error {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("no answer by %s, short of the test's deadline: %w", end.Format(time.RFC3339Nano), err)
+		}
+		return err
+	}
+	names := js.StreamNames(ctx)
 	var streams []string
-	for name := range js.StreamNames() {
+	for name := range names.Name() {
 		streams = append(streams, name)
 	}
+	if err := names.Err(); err != nil {
+		t.Errorf("list the test's streams to delete them: %v", unanswered(err))
+		return
+	}
 	for _, name := range streams {
-		if err := js.DeleteStream(name); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
-			t.Errorf("delete the test's stream %s: %v", name, err)
+		if err := js.DeleteStream(ctx, name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+			t.Errorf("delete the test's stream %s: %v", name, unanswered(err))
 		}
 	}
 }
 
 // Server is a nats-server running in this test process, reached through a relay this process owns.
-// Every helper of this package that starts a server returns one, and start is the only thing that
-// makes one.
+// Every helper of this package that starts a server returns one, and startIn is the only thing
+// that makes one.
 type Server struct {
 	// store is the server's JetStream store, configPath its configuration file and args the
 	// arguments it was started with: a restart and a reload read the configuration again from that
@@ -535,31 +589,50 @@ func (s *Server) Reload(t testing.TB, config string) error {
 	// server's as well: a reload can neither move the one nor turn the other on or off.
 	opts.ConfigFile = s.configPath
 	opts.JetStream = jetStream
-	end := boundOf(t)
-	release, err := s.relay.hold(t, end)
-	if err == nil {
-		err = s.relay.barrier(t, end)
-	}
-	if err == nil {
-		err = awaitServed(t, srv, end)
-	}
-	if err != nil {
-		release()
-		t.Fatalf("hold the NATS server's clients still for its reload: %v", err)
-	}
-	// ConfigureOptions and ReloadOptions meet over natsserver.FlagSnapshot, a package-level
-	// variable of nats-server; serverOptions clears it under the same lock this takes.
-	flagsMu.Lock()
-	err = srv.ReloadOptions(opts)
-	flagsMu.Unlock()
-	release()
-	if err != nil {
+	if err := s.reloadHeld(t, srv, opts, boundOf(t)); err != nil {
 		return err
 	}
 	if err := os.Rename(pending, s.configPath); err != nil {
 		t.Fatalf("keep the configuration the server took: %v", err)
 	}
 	return nil
+}
+
+// reloadHeld has srv take opts with its clients held still (Reload) and returns the server's
+// refusal; the relay's waits end at end. ConfigureOptions and ReloadOptions meet over
+// natsserver.FlagSnapshot, a package-level variable of nats-server, so the reload takes flagsMu,
+// which every server start and reload in the process takes too (serverOptions). Any other server's
+// reload keeps that lock for as long as the reload takes, which can be longer than a test's request
+// waits, so the clients are never held while the reload waits for it: when another goroutine holds
+// the lock once the clients are still, the reload lets them go, waits for the lock while they send,
+// and then holds them still again.
+func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserver.Options, end waitEnd) error {
+	t.Helper()
+	for {
+		release, err := s.relay.hold(t, end)
+		// barrier and awaitServed fail t when end comes, which ends this goroutine before the
+		// release below; this one runs then, and is a no-op after it (sync.OnceFunc).
+		defer release()
+		if err == nil {
+			err = s.relay.barrier(t, end)
+		}
+		if err == nil {
+			err = awaitServed(t, srv, end)
+		}
+		if err != nil {
+			release()
+			t.Fatalf("hold the NATS server's clients still for its reload: %v", err)
+		}
+		if flagsMu.TryLock() {
+			err = srv.ReloadOptions(opts)
+			flagsMu.Unlock()
+			release()
+			return err
+		}
+		release()
+		flagsMu.Lock()
+		flagsMu.Unlock()
+	}
 }
 
 // awaitServed returns once srv has served every request its clients sent before the relay's
@@ -704,14 +777,23 @@ const hostOnlyConfig = "host: 127.0.0.1\n"
 // its command line after it (so -js for JetStream, -DV for the protocol trace), behind a relay
 // holding the port of the URL it returns, and returns it once it accepts connections. When the
 // test ends the server is shut down, the relay closed and the server's directory removed; until
-// then AwaitConsumerStored finds the server by the relay address its URL names. It is the one
-// place a server of this package is made: every helper here is a call on it.
+// then AwaitConsumerStored finds the server by the relay address its URL names. It makes the
+// server's directory, which holds its configuration file and its JetStream store, in the default
+// directory for temporary files (os.TempDir).
 func start(t testing.TB, config string, serverArgs []string) *Server {
+	t.Helper()
+	return startIn(t, "", config, serverArgs)
+}
+
+// startIn is start with the server's directory made in parent, or in the default directory for
+// temporary files when parent is "". It is the one place a server of this package is made: every
+// helper here is a call on it, through start but for StartOnMemoryFilesystem.
+func startIn(t testing.TB, parent, config string, serverArgs []string) *Server {
 	t.Helper()
 	if config == "" {
 		config = hostOnlyConfig
 	}
-	dir, err := os.MkdirTemp("", "testnats")
+	dir, err := os.MkdirTemp(parent, "testnats")
 	if err != nil {
 		t.Fatalf("make the server's directory: %v", err)
 	}
@@ -771,10 +853,9 @@ const startMargin = 30 * time.Second
 // false), so the wait lasts as long as the binary does. It reads the wall clock, as main's did.
 // Each such wait ends on its fact: a server accepting connections (awaitReady), a cluster's
 // JetStream ready (Cluster.AwaitReady), a bucket every member answers for (Cluster.AwaitBucket), a
-// seed the server admits (awaitSeed). On a loaded machine any of these can take longer than a fixed
-// wait allows: at a load near 1,000, cmd/listener's start of a server took past the 30 s these
-// waits once had, its log ending at the JetStream banner, and failed its test before the test
-// began.
+// seed the server admits (awaitSeed). A server can take longer than a fixed wait
+// allows to become ready. These waits therefore use the test's deadline rather than
+// a fixed setup timeout.
 func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 	timed, ok := t.(interface{ Deadline() (time.Time, bool) })
 	if !ok {
@@ -905,7 +986,11 @@ func (s *Server) launch(t testing.TB) {
 	}
 	s.log.clearFatal()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
-	go srv.Start()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		srv.Start()
+	}()
 	launched := false
 	defer func() {
 		if !launched {
@@ -917,6 +1002,11 @@ func (s *Server) launch(t testing.TB) {
 		// The log as the wait left it, before the shutdown, which has no bound of its own.
 		t.Fatalf("NATS did not accept connections: %v: %s", err, s.log.String())
 	}
+	// nats-server says "Server is ready" as its Start returns (server.go, Start: `defer
+	// s.Noticef("Server is ready")`, v2.15.1), after its client listener accepts connections, which
+	// is all awaitReady reads. So a start also waits for Start to return, and the log then holds all
+	// that Start said: a test that read it as soon as the listener accepted could miss that line.
+	receive(t, boundOf(t), "nats-server's Start to return, saying \"Server is ready\"", returned)
 	// Before s.srv is set the relay refuses every connection, so no client request reaches the
 	// server before its system account's response timers are set past any test (responseThreshold).
 	if err := outliveResponseTimers(srv); err != nil {
@@ -1223,21 +1313,29 @@ func awaitAuth(t testing.TB, uri string, admit bool) {
 }
 
 // ConnectSeed connects to uri as the nkey user whose seed is seed, or with no credential when seed
-// is "", with main's one-second connect timeout (connectSeedTimeout) and no reconnect, then opts,
-// and returns the connection or the server's answer: a test that expects a refusal reads it from
-// the error. It makes one try, whose dial and handshake that timeout bounds, which a caller may
-// replace by passing natsgo.Timeout among opts; a test whose verdict needs the server's answer
-// connects through AwaitConnectSeed instead.
+// is "", with no reconnect and a connect timeout of half of what is left of the test's wait
+// (connectSeedTimeout), then opts, and returns the connection or the server's answer: a test that
+// expects a refusal reads it from the error. It makes one try at each server uri names and no
+// second at any of them, so a server that counts its connects counts this one once; a caller may
+// replace the timeout by passing natsgo.Timeout among opts.
+// For a counted attempt, pass a single server URL. Use AwaitConnectSeed when retries are acceptable.
 func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo.Conn, error) {
 	t.Helper()
-	options := append([]natsgo.Option{natsgo.Timeout(connectSeedTimeout), natsgo.NoReconnect()}, seedOptions(t, seed)...)
+	options := append([]natsgo.Option{natsgo.Timeout(connectSeedTimeout(t)), natsgo.NoReconnect()}, seedOptions(t, seed)...)
 	return natsgo.Connect(uri, append(options, opts...)...)
 }
 
-// connectSeedTimeout is ConnectSeed's connect timeout (natsgo.Timeout), main's one second: it
-// bounds the try's dial through nats.go's own dialer and its handshake (nats.go v1.55.0
-// nats.go:2017-2021, 2944).
-const connectSeedTimeout = time.Second
+// connectSeedTimeout is ConnectSeed's connect timeout (natsgo.Timeout): half of what is left of
+// the test's wait (left), since nats.go spends it once on the try's dial, through the net.Dialer it
+// builds from it, and again on its handshake (nats.go v1.55.0 nats.go:2017-2021, 2944), so a try at
+// one server ends by the end of the wait; with no deadline (-timeout 0) it is no bound a test can
+// reach. A fixed bound such as one second ends a connect on a loaded runner with "i/o timeout"
+// before the server's answer comes, and a test then reads that timeout as the answer: the callout
+// cluster test as an admission, the loopback test's control as a dial that did not reach its
+// server, and the grant test as an admin the server would not take. A try at each of several
+// servers takes it anew, so a list of servers that each give no answer can hold a connect past the
+// wait.
+func connectSeedTimeout(t testing.TB) time.Duration { return left(t) / 2 }
 
 // seedOptions is the option that signs a connect as the nkey user whose seed is seed, or none when
 // seed is "".
@@ -1260,8 +1358,9 @@ func seedOptions(t testing.TB, seed string) []natsgo.Option {
 // AwaitConnectSeed is ConnectSeed made until the end of a wait on a server's own fact (until,
 // testDeadline), for a test whose verdict needs the server's answer to the connect: the
 // connection, or the server's refusal, which it returns as ConnectSeed returns them. Each try sets
-// nats.go's default timeout (2 s) in place of ConnectSeed's second: it bounds the try's handshake
-// (processConnectInit, nats.go v1.55.0 nats.go:2944), and the try's dial takes the same (endDial).
+// nats.go's default timeout (2 s) in place of ConnectSeed's (connectSeedTimeout): it bounds the
+// try's handshake (processConnectInit, nats.go v1.55.0 nats.go:2944), and the try's dial takes the
+// same (endDial).
 // On a loaded machine a server that answers can answer later than that. So a try that ends on a
 // timeout (timedOut) is made again, and a slow answer costs the test time and not its result; a
 // server that never answers fails the test at the wait's end, naming the wait and its last try's
@@ -1412,15 +1511,21 @@ func connectAs(t testing.TB, uri, seed string) *natsgo.Conn {
 		return dialAttempt{conn: conn, err: err}, err == nil
 	})
 	conn := dial.conn
+	returned := false
+	defer func() {
+		if !returned {
+			conn.Close()
+		}
+	}()
 	js, err := conn.JetStream(natsgo.MaxWait(readWait))
 	if err != nil {
-		conn.Close()
 		t.Fatalf("open JetStream on the connection to %s: %v", uri, err)
 	}
 	waitForJetStream(t, func() error {
 		_, err := js.AccountInfo()
 		return err
 	})
+	returned = true
 	return conn
 }
 
@@ -1448,7 +1553,7 @@ func RequestTimeout(t testing.TB) jetstream.JetStreamOpt {
 // is then still ended by the binary's own -timeout. The same wait is the default expiry of a pull
 // subscription's Fetch and the time a KV watcher waits for its initial values, so neither ends
 // early either. A wait that sends a request again when it draws no answer bounds each send by
-// readWait instead (Connect, awaitInfo, awaitBucketOn): with this option a send the server never
+// readWait instead (Connect, awaitInfo, awaitStreamOn): with this option a send the server never
 // answers would hold that wait until its end. openKeyValue's open of a KV handle runs on the
 // JetStream context the handle keeps, one with this option, so it bounds by readWait its wait for
 // each open's answer instead.

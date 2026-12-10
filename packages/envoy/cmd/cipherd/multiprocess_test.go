@@ -38,14 +38,14 @@
 
 package main
 
-//ci:reads packages/envoy/internal/cipher/store/migrations/* countMigrations globs ../../internal/cipher/store/migrations/*.up.sql
-
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -65,6 +65,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -483,8 +484,10 @@ func (f *brokerFleet) database(t *testing.T) *pgx.Conn {
 // countRows runs a counting query on the brokers' own database and answers what it counted.
 func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
 	var n int
-	if err := conn.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
+	if err := conn.QueryRow(ctx, query, args...).Scan(&n); err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
 	return n
@@ -547,14 +550,17 @@ func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBrok
 // mustRequest GETs path at addr over a connection of its own and answers the status and the body.
 // A transport per call, never a client's idle keep-alive connection: what a drain is about is
 // whether the listener is still ACCEPTING, which only a connection opened after the signal can
-// show. Its one bound is the test binary's deadline (testwait.Context): a broker the machine's
-// load slows is waited for, and one that never answers fails the row when the test gives up, with
-// the error naming the request. Every caller asserts what the broker ANSWERED, so a request that
-// never reached it at all is the row's failure rather than its observation.
+// show. Its one bound is the test binary's deadline (testwait.GiveUpAt, through callContext): a
+// broker the machine's load slows is waited for, and one that never answers fails the row when
+// the test gives up, with the error naming the request. Every caller asserts what the broker
+// ANSWERED, so a request that never reached it at all is the row's failure rather than its
+// observation.
 func mustRequest(t *testing.T, addr, path string) (int, string) {
 	t.Helper()
 	target := "http://" + addr + path
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, target, nil)
+	ctx, cancel := callContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		t.Fatalf("GET %s: %v", target, err)
 	}
@@ -601,6 +607,47 @@ func describeRefusal(err error) string {
 		return fmt.Sprintf("%d %s", retrieve.Response.StatusCode, retrieve.Body)
 	}
 	return err.Error()
+}
+
+// releaseAnswer is what a broker answered one release of a grant's values: its status and its
+// body, or the error that kept any answer from arriving.
+type releaseAnswer struct {
+	status int
+	body   []byte
+	err    error
+}
+
+// releaseValues is ciphertest.Client's GrantValues for a goroutine of a row's own: POST
+// /v1/grants/{id}/values with the session's proof, on ctx, over a connection of its own to the
+// client's process. It answers what happened rather than failing a test, since only the test's
+// own goroutine may end it, and the release's answer, whatever it is, is what the row reads.
+func releaseValues(ctx context.Context, client *ciphertest.Client, key *ecdsa.PrivateKey, enrollmentID, grantID string) releaseAnswer {
+	target := client.PublicURL + "/v1/grants/" + grantID + "/values"
+	signed, err := proof.Sign(key, enrollmentID, http.MethodPost, target, time.Now())
+	if err != nil {
+		return releaseAnswer{err: err}
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, nil)
+	if err != nil {
+		return releaseAnswer{err: err}
+	}
+	request.Header.Set("Proof", signed)
+	// As ciphertest.NewClient's transport: the connection goes to the client's process whatever
+	// host the public URL names.
+	transport := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, client.Addr)
+		},
+	}
+	defer transport.CloseIdleConnections()
+	resp, err := (&http.Client{Transport: transport}).Do(request)
+	if err != nil {
+		return releaseAnswer{err: err}
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	return releaseAnswer{status: resp.StatusCode, body: body, err: err}
 }
 
 // race runs step against each process of the fleet at the same moment: every goroutine is
@@ -947,10 +994,16 @@ func TestTwoBrokers(t *testing.T) {
 	//
 	// One process, and a database of its own: nothing here is about two pods, and a row that
 	// stops a process must not stop one the rows above share. The request held in flight is a
-	// real refresh blocked where the broker's own code takes a row lock — oauthstore's
-	// RotateRefreshToken opens the rotation with `select … for update` on the redeemed token's
-	// row — so a transaction of the test's own holding that row stops a genuine request inside
-	// the handler, with nothing faked and nothing sleeping in the broker.
+	// real release of a grant's values blocked where the broker's own code takes a row lock —
+	// requests.Machine's auditGrantUsed takes the grant's row `for share` before it records the
+	// use — so a transaction of the test's own holding that row `for update` stops a genuine
+	// request inside the handler, with nothing faked and nothing sleeping in the broker.
+	//
+	// It is a release and not a refresh because of the bound each route works within. POST
+	// /v1/oauth/token works for at most wire.OAuthDeadline, 8 seconds, which is below the old
+	// shutdown budget, so a refresh held past that budget is ended by its own route, with a 500,
+	// before the shutdown has anything left to finish. POST /v1/grants/{id}/values works for at
+	// most wire.ReleaseDeadline, 25 seconds, which outlasts the whole hold.
 	t.Run("6_ADrainingProcessFailsReadinessAndServesOn", func(t *testing.T) {
 		const (
 			// drain is this broker's BROKER_DRAIN_SECONDS, the longest config.Load accepts. Once
@@ -962,15 +1015,26 @@ func TestTwoBrokers(t *testing.T) {
 			// oldShutdownBudget is what main.go's shutdownTimeout was before it became the
 			// write timeout: the figure this row exists to outlive.
 			oldShutdownBudget = 10 * time.Second
-			// holdFor is how long the blocked refresh stays held once the broker has logged that
+			// holdFor is how long the blocked release stays held once the broker has logged that
 			// its shutdown began: past oldShutdownBudget, counted from inside the shutdown, by a
 			// margin no scheduling hiccup closes.
 			holdFor = 12 * time.Second
-			host    = "draining-broker"
+			// releaseMargin is what the row allows the held release beside holdFor: the steps
+			// from its start to the shutdown's beginning, and its commit and answer once the row
+			// lets it go.
+			releaseMargin = 5 * time.Second
+			host          = "draining-broker"
 			// secondSignalEndedTheDrain is the line boot.go's stop logs when a second signal,
 			// and not the drain's clock, ends the drain.
 			secondSignalEndedTheDrain = "broker: a second signal ended the drain early"
 		)
+		// The release's own route must outlast the hold: a route whose bound ends first ends the
+		// held request with a failure of the broker's own before the row lets it go, as
+		// wire.OAuthDeadline ends a refresh held this long with a 500.
+		if holdFor+releaseMargin >= wire.ReleaseDeadline {
+			t.Fatalf("the row holds its release %s into the shutdown, with %s beside that, and POST /v1/grants/{id}/values works for at most %s (wire.ReleaseDeadline); want holdFor and releaseMargin below that bound, which otherwise ends the release before the hold does",
+				holdFor, releaseMargin, wire.ReleaseDeadline)
+		}
 		solo := startSoloBroker(t, binary, drain)
 		// A row that fails before its first SIGTERM leaves that signal to startBroker's cleanup,
 		// which would begin a two-minute drain, past its stopGrace: the broker is killed here, once
@@ -979,33 +1043,41 @@ func TestTwoBrokers(t *testing.T) {
 		machineKey := ciphertest.NewSigningKey(t)
 		authorization := solo.Client.DeviceLogin(t, machineKey, multiprocessPerson, host)
 		credentialID := solo.Client.ApproveMachineLogin(t, multiprocessPerson, authorization.UserCode)
-		token, err := solo.Client.DeviceToken(t, machineKey, authorization)
-		if err != nil {
+		if _, err := solo.Client.DeviceToken(t, machineKey, authorization); err != nil {
 			t.Fatalf("exchange %s's device code: %s", host, describeRefusal(err))
 		}
+		// The grant the held request releases: the machine login's session asks for the secret
+		// its own person owns, which the policy grants at once.
+		enrollmentID, sessionKey := solo.Client.EnrollSession(t, machineKey, credentialID, host+"-session")
+		grantID := solo.Client.RequestAgentSecret(t, sessionKey, enrollmentID, "the draining broker's held release", multiprocessSecret)
 
-		ctx := context.Background()
+		ctx := testwait.Context(t)
 		holder, err := connectToBroker(t, solo.DatabaseURL).Begin(ctx)
 		if err != nil {
-			t.Fatalf("open the transaction that holds the refresh token's row: %v", err)
+			t.Fatalf("open the transaction that holds the grant's row: %v", err)
 		}
-		defer func() { _ = holder.Rollback(ctx) }()
-		// Exactly one row, which is the only one there is to block on: the exchange above minted
-		// this login's single refresh token, and a lock that found none would leave the refresh
-		// below running straight through instead of waiting.
-		locked, err := holder.Exec(ctx, `select 1 from oauth_refresh_tokens
-			where credential_id::text = $1 for update`, credentialID)
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
+			defer cancel()
+			_ = holder.Rollback(cleanup)
+		}()
+		// Exactly one row, which is the only one there is to block on: the ask above made this
+		// session's single grant, and a lock that found none would leave the release below
+		// running straight through instead of waiting.
+		locked, err := holder.Exec(ctx, `select 1 from grants where id=$1 for update`, grantID)
 		if err != nil || locked.RowsAffected() != 1 {
-			t.Fatalf("lock %s's refresh token row: %d rows locked, %v", host, locked.RowsAffected(), err)
+			t.Fatalf("lock grant %s's row: %d rows locked, %v", grantID, locked.RowsAffected(), err)
 		}
 		watch := connectToBroker(t, solo.DatabaseURL)
 
-		refreshed := make(chan tokenAnswer, 1)
-		go func() {
-			rotated, err := solo.Client.Refresh(t, machineKey, token)
-			refreshed <- tokenAnswer{token: rotated, err: err}
-		}()
-		// The refresh is really waiting on that row, not merely sent: without this the row
+		// Sent on a goroutine of its own, which must not end the test: releaseValues answers what
+		// the broker said, or the error that kept it from saying anything, and the row reads that
+		// below. Its context is made here, on the test's own goroutine.
+		releaseCtx := testwait.Context(t)
+		released := make(chan releaseAnswer, 1)
+		releaseSent := time.Now()
+		go func() { released <- releaseValues(releaseCtx, solo.Client, sessionKey, enrollmentID, grantID) }()
+		// The release is really waiting on that row, not merely sent: without this the row
 		// could not say anything was in flight at the signal at all, and a sleep in its place
 		// would say it without knowing it.
 		storetest.AwaitLockWaiters(t, watch, holder, 1)
@@ -1054,23 +1126,27 @@ func TestTwoBrokers(t *testing.T) {
 		// observable the row could have waited on instead.
 		time.Sleep(time.Until(shutdownBegan.Add(holdFor)))
 		if err := holder.Rollback(ctx); err != nil {
-			t.Fatalf("release the refresh token's row: %v", err)
+			t.Fatalf("let go of grant %s's row: %v", grantID, err)
 		}
 
-		answer := testwait.Receive(t, "the refresh held in flight across the drain to be answered", refreshed)
+		answer := testwait.Receive(t, "the release held in flight across the drain to be answered", released)
+		answered := time.Since(releaseSent)
 		if answer.err != nil {
-			t.Fatalf("the refresh held in flight across the drain was answered %s; want the broker to finish it:\n%s",
-				describeRefusal(answer.err), solo.Process.Log())
+			t.Fatalf("the release held in flight across the drain got no answer (%v); want the broker to finish it:\n%s",
+				answer.err, solo.Process.Log())
 		}
-		if answer.token.AccessToken == "" || answer.token.RefreshToken == "" {
-			t.Fatalf("the refresh held in flight answered access token %t, refresh token %t; want both",
-				answer.token.AccessToken != "", answer.token.RefreshToken != "")
+		var release struct {
+			Values map[string]string `json:"values"`
+		}
+		if answer.status != http.StatusOK || json.Unmarshal(answer.body, &release) != nil || release.Values[multiprocessSecret] != multiprocessSecretValue {
+			t.Fatalf("the release held in flight across the drain was answered %d %s; want 200 releasing %s=%s, the broker finishing it:\n%s",
+				answer.status, answer.body, multiprocessSecret, multiprocessSecretValue, solo.Process.Log())
 		}
 		if err := solo.Process.AwaitExit(t); err != nil {
 			t.Fatalf("the broker exited with %v after draining; want 0:\n%s", err, solo.Process.Log())
 		}
-		t.Logf("the broker exited 0 %s after its first SIGTERM and %s after its shutdown began, having finished the refresh it was holding",
-			time.Since(signalled).Round(time.Millisecond), time.Since(shutdownBegan).Round(time.Millisecond))
+		t.Logf("the broker exited 0 %s after its first SIGTERM and %s after its shutdown began, having finished the release it was holding, which it answered %s after it was sent, inside its route's %s",
+			time.Since(signalled).Round(time.Millisecond), time.Since(shutdownBegan).Round(time.Millisecond), answered.Round(time.Millisecond), wire.ReleaseDeadline)
 		// The shutdown's own record says whether it finished that request inside its budget: stop
 		// logs "broker: shutdown" with the error when srv.Shutdown's budget runs out first
 		// (boot.go). The old ten-second budget runs out while the request is still held, and logs
@@ -1460,7 +1536,7 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 	start := func(t *testing.T, name, fixer string) rolloutBroker {
 		t.Helper()
 		process := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
-			"BROKER_EXCHANGE_ACCOUNTS="+rolloutAccounts(fixer), "BROKER_POD_REGISTRARS="+rolloutRegistrars(), "BROKER_DRAIN_SECONDS=0")})
+			"BROKER_EXCHANGE_ACCOUNTS="+rolloutAccounts(fixer), "BROKER_POD_REGISTRARS="+rolloutRegistrars())})
 		return rolloutBroker{name: fmt.Sprintf("%s (%s)", name, process.Addr), fixer: fixer, process: process, client: newLiveBroker(process.Addr, key)}
 	}
 	// exchange is a pod of account exchanging its projected token at broker for a token under
@@ -1522,6 +1598,7 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 			}
 		}
 		for _, broker := range []rolloutBroker{old, twin} {
+			awaitLogCaughtUp(t, broker.process)
 			if took := recordsWith(broker.process.Log(), takeoverWarning, nil); len(took) != 0 {
 				t.Errorf("%s logged that it took a fixed name from its holder, where both processes fix it for the one entry they served: %v",
 					broker.name, took)
@@ -1571,6 +1648,7 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 			t.Errorf("after %s started and served, %s answered a pod of %s, for which its configuration fixes no name, asking for %s, %d %v; want 400 invalid_grant naming the name another identity's",
 				restarted.name, next.name, oldEntryAccount, rolloutSession, status, body)
 		}
+		awaitLogCaughtUp(t, restarted.process)
 		log := restarted.process.Log()
 		if took := recordsWith(log, takeoverWarning, nil); len(took) != 0 {
 			t.Errorf("%s logged that it took a fixed name from its holder: %v", restarted.name, took)
@@ -1609,17 +1687,14 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 					after, rolloutSession, holder, fixed, want)
 			}
 		}
-		// requireTakes waits for broker to have logged want takes in all, then fails unless it
-		// logged exactly that many and the last moved the name from from to to. A take is logged
-		// before the exchange is answered, so the wait is only for the log's copy out of the
-		// child; and because every take a process logs is counted here, a take logged where none
-		// was expected shows up at the next count.
+		// requireTakes fails unless broker has logged exactly want takes in all, the last moving
+		// the name from from to to. It counts once broker's log has caught up (awaitLogCaughtUp),
+		// so a count that must not have grown still reads every take logged so far, and a take
+		// logged where none was expected shows up at this count.
 		requireTakes := func(broker rolloutBroker, want int, from, to string) {
 			t.Helper()
-			took := testwait.Until(t, fmt.Sprintf("%s to have logged %d takeovers", broker.name, want), func() ([]map[string]any, bool) {
-				took := recordsWith(broker.process.Log(), takeoverWarning, nil)
-				return took, len(took) >= want
-			})
+			awaitLogCaughtUp(t, broker.process)
+			took := recordsWith(broker.process.Log(), takeoverWarning, nil)
 			if len(took) != want || want > 0 &&
 				!carries(took[want-1], map[string]any{"from": from, "to": to}) {
 				t.Fatalf("%s logged %d takeovers %v; want %d, the last from %s to %s", broker.name, len(took), took, want, from, to)

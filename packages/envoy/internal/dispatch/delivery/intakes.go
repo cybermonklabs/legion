@@ -6,17 +6,22 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The names StartIntakes asks connect for, one per intake, so the NATS server's connection
-// listings tell each intake's connection from Dispatch's publisher and from every listener.
+// listings tell each intake's connection from Dispatch's publisher and from every listener: the
+// two intakes' with the GitHub App key, and the CI record watch's alone without it.
 const (
-	intakeConnectionName    = "dispatch-intake"
-	jobIntakeConnectionName = "dispatch-job-intake"
+	intakeConnectionName        = "dispatch-intake"
+	jobIntakeConnectionName     = "dispatch-job-intake"
+	ciRecordWatchConnectionName = "dispatch-ci-record-watch"
 )
 
 // IntakeWriteDeadline is the write deadline of every NATS connection of an intake's client
@@ -47,8 +52,6 @@ const (
 // 5 s is not one that is merely slow.
 const IntakeWriteDeadline = 5 * time.Second
 
-// IntakeLeases is the lease-pool reservation of each intake's callers (ReserveIntakeLeases),
-// which StartIntakes hands the intake it was taken for.
 type IntakeLeases struct {
 	events DurableLeases
 	jobs   DurableLeases
@@ -78,11 +81,6 @@ func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
 	return IntakeLeases{events: events, jobs: jobs}, nil
 }
 
-// ReserveDurableLeases reserves one held durable's three callers of the lease pool - its consumer
-// lease, its hold's statements and its hold's renewal, as ReserveIntakeLeases says - at once
-// (store.LeaseCallers.ForAll), and returns the lease pool they all take their connections from.
-// ReserveIntakeLeases reserves the intakes' two durables through it, and a held durable outside
-// this package (NewHeldDurable) its own.
 func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableLeases, error) {
 	leases, err := callers.ForAll(consumerLease(durable), intakeHoldName(durable), intakeHoldName(durable)+" renewal")
 	if err != nil {
@@ -94,10 +92,20 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // StartIntakes runs Intake and JobIntake until ctx is cancelled, each on a bus client of its own
 // that connect opens under the name it is given (dispatch-intake, dispatch-job-intake). It connects
 // both before it returns, and returns the error of a connect that fails with neither intake
-// started. Without the GitHub App neither intake reads anything, so neither connects. broker is the
-// server's event broker, through which Intake appends issue.deployed (RecordDeployedEvents).
-// pushes is what Intake hands a push of a branch to (PushImports): in the server, the
-// architecture importer, which imports nothing without the App either. nil hands pushes nowhere.
+// started. broker is the server's event broker, through which Intake appends issue.deployed
+// (RecordDeployedEvents). pushes is what Intake hands a push of a branch to (PushImports): in the
+// server, the architecture importer, which imports nothing without the App either. nil hands
+// pushes nowhere.
+//
+// Without the GitHub App neither intake reads anything, so neither connects. The CI record's
+// writes still change the check states, and with no intake no settlement of a pull request's
+// checks marks them (handleChecksEnvelope), so where connect and pool are given it opens one
+// connection (dispatch-ci-record-watch) and runs the CI record watch alone, marking every write
+// that can change a state (recordWatch, markAll), under a hold of its own (ciRecordWatchHoldName)
+// taken on the delivery intake's reservation of the lease pool, which no intake of this process
+// uses then; so it adds no connection to the lease pool, makes no call to GitHub, and never keeps
+// a process with the App key from the delivery durable's hold. With no connect or no pool it opens
+// nothing, and its stop returns at once.
 //
 // leases is each intake's reservation of the lease pool (ReserveIntakeLeases), taken by the
 // caller while it wires itself rather than here, so that a configuration these intakes are idle
@@ -108,7 +116,9 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // so no message and no timer reads the row. A nil settingsWake reads it once.
 //
 // attributor is the Attributor of the rename pairs the process read at boot. Intake attributes
-// each pull request and keys its head row with it.
+// each pull request and keys its head row with it, and reads each completed CI-results run with a
+// reader of CI-results runs (NewCIResults) on pool, github, the intake's App client, and those
+// pairs.
 //
 // The returned stop, called once ctx is cancelled, waits for both intakes' Runs and the cache's,
 // closes both clients, then waits for a hand-back finalizer each Run left behind. A Run can return
@@ -134,17 +144,32 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // every envoy-dispatch process one delivers from each durable at a time -- and so that neither
 // intake's take-over can block the other's, which one lease over both durables did (the
 // measurement is on consumerLease).
-func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor) (stop func(), err error) {
-	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor)
+//
+// windowRepos is the merge window's repositories (DISPATCH_MERGE_WINDOW_REPOS), whose envelopes
+// the event intake also records for the window (RecordWindowEnvelope); empty records none.
+// cancels is the merge-group cancel's entries (DISPATCH_MERGE_GROUP_CANCELS), each a repository
+// and a workflow file, whose repositories' merge group events the event intake records for the
+// cancel before it acknowledges each (cancel.RecordEvent); empty records none. Either list alone
+// has the intake take its repositories' merge group events.
+func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, cancels []cancel.Entry) (stop func(), err error) {
+	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, cancels)
 }
 
 // startIntakes is StartIntakes with both intakes, and the settings cache they route by, timed by
-// tuning and logging to its logger (intakeTuning.log): production's values from StartIntakes, or a
-// test's.
-func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor) (stop func(), err error) {
+// tuning, logging to its logger (intakeTuning.log), hooked where it hooks a step, and both
+// intakes' own deadlines and the cache's retry on its clock (intakeTuning.clock, which
+// newHeldDurable gives each intake as heldDurable.clock and newSettingsCache the cache as
+// SettingsCache.clock): production's tuning (newIntakeTuning), on clock.Real, from StartIntakes, or
+// a test's tuning, whose clock may be a clocktest.Fake, on which the intakes' stops, handlers, job
+// reads and page retries, and the cache's retry of a read that failed, end only where the test
+// moves it.
+func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, cancels []cancel.Entry) (stop func(), err error) {
 	if github == nil {
-		tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
-		return func() {}, nil
+		if connect == nil || pool == nil {
+			tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
+			return func() {}, nil
+		}
+		return startRecordWatchOnly(ctx, tuning, connect, pool, leases, attributor)
 	}
 	intakeClient, err := connect(intakeConnectionName)
 	if err != nil {
@@ -155,16 +180,41 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 		intakeClient.Close()
 		return nil, fmt.Errorf("connect the job intake: %w", err)
 	}
-	settings := newSettingsCache(pool, settingsWake, tuning.log)
+	settings := newSettingsCache(pool, settingsWake, tuning)
 	intake := newIntake(tuning, intakeClient, pool, leases.events, github, broker, settings, attributor)
 	intake.pushes = pushes
-	job := newJobIntake(tuning, jobClient, pool, leases.jobs, github, realJobClock{}, settings)
+	intake.windowRepos = windowRepos
+	intake.cancels = cancels
+	job := newJobIntake(tuning, jobClient, pool, leases.jobs, github, tuning.clock, settings)
 	var running sync.WaitGroup
 	running.Go(func() { settings.Run(ctx) })
 	running.Go(func() { intake.Run(ctx) })
 	running.Go(func() { job.Run(ctx) })
 	return sync.OnceFunc(func() {
 		stopIntakes(&running, &intake.heldDurable, &job.heldDurable)
+	}), nil
+}
+
+// startRecordWatchOnly is StartIntakes without the GitHub App key: it connects the CI record
+// watch's client (ciRecordWatchConnectionName) and runs the watch alone, marking every write that
+// can change a state (markAll), under its own hold on leases' delivery reservation
+// (watchOnlyRecords), until ctx ends. Its stop waits for the watch to stop and release its hold
+// through the still-open pool, then closes the client.
+func startRecordWatchOnly(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, attributor *Attributor) (stop func(), err error) {
+	client, err := connect(ciRecordWatchConnectionName)
+	if err != nil {
+		return nil, fmt.Errorf("connect the CI record watch: %w", err)
+	}
+	tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle; the CI record watch runs alone")
+	watch := &watchOnlyRecords{
+		watch:  &recordWatch{nats: client, pool: pool, renames: attributor.renames, markAll: true, tuning: tuning},
+		leases: leases.events, holder: uuid.New(), throttle: &bindThrottle{},
+	}
+	var running sync.WaitGroup
+	running.Go(func() { watch.run(ctx) })
+	return sync.OnceFunc(func() {
+		running.Wait()
+		client.Close()
 	}), nil
 }
 

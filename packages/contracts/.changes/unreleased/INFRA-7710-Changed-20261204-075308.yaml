@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Every entry of the package's `exports` answers the `browser` condition with its TypeScript
+  source, as `bun` and `types` already do, so a browser bundler such as Vite resolves each
+  subpath through the manifest, with no alias and no built `dist/`. The `default` condition
+  still names `dist/`, which Node reads.
+time: 2026-12-04T07:53:08Z
+custom:
+    Issue: INFRA-7710

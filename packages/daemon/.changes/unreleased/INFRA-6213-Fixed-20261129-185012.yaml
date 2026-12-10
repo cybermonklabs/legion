@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The worker image's build fails when the image lacks the legion profile's `agent/agent.db`, or
+    holds it empty. The image's last verification step checks it after `legion probe-image`, whose
+    Oh My Pi run creates it. The image must keep that file while Oh My Pi holds its create race on
+    it: 18 failures in 300 starts in a fresh home, and 0 in 300 when the file exists.
+time: 2026-11-29T18:50:12Z
+custom:
+    Issue: INFRA-6213

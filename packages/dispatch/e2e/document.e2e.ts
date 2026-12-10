@@ -1,3 +1,4 @@
+/** @stack real collaboration, uploads, marks, and the live connection dot */
 import {
   createProject,
   createProjectDocument,

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
-import { clockProjectNames, type Listing, rowsOfListing } from "../configurations";
+import { busProjectNames, clockProjectNames, type Listing, rowsOfListing } from "../configurations";
 import {
   type Exemption,
   exemptions,
@@ -21,26 +21,35 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // All four listings are read-only subprocesses, so they start here rather than in the test that
 // awaits them: the second, third and fourth collect while the first does, and the two scans
 // below run while all four do, which is most of this file's cost. All four are needed. The
-// default run ignores every `*.multiprocess.e2e.ts`; the two-process run takes those and ignores
-// `signin.multiprocess.e2e.ts`; and only DISPATCH_E2E_SIGNIN=oidc with DISPATCH_E2E_PROCESSES=2
-// lists that last spec, whose servers sign people in through the dev OIDC issuer alone
-// (e2e/playwright.config.ts's project lists, e2e/harness-signin.ts:20-40). The fourth names the
-// three wall-clock projects (`clockProjectNames`, e2e/configurations.ts): they carry
-// `default: false` since dispatch://INFRA-1280, so a listing that names no project holds no row
-// of theirs, and `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts` and
-// `nested-directive.e2e.ts` - 51 rows in this head's wall-clock listing - reach the union below
-// from it alone.
+// default run ignores every `*.multiprocess.e2e.ts`; the two-process run takes those, ignores
+// `signin.multiprocess.e2e.ts`, and takes `two-builds.multiprocess.e2e.ts` only where it names a
+// build B of its own, which this one does; and only DISPATCH_E2E_SIGNIN=oidc with
+// DISPATCH_E2E_PROCESSES=2 lists that sign-in spec, whose servers sign people in through the dev
+// OIDC issuer alone (e2e/playwright.config.ts's project lists, e2e/harness-signin.ts:20-40).
+// The fourth names the
+// three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and the bus project
+// (`busProjectNames`, the same module): they carry `default: false`. A listing that names no
+// project holds none of their rows, so only this listing adds the wall-clock and bus rows to
+// the union below.
 //
-// Each listing names its own DISPATCH_E2E_PROCESSES and DISPATCH_E2E_SIGNIN and never the
-// ambient ones, so this file reads the same suite wherever it runs. That is also what lets the
-// fourth be taken unconditionally: it names no process count, so it is a one-process run, and
-// two-process mode - whose project list declares the multiprocess project alone - would refuse
-// it. Measured at this head, that listing under DISPATCH_E2E_PROCESSES=2 exits 1 with
-// `Error: Project(s) "chromium-alone", "firefox-alone", "webkit-alone" not found. Available
-// projects: "chromium"`.
+// Each listing names its own DISPATCH_E2E_PROCESSES, DISPATCH_E2E_SIGNIN and
+// DISPATCH_E2E_WEB_DIST_B and never the ambient ones, so this file reads the same suite wherever it
+// runs. That is also what lets the fourth be taken unconditionally: it names no process count, so
+// it is a one-process run, and two-process mode - whose project list declares the multiprocess
+// project alone - would refuse it. Measured at this head, that listing under
+// DISPATCH_E2E_PROCESSES=2 exits 1 with `Error: Project(s) "chromium-alone", "firefox-alone",
+// "webkit-alone", "chromium-bus" not found. Available projects: "chromium"`.
+//
+// The B the two-process listing names is A's own dist, as a path from packages/envoy, which is how
+// e2e/harness-processes.ts's `webDistOf` reads it. A listing reads no dist, so any path would list
+// the two-builds spec, but e2e/cross-build.multiprocess.e2e.ts refuses, as it loads, a B dist other
+// than A's with no B binary beside it.
 const defaultListing = retained(listing(import.meta.url, "e2e/playwright.config.ts", {}));
 const multiprocessListing = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", { DISPATCH_E2E_PROCESSES: "2" })
+  listing(import.meta.url, "e2e/playwright.config.ts", {
+    DISPATCH_E2E_PROCESSES: "2",
+    DISPATCH_E2E_WEB_DIST_B: "../dispatch/web/dist",
+  })
 );
 const signInListing = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {
@@ -49,7 +58,12 @@ const signInListing = retained(
   })
 );
 const clockListing = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(clockProjectNames))
+  listing(
+    import.meta.url,
+    "e2e/playwright.config.ts",
+    {},
+    projectArguments([...clockProjectNames, ...busProjectNames])
+  )
 );
 
 const scannedFiles = specFiles(e2eDirectory);
@@ -151,9 +165,9 @@ test(
     // above assert, so the line is there only when all three rules held in this run.
     if (realUnexplained.length === 0 && realStale.length === 0) {
       console.log(
-        "no-browser rows: read the default, DISPATCH_E2E_PROCESSES=2, DISPATCH_E2E_SIGNIN=oidc " +
-          "DISPATCH_E2E_PROCESSES=2 and wall-clock-project listings " +
-          `(${plainFiles.length}, ${multiprocessFiles.length}, ${signInFiles.length} and ` +
+        "no-browser rows: read the default, DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WEB_DIST_B, " +
+          "DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 and wall-clock- and bus-project " +
+          `listings (${plainFiles.length}, ${multiprocessFiles.length}, ${signInFiles.length} and ` +
           `${clockFiles.length} files, ${listed.length} together); scanned ` +
           `${scannedFiles.length} files and ${realRows.length} rows; found no unexplained ` +
           "no-browser row and no stale exemption."
@@ -506,7 +520,7 @@ test("a row is read whatever the test that declares it is called", () => {
   ]);
 });
 
-// What taking the package's `tsconfig.json` whole is worth, which no other control measures:
+// What taking the e2e program's `tsconfig.json` whole is worth, which no other control measures:
 // each of these two is read wrong under a picked set that leaves out the option it needs. The
 // first row's callback is imported from a `.tsx` module, which resolves only with `jsx` among
 // the options — without it the import is refused (TS6142) and the row is read with no

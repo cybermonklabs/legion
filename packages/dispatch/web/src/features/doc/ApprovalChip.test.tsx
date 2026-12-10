@@ -5,18 +5,23 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import { answerArtifactReviews } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath, parseIssuePath } from "../refs/routes";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
+import { SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { ApprovalChip } from "./ApprovalChip";
+import { writesOf } from "../writes/write-store";
+import { ApprovalChip, type ApprovalChipProps } from "./ApprovalChip";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -24,7 +29,11 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-function artifact(approval: ArtifactApproval | undefined): Artifact {
+/** An approval as a case writes it for `artifact`, which gives it `carries_version` null: the
+ *  latest review of no document these cases draw is a carry. */
+type UncarriedApproval = Omit<ArtifactApproval, "carries_version">;
+
+function artifact(approval: UncarriedApproval | undefined): Artifact {
   return {
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
@@ -38,17 +47,27 @@ function artifact(approval: ArtifactApproval | undefined): Artifact {
     session_id: null,
     slug: "design-notes",
     versions: [],
-    ...(approval === undefined ? {} : { approval }),
+    ...(approval === undefined ? {} : { approval: { ...approval, carries_version: null } }),
   };
 }
 
-function renderChip(target: Artifact, variant?: "header" | "list", onReviewed?: () => void) {
+function renderChip(
+  target: Artifact,
+  variant?: "header" | "list",
+  {
+    page = false,
+    ...options
+  }: Pick<ApprovalChipProps, "onReviewed"> & {
+    page?: boolean;
+  } = {}
+) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  const chip = <ApprovalChip artifact={target} variant={variant} {...options} />;
   return render(
     <QueryClientProvider client={queryClient}>
-      <ApprovalChip artifact={target} onReviewed={onReviewed} variant={variant} />
+      {page ? <NoTooltips>{chip}</NoTooltips> : chip}
     </QueryClientProvider>
   );
 }
@@ -74,7 +93,7 @@ test("renders nothing for a draft document in every variant", () => {
 });
 
 test("renders each approval state's label", () => {
-  const cases: Array<[ArtifactApproval, string]> = [
+  const cases: Array<[UncarriedApproval, string]> = [
     [{ latest_version: 3, state: "awaiting" }, "Awaiting approval"],
     [{ latest_version: 3, state: "approved", version: 3 }, "Approved v3"],
     [{ latest_version: 3, state: "changes_requested", version: 2 }, "Changes requested"],
@@ -147,6 +166,20 @@ test("the longest awaiting label is the chip's whole text, with no title standin
   }
 });
 
+test("the issue page names the latest version in a stale chip's label without a title", () => {
+  const view = renderChip(artifact({ latest_version: 4, state: "stale", version: 3 }), "list", {
+    page: true,
+  });
+  try {
+    const label = "Approved v3 · latest v4";
+    const chip = screen.getByRole("button", { name: label });
+    expect(chip.textContent).toBe(label);
+    expect(chip).not.toHaveAttribute("title");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the header hides Approve for a current approval but offers Request changes", () => {
   const view = renderChip(artifact({ latest_version: 3, state: "approved", version: 3 }), "header");
   try {
@@ -168,10 +201,11 @@ test("the header's Approve reads the latest version for a stale approval", () =>
 
 test("clicking Approve posts an approved review and refreshes the issue and inbox", async () => {
   const user = userEvent.setup();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockResolvedValue({
+  const createArtifactReview = answerArtifactReviews().mockResolvedValue({
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -196,6 +230,49 @@ test("clicking Approve posts an approved review and refreshes the issue and inbo
   }
 });
 
+// While a review the reader sent is out, the controls that would send another are held
+// (`held-press.ts`), never `disabled`, on every surface: a `disabled` control drops the focus the
+// reader's press left on it to the page's body, and the Inbox's reading column then loses the
+// place it hands that focus on from. Approve keeps the focus and sends nothing more, and Request
+// changes is held beside it. In the Request changes dialog, the reason box, Cancel and the
+// dialog's own Request changes are held while the change request is out.
+test("while its review is out, Approve, Request changes and the change request dialog's controls are held, never disabled", async () => {
+  const user = userEvent.setup();
+  const written = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
+  const approving = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  try {
+    const approve = screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement;
+    await pressHeld(user, approve, {
+      name: "Approve",
+      sent: () => createArtifactReview.mock.calls.length,
+    });
+    const requestChanges = screen.getByRole("button", { name: "Request changes" });
+    expect(heldNotDisabled(requestChanges as HTMLButtonElement, "Request changes")).toBe(true);
+  } finally {
+    approving.unmount();
+  }
+  const changing = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  try {
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+    const box = dialog.getByLabelText("Reason") as HTMLTextAreaElement;
+    await user.click(box);
+    await user.paste("Needs another pass");
+    await pressHeld(user, dialog.getByRole("button", { name: "Request changes" }), {
+      name: "the dialog's Request changes",
+      sent: () => createArtifactReview.mock.calls.length - 1,
+    });
+    expect(heldNotDisabled(box, "the reason box")).toBe(true);
+    const cancel = dialog.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    expect(heldNotDisabled(cancel, "Cancel")).toBe(true);
+  } finally {
+    written.reject(new Error("the connection dropped"));
+    createArtifactReview.mockRestore();
+    changing.unmount();
+  }
+});
+
 // The reviewer's case, and why a press made anew never reaches a stopped press: Approve goes late
 // and the reader stops it, a change request lands, and the reader approves again. The second
 // Approve is a second action, not the first one made again - a press sent under the stopped
@@ -205,7 +282,7 @@ test("clicking Approve posts an approved review and refreshes the issue and inbo
 test("approving again after a stopped approval and a change request goes under its own key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
+  const createArtifactReview = answerArtifactReviews().mockRejectedValue(
     new NetworkError("/api/v1/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({
@@ -233,6 +310,7 @@ test("approving again after a stopped approval and a change request goes under i
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -280,7 +358,7 @@ test("approving again after a stopped approval and a change request goes under i
 test("a change request the reader stopped says it may have been made, not that it failed", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
+  const createArtifactReview = answerArtifactReviews().mockRejectedValue(
     new NetworkError("/api/v1/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({
@@ -314,10 +392,11 @@ test("a change request the reader stopped says it may have been made, not that i
 
 test("Request changes requires a reason before it can submit, then posts it", async () => {
   const user = userEvent.setup();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockResolvedValue({
+  const createArtifactReview = answerArtifactReviews().mockResolvedValue({
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -332,11 +411,11 @@ test("Request changes requires a reason before it can submit, then posts it", as
     await user.click(screen.getByRole("button", { name: "Request changes" }));
     const dialog = screen.getByRole("dialog", { name: "Request changes" });
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
-    expect(submit.hasAttribute("disabled")).toBe(true);
+    expect(submit.getAttribute("aria-disabled")).toBe("true");
 
     await user.click(within(dialog).getByLabelText("Reason"));
     await user.paste("Needs another pass");
-    expect(submit).not.toHaveAttribute("disabled");
+    expect(submit).not.toHaveAttribute("aria-disabled");
 
     await user.click(submit);
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
@@ -354,13 +433,49 @@ test("Request changes requires a reason before it can submit, then posts it", as
   }
 });
 
+// An empty reason refuses the submit rather than greying it out: it stays in the tab order,
+// sends nothing, and the line under it - which is also its description - says what is missing.
+test("Request changes refused by an empty reason keeps focus, sends nothing and says why", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = answerArtifactReviews().mockResolvedValue({
+    actor: { id: "alice", kind: "user" },
+    artifact_id: "artifact-1",
+    ask_id: null,
+    carries_version: null,
+    content_sha256: null,
+    content_sha256_source: null,
+    created_at: "2026-09-11T00:00:00Z",
+    id: "review-1",
+    kind: "person",
+    reason: "Needs another pass",
+    state: "changes_requested",
+    version: 3,
+  });
+  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  try {
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    const submit = within(dialog).getByRole("button", { name: "Request changes" });
+    act(() => submit.focus());
+    await user.click(submit);
+
+    expect(createArtifactReview).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(submit);
+    const describedBy = submit.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(describedBy)?.textContent).toBe("Say what needs to change.");
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
 // A reason Dispatch refuses for its length is refused the same way every time, and the server's
 // words name the block and the bound: the dialog shows them in place of wording of its own.
 test("a refused reason shows the server's message", async () => {
   const user = userEvent.setup();
   const refusal =
     "reason block 1 (paragraph) is 1 characters over the 32000-character block limit (32001/32000)";
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
+  const createArtifactReview = answerArtifactReviews().mockRejectedValue(
     new ApiError(400, { code: "CAP_EXCEEDED", error: refusal })
   );
   const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
@@ -383,7 +498,7 @@ test("a refused reason shows the server's message", async () => {
 // open of the dialog rather than a second review of the reason already sent.
 test("a change request made with its answer lost closes the dialog, refuses nothing and reads again", async () => {
   const user = userEvent.setup();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
+  const createArtifactReview = answerArtifactReviews().mockRejectedValue(
     new ApiError(409, { code: "KEY_COMMITTED", error: "made; the answer was lost" })
   );
   const queryClient = new QueryClient({
@@ -419,9 +534,7 @@ test("a change request made with its answer lost closes the dialog, refuses noth
 
 test("an approval refused for the form of The Spec shows the refusal under the actions", async () => {
   const user = userEvent.setup();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
-    specFormRefusal()
-  );
+  const createArtifactReview = answerArtifactReviews().mockRejectedValue(specFormRefusal());
   const view = renderChip(artifact({ latest_version: 12, state: "awaiting" }), "header");
   try {
     await user.click(screen.getByRole("button", { name: "Approve" }));
@@ -443,9 +556,7 @@ test("an approval refused for the form of The Spec shows the refusal under the a
 // Dispatch wrote for the author, and with no alert of its own before the person submits.
 test("Request changes after a form refusal opens with Dispatch's reason and no alert", async () => {
   const user = userEvent.setup();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
-    specFormRefusal()
-  );
+  const createArtifactReview = answerArtifactReviews().mockRejectedValue(specFormRefusal());
   const view = renderChip(artifact({ latest_version: 12, state: "awaiting" }), "header");
   try {
     await user.click(screen.getByRole("button", { name: "Approve" }));
@@ -470,9 +581,7 @@ test("Request changes after a form refusal opens with Dispatch's reason and no a
 // findings are of the version that Dispatch read.
 test("a form refusal of Approve survives a redraw of the header, for the version it judged", async () => {
   const user = userEvent.setup();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
-    specFormRefusal()
-  );
+  const createArtifactReview = answerArtifactReviews().mockRejectedValue(specFormRefusal());
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -515,7 +624,7 @@ test("a form refusal of Approve survives a redraw of the header, for the version
 test("a header drawn again while its Approve is out takes the focus when Dispatch refuses it", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<ArtifactReview>();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(refused.promise);
+  const createArtifactReview = answerArtifactReviews().mockReturnValue(refused.promise);
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -548,7 +657,7 @@ test("a header drawn again while its Approve is out takes the focus when Dispatc
 // 403, since a 5xx is tried again under its key and never reaches the dialog.
 test("a request for changes refused after a form refusal shows the dialog's own alert", async () => {
   const user = userEvent.setup();
-  const createArtifactReview = spyOn(api, "createArtifactReview")
+  const createArtifactReview = answerArtifactReviews()
     .mockRejectedValueOnce(specFormRefusal())
     .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not a reviewer" }));
   const view = renderChip(artifact({ latest_version: 12, state: "awaiting" }), "header");
@@ -584,12 +693,13 @@ test("a request for changes refused after a form refusal shows the dialog's own 
 
 test("a request for changes the server records takes the form refusal away", async () => {
   const user = userEvent.setup();
-  const createArtifactReview = spyOn(api, "createArtifactReview")
+  const createArtifactReview = answerArtifactReviews()
     .mockRejectedValueOnce(specFormRefusal())
     .mockResolvedValueOnce({
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -625,7 +735,7 @@ test("a request for changes the server records takes the form refusal away", asy
 // reason leaves no refusal of the first press under the actions.
 test("a second approval takes the earlier form refusal away", async () => {
   const user = userEvent.setup();
-  const createArtifactReview = spyOn(api, "createArtifactReview")
+  const createArtifactReview = answerArtifactReviews()
     .mockRejectedValueOnce(specFormRefusal())
     .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not a reviewer" }));
   const view = renderChip(artifact({ latest_version: 12, state: "awaiting" }), "header");
@@ -664,7 +774,7 @@ function renderChipInShell(target: Artifact) {
 // corner's, with Retry, as before.
 test("a form refusal of Approve is the header's alone, and any other refusal stays in the corner", async () => {
   const user = userEvent.setup();
-  const createArtifactReview = spyOn(api, "createArtifactReview")
+  const createArtifactReview = answerArtifactReviews()
     .mockRejectedValueOnce(specFormRefusal())
     .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not a reviewer" }));
   const view = renderChipInShell(artifact({ latest_version: 12, state: "awaiting" }));
@@ -698,7 +808,7 @@ test("a form refusal of Approve is the header's alone, and any other refusal sta
 test("Approve keeps the focus while its write is out", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<never>();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(answer.promise);
+  const createArtifactReview = answerArtifactReviews().mockReturnValue(answer.promise);
   const view = renderChip(artifact({ latest_version: 12, state: "awaiting" }), "header");
   try {
     const approve = screen.getByRole("button", { name: "Approve" });
@@ -722,6 +832,7 @@ test("clicking the chip opens a popover listing every review", async () => {
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-10T00:00:00Z",
@@ -735,6 +846,7 @@ test("clicking the chip opens a popover listing every review", async () => {
       actor: { id: "bob", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -770,10 +882,11 @@ test("clicking the chip opens a popover listing every review", async () => {
 // that the reader reviewed it here, so it can move on to the next item.
 test("a review the server records tells the host, once, that the document was reviewed", async () => {
   const user = userEvent.setup();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockResolvedValue({
+  const createArtifactReview = answerArtifactReviews().mockResolvedValue({
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -784,8 +897,10 @@ test("a review the server records tells the host, once, that the document was re
     version: 3,
   });
   let reviewed = 0;
-  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header", () => {
-    reviewed += 1;
+  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header", {
+    onReviewed: () => {
+      reviewed += 1;
+    },
   });
   try {
     expect(reviewed).toBe(0);
@@ -846,7 +961,7 @@ test("a change request refused on one document posts none of its reason on the d
     ref_key: "CORE-1/release-notes",
     slug: "release-notes",
   };
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
+  const createArtifactReview = answerArtifactReviews().mockRejectedValue(
     new ApiError(403, { code: "FORBIDDEN", error: "not a reviewer of CORE-1" })
   );
   const queryClient = new QueryClient({
@@ -880,6 +995,7 @@ test("a change request refused on one document posts none of its reason on the d
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-2",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -905,5 +1021,754 @@ test("a change request refused on one document posts none of its reason on the d
   } finally {
     createArtifactReview.mockRestore();
     view.unmount();
+  }
+});
+
+const S2_REVIEW =
+  "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the review is made once.";
+const S3_REVIEW =
+  "Dispatch has not confirmed your review: it may have been made. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be made twice.";
+const S4_REVIEW =
+  "Not sent: this page was closed before your review went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be made twice.";
+
+const droppedReview = () =>
+  new NetworkError("/api/v1/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"));
+
+const approvedReview: ArtifactReview = {
+  actor: { id: "alice", kind: "user" },
+  artifact_id: "artifact-1",
+  ask_id: null,
+  carries_version: null,
+  content_sha256: null,
+  content_sha256_source: null,
+  created_at: "2026-09-11T00:00:00Z",
+  id: "review-1",
+  kind: "person",
+  reason: null,
+  state: "approved",
+  version: 3,
+};
+
+// Past SEND_DEADLINE_MS, the chip shows S2 with Stop trying and no Retry, leaving that state once
+// the review lands. The Request changes dialog's own S2 is the next row's.
+test("unknown outcome: past SEND_DEADLINE_MS the review chip shows Still sending with Stop trying and no Retry, and leaves it when the review lands", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  let landing:
+    | { promise: Promise<ArtifactReview>; resolve: (value: ArtifactReview) => void }
+    | undefined;
+  const createArtifactReview = answerArtifactReviews().mockImplementation(() => {
+    if (landing === undefined) return Promise.reject(droppedReview());
+    return landing.promise;
+  });
+  const queryClient = signedInClient();
+  let reviewed = 0;
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <ApprovalChip
+        artifact={artifact({ latest_version: 3, state: "awaiting" })}
+        onReviewed={() => {
+          reviewed += 1;
+        }}
+        variant="header"
+      />
+    </QueryClientProvider>
+  );
+
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+
+    // Before SEND_DEADLINE_MS the chip shows neither S2 nor Stop trying nor Retry.
+    await tick(SEND_DEADLINE_MS - 1_000);
+    expect(screen.queryByText(S2_REVIEW)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop trying" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+
+    // Past SEND_DEADLINE_MS: S2 in a status region with Stop trying and no Retry.
+    await tick(1_000);
+    expect(screen.getByRole("status").textContent).toBe(S2_REVIEW);
+    expect(screen.getByRole("button", { name: "Stop trying" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+
+    // Once the review lands, the chip leaves S2 and notifies its host.
+    landing = Promise.withResolvers<ArtifactReview>();
+    await tick(30_000);
+    await act(async () => {
+      landing?.resolve(approvedReview);
+    });
+    await waitFor(() => expect(reviewed).toBe(1));
+    expect(screen.queryByText(S2_REVIEW)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop trying" })).not.toBeInTheDocument();
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    realClock();
+  }
+});
+
+// While the Request changes dialog is open past SEND_DEADLINE_MS, S2 and Stop trying show inside
+// the dialog (reachable inside its focus trap), and stopping shows S3 with "Request changes sends
+// a new review." and no Retry.
+test("unknown outcome: Request changes dialog shows Still sending with Stop trying inside the dialog and stops to S3 without Retry", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const firstAttempt = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = answerArtifactReviews().mockImplementation(
+    () => firstAttempt.promise
+  );
+  const queryClient = signedInClient();
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <ApprovalChip
+        artifact={artifact({ latest_version: 3, state: "awaiting" })}
+        variant="header"
+      />
+    </QueryClientProvider>
+  );
+
+  try {
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    await user.click(within(dialog).getByLabelText("Reason"));
+    await user.paste("Needs another pass");
+    await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+
+    await tick(SEND_DEADLINE_MS);
+    // Shown once, inside the dialog, with Stop trying and no Retry.
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(within(dialog).getByRole("status").textContent).toBe(S2_REVIEW);
+    const stop = within(dialog).getByRole("button", { name: "Stop trying" });
+    expect(within(dialog).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+
+    await user.click(stop);
+    await act(async () => {
+      firstAttempt.reject(droppedReview());
+    });
+    await tick(0);
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      "Dispatch has not confirmed your review: it may have been made. Request changes sends a new review."
+    );
+    expect(within(dialog).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    realClock();
+  }
+});
+
+// After Stop trying on Approve, the chip shows S3, and Retry sends under the original
+// Idempotency-Key and lands the review.
+test("unknown outcome: after Stop trying on Approve the chip shows S3 and Retry keeps the original Idempotency-Key", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const firstAttempt = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = answerArtifactReviews().mockImplementation(
+    () => firstAttempt.promise
+  );
+  const queryClient = signedInClient();
+  let reviewed = 0;
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <ApprovalChip
+        artifact={artifact({ latest_version: 3, state: "awaiting" })}
+        onReviewed={() => {
+          reviewed += 1;
+        }}
+        variant="header"
+      />
+    </QueryClientProvider>
+  );
+
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    const originalKey = createArtifactReview.mock.calls[0]?.[2].key;
+    expect(originalKey).toBeTruthy();
+
+    await tick(SEND_DEADLINE_MS);
+    await user.click(screen.getByRole("button", { name: "Stop trying" }));
+    expect(screen.getByRole("button", { name: "Stopping…" })).toBeInTheDocument();
+    await act(async () => {
+      firstAttempt.reject(droppedReview());
+    });
+    await tick(0);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(S3_REVIEW);
+    expect(screen.queryByText(S2_REVIEW)).not.toBeInTheDocument();
+
+    const callsBeforeRetry = createArtifactReview.mock.calls.length;
+    const retried = Promise.withResolvers<ArtifactReview>();
+    createArtifactReview.mockImplementation(() => retried.promise);
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(createArtifactReview.mock.calls.length).toBe(callsBeforeRetry + 1));
+    expect(createArtifactReview.mock.calls.at(-1)?.[2].key).toBe(originalKey);
+    await act(async () => {
+      retried.resolve(approvedReview);
+    });
+    await waitFor(() => expect(reviewed).toBe(1));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(writesOf(queryClient).rows()).toEqual([]);
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    realClock();
+  }
+});
+
+// Request changes pressed after an Approve stopped is a new review under a new Idempotency-Key,
+// never a Retry of the older Approve's key.
+test("unknown outcome: Request changes pressed after an Approve stopped goes out under a new Idempotency-Key", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const firstAttempt = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = answerArtifactReviews().mockImplementation(
+    () => firstAttempt.promise
+  );
+  const queryClient = signedInClient();
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <ApprovalChip
+        artifact={artifact({ latest_version: 3, state: "awaiting" })}
+        variant="header"
+      />
+    </QueryClientProvider>
+  );
+
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    const approveKey = createArtifactReview.mock.calls[0]?.[2].key;
+    expect(approveKey).toBeTruthy();
+
+    await tick(SEND_DEADLINE_MS);
+    await user.click(screen.getByRole("button", { name: "Stop trying" }));
+    await act(async () => {
+      firstAttempt.reject(droppedReview());
+    });
+    await tick(0);
+    expect((await screen.findByRole("alert")).querySelector("p")?.textContent).toBe(S3_REVIEW);
+
+    const callsBeforeChanges = createArtifactReview.mock.calls.length;
+    const changesAnswer = Promise.withResolvers<ArtifactReview>();
+    createArtifactReview.mockImplementation(() => changesAnswer.promise);
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    await user.click(within(dialog).getByLabelText("Reason"));
+    await user.paste("Needs another pass");
+    await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
+    await waitFor(() =>
+      expect(createArtifactReview.mock.calls.length).toBe(callsBeforeChanges + 1)
+    );
+    const changesCall = createArtifactReview.mock.calls.at(-1);
+    expect(changesCall?.[1]).toEqual({
+      reason: "Needs another pass",
+      state: "changes_requested",
+    });
+    expect(changesCall?.[2].key).not.toBe(approveKey);
+    await act(async () => {
+      changesAnswer.resolve({
+        ...approvedReview,
+        id: "review-2",
+        reason: "Needs another pass",
+        state: "changes_requested",
+      });
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Request changes" })).not.toBeInTheDocument()
+    );
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    realClock();
+  }
+});
+
+// After a reload that interrupted a sent review pressed more than KEPT_SEND_RESUME_MS before,
+// the chip shows S3 as plain text, and Pending changes shows the same write as one row with no
+// alert of its own, whether the chip is drawn or not. The chip's Retry sends under the original
+// key, and once the review lands both the note and the row go.
+test("unknown outcome: after a reload interrupted a sent review, the chip shows S3 beside one Pending changes row with no alert, and Retry keeps the original key", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const pending = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = answerArtifactReviews().mockImplementation(() => pending.promise);
+  const doc = artifact({ latest_version: 3, state: "awaiting" });
+
+  // Page 1: press Approve so the real request goes out and is kept in sessionStorage.
+  const beforeClient = signedInClient();
+  const before = render(
+    <QueryClientProvider client={beforeClient}>
+      <ApprovalChip artifact={doc} variant="header" />
+    </QueryClientProvider>
+  );
+  let originalKey = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    originalKey = createArtifactReview.mock.calls[0]?.[2].key ?? "";
+    expect(originalKey).toBeTruthy();
+
+    kept = keptWriteOf(originalKey);
+    expect(kept.subject).toBe(`review:${doc.id}`);
+    expect(kept.carried).toBe("POST");
+  } finally {
+    writesOf(beforeClient).clear();
+    before.unmount();
+  }
+
+  // Page 2 (after reload): restore the kept entry into sessionStorage and resume.
+  const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
+  let reviewed = 0;
+
+  const renderPage = (showChip: boolean) => (
+    <QueryClientProvider client={afterClient}>
+      <PendingWritesIndicator />
+      {showChip ? (
+        <ApprovalChip
+          artifact={doc}
+          onReviewed={() => {
+            reviewed += 1;
+          }}
+          variant="header"
+        />
+      ) : null}
+    </QueryClientProvider>
+  );
+
+  const page = render(renderPage(true));
+  try {
+    // The chip shows S3 as plain text (no alert or status role at load); Pending changes shows the
+    // same write as one row with no alert.
+    const note = await screen.findByText(S3_REVIEW);
+    expect(note).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(/^Not confirmed: Approval on Design notes/)
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
+    // Discard on the chip's line and on the row: each drops the one write.
+    expect(screen.getAllByRole("button", { name: "Discard" })).toHaveLength(2);
+
+    // With the chip gone, Pending changes still names it, and nothing on the page is an alert.
+    page.rerender(renderPage(false));
+    expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // Drawn again, the chip takes it up again as plain text, and Retry sends one request under the
+    // original key.
+    page.rerender(renderPage(true));
+    const again = await screen.findByText(S3_REVIEW);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
+
+    const retried = Promise.withResolvers<ArtifactReview>();
+    createArtifactReview.mockImplementation(() => retried.promise);
+    await user.click(
+      within(again.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
+    expect(createArtifactReview.mock.calls[1]?.[2].key).toBe(originalKey);
+    await act(async () => {
+      retried.resolve(approvedReview);
+    });
+    await waitFor(() => expect(reviewed).toBe(1));
+    expect(screen.queryByText(S3_REVIEW)).toBeNull();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(afterWrites.rows()).toEqual([]);
+  } finally {
+    afterWrites.clear();
+    page.unmount();
+    realClock();
+  }
+});
+
+// After a reload interrupted a review before any request went out (carried === null), the chip
+// says S4 ("Not sent: this page was closed before your review went out.") with the same-key
+// sentence, and Retry sends it.
+test("nothing went out: a kept review interrupted before any request went out says Not sent and its Retry sends it", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const createArtifactReview = answerArtifactReviews().mockResolvedValue(approvedReview);
+  const doc = artifact({ latest_version: 3, state: "awaiting" });
+
+  // Page 1: another tab's sign-out holds alice's writes so pressing Approve keeps the request with
+  // nothing sent (`carried: null`).
+  const beforeClient = signedInClient();
+  const beforeWrites = writesOf(beforeClient);
+  beforeWrites.holdFor("alice");
+  const before = render(
+    <QueryClientProvider client={beforeClient}>
+      <ApprovalChip artifact={doc} variant="header" />
+    </QueryClientProvider>
+  );
+  let originalKey = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+    expect(createArtifactReview).not.toHaveBeenCalled();
+
+    originalKey = beforeWrites.rows()[0]?.key ?? "";
+    kept = keptWriteOf(originalKey);
+    expect(kept.carried).toBeNull();
+    expect(kept.sent).toBe(false);
+    expect(kept.subject).toBe(`review:${doc.id}`);
+  } finally {
+    beforeWrites.clear();
+    before.unmount();
+  }
+
+  // Page 2 (after reload): resume the unsent kept write and draw the document's chip.
+  const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
+  let reviewed = 0;
+  const after = render(
+    <QueryClientProvider client={afterClient}>
+      <ApprovalChip
+        artifact={doc}
+        onReviewed={() => {
+          reviewed += 1;
+        }}
+        variant="header"
+      />
+    </QueryClientProvider>
+  );
+  try {
+    const note = await screen.findByText(S4_REVIEW);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("button", { name: "Discard" })).toBeInTheDocument();
+
+    const retried = Promise.withResolvers<ArtifactReview>();
+    createArtifactReview.mockImplementation(() => retried.promise);
+    await user.click(
+      within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    expect(createArtifactReview.mock.calls[0]?.[0]).toBe(doc.id);
+    expect(createArtifactReview.mock.calls[0]?.[1]).toEqual({ state: "approved" });
+    expect(createArtifactReview.mock.calls[0]?.[2].key).toBe(originalKey);
+    await act(async () => {
+      retried.resolve(approvedReview);
+    });
+    await waitFor(() => expect(reviewed).toBe(1));
+  } finally {
+    afterWrites.clear();
+    after.unmount();
+    realClock();
+  }
+});
+
+// After Stop trying on the chip's Approve, the write stays in the store and in sessionStorage
+// across navigation and reload. In this page, where the stop ended the chip's own press, the chip
+// shows S3 as the one alert, and Pending changes shows the same write as one row with no alert of
+// its own, since no row of Pending changes is an alert. The chip's Retry sends one request under
+// the original key in that row's place, and once it is stopped again the row's Discard drops the
+// one write, which takes the chip's note with it.
+test("unknown outcome: a stopped Approve shows S3 on the chip beside one Pending changes row with no alert, its Retry keeps the key, and Discard there takes both away", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const firstAttempt = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = answerArtifactReviews().mockImplementation(
+    () => firstAttempt.promise
+  );
+  const queryClient = signedInClient();
+  const doc = artifact({ latest_version: 3, state: "awaiting" });
+  const renderPage = (showChip: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <PendingWritesIndicator />
+      {showChip ? (
+        <div data-testid="chip">
+          <ApprovalChip artifact={doc} variant="header" />
+        </div>
+      ) : null}
+    </QueryClientProvider>
+  );
+  const page = render(renderPage(true));
+
+  try {
+    const chip = screen.getByTestId("chip");
+    await user.click(within(chip).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    const originalKey = createArtifactReview.mock.calls[0]?.[2].key ?? "";
+    expect(originalKey).toBeTruthy();
+
+    await tick(SEND_DEADLINE_MS);
+    await user.click(within(chip).getByRole("button", { name: "Stop trying" }));
+    await act(async () => {
+      firstAttempt.reject(droppedReview());
+    });
+    await tick(0);
+
+    // The chip shows S3 with Retry, the one alert; Pending changes shows the same write as one row.
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(S3_REVIEW);
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(/^Not confirmed: Approval on Design notes — it may have been made\./)
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
+
+    // The kept entry stays in sessionStorage after the stop so a reload keeps it too.
+    const keptRaw = window.sessionStorage.getItem(`dispatch.write:${originalKey}`);
+    expect(keptRaw).not.toBeNull();
+    expect(JSON.parse(keptRaw ?? "{}")).toMatchObject({
+      carried: "POST",
+      key: originalKey,
+      subject: `review:${doc.id}`,
+    });
+
+    // The chip's Retry goes out once, under the original key, in the stopped row's place.
+    const retried = Promise.withResolvers<ArtifactReview>();
+    createArtifactReview.mockImplementation(() => retried.promise);
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
+    expect(createArtifactReview.mock.calls[1]?.[2].key).toBe(originalKey);
+    expect(writesOf(queryClient).rows()).toHaveLength(1);
+    expect(within(screen.getByTestId("pending-writes")).queryAllByRole("listitem")).toEqual([]);
+
+    // Stopped again, the chip and the row say so again; the row's Discard takes both away.
+    await tick(SEND_DEADLINE_MS);
+    await user.click(within(chip).getByRole("button", { name: "Stop trying" }));
+    await act(async () => {
+      retried.reject(droppedReview());
+    });
+    await tick(0);
+    expect((await screen.findByRole("alert")).querySelector("p")?.textContent).toBe(S3_REVIEW);
+    const rowText = within(screen.getByTestId("pending-writes")).getByText(
+      /^Not confirmed: Approval on Design notes — it may have been made\./
+    );
+    const row = within(rowText.closest("li") as HTMLElement);
+    expect(row.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    await user.click(row.getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(window.sessionStorage.getItem(`dispatch.write:${originalKey}`)).toBeNull();
+    expect(createArtifactReview).toHaveBeenCalledTimes(2);
+  } finally {
+    page.unmount();
+    writesOf(queryClient).clear();
+    realClock();
+  }
+});
+
+// A kept Approve the chip made again is the chip's own press in all but name while it is out:
+// Approve is refused and sends no second review under a new key. Dispatch's refusal of it is
+// said once, by the chip: Pending changes, drawn beside it, holds no row of the refused write.
+test("a kept Approve's Retry holds Approve while it is out, and Dispatch's refusal of it is said once, by the chip", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = answerArtifactReviews().mockImplementation(
+    () => new Promise<never>(() => {})
+  );
+  const doc = artifact({ latest_version: 3, state: "awaiting" });
+
+  // Page 1: Approve goes out, and Dispatch never answers it.
+  const beforeClient = signedInClient();
+  const before = render(
+    <QueryClientProvider client={beforeClient}>
+      <ApprovalChip artifact={doc} variant="header" />
+    </QueryClientProvider>
+  );
+  let originalKey = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    originalKey = createArtifactReview.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(originalKey);
+  } finally {
+    writesOf(beforeClient).clear();
+    before.unmount();
+  }
+
+  // Page 2, after the reload: the chip beside Pending changes.
+  const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
+  const page = render(
+    <QueryClientProvider client={afterClient}>
+      <PendingWritesIndicator />
+      <ApprovalChip artifact={doc} variant="header" />
+    </QueryClientProvider>
+  );
+  try {
+    const note = await screen.findByText(S3_REVIEW);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const retried = Promise.withResolvers<ArtifactReview>();
+    createArtifactReview.mockImplementation(() => retried.promise);
+    await user.click(
+      within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
+    expect(createArtifactReview.mock.calls[1]?.[2].key).toBe(originalKey);
+
+    const approve = screen.getByRole("button", { name: "Approve" });
+    expect(approve).toHaveAttribute("aria-disabled", "true");
+    await user.click(approve);
+    expect(createArtifactReview).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      retried.reject(new ApiError(403, { code: "FORBIDDEN", error: "only a reviewer approves" }));
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe("only a reviewer approves")
+    );
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(afterWrites.rows()).toEqual([]);
+  } finally {
+    afterWrites.clear();
+    page.unmount();
+  }
+});
+
+// A Retry pressed on the chip's own kept Approve is a press in the page: Dispatch's refusal of it
+// is the chip's one alert, in Dispatch's words, inside the chip and not in Pending changes, which
+// holds no row of the refused write (b-c-refused-retry).
+test("a kept Approve's refused own Retry is the chip's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = answerArtifactReviews().mockImplementation(
+    () => new Promise<never>(() => {})
+  );
+  const doc = artifact({ latest_version: 3, state: "awaiting" });
+
+  // Page 1: Approve goes out, and Dispatch never answers it.
+  const beforeClient = signedInClient();
+  const before = render(
+    <QueryClientProvider client={beforeClient}>
+      <ApprovalChip artifact={doc} variant="header" />
+    </QueryClientProvider>
+  );
+  let originalKey = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    originalKey = createArtifactReview.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(originalKey);
+  } finally {
+    writesOf(beforeClient).clear();
+    before.unmount();
+  }
+
+  // Page 2, after the reload: the chip beside Pending changes.
+  const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
+  const page = render(
+    <QueryClientProvider client={afterClient}>
+      <PendingWritesIndicator />
+      <div data-testid="chip">
+        <ApprovalChip artifact={doc} variant="header" />
+      </div>
+    </QueryClientProvider>
+  );
+  try {
+    const chip = screen.getByTestId("chip");
+    const note = await within(chip).findByText(S3_REVIEW);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const retried = Promise.withResolvers<never>();
+    createArtifactReview.mockImplementation(() => retried.promise);
+    await user.click(
+      within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
+    const words = "this version cannot be approved";
+    await act(async () => {
+      retried.reject(new ApiError(422, { code: "REVIEW_INVALID", error: words }));
+    });
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(words);
+    expect(chip).toContainElement(alert);
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+  } finally {
+    afterWrites.clear();
+    page.unmount();
+  }
+});
+
+// Stopping Approve in this page shows one alert on the chip (Pending changes has no alert). After
+// unmounting and remounting the chip without a reload, pressing Retry in Pending changes holds the
+// remounted chip's Approve busy (`aria-disabled`), and clicking Approve sends no second request.
+test("unknown outcome: a remounted chip holds Approve busy while Pending changes retries a stopped Approve", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const firstAttempt = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = answerArtifactReviews().mockImplementation(
+    () => firstAttempt.promise
+  );
+  const queryClient = signedInClient();
+  const doc = artifact({ latest_version: 3, state: "awaiting" });
+  let reviewed = 0;
+  const renderPage = (showChip: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <PendingWritesIndicator />
+      {showChip ? (
+        <div data-testid="chip">
+          <ApprovalChip
+            artifact={doc}
+            onReviewed={() => {
+              reviewed += 1;
+            }}
+            variant="header"
+          />
+        </div>
+      ) : null}
+    </QueryClientProvider>
+  );
+  const page = render(renderPage(true));
+
+  try {
+    const chip = screen.getByTestId("chip");
+    await user.click(within(chip).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    const originalKey = createArtifactReview.mock.calls[0]?.[2].key ?? "";
+
+    await tick(SEND_DEADLINE_MS);
+    await user.click(within(chip).getByRole("button", { name: "Stop trying" }));
+    await act(async () => {
+      firstAttempt.reject(droppedReview());
+    });
+    await tick(0);
+
+    // Stop in this page: one alert on the chip, no alert in Pending changes.
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(S3_REVIEW);
+    expect(within(screen.getByTestId("pending-writes")).queryByRole("alert")).toBeNull();
+
+    // Unmount and remount the chip with no reload: kept note is plain text with no alert.
+    page.rerender(renderPage(false));
+    page.rerender(renderPage(true));
+    expect(await screen.findByText(S3_REVIEW)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // Press Retry in Pending changes: Approve is held busy and clicking it sends nothing.
+    const retried = Promise.withResolvers<ArtifactReview>();
+    createArtifactReview.mockImplementation(() => retried.promise);
+    const corner = screen.getByTestId("pending-writes");
+    await user.click(within(corner).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
+    expect(createArtifactReview.mock.calls[1]?.[2].key).toBe(originalKey);
+
+    const approve = within(screen.getByTestId("chip")).getByRole("button", { name: "Approve" });
+    expect(approve).toHaveAttribute("aria-disabled", "true");
+    await user.click(approve);
+    expect(createArtifactReview).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      retried.resolve(approvedReview);
+    });
+    await waitFor(() => expect(reviewed).toBe(1));
+    expect(writesOf(queryClient).rows()).toEqual([]);
+  } finally {
+    page.unmount();
+    writesOf(queryClient).clear();
+    realClock();
   }
 });

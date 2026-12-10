@@ -1,0 +1,5 @@
+kind: Changed
+body: The `plain-words` skill this plugin ships now holds ce-noslop's tests, its pattern catalog and its terminology (MIT, with its licence), and its table of six phrases to stop.
+time: 2026-12-04T02:31:42.701379978Z
+custom:
+    Issue: pr7000

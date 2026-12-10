@@ -1,8 +1,5 @@
 package leakguard
 
-//ci:reads packages/daemon/cmd/legion/testdata/gh-help/api.txt TestGhLeafOptionTablesAreTheirHelps reads ../../cmd/legion/testdata/gh-help/<help>, api.txt for gh api
-//ci:reads packages/daemon/cmd/legion/testdata/gh-help/workflow_run.txt TestGhLeafOptionTablesAreTheirHelps reads ../../cmd/legion/testdata/gh-help/<help>, workflow_run.txt for gh workflow run
-
 import (
 	"bytes"
 	"context"
@@ -13,13 +10,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // theProgram is the public_leak_check.py of a stand-in check these tests count as proven: its
@@ -80,21 +77,54 @@ func TestAGhCallThatWritesNothingRunsTheSharedCheckAlone(t *testing.T) {
 		setupFailure(t, err)
 	})
 	t.Run("a read whose check runs past its bound", func(t *testing.T) {
-		const theBound = 2 * time.Second
-		guard, asked := guardFor(t, "cat >/dev/null 2>&1\nexec sleep 86400\n", theProgram)
-		ctx, cancel := context.WithTimeout(context.Background(), theBound)
-		defer cancel()
+		ready := filepath.Join(t.TempDir(), "ready")
+		guard, asked := guardFor(t, "cat >/dev/null 2>&1\necho ready > "+shQuote(ready)+"\nexec sleep 86400\n", theProgram)
+		ctx, pass, cancel := testwait.StandInDeadline(testwait.Context(t))
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			cancel()
+			teardown, stop := testwait.TeardownContext(t)
+			defer stop()
+			select {
+			case <-done:
+			case <-teardown.Done():
+				t.Errorf("the read whose check never answers did not return during cleanup: %v", teardown.Err())
+			}
+		})
 		var err error
-		started := time.Now()
-		answered(t, "the read whose check never answers", func() { _, err = ghCall(guard, ctx, true) })
-		// The stop is the caller's own deadline, not a bound of the guard's shorter than it: a
-		// bound the guard set itself would end the check, and the call, while ctx is still alive,
-		// and stoppedByItsBound would read its shorter seconds as a late start.
-		if ctx.Err() == nil {
-			t.Fatalf("the call answered %s after it began, inside the caller's %s: a bound shorter than the caller's stopped the check",
-				time.Since(started).Round(time.Millisecond), theBound)
+		var started time.Time
+		go func() {
+			defer close(done)
+			started = time.Now()
+			_, err = ghCall(guard, ctx, true)
+		}()
+		testwait.Until(t, "the read's shared check to report readiness before its hold", func() (bool, bool) {
+			select {
+			case <-done:
+				t.Fatalf("the read answered before its check reported readiness: %v", err)
+			default:
+			}
+			text, err := os.ReadFile(ready)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			ready := strings.TrimSpace(string(text)) == "ready"
+			return ready, ready
+		})
+		pass(nil)
+		testwait.Receive(t, "the read whose check never answers", done)
+		// A shorter bound of the guard's own would stop the check before the caller passed its
+		// deadline. Preparation time does not choose that event or a fixed numeric ceiling.
+		if ctx.Err() != context.DeadlineExceeded {
+			t.Fatalf("the call answered %s after it began: the caller's deadline did not stop the check",
+				time.Since(started).Round(time.Millisecond))
 		}
-		stoppedByItsBound(t, setupFailure(t, err), theBound)
+		deadline, _ := ctx.Deadline()
+		failed := setupFailure(t, err)
+		stoppedByItsBound(t, failed, deadline.Sub(started))
+		if failed.Err != nil {
+			t.Errorf("the setup failure carries %q beneath it, want the stop said once", failed.Err)
+		}
 		if len(*asked) != 0 {
 			t.Fatalf("visibility asked of %q for a read whose check was stopped", *asked)
 		}
@@ -120,58 +150,127 @@ func TestAGhCallThatWritesNothingRunsTheSharedCheckAlone(t *testing.T) {
 	}
 }
 
+// GhCall tells OnStep each step it starts, as it starts it: the shared check, the destination's
+// visibility read and the private-name pass, in that order, for a call it reads whole, and the
+// check alone for a read the read rule clears with the check alone (GhRequest.WritesNothing under
+// the proven check), which reads no visibility and makes no pass. Each step is told before its
+// work: the check has not run when check is told, and has when visibility is; the visibility read
+// comes after visibility is told and before rules is.
+func TestGhCallReportsEachStepAsItStartsIt(t *testing.T) {
+	const repo = "invented-org/invented-repo"
+	for _, tc := range []struct {
+		name          string
+		writesNothing bool
+		want          []string
+	}{
+		{"a guarded write", false, []string{"check", "visibility, the check has run", "the visibility read", "rules, the check has run"}},
+		{"a read the read rule skips", true, []string{"check"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := filepath.Join(t.TempDir(), "checked")
+			script := leakguardtest.Write(t, t.TempDir(), leakguardtest.Recording(passes))
+			if err := os.WriteFile(filepath.Join(filepath.Dir(script), checkProgram), []byte(theProgram), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var events []string
+			guard := New(Options{
+				Check: script,
+				Visibility: func(context.Context, string) (Visibility, error) {
+					events = append(events, "the visibility read")
+					return Public, nil
+				},
+				OnStep: func(step Step) {
+					event := string(step)
+					if _, err := os.Stat(record); err == nil {
+						event += ", the check has run"
+					}
+					events = append(events, event)
+				},
+				RoleState: t.TempDir(),
+				Env:       withRules(t, append(fixtureenv.Isolated(t.TempDir()), "LEAK_CHECK_RECORD="+record)),
+			})
+			_, err := guard.GhCall(bound(t), GhRequest{
+				Args: []string{"pr", "comment", "1", "--body", "a body the rules pass"}, Repo: repo, Sent: &GhSent{},
+				WritesNothing: tc.writesNothing, ProvenCheck: hexSHA256(theProgram),
+			})
+			if err != nil || !slices.Equal(events, tc.want) {
+				t.Fatalf("GhCall = %v and told the steps %q, want no refusal and %q", err, events, tc.want)
+			}
+		})
+	}
+}
+
 // theStop is the sentence a setup failure says of a shared check its context stopped
-// (stoppedError.said): the whole seconds the check ran, then the bound it was given or the cancel.
-var theStop = regexp.MustCompile(`^the shared public leak check ran (\d+) s and was stopped by (?:its bound of (\d+) s|a cancel)$`)
+// (stoppedError.said): how long the check ran, then the bound it was given or the cancel, each
+// time in whole seconds or milliseconds (spoken).
+var theStop = regexp.MustCompile(`^the shared public leak check ran ` + saidTime + ` and was stopped by (?:its bound of ` + saidTime + `|a cancel)$`)
 
 // sharedStop is the shared check's stop as failed says it, failing t where failed says something
-// else: the whole seconds the check ran, and the bound it was given, or a cancel where byBound is
-// false.
-func sharedStop(t *testing.T, failed *SetupFailure) (ran, bound int64, byBound bool) {
+// else: how long the check ran, and the bound it was given, or a cancel where byBound is false.
+func sharedStop(t *testing.T, failed *SetupFailure) (ran, bound time.Duration, byBound bool) {
 	t.Helper()
 	said := theStop.FindStringSubmatch(failed.Why)
 	if said == nil {
 		t.Fatalf("the setup failure says %q, want the shared check stopped by its bound or a cancel", failed.Error())
 	}
-	ran, err := strconv.ParseInt(said[1], 10, 64)
+	ran = heard(t, said[1], said[2])
+	if said[3] == "" {
+		return ran, 0, false
+	}
+	return ran, heard(t, said[3], said[4]), true
+}
+
+// saidTime is a time as a stop's sentence says it (spoken), as a pattern: its count and its unit,
+// each a group of its own, which heard reads back.
+const saidTime = `(\d+) (s|ms)`
+
+// heard is a time a stop's sentence says (spoken), read back: count whole seconds, or whole
+// milliseconds where unit is ms.
+func heard(t *testing.T, count, unit string) time.Duration {
+	t.Helper()
+	said, err := time.ParseDuration(count + unit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if said[2] == "" {
-		return ran, 0, false
-	}
-	if bound, err = strconv.ParseInt(said[2], 10, 64); err != nil {
-		t.Fatal(err)
-	}
-	return ran, bound, true
+	return said
+}
+
+// asSaid is d as a stop's sentence would say it (spoken), read back (heard): what a time the
+// sentence says is compared with. spoken rounds a longer time to no less than a shorter one, so
+// two times keep their order in what the sentence says.
+func asSaid(t *testing.T, d time.Duration) time.Duration {
+	t.Helper()
+	count, unit, _ := strings.Cut(spoken(d), " ")
+	return heard(t, count, unit)
 }
 
 // stoppedByItsBound fails t unless failed is the shared check stopped by its bound, said with the
-// seconds the guard counted: a bound no longer than ceiling, the caller's own, and a run no shorter
+// times the guard counted: a bound no longer than ceiling, the caller's own, and a run no shorter
 // than that bound, since the check is stopped at its deadline and never before. The bound is what
 // was left of the caller's deadline when the check started (Guard.run), so on a loaded machine,
 // where the guard's own work before the check takes longer, it is less than the caller's whole
 // bound: it is read against the ceiling, as stopBound reads a child's, and never for its exact
-// seconds.
+// value. Each time is compared as the sentence says it (asSaid).
 func stoppedByItsBound(t *testing.T, failed *SetupFailure, ceiling time.Duration) {
 	t.Helper()
 	ran, bound, byBound := sharedStop(t, failed)
-	if !byBound || bound > wholeSeconds(ceiling) || ran < bound {
-		t.Fatalf("the setup failure says %q, want the shared check stopped by a bound no longer than the caller's %d s, after a run no shorter than its bound",
-			failed.Error(), wholeSeconds(ceiling))
+	if !byBound || bound > asSaid(t, ceiling) || ran < bound {
+		t.Fatalf("the setup failure says %q, want the shared check stopped by a bound no longer than the caller's %s, after a run no shorter than its bound",
+			failed.Error(), spoken(ceiling))
 	}
 }
 
 // stoppedByACancel fails t unless failed is the shared check stopped by a cancel, said with a run
 // no shorter than atLeast, the time the check had run when the cancel came. The run is measured
 // from the check's start to the end of its stop, and on a loaded machine the stop takes longer
-// after the cancel, so it is read against that floor and never for its exact seconds.
+// after the cancel, so it is read against that floor, as the sentence says it (asSaid), and never
+// for its exact value.
 func stoppedByACancel(t *testing.T, failed *SetupFailure, atLeast time.Duration) {
 	t.Helper()
 	ran, _, byBound := sharedStop(t, failed)
-	if byBound || ran < wholeSeconds(atLeast) {
-		t.Fatalf("the setup failure says %q, want the shared check stopped by a cancel after a run no shorter than the %d s it had run when the cancel came",
-			failed.Error(), wholeSeconds(atLeast))
+	if byBound || ran < asSaid(t, atLeast) {
+		t.Fatalf("the setup failure says %q, want the shared check stopped by a cancel after a run no shorter than the %s it had run when the cancel came",
+			failed.Error(), spoken(atLeast))
 	}
 }
 

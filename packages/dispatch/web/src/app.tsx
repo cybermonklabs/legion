@@ -1,16 +1,26 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  lazy,
   type ReactNode,
   type RefObject,
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import {
+  createRoutesFromElements,
+  Link,
+  matchRoutes,
+  NavigationType,
+  Route,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+  useRoutes,
+} from "react-router-dom";
 
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
@@ -18,18 +28,23 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
-import { useLiveViews } from "./features/agent-view/live-views";
-import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
-import { legacyPinnedIds, useAgentPinWrite, usePinnedAgents } from "./features/agents/pins";
+import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
+import {
+  type AgentWorkspace,
+  hasPaneFocus,
+  useAgentWorkspace,
+} from "./features/agent-view/agent-workspace";
+import { liveViewsSignedIn, liveViewsSignedOut } from "./features/agent-view/live-views";
+import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
+import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
+import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
-import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
-import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
-import { useInboxCount } from "./features/inbox/useInboxCount";
+import { useDrawnInboxCount, useInboxCount } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { useIssuePageChoice } from "./features/issue-page/choice";
@@ -45,18 +60,9 @@ import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { TextAskCard } from "./features/refs/markdown-cards";
-import { RefPreviewHost } from "./features/refs/RefPreview";
-import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
-import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import {
-  AGENT_ARTIFACT_PATH,
-  AGENT_LIVE_PATH,
-  ANSWERS_PATH,
-  buildInboxPath,
   buildPersonPath,
   buildProjectPath,
-  liveViewSessionOf,
-  PERSON_PATH,
   parseIssuePath,
   parseProjectPath,
   routeFillsViewport,
@@ -64,7 +70,11 @@ import {
   routeIsInbox,
   routeProjectOf,
   unknownToShell,
-} from "./features/refs/routes";
+} from "./features/refs/page-routes";
+import { RefPreviewHost } from "./features/refs/RefPreview";
+import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
+import { ReferenceNamesProvider } from "./features/refs/reference-names";
+import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
@@ -75,7 +85,6 @@ import {
   MOD_KEY_LABEL,
   useKeymap,
 } from "./features/shell/keymap";
-import { NotFoundPage } from "./features/shell/NotFoundPage";
 import { RailButton } from "./features/shell/RailButton";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
@@ -91,10 +100,10 @@ import {
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
-import { useDocumentTitle } from "./features/shell/useDocumentTitle";
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { Sidebar } from "./features/sidebar/Sidebar";
+import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
@@ -102,6 +111,11 @@ import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
+import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
+import { rumTracking } from "./lib/rum";
+import { ROUTES } from "./route-data";
+import { ROUTE_COMPONENTS } from "./route-table";
+import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
   badgeBlocking,
@@ -115,7 +129,6 @@ import {
   card,
   linkHoverText,
   linkText,
-  pagePaperBg,
   primaryButtonBg,
   primaryButtonHoverBg,
   railAccentHoverText,
@@ -131,73 +144,33 @@ import {
   railNeedsYouBadgeBg,
   railNeedsYouBadgeText,
   railText,
+  shellLeftRailInset,
+  shellMainInset,
+  shellRightRailInset,
   skeletonBg,
   statusConnecting,
   textMutedOnSurface,
   textSecondaryOnSurface,
   textTransparent,
-} from "./theme/classes";
+} from "./theme/shell-classes";
 
-const IssuePage = lazy(() =>
-  import("./features/issue-page/IssuePage").then((module) => ({ default: module.IssuePage }))
-);
+type ScreenHandle = { screen: BrowserScreen };
 
-const ProjectPage = lazy(() =>
-  import("./features/project/ProjectPage").then((module) => ({ default: module.ProjectPage }))
-);
-const DocumentPage = lazy(() =>
-  import("./features/document/DocumentPage").then((module) => ({ default: module.DocumentPage }))
-);
-const PrioritiesPage = lazy(() =>
-  import("./features/priorities/PrioritiesPage").then((module) => ({
-    default: module.PrioritiesPage,
-  }))
-);
-const PriorityPage = lazy(() =>
-  import("./features/priorities/PriorityPage").then((module) => ({ default: module.PriorityPage }))
-);
-
-const AgentsPage = lazy(() =>
-  import("./features/agents/AgentsPage").then((module) => ({ default: module.AgentsPage }))
-);
-
-const MachinesPage = lazy(() =>
-  import("./features/machines/MachinesPage").then((module) => ({ default: module.MachinesPage }))
-);
-
-const MachinePage = lazy(() =>
-  import("./features/machines/MachinePage").then((module) => ({ default: module.MachinePage }))
-);
-
-const AgentArtifactPage = lazy(() =>
-  import("./features/artifacts/AgentArtifactPage").then((module) => ({
-    default: module.AgentArtifactPage,
-  }))
-);
-
-const BroadcastsPage = lazy(() =>
-  import("./features/agents/BroadcastsPage").then((module) => ({ default: module.BroadcastsPage }))
-);
-
-const BroadcastPage = lazy(() =>
-  import("./features/agents/BroadcastPage").then((module) => ({ default: module.BroadcastPage }))
-);
-
-const DeliveryPage = lazy(() =>
-  import("./features/delivery/DeliveryPage").then((module) => ({ default: module.DeliveryPage }))
-);
-const PipelinePage = lazy(() =>
-  import("./features/delivery/PipelinePage").then((module) => ({ default: module.PipelinePage }))
-);
-
-const AnswersPage = lazy(() =>
-  import("./features/answers/AnswersPage").then((module) => ({ default: module.AnswersPage }))
-);
-const PersonPage = lazy(() =>
-  import("./features/people/PersonPage").then((module) => ({ default: module.PersonPage }))
-);
-const SettingsPage = lazy(() =>
-  import("./features/settings/SettingsPage").then((module) => ({ default: module.SettingsPage }))
+/**
+ * The router's routes, drawn from `ROUTES` (`route-data.ts`): one route for each path of each
+ * entry, drawing the entry's component (`ROUTE_COMPONENTS`, `route-table.tsx`) with the entry as
+ * `route`. The same route objects give the shell its page and give timing the route's name and,
+ * where the entry names one, the screen it times the visit as (`handle`).
+ */
+export const DASHBOARD_ROUTES = createRoutesFromElements(
+  ROUTES.flatMap((route) => {
+    const Page = ROUTE_COMPONENTS[route.id];
+    const handle =
+      "screen" in route ? ({ screen: route.screen } satisfies ScreenHandle) : undefined;
+    return route.paths.map((path) => (
+      <Route element={<Page route={route} />} handle={handle} key={path} path={path} />
+    ));
+  })
 );
 
 function IssuePageFallback(): ReactNode {
@@ -290,40 +263,6 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
         {children}
       </section>
     </main>
-  );
-}
-
-/**
- * The Inbox page, in two named groups in this order:
- *
- * - **Heading**: the page's title, then **Answered by you**. Too narrow for both on one line,
- *   the link moves whole to a line of its own under the title; the title never shortens. A
- *   phone draws no heading: the Inbox's own bar names the page and holds the link (`Inbox`).
- * - **Inbox**: the list and the row the reader is reading (`Inbox`), below the heading at every
- *   width. From the reading column's width, and below it while the reader has a row open, it
- *   fills the height left under the heading (`useInboxFillsViewport`); otherwise the page
- *   scrolls as one document.
- */
-function InboxPage(): ReactNode {
-  useDocumentTitle("Inbox · Dispatch");
-  // From the reading pane's width, and below it while a row's reading view is open, the page
-  // fills the viewport (`fillsViewport` below) and the Inbox divides the height left under the
-  // heading; otherwise the page scrolls as ever.
-  const fillsViewport = useInboxFillsViewport();
-  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
-  return (
-    <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>
-      {/* Only the page links to the answers page; the drawer's Inbox stays a peek. */}
-      {phone ? null : (
-        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-          <h1 className="text-[22px] font-semibold tracking-tight">Inbox</h1>
-          <Link className={`text-sm ${linkText} ${linkHoverText}`} to={ANSWERS_PATH}>
-            Answered by you
-          </Link>
-        </div>
-      )}
-      <Inbox />
-    </section>
   );
 }
 
@@ -454,8 +393,10 @@ function NavigationContents({
           </button>
         ) : null}
       </div>
+      {/* `$mod+k` is Cmd+K on a Mac and Ctrl+K elsewhere (`keymap.ts`'s `matchesCombo`), so the
+          button names only the key that opens the palette on this platform. */}
       <RailButton
-        ariaKeyshortcuts="Control+K Meta+K"
+        ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}
         className="mt-4"
         label="Search"
         onOpen={() => {
@@ -529,11 +470,13 @@ function NavigationContents({
  * under the shell, the margin beside the router among it (`ReferenceNamesProvider`).
  */
 function ShellProviders({
+  agentWorkspace,
   children,
   drawer,
   navigation,
   openHelp,
 }: {
+  agentWorkspace: AgentWorkspace["navigation"];
   children: ReactNode;
   drawer: MarginDrawer | undefined;
   navigation: ShellNavigation | undefined;
@@ -544,11 +487,38 @@ function ShellProviders({
       <ReferenceNamesProvider>
         <MarginSlotProvider drawer={drawer} drawsSlot={drawer !== undefined}>
           <ShellNavigationContext.Provider value={navigation}>
-            <ShortcutHelpOpener.Provider value={openHelp}>{children}</ShortcutHelpOpener.Provider>
+            <ShortcutHelpOpener.Provider value={openHelp}>
+              <AgentWorkspaceNavigation.Provider value={agentWorkspace}>
+                {children}
+              </AgentWorkspaceNavigation.Provider>
+            </ShortcutHelpOpener.Provider>
           </ShellNavigationContext.Provider>
         </MarginSlotProvider>
       </ReferenceNamesProvider>
     </MarginProvider>
+  );
+}
+
+/** The compact top bar's one count on one control: the work waiting on the reader and the
+ *  threads they have not read. On the Inbox page (`onInboxPage`) it stays plain text - the page
+ *  is the Inbox already, so there is nowhere for it to go - and elsewhere it links there. The
+ *  badge reads the number itself, so a fetch of it draws the badge again and not the shell. */
+function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode {
+  const { count, pending } = useDrawnInboxCount();
+  const counted = count !== undefined && count !== 0;
+  const label = counted ? `Inbox ${count}` : "Inbox";
+  const badge = {
+    className: `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
+      counted ? `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}` : railHoverBg
+    }`,
+    "data-inbox-count-pending": pending || undefined,
+  };
+  return onInboxPage ? (
+    <span {...badge}>{label}</span>
+  ) : (
+    <Link {...badge} to="/">
+      {label}
+    </Link>
   );
 }
 
@@ -609,6 +579,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     },
     String
   );
+  // Column width and collapse are local to this shell. The tab remembers its list and panes.
+  const [agentColumnHidden, setAgentColumnHidden] = useState(false);
+  const [agentColumnWidth, setAgentColumnWidth] = useState<number>(DEFAULT_COLUMN_WIDTH);
+  const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
+  const workspace = useAgentWorkspace(user.login, isCompactViewport);
+  useWorkspaceDocumentLinks(workspace.navigation);
+  const [agentSheetOpen, setAgentSheetOpen] = useState(false);
+  const agentSheetTrigger = useRef<HTMLButtonElement>(null);
+  if (agentSheetOpen && (!workspace.shown || !isCompactViewport)) setAgentSheetOpen(false);
   const location = useLocation();
   // The new issue page's frame (R1, R14), computed here once: an issue's
   // address, for a reader who chose the new page. In it an icon rail of 56 px stands where the
@@ -652,17 +631,19 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // side - on a route with no margin, a hidden sidebar is enough.
   const hasMargin = routeHasMargin(location.pathname, location.search);
   const marginRailShown = hasMargin && marginHidden;
+  const agentColumnShown = workspace.shown && !agentColumnHidden;
+  const rightRailShown = marginRailShown || (workspace.shown && agentColumnHidden);
   const marginColumnShown = hasMargin && !marginHidden;
-  const fullWidth = sidebarHidden && !marginColumnShown;
+  const fullWidth = sidebarHidden && !marginColumnShown && !agentColumnShown;
   const mainLayoutClass =
-    sidebarHidden && marginRailShown
-      ? "xl:w-full xl:pl-20 xl:pr-20"
-      : sidebarHidden && !hasMargin
-        ? "xl:w-full xl:pl-20"
+    sidebarHidden && rightRailShown
+      ? `xl:w-full ${shellLeftRailInset} ${shellRightRailInset}`
+      : sidebarHidden && !hasMargin && !agentColumnShown
+        ? `xl:w-full ${shellLeftRailInset}`
         : sidebarHidden
-          ? "xl:pl-20"
-          : marginRailShown
-            ? "xl:pr-20"
+          ? shellLeftRailInset
+          : rightRailShown
+            ? shellRightRailInset
             : "";
   // A page that scrolls inside itself gets a viewport-tall shell (dynamic viewport units where
   // the browser has them, so a phone's collapsing toolbar is accounted for), with `<main>` a
@@ -694,20 +675,24 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       ? "px-5 pb-3"
       : "px-5 pb-32"
     : fillsViewport
-      ? "p-6"
-      : "p-6 pb-32 xl:pb-6";
-  // The session whose live view the address names, or `null` on every other page. The shell
-  // mounts that view and the one the person left (`MountedLiveViews`, below `<Routes>`), so it
-  // is the one thing about the live view the router still decides.
-  const frontLiveView = liveViewSessionOf(location.pathname) ?? null;
-  // The person's pins, which the shell owns rather than the rail: the registry keeps a sleeping
-  // pinned view and discards a sleeping unpinned one (`live-views.ts`, D8), and the rail is not
-  // on the page while the sidebar is collapsed or its sheet is closed.
-  const liveViews = useLiveViews();
-  const pinnedAgents = usePinnedAgents();
-  useEffect(() => {
-    liveViews.setPinned(pinnedAgents);
-  }, [liveViews, pinnedAgents]);
+      ? shellMainInset
+      : `${shellMainInset} pb-32 xl:pb-6`;
+  const { pathname } = location;
+  const dashboardPage = useRoutes(DASHBOARD_ROUTES);
+  const replaced = useNavigationType() === NavigationType.Replace;
+  useLayoutEffect(() => {
+    if (!rumTracking()) return;
+    const route = matchRoutes(DASHBOARD_ROUTES, pathname)?.[0]?.route;
+    if (route?.path === undefined) return;
+    const screen: BrowserScreen | undefined = route.handle?.screen;
+    startBrowserVisit(
+      pathname,
+      route.path,
+      screen,
+      screen === "issue" ? parseIssuePath(pathname)?.key : undefined,
+      replaced
+    );
+  }, [pathname, replaced]);
   // The pins were this browser's until INFRA-812 made them the person's. At the first load
   // after the change each id the old key holds is written as a pin, so this runs once per
   // browser and Dispatch ends up holding the union of what each of the person's browsers had
@@ -737,8 +722,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     })();
   }, [user.login, writePin]);
   const connection = useLiveSocketPill();
-  // One number for the Inbox, composed in one place (`useInboxCount.ts`): the work
-  // waiting on the reader plus the threads they have not read.
+  // This call holds the reads that the three elements drawing the Inbox number only read
+  // (`useDrawnInboxCount`, `READER_ONLY`), so it fetches them and polls the credential list on
+  // every page: it stays in the shell, whatever else reads the number.
   const inboxCount = useInboxCount();
   const unreadReplies = totalUnreadReplies(useQuery(userAgentStateQuery()).data);
 
@@ -752,7 +738,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
   const isFirstRender = useRef(true);
-  const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
   // In the frame the navigation's sheet is what the rail's foot control and the header's `☰`
   // open over the page at every width, as the Menu control opens it below `xl` on every page.
   const drawer = useDialog<HTMLElement>({
@@ -781,11 +766,18 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // today's page, as on `main` (`unknownToShell`): it names no project and no issue here.
   const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
+  // Each binding says what it does to the reader (`effect`, `features/shell/keymap.ts`): every
+  // one that opens a dialog, the bar or the drawer, or goes to another page, moves them, and so
+  // does `Shift+M` in the new issue page's frame, which opens Details with the focus on its Close
+  // and closes it giving the focus back (`Margin.tsx`); the sidebar's toggle and the margin's only
+  // redraw the page around what the reader is reading, which the page's keepers hold them
+  // through, and move nothing.
   useKeymap("global", [
     {
       // Opens only: while the bar is open the `dialog` scope is the only one consulted, and
       // the bar's own `$mod+k` binding closes it. It fires while the reader is writing, so
       // the key reaches the bar from inside a document's editor too.
+      effect: "moves the reader",
       id: "search",
       inEditable: true,
       keys: "$mod+k",
@@ -796,6 +788,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       // The same bar. No row: chosen from the bar it would only reopen the bar. Not
       // `inEditable`, so a slash typed into a document stays a slash, and the Agents page
       // shadows it with its own filter box.
+      effect: "moves the reader",
       id: "search-only",
       keys: "/",
       label: "Search",
@@ -803,16 +796,42 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       run: () => setBarOpen(true),
     },
     {
+      effect: "moves the reader",
       id: "help",
       keys: "?",
       label: "Keyboard shortcuts",
       run: () => setHelpSnapshot(appKeymap.describe()),
     },
-    { id: "create", keys: "c", label: "Create issue", run: () => setCreateOpen(true) },
-    { id: "go-inbox", keys: "g i", label: "Go to Inbox", run: () => navigate("/") },
-    { id: "go-agents", keys: "g a", label: "Go to Agents", run: () => navigate("/agents") },
-    { id: "go-settings", keys: "g s", label: "Go to Settings", run: () => navigate("/settings") },
     {
+      effect: "moves the reader",
+      id: "create",
+      keys: "c",
+      label: "Create issue",
+      run: () => setCreateOpen(true),
+    },
+    {
+      effect: "moves the reader",
+      id: "go-inbox",
+      keys: "g i",
+      label: "Go to Inbox",
+      run: () => navigate("/"),
+    },
+    {
+      effect: "moves the reader",
+      id: "go-agents",
+      keys: "g a",
+      label: "Go to Agents",
+      run: () => navigate("/agents"),
+    },
+    {
+      effect: "moves the reader",
+      id: "go-settings",
+      keys: "g s",
+      label: "Go to Settings",
+      run: () => navigate("/settings"),
+    },
+    {
+      effect: "moves the reader",
       id: "go-documents",
       keys: "g d",
       label: "Go to Documents",
@@ -826,6 +845,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     {
       // The same bar again, where a reader after a project types its name: its projects are
       // rows of the one list. No row, for `/`'s reason.
+      effect: "moves the reader",
       id: "go-project",
       keys: "g p",
       label: "Go to project…",
@@ -833,6 +853,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       run: () => setBarOpen(true),
     },
     {
+      effect: "moves the reader",
       id: "inbox-drawer",
       keys: "i",
       label: "Open the inbox",
@@ -842,6 +863,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       when: () => !routeIsInbox(location.pathname),
     },
     {
+      effect: "moves nothing",
       id: "toggle-sidebar",
       keys: "Shift+S",
       label: "Toggle sidebar",
@@ -850,21 +872,30 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       // so it is in the new issue page's frame, whose navigation is its icon rail.
       when: () => !isCompactViewport && !issueFrame,
     },
-    {
-      // In the new issue page's frame the margin is Details, which this key opens and closes at
-      // every width. Its id follows the gate, so that crossing it registers the binding again
-      // and the list of keys reads the label of the shell it is in.
-      id: detailsDrawer === undefined ? "toggle-margin" : "toggle-details",
-      keys: "Shift+M",
-      label: detailsDrawer === undefined ? "Toggle margin" : "Open or close Details",
-      run: () =>
-        detailsDrawer === undefined
-          ? setMarginHidden(!marginHidden)
-          : detailsDrawer.setOpen(!detailsDrawer.open),
-      // Below `xl` the margin is a sheet the route opens itself: `Margin` reads the preference
-      // only from `xl`, so a toggle there would change nothing on screen and flip it for later.
-      when: () => detailsDrawer !== undefined || (!isCompactViewport && hasMargin),
-    },
+    // In the new issue page's frame the margin is Details, which `Shift+M` opens and closes at
+    // every width; elsewhere it toggles the margin. Each is a binding of its own, whose id
+    // follows the gate, so that crossing it registers the binding again and the list of keys
+    // reads the label of the shell it is in.
+    detailsDrawer === undefined
+      ? {
+          effect: "moves nothing",
+          id: "toggle-margin",
+          keys: "Shift+M",
+          label: "Toggle margin",
+          run: () => setMarginHidden(!marginHidden),
+          // Below `xl` the margin is a sheet the route opens itself: `Margin` reads the
+          // preference only from `xl`, so a toggle there would change nothing on screen and flip
+          // it for later.
+          when: () => !isCompactViewport && hasMargin,
+        }
+      : {
+          // Opening Details puts the focus on its Close, and closing it gives the focus back.
+          effect: "moves the reader",
+          id: "toggle-details",
+          keys: "Shift+M",
+          label: "Open or close Details",
+          run: () => detailsDrawer.setOpen(!detailsDrawer.open),
+        },
   ]);
   const login = user.login;
   // Each press signs out the person signed in when it was made, and carries their login: the
@@ -880,6 +911,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     // other tab lets their writes go on, as this one's store does (`Writes.release`).
     onError: (_error, signingOut) => signIns.stillSignedIn(signingOut),
     onSuccess: (_answer, signingOut) => {
+      identifyBrowserUser(undefined, signingOut);
       // `resetQueries` (not `clear`) forces the active `["whoami"]` observer in AuthGate to
       // refetch immediately — a signed-out user must land on sign-in without a manual reload.
       void queryClient.resetQueries({ queryKey: ["whoami"] });
@@ -924,7 +956,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const pageIdentity =
     (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
     parseProjectPath(location.pathname)?.project ??
-    location.pathname;
+    (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only to move focus to main on a real page change
   useEffect(() => {
@@ -932,6 +964,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       isFirstRender.current = false;
       return;
     }
+    if (workspace.shown && hasPaneFocus()) return;
     mainRef.current?.focus();
   }, [pageIdentity]);
 
@@ -978,17 +1011,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     />
   );
 
-  // One count on one control: the work waiting on the reader and the threads they have not
-  // read, which the Inbox lists together now. On the Inbox page it stays plain text - the page
-  // is the Inbox already, so there is nowhere for it to go. The peek that opened the drawer
-  // from this bar stays beside it, without the count it used to carry.
-  const inboxLabel = inboxCount === 0 ? "Inbox" : `Inbox ${inboxCount}`;
-  const inboxBadgeClass = `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
-    inboxCount === 0 ? railHoverBg : `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`
-  }`;
-
   return (
-    <ShellProviders drawer={detailsDrawer} navigation={shellNavigation} openHelp={openHelp}>
+    <ShellProviders
+      agentWorkspace={workspace.navigation}
+      drawer={detailsDrawer}
+      navigation={shellNavigation}
+      openHelp={openHelp}
+    >
       <div
         className={`${fillsViewport ? "flex h-screen flex-col supports-[height:100dvh]:h-dvh xl:flex-row" : "xl:flex"} ${canvasText}`}
         data-testid="app-shell"
@@ -1035,9 +1064,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             </p>
           ) : null}
         </div>
+        {/* Every box below whose place hangs on the 1280 px breakpoint - this bar, the sidebar's
+            column and rail, and the margin's (`features/margin/Margin.tsx`) - takes its display
+            from an `xl:` class, the clock the shell's own `xl:flex` runs on. The browser applies
+            those in the frame a window crosses the breakpoint, while `isCompactViewport` follows
+            a task or two later, so a box this state placed would draw a frame or two of the other
+            layout. So the state chooses what a box holds, and never where the box goes. */}
         {isCompactViewport && !issueFrame && !inboxBarOnPhone ? (
           <header
-            className={`flex items-center justify-between border-b px-3 ${railBorder} ${railBg} ${railText}`}
+            className={`flex items-center justify-between border-b px-3 xl:hidden ${railBorder} ${railBg} ${railText}`}
           >
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <Link className="shrink-0 text-lg font-semibold" to="/">
@@ -1045,7 +1080,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
               </Link>
               <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
                 {routeIsInbox(location.pathname) ? (
-                  <span className={inboxBadgeClass}>{inboxLabel}</span>
+                  <CompactInboxBadge onInboxPage />
                 ) : (
                   <>
                     <button
@@ -1056,9 +1091,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     >
                       Peek
                     </button>
-                    <Link className={inboxBadgeClass} to="/">
-                      {inboxLabel}
-                    </Link>
+                    <CompactInboxBadge onInboxPage={false} />
                   </>
                 )}
                 {unreadReplies === 0 ? null : (
@@ -1071,15 +1104,29 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                 )}
               </span>
             </div>
-            <button
-              aria-expanded={navigationOpen}
-              aria-label="Open navigation"
-              className={`shrink-0 rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
-              onClick={() => setNavigationOpen(true)}
-              type="button"
-            >
-              Menu
-            </button>
+            <div className="flex shrink-0 items-center">
+              {workspace.shown ? (
+                <button
+                  aria-expanded={agentSheetOpen}
+                  aria-label="Open agents"
+                  className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
+                  onClick={() => setAgentSheetOpen(true)}
+                  ref={agentSheetTrigger}
+                  type="button"
+                >
+                  <span aria-hidden="true">▤</span>
+                </button>
+              ) : null}
+              <button
+                aria-expanded={navigationOpen}
+                aria-label="Open navigation"
+                className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
+                onClick={() => setNavigationOpen(true)}
+                type="button"
+              >
+                Menu
+              </button>
+            </div>
           </header>
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
@@ -1108,10 +1155,22 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             project={routeProject}
             user={user}
           />
-        ) : isCompactViewport || issueFrame ? null : sidebarHidden ? (
+        ) : issueFrame ? null : isCompactViewport ? (
+          // Below `xl` the navigation is the drawer's, and this column holds none of it. It is
+          // drawn all the same, hidden until `xl`, so that the frame which already lays the
+          // desktop shell out while this render is still the compact one holds the sidebar's
+          // width, and `<main>` is laid out at the width it keeps rather than across the
+          // sidebar's column. A collapsed sidebar's gutter is `<main>`'s own padding.
+          sidebarHidden ? null : (
+            <div
+              aria-hidden="true"
+              className={`hidden order-1 w-80 xl:block ${workspace.shown ? "box-content border-r" : ""}`}
+            />
+          )
+        ) : sidebarHidden ? (
           <aside
             aria-label="Collapsed sidebar"
-            className={`fixed inset-y-0 left-0 z-10 flex w-14 justify-center border-r p-2 ${railBorder} ${railBg} ${railText}`}
+            className={`fixed inset-y-0 left-0 z-10 hidden w-14 justify-center border-r p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
             data-testid="sidebar-rail"
           >
             <button
@@ -1131,7 +1190,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           // longer shifts what they are looking at.
           <aside
             aria-label="Navigation"
-            className={`relative order-1 w-80 max-w-none border-r [overflow-anchor:none] ${railBorder} ${railBg} ${railText}`}
+            className={`relative hidden order-1 w-80 max-w-none border-r [overflow-anchor:none] xl:block ${workspace.shown ? "box-content" : ""} ${railBorder} ${railBg} ${railText}`}
           >
             {/* The aside stretches to the page's height, so the navigation is a viewport-tall
                 column that sticks inside it: on a long issue the links stay reachable, and the
@@ -1163,39 +1222,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         >
           <ErrorBoundary region="this page" resetKey={location.pathname}>
             <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-              <Routes>
-                <Route element={<InboxPage />} path="/" />
-                <Route element={<AnswersPage />} path={ANSWERS_PATH} />
-                {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
-                <Route
-                  element={
-                    <Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />
-                  }
-                  path="/replies"
-                />
-                <Route element={<AgentsPage />} path="/agents" />
-                <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
-                <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
-                <Route element={<LiveViewRoute />} path={AGENT_LIVE_PATH} />
-                <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
-                <Route element={<MachinesPage />} path="/machines" />
-                <Route element={<MachinePage />} path="/machines/:machine" />
-                <Route element={<IssuePage />} path="/issues/:key/*" />
-                <Route element={<PrioritiesPage />} path="/priorities" />
-                <Route element={<PriorityPage />} path="/priorities/:id" />
-                <Route element={<ProjectPage />} path="/projects/:key" />
-                <Route element={<ProjectPage />} path="/projects/:key/architecture" />
-                <Route element={<ProjectPage />} path="/projects/:key/issues" />
-                <Route element={<ProjectPage />} path="/projects/:key/documents" />
-                <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
-                <Route element={<InboxPage />} path="/credentials/*" />
-                <Route element={<MachineLoginRoute />} path="/credentials/machine" />
-                <Route element={<SettingsPage />} path="/settings" />
-                <Route element={<DeliveryPage />} path="/delivery" />
-                <Route element={<PipelinePage />} path="/pipeline" />
-                <Route element={<PersonPage />} path={PERSON_PATH} />
-                <Route element={<NotFoundPage />} path="*" />
-              </Routes>
+              {dashboardPage}
             </Suspense>
           </ErrorBoundary>
           {/* The live views the person has open, inside `<main>` so each takes the layout and
@@ -1203,7 +1230,17 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
               under them: a view outlives the address that opened it, so neither leaving the
               live route, nor another page's throw, nor a lazy page suspending may unmount it.
               The live route's own element renders nothing. */}
-          <MountedLiveViews front={frontLiveView} />
+          <MountedLiveViews
+            collapsed={agentColumnHidden}
+            compact={isCompactViewport}
+            onCollapsedChange={setAgentColumnHidden}
+            onSheetClose={() => setAgentSheetOpen(false)}
+            onWidthChange={(width) => setAgentColumnWidth(clampColumnWidth(width))}
+            sheetOpen={agentSheetOpen}
+            sheetTriggerRef={agentSheetTrigger}
+            width={agentColumnWidth}
+            workspace={workspace}
+          />
         </main>
         <ErrorBoundary region="the margin" resetKey={location.pathname}>
           <MarginColumn
@@ -1223,6 +1260,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           />
         ) : null}
         <RefPreviewHost surface="reference-hover-card" />
+        <SelectedWordsBar />
       </div>
     </ShellProviders>
   );
@@ -1343,7 +1381,11 @@ export function AuthGate(): ReactNode {
   // shell goes among them (`DraftStore.signedOut`). It listens before the effect below tells the
   // write store who is signed in, since a lapse that effect tells of can land a sign-out.
   useEffect(
-    () => writesOf(queryClient).onSignedOut((person) => draftStoresSignedOut(queryClient, person)),
+    () =>
+      writesOf(queryClient).onSignedOut((person) => {
+        liveViewsSignedOut(queryClient, person);
+        draftStoresSignedOut(queryClient, person);
+      }),
     [queryClient]
   );
   // A write belongs to the person who pressed it: once someone else is signed in here - in place,
@@ -1357,20 +1399,19 @@ export function AuthGate(): ReactNode {
   // of a page that loaded takes up only the drafts that person kept (`DraftStore.signedIn`).
   const login = signedOut ? undefined : whoAmI.data?.login;
   const known = signedOut || whoAmI.data !== undefined;
-  // Whose shell is drawn: only ever the person the stores were last told of, in the commit after
-  // they were told. What the person typed into a field on screen is held by the field, not by a
-  // store, and the shell would otherwise stay mounted for someone signed in from another tab,
-  // showing them those words; so another person's shell is drawn only once the stores have let go
-  // of what the person before kept: the one before unmounts the shell and every field in it, and
-  // the shell drawn next reads nothing of theirs. The first sign-in of a page waits the same one
-  // commit, since that is when the draft stores take up what the tab kept for the person before a
-  // reload (`DraftStore.signedIn`): a composer reads its field from the store as it mounts, and
-  // React runs this effect after its children's, so a shell drawn sooner could open a composer
-  // whose reads are cached on an empty field, before the store holds the draft the tab kept.
+  useLayoutEffect(() => {
+    if (known) identifyBrowserUser(login);
+  }, [known, login]);
+  // A new shell waits for the stores to load the named person's drafts before any composer
+  // mounts. Forget the previous readiness in the render that takes that shell away, so even
+  // the same person signing back in waits for the sign-in effect to replace any closed registry.
+  // A background check that still names the same person leaves the shell mounted.
   const [shellFor, setShellFor] = useState<string>();
+  if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
   useEffect(() => {
     if (!known) return;
     writesOf(queryClient).signedIn(login);
+    liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);
     signIns.signedIn(login ?? null);
     if (login !== undefined) setShellFor(login);
@@ -1382,7 +1423,10 @@ export function AuthGate(): ReactNode {
       holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       // The person signed out in another tab: every write they pressed goes here too, its file
       // with it, so no tab holds a write whose file another tab let go of.
-      signedOut: (signedOut) => writes.dropLogin(signedOut),
+      signedOut: (signedOut) => {
+        writes.dropLogin(signedOut);
+        identifyBrowserUser(undefined, signedOut);
+      },
       // Their sign-out there is out: nothing of theirs goes out here until Dispatch answers it.
       signingOut: (signingOut) => writes.holdFor(signingOut),
       stillSignedIn: (still) => writes.release(still),

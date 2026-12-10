@@ -93,6 +93,7 @@ func Session(client *cipherclient.Client) (nats.Option, Keeper) {
 		current: client.Token,
 		run:     client.Run,
 		renewal: client.RenewalAt,
+		now:     client.Now,
 	}
 	return credential.option(), credential
 }
@@ -105,6 +106,8 @@ type sessionCredential struct {
 	current func(context.Context) (*cipherclient.Token, error)
 	run     func(context.Context, func(context.Context, *cipherclient.Token) error) error
 	renewal func(*cipherclient.Token) time.Time
+	// now is the clock a connection's proof is signed at: the client's (Client.Now).
+	now func() time.Time
 
 	mu        sync.Mutex
 	presented string
@@ -128,7 +131,7 @@ func (c *sessionCredential) sign(nonce []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("natscred: no broker access token for this session: %w", err)
 	}
-	proof, err := cipherclient.ConnectionProof(c.key, token.AccessToken, string(nonce))
+	proof, err := cipherclient.ConnectionProofAt(c.key, token.AccessToken, string(nonce), c.now())
 	if err != nil {
 		return nil, err
 	}

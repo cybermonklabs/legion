@@ -19,7 +19,7 @@ const fixWorkspace = "/work/sjawhar/legion/LEGION-208"
 
 // withWorkspace is engine with the runtime's directory of every issue's working copy.
 func withWorkspace(engine *Engine) *Engine {
-	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository) string { return fixWorkspace }
+	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository, claim.Role) string { return fixWorkspace }
 	return engine
 }
 
@@ -51,8 +51,8 @@ func TestTheFixTextNamesItsCopyAndItsFailures(t *testing.T) {
 	t.Parallel()
 	r := newFixRig(t, withWorkspace(returnEngine()), []string{"implementer", "tester", "reviewer"})
 	assertLacks(t, "the implementer's first task", lastStart(t, r.pool, "LEGION-208", claim.RoleImplementer), fixWorkspace+"-fix", "k-ci")
-	move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
-	move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{})
+	move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 	r.fails(fixHead, "k-ci", "k-ci2")
 	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
 
@@ -72,14 +72,14 @@ func TestAnImplementationStepsTaskTextNamesTheFailedChecks(t *testing.T) {
 		r := newFixRig(t, returnEngine(), []string{"planner", "implementer", "reviewer"})
 		r.fails(fixHead, "k-ci", "k-ci2")
 		assertStrings(t, "the failures while the planner runs", r.failures(), nil)
-		move(t, r.pool, r.engine, "LEGION-208", TriggerPlannerCompleted, "", record.PhaseRow{})
+		move(t, r.pool, r.engine, "LEGION-208", TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
 		assertHolds(t, "the implementer's task", lastStart(t, r.pool, "LEGION-208", claim.RoleImplementer), fixHead, "k-ci", "k-ci2")
 		assertStrings(t, "the failures after its start", r.failures(), []string{failureOf("k-ci", "implementer", 0), failureOf("k-ci2", "implementer", 0)})
 	})
 
 	t.Run("the control: no failure at the head names none", func(t *testing.T) {
 		r := newFixRig(t, returnEngine(), []string{"planner", "implementer", "reviewer"})
-		move(t, r.pool, r.engine, "LEGION-208", TriggerPlannerCompleted, "", record.PhaseRow{})
+		move(t, r.pool, r.engine, "LEGION-208", TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
 		assertLacks(t, "the implementer's task", lastStart(t, r.pool, "LEGION-208", claim.RoleImplementer), "k-ci", fixHead)
 	})
 }
@@ -92,7 +92,7 @@ func TestAStepThatStartsBesideAFixTaskTextNamesTheFix(t *testing.T) {
 		r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
 		r.fails(fixHead, "k-ci")
 		assertStrings(t, "the fixes", r.fixes(), []string{fixOf(1, "reading", "k-ci")})
-		move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{})
+		move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 		assertHolds(t, "the reviewer's task", lastStart(t, r.pool, "LEGION-208", claim.RoleReviewer), "k-ci", fixHead)
 	})
 

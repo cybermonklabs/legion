@@ -34,8 +34,8 @@ type routeAnswer struct {
 // the richer one: writeAdvice holds every field documentWriteAdvice and suggestionsOnlyAdvice
 // hold, so a document write with an issue and one without differ by which of its fields are
 // present, not by which type describes them. And a route whose success answer is an object this
-// server does not model - a relay's bytes, a pre-rendered schema, an event stream, a file's
-// bytes - carries no Response and says why in Opaque.
+// server does not model - a relay's bytes, an event stream, a file's bytes - carries no Response
+// and says why in Opaque.
 //
 // A third: a route names the shape its handler writes, trees and all. A read that shows a stored
 // text answers a shaped read whose fields carry that text's tree (display_trees.go), and the
@@ -62,7 +62,9 @@ type routeShape struct {
 	// and both arms are the same status.
 	Nullable bool
 	// Also are the route's other answers, each at a status of its own: the second success of a
-	// route that answers 200 or 201 by state, and the 304 of a conditional read.
+	// route that answers 200 or 201 by state, and the 304 of a /api/v1 conditional read. The
+	// emitter declares the 304 of each /api/v2 read the conditional-read layer serves itself
+	// (apiRoute.tagsItsAnswers), so no /api/v2 row names one here.
 	Also []routeAnswer
 	// Request is a zero value of the request body's Go type, nil for a route that takes none.
 	Request any
@@ -99,6 +101,14 @@ type routeShape struct {
 	// OpaqueRequest is why this route's body carries no schema, for a route that reads the bytes
 	// whole rather than modelling them; empty for every other route, and never beside Request.
 	OpaqueRequest string
+	// NoETag is why this route's answer carries no ETag, for a /api/v2 GET whose JSON answer the
+	// conditional-read layer would otherwise tag with the hash of its bytes (tagAnswers): an answer
+	// that holds a time moving on every read, which no tag would ever match again, or a read a
+	// decision keeps from conditional reads. Empty for every other route, whose JSON answer at
+	// /api/v2 carries an ETag and answers 304. It stands here rather than in a list of its own so
+	// that the reason is stated once, under the row, and the mount and the OpenAPI document read
+	// the same fact (apiRoute.tagsItsAnswers).
+	NoETag string
 }
 
 // --- the query-parameter structs -------------------------------------------------------------
@@ -152,13 +162,21 @@ type relatedQuery struct {
 }
 
 // projectPlansQuery is GET /api/v1/projects/{key}/plans's query: the window on the finished
-// issues' close.
+// issues' close, the filter that keeps those with a plan or a rating, and the bound on how many it
+// answers.
 type projectPlansQuery struct {
 	// Since lists only an issue closed at or after it, RFC 3339.
 	Since string `query:"since"`
 	// Until lists only an issue closed before it, RFC 3339; a since not before it is 400
 	// INVALID_QUERY.
 	Until string `query:"until"`
+	// PlannedOrRated, `true`, lists only an issue with a plan or at least one rating; any value but
+	// true or false is 400 INVALID_QUERY.
+	PlannedOrRated bool `query:"planned_or_rated"`
+	// Limit is how many issues the read answers at most, newest close first, 1 to
+	// projectPlansLimitMax, and an absent or blank one bounds nothing; any other is 400
+	// INVALID_QUERY. With one the answer counts total and finished_total.
+	Limit int `query:"limit"`
 }
 
 // deliveryWindowQuery is the query GET /delivery/timeline and GET /delivery/measures share, at
@@ -260,6 +278,12 @@ type issueListQuery struct {
 	Limit int `query:"limit"`
 	// Offset is where the page starts, 0 or more; alone it pages at the default limit.
 	Offset int `query:"offset"`
+	// After is where the page starts in place of Offset: the next_after a page of one priority's
+	// issues answered (Advances one priority id, with no key but Open, Limit and After), whose
+	// next page it reads, answering offset 0. On any other listing, at a cut, beside an Offset
+	// other than 0, before the server sends that page's own statement, or not a cursor that page
+	// answered, it is 400 INVALID_QUERY.
+	After string `query:"after"`
 	// AsOf is the cut the route answers as of (asOfQuery). With RouteStatus or Pinned it is 400
 	// AS_OF_NOT_SERVED naming that key: the route roster and a person's pins keep no history.
 	AsOf string `query:"as_of"`
@@ -400,10 +424,8 @@ type inboxQuery struct {
 	AsOf string `query:"as_of"`
 }
 
-// myAnswersQuery is the offset page GET /api/v1/me/answers and
-// GET /api/v1/people/{login}/nodes each answer: the page, and nothing else. Neither route
-// takes a kind, a filter or a traversal from its caller, so this struct is the whole of what
-// either reads (answers.go's parseMyAnswersPage, which both parse their page with).
+// myAnswersQuery is GET /api/v1/people/{login}/nodes's offset page.
+// That route takes no history filters or traversal from its caller.
 type myAnswersQuery struct {
 	// Limit is the page size, 1 to 200, default 50.
 	Limit int `query:"limit"`
@@ -523,6 +545,8 @@ type sessionAnswersQuery struct {
 	Since string `query:"since"`
 	// MaxChars bounds how much of each item's text the answer carries.
 	MaxChars int `query:"max_chars"`
+	// CommandOutcomes includes failed accepted commands only for readers that can mark them.
+	CommandOutcomes bool `query:"command_outcomes"`
 	// AsOf is the cut the route answers as of (asOfQuery). At a cut the window counts from the
 	// cut: an absent Since is 72 hours before the cut, one more than 7 days before the cut is
 	// 400 INVALID_QUERY, and one after the cut answers no items.
@@ -693,8 +717,10 @@ type credentialApproverQuery struct {
 // /api/v2/_test/agents/{session_id}/stream/publish's.
 type publishFrameQuery struct {
 	// As says what the posted bytes are: `replay` a transcript frame, `drop` an ended view,
-	// `responder` the {"responding"} body; absent, one ordinary frame.
+	// `history` an earlier page, `responder` the {"responding"} body; absent, one ordinary frame.
 	As string `query:"as"`
+	// Before selects the cursor under `as=history`. An empty body removes the answer for it.
+	Before string `query:"before"`
 }
 
 // liveWritePauseQuery is the query of GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}

@@ -32,8 +32,9 @@ func TestEveryClusterMemberTakesTheConfigItIsGiven(t *testing.T) {
 	}
 }
 
-// A three-copy stream on the cluster keeps a leader and takes a publish with the member that led
-// it stopped, and that member, started again on its own store and URLs, rejoins and catches up.
+// A three-copy stream takes a publish once every member routes its subjects, takes another after
+// its first leader stops and every running member routes them again, and catches that member up
+// when it restarts on its own store and URLs.
 func TestAThreeCopyStreamKeepsALeaderAndTakesAPublishWithOneMemberStopped(t *testing.T) {
 	t.Parallel()
 	cluster := StartCluster(t, 3)
@@ -43,10 +44,13 @@ func TestAThreeCopyStreamKeepsALeaderAndTakesAPublishWithOneMemberStopped(t *tes
 		t.Fatalf("open JetStream: %v", err)
 	}
 	cluster.CreateStream(t, natsgo.StreamConfig{Name: "THREE", Subjects: []string{"three.>"}, Replicas: 3, Storage: natsgo.FileStorage})
+	// The create is answered once the group has a leader, before every member routes the
+	// stream's subjects: a publish through a member that does not yet is answered no responders.
+	info := AwaitStreamLeader(t, js, "THREE", "")
+	cluster.AwaitStream(t, "THREE", "three.before")
 	if _, err := js.Publish("three.before", []byte("before")); err != nil {
 		t.Fatalf("publish with every member running: %v", err)
 	}
-	info := AwaitStreamLeader(t, js, "THREE", "")
 	if got := Copies(info.Cluster); got != 3 {
 		t.Fatalf("stream has %d copies, want 3: %+v", got, info.Cluster)
 	}
@@ -58,6 +62,15 @@ func TestAThreeCopyStreamKeepsALeaderAndTakesAPublishWithOneMemberStopped(t *tes
 	cluster.Servers[leader].Stop(t)
 	cluster.AwaitReady(t)
 	AwaitStreamLeader(t, js, "THREE", cluster.Name(leader))
+	// Only a stream's leader subscribes to its subjects, so the stopped leader's interest went
+	// with it. A member answers a stream info once its Raft node leads the stream's group
+	// (isStreamLeader, nats-server's server/jetstream_cluster.go), which is what AwaitStreamLeader
+	// reads, and subscribes only later, when its monitorStream goroutine takes that leader change
+	// (processStreamLeaderChange, then setLeader and subscribeToStream in server/stream.go). The
+	// interest then reaches the other running member over the routes. A publish before either is
+	// answered no responders, which nats.go retries twice, 250 ms apart, and then gives as
+	// `nats: no response from stream`, as for the first publish before the create's interest.
+	cluster.AwaitStream(t, "THREE", "three.after")
 	ack, err := js.Publish("three.after", []byte("after"))
 	if err != nil {
 		t.Fatalf("publish with member %s stopped: %v", cluster.Name(leader), err)
@@ -151,6 +164,52 @@ func TestALameDuckMemberSendsItsClientsToAnotherMember(t *testing.T) {
 	receive(t, boundOf(t), "the lame duck of the member the client was on to finish", down)
 	cluster.Servers[0].Start(t)
 	cluster.AwaitReady(t)
+}
+
+// deadlineTB is a fatalRecorder whose test deadline is at, so a wait bounded by the test's deadline
+// (testDeadline) reads that one.
+type deadlineTB struct {
+	*fatalRecorder
+	at time.Time
+}
+
+func (d deadlineTB) Deadline() (time.Time, bool) { return d.at, true }
+
+// AwaitReady waits on the cluster's state, bounded by the test's own deadline (testDeadline), not
+// by a fixed time: a ready cluster passes at once under a deadline only seconds away, and a cluster
+// that cannot become ready (one member started again alone, which can win no election) fails the
+// wait before that deadline, naming the deadline and the state it waited for. That failure is the
+// control that the state is checked and the bound is the test's.
+func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
+	const left = 6 * time.Second
+	cluster := StartCluster(t, 3)
+	await := func(at time.Time) (string, time.Duration) {
+		recorder := deadlineTB{&fatalRecorder{TB: t}, at}
+		start := time.Now()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			cluster.AwaitReady(recorder)
+		}()
+		<-done
+		return recorder.message, time.Since(start)
+	}
+	if message, took := await(time.Now().Add(left)); message != "" {
+		t.Fatalf("a ready cluster failed the wait after %s: %s", took, message)
+	}
+	// One member started again on its own, with the other two stopped, can win no election: two of
+	// three are its quorum, so no running member ever leads the meta group.
+	for _, server := range cluster.Servers {
+		server.Stop(t)
+	}
+	cluster.Servers[0].Start(t)
+	message, took := await(time.Now().Add(left))
+	if !strings.Contains(message, "short of the test binary's deadline") || !strings.Contains(message, "meta group") {
+		t.Fatalf("control: a cluster with no meta leader answered %q after %s; want the wait to fail short of the test binary's deadline, naming the meta group's state", message, took)
+	}
+	if took > left {
+		t.Fatalf("control: the wait failed only after %s, past the test's deadline %s away", took, left)
+	}
 }
 
 // The cluster is not ready while a member has made no reply wildcard, nor while another member's

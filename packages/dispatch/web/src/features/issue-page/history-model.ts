@@ -16,13 +16,10 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { activityDescription, dateKey, dayLabel } from "../activity/activity-model";
 import type { SentencePart } from "../activity/SentenceParts";
 import type { AgentPart } from "../refs/AgentName";
+import { buildIssuePath } from "../refs/page-routes";
+import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import {
-  buildIssuePath,
-  parseNodeReference,
-  referenceHref,
-  sessionOfAddress,
-} from "../refs/routes";
+import { parseNodeReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import type { StepRow } from "../steps/steps-model";
 import { historyIds } from "./agents-only";
@@ -283,7 +280,9 @@ const POST_WRITE_TYPES = [
   "message.edited",
 ] as const;
 
-const POST_WRITES: ReadonlySet<string> = new Set(POST_WRITE_TYPES);
+// Older Dispatch builds refuse an unknown exclude_types value. Suppress the new receipt
+// locally rather than asking those builds to filter it.
+const POST_WRITES: ReadonlySet<string> = new Set([...POST_WRITE_TYPES, "message.withdrawn"]);
 
 /** The event types the history's read of the log leaves out (`exclude_types`): the post writes,
  *  so a page of the log holds 200 events the history can draw, and a log of thousands of

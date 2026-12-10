@@ -24,17 +24,20 @@
  * file is written again, and the contracts' `check:go` fails until the copy is.
  */
 import type { Artifact, DocumentRole, IssueDetails } from "../../api/types";
+import { addressPath } from "../../lib/page-address";
 import { issueDocuments } from "../issue/issue-documents";
 import {
-  buildDispatchReference,
   buildProjectPath,
-  buildReferencePath,
-  CONVERSATION_REFERENCE_SEGMENT,
   ISSUE_DOCUMENT_SEGMENTS,
   ISSUE_TABS,
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
+} from "./page-routes";
+import {
+  buildDispatchReference,
+  buildReferencePath,
+  CONVERSATION_REFERENCE_SEGMENT,
   referencedArtifact,
   referenceRouteFromHref,
 } from "./routes";
@@ -47,7 +50,7 @@ export const DASHBOARD_PAGES_FILE = new URL(
 
 const origin = "http://dispatch.test";
 const key = "CORE-1";
-const roles: readonly DocumentRole[] = ["verification", "plan", "decisions"];
+const roles: readonly Extract<DocumentRole, "verification" | "plan">[] = ["verification", "plan"];
 
 /** One document of each kind of an issue: the spec, one document of each role, and one more. */
 const documents = [
@@ -64,14 +67,9 @@ const issue = {
   primary_artifact_id: "a-spec",
   verification_artifact_id: "a-verification",
   plan_artifact_id: "a-plan",
-  decisions_artifact_id: "a-decisions",
 } as Pick<
   IssueDetails,
-  | "artifacts"
-  | "primary_artifact_id"
-  | "verification_artifact_id"
-  | "plan_artifact_id"
-  | "decisions_artifact_id"
+  "artifacts" | "primary_artifact_id" | "verification_artifact_id" | "plan_artifact_id"
 >;
 
 /** The document the issue page draws at route: the active tab's document, by the page's own
@@ -123,7 +121,7 @@ export function renderDashboardPages(): string {
     if (route === undefined) {
       throw new Error(`the dashboard reads the page of the tab ${tab}, ${href}, as no reference`);
     }
-    // A tab whose page is a document's (the Spec tab, the Decisions tab) is read as that document.
+    // A tab whose page is a document's (the Spec tab) is read as that document.
     if (route.kind === "spec" || referencedArtifact(route) !== undefined) {
       return [];
     }
@@ -162,7 +160,7 @@ export function renderDashboardPages(): string {
     })),
     ...ISSUE_DOCUMENT_SEGMENTS.flatMap((segment) => [
       `/issues/${key}/${segment}/notes-md`,
-      `/issues/${key}/${segment}/notes-md?v=2`,
+      addressPath(`/issues/${key}/${segment}/notes-md`, new URLSearchParams({ v: "2" })),
     ]).map((href) => ({ href, ref: referenceOf(href) })),
   ];
   const file = {

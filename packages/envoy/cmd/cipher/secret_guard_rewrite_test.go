@@ -91,9 +91,9 @@ func TestAFailedGuardRewriteSaysWhatTheRequestersTagHolds(t *testing.T) {
 // "untag" (a removal retag's removal) or "tag" (a tag write: a set retag's write, or a removal
 // retag's second write, the requesters rewrite). failReadBack names the kind of write after which
 // every DescribeSecret fails with readBackErr (a plain error when nil), as a read-back the network
-// lost, or IAM refused, does. loseAnswer names the kind of write that applies and then answers
-// lostAnswer, as a call the store carried out and whose answer was lost. A refused write is
-// countingTagWrites' (refuseUntag) or refusingTags'.
+// lost, or IAM refused, does. loseAnswer names the call that applies and then answers lostAnswer,
+// as a call the store carried out and whose answer was lost: "tag", "untag", "put" (a value),
+// "delete" or "restore". A refused write is countingTagWrites' (refuseUntag) or refusingTags'.
 type raceOnTag struct {
 	awsstore.WriterAPI
 	racing, failReadBack, loseAnswer string
@@ -149,6 +149,30 @@ func (r *raceOnTag) DescribeSecret(ctx context.Context, in *secretsmanager.Descr
 		return nil, errors.New("DescribeSecret lost for this test")
 	}
 	return r.WriterAPI.DescribeSecret(ctx, in, o...)
+}
+
+func (r *raceOnTag) PutSecretValue(ctx context.Context, in *secretsmanager.PutSecretValueInput, o ...func(*secretsmanager.Options)) (*secretsmanager.PutSecretValueOutput, error) {
+	out, err := r.WriterAPI.PutSecretValue(ctx, in, o...)
+	if err == nil && r.loseAnswer == "put" {
+		return nil, lostAnswer
+	}
+	return out, err
+}
+
+func (r *raceOnTag) DeleteSecret(ctx context.Context, in *secretsmanager.DeleteSecretInput, o ...func(*secretsmanager.Options)) (*secretsmanager.DeleteSecretOutput, error) {
+	out, err := r.WriterAPI.DeleteSecret(ctx, in, o...)
+	if err == nil && r.loseAnswer == "delete" {
+		return nil, lostAnswer
+	}
+	return out, err
+}
+
+func (r *raceOnTag) RestoreSecret(ctx context.Context, in *secretsmanager.RestoreSecretInput, o ...func(*secretsmanager.Options)) (*secretsmanager.RestoreSecretOutput, error) {
+	out, err := r.WriterAPI.RestoreSecret(ctx, in, o...)
+	if err == nil && r.loseAnswer == "restore" {
+		return nil, lostAnswer
+	}
+	return out, err
 }
 
 // TestAGuardRewriteAfterAnAWSRaceSaysWhatLanded: on AWS a tag write is made first and checked
@@ -301,11 +325,21 @@ func (r sdkTags) UntagResource(ctx context.Context, in *secretsmanager.UntagReso
 // The last step repeats.
 type sdkScript map[string][]string
 
-// sdkServer is a Secrets Manager endpoint that applies tag calls to a Local as its script says,
-// counting each operation's attempts.
+// sdkServer is a Secrets Manager endpoint that applies tag calls and store writes to a Local as
+// its script says, counting each operation's attempts.
 type sdkServer struct {
 	mu       sync.Mutex
 	attempts map[string]int
+}
+
+// noBackoffRetryer is the SDK's standard retryer with no pause between attempts: its attempts
+// (retry.DefaultMaxAttempts) and the errors it retries stay the SDK's defaults, so a test's own
+// Secrets Manager client tries a call as often as the SDK's default retryer would, and waits out
+// no backoff between the tries.
+func noBackoffRetryer() aws.Retryer {
+	return retry.NewStandard(func(o *retry.StandardOptions) {
+		o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+	})
 }
 
 // startSDKServer serves script over local and answers a real SDK client for it, with no backoff
@@ -338,6 +372,23 @@ func startSDKServer(t *testing.T, local *awstest.Local, script sdkScript) (*secr
 				var in secretsmanager.UntagResourceInput
 				if err = json.Unmarshal(body, &in); err == nil {
 					_, err = local.UntagResource(r.Context(), &in)
+				}
+			case "PutSecretValue":
+				var in secretsmanager.PutSecretValueInput
+				if err = json.Unmarshal(body, &in); err == nil {
+					// The SDK fills a ClientRequestToken, which the Local refuses.
+					in.ClientRequestToken = nil
+					_, err = local.PutSecretValue(r.Context(), &in)
+				}
+			case "DeleteSecret":
+				var in secretsmanager.DeleteSecretInput
+				if err = json.Unmarshal(body, &in); err == nil {
+					_, err = local.DeleteSecret(r.Context(), &in)
+				}
+			case "RestoreSecret":
+				var in secretsmanager.RestoreSecretInput
+				if err = json.Unmarshal(body, &in); err == nil {
+					_, err = local.RestoreSecret(r.Context(), &in)
 				}
 			default:
 				t.Errorf("unexpected operation %q", op)
@@ -387,9 +438,7 @@ func startSDKServer(t *testing.T, local *awstest.Local, script sdkScript) (*secr
 	sm := secretsmanager.New(secretsmanager.Options{
 		Region: "us-east-1", BaseEndpoint: aws.String(srv.URL),
 		Credentials: credentials.NewStaticCredentialsProvider("AKIDEXAMPLE", "not-a-secret", ""),
-		Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
-			o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
-		}),
+		Retryer:     noBackoffRetryer(),
 	})
 	return sm, st
 }
@@ -561,7 +610,7 @@ func TestTheUncheckedLineFollowsOnlyALandedWrite(t *testing.T) {
 // the `secret show` that reads them, and claims nothing about what the requesters tag holds, which
 // is that writer's. The broker is asked to reread once, since the removal landed.
 func TestARewriteGCPRefusesForARaceSaysAnotherWriterChangedTheTags(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:115); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)

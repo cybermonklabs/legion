@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestQuoteAnchorWritesServerMark(t *testing.T) {
@@ -21,7 +22,7 @@ func TestQuoteAnchorWritesServerMark(t *testing.T) {
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Quote anchor", "The quick brown fox")
@@ -60,7 +61,7 @@ func TestMarkAnchorVerifiesBrowserMark(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Browser mark", "The quick brown fox")
@@ -117,19 +118,25 @@ func writeBrowserMark(t testing.TB, database *store.Store, documentService *docs
 	}
 }
 
+func browserSuggestionAttrs(id, by, kind string) *pmdoc.MarkAttrs {
+	return &pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
+		ID: pmdoc.Some(id), By: pmdoc.Some(by), Kind: pmdoc.Some(kind),
+	}}
+}
+
 func TestMarkAnchorSuggestionProjectsBrowserKind(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Browser suggestion", "The quick brown fox")
 	writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 		Kind:  docs.MarkSuggestion,
 		ID:    "m-insert",
-		Attrs: pmdoc.Attrs{"id": "m-insert", "by": "user:alice", "kind": "insert"},
+		Attrs: browserSuggestionAttrs("m-insert", "user:alice", "insert"),
 	}, "quick")
 
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -150,7 +157,7 @@ func TestQuoteAnchorCommentSpansParagraphs(t *testing.T) {
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Cross-block comment", "one\n\ntwo")
@@ -171,7 +178,7 @@ func TestSuggestionAcceptSpansParagraphs(t *testing.T) {
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Cross-block suggestion", "one\n\ntwo")
@@ -217,7 +224,7 @@ func browserDocumentServer(t testing.TB) (*docs.Service, http.Handler, *store.St
 			Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond,
 			Identity: headerIdentity(database),
 		})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	return documentService, handler, database, served
@@ -234,7 +241,7 @@ func writeBrowserDocument(t *testing.T, documentService *docs.Service, artifactI
 		t.Fatalf("parse the browser's document: %v", err)
 	}
 	peer := connectBrowserPeer(t, documentService, artifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		tree.Children = written.Children
 		return nil
@@ -276,7 +283,7 @@ func TestSuggestionActionsAreRefusedOnlyForAnAskAnAcceptBroke(t *testing.T) {
 			anchor := map[string]any{"artifact": "spec", "quote": test.quote}
 			if test.browserInsert {
 				writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-					Kind: docs.MarkSuggestion, ID: "m-insert", Attrs: pmdoc.Attrs{"id": "m-insert", "by": "user:alice", "kind": "insert"},
+					Kind: docs.MarkSuggestion, ID: "m-insert", Attrs: browserSuggestionAttrs("m-insert", "user:alice", "insert"),
 				}, test.quote)
 				anchor = map[string]any{"artifact": "spec", "mark_id": "m-insert"}
 			}
@@ -318,7 +325,7 @@ func TestSuggestionAcceptKeepsTheCalloutItLandsIn(t *testing.T) {
 			var documentService *docs.Service
 			handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 				documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-				t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+				testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 				return documentService
 			})
 			issue := createInteractionIssue(t, handler, "TEST", "A callout's only paragraph",
@@ -422,7 +429,7 @@ func TestSuggestionAcceptRewritesOnlyTheTypedBlockUnderItsOwnID(t *testing.T) {
 			var documentService *docs.Service
 			handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 				documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-				t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+				testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 				return documentService
 			})
 			issue := createInteractionIssue(t, handler, "TEST", "A typed block rewritten", test.spec)
@@ -461,7 +468,7 @@ func TestSuggestionAcceptRewritesATypedBlockInPlaceBesideOtherBlocks(t *testing.
 		newAsk  = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nReworded?\n:::\n"
 		newNote = ":::callout{#c1 kind=\"warning\" title=\"\"}\nReworded?\n:::\n"
 	)
-	answeredAt := regexp.MustCompile(`answered_at="[^"]*"`)
+	answeredA1 := regexp.MustCompile(`#a1 state="answered" answered_by="alice" answered_at="[^"]*" selected=\[\] answer="Go\."`)
 	inList := func(block string) string {
 		return "- Lead.\n\n  " + strings.ReplaceAll(strings.TrimSuffix(block, "\n"), "\n", "\n  ") + "\n"
 	}
@@ -472,26 +479,26 @@ func TestSuggestionAcceptRewritesATypedBlockInPlaceBesideOtherBlocks(t *testing.
 		name, spec, replaceWith, want string
 		answered                      bool
 	}{
-		{name: "an ask and a paragraph after it", spec: "Intro.\n\n" + ask, replaceWith: newAsk + "\nTail.\n", want: "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nReworded?\n:::\n\nTail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
-		{name: "an ask in a list item and a paragraph after it", spec: inList(ask), replaceWith: newAsk + "\nTail.\n", want: "- Lead.\n\n  :::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n  Reworded?\n  :::\n\n  Tail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
-		{name: "an ask in a quote and a paragraph after it", spec: inQuote(ask), replaceWith: newAsk + "\nTail.\n", want: "> :::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n> Reworded?\n> :::\n>\n> Tail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
-		{name: "an answered ask and a paragraph after it", spec: "Intro.\n\n" + ask, replaceWith: newAsk + "\nTail.\n", answered: true, want: "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"<t>\" selected=\"[]\" answer=\"Go.\"}\nWhich one?\n:::\n\nTail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
-		{name: "an answered ask in a list item and a paragraph after it", spec: inList(ask), replaceWith: newAsk + "\nTail.\n", answered: true, want: "- Lead.\n\n  :::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"<t>\" selected=\"[]\" answer=\"Go.\"}\n  Which one?\n  :::\n\n  Tail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
-		{name: "an answered ask in a quote and a paragraph after it", spec: inQuote(ask), replaceWith: newAsk + "\nTail.\n", answered: true, want: "> :::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"<t>\" selected=\"[]\" answer=\"Go.\"}\n> Which one?\n> :::\n>\n> Tail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
-		{name: "a callout and a paragraph after it", spec: "Intro.\n\n" + callout, replaceWith: newNote + "\nTail.\n", want: "Intro.\n\n:::callout{#c1 kind=\"warning\" title=\"\"}\nReworded?\n:::\n\nTail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
-		{name: "a callout in a list item and a paragraph after it", spec: inList(callout), replaceWith: newNote + "\nTail.\n", want: "- Lead.\n\n  :::callout{#c1 kind=\"warning\" title=\"\"}\n  Reworded?\n  :::\n\n  Tail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
-		{name: "a callout in a quote and a paragraph after it", spec: inQuote(callout), replaceWith: newNote + "\nTail.\n", want: "> :::callout{#c1 kind=\"warning\" title=\"\"}\n> Reworded?\n> :::\n>\n> Tail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
-		{name: "an ask and a paragraph before it", spec: "Intro.\n\n" + ask, replaceWith: "Lead.\n\n" + newAsk, want: "Intro.\n\nLead.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nReworded?\n:::\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
-		{name: "an ask and a list after it", spec: "Intro.\n\n" + ask, replaceWith: newAsk + "\n- x\n- y\n", want: "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nReworded?\n:::\n\n- x\n- y\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
-		{name: "an ask and a heading after it", spec: "Intro.\n\n" + ask, replaceWith: newAsk + "\n# Heading\n", want: "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nReworded?\n:::\n\n# Heading\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
+		{name: "an ask and a paragraph after it", spec: "Intro.\n\n" + ask, replaceWith: newAsk + "\nTail.\n", want: "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\nReworded?\n:::\n\nTail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
+		{name: "an ask in a list item and a paragraph after it", spec: inList(ask), replaceWith: newAsk + "\nTail.\n", want: "- Lead.\n\n  :::ask{#a1 urgency=\"med\" multiple=\"false\"}\n  Reworded?\n  :::\n\n  Tail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
+		{name: "an ask in a quote and a paragraph after it", spec: inQuote(ask), replaceWith: newAsk + "\nTail.\n", want: "> :::ask{#a1 urgency=\"med\" multiple=\"false\"}\n> Reworded?\n> :::\n>\n> Tail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
+		{name: "an answered ask and a paragraph after it", spec: "Intro.\n\n" + ask, replaceWith: newAsk + "\nTail.\n", answered: true, want: "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n:::\n\nTail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
+		{name: "an answered ask in a list item and a paragraph after it", spec: inList(ask), replaceWith: newAsk + "\nTail.\n", answered: true, want: "- Lead.\n\n  :::ask{#a1 urgency=\"med\" multiple=\"false\"}\n  Which one?\n  :::\n\n  Tail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
+		{name: "an answered ask in a quote and a paragraph after it", spec: inQuote(ask), replaceWith: newAsk + "\nTail.\n", answered: true, want: "> :::ask{#a1 urgency=\"med\" multiple=\"false\"}\n> Which one?\n> :::\n>\n> Tail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
+		{name: "a callout and a paragraph after it", spec: "Intro.\n\n" + callout, replaceWith: newNote + "\nTail.\n", want: "Intro.\n\n:::callout{#c1 kind=\"warning\" title=\"\"}\nReworded?\n:::\n\nTail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
+		{name: "a callout in a list item and a paragraph after it", spec: inList(callout), replaceWith: newNote + "\nTail.\n", want: "- Lead.\n\n  :::callout{#c1 kind=\"warning\" title=\"\"}\n  Reworded?\n  :::\n\n  Tail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
+		{name: "a callout in a quote and a paragraph after it", spec: inQuote(callout), replaceWith: newNote + "\nTail.\n", want: "> :::callout{#c1 kind=\"warning\" title=\"\"}\n> Reworded?\n> :::\n>\n> Tail.\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
+		{name: "an ask and a paragraph before it", spec: "Intro.\n\n" + ask, replaceWith: "Lead.\n\n" + newAsk, want: "Intro.\n\nLead.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\nReworded?\n:::\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
+		{name: "an ask and a list after it", spec: "Intro.\n\n" + ask, replaceWith: newAsk + "\n- x\n- y\n", want: "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\nReworded?\n:::\n\n- x\n- y\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
+		{name: "an ask and a heading after it", spec: "Intro.\n\n" + ask, replaceWith: newAsk + "\n# Heading\n", want: "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\nReworded?\n:::\n\n# Heading\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
 		{name: "an ask and another ask after it", spec: "Intro.\n\n" + ask,
-			replaceWith: newAsk + "\n:::ask{#a2 urgency=\"med\" multiple=\"false\" state=\"open\"}\nOther?\n:::\n", want: "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nReworded?\n:::\n\n:::ask{#a2 urgency=\"med\" multiple=\"false\" state=\"open\"}\nOther?\n:::\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
+			replaceWith: newAsk + "\n:::ask{#a2 urgency=\"med\" multiple=\"false\" state=\"open\"}\nOther?\n:::\n", want: "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\nReworded?\n:::\n\n:::ask{#a2 urgency=\"med\" multiple=\"false\"}\nOther?\n:::\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
 		{name: "a callout rewritten inside a blockquote", spec: "Intro.\n\n" + callout,
-			replaceWith: "> " + strings.ReplaceAll(strings.TrimSuffix(newNote, "\n"), "\n", "\n> ") + "\n", want: "Intro.\n\n> :::callout{#c1 kind=\"warning\" title=\"\"}\n> Reworded?\n> :::\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
+			replaceWith: "> " + strings.ReplaceAll(strings.TrimSuffix(newNote, "\n"), "\n", "\n> ") + "\n", want: "Intro.\n\n> :::callout{#c1 kind=\"warning\" title=\"\"}\n> Reworded?\n> :::\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
 		{name: "an ask rewritten inside a list item", spec: "Intro.\n\n" + ask,
-			replaceWith: "- item\n\n  " + strings.ReplaceAll(strings.TrimSuffix(newAsk, "\n"), "\n", "\n  ") + "\n", want: "Intro.\n\n- item\n\n  :::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n  Reworded?\n  :::\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
+			replaceWith: "- item\n\n  " + strings.ReplaceAll(strings.TrimSuffix(newAsk, "\n"), "\n", "\n  ") + "\n", want: "Intro.\n\n- item\n\n  :::ask{#a1 urgency=\"med\" multiple=\"false\"}\n  Reworded?\n  :::\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
 		{name: "an ask rewritten inside a callout under another id", spec: "Intro.\n\n" + ask,
-			replaceWith: ":::callout{#c9 kind=\"note\" title=\"\"}\n" + newAsk, want: "Intro.\n\n::::callout{#c9 kind=\"note\" title=\"\"}\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nReworded?\n:::\n::::\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\" state=\"open\"}\nMarker after-accept?\n:::\n"},
+			replaceWith: ":::callout{#c9 kind=\"note\" title=\"\"}\n" + newAsk, want: "Intro.\n\n::::callout{#c9 kind=\"note\" title=\"\"}\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\nReworded?\n:::\n::::\n\n:::ask{#after-accept urgency=\"low\" multiple=\"false\"}\nMarker after-accept?\n:::\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			handler, _ := blockAskHandler(t)
@@ -526,9 +533,17 @@ func TestSuggestionAcceptRewritesATypedBlockInPlaceBesideOtherBlocks(t *testing.
 				t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 			}
 			settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-accept")
-			got := answeredAt.ReplaceAllString(documentMarkdown(t, handler, issue.PrimaryArtifactID), `answered_at="<t>"`)
-			if got != test.want {
-				t.Fatalf("document after the accept = %q, want %q", got, test.want)
+			// The text as an agent of this build reads it, under `Dispatch-Asks: 1` (textRead), with
+			// none of an ask block's server-owned attributes: an answered ask's state, answerer and
+			// time are read in the asks member below.
+			text := decodeBody[struct {
+				Markdown string `json:"markdown"`
+			}](t, textRead(t, handler, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", true))
+			if text.Markdown != test.want {
+				t.Fatalf("document after the accept = %q, want %q", text.Markdown, test.want)
+			}
+			if shown := agentText(t, handler, issue.PrimaryArtifactID); test.answered && !answeredA1.MatchString(shown) {
+				t.Fatalf("the answered ask after the accept reads in the text's asks:\n%s\nwant it answered by alice with Go.", shown)
 			}
 			wantQuestion := "Reworded?"
 			if test.answered {
@@ -695,7 +710,7 @@ func TestMarkAnchorMissingAfterWaitIs409(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Missing browser mark", "The quick brown fox")

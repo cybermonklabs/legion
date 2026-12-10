@@ -292,23 +292,18 @@ func (p *createProcess) endedBy(sig syscall.Signal) string {
 }
 
 // heldDeadline is the deadline on each store call (AGENT_SECRETS_CREATE_DEADLINE) of the rows whose
-// second signal ends the process at once: longer than any run, so with the store holding its
-// answer for an hour, nothing but that signal can end the process while the test waits.
+// second signal interrupts the first signal's cleanup: with the store holding its answer for an
+// hour, the signal must end the process without waiting for that answer.
 const heldDeadline = "AGENT_SECRETS_CREATE_DEADLINE=1h"
 
-// endsAtOnceBy sends sig, which must end the process at once, and answers its output once sig has
-// ended it (endedBy). Two things decide that the signal ended it, not the call it interrupts: the
-// row's store call can end no other way (heldDeadline), so a signal path that waits behind the call
-// never ends and fails endedBy; and the end is timed from the signal against no deadline of its own
-// (requireCommandOnTime), so a path that waits for anything first fails at once, not at the give-up.
+// endsAtOnceBy sends sig and answers the output after endedBy has read its actual wait status.
+// The store call stays held (heldDeadline), so a signal path that waits behind it cannot end while
+// the test waits. The wait status must name sig, not an exit of the create's own. This measures
+// the cause of the end, not elapsed time in another process that the machine can starve alone.
 func (p *createProcess) endsAtOnceBy(sig syscall.Signal) string {
 	p.t.Helper()
-	meter := testwait.StartStallMeter(p.t)
-	sent := time.Now()
 	p.signal(sig)
-	out := p.endedBy(sig)
-	requireCommandOnTime(p.t, meter, "the create after its signal "+signalNoun(sig)+", which ends it at once", sent, 0)
-	return out
+	return p.endedBy(sig)
 }
 
 // A signal after the store has created the container but before its answer arrives must wait
@@ -326,10 +321,10 @@ func TestCreateSignalBeforeTheCreateAnswerDeletesTheEmptySecret(t *testing.T) {
 }
 
 // A second signal while the first waits on a CreateSecret the store never answers ends the
-// process at once, naming the empty secret that may stay and the command that clears it. The
-// second is sent only once the process has received the first, so the two cannot merge.
+// process without waiting for that call, naming the empty secret that may stay and its cleanup
+// command. The second is sent only once the process has received the first, so the two cannot merge.
 func TestCreateSecondSignalBeforeTheCreateAnswerNamesWhatMayStay(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*createProcess).endsAtOnceBy, main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
+	t.Parallel()
 	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=CreateSecret:1h", heldDeadline)
 	p.waitFor("CREATED")
 	p.signal(syscall.SIGINT)
@@ -469,13 +464,13 @@ func TestCreateSignalDuringAnAWSCreateThatSucceedsSaysItWasStored(t *testing.T) 
 // machine.
 func TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold(t *testing.T) {
 	t.Parallel()
-	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_STORE=aws", "AGENT_SECRETS_CREATE_HOLD=CreateSecret:self-HUP", "AGENT_SECRETS_CREATE_DEADLINE=5s")
+	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_STORE=aws", "AGENT_SECRETS_CREATE_HOLD=CreateSecret:self-HUP", "AGENT_SECRETS_CREATE_DEADLINE=500ms")
 	p.waitFor("READING")
 	_, _ = io.WriteString(p.stdin, "shh")
 	_ = p.stdin.Close()
 	p.waitFor("SIGNALLED hang-up")
 	out := p.endedBy(syscall.SIGHUP)
-	for _, want := range []string{"did not answer within 5s", "`agent-secrets secret show NEW_TEST`"} {
+	for _, want := range []string{"did not answer within 500ms", "`agent-secrets secret show NEW_TEST`"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output %q; want %q", out, want)
 		}
@@ -487,7 +482,7 @@ func TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold(t *testing.T)
 
 // TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline: a signal that comes
 // while the store holds the add of the value without answering waits for that add no longer than
-// the deadline on each store call (AGENT_SECRETS_CREATE_DEADLINE, here five seconds): the add then ends as one
+// the deadline on each store call (AGENT_SECRETS_CREATE_DEADLINE, here 500 ms): the add then ends as one
 // that ran out of time, which may have stored the value or may still, so the create lists the
 // secret's versions, finds none, keeps the secret, says a late add may still land, asks the broker
 // to reread the name, and ends by the signal, though the store never answers the add. The helper
@@ -495,7 +490,7 @@ func TestCreateFirstSignalDuringAnAWSCreateSaysWhatTheStoreMayHold(t *testing.T)
 // however loaded the machine.
 func TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline(t *testing.T) {
 	t.Parallel()
-	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=AddSecretVersion:self-INT", "AGENT_SECRETS_CREATE_DEADLINE=5s")
+	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=AddSecretVersion:self-INT", "AGENT_SECRETS_CREATE_DEADLINE=500ms")
 	p.waitFor("READING")
 	_, _ = io.WriteString(p.stdin, "shh")
 	_ = p.stdin.Close()
@@ -512,15 +507,15 @@ func TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline(t *
 }
 
 // TestCreateSecondSignalEndsAtOnceNamingWhatMayStay: a second signal that comes while the first one
-// waits on a store call in flight ends the process at once, by that second signal, without waiting
-// on the call, and says on one line the state the store may be left in and the command that clears
+// waits on a store call in flight ends the process by that second signal, without waiting on the
+// call, and says on one line the state the store may be left in and the command that clears
 // or settles it: on GCP, while the add of the value is in flight, the secret may stay empty or
 // holding the value, which `secret show` tells apart and gcloud clears; while the delete of the
 // empty secret is in flight, that empty secret may stay, which gcloud clears; on AWS, while the
 // one CreateSecret is in flight, the store may hold the secret with its value or nothing at all,
 // which `secret show` tells apart. The same signal twice and two different ones both do.
 func TestCreateSecondSignalEndsAtOnceNamingWhatMayStay(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*createProcess).endsAtOnceBy, main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
+	t.Parallel()
 	for _, row := range []struct {
 		name          string
 		env           []string

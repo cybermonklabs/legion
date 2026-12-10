@@ -8,15 +8,18 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // referenceTargetsMax is how many references one batched read may name. Its value is
@@ -40,9 +43,9 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // getReferenceTargets resolves many dispatch:// references in one read. For each ?ref= it answers
 // what that reference points at: its kind, the words a reader is shown for its target in place of
 // the target's text (refs.TargetNames, the same words GET /api/v1/references shows beside an edge
-// at that node), and whether the target is gone. The answer holds one member per ?ref= in the
-// request's order, each echoing the reference as the request wrote it, so a caller reads the
-// answer by index or by reference; a reference named twice is answered twice.
+// at that node), an issue's status, and whether the target is gone. The answer holds one member
+// per ?ref= in the request's order, each echoing the reference as the request wrote it, so a
+// caller reads the answer by index or by reference; a reference named twice is answered twice.
 //
 // It is a GET with one repeated parameter, not a POST of a list: a POST of the page goes through
 // the write store with an Idempotency-Key (packages/dispatch/web/src/features/writes/), so a POST
@@ -54,7 +57,10 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // route refuses its own), and so is a reference to a party - a person, an agent's session or a
 // role - which the grammar reads and the graph holds no node for (refs.TargetOf), and a set past
 // referenceTargetsMax, which is refused before anything is parsed. A reference that reads but
-// names nothing is answered, gone: a chip whose target was deleted still has to draw.
+// names nothing is answered, gone: a chip whose target was deleted still has to draw. The read
+// answers for the acting reader, as every read of the graph does: a target reserved for an author
+// who is not the reader, or at node state gone, is answered gone, which is what an address nobody
+// holds answers (refs.TargetNames).
 //
 // A member naming a comment or a message, or a block of one, carries its post's marks as every
 // read of the post does (refs.TargetName): edited_at where its author edited it, and deleted_at
@@ -63,6 +69,16 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // no tree, as a block read of it is refused naming the deletion (itemBlockNotFound): the delete
 // indexes the empty body, which takes every block out of the post (planEditedItem, in
 // clearDeletedPostBody).
+//
+// A member naming a comment, a message or an ask, a block of a comment or a message, or a part
+// of an ask carries author, the actor that made it as its graph node names its first maker
+// (refs.TargetName): for the answer part of an ask the answerer, and for every other part the
+// asker. A member naming a part of an ask carries ask_part, the part's type. A member naming an
+// ask or a comment a project document owns, or a block of one, carries document_name, the name
+// of that document, which such a reference names by its slug in place of an issue. A gone
+// member carries none of the three, and a deleted post's member, which is not gone, carries its
+// author still. Each is read by the statement that reads the member's name, so none costs a
+// statement of its own.
 //
 // A reference whose item id or block id is written short is read as GET /api/v1/references reads
 // its ?to= (wholeReferences): as the one item that carries the prefix among the items of the
@@ -102,14 +118,15 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 
 // referenceTargets reads every reference raw holds - the ?ref= values of the request, in its
 // order - writes each id that a reference writes short as its whole id in one batch
-// (wholeReferences), and then resolves the references in one query per node kind. The kind of
-// each answer is the kind the reference itself names, which is the kind its node resolves to
-// (refs.TargetOf stores a block of an ask, a comment or a message under its item's block kind,
-// and those resolve to nodes of kind block), so a gone target is answered under its kind too. A
-// reference whose short id two items or more carry names no one target, so it is looked up as
-// nothing (the zero refs.Target, which has no name and no tree), and is answered gone and
-// ambiguous. Both versions of the read answer what this reads: GET /api/v1/reference-targets
-// from its raw query, and GET /api/v2/reference-targets from its decoded one.
+// (wholeReferences), and then resolves the references in one query per node kind, which reads
+// an issue's status beside its title (refs.TargetNames). The kind of each answer is the kind the
+// reference itself names, which is the kind its node resolves to (refs.TargetOf stores a block
+// of an ask, a comment or a message under its item's block kind, and those resolve to nodes of
+// kind block), so a gone target is answered under its kind too. A reference whose short id two
+// items or more carry names no one target, so it is looked up as nothing (the zero refs.Target,
+// which has no name, no status and no tree), and is answered gone and ambiguous. Both versions
+// of the read answer what this reads: GET /api/v1/reference-targets from its raw query, and GET
+// /api/v2/reference-targets from its decoded one.
 //
 // A reference is read past the whitespace around it, and echoed as the request wrote it, that
 // whitespace and an id written short included: the answer is read by index or by reference, and
@@ -158,14 +175,40 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 	for index, target := range named {
 		if name, found := names[target]; found {
 			answer := &answers[index]
-			answer.Name, answer.Gone = name.Name, name.Gone
+			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
+			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
 		}
 	}
-	if err := s.blockTrees(ctx, answers, named, trees); err != nil {
+	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
 	}
+	referenceTargetNameTrees(answers, trees != nil)
 	return answers, nil
+}
+
+// nameTreeKinds are the kinds of node a reference names by the node's own id in the store (text's
+// uuidAddressedKinds, and a lens kind) - an interaction, a lens, a risk, a constraint and a lens
+// kind - each named by the head of its stored text: a run's words, a lens's verdict or its kind's
+// words, a risk's heading, a constraint's standard or measurement, a lens kind's words
+// (refs.TargetNames).
+var nameTreeKinds = []string{
+	graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint, graphstore.KindLensKind,
+}
+
+// referenceTargetNameTrees gives each member that names a node of nameTreeKinds and is not gone
+// the tree of its name, for a caller that asked for the trees. A name is the head of the node's
+// text, cut as an edge's excerpt is, which no writer stores a tree of, so it is read where it
+// stands (shapeBuilt), in the mode of the member's kind (texttrees.ModeOfKind). A finding of a
+// lens is a member of kind block, whose text_tree is its whole text (blockTrees).
+func referenceTargetNameTrees(answers []model.ReferenceTarget, trees bool) {
+	shapeBuilt(trees, func(reader *displayTreeReader) {
+		for index := range answers {
+			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
+				reader.textIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name)
+			}
+		}
+	})
 }
 
 // wholeReferences writes, in place, the whole id into each of references whose item id or block
@@ -230,11 +273,17 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // cut at refs.BlockExcerptRunes and holding a typed block's opening line. The texts are read in
 // one statement per kind of block the request names (refs.BlockTexts), beside the one per kind
 // the names cost: a block of a document, a comment or an ask has its text read from the block
-// index, and a block of a message has its text split again from its message's body, since no
-// table records it. A document's block is registered with the footnotes it calls that its
-// document defines outside it (registerBlockTree), as the coverage and the results reads register
-// a typed block's, and one whose text holds a call (`[^`) is handed to calledFootnotes, which
-// reads its document for them; every other block registers its text as it stands.
+// index, a block of a message has its text split again from its message's body, since no table
+// records it, and a finding of a lens has its text read from the store, through the predicate of
+// a finding for who, the reader the names were resolved for. A finding is no typed block, so no
+// line of its text is a directive or a fence to cut: its tree is of its whole text, the text the
+// lens read answers for it, never passed to blockTextContent. A document's block is registered
+// with the footnotes it calls that its document defines outside it (registerBlockTree), as the
+// coverage and the results reads register a typed block's, and one whose text holds a call (`[^`)
+// is handed to calledFootnotes, which reads its document for them; every other block registers its
+// text as it stands.
+// A block of a comment's or a message's body is read in the body mode its post is read in, and a
+// document's block, a part of an ask and a finding in the latest mode (blockTextMode).
 //
 // A document's block that stands in a list item, a quote or a footnote definition, a list or a
 // quote among them, has the prefix its containers write before each of its lines after the
@@ -293,7 +342,7 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // not see out of the answer: such a block is gone, and no text of it is read.
 //
 // answers must have stopped growing: what is registered is a pointer into each member.
-func (s *server) blockTrees(ctx context.Context, answers []model.ReferenceTarget, named []refs.Target, trees *displayTreeReader) error {
+func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []model.ReferenceTarget, named []refs.Target, trees *displayTreeReader) error {
 	if trees == nil {
 		return nil
 	}
@@ -311,7 +360,7 @@ func (s *server) blockTrees(ctx context.Context, answers []model.ReferenceTarget
 	if len(blocks) == 0 {
 		return nil
 	}
-	texts, documents, err := refs.BlockTexts(ctx, s.deps.Store.Pool, blocks)
+	texts, documents, err := refs.BlockTexts(ctx, s.deps.Store.Pool, who, blocks)
 	if err != nil {
 		return err
 	}
@@ -362,14 +411,28 @@ func (s *server) blockTrees(ctx context.Context, answers []model.ReferenceTarget
 	maps.Copy(prefixes, placed)
 	contents := make(map[refs.Target]string, len(texts))
 	for target, whole := range texts {
+		if target.Kind == graphstore.KindLensBlock {
+			contents[target] = whole
+			continue
+		}
 		contents[target] = blockTextContent(whole, target.Kind == "block", prefixes[target])
 	}
 	for index, target := range named {
 		if answers[index].Kind == "block" && !answers[index].Gone {
-			registerBlockTree(trees, &answers[index].TextTree, contents[target], called[target])
+			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], called[target])
 		}
 	}
 	return nil
+}
+
+// blockTextMode is the display mode the text of block target is read in: the mode of the item
+// whose block it is (texttrees.ModeOfKind), read off its node id (refs.ParseItemBlockNode), and
+// the latest mode for a document's block, whose node id names no item.
+func blockTextMode(target refs.Target) pmdoc.DisplayMode {
+	if item, _, _, ok := refs.ParseItemBlockNode(target.ID); ok {
+		return texttrees.ModeOfKind(string(item))
+	}
+	return pmdoc.DisplayLatest
 }
 
 // blockTextContent is the markdown a block's text_tree is read from, given the block's whole
@@ -608,17 +671,20 @@ func withoutBlankEnds(lines string) string {
 }
 
 // referenceTargetsETag hashes the answer itself, every member in order: its reference, its kind,
-// whether it is gone, whether it is ambiguous, its post's marks, its name and its tree, each of
-// the last two after its length so no name's own line endings can read as another member's
-// fields. The answer depends on nothing else, so a set whose members all stand as they did is
-// answered 304, and a member renamed, deleted or restored changes the tag; for a caller given
-// trees, a block whose text changed anywhere changes the tag, and so does a footnote definition
-// added or removed elsewhere in its document, which changes how the block reads a call of it and
-// not its stored text (calledFootnotes). An edit of a post changes the tag of every member naming
-// it or a block of it, the block the edit left as it was included, and so does its delete. A
-// member gone because its short id is ambiguous and a member gone because its target is deleted
-// never share a tag, so a short id that stops being ambiguous, or starts to be, changes the tag
-// too. A caller given trees and one given none are answered different bodies wherever a block is
+// whether it is gone, whether it is ambiguous, its post's marks, its author, its part type, its
+// document's name, its name, its status, its tree and its name's tree, each of the last six after
+// its length so no name's own line endings can read as another member's fields. The answer
+// depends on nothing else, so a set whose members all stand as they did is answered 304, and a
+// member renamed, deleted or restored changes the tag, as does one whose author, part type or
+// document's name changed, the member of an item of a project document that was renamed among
+// them, and an issue whose status moved; for a caller given trees, a block whose text changed
+// anywhere changes the tag, and so does a footnote definition added or removed elsewhere in its
+// document, which changes how the block reads a call of it and not its stored text
+// (calledFootnotes). An edit of a post changes the tag of every member naming it or a block of it,
+// the block the edit left as it was included, and so does its delete. A member gone because its
+// short id is ambiguous and a member gone because its target is deleted never share a tag, so a
+// short id that stops being ambiguous, or starts to be, changes the tag too. A caller given trees
+// and one given none are answered different bodies wherever a block or a node of nameTreeKinds is
 // named, and different tags with them.
 func referenceTargetsETag(targets []model.ReferenceTarget) string {
 	hash := sha256.New()
@@ -630,9 +696,11 @@ func referenceTargetsETag(targets []model.ReferenceTarget) string {
 // referenceTargetsETag describes: the tag of each version of the read hashes its members so.
 func hashReferenceTargets(hash io.Writer, targets []model.ReferenceTarget) {
 	for _, target := range targets {
-		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
+		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %s %d %s %d %s %d %s %d %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
 			target.Ambiguous, etagTime(target.EditedAt), etagTime(target.DeletedAt), etagActor(target.DeletedBy),
-			len(target.Name), target.Name, len(target.TextTree), target.TextTree)
+			etagActor(target.Author), len(target.AskPart), target.AskPart, len(target.DocumentName), target.DocumentName,
+			len(target.Name), target.Name, len(target.Status), target.Status, len(target.TextTree), target.TextTree,
+			len(target.NameTree), target.NameTree)
 	}
 }
 
@@ -645,7 +713,8 @@ func etagTime(at *time.Time) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }
 
-// etagActor is actor as referenceTargetsETag hashes it: "-" for no actor, else its kind and id.
+// etagActor is actor as referenceTargetsETag hashes it, a post's deleter or a member's author:
+// "-" for no actor, else its kind and id.
 func etagActor(actor *model.Actor) string {
 	if actor == nil {
 		return "-"

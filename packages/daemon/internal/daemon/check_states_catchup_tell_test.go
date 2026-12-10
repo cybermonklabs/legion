@@ -107,14 +107,14 @@ func TestTheCheckStatesCatchUpTellsOnlyTheFailuresItLeavesStanding(t *testing.T)
 	if _, err := pool.Exec(ctx, `update issues set check_states_seq = 0 where key = 'ACME-1'`); err != nil {
 		t.Fatalf("reset the cursor: %v", err)
 	}
-	w.checkStatesCaughtUp, w.bootID = nil, "boot-2"
+	w.checkStatesRead, w.bootID = nil, "boot-2"
 	if err := w.catchUpCheckStates(ctx); err != nil {
 		t.Fatalf("the second boot's catch-up: %v", err)
 	}
 	told("after the boot that read the whole log again", "k4")
 
 	client.logs["ACME-1"] = append(client.logs["ACME-1"], ciStateAt(t, 13, 4, "k3", true))
-	w.checkStatesCaughtUp, w.bootID = nil, "boot-3"
+	w.checkStatesRead, w.bootID = nil, "boot-3"
 	if err := w.catchUpCheckStates(ctx); err != nil {
 		t.Fatalf("the third boot's catch-up: %v", err)
 	}

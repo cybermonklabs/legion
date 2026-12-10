@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // RebuildReport describes the durable history a rebuild replaced. SourceVersion is the artifact
@@ -37,8 +38,9 @@ type RebuildReport struct {
 // supplied markdown, which changes the document), a latest version holding an element this build
 // does not know (ErrDocNewerContent, as every read of it answers), and markdown that is not a
 // Proof document, drops an open ask block, introduces a check block that breaks a rule of a check
-// CI proves (refuseCICheckText, refuseCICheckBlocks) or a block pointer at a block the attribute
-// may not name (refuseBlockPointers), both against the latest version. Supplied markdown is caller
+// CI proves or of `ci_repo` (refuseCICheckText, refuseCICheckBlocks), a block pointer at a block
+// the attribute may not name (refuseBlockPointers), or a reading in an ask that holds no answer
+// (refuseReadingsWithoutAnswers), each against the latest version. Supplied markdown is caller
 // text: it is parsed as an upload is, and its rendering is weighed as a new document's is
 // (SeedText). The latest version is the server's own rendering of the document, read back as
 // every stored rendering is (pmdoc.ParseRendering), so a document whose version is past what one
@@ -114,9 +116,14 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	// The owner's lock before the room lock the write below takes, as every writer that takes both
 	// does (lockDocumentRoom). Held, it also keeps the open asks the replacement must keep, and
-	// the approval request the version moves, from changing under this transaction.
+	// the approval request the version moves, from changing under this transaction. A retired
+	// document, which takes no new text, read beside that lock, is refused (retiredWriteRefusal):
+	// its history is not replaced and no version is written.
 	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
 	if err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
+	if err := retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	latest, err := latestVersion(ctx, tx, artifactID)
@@ -164,8 +171,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err := content(tree); err != nil {
 		return RebuildReport{}, VersionResult{}, &ErrInvalidAskBlock{Reason: err}
 	}
-	if err := s.refuseDroppedAskBlocks(ctx, artifactID, tree); err != nil {
-		return RebuildReport{}, VersionResult{}, &ErrInvalidAskBlock{Reason: err}
+	// A rebuild is a person's own write: its route needs the person scope (api's routeScopes).
+	if err := s.refuseDroppedAskBlocks(ctx, artifactID, tree, dropper{person: true, remover: personOf(actor), actor: actor}); err != nil {
+		return RebuildReport{}, VersionResult{}, err
 	}
 	// A closed issue's document shows its asks as the close left them, and the tree read from the
 	// latest version need not: no settlement versions a document whose history does not load,
@@ -174,13 +182,24 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	// in the history this replaces. So the close's final sweep is written into the tree here
 	// (closedIssueAskState): every resolved ask's block and copy, and every answered ask's copy,
 	// from the rows as they stand under the issue's owner lock this transaction holds, and every
-	// readable ask block with no ask row marked resolved. The ask rows are taken before RebuildTx
-	// takes the document's advisory lock, the order the close's own write takes them in
-	// (WriteIssueAskStates). Once this transaction commits, the rebuilt document reads as the
-	// issue's other documents do.
+	// readable ask block with no ask row marked resolved. The sweep is written as the fleet stands
+	// (anotherBuildServes), as the close writes it: while another build serves, each block gets the
+	// attributes that build's pages read its state from, from the rows; once the fleet is one build,
+	// each gets the ones a version keeps, which the release before's readers of a stored version
+	// read its state from, written from its ask's node, or from its row where the node is behind it,
+	// and none of the rest of the seven (readIssueAskStateWrites, keptAskState, keptFromItsNode). The ask
+	// rows are taken before RebuildTx takes the document's advisory lock, the order the close's own
+	// write takes them in (WriteIssueAskStates). Once this transaction commits, the rebuilt document
+	// reads as the issue's other documents do.
 	var closedStates *issueAskStateWrites
 	if !open {
-		closedStates, err = readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true)
+		// kept for one release: roll-window-attributes
+		// kept for one release: stored-ask-state
+		twoBuilds, err := anotherBuildServes(ctx, tx)
+		if err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
+		closedStates, err = readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true, twoBuilds)
 		if err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
@@ -196,11 +215,11 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err := weighRendering("", canonical); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		// Supplied markdown is a caller's write, so a block pointer or a check block it introduces
-		// over the latest version is checked: the rules that read a check block alone first, then
-		// those that read the database. That version is read back as the tree before the write;
-		// one that does not read back holds no pointer and no check block. The check blocks the
-		// write introduces are found once, for both refusals that read them.
+		// Supplied markdown is a caller's write, so a block pointer, a check block or a reading it
+		// introduces over the latest version is checked: the rules that read a check block alone
+		// first, then those that read the database. That version is read back as the tree before
+		// the write; one that does not read back holds no pointer, no check block and no reading.
+		// The check blocks the write introduces are found once, for both refusals that read them.
 		var prior *pmdoc.Node
 		if latestTree, err := pmdoc.ParseRendering(latest.markdown); err == nil {
 			prior = latestTree
@@ -213,6 +232,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			return RebuildReport{}, VersionResult{}, err
 		}
 		if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
+		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, tree, prior); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 	}
@@ -249,6 +271,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err := owed.exec(ctx, tx); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
+		// kept for one release: roll-window-attributes
 		logUnindexedAskBlocks(s.logger, *owner.IssueKey, closedStates.marked)
 	}
 	// Supplied markdown whose rendering the latest version holds - byte for byte, or as another
@@ -294,16 +317,17 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 // refused, ErrDocumentLive, and leaves that rebuild's mark in place; a failed read of the members
 // or of the live processes is ErrServiceUnavailable.
 //
-// Both rebuilds take it, and their checks differ. A person's (RebuildDocument) rebuilds a history
-// that cannot load, so no room anywhere can serve it: it tests this process by resident rooms
-// alone, and goes on past a process it could not ask. An upload's (rebuildUpload) rebuilds a
-// history that loads and that a room in any process may serve, and the edits such a room
-// acknowledges after the rebuild reach no store: it tests this process by every room resident or
-// loading (roomHeld), and is refused unless every live process is a member that answered. A member
-// is a process whose room-sync listener is connected (roomSyncMembership), so a process whose
-// listener is redialing or not yet up is live and no member, and a process of another build may
-// answer by an older rule (a room it is still loading answered as none) and refuses no retired
-// client: a deploy that rolls between builds holds an upload's rebuild off until it has ended.
+// Both rebuild paths take it, and their checks differ. A person's rebuild (RebuildDocument)
+// replaces a history that cannot load, so no room anywhere can serve it: it tests this process by
+// resident rooms alone, and goes on past a process it could not ask. An automatic rebuild
+// (rebuildUpload) replaces a history that loads and that a room in any process may serve, and the
+// edits such a room acknowledges after the rebuild reach no store: it tests this process by every
+// room resident or loading (roomHeld), and is refused unless every live process is a member that
+// answered. A member is a process whose room-sync listener is connected (roomSyncMembership), so a
+// process whose listener is redialing or not yet up is live and no member, and a process of another
+// build may answer by an older rule (a room it is still loading answered as none) and refuses no
+// retired client: a deploy that rolls between builds holds an automatic rebuild off until it has
+// ended.
 // Members and live processes are compared by count, each member counted once however many listener
 // connections it holds (roomQueryMembersStatement), since a member names its document service's
 // process id and a live process its registry instance: a member that no longer counts as live (a
@@ -357,8 +381,8 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	return "", nil
 }
 
-// The causes and next steps of the rebuild refusals: liveRebuildRefusal's, a person's rebuild's,
-// and uploadRebuildRefused's, an upload's.
+// The shared causes of person-directed and automatic rebuild refusals, and the next steps of
+// liveRebuildRefusal and uploadRebuildRefused.
 const (
 	roomOpenHere       = "is open in this Dispatch process, or its last editor left it less than two minutes ago"
 	roomOpenElsewhere  = "is open in another Dispatch process, or its last editor left it less than two minutes ago"
@@ -387,11 +411,14 @@ func liveRebuildRefusal(ctx context.Context, tx pgx.Tx, artifactID, cause, next 
 		ErrDocumentLive, artifactID, cause, latest, next)
 }
 
-// savedVersionNumber is the number of artifactID's latest saved version, which a refused rebuild
-// names: a rebuild discards every edit made after it.
-func savedVersionNumber(ctx context.Context, tx pgx.Tx, artifactID string) (int, error) {
+// savedVersionNumber is the number of artifactID's latest saved version, read in q: the version a
+// refused rebuild names, since a rebuild discards every edit made after it, and the one a refused
+// write into a retired document names (RetiredDocumentError). A retired document takes no new
+// version, so its number stays the latest, and the version's own address
+// (GET /api/v1/artifacts/{id}/versions/{number}) answers a read of it.
+func savedVersionNumber(ctx context.Context, q store.Queryer, artifactID string) (int, error) {
 	var number int
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select coalesce(max(number), 0) from artifact_versions where artifact_id = $1
 	`, artifactID).Scan(&number); err != nil {
 		return 0, fmt.Errorf("read latest document version number: %w", err)

@@ -227,7 +227,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		wire(sup)
 	}
 	t.Cleanup(sup.stop)
-	stored, err := sup.Claims(ctx)
+	stored, err := sup.EveryClaimOfProject(ctx)
 	if err != nil {
 		t.Fatalf("read the seeded claims: %v", err)
 	}
@@ -284,7 +284,7 @@ func (r *fleetRig) driftsBy(issue string, reasons ...runtime.DriftReason) {
 // letGo).
 func (r *fleetRig) tick() {
 	r.t.Helper()
-	claims, err := r.sup.Claims(r.ctx)
+	claims, err := r.sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
@@ -385,7 +385,7 @@ func (r *fleetRig) restart() *fleetRig {
 		r.wire(sup)
 	}
 	r.t.Cleanup(sup.stop)
-	stored, err := sup.Claims(r.ctx)
+	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}
@@ -514,13 +514,19 @@ type fleetHandoffs struct {
 
 // write is one worker writing version 1 of its phase's handoff under its own session, and
 // answers the record's id. A second write of the same phase by the same session is the same
-// record, as a worker that completes twice names the one record it wrote.
+// record, as a worker that completes twice names the one record it wrote. A test record carries
+// the check states serial Dispatch stores on every test record it takes, 0 here, as for an issue
+// with no state event yet.
 func (d *fleetHandoffs) write(issue, word, session string) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	id := fmt.Sprintf("handoff-%s-%s-v1", issue, word)
-	d.handoffs[id] = dispatch.Handoff{ID: id, IssueKey: issue, Phase: word, Version: 1,
+	handoff := dispatch.Handoff{ID: id, IssueKey: issue, Phase: word, Version: 1,
 		Author: dispatch.HandoffAuthor{Kind: "session", ID: session}}
+	if word == "test" {
+		handoff.CheckStatesSerial = new(int64(0))
+	}
+	d.handoffs[id] = handoff
 	return id
 }
 
@@ -537,14 +543,20 @@ func (d *fleetHandoffs) Handoff(_ context.Context, id string) (dispatch.Handoff,
 func (d *fleetHandoffs) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *fleetHandoffs) GetIssue(context.Context, string) (dispatch.Issue, error) {
-	return dispatch.Issue{}, nil
+func (d *fleetHandoffs) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
 }
-func (d *fleetHandoffs) SetStatus(context.Context, string, string) (dispatch.Issue, error) {
+func (d *fleetHandoffs) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
 func (d *fleetHandoffs) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
+}
+func (d *fleetHandoffs) SetAcceptanceStatus(context.Context, dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return dispatch.Issue{}, nil
+}
+func (d *fleetHandoffs) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 func (d *fleetHandoffs) HandOver(context.Context, dispatch.Issue, string) error    { return nil }
 func (d *fleetHandoffs) ReleaseClaim(context.Context, string) error                { return nil }

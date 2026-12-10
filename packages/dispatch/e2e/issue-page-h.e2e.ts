@@ -1,5 +1,8 @@
+/** @stack real the seed's approvals, claim, blockers and pins are the server's own, and one row
+ *  writes each control's value through Dispatch and reads it back after a reload */
 import AxeBuilder from "@axe-core/playwright";
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
+import { dueDateTextControlName } from "../web/src/features/issue/DueDateControl";
 import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
 import {
@@ -19,8 +22,12 @@ import {
   ROLE_STATE_WORDS,
 } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
-import { priorityTriggerName } from "../web/src/features/priorities/IssuePriorityLine";
-import { buildDispatchReference, buildIssuePath } from "../web/src/features/refs/routes";
+import {
+  priorityTriggerName,
+  savingPriorityTriggerName,
+} from "../web/src/features/priorities/IssuePriorityLine";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { setLiveSessions } from "./agents";
 import {
   createPriority,
@@ -74,6 +81,7 @@ import {
   UNPINNED_COMMENT,
 } from "./issue-page-h";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
+import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertWhole } from "./unclipped";
 
@@ -85,7 +93,8 @@ import { assertWhole } from "./unclipped";
  */
 
 /** Development's rows, in the order the section is to draw them, as ONE holds them: ONE's spec
- *  holds a task list, so its last row is `PROPERTY_LABELS.tasks`. */
+ *  holds a task list, so its last row is `PROPERTY_LABELS.tasks`. Due date is drawn whether the
+ *  issue has a day or none, directly before Blocked by. */
 const ONE_DEVELOPMENT_ROWS = [
   PROPERTY_LABELS.status,
   PROPERTY_LABELS.priority,
@@ -93,6 +102,7 @@ const ONE_DEVELOPMENT_ROWS = [
   PROPERTY_LABELS.labels,
   PROPERTY_LABELS.advances,
   PROPERTY_LABELS.parent,
+  PROPERTY_LABELS.due_date,
   PROPERTY_LABELS.blocked_by,
   PROPERTY_LABELS.blocks,
   PROPERTY_LABELS.repository,
@@ -104,11 +114,15 @@ const ONE_DEVELOPMENT_ROWS = [
   PROPERTY_LABELS.tasks,
 ];
 
+/** The due date the row of every property gives ONE. */
+const ONE_DUE_DATE = "2026-12-03";
+
 /** The tags `e2e/accessibility.e2e.ts` holds the dashboard to. */
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 
-/** The page's words the labels control and the Repository row's text control are named from
- *  inside `NoTooltips` (`labelsControlName`, `repoTextControlName`). */
+/** The page's words the labels control and the Repository and Due date rows' text controls are
+ *  named from inside `NoTooltips` (`labelsControlName`, `repoTextControlName`,
+ *  `dueDateTextControlName`). */
 const CONTROL_NAME_WORDS = { ANSWER_LINES, CONTROL_LABELS };
 
 /** The page's ink, the grey of a link's underline, as the prototype's `.lnk` draws them, and
@@ -521,9 +535,13 @@ test("every property with a value is visible in Details at every width @phone", 
     // the box below is measured with a list that holds an option. ONE names it as its own, and
     // this row reads no other issue's repository.
     await putProjectDefaultRepository(PROJECT, REPOSITORY);
+    // ONE's due date, the one property of ONE the shared seed leaves without a value, so the
+    // Due date row draws a day and Add has nothing of ONE to list.
+    await patchIssue(one, { due_date: ONE_DUE_DATE });
     const desktopProject = test.info().project.name !== "iphone";
     // ONE as Dispatch reads it, which the readings below take who opened it from.
     const oneRead = await getIssue(one);
+    expect(oneRead.due_date, `${one} holds no due date`).toBe(ONE_DUE_DATE);
     const opener = oneRead.created_by?.id;
     expect(opener, `${one} names no one who opened it`).toBeDefined();
 
@@ -664,8 +682,15 @@ test("every property with a value is visible in Details at every width @phone", 
         exact: true,
         name: repoTextControlName(one, { resolvedRepo: REPOSITORY, words: CONTROL_NAME_WORDS }),
       });
+      // The row draws the due date as text too: a button whose press opens the date box, named by
+      // the day it shows and what it sets.
+      const dueDate = detailsRow(page, PROPERTY_LABELS.due_date).getByRole("button", {
+        exact: true,
+        name: dueDateTextControlName(one, { dueDate: ONE_DUE_DATE, words: CONTROL_NAME_WORDS }),
+      });
       const values: readonly (readonly [string, Locator])[] = [
         ["the repository", repository],
+        ["the due date", dueDate],
         ["the pull request", pullRequest],
         [
           "the other link",
@@ -727,6 +752,10 @@ test("every property with a value is visible in Details at every width @phone", 
         repository,
         `the Repository row does not draw ${REPOSITORY} at ${width} px`
       ).toHaveText(REPOSITORY);
+      await expect(
+        dueDate,
+        `the Due date row does not draw ${ONE_DUE_DATE} at ${width} px`
+      ).toHaveText(ONE_DUE_DATE);
       // Enter on the text opens the box in its place, with the focus and the repository in it;
       // Escape draws the text again with the focus on it, so the next width starts from the
       // same row.
@@ -810,7 +839,7 @@ test("every property with a value is visible in Details at every width @phone", 
           pullRequest,
         ]);
       }
-      // Each of ONE's eight properties the add control would list has a value.
+      // Each of ONE's nine properties the add control would list has a value.
       await expect(addControl(page), `ONE draws the add control at ${width} px`).toHaveCount(0);
       await closeDetails(page);
     }
@@ -1139,6 +1168,76 @@ test("Add brings a control it reaches into view, so its popover opens under Deta
   });
 });
 
+// Details' history holds no control Add reaches; mutating inside history must not trigger
+// synchronous checkVisibility() layout passes, while mutating a property control outside history
+// still triggers Add's observer.
+test("Add skips checkVisibility when mutations stay inside Details' history @phone", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { two } = seeded.keys;
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await openDetails(page);
+    const history = page.getByTestId("issue-history");
+    await expect(history).toBeVisible();
+    await expect(history.getByText(ANSWER_LINES.loading_history)).toHaveCount(0);
+    await expect(addControl(page)).toBeVisible();
+    await nextFrames(page);
+
+    const result = await page.evaluate(async () => {
+      const historyEl = document.querySelector('[data-testid="issue-history"]');
+      const heading = historyEl?.querySelector("h2");
+      const labelsBtn = document.querySelector<HTMLElement>(
+        'button[aria-label^="Add a label to "]'
+      );
+      if (
+        !(historyEl instanceof HTMLElement) ||
+        !(heading instanceof HTMLElement) ||
+        labelsBtn === null
+      ) {
+        throw new Error("Expected history heading and Labels control in Details");
+      }
+      const orig = Element.prototype.checkVisibility;
+      let calls = 0;
+      Element.prototype.checkVisibility = function checkVisibilitySpy(
+        options?: CheckVisibilityOptions
+      ) {
+        calls += 1;
+        return orig.call(this, options);
+      };
+      const waitTwoFrames = () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        );
+      try {
+        const span = document.createElement("span");
+        heading.append(span);
+        span.setAttribute("aria-label", "hydrated ref");
+        span.setAttribute("class", "italic");
+        await waitTwoFrames();
+        span.remove();
+        await waitTwoFrames();
+        const historyCalls = calls;
+
+        labelsBtn.setAttribute("aria-disabled", "true");
+        await waitTwoFrames();
+        const outsideCalls = calls - historyCalls;
+        labelsBtn.removeAttribute("aria-disabled");
+        await waitTwoFrames();
+        return { historyCalls, outsideCalls };
+      } finally {
+        Element.prototype.checkVisibility = orig;
+      }
+    });
+    expect(result.historyCalls, "history mutation triggered checkVisibility").toBe(0);
+    expect(
+      result.outsideCalls,
+      "outside control mutation did not trigger checkVisibility"
+    ).toBeGreaterThan(0);
+  });
+});
+
 test("each control in Details saves and reads back", async ({ browser }) => {
   test.setTimeout(300_000);
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
@@ -1244,6 +1343,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
       ...(listsAssignee ? [PROPERTY_LABELS.assignee] : []),
       PROPERTY_LABELS.labels,
       PROPERTY_LABELS.route,
+      PROPERTY_LABELS.due_date,
       PROPERTY_LABELS.blocked_by,
       PROPERTY_LABELS.repository,
       PROPERTY_LABELS.components,
@@ -1483,6 +1583,13 @@ function priorityPicker(page: Page): Locator {
   return page.getByRole("listbox", { name: "Priorities options" });
 }
 
+/** The line's picker trigger in `scope` while a write of the line and the reads after it hold it:
+ *  it then says "Saving priorities…" in place of its words, and is named by them, in either place
+ *  the line stands (`savingPriorityTriggerName`). */
+function heldPriorityTrigger(scope: Locator, key: string): Locator {
+  return scope.getByRole("button", { name: savingPriorityTriggerName(key, CONTROL_NAME_WORDS) });
+}
+
 /**
  * Ticks the priority `title` in the priorities' picker whose trigger is `trigger`, or unticks it,
  * by the keyboard, and leaves it so where `ticks` says: Enter on the trigger opens the picker with
@@ -1717,7 +1824,7 @@ test.describe("the shared controls of Details keep the focus while their write l
       await issue.landed;
       await readHeld(page, issue);
       await expect(
-        trigger,
+        heldPriorityTrigger(advances, one),
         "the picker's trigger lost the focus as its write landed"
       ).toBeFocused();
       await page.keyboard.press("Enter");
@@ -1729,7 +1836,7 @@ test.describe("the shared controls of Details keep the focus while their write l
       );
       await expectPressRefused(
         page,
-        trigger,
+        heldPriorityTrigger(advances, one),
         "after a second Enter between the added priority landing and the new read"
       );
       await issue.releaseReads();
@@ -1847,11 +1954,14 @@ test("Details' Add a priority on an issue that advances none keeps the focus in 
     await togglePriority(page, addPriority, PRIORITY_TITLE, true);
     await issue.landed;
     await readHeld(page, issue);
-    await expect(addPriority, "the add control lost the focus as its write landed").toBeFocused();
+    await expect(
+      heldPriorityTrigger(priorityLine(page), three),
+      "the add control lost the focus as its write landed"
+    ).toBeFocused();
     await page.keyboard.press("Enter");
     await expectPressRefused(
       page,
-      addPriority,
+      heldPriorityTrigger(priorityLine(page), three),
       "after a second Enter between the added priority landing and the new read"
     );
     await issue.releaseReads();
@@ -1888,11 +1998,14 @@ test("Details' priority picker's removal of an issue's last priority keeps the f
     await togglePriority(page, trigger, PRIORITY_TITLE, false);
     await issue.landed;
     await readHeld(page, issue);
-    await expect(trigger, "the picker's trigger lost the focus as its write landed").toBeFocused();
+    await expect(
+      heldPriorityTrigger(priorityLine(page), one),
+      "the picker's trigger lost the focus as its write landed"
+    ).toBeFocused();
     await page.keyboard.press("Enter");
     await expectPressRefused(
       page,
-      trigger,
+      heldPriorityTrigger(priorityLine(page), one),
       "after a second Enter between the removal landing and the new read"
     );
     await issue.releaseReads();
@@ -2311,6 +2424,9 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
   await phase(browser, seedLegionBlock, async (page, seeded) => {
     const { one } = seeded.keys;
     const live = await routeLiveLegion(page);
+    /** The round trip over the page's routed sockets that ends each absence window, routed before
+     *  the page opens, as `live` is. */
+    const socketRoundTrip = await routeSocketRoundTrips(page);
     const legionReads: string[] = [];
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === `/api/v1/issues/${one}/legion`) {
@@ -2319,12 +2435,27 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
     });
     const traffic = watchRequests(page);
     const subscriptions = () => live.subscribed.filter((issue) => issue === one).length;
+    /** An absence window (`spendPageClock`), and then the socket round trip, which comes back only
+     *  once every frame the page sent before the round-trip socket opened has reached `live`
+     *  (`routeSocketRoundTrips`). */
+    const spendAbsenceWindow = async (): Promise<void> => {
+      await spendPageClock(
+        page,
+        2_000,
+        () => traffic.settled(),
+        true,
+        "a read the page sent in the window never ended"
+      );
+      await socketRoundTrip();
+    };
+    await page.clock.install();
     await gotoIssue(page, `/issues/${one}/spec`);
     await expect
       .poll(() => traffic.settled(), { message: "the load's reads never ended" })
       .toBe(true);
-    // An absence window: the claim is that nothing subscribes in it, so it is spent, not polled.
-    await page.waitForTimeout(2_000);
+    // An absence window: the claim is that nothing subscribes in it, so it is spent on the page's
+    // clock, not polled for a subscription.
+    await spendAbsenceWindow();
     expect(subscriptions(), "Details shut subscribed the issue's Legion state").toBe(0);
     expect(legionReads, "Details shut read the issue's Legion state").toEqual([]);
 
@@ -2350,7 +2481,7 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
       })
       .toBe(1);
     // An absence window after the close: nothing may subscribe again while Details stays shut.
-    await page.waitForTimeout(2_000);
+    await spendAbsenceWindow();
     expect(subscriptions(), "Details shut subscribed the issue's Legion state again").toBe(1);
     expect(legionReads).toEqual([]);
   });

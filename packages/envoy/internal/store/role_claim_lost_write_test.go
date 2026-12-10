@@ -34,6 +34,7 @@ import (
 // record serves every process running under one session id, the session does hold the role, and
 // a rollback would leave that standing claim with no interest half naming it.
 func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_claiming_under_a_lost_write"
@@ -48,11 +49,10 @@ func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing
 		"a claimant that states no process":                {claimant: "", standing: ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			conn, cleanup := connectNATS(t)
-			t.Cleanup(cleanup)
-			reg, _ := coldRegistry(t, conn)
-			racing := &racingCreateKeyValue{KeyValue: reg.roleKV.Legacy()}
-			racing.beforeFirstCreate = func() {
+			t.Parallel()
+			reg, raw, _, _ := clockedColdRegistry(t)
+			racing := &racingWriteOverNoEntry{KeyValue: raw}
+			racing.beforeFirstWrite = func() {
 				claimRoleAs(t, reg, holder, "example-host", role, tc.standing)
 			}
 			reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
@@ -65,7 +65,7 @@ func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing
 				Soft:             true,
 			})
 
-			if racing.creates == 0 {
+			if racing.writes == 0 {
 				t.Fatalf("the claim never reached a conditional write, so it never raced")
 			}
 			if tc.granted {

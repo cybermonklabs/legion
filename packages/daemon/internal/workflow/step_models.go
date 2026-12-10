@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -66,11 +67,23 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 	var reads FactReads
 	if e.cfg.ReadTotals != nil {
 		agents, err := store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
-			issue, err := e.factIssue(ctx, tx, fact)
-			if err != nil || issue == "" {
+			issues, err := e.factIssues(ctx, tx, fact)
+			if err != nil || len(issues) == 0 {
 				return nil, err
 			}
-			return e.store.StepAgentClaims(ctx, tx, issue)
+			var all []claim.Token
+			for _, issue := range issues {
+				claims, err := e.store.StepAgentClaims(ctx, tx, issue)
+				if err != nil {
+					return nil, err
+				}
+				for _, c := range claims {
+					if !slices.Contains(all, c) {
+						all = append(all, c)
+					}
+				}
+			}
+			return all, nil
 		})
 		// The read-only transaction has ended here.
 		switch {
@@ -83,30 +96,48 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 	return withAppliedFact(ctx, fact, reads)
 }
 
-// factIssue is the issue fact names: its own, or the issue of the pull request it names by number
-// or by branch. That pull request is read as the fact's handlers read it (pullRequestRow,
-// pullRequestRowByBranch). So it is found under a renamed repository's other name too, and only
-// where its issue is on the fact's repository. It is "" for a fact that names none, or a pull
-// request the store does not hold, and for a check state (intake.DispatchCheckState), which starts
-// and ends no step, so ReadFact reads no totals for it.
-func (e *Engine) factIssue(ctx context.Context, tx pgx.Tx, fact intake.Fact) (string, error) {
-	if _, ok := fact.(intake.DispatchCheckState); ok {
-		return "", nil
+// factIssues is each issue fact names: its own, or the issue of each pull request it names by
+// number or by branch (pullRequestRow, pullRequestRowsOnBranch). So it is found under a renamed
+// repository's other name too, and only where its issue is on the fact's repository. It is nil for
+// a fact that names none or a pull request the store does not hold. A check state names its issue
+// only while it is in testing with a completed tester: redecideTesting can then end the testing
+// step and start another.
+func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, error) {
+	if state, ok := fact.(intake.DispatchCheckState); ok {
+		issue, err := e.store.Issue(ctx, tx, state.Key)
+		if err != nil || issue == nil || issue.Phase != phase.Testing {
+			return nil, err
+		}
+		row, err := e.phaseRow(ctx, tx, *issue, claim.RoleTester)
+		if err != nil || !row.Completed() {
+			return nil, err
+		}
+		return []string{issue.Key}, nil
 	}
 	if issue, ok := intake.IssueOf(fact); ok {
-		return issue, nil
+		return []string{issue}, nil
 	}
-	var pr *record.PullRequest
-	var err error
 	if push, ok := fact.(intake.Push); ok {
-		pr, err = e.pullRequestRowByBranch(ctx, tx, push.Repo, push.Branch)
-	} else if repo, number, ok := pullRequestOf(fact); ok {
-		pr, err = e.pullRequestRow(ctx, tx, repo, number)
+		prs, err := e.pullRequestRowsOnBranch(ctx, tx, push.Repo, push.Branch)
+		if err != nil {
+			return nil, err
+		}
+		var issues []string
+		for _, pr := range prs {
+			if !slices.Contains(issues, pr.Issue) {
+				issues = append(issues, pr.Issue)
+			}
+		}
+		return issues, nil
 	}
-	if err != nil || pr == nil {
-		return "", err
+	if repo, number, ok := pullRequestOf(fact); ok {
+		pr, err := e.pullRequestRow(ctx, tx, repo, number)
+		if err != nil || pr == nil {
+			return nil, err
+		}
+		return []string{pr.Issue}, nil
 	}
-	return pr.Issue, nil
+	return nil, nil
 }
 
 // pullRequestOf is the repository and number of the pull request fact is of, for a fact of one.

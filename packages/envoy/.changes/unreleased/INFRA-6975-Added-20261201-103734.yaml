@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Envoy keeps a released session's own subscriptions for 30 days after its last registration.
+  A shared listener reports a `followed_topic` wake when a message arrives on a kept topic.
+  `GET /v1/interests/?subject=<subject>` lists matching interests, including stopped sessions.
+  The `envoy_stopped_interests` gauge counts stopped interest rows. If a stopped session returns
+  after its resume record expires, with no client resume point or pending start, its new consumer
+  starts at the first retained message so it can receive the messages that arrived while it was away.
+
+  The Legion daemon may ship first. The listener change reaches production only once every
+  listener sharing the interest bucket runs it, including the cluster, Dispatch and hub listeners.
+  Earlier listeners do not report followed-topic wakes and do not preserve stopped interests.
+  To roll back the project's daemon, run the followed-topic rollback SQL in `docs/kubernetes.md`
+  before starting the earlier version. It rewrites only that project's unfinished `followed_topic`
+  starts as `agent_message` wakes.
+time: 2026-12-01T10:37:34Z
+custom:
+    Issue: INFRA-6975

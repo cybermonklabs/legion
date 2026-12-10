@@ -1,4 +1,5 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: the bare pointer press below has no user-event form - `click` would also send the click this row proves the page has not had.
@@ -18,16 +19,17 @@ import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { aliceWrite, type OtherTab, otherTab, renderApp } from "./app-sign-out-fixture";
+import { type LiveViews, liveViewsOf } from "./features/agent-view/live-views";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
 import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
 import { SEND_DEADLINE_MS, stoppedWriteNote } from "./features/writes/keyed-write";
+import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { writesOf } from "./features/writes/write-store";
-// The margin is a lazy part of the shell (`MarginColumn.tsx`), which loads it at `/` too. No row
-// here reads it, and a load that lands between two `act` scopes of a row is React's report of a
-// suspended resource outside `act`. So the module is loaded here, with the test file, and no row
-// starts or waits for it.
+// Load both lazy parts before the rows run. A load that finishes between two `act` scopes can
+// make React report a suspended resource outside `act`.
+import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 
@@ -37,11 +39,48 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+// A live draft belongs to an open view, so the rows open its row (`LiveViews.keepOpen`); the
+// list it is kept in for a reload is the tab's, which no other row of this file reads.
+afterEach(() => {
+  window.sessionStorage.removeItem("dispatch.agents.open:alice");
+});
+
 /** A message the tabs of this browser post to each other, naming `login`, from whichever tab. */
 const about = (field: string, login: string) => expect.objectContaining({ [field]: login });
 
 /** A change a sign-out would discard, as a tab names it: by its key and label. */
 const change = (label: string, key = `key of ${label}`): UnsentChange => ({ key, label });
+
+const LIVE_SESSION = planner.session_id;
+const LIVE_DRAFT_PREFIX = "dispatch.draft:live:";
+const LIVE_DRAFT_KEY = `${LIVE_DRAFT_PREFIX}${LIVE_SESSION}`;
+const ALICE_LIVE_DRAFT = "Alice's unsent live message";
+
+function expectNoLiveDraft(views: LiveViews): void {
+  expect(views.draft(LIVE_SESSION)).toBe("");
+  expect(views.pendingAttachments(LIVE_SESSION)).toBe(0);
+  expect(views.hasInterruptedAttachment(LIVE_SESSION)).toBe(false);
+}
+
+/** How many answers to a sign-out's question `listener` has heard: a tab hears every word the
+ *  other tabs say, so a silent one hears each answer the answering tabs give. */
+function answersHeardBy(listener: OtherTab | undefined): number {
+  return (listener?.told ?? []).filter(
+    (message) => typeof message === "object" && message !== null && "answer" in message
+  ).length;
+}
+
+/** Holds the fake clock until `listener` has heard `count` answers, then runs one more real turn,
+ *  on which the app's own copy of the last of them is delivered too. A row that then moves the
+ *  clock through a question's answer window moves it only once the answers are in; answers that
+ *  never come fail the wait at `onRealTurns`'s bound of real time, naming them. */
+async function answersIn(listener: OtherTab | undefined, count: number): Promise<void> {
+  await onRealTurns(
+    () => answersHeardBy(listener) >= count,
+    `the silent tab to have heard ${count} answers to the sign-out question`
+  );
+  await act(realTurn);
+}
 
 // W48. A sign-out discards only once Dispatch has answered it. While it is out nothing more goes
 // out here - every write stops trying after the attempt in flight - and every other tab is told to
@@ -72,6 +111,12 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
   try {
     await screen.findByText(wholeText("Signed in as alice"));
     await waitFor(() => expect(tab.told).toContainEqual(expect.objectContaining({ here: true })));
+    const live = liveViewsOf(app.queryClient);
+    act(() => {
+      live.keepOpen(LIVE_SESSION);
+      live.setDraft(LIVE_SESSION, ALICE_LIVE_DRAFT);
+      live.startAttachments(LIVE_SESSION, 1);
+    });
     const attempts: string[] = [];
     void aliceWrite(app.queryClient, attempts, "CORE-1 set to done");
     void aliceWrite(app.queryClient, attempts, "CORE-2 set to done", true);
@@ -86,10 +131,14 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
     expect(attempts).toHaveLength(made);
     expect(writesOf(app.queryClient).rows()).toHaveLength(3);
     expect(keptWrites()).toHaveLength(3);
+    expect(live.draft(LIVE_SESSION)).toBe(ALICE_LIVE_DRAFT);
+    expect(live.pendingAttachments(LIVE_SESSION)).toBe(1);
 
     act(() => first.reject(new ApiError(403, { code: "FORBIDDEN", error: "not now" })));
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("The sign-out did not go through.");
+    // Pending changes lists the write Dispatch refused as plain text; the rail's alert is the
+    // sign-out's.
+    const alert = await screen.findByText(/^The sign-out did not go through\./);
+    expect(alert).toHaveAttribute("role", "alert");
     expect(screen.getByText(wholeText("Signed in as alice"))).toBeTruthy();
     expect(
       writesOf(app.queryClient)
@@ -97,6 +146,13 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
         .map((row) => row.label)
     ).toEqual(["CORE-1 set to done", "CORE-2 set to done"]);
     expect(keptWrites()).toHaveLength(2);
+    expect(live.draft(LIVE_SESSION)).toBe(ALICE_LIVE_DRAFT);
+    expect(live.pendingAttachments(LIVE_SESSION)).toBe(1);
+    expect(readEntry(window.sessionStorage, LIVE_DRAFT_KEY)).toMatchObject({
+      login: "alice",
+      text: ALICE_LIVE_DRAFT,
+      unfinishedAttachment: true,
+    });
     await waitFor(() => expect(tab.told).toContainEqual(about("stillSignedIn", "alice")));
     expect(tab.told).not.toContainEqual(about("signedOut", "alice"));
     await waitFor(() => expect(attempts.length).toBeGreaterThan(made));
@@ -105,6 +161,8 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
     await screen.findByRole("link", { name: "Sign in with Google" });
     expect(writesOf(app.queryClient).rows()).toEqual([]);
     expect(keptWrites()).toEqual([]);
+    expectNoLiveDraft(live);
+    expect(entryNames(window.sessionStorage, LIVE_DRAFT_PREFIX)).toEqual([]);
     await waitFor(() => expect(tab.told).toContainEqual(about("signedOut", "alice")));
   } finally {
     realClock();
@@ -188,7 +246,7 @@ test("another person signed in from another tab finds none of the drafts the per
   const tab = new BroadcastChannel("dispatch-sign-in");
   const unsent = unsentDraftsOf(app.queryClient);
   const draft = { body: "Alice's unsent reply", replacement: "" };
-  const reply = renderHook(() => useReplyDraft("ask-1"));
+  const reply = renderHook(() => useReplyDraft("ask-1", true));
   try {
     await screen.findByText(wholeText("Signed in as alice"));
     act(() => {
@@ -199,12 +257,12 @@ test("another person signed in from another tab finds none of the drafts the per
         replyTo: null,
       });
       setAnswerDraft("ask-1", "Alice's unsent answer");
-      setReplyDraft("ask-1", "Alice's unsent ask reply");
+      setReplyDraft("ask-1", { text: "Alice's unsent ask reply", writtenSettled: true });
     });
     expect(unsent.read("composer")).toEqual(draft);
     expect(unsent.readAway("composer", null)?.draft).toEqual(draft);
     expect(answerDraft("ask-1")).toBe("Alice's unsent answer");
-    expect(reply.result.current[0]).toBe("Alice's unsent ask reply");
+    expect(reply.result.current[0].text).toBe("Alice's unsent ask reply");
 
     login = "bob";
     act(() => tab.postMessage("bob"));
@@ -212,7 +270,7 @@ test("another person signed in from another tab finds none of the drafts the per
     await waitFor(() => expect(unsent.read("composer")).toBeUndefined());
     expect(unsent.readAway("composer", null)).toBeUndefined();
     expect(answerDraft("ask-1")).toBe("");
-    expect(reply.result.current[0]).toBe("");
+    expect(reply.result.current[0].text).toBe("");
   } finally {
     reply.unmount();
     tab.close();
@@ -221,19 +279,14 @@ test("another person signed in from another tab finds none of the drafts the per
 });
 
 /** The names of the drafts this tab keeps across a reload, in order. */
-function keptDrafts(): string {
-  return Array.from({ length: window.sessionStorage.length }, (_, index) =>
-    window.sessionStorage.key(index)
-  )
-    .filter((name): name is string => name?.startsWith("dispatch.draft:") === true)
-    .sort()
-    .join(", ");
+function keptDrafts(): string[] {
+  return entryNames(window.sessionStorage, "dispatch.draft:").sort();
 }
 
 // The tab keeps each draft for a reload of the page, stamped with the person who typed it
 // (`draft-store.ts`), and another person's sign-in forgets it there as it does in the page: once
 // they are signed in, the tab holds none of the person before's drafts, and a reload brings back
-// none of them - a composer's, one it keeps for another address, an ask's answer or its reply.
+// none of them, including a live view's text and its interrupted-upload warning.
 test("after another person's sign-in, a reload of the same tab brings back none of the drafts the person before kept", async () => {
   let login = "alice";
   const whoAmI = async () => ({ event_head: "0", kind: "user" as const, login });
@@ -243,6 +296,7 @@ test("after another person's sign-in, a reload of the same tab brings back none 
   try {
     await screen.findByText(wholeText("Signed in as alice"));
     const unsent = unsentDraftsOf(app.queryClient);
+    const live = liveViewsOf(app.queryClient);
     act(() => {
       unsent.write("composer", draft);
       unsent.keepAway("composer", {
@@ -251,19 +305,29 @@ test("after another person's sign-in, a reload of the same tab brings back none 
         replyTo: null,
       });
       setAnswerDraft("ask-1", "Alice's unsent answer");
-      setReplyDraft("ask-1", "Alice's unsent ask reply");
+      setReplyDraft("ask-1", { text: "Alice's unsent ask reply", writtenSettled: true });
+      live.keepOpen(LIVE_SESSION);
+      live.setDraft(LIVE_SESSION, ALICE_LIVE_DRAFT);
+      live.startAttachments(LIVE_SESSION, 1);
     });
     const keptForAlice = keptDrafts();
+    expect(readEntry(window.sessionStorage, LIVE_DRAFT_KEY)).toMatchObject({
+      login: "alice",
+      text: ALICE_LIVE_DRAFT,
+      unfinishedAttachment: true,
+    });
 
     login = "bob";
     act(() => tab.postMessage("bob"));
     await screen.findByText(wholeText("Signed in as bob"));
     await waitFor(() => expect(unsent.read("composer")).toBeUndefined());
+    expectNoLiveDraft(liveViewsOf(app.queryClient));
     const keptAfterBob = keptDrafts();
 
     endAsAReload(() => app.teardown());
     app = renderApp({ whoAmI });
     await screen.findByText(wholeText("Signed in as bob"));
+    expectNoLiveDraft(liveViewsOf(app.queryClient));
     const reloaded = unsentDraftsOf(app.queryClient);
     expect({
       afterBob: keptAfterBob,
@@ -273,17 +337,78 @@ test("after another person's sign-in, a reload of the same tab brings back none 
         away: reloaded.readAway("composer", null),
         composer: reloaded.read("composer"),
         kept: keptDrafts(),
-        reply: renderHook(() => useReplyDraft("ask-1")).result.current[0],
+        reply: renderHook(() => useReplyDraft("ask-1", true)).result.current[0].text,
       },
     }).toEqual({
-      afterBob: "",
-      alice:
-        "dispatch.draft:answer:ask-1, dispatch.draft:away:composer, dispatch.draft:reply:ask-1, dispatch.draft:unsent:composer",
-      reloaded: { answer: "", away: undefined, composer: undefined, kept: "", reply: "" },
+      afterBob: [],
+      alice: [
+        "dispatch.draft:answer:ask-1",
+        "dispatch.draft:away:composer",
+        LIVE_DRAFT_KEY,
+        "dispatch.draft:reply:ask-1",
+        "dispatch.draft:unsent:composer",
+      ],
+      reloaded: { answer: "", away: undefined, composer: undefined, kept: [], reply: "" },
     });
   } finally {
     tab.close();
     app.teardown();
+  }
+});
+
+test("the same person who signs back in after sign-out can keep a new live draft", async () => {
+  const user = userEvent.setup();
+  let signedIn = true;
+  const agentReads = [
+    spyOn(api, "listAgents").mockResolvedValue([planner]),
+    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "getMyAgentState").mockResolvedValue({}),
+  ];
+  answerAgentStates().mockResolvedValue({ unread_replies: 0 });
+  const app = renderApp({
+    at: `/agents/${LIVE_SESSION}/live`,
+    logout: async () => {
+      signedIn = false;
+      return { ok: true };
+    },
+    whoAmI: async () => {
+      if (!signedIn) throw new ApiError(401, { code: "NO_IDENTITY", error: "unauthorized" });
+      return { event_head: "0", kind: "user", login: "alice" };
+    },
+  });
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    await user.click(await screen.findByPlaceholderText(/delivered as/));
+    await user.paste(ALICE_LIVE_DRAFT);
+    expect(readEntry(window.sessionStorage, LIVE_DRAFT_KEY)).toMatchObject({
+      login: "alice",
+      text: ALICE_LIVE_DRAFT,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    expect(app.logout).toHaveBeenCalledTimes(1);
+
+    signedIn = true;
+    await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+    await screen.findByText(wholeText("Signed in as alice"));
+    const field = await screen.findByPlaceholderText(/delivered as/);
+    const live = liveViewsOf(app.queryClient);
+    expect(field).toHaveValue("");
+    expectNoLiveDraft(live);
+    expect(entryNames(window.sessionStorage, LIVE_DRAFT_PREFIX)).toEqual([]);
+
+    const newDraft = "Alice's new live message";
+    await user.click(field);
+    await user.paste(newDraft);
+    expect(live.draft(LIVE_SESSION)).toBe(newDraft);
+    expect(readEntry(window.sessionStorage, LIVE_DRAFT_KEY)).toMatchObject({
+      login: "alice",
+      text: newDraft,
+    });
+  } finally {
+    app.teardown();
+    for (const read of agentReads) read.mockRestore();
   }
 });
 
@@ -533,6 +658,11 @@ test("a 401 that is not Dispatch's own is a sign-out that did not go through", a
   }
 });
 
+// The two rows of the sign-out question below (W45 and W53) hold the fake clock and wait on real
+// turns: each of their waits ends once its fact holds, or fails at `onRealTurns`'s bound of real
+// time or at `waitFor`'s limit. Under load they cost more than the web lane's guard, so
+// package.json's `test` runs this file in a `bun test` command of its own, at a guard of its own.
+
 // W45. The sign-out question names every tab's unsent changes: it asks the other tabs of this
 // browser first, over the sign-in channel, and lists what each of them would discard beside this
 // tab's own. A tab it knows of that does not answer within 300 ms is named as such.
@@ -559,8 +689,12 @@ test("the sign-out question names every tab's unsent changes, and says when a ta
     void aliceWrite(app.queryClient, attempts, "CORE-1 set to done");
     await waitFor(() => expect(writesOf(app.queryClient).rows()).toHaveLength(1));
 
+    // Every tab the app knows of answers, so this question comes without a timer: it is waited
+    // for on real turns, with the clock held, so the window cannot end before the other tab's
+    // answer is in; a question that never comes fails the wait at its bound, naming it.
     await user.click(screen.getByRole("button", { name: "Sign out" }));
-    await waitFor(() => expect(app.asked).toHaveLength(1));
+    await onRealTurns(() => app.asked.length > 0, "the question, asked on the other tab's answer");
+    expect(app.asked).toHaveLength(1);
     expect(app.asked[0]).toBe(
       "Sign out and discard 3 unsent changes?\n\n• CORE-1 set to done\n• CORE-4 set to backlog\n• Labels of CORE-4"
     );
@@ -625,8 +759,10 @@ test("the sign-out question names a duplicated tab's copies once, and forgets a 
   // a timer, so it is waited for on real turns (`onRealTurns`), which carry the other tabs'
   // answers and move no clock. A question that waited out the window for the forgotten tab would
   // come only once the clock passed that window, and here only the click's own zero-delay waits
-  // move it, so it would not come at all (dispatch://INFRA-1505). The clock is installed before
-  // the user, which captures the timers it will advance.
+  // move it, so it would not come at all (dispatch://INFRA-1505). The first and third questions
+  // wait out the window for the silent tab, so the clock is held until the answering tabs'
+  // answers are in (`answersIn`), and only then does `waitFor` move it through the window. The
+  // clock is installed before the user, which captures the timers it will advance.
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const app = renderApp({
@@ -652,6 +788,7 @@ test("the sign-out question names a duplicated tab's copies once, and forgets a 
     const elsewhere = ", and any unsent changes in your other Dispatch tabs";
 
     await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await answersIn(tabs[2], 2);
     await waitFor(() => expect(app.asked).toHaveLength(1));
     expect(app.asked[0]).toBe(`Sign out and discard ${named}${elsewhere}?${listed}`);
 
@@ -673,7 +810,9 @@ test("the sign-out question names a duplicated tab's copies once, and forgets a 
         expect.objectContaining({ here: true })
       )
     );
+    const heard = answersHeardBy(tabs[2]);
     await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await answersIn(tabs[2], heard + 2);
     await waitFor(() => expect(app.asked).toHaveLength(3));
     expect(app.asked[2]).toBe(`Sign out and discard ${named}${elsewhere}?${listed}`);
     expect(app.logout).not.toHaveBeenCalled();

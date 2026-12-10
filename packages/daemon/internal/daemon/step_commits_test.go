@@ -187,7 +187,7 @@ func TestARecordWithCommitsWritesThemAfterTheRecord(t *testing.T) {
 // serves the route, the next run writes the commits and ends the row. The stand-in answers as the
 // router does, through the daemon's real HTTP client, so the client's reading of that body is what
 // decides, and the body the route takes is read as Dispatch reads it.
-func TestAnOlderDispatchKeepsTheRowWaiting(t *testing.T) {
+func TestARecordsCommitsWaitForADispatchThatHasNoRouteForThem(t *testing.T) {
 	t.Parallel()
 	rig := newStepRecordRig(t, nil)
 	rig.runner.log = slog.New(slog.NewJSONHandler(rig.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))

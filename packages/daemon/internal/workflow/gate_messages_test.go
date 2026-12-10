@@ -223,11 +223,11 @@ func TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt(
 	}
 }
 
-// A version whose only change is an answered decision block arrives as Dispatch writes it: the
+// A version whose only change is an answered ask block arrives as Dispatch writes it: the
 // approval it carries forward first, then the version (docs/mutation.go appends the carried
 // approval before the version), so the gate goes from open to open and never moves. Nothing is
 // sent: no role message, and no opening is owed to anyone. The carried approval raises the gate's
-// approved version, so it queues the reconcile, which finds the change decision-only and raises
+// approved version, so it queues the reconcile, which finds the change ask-only and raises
 // what each holder took without a task (the daemon's design_changes executor).
 func TestADecisionOnlyCarryFromOpenToOpenSendsNothing(t *testing.T) {
 	t.Parallel()
@@ -487,15 +487,24 @@ func treeNothingChangedClause(version int) string {
 }
 
 // seedTold records what issue's audience took of its tree's approved design: each step of versions
-// raised to its version from whatever the row took.
+// raised to its version from whatever the row took. For the holder audience the row is the issue's
+// own record (agent ""), which an agent with no record of its own reads.
 func seedTold(t *testing.T, pool *pgxpool.Pool, issue string, audience record.DesignAudience, versions map[record.DesignStep]int) {
+	t.Helper()
+	seedAgentTold(t, pool, issue, audience, "", versions)
+}
+
+// seedAgentTold is seedTold on the record of agent (record.Store.RaiseTold): the agent's own
+// record where it has one, and the issue's own where it has none (design_news_recipient).
+func seedAgentTold(t *testing.T, pool *pgxpool.Pool, issue string, audience record.DesignAudience, agent claim.Agent,
+	versions map[record.DesignStep]int) {
 	t.Helper()
 	items := make([]record.NewsItem, 0, len(versions))
 	for step, version := range versions {
 		items = append(items, record.NewsItem{Step: step, To: version})
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().RaiseTold(t.Context(), tx, issue, audience, items, time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC))
+		return record.NewStore().RaiseTold(t.Context(), tx, issue, audience, agent, items, time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC))
 	})
 }
 

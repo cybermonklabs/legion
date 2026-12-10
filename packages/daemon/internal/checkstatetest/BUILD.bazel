@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "checkstatetest",
+    srcs = ["checkstatetest.go"],
+    # ReadFixture reads the shared check.state_changed fixture for every test of api, admit, daemon
+    # and workflow that applies a state event, from this library's runfiles (testcheckout.Runfile).
+    data = ["//packages/contracts:fixtures/dispatch-events/check-state-changed.json"],  # keep
+    importpath = "github.com/sjawhar/legion/daemon/internal/checkstatetest",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/store",
+        "//packages/envoy/testcheckout",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

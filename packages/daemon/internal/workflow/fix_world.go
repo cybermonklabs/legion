@@ -51,7 +51,8 @@ func FixTask(world FixWorld) (string, error) {
 	}
 	fixing := at.issue
 	fixing.Phase = at.w.steps()[at.fix.Place-1]
-	return fixTaskText(fixing, at.w, nil, at.pr, at.fix, at.engine.ownFacts(fixing, at.fix, world.Case))
+	at.w.Place = record.TaskPlace{Kind: record.PlaceStep, Position: at.fix.Place}
+	return fixTaskText(fixing, at.w, nil, at.pr, at.fix, at.engine.ownFacts(fixing, at.w, at.fix, world.Case))
 }
 
 // BesideFixTask is the task the start of the step after the fix's tells its worker while fix 1 of
@@ -68,11 +69,12 @@ func BesideFixTask(world FixWorld) (string, error) {
 	place := at.fix.Place + 1
 	issue := at.issue
 	issue.Phase = at.w.steps()[place-1]
+	at.w.Place = record.TaskPlace{Kind: record.PlaceStep, Position: place}
 	// The implementer's phases row as its completion wrote it. The record's id is no part of any
 	// task, which names the record by its word and its version, so the word stands in for it.
 	report := record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, HandoffRecord: handoffWord(claim.RoleImplementer),
 		HandoffVersion: world.Implemented, HandoffCommit: world.Head}
-	standing, err := standingText(issue, at.engine.cfg.WorkspaceDir, at.w, []record.PhaseRow{report})
+	standing, err := standingText(issue, at.engine.cfg.WorkspaceDir, at.w, []record.PhaseRow{report}, pullRequestPart(issue, at.pr, scopedPulls{}))
 	if err != nil {
 		return "", err
 	}
@@ -104,14 +106,16 @@ func (world FixWorld) records() (fixWorldAt, error) {
 	if _, err := claim.BesideBranch(world.Issue, world.Generation, defaultTask, 1, claim.RoleImplementer); err != nil {
 		return fixWorldAt{}, fmt.Errorf("the world of %s opens no fix: %w", world.Issue, err)
 	}
-	engine := New(nil, Config{DefaultSteps: fixWorldSteps, WorkspaceDir: func(string, ghrepo.Repository) string { return world.Workspace }},
+	engine := New(nil, Config{DefaultSteps: fixWorldSteps, WorkspaceDir: func(string, ghrepo.Repository, claim.Role) string { return world.Workspace }},
 		slog.New(slog.DiscardHandler))
 	issue := record.Issue{Key: world.Issue, Title: world.Title, Repo: world.Repository, Tree: world.Issue, Generation: world.Generation}
-	version, tasks, steps := engine.defaultRows(issue)
-	w, err := storedWalk(issue, &record.StoredPlan{Version: version, Tasks: tasks, Steps: map[string][]record.PlanStep{defaultTask: steps}})
-	if err != nil {
-		return fixWorldAt{}, err
+	version, tasks, steps := engine.defaultRows(issue, nil, nil, nil)
+	stored := &record.StoredPlan{Version: version, Tasks: tasks, Steps: map[string][]record.PlanStep{defaultTask: steps}}
+	s, ok := scopeOn(issue, stored, defaultTask)
+	if !ok {
+		return fixWorldAt{}, fmt.Errorf("the world of %s holds no default task", world.Issue)
 	}
+	w := s.walk
 	// The fix runs again step 1, the implementation step of fixWorldSteps, the place openFix opens a
 	// fix at (firstImplementation); TestAFixWorldsTasksAreTheTasksTheEngineWrites fails where the
 	// two differ.

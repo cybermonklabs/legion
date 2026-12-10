@@ -1,5 +1,7 @@
 import type { dispatchToolSpecs } from "@legion/contracts";
+import { answerCommand } from "./answer";
 import { apiCommand } from "./api";
+import { architectureSourceCommand } from "./architecture-source";
 import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
 import type {
   CommandContext,
@@ -22,6 +24,7 @@ import {
   suggestCommand,
   unfollowCommand,
 } from "./conversation";
+import { deliveryRankCommand } from "./delivery-rank";
 import { deployCommand, deploysCommand } from "./deploy";
 import {
   artifactCommand,
@@ -38,8 +41,6 @@ import {
   issuesCommand,
   issueUpdateCommand,
   relatedCommand,
-  resultCommand,
-  resultsCommand,
   searchCommand,
 } from "./issues";
 import { plansCommand } from "./plans";
@@ -51,9 +52,24 @@ import {
   projectUpdateCommand,
 } from "./projects";
 import { readCommand } from "./read";
+import {
+  constraintCommand,
+  constraintsCommand,
+  findingCommand,
+  lensCommand,
+  lensesCommand,
+  pointerCommand,
+  premortemConvertCommand,
+  proposedCommand,
+  riskCommand,
+  settleCommand,
+  stateCommand,
+} from "./reasoning";
+import { resultCommand, resultsCommand } from "./result-commands";
 import { reviewCommand } from "./reviews";
 import { answersCommand, inboxCommand, limitsCommand, whoamiCommand } from "./session";
 import { specFormCommand } from "./spec-form";
+import { specSourceCommand } from "./spec-source";
 import { stepsCommand } from "./steps";
 
 /** Every command the contract names, so a command added there without a handler here fails to
@@ -156,15 +172,19 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_claim: acting(claimCommand),
   dispatch_issues: acting(issuesCommand),
   dispatch_related: acting(relatedCommand),
+  dispatch_delivery_rank: acting(deliveryRankCommand),
   dispatch_search: reading(searchCommand),
   dispatch_project: acting(projectCommand),
   dispatch_projects: acting(projectsCommand),
   dispatch_project_update: acting(projectUpdateCommand),
   dispatch_priorities: acting(prioritiesCommand),
   dispatch_architecture_sync: acting(architectureSyncCommand),
+  dispatch_architecture_source: acting(architectureSourceCommand),
+  dispatch_spec_source: acting(specSourceCommand),
   dispatch_ask: acting(askCommand),
   dispatch_edit_ask: acting(editAskCommand),
   dispatch_resolve_ask: acting(resolveAskCommand),
+  dispatch_answer: acting(answerCommand),
   dispatch_follow: acting(followCommand),
   dispatch_unfollow: acting(unfollowCommand),
   dispatch_open_asks: readingOnSession(openAsksCommand),
@@ -205,4 +225,15 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_limits: onSession(limitsCommand),
   dispatch_api: onSession(apiCommand),
   dispatch_inbox: readingOnSession(inboxCommand),
+  dispatch_lens: acting(lensCommand),
+  dispatch_finding: acting(findingCommand),
+  dispatch_risk: acting(riskCommand),
+  dispatch_constraint: acting(constraintCommand),
+  dispatch_constraints: acting(constraintsCommand),
+  dispatch_pointer: acting(pointerCommand),
+  dispatch_lenses: onSession(lensesCommand),
+  dispatch_state: acting(stateCommand),
+  dispatch_settle: acting(settleCommand),
+  dispatch_proposed: acting(proposedCommand),
+  dispatch_premortem_convert: acting(premortemConvertCommand),
 };

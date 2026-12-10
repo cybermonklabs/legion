@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// A server URL that does not parse fails the template's build with no part of the URL in its
-// error: not the first part of a password holding an unescaped '#', which even the error url.Parse
-// wraps quotes. Control: that wrapped error does quote it, so a build that printed it would fail
-// this test.
 func TestATemplateServerURLThatDoesNotParseIsNeverPrinted(t *testing.T) {
 	t.Parallel()
 	const planted = "plantedfirstpart"
@@ -56,9 +52,6 @@ func TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	server := ownServer(t)
-	// builder is a URL naming a database of the test's own on the server, as a login of the
-	// test's own that has no template yet, whose connections carry an application_name of their
-	// own, so the waiters read are this builder's.
 	builder := func(t *testing.T) (string, string) {
 		t.Helper()
 		login := newLogin(t, server, "broker_lock_test")
@@ -66,7 +59,7 @@ func TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return testdb.DatabaseOn(t, login.String(), "", "broker_lock_test", "application_name="+app), app
+		return login.databaseOn(t, "", "broker_lock_test", "application_name="+app), app
 	}
 	build := func(databaseURL string) <-chan error {
 		done := make(chan error, 1)
@@ -127,11 +120,6 @@ func TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames(t *testing.T) {
 	})
 }
 
-// Each URL is a database of the test's own, a copy of the migrated template: it records every
-// migration the store embeds, a table one test makes is not in another's database, and the
-// database is gone once its test ends. Control: a URL that handed two tests one database (or
-// one schema of one database) fails the second check, and one that skipped the copy's migrated
-// tables fails the first.
 func TestEachURLIsAMigratedDatabaseOfItsOwn(t *testing.T) {
 	ctx := context.Background()
 	want := embeddedMigrations(t)
@@ -172,7 +160,7 @@ func TestEachURLIsAMigratedDatabaseOfItsOwn(t *testing.T) {
 	})
 	// pg_database is the server's, the same from any of its databases, so it is read in an empty
 	// database of this test's own, never in the one the server's URL names.
-	admin := connect(t, testdb.DatabaseOn(t, serverURL(t), "", "broker_url_test"))
+	admin := connect(t, adminPool(t).DatabaseOn(t, "", "broker_url_test"))
 	var left bool
 	if err := admin.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", first).Scan(&left); err != nil {
 		t.Fatal(err)

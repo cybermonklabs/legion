@@ -32,7 +32,6 @@
 #        planted account's right or a right of another verb or resource (one world, one
 #        ServiceAccount a right).
 
-# --- (s) The binding subjects of a fleet member's cluster. ---
 if row s; then
   base_world
   grade_member
@@ -70,7 +69,6 @@ if row s; then
   passed "(s) a fleet member whose bindings cannot be listed exits 2 with UNKNOWN naming the permission"
 fi
 
-# --- (w) Two guarded pairs, both reported for grade-ci's cluster-admin on a fleet member. ---
 if row w; then
   base_world
   grade_member
@@ -85,7 +83,6 @@ if row w; then
   passed "(w) grade-ci bound to cluster-admin on a fleet member is reported for both guarded pairs"
 fi
 
-# --- (x) Pod create alone, in the operator's namespace, on a fleet member. ---
 if row x; then
   base_world
   edge_member
@@ -98,7 +95,6 @@ if row x; then
   passed "(x) a ServiceAccount that may create pods, and nothing else, in the operator's namespace on a fleet member exits 1 naming the pair"
 fi
 
-# --- (y) Pod create alone, in the route password reader's namespace, on a fleet member. ---
 if row y; then
   base_world
   edge_member
@@ -111,14 +107,11 @@ if row y; then
   passed "(y) a ServiceAccount that may create pods, and nothing else, in the route password reader's namespace on a fleet member exits 1 naming that pair"
 fi
 
-# add_cluster_at NAME LOCATION: a second cluster of one name, in the project's list, whose world is
-# clusters/<name>@<location>.
 add_cluster_at() {
   edit "$world/clusters.json" '. + [{name: $n, location: $l, status: "RUNNING"}]' --arg n "$1" --arg l "$2"
   make_cluster "$1@$2"
 }
 
-# --- (aa) The operator's cluster by name and location. ---
 if row aa; then
   base_world
   add_cluster_at operator-cluster us-east1
@@ -173,10 +166,6 @@ if row an; then
   passed "(an) each of the ${#escalation_rights[@]} escalation rights, given on another cluster of the pool to a ServiceAccount that holds nothing else, is a finding naming it; no finding of that ServiceAccount names another planted account's right or a right of another verb or resource, and no other principal has a finding"
 fi
 
-# --- (as) The escalation rights, nodes/proxy and the system namespaces on a GKE fleet member in
-# another project, each given to a ServiceAccount of its own there that holds nothing else,
-# apps/right-<its place in the list>, all in one world and one run. Each entry is the grant, as
-# (an)'s are, and the right the run must name. ---
 member_rights=(
   "impersonate||groups||||=impersonate groups cluster-wide"
   "create|rbac.authorization.k8s.io|clusterrolebindings||||=create clusterrolebindings.rbac.authorization.k8s.io cluster-wide"

@@ -40,8 +40,6 @@ const (
 // sizingWindowDays so the SQL and the divisor the Go side applies cannot read two windows.
 var sizingWindow = fmt.Sprintf("now() - interval '%d days'", sizingWindowDays)
 
-// eventRateQuery is the write rate by kind: what the database recorded over the sizing window,
-// a day at a time. It is read as one statement over events and printed row by row.
 var eventRateQuery = fmt.Sprintf(`select type, count(*) / %d.0 as per_day
 	from events where created_at > %s group by type order by 2 desc`, sizingWindowDays, sizingWindow)
 
@@ -71,13 +69,11 @@ var branchTables = []struct {
 	{"server_build_announcements", true},
 }
 
-// EventRate is one event type's rate over the sizing window.
 type EventRate struct {
 	Type   string
 	PerDay float64
 }
 
-// TableSize is one table of this branch as the database holds it now.
 type TableSize struct {
 	Name    string
 	Altered bool
@@ -300,8 +296,6 @@ func (s *SizingReport) Write(w io.Writer) {
 	fmt.Fprintln(w, "census: sizing ok")
 }
 
-// nowVerdict is a table's size now against the limit, the word its table line prints, or absent
-// for a table the database does not hold.
 func (s *SizingReport) nowVerdict(table TableSize) string {
 	switch {
 	case !table.Held:
@@ -312,8 +306,6 @@ func (s *SizingReport) nowVerdict(table TableSize) string {
 	return "inside"
 }
 
-// yearVerdict is where a store table reaches in a year against the limit, the word its year line
-// prints.
 func yearVerdict(growth StoreTableGrowth) string {
 	if growth.Past {
 		return "past"

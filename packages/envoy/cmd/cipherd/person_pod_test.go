@@ -7,9 +7,7 @@
 package main
 
 import (
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -94,8 +92,6 @@ func TestAPersonsPodReadsThePersonsAgentSecretWithNoApproval(t *testing.T) {
 		"BROKER_MEMORY_SECRETS_FILE=" + store.path,
 		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
-		// Nothing is left in flight when the test ends, so the broker exits at once.
-		"BROKER_DRAIN_SECONDS=0",
 	}, personPodMapping...)})
 	base := "http://" + broker.Addr
 	if refused := recordsWith(broker.Boot, policy.RefusedMessage, nil); len(refused) != 0 {
@@ -230,7 +226,6 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 			"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
 			"BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
 			"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + tokenFile,
-			"BROKER_DRAIN_SECONDS=0",
 		}, personPodMapping...)})
 		requireHealthy(t, broker.Addr)
 		broker.AwaitRecord(t, "project access check", map[string]any{"state": "on"})
@@ -250,17 +245,12 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 		tokenPath := filepath.Join(t.TempDir(), podUID+"-token")
 		writeWhole(t, tokenPath, mintPodToken(t, issuer, clusterKey, personPodAdaAccount, personPodAudience, podUID))
 		session := requesterSession{name: podUID, runtimeID: podUID, person: personPodPerson, keyDir: filepath.Join(t.TempDir(), podUID)}
-		cmd := exec.Command(cli, "enroll", "--pod", "--service", personPodAdaService, "--pod-token-file", tokenPath, "--out", session.keyDir)
-		cmd.Env = append(agentSecretsEnv(base, session.keyDir), env...)
-		var out, errs strings.Builder
-		cmd.Stdout, cmd.Stderr = &out, &errs
-		var exit *exec.ExitError
-		if err := cmd.Run(); err != nil && !errors.As(err, &exit) {
-			t.Fatalf("agent-secrets enroll --pod as %s's pod %s: %v", personPodPerson, podUID, err)
-		}
-		t.Logf("$ %s agent-secrets %s\n< exit %d\n< stdout: %s\n< stderr: %s", strings.Join(env, " "), strings.Join(cmd.Args[1:], " "), cmd.ProcessState.ExitCode(), out.String(), errs.String())
-		session.enrollmentID = strings.TrimSpace(out.String())
-		return session, cmd.ProcessState.ExitCode(), errs.String()
+		args := []string{"enroll", "--pod", "--service", personPodAdaService, "--pod-token-file", tokenPath, "--out", session.keyDir}
+		ran := runAtStart(t, "agent-secrets enroll --pod as "+personPodPerson+"'s pod "+podUID, cli,
+			append(agentSecretsEnv(base, session.keyDir), env...), args...)
+		t.Logf("$ %s agent-secrets %s\n< exit %d\n< stdout: %s\n< stderr: %s", strings.Join(env, " "), strings.Join(args, " "), ran.exit, ran.stdout, ran.stderr)
+		session.enrollmentID = strings.TrimSpace(ran.stdout)
+		return session, ran.exit, ran.stderr
 	}
 
 	t.Log("--- ada's pod with AGENT_SECRETS_PROJECTS=PRIV enrols naming PRIV")
@@ -326,9 +316,9 @@ func TestASecretOwnedByAMappedAccountsLoginServiceIsRefusedAtLoad(t *testing.T) 
 	if err != nil {
 		t.Fatalf("config.Load of the person-pod deployment: %v", err)
 	}
-	if cfg.PodOperators[personPodAdaAccount] != personPodPerson || cfg.ServiceLogins[personPodAdaAccount] != personPodAdaService {
+	if cfg.PodOperators[personPodAdaAccount] != personPodPerson || cfg.ServiceLogins[personPodAdaAccount].Service != personPodAdaService {
 		t.Fatalf("config.Load maps %s to %q under login service %q, want %s under %s: the owner tag below must name a mapped account's login service",
-			personPodAdaAccount, cfg.PodOperators[personPodAdaAccount], cfg.ServiceLogins[personPodAdaAccount], personPodPerson, personPodAdaService)
+			personPodAdaAccount, cfg.PodOperators[personPodAdaAccount], cfg.ServiceLogins[personPodAdaAccount].Service, personPodPerson, personPodAdaService)
 	}
 
 	set := policytest.Current(t, memory.New(

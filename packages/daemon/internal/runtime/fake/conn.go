@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -23,20 +24,29 @@ type Prompt struct {
 	Message    string
 }
 
-// Adoption is one working-copy adoption the daemon asked the agent's side to perform, with the
-// fix's commit, the fix's own branch and the task's move it named.
+// Adoption records the task's branch, identity, budget and the fix and move requested.
 type Adoption struct {
 	Identity  runtime.GitIdentity
 	Timeout   time.Duration
+	Branch    string
 	FixFrom   string
 	MoveTo    string
 	FixBranch string
 }
 
-// WorkspaceWorkRead is one workspace read the daemon asked the agent's side to make.
-type WorkspaceWorkRead struct {
-	Issue   string
+// StartAtBranchRequest is one start of the working copy at a branch the daemon asked the agent's
+// side for.
+type StartAtBranchRequest struct {
+	StartAt runtime.StartAt
 	Timeout time.Duration
+}
+
+// WorkspaceWorkRead is one workspace read the daemon asked the agent's side to make, with the
+// merged heads its frame carried (shimwire.WorkspaceWork.MergedHeads).
+type WorkspaceWorkRead struct {
+	Issue       string
+	Timeout     time.Duration
+	MergedHeads []string
 }
 
 // Compaction is one compaction the daemon asked Oh My Pi for.
@@ -52,6 +62,8 @@ type Conn struct {
 	mu          sync.Mutex
 	prompts     []Prompt
 	adoptions   []Adoption
+	startAts    []StartAtBranchRequest
+	started     runtime.StartedAt
 	compactions []Compaction
 	compactGate chan struct{}
 	// compactsHeld is how many Compact calls wait at compactGate now (CompactsHeld).
@@ -129,16 +141,49 @@ func (c *Conn) Shutdown(_ context.Context) error {
 	return c.failures["Shutdown"]
 }
 
-// AdoptWorkingCopy records the adoption with its members and answers a scripted failure, else the
-// echo a shim of this release gives (Echo).
+// AdoptWorkingCopy records the request and returns a scripted failure or its echoes.
 func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, adoption runtime.Adoption, timeout time.Duration) (runtime.Adopted, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.adoptions = append(c.adoptions, Adoption{Identity: id, Timeout: timeout, FixFrom: adoption.FixFrom, MoveTo: adoption.MoveTo, FixBranch: adoption.FixBranch})
+	c.adoptions = append(c.adoptions, Adoption{Identity: id, Timeout: timeout, Branch: adoption.Branch,
+		FixFrom: adoption.FixFrom, MoveTo: adoption.MoveTo, FixBranch: adoption.FixBranch})
 	if err := c.failures["AdoptWorkingCopy"]; err != nil {
 		return runtime.Adopted{}, err
 	}
 	return Echo(adoption), nil
+}
+
+// StartAtBranch records the start the daemon asked for and answers what SetStartAtBranch set, or
+// FailStartAtBranch's error. It first holds the start to the rule the wire holds the frame the
+// daemon would send to (stream.Conn.StartAtBranch, shimwire.StartAtBranch.Validate): a malformed
+// start, an empty merged head or one that is no commit id among them, is a bug the fake names
+// rather than a refusal it records, as the wire would answer it.
+func (c *Conn) StartAtBranch(_ context.Context, at runtime.StartAt, timeout time.Duration) (runtime.StartedAt, error) {
+	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(timeout.Milliseconds())}
+	if err := frame.Validate(); err != nil {
+		return runtime.StartedAt{}, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.startAts = append(c.startAts, StartAtBranchRequest{StartAt: at, Timeout: timeout})
+	if err := c.failures["StartAtBranch"]; err != nil {
+		return runtime.StartedAt{}, err
+	}
+	return c.started, nil
+}
+
+// SetStartAtBranch makes every later StartAtBranch that does not fail answer started.
+func (c *Conn) SetStartAtBranch(started runtime.StartedAt) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.started = started
+}
+
+// StartAts is every start at a branch asked over this connection, in order.
+func (c *Conn) StartAts() []StartAtBranchRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]StartAtBranchRequest(nil), c.startAts...)
 }
 
 // Compact answers the daemon asking Oh My Pi to shorten the session, recording what it asked
@@ -219,13 +264,20 @@ func (r compactRefusal) RefusalReason() string { return r.reason }
 func (c *Conn) FailCompact(err error) { c.fail("Compact", err) }
 
 // WorkspaceWork answers the daemon asking the agent's side whether its workspace holds work origin
-// does not hold: the reading SetWorkspaceWork gave it, recorded with the issue asked about. With
-// none given it fails, so a test that never expected the read sees the request go unanswered
-// rather than a workspace with no work.
-func (c *Conn) WorkspaceWork(_ context.Context, issue string, timeout time.Duration) (runtime.WorkspaceWork, error) {
+// does not hold: the reading SetWorkspaceWork gave it, recorded with the issue asked about and the
+// merged heads the read was sent. A frame the wire refuses — more heads than
+// shimwire.MaxWorkspaceWorkMergedHeads, or one that is not a commit id — is refused with
+// shimwire.ErrMalformedFrame before anything is recorded, as the stream refuses it before it sends.
+// With no reading given it fails, so a test that never expected the read sees the request go
+// unanswered rather than a workspace with no work.
+func (c *Conn) WorkspaceWork(_ context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	frame := shimwire.WorkspaceWork{ID: "fake", Issue: issue, TimeoutMs: int(timeout.Milliseconds()), MergedHeads: mergedHeads}
+	if err := frame.Validate(); err != nil {
+		return runtime.WorkspaceWork{}, err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.workReads = append(c.workReads, WorkspaceWorkRead{Issue: issue, Timeout: timeout})
+	c.workReads = append(c.workReads, WorkspaceWorkRead{Issue: issue, Timeout: timeout, MergedHeads: slices.Clone(mergedHeads)})
 	if err := c.failures["WorkspaceWork"]; err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
@@ -379,6 +431,9 @@ func (c *Conn) FailShutdown(err error) { c.fail("Shutdown", err) }
 
 // FailAdoptWorkingCopy makes every later AdoptWorkingCopy return err.
 func (c *Conn) FailAdoptWorkingCopy(err error) { c.fail("AdoptWorkingCopy", err) }
+
+// FailStartAtBranch makes every later StartAtBranch return err; nil clears it.
+func (c *Conn) FailStartAtBranch(err error) { c.fail("StartAtBranch", err) }
 
 // FailAgentSecretsToken makes every later AgentSecretsToken return err; nil clears it.
 func (c *Conn) FailAgentSecretsToken(err error) { c.fail("AgentSecretsToken", err) }

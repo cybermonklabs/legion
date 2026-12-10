@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -43,7 +44,8 @@ func walkOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) Walk {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s: %v (recorded %t)", key, err, issue != nil)
 		}
-		w, err = engine.walk(ctx, tx, *issue)
+		s, err := firstScope(ctx, tx, engine, *issue)
+		w = s.walk
 		return err
 	})
 
@@ -76,7 +78,8 @@ func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 // taskStands says why key's task does not stand at place in state with issues.phase the phase
 // that place derives, nil when it does. The phase and the task's row are read in one select, so
 // the two are the store's at one moment; want is the phase the move should have reached, which
-// holds the derivation (record.PhaseAt) to the line as well as to itself.
+// holds the derivation (record.PhaseAt) to the line as well as to itself. An issue in verifying
+// stands over its merged task done at its merge, which derives done (writeIssueOn).
 func taskStands(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, place record.TaskPlace, state record.TaskState, want phase.Phase) error {
 	t.Helper()
 	var got string
@@ -91,7 +94,8 @@ func taskStands(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, pl
 		return fmt.Errorf("the task of %s stands at %+v, %s; want %+v, %s", key, stood, stoodState, place, state)
 	}
 	derived := record.PhaseAt(walkOf(t, pool, engine, key).Line, stood, stoodState)
-	if phase.Phase(got) != derived || phase.Phase(got) != want {
+	over := phase.Phase(got) == phase.Verifying && derived == phase.Done
+	if phase.Phase(got) != derived && !over || phase.Phase(got) != want {
 		return fmt.Errorf("issues.phase of %s = %s with its task at %+v, %s, which derives %s; want %s", key, got, stood, stoodState, derived, want)
 	}
 	return nil
@@ -104,14 +108,15 @@ func leaveAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, status strin
 		if err != nil {
 			return err
 		}
-		return engine.leave(ctx, tx, *issue, status)
+		return engine.leave(ctx, tx, *issue, status, "a test")
 	})
 
 }
 
 // The task's place and issues.phase move in one write: after each move of an issue with plan rows,
 // the phase the store holds is the one the task's place derives. A root and a
-// child with the plan `implementer reviewer` each walk it from admitted to their merge, and then
+// child with the plan `implementer reviewer` each walk it from admitted to their merge, which the
+// review's approval, the pass of the last step, moves them into with the retro beside it, and then
 // leave as done: the root through its linger (beginLinger), the child through its own write
 // (leave). A root and a child parked at backlog in the middle of their first step leave before
 // their task is done: the task is left at that step, and the phase it derives is done, the phase of
@@ -126,8 +131,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 	}{
 		{TriggerGateOpened, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, phase.Implementing},
 		{TriggerImplementationReady, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, phase.Reviewing},
-		{TriggerReviewApproved, record.TaskPlace{Kind: record.PlaceRetro}, phase.Retro},
-		{TriggerRetroCompleted, record.TaskPlace{Kind: record.PlaceMerge}, phase.Merging},
+		{TriggerReviewApproved, record.TaskPlace{Kind: record.PlaceMerge}, phase.Merging},
 	}
 	merge := record.TaskPlace{Kind: record.PlaceMerge}
 	walkToMerge := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
@@ -136,7 +140,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, m := range moves {
-			move(t, pool, engine, key, m.trigger, "", record.PhaseRow{})
+			move(t, pool, engine, key, m.trigger, record.TaskPlace{}, record.PhaseRow{})
 			if err := taskStands(t, pool, engine, key, m.place, record.TaskRunning, m.phase); err != nil {
 				t.Fatalf("after %s: %v", m.trigger, err)
 			}
@@ -188,7 +192,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		engine := stepEngine(nil)
 		issue := child(t, pool)
 		seedOwnersPlan(t, pool, issue.Key, issue.Generation)
-		move(t, pool, engine, issue.Key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, issue.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		leaveAs(t, pool, engine, issue.Key, "backlog")
 		if err := taskStands(t, pool, engine, issue.Key, stepOne, record.TaskLeft, phase.Done); err != nil {
 			t.Fatal(err)
@@ -200,7 +204,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		engine := stepEngine(nil)
 		root := stepRoot(t, pool, phase.Admitted)
 		seedOwnersPlan(t, pool, root.Key, root.Generation)
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		leaveAs(t, pool, engine, root.Key, "backlog")
 		if err := taskStands(t, pool, engine, root.Key, stepOne, record.TaskLeft, phase.Done); err != nil {
 			t.Fatal(err)
@@ -229,9 +233,9 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		}
 	})
 
-	// A merge that lands while the tree lingers runs no transition: the close writes the move to
-	// done itself (closeMerged).
-	t.Run("a member of a lingering tree closed at its merge", func(t *testing.T) {
+	// A merge that lands while the tree lingers runs no transition: the move writes the issue into
+	// verifying itself, with its task done at its merge (closeMerged).
+	t.Run("a member of a lingering tree waits in verifying at its merge", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepEngine(nil)
 		issue := child(t, pool)
@@ -251,11 +255,15 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 			if err := engine.store.PutPullRequest(ctx, tx, *pr); err != nil {
 				return err
 			}
-			_, err = engine.closeMerged(ctx, tx, *stored, pr)
+			s, err := firstScope(ctx, tx, engine, *stored)
+			if err != nil {
+				return err
+			}
+			_, err = engine.closeMerged(ctx, tx, s, pr, pr)
 			return err
 		})
 
-		if err := taskStands(t, pool, engine, issue.Key, merge, record.TaskDone, phase.Done); err != nil {
+		if err := taskStands(t, pool, engine, issue.Key, merge, record.TaskDone, phase.Verifying); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -292,8 +300,8 @@ func TestABackwardMoveReachesOnlyThePhasesOfTheTasksLine(t *testing.T) {
 	engine := stepEngine(nil)
 	root := stepRoot(t, pool, phase.Admitted)
 	seedOwnersPlan(t, pool, root.Key, root.Generation)
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	reviewing := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
 	if err := taskStands(t, pool, engine, root.Key, reviewing, record.TaskRunning, phase.Reviewing); err != nil {
 		t.Fatal(err)
@@ -326,7 +334,8 @@ func TestABackwardMoveReachesOnlyThePhasesOfTheTasksLine(t *testing.T) {
 // A task in another order than today's goes back to a step before it by its own order: with the
 // steps `implementer reviewer tester`, the tester runs after the review, and its move back to
 // reviewing puts the task at the review's step, from which the approval moves it on to the test
-// again and the test's pass to Legion's own retro. Each place moves with issues.phase in one write.
+// again and the test's pass to Legion's own merge, with the retro beside it. Each place moves with
+// issues.phase in one write.
 // The twin: an issue with no plan rows walks today's line, where testing comes before reviewing,
 // so the tester's same move back to reviewing is refused there and moves nothing.
 func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
@@ -341,11 +350,11 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 1}, phase.Implementing)
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 2}, phase.Reviewing)
-	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 3}, phase.Testing)
 
 	result, err := intake.ApplyFact(t.Context(), pool, "api", "tester-back-to-reviewing",
@@ -357,10 +366,10 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 		t.Fatalf("the tester's move back to reviewing was refused: %+v", result.Refusal)
 	}
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 2}, phase.Reviewing)
-	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	stands(record.TaskPlace{Kind: record.PlaceStep, Position: 3}, phase.Testing)
-	move(t, pool, engine, root.Key, TriggerTesterPassed, "", record.PhaseRow{})
-	stands(record.TaskPlace{Kind: record.PlaceRetro}, phase.Retro)
+	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+	stands(record.TaskPlace{Kind: record.PlaceMerge}, phase.Merging)
 
 	// The twin: an issue with no plan rows, in testing, is refused the same move.
 	todays := migratedPool(t)
@@ -376,4 +385,163 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	if got := issueOf(t, todays, engine, today.Key); got.Phase != phase.Testing {
 		t.Fatalf("after the refused move %s stands in %s, want testing", today.Key, got.Phase)
 	}
+}
+
+// seedTwoDeploymentSteps writes the plan `implementer checker linter` of key's run, checker of the
+// type testing and linter of the type review, with its task running at step at, which runs as
+// step, and the issue standing there.
+func seedTwoDeploymentSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, at int) {
+	t.Helper()
+	seedStepsAt(t, pool, key, generation, at, map[string]string{"checker": "testing", "linter": "review"}, "implementer", "checker", "linter")
+}
+
+// A task moves to the place of the row it takes, not to the first place whose step runs as the
+// row's phase: in `implementer checker linter` both checker and linter run as step, so the
+// checker's pass moves the task from step 2 to step 3, still in step, and the linter's pass moves
+// it on to its retro. A move back from step 3 to step 2 stays in step and is a move back all the
+// same: it counts the task a pass under its pair, step-step.
+func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
+	t.Parallel()
+	t.Run("two passes", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := deploymentEngine()
+		root := stepRoot(t, pool, phase.Step)
+		seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 2)
+
+		move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
+		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
+		move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
+		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	})
+
+	t.Run("a move back from step 3 to step 2", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := deploymentEngine()
+		root := stepRoot(t, pool, phase.Step)
+		seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 3)
+
+		move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
+		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+		if counts := taskCounts(t, pool, engine, root.Key, root.Generation); counts.Pass != 1 || !maps.Equal(counts.BackwardMoves, map[string]int{"step-step": 1}) {
+			t.Fatalf("after the move back from step 3 to step 2 the task counts %+v, want pass 1 and step-step 1", counts)
+		}
+	})
+}
+
+// The hook a deployment that writes no `hooks:` key runs (config.DefaultHooks: every fifth move
+// back, whatever its pair) fires on the fifth return from one step that runs as step to another,
+// as on any other: in `implementer checker linter`, five moves back from the linter's step 3 to
+// the checker's step 2 prompt the hook's roles once, naming the move step-step, whose pair the
+// daemon counts (phase.MovePairs) and the outbox takes (record.HookPrompt).
+func TestTheFifthReturnFromOneStepOfStepToAnotherFiresTheHook(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	root := stepRoot(t, pool, phase.Step)
+	seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 3)
+
+	for back := 1; back <= 5; back++ {
+		move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
+		if back < 5 {
+			move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
+		}
+	}
+	prompts := hookPrompts(t, pool)
+	if len(prompts) == 0 {
+		t.Fatalf("after five moves back from step 3 to step 2 the hook wrote no prompt")
+	}
+	for _, prompt := range prompts {
+		if prompt.From != phase.Step || prompt.To != phase.Step || prompt.Count != 5 || prompt.Counts["step-step"] != 5 {
+			t.Fatalf("the hook prompt = %+v, want the move step-step at its fifth count", prompt)
+		}
+	}
+}
+
+// A move of the task puts its running step at the place it moves to on the issue the caller holds,
+// so a reader of that issue after the move, in the same transaction, reads the running steps a
+// fresh read of the store gives: the implementer's at the first step, the reviewer's at the second
+// and the implementer's at the retro, which it works.
+func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	root := stepRoot(t, pool, phase.Implementing)
+	seedOwnersPlan(t, pool, root.Key, root.Generation)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", root.Key, err, issue != nil)
+		}
+		s, err := engine.standingScope(ctx, tx, *issue)
+		if err != nil {
+			return err
+		}
+		for _, move := range []struct {
+			to   phase.Phase
+			role claim.Role
+		}{
+			{phase.Implementing, claim.RoleImplementer},
+			{phase.Reviewing, claim.RoleReviewer},
+			{phase.Retro, claim.RoleImplementer},
+		} {
+			place, ok := s.walk.PlaceOf(move.to)
+			if !ok {
+				return fmt.Errorf("the line %v of %s holds no place of %s", s.walk.Line, root.Key, move.to)
+			}
+			if err := engine.moveTask(ctx, tx, &s, move.to, place, record.TaskRunning); err != nil {
+				return err
+			}
+			read, err := engine.store.Issue(ctx, tx, root.Key)
+			if err != nil {
+				return err
+			}
+			if len(s.issue.Running) != 1 || s.issue.Running[0].Role != move.role || s.issue.Running[0].Phase != move.to ||
+				!slices.Equal(s.issue.Running, read.Running) {
+				t.Errorf("after the move to %s, the moved issue's running steps = %+v and a fresh read's = %+v, want the %s's step there",
+					move.to, s.issue.Running, read.Running, move.role)
+			}
+		}
+		return nil
+	})
+}
+
+// A move to verifying is checked as a move to done (moveTask): record.PhaseAt derives no
+// verifying, so the place and state the move names must derive done. On a stored walk of
+// `implementer`, then Legion's retro and merge, the move to verifying of the task running at its
+// first step is refused with the error that names the phase that place runs as, and the copy
+// stands where it stood; the move to verifying of the task done at its merge, where it already
+// stands, is taken, and the copy stands in verifying. That move writes no task, but the read of
+// the copy's running steps after it reads the store, so the test runs on the package's rig.
+//
+// The faults it catches are a move to verifying checked as a phase no place derives (its control:
+// no mapping of verifying to done, which refuses the move at the merge) and a move to verifying
+// not checked at all (its control: no check, which takes the move at the first step).
+func TestAMoveToVerifyingIsCheckedAsAMoveToDone(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	line := record.Line([]record.PlanStep{{Task: "a", Position: 1, Role: "implementer", Type: "implementation"}}, true)
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		running := TaskScope{issue: record.Issue{Key: "LEGION-208", Generation: 1, Phase: phase.Implementing},
+			walk: Walk{Stored: true, Task: "a", Line: line, Merges: true, State: record.TaskRunning, Place: stepPlace(1)}}
+		want := fmt.Sprintf("move task a of LEGION-208 to verifying at %+v: that place of its line %v runs as %q",
+			stepPlace(1), line, phase.Implementing)
+		if err := engine.moveTask(ctx, tx, &running, phase.Verifying, stepPlace(1), record.TaskRunning); err == nil || err.Error() != want {
+			t.Errorf("the move to verifying of the task running at its first step answered %v, want the refusal %q", err, want)
+		}
+		if running.issue.Phase != phase.Implementing {
+			t.Errorf("after the refused move to verifying the copy stands in %s, want implementing", running.issue.Phase)
+		}
+
+		done := TaskScope{issue: record.Issue{Key: "LEGION-208", Generation: 1, Phase: phase.Merging},
+			walk: Walk{Stored: true, Task: "a", Line: line, Merges: true, State: record.TaskDone, Place: merge}}
+		if err := engine.moveTask(ctx, tx, &done, phase.Verifying, merge, record.TaskDone); err != nil {
+			t.Errorf("the move to verifying of the task done at its merge: %v", err)
+		}
+		if done.issue.Phase != phase.Verifying {
+			t.Errorf("after the move to verifying of the task done at its merge the copy stands in %s, want verifying", done.issue.Phase)
+		}
+		return nil
+	})
 }

@@ -2,12 +2,22 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CommentReply, DispatchRefusedError, dispatchRepliesOf } from "../dispatch-read";
+import {
+  type CommentReply,
+  DispatchRefusedError,
+  DispatchStoredFileError,
+  dispatchRepliesOf,
+  readJson,
+  resetRetryWaitUnitForTests,
+  setRetryWaitUnitForTests,
+} from "../dispatch-read";
 
 /**
  * `dispatchRepliesOf`, which the one-claim-run rule (`claimRunOf` in `reserve.ts`) reads its
  * replies from, against a fake Dispatch that serves `GET /api/v1/comments/<id>` in the shape the
- * real route answers: `{comment, replies}`, the replies oldest first.
+ * real route answers: `{comment, replies}`, the replies oldest first. And `readJson` against the
+ * same fake's document versions: two that store a file, which Dispatch answers as the file's bytes
+ * with `Content-Disposition: attachment` whatever they hold, and one that is an empty document.
  */
 
 const TOKEN = "fake-bearer";
@@ -29,10 +39,23 @@ const REPLIES: CommentReply[] = [
   },
 ];
 
-/** Each request the fake served: its path as sent and its authorization header. */
+/** The document versions the fake answers as a stored file's bytes: a JSON file shaped like a
+ *  version's answer, and bytes that are no JSON, its header in capitals with no space. */
+const STORED_FILES: Record<string, { body: string; type: string; disposition: string }> = {
+  "/api/v1/artifacts/json-file/versions/1": {
+    body: JSON.stringify({ markdown: "A stored file's bytes, shaped as a version.", number: 1 }),
+    type: "application/json",
+    disposition: 'attachment; filename="plan.json"',
+  },
+  "/api/v1/artifacts/byte-file/versions/1": {
+    body: "\u0089PNG\r\n\u001a\n",
+    type: "image/png",
+    disposition: "ATTACHMENT;filename=plan.png",
+  },
+};
+
 const seen: { path: string; authorization: string | null }[] = [];
 
-/** The fake Dispatch while it runs: what the teardown stops, unset when the setup failed first. */
 let server: { stop(closeActiveConnections?: boolean): void | Promise<void> } | undefined;
 let directory: string | undefined;
 const before = {
@@ -55,6 +78,15 @@ beforeAll(async () => {
       }
       if (url.pathname === `/api/v1/comments/${QUIET}`) {
         return Response.json({ comment: { id: QUIET, body: "no reply yet" }, replies: [] });
+      }
+      const file = STORED_FILES[url.pathname];
+      if (file !== undefined) {
+        return new Response(file.body, {
+          headers: { "content-type": file.type, "content-disposition": file.disposition },
+        });
+      }
+      if (url.pathname === "/api/v1/artifacts/empty/versions/1") {
+        return Response.json({ markdown: "", number: 1 });
       }
       return Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
     },
@@ -100,6 +132,36 @@ describe("dispatchRepliesOf", () => {
     const refused = dispatchRepliesOf("00000000-0000-4000-8000-000000000000");
     await expect(refused).rejects.toThrow(DispatchRefusedError);
     await expect(refused).rejects.toMatchObject({ status: 404 });
+    expect(seen).toHaveLength(1);
+  });
+});
+
+describe("readJson", () => {
+  // Without the refusal, the bytes that are no JSON would be tried again: each wait is a
+  // millisecond here, so that read ends as DispatchUnreachableError at once.
+  beforeAll(() => setRetryWaitUnitForTests(1));
+  afterAll(() => resetRetryWaitUnitForTests());
+
+  test.each([
+    ["JSON shaped like a document version", "json-file"],
+    ["bytes that are no JSON", "byte-file"],
+  ])("a 2xx attachment, %s, is a stored file refused at once and never decoded", async (_, id) => {
+    seen.length = 0;
+    const path = `/api/v1/artifacts/${id}/versions/1`;
+    const refused = readJson(path);
+    await expect(refused).rejects.toThrow(DispatchStoredFileError);
+    await expect(refused).rejects.toThrow(
+      `GET ${path}: 200 a stored file's bytes (Content-Disposition: attachment), not JSON`
+    );
+    expect(seen.map((one) => one.path)).toEqual([path]);
+  });
+
+  test("a version answered with no attachment is read as its JSON, an empty one too", async () => {
+    seen.length = 0;
+    expect(await readJson<unknown>("/api/v1/artifacts/empty/versions/1")).toEqual({
+      markdown: "",
+      number: 1,
+    });
     expect(seen).toHaveLength(1);
   });
 });

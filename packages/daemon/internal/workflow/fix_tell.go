@@ -28,10 +28,11 @@ func (e *Engine) tellOwnerOfFix(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil || fix == nil || fix.Place == step.place.Place {
 		return err
 	}
-	w, err := e.walk(ctx, tx, issue)
+	s, err := e.scopeOf(ctx, tx, issue, step.place.Task)
 	if err != nil {
 		return err
 	}
+	w := s.walk
 	news, err := e.fixStartedOf(ctx, tx, issue, w, *fix)
 	if err != nil {
 		return err

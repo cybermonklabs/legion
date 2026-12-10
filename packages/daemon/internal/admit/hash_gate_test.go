@@ -32,6 +32,7 @@ import (
 // carriedGate gives the copy it writes onto a handed-over child the old root's verdict, the digest
 // of the approval and the standing last told, and marks it a copy (record.DesignGate.Carried).
 func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
+	t.Parallel()
 	m10 := record.EventMark{Seq: 10, At: fixedNow.Add(-2 * time.Hour)}
 	m20 := record.EventMark{Seq: 20, At: fixedNow.Add(-time.Hour)}
 	verdict := func(version int, current bool) *record.GateVerdict {
@@ -45,7 +46,6 @@ func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 		}
 		basis := record.GateBasis{Issue: "LEGION-UP", ArtifactID: "artifact-up", Version: 3, Approval: record.EventMark{Seq: 40, At: fixedNow},
 			Approver: "user:alice", RegisteredAt: fixedNow}
-		// The person approved version 2 of LEGION-ROOT's primary document; the basis opened version 4.
 		onBasis := func(current bool) record.DesignGate {
 			gate := record.OpenOnBasis(record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 4,
 				ApprovedVersion: new(2), ApprovedMark: m10}, basis)

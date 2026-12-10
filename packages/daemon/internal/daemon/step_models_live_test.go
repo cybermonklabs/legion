@@ -25,11 +25,6 @@ package daemon
 // What the chain reads outside its own package, which no import of this file carries. Each is a
 // program it spawns or a file that program reads. The packs of the two Oh My Pi plugins are
 // declared in live_agent_proof_test.go, whose installProofPlugins this test runs.
-//ci:reads packages/claude-envoy/** TestStepModelsLive builds the claude-envoy plugin each Claude Code pane loads, with bun packages/claude-envoy/scripts/build.ts
-//ci:reads packages/envoy-client/** TestStepModelsLive reads each issue's records with the real dispatch CLI, bun packages/envoy-client/bin/dispatch.ts (dispatchCLI)
-//ci:reads scripts/e2e/step-models-check.sh TestStepModelsLive runs the comparator over both issues
-//ci:reads scripts/e2e/lib/step-models-check.ts scripts/e2e/step-models-check.sh, which TestStepModelsLive runs, is its wrapper
-//ci:reads scripts/e2e/lib/dispatch-read.sh scripts/e2e/step-models-check.sh, which TestStepModelsLive runs, sources it to run the real dispatch CLI
 
 import (
 	"bufio"
@@ -141,12 +136,9 @@ func (s servedResponse) main() bool {
 //     ends the step over the daemon's route while the claim sits idle.
 type stepModelsStep struct {
 	ended bool
-	// verdict rides the handoff completion of an ended step, as the route holds a tester's
-	// completion to one. A tester's `fail` is a step whose checks fail at the head it tests: before
-	// the call, the driver gives the daemon the check state of that head as no for a fail
-	// (writeStepRecord), and the testing move sends the issue back for a second step of the same
-	// implementer. That is how one issue gives each harness two steps its agent ended.
-	verdict string
+	// checksFail tells writeStepRecord to give the daemon a failing check state at the tested
+	// head. The state sends the issue back for another step of the same implementer.
+	checksFail bool
 }
 
 // stepModelsEvent is what a stand-in tells the run's driver (driveTurns). An event says a step its
@@ -216,7 +208,7 @@ func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, su
 // The names each harness offers its three tools under: a shell command, a subagent and the `legion`
 // tool. Each comes first as this chain's stand-ins call it, then as another build of the harness
 // may offer it. Claude Code prefixes its one MCP server's name. Oh My Pi offers a tool under a
-// spelling of its own (late_completion_live_test.go, callFor).
+// spelling of its own (late_completion_live_test.go, legionAt).
 var (
 	claudeTools = [3][]string{{"Bash"}, {"Task", "Agent"}, {"mcp__legion__legion"}}
 	ompTools    = [3][]string{{"bash"}, {"task"}, {"legion"}}
@@ -363,9 +355,6 @@ func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, pl
 			stepModelsToolUse(s.name+"-subagent", s.toolName(offered, 1), s.input(s.subagentInput()))), false, false
 	case place == 3 && script.ended:
 		completion := map[string]any{"op": "handoff_complete", "summary": "The step is done, and this reports it."}
-		if script.verdict != "" {
-			completion["verdict"] = script.verdict
-		}
 		return s.blocks("tool_use", stepModelsToolUse(s.name+"-legion", s.toolName(offered, 2), s.input(completion))), true, false
 	default:
 		return s.text(stepModelsWaiting), false, place == 3
@@ -1001,7 +990,8 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	r.home = filepath.Join(r.work, "omp-home")
 	r.profile = "legion-step-models-" + strings.ToLower(r.cfg.Project)
 	installProofPlugins(t, r.root, r.work, r.home, r.profile, omp)
-	r.pluginDir = r.buildClaudeEnvoy()
+	r.pluginDir = buildClaudeEnvoy(t, r.root, r.work, r.bun)
+	r.note("built the claude-envoy plugin this checkout ships into %s", r.pluginDir)
 
 	r.setUpDispatch()
 	r.mintReader()
@@ -1022,20 +1012,18 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	return r
 }
 
-// buildClaudeEnvoy builds the claude-envoy plugin this run's Claude panes load, from this
+// buildClaudeEnvoy builds the claude-envoy plugin the live proofs' Claude panes load, from this
 // checkout, as packages/claude-envoy/tests/legion-phase-hook-claude.test.ts builds it. The daemon
 // resolves it from LEGION_CLAUDE_PLUGIN_DIR in its own environment (resolveClaude), which
 // overrides.environ carries.
-func (r *stepModelsLive) buildClaudeEnvoy() string {
-	t := r.t
+func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 	t.Helper()
-	out := filepath.Join(r.work, "claude-envoy")
-	build := exec.Command(r.bun, filepath.Join(r.root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
-	build.Dir = r.root
+	out := filepath.Join(work, "claude-envoy")
+	build := exec.Command(bun, filepath.Join(root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
+	build.Dir = root
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the claude-envoy plugin into %s: %v\n%s", out, err, output)
 	}
-	r.note("built the claude-envoy plugin this checkout ships into %s", out)
 	return out
 }
 
@@ -1105,15 +1093,14 @@ func (r *stepModelsLive) personsShell() cliShell {
 //
 // Issue A: its implementer ends its first and second steps itself and has its third stopped by the
 // architect. Its tester ends its first and second. Issue B: its implementer ends its first and
-// second, and its tester ends its first and has its second stopped. Each step a tester ends fails
-// at the head it tests and its completion carries the verdict `fail` (stepModelsStep's verdict),
-// which sends the issue back for another step of the same implementer. So one issue gives each
-// harness two steps its agent ended.
+// second, and its tester ends its first and has its second stopped. Each tester completion
+// carries no verdict. The failing check state at the tested head sends the issue back for
+// another step of the same implementer. So one issue gives each harness two steps its agent ended.
 func (r *stepModelsLive) serveStandins() {
 	t := r.t
 	t.Helper()
 	ended := stepModelsStep{ended: true}
-	failed := stepModelsStep{ended: true, verdict: "fail"}
+	failed := stepModelsStep{ended: true, checksFail: true}
 	stopped := stepModelsStep{}
 	scripts := map[string][2][]stepModelsStep{
 		"A": {{ended, ended, stopped}, {failed, failed}},
@@ -1306,7 +1293,7 @@ type stepModelsPull struct {
 // answer is the pull request as GitHub's REST API answers it.
 func (p stepModelsPull) answer() string {
 	return fmt.Sprintf(`{"number":%d,"state":"open","merged":false,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":"clean",`+
-		`"head":{"ref":%q,"sha":%q},"base":{"ref":"main"},"updated_at":"2026-11-24T00:00:00Z"}`, p.number, "merge-"+p.head, p.branch, p.head)
+		`"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-11-24T00:00:00Z"}`, p.number, "merge-"+p.head, p.branch, p.head, liveRepo, liveRepo)
 }
 
 // serveGitHub starts the run's GitHub stand-in over each issue's pull request at its head.
@@ -1658,7 +1645,7 @@ func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModel
 	}
 	r.note("%s's step %d calls handoff_complete next: wrote %s's %s record as its session %s, naming head %s",
 		event.token, event.step+1, issue.key, word, held.Session, issue.head)
-	if r.panes[event.token].steps[event.step].verdict == "fail" {
+	if r.panes[event.token].steps[event.step].checksFail {
 		testedAs(r.t, r.st.Pool(), issue.key, issue.head, false)
 		r.note("%s's checks fail at %s: the daemon holds the state of its check there as no for a fail", issue.key, issue.head)
 	}

@@ -6,6 +6,7 @@ import {
   render,
   renderHook,
   screen,
+  within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createRef, type ReactNode, type RefObject, useRef, useState } from "react";
@@ -14,13 +15,15 @@ import { disarm } from "../__tests__/armed-press";
 import { SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { FootFloat } from "../__tests__/foot-float";
 import { nextFrame } from "../__tests__/frames";
-import { drawOver, layRowsOut, watchMoves } from "../__tests__/laid-out-rows";
+import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
+import { drawOver, layRowsOut, layRowsOutWithScroll, watchMoves } from "../__tests__/laid-out-rows";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../hooks/useFootInset";
 import type { ControlSize } from "./control-names";
-import { ARM_ON_PRESS, holdHandOff, useFocusPlace } from "./focus-place";
+import { ARM_ON_PRESS, holdHandOff, pressIsArmedOwn, useFocusPlace } from "./focus-place";
 import { ROW_MARKER } from "./row-marker";
 import {
   focusListStop,
+  type LandingTarget,
   type MarkedList as MarkedListModel,
   type MarkedPlace,
   SELECTION_BAR_TOP_PROPERTY,
@@ -36,9 +39,18 @@ import {
  */
 const PLACEMENT_CSS = ".fixed{position:fixed}";
 
+/** The rows a fixture here holds marked: each keeps its selection in the checkboxes it draws, the
+ *  mark as the row's first child, so the row around each ticked one is what it hands its bar as
+ *  marked (`SelectionBarProps`'s `marked`). A fixture with none ticked hands none. */
+function tickedRows(): Element[] {
+  return [...document.querySelectorAll('input[type="checkbox"]:checked')].flatMap(
+    (mark) => mark.parentElement ?? []
+  );
+}
+
 test("nothing is drawn while no row is selected", () => {
   const view = render(
-    <SelectionBar count={0} label="Selected rows">
+    <SelectionBar count={0} label="Selected rows" marked={tickedRows}>
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -57,7 +69,7 @@ test("the count and the actions are drawn, over the list rather than in it", asy
   style.textContent = PLACEMENT_CSS;
   document.head.appendChild(style);
   const view = render(
-    <SelectionBar count={3} label="Selected rows">
+    <SelectionBar count={3} label="Selected rows" marked={tickedRows}>
       <button onClick={() => presses.push("clear")} type="button">
         Clear selection
       </button>
@@ -81,7 +93,7 @@ test("the count and the actions are drawn, over the list rather than in it", asy
 
 test("a state of the caller's own is said in place of the count, at a count of zero as well", () => {
   const view = render(
-    <SelectionBar count={0} label="Selected rows" state="Snoozing 3…">
+    <SelectionBar count={0} label="Selected rows" marked={tickedRows} state="Snoozing 3…">
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -96,7 +108,12 @@ test("a state of the caller's own is said in place of the count, at a count of z
 
 test("a notice is drawn in the bar, announced, and beside no action", () => {
   const view = render(
-    <SelectionBar count={2} label="Selected rows" notice="Two of those are not yours to snooze.">
+    <SelectionBar
+      count={2}
+      label="Selected rows"
+      marked={tickedRows}
+      notice="Two of those are not yours to snooze."
+    >
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -105,7 +122,6 @@ test("a notice is drawn in the bar, announced, and beside no action", () => {
     const notice = screen.getByRole("alert");
     expect(notice.textContent).toBe("Two of those are not yours to snooze.");
     expect(bar.contains(notice)).toBe(true);
-    // Its own line: the actions are in a box of their own, which the notice is not in.
     expect(notice.parentElement).toBe(bar);
     expect(screen.getByRole("button", { name: "Clear selection" }).parentElement).not.toBe(bar);
   } finally {
@@ -115,7 +131,7 @@ test("a notice is drawn in the bar, announced, and beside no action", () => {
 
 test("the bar's box takes the page's size: the comfortable padding by default, the compact padding at the compact size", () => {
   const bar = (size?: ControlSize) => (
-    <SelectionBar count={2} label="Selected rows" size={size}>
+    <SelectionBar count={2} label="Selected rows" marked={tickedRows} size={size}>
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -123,7 +139,7 @@ test("the bar's box takes the page's size: the comfortable padding by default, t
   const padding = () =>
     sizeUnder(screen.getByRole("toolbar", { name: "Selected rows" }), SIZE_CSS).padding;
   try {
-    // With no size the bar is drawn comfortable, its default.
+    // With no size the bar is drawn comfortable, the size the Inbox passes (`BAR_SIZE`).
     expect(padding()).toBe("8px 16px 8px 16px");
     view.rerender(bar("comfortable"));
     expect(padding()).toBe("8px 16px 8px 16px");
@@ -141,7 +157,6 @@ const LINE_CSS =
   ".flex-nowrap{flex-wrap:nowrap}.flex-wrap{flex-wrap:wrap}.overflow-x-auto{overflow-x:auto}";
 const SM_LINE_CSS = String.raw`.sm\:flex-wrap{flex-wrap:wrap}.sm\:overflow-x-visible{overflow-x:visible}`;
 
-/** `css`, in the document while `read` runs. */
 function withCss<T>(css: string, read: () => T): T {
   const sheet = document.createElement("style");
   sheet.textContent = css;
@@ -168,11 +183,12 @@ function windowWidth(width: number): () => void {
 // By the architect's ruling of 2026-11-27 18:42Z (INFRA-3135): the compact line, the project
 // List's, wraps at every width, in its groups, and nothing in it scrolls sideways, which the
 // layout rule reads as a breach; from `sm` up its bar stands at the foot, where the List keeps
-// room for its whole height. The comfortable line keeps one line that scrolls sideways.
+// room for its whole height. The comfortable line, the Inbox's, keeps one line that scrolls
+// sideways.
 test("the compact bar's line wraps at every width and scrolls nowhere sideways, and the comfortable line keeps one line that scrolls", () => {
   const lineAt = (size: ControlSize) => {
     const view = render(
-      <SelectionBar count={2} label="Selected rows" size={size}>
+      <SelectionBar count={2} label="Selected rows" marked={tickedRows} size={size}>
         <button type="button">Clear selection</button>
       </SelectionBar>
     );
@@ -192,12 +208,9 @@ test("the compact bar's line wraps at every width and scrolls nowhere sideways, 
   expect(lineAt("comfortable")).toEqual(["nowrap, scrolls sideways", "nowrap, scrolls sideways"]);
 });
 
-/** Tailwind's definitions of the utilities the bar is placed by below `sm`, and of its `sm:` ones
- *  as they apply from 640 px up, read after them. */
 const PLACE_CSS = ".top-14{top:56px}.bottom-4{bottom:16px}";
 const SM_PLACE_CSS = String.raw`.sm\:top-auto{top:auto}.sm\:bottom-4{bottom:16px}`;
 
-/** Where `bar` stands with `css` in the document: its computed `top` and `bottom`. */
 function placeUnder(bar: Element, css: string): string {
   return withCss(css, () => {
     const style = getComputedStyle(bar);
@@ -206,12 +219,12 @@ function placeUnder(bar: Element, css: string): string {
 }
 
 // Every bar stands under the header below `sm`, over the top of the page, and at the foot of the
-// screen from `sm` up: the compact bar, the project List's, as the comfortable bar and the toolbar
-// size's do.
+// screen from `sm` up: the compact bar, the project List's, as the comfortable bar, the Inbox's,
+// and the toolbar size's do.
 test("every bar stands under the header below sm and at the foot from sm up, the compact bar as the comfortable one", () => {
   const placeAt = (size: ControlSize) => {
     const view = render(
-      <SelectionBar count={2} label="Selected rows" size={size}>
+      <SelectionBar count={2} label="Selected rows" marked={tickedRows} size={size}>
         <button type="button">Clear selection</button>
       </SelectionBar>
     );
@@ -235,9 +248,12 @@ test("every bar stands under the header below sm and at the foot from sm up, the
 // From `sm` up the room the project List keeps at its end is the compact bar's band in the foot
 // inset: how far above the screen's bottom edge the bar's top stands, its whole height and the
 // 1rem under it, published while the bar is drawn (`SELECTION_BAR_TOP_PROPERTY`), so a bar that
-// wraps onto three lines gives the List room of that height. The comfortable bar publishes
-// nothing.
-test("from sm up the compact bar publishes how far above the screen's foot its top stands while it is drawn, the room of its whole height, and the comfortable bar publishes nothing", () => {
+// wraps onto three lines gives the List room of that height. The comfortable bar, the Inbox's,
+// publishes its band too (the architect's goal red team of 530b6eb4..b9c9b69a,
+// dispatch://INFRA-3135/comment/1e143e25-65aa-40b4-a213-a1ded5602b85): the room the Inbox keeps
+// after its list, which the Inbox's bar publishes under a property of its own (`roomProperty`,
+// the case of two bars below).
+test("from sm up the bar publishes how far above the screen's foot its top stands while it is drawn, the room of its whole height, the compact bar and the comfortable one alike", () => {
   const restoreWidth = windowWidth(640);
   const property = () =>
     document.documentElement.style.getPropertyValue(SELECTION_BAR_TOP_PROPERTY);
@@ -255,7 +271,7 @@ test("from sm up the compact bar publishes how far above the screen's foot its t
     return new DOMRect(8, bottom - height, 344, height);
   });
   const bar = (size: ControlSize, count: number) => (
-    <SelectionBar count={count} label="Selected rows" size={size}>
+    <SelectionBar count={count} label="Selected rows" marked={tickedRows} size={size}>
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -269,7 +285,7 @@ test("from sm up the compact bar publishes how far above the screen's foot its t
     view.rerender(bar("compact", 0));
     expect(property()).toBe("");
     view.rerender(bar("comfortable", 2));
-    expect(property()).toBe("");
+    expect(property()).toBe("60px");
   } finally {
     view.unmount();
     rect.mockRestore();
@@ -294,7 +310,7 @@ test("below sm the compact bar stands under the header and publishes no band whi
     return new DOMRect(8, 56, 374, 132);
   });
   const view = render(
-    <SelectionBar count={2} label="Selected rows" size="compact">
+    <SelectionBar count={2} label="Selected rows" marked={tickedRows} size="compact">
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -311,6 +327,173 @@ test("below sm the compact bar stands under the header and publishes no band whi
   }
 });
 
+// The phone Inbox replaces its own bar with a sticky 44 px line and gives the list no foot
+// room. This remains true at 700 px, where other bars already sit at the foot.
+test("the phone bar stays at the top across sm, publishes no foot band and puts Select all in More", async () => {
+  const restoreWidth = windowWidth(700);
+  const user = userEvent.setup();
+  let selectedAll = false;
+  const selectAll = () => {
+    selectedAll = true;
+  };
+  const bar = (count: number) => (
+    <SelectionBar
+      count={count}
+      label="Selected rows"
+      marked={tickedRows}
+      phone={{ overflowAction: { label: "Select all", run: selectAll } }}
+      size="comfortable"
+    >
+      <button type="button">Clear selection</button>
+    </SelectionBar>
+  );
+  const property = () =>
+    document.documentElement.style.getPropertyValue(SELECTION_BAR_TOP_PROPERTY);
+  const view = render(bar(2));
+  try {
+    const toolbar = screen.getByRole("toolbar", { name: "Selected rows" });
+    withCss(
+      `${PLACE_CSS}${SM_PLACE_CSS}.sticky{position:sticky}.top-0{top:0}.h-11{height:44px}`,
+      () => {
+        const style = getComputedStyle(toolbar);
+        expect([style.position, style.top, style.height]).toEqual(["sticky", "0px", "44px"]);
+        expect(style.bottom).not.toBe("16px");
+      }
+    );
+    expect(property()).toBe("");
+    expect(screen.queryByRole("button", { name: "Select all" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "More selection actions" }));
+    await user.click(screen.getByRole("button", { name: "Select all" }));
+    expect(selectedAll).toBe(true);
+    view.rerender(bar(0));
+    expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
+    expect(property()).toBe("");
+  } finally {
+    view.unmount();
+    restoreWidth();
+  }
+});
+
+test("phone overflow actions are only in More selection actions, and running one closes it", async () => {
+  const user = userEvent.setup();
+  let presses = 0;
+  const view = render(
+    <SelectionBar
+      count={1}
+      label="Selected rows"
+      marked={tickedRows}
+      phone={{
+        overflowActions: [
+          {
+            id: "dismiss",
+            draw: (close) => (
+              <button
+                onClick={() => {
+                  close();
+                  presses++;
+                }}
+                type="button"
+              >
+                Dismiss selected threads
+              </button>
+            ),
+          },
+        ],
+      }}
+    >
+      <button type="button">Clear selection</button>
+    </SelectionBar>
+  );
+  try {
+    const bar = within(screen.getByRole("toolbar", { name: "Selected rows" }));
+    const more = bar.getByRole("button", { name: "More selection actions" });
+    const menu = () => screen.queryByRole("dialog", { name: "More selection actions" });
+    expect(menu()).toBeNull();
+    await user.click(more);
+    expect(bar.queryByRole("button", { name: "Dismiss selected threads" })).toBeNull();
+    await user.click(
+      within(screen.getByRole("dialog", { name: "More selection actions" })).getByRole("button", {
+        name: "Dismiss selected threads",
+      })
+    );
+    expect(presses).toBe(1);
+    expect(menu()).toBeNull();
+    expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+/** The property the second bar of the case below is given to publish its band under
+ *  (`SelectionBarProps`'s `roomProperty`), as the Inbox's bar is given its own. */
+const OWN_ROOM_PROPERTY = "--own-selection-bar-top";
+
+// A list keeps room at its end only for the selection bar that stands over it (the architect's
+// rule, dispatch://INFRA-3135/comment/c1837d63-443a-4354-9a8e-9d44758b5c2a). With rows of the
+// project List marked, the Inbox drawer opened over the List, which covers the List's bar, padded
+// its own list by that bar's band - 73.8 px below its last row against 15.8 px with none marked -
+// since both bars published under `SELECTION_BAR_TOP_PROPERTY` (the last row of
+// `e2e/table-controls.e2e.ts`, 75c2e232). So each bar publishes its band under its own property
+// alone (`roomProperty`), the List's under the default and the drawer's under its own, and the
+// one that goes leaves the other's property standing.
+test("two bars at the foot each publish their band under their own property alone, the default one and one given its own, and the one that goes leaves the other's standing", () => {
+  const restoreWidth = windowWidth(640);
+  // Each toolbar laid out 16 px above the screen's bottom edge, as `sm:bottom-4` stands it: the
+  // List's one line 42 px tall, the drawer's 44 px. happy-dom lays nothing out.
+  const own = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.getAttribute("role") !== "toolbar") return own.call(this);
+    const height = this.getAttribute("aria-label") === "List rows" ? 42 : 44;
+    const bottom = window.innerHeight - 16;
+    return new DOMRect(8, bottom - height, 344, height);
+  });
+  const bars = (list: number, drawer: number) => (
+    <>
+      <SelectionBar count={list} label="List rows" marked={tickedRows} size="compact">
+        <button type="button">Clear selection</button>
+      </SelectionBar>
+      <SelectionBar
+        count={drawer}
+        label="Drawer rows"
+        marked={tickedRows}
+        roomProperty={OWN_ROOM_PROPERTY}
+      >
+        <button type="button">Clear selection</button>
+      </SelectionBar>
+    </>
+  );
+  const read = () => {
+    const { style } = document.documentElement;
+    return {
+      default: style.getPropertyValue(SELECTION_BAR_TOP_PROPERTY),
+      own: style.getPropertyValue(OWN_ROOM_PROPERTY),
+    };
+  };
+  const view = render(bars(2, 2));
+  try {
+    const reads: Record<string, { default: string; own: string }> = { "both drawn": read() };
+    view.rerender(bars(2, 0));
+    reads["the drawer's bar gone"] = read();
+    view.rerender(bars(2, 2));
+    view.rerender(bars(0, 2));
+    reads["the List's bar gone"] = read();
+    view.rerender(bars(0, 0));
+    reads["both gone"] = read();
+    expect(reads).toEqual({
+      "both drawn": { default: "58px", own: "60px" },
+      "both gone": { default: "", own: "" },
+      "the List's bar gone": { default: "", own: "60px" },
+      "the drawer's bar gone": { default: "58px", own: "" },
+    });
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    restoreWidth();
+  }
+});
+
 // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which Chromium and
 // WebKit do not. The comfortable and toolbar lines scroll sideways where their actions outrun them,
 // and every line takes tabindex -1 alike: no stop of its own, while each action in it stays a Tab
@@ -319,7 +502,7 @@ test("the bar's line takes tabindex -1 at every size, and its actions keep their
   const sizes: readonly ControlSize[] = ["comfortable", "compact", "toolbar"];
   for (const size of sizes) {
     const view = render(
-      <SelectionBar count={2} label="Selected rows" size={size}>
+      <SelectionBar count={2} label="Selected rows" marked={tickedRows} size={size}>
         <button type="button">Clear selection</button>
       </SelectionBar>
     );
@@ -336,7 +519,7 @@ test("the bar's line takes tabindex -1 at every size, and its actions keep their
 test("the bar hands its own element back and takes focus, for a page whose keymap puts it there", () => {
   const barRef = createRef<HTMLElement>();
   const view = render(
-    <SelectionBar barRef={barRef} count={1} label="Selected rows">
+    <SelectionBar barRef={barRef} count={1} label="Selected rows" marked={tickedRows}>
       <button type="button">Clear selection</button>
     </SelectionBar>
   );
@@ -349,9 +532,6 @@ test("the bar hands its own element back and takes focus, for a page whose keyma
   }
 });
 
-/** Three rows, a control of the page's own outside them, and the bar over them with one action:
- *  the page a hand-off is read on. The bar is drawn while `count` is above zero, and offers
- *  **Select all** while `selectAll` is given, as a page's bar does until that press has run. */
 function MarkedList({
   count,
   returnFocus,
@@ -367,7 +547,12 @@ function MarkedList({
       {["CORE-1", "CORE-2", "CORE-3"].map((key) => (
         <input aria-label={`Select ${key}`} key={key} type="checkbox" />
       ))}
-      <SelectionBar count={count} label="Selected rows" returnFocus={returnFocus}>
+      <SelectionBar
+        count={count}
+        label="Selected rows"
+        marked={tickedRows}
+        returnFocus={returnFocus}
+      >
         {selectAll === undefined ? null : (
           <button onClick={selectAll} type="button">
             Select all
@@ -397,7 +582,6 @@ function pressInBar(name: string): HTMLElement {
 }
 
 test("the bar going while a control inside it holds the focus hands the focus to what returnFocus names", () => {
-  // Whether the bar was still in the page when it was asked where the focus goes.
   const asked: string[] = [];
   const returnFocus = () => {
     asked.push(screen.queryByRole("toolbar") === null ? "after the bar went" : "with the bar up");
@@ -424,7 +608,6 @@ test("the bar going while the focus is outside it moves nothing", () => {
   };
   const view = render(<MarkedList count={2} returnFocus={returnFocus} />);
   try {
-    // On a control of the page's own, which stays: the focus stays with it.
     const filter = screen.getByRole("button", { name: "Filter" });
     act(() => filter.focus());
     view.rerender(<MarkedList count={0} returnFocus={returnFocus} />);
@@ -472,13 +655,11 @@ test("a new returnFocus on every render while the bar stays moves nothing, and t
 
 test("a control that takes itself out of a bar that stays hands the focus to what returnFocus names", async () => {
   const user = userEvent.setup();
-  // Whether the bar was still in the page when it was asked where the focus goes.
   const asked: string[] = [];
   const returnFocus = () => {
     asked.push(screen.queryByRole("toolbar") === null ? "after the bar went" : "with the bar up");
     return rowBox("CORE-2");
   };
-  /** One row marked, and **Select all**, whose press marks all three and takes the button out. */
   function SelectingPage(): ReactNode {
     const [all, setAll] = useState(false);
     return (
@@ -515,7 +696,6 @@ test("a control the reader moved the focus off moves nothing when it later goes 
   const selectAllButton = () => screen.getByRole("button", { name: "Select all" });
   const view = render(<MarkedList count={1} returnFocus={returnFocus} selectAll={selectAll} />);
   try {
-    // On a control of the page's own when Select all goes: the focus stays with it.
     const filter = screen.getByRole("button", { name: "Filter" });
     act(() => selectAllButton().focus());
     act(() => filter.focus());
@@ -559,12 +739,17 @@ test("the bar going with a control the reader scrolled out of sight hands the fo
   const view = render(<MarkedList count={2} returnFocus={returnFocus} />);
   let answered: () => void = () => undefined;
   try {
+    // The bar's line of actions scrolls sideways (`overflow-x: auto`, `BAR_LINE`), which happy-dom,
+    // reading no style sheet, computes from the line's own style alone.
+    const line = screen.getByRole("button", { name: "Clear selection" })
+      .parentElement as HTMLElement;
+    line.style.overflowX = "auto";
     const clear = pressInBar("Clear selection");
-    // The host holds the press through its write, as the project List's actions hold theirs.
+    // The host holds the press through its write, as the Inbox and the List hold theirs.
     answered = holdHandOff();
-    // The line 300 px wide at the foot of the window, scrolled until Clear selection is 400 px
-    // past its left edge.
-    const line = clear.parentElement as HTMLElement;
+    // The line 300 px wide at the foot of the window, scrolled 400 px, until Clear selection is
+    // 400 px past its left edge.
+    line.scrollLeft = 400;
     line.getBoundingClientRect = () => new DOMRect(0, 700, 300, 44);
     clear.getBoundingClientRect = () => new DOMRect(-400, 704, 120, 36);
     act(() => {
@@ -584,11 +769,6 @@ test("the bar going with a control the reader scrolled out of sight hands the fo
   }
 });
 
-/** Three rows, each a `div` carrying the row marker and its mark - where the Inbox draws an
- *  `<li>`, a row by the same rule (`ROW_SELECTOR`) - a control of the page's own outside them,
- *  and the bar over them: the page the hand-off is read on when a refetch, not the reader,
- *  empties the selection. A loss the reader did not cause leaves the focus on the body rather
- *  than pulled into any row. */
 function MarkedTable({
   count,
   returnFocus,
@@ -604,7 +784,12 @@ function MarkedTable({
           <input aria-label={`Select ${key}`} type="checkbox" />
         </div>
       ))}
-      <SelectionBar count={count} label="Selected rows" returnFocus={returnFocus}>
+      <SelectionBar
+        count={count}
+        label="Selected rows"
+        marked={tickedRows}
+        returnFocus={returnFocus}
+      >
         <button type="button">Clear selection</button>
       </SelectionBar>
     </>
@@ -639,8 +824,6 @@ test("the bar emptied by a refetch with no press hands the focus to no row", () 
   }
 });
 
-// Emptied by the reader's own Clear selection, a click on the bar, which arms the bar's hand-off
-// at its root (`armOnPress`): the bar hands the focus on as it always has, to what the page names.
 test("the bar emptied by the reader's Clear selection hands the focus to what returnFocus names", () => {
   let asked = 0;
   const returnFocus = () => {
@@ -665,8 +848,9 @@ test("the bar emptied by the reader's Clear selection hands the focus to what re
 // WebKit does, so the focus is still on Clear selection when the press takes the last row away,
 // and the press is on no control of the bar. With `pressOnRowMark` answering false in a scratch
 // copy of e9ed2743, this file, `DataTable.test.tsx`, `Inbox.test.tsx` and `IssuesTable.test.tsx`
-// passed 254 of 254, and so did the page-own press row of `e2e/table-controls.e2e.ts` in WebKit
-// and Firefox (builds Job infra-3135-r18mk): no test read the rule.
+// passed 254 of 254, and so did the page-own press row, then in `e2e/table-controls.e2e.ts` and
+// now in `e2e/table-controls-interactions.e2e.ts`, in WebKit and Firefox (builds Job
+// infra-3135-r18mk): no test read the rule.
 test("the bar emptied by the reader's press on the last row's mark hands the focus to what returnFocus names", () => {
   let asked = 0;
   const returnFocus = () => {
@@ -699,7 +883,6 @@ test("an Escape that ends an input method's composition in the bar arms nothing,
     asked += 1;
     return rowBox("CORE-2");
   };
-  /** Escape pressed on the bar's Clear selection, with what `composing` adds to its keydown. */
   const escapeInBar = (composing: KeyboardEventInit) => {
     const clear = screen.getByRole("button", { name: "Clear selection" });
     act(() => {
@@ -711,7 +894,7 @@ test("an Escape that ends an input method's composition in the bar arms nothing,
   };
   const view = render(<MarkedTable count={2} returnFocus={returnFocus} />);
   try {
-    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+    for (const composing of [COMPOSING, KEY_CODE_229]) {
       escapeInBar(composing);
       view.rerender(<MarkedTable count={0} returnFocus={returnFocus} />);
       expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
@@ -730,7 +913,6 @@ test("an Escape that ends an input method's composition in the bar arms nothing,
   }
 });
 
-/** The keys of `EpicList`'s rows, in its order: the reader marks the middle two. */
 const EPIC_KEYS = ["CORE-1", "CORE-2", "CORE-3", "CORE-4"];
 
 /** The project List under its Epic filter, as the bar's hand-off reads it once Take out of epic
@@ -739,16 +921,19 @@ const EPIC_KEYS = ["CORE-1", "CORE-2", "CORE-3", "CORE-4"];
  *  marker, its mark and its Start next, and each focusable by a script and a pointer but not by
  *  Tab, as the List's rows are (`IssueRow`), then the bar with Take out of epic, drawn while
  *  `count` is above zero. While `held`, Take out of epic's writes are out, and they hold it and
- *  every row's Start next (`aria-disabled`), as the List's run of an action does (`perform`). */
+ *  every row's Start next (`aria-disabled`), as the List's run of an action does (`perform`).
+ *  The row `noStartNext` names draws no Start next. */
 function EpicList({
   count,
   held,
   keys,
+  noStartNext,
   returnFocus,
 }: {
   count: number;
   held: boolean;
   keys: readonly string[];
+  noStartNext?: string;
   returnFocus: () => HTMLElement | null;
 }): ReactNode {
   const hold = held ? "true" : undefined;
@@ -758,12 +943,19 @@ function EpicList({
       {keys.map((key) => (
         <div data-issue-row={key} key={key} tabIndex={-1} {...ROW_MARKER}>
           <input aria-label={`Select ${key}`} type="checkbox" />
-          <button aria-disabled={hold} aria-label={`Start next ${key}`} type="button">
-            Start next
-          </button>
+          {key === noStartNext ? null : (
+            <button aria-disabled={hold} aria-label={`Start next ${key}`} type="button">
+              Start next
+            </button>
+          )}
         </div>
       ))}
-      <SelectionBar count={count} label="Selected issues" returnFocus={returnFocus}>
+      <SelectionBar
+        count={count}
+        label="Selected issues"
+        marked={tickedRows}
+        returnFocus={returnFocus}
+      >
         <button aria-disabled={hold} type="button">
           Take out of epic
         </button>
@@ -772,12 +964,10 @@ function EpicList({
   );
 }
 
-/** The Start next of `EpicList`'s row `key`. */
 function startNextOf(key: string): HTMLElement {
   return screen.getByRole("button", { name: `Start next ${key}` });
 }
 
-/** `EpicList`'s row `key`, the element around its mark and its Start next. */
 function epicRow(key: string): HTMLElement {
   const row = startNextOf(key).closest<HTMLElement>("[data-issue-row]");
   if (row === null) throw new Error(`Start next ${key} stands in no row`);
@@ -796,23 +986,17 @@ function webKitClick(button: HTMLElement, around: HTMLElement | null): void {
   });
 }
 
-/** Where the focus rests: the name of what holds it, else the body. */
 function focusLanding(): string {
   const focused = document.activeElement;
   if (focused === null || focused === document.body) return "the body";
   return focused.getAttribute("aria-label") ?? focused.textContent ?? "";
 }
 
-/** Where the focus rests once the bar has gone (`focusLanding`), and how many times the page was
- *  asked where it goes. */
 interface Landing {
   readonly asked: number;
   readonly landed: string;
 }
 
-/** A case of `takeOutOfEpic`: what the reader does while Take out of epic's writes are out - with
- *  `redraw`, which draws the bar again where the case asks for a render of it in between - and
- *  where the focus belongs once the bar has gone. */
 interface HeldCase {
   readonly whileHeld: (user: UserEvent, redraw: () => void) => Promise<void>;
   readonly belongs: Landing;
@@ -861,6 +1045,8 @@ async function takeOutOfEpic(
   } finally {
     view.unmount();
     disarm();
+    // A case may scroll the window: the next starts at its top.
+    window.scrollTo(0, 0);
   }
 }
 
@@ -933,14 +1119,6 @@ test("a click or a double click on a marked row's held Start next while Take out
   expect(got).toEqual(want);
 });
 
-// The same press and writes, where the bar's going hands on no focus. A click on the held Start
-// next of CORE-1, a row the writes keep, leaves the focus on that Start next as the bar goes beside
-// it. A click on the toolbar's Filter, which nothing holds, or on a blank spot of the page, after
-// the click on the marked row's held Start next, is the reader's next act: it ends Take out of
-// epic's press (`armHandOff`), and the focus stays where the reader put it, though the marked row
-// goes with the bar. And where the press left the focus off the bar, as WebKit's click does, the
-// bar never held the focus the click on the held Start next took, so its going moves nothing
-// either. The page is never asked where the focus goes.
 test("the bar going after the focus moved onto a held Start next of a row it keeps, after a later click on an unheld control or a blank spot, or after a press that never focused the bar, leaves the focus where the reader put it", async () => {
   const focused = await eachTakenOut({
     "a click on the held Start next of a row the writes keep": {
@@ -985,10 +1163,6 @@ test("the bar going after the focus moved onto a held Start next of a row it kee
   expect(unfocused.got).toEqual(unfocused.want);
 });
 
-// The same press and writes, with the reader's click on the marked row's held Start next, which
-// they then scroll out of their sight before the writes land. The bar going with that row hands
-// the focus to nothing, as it does for a control of its own the reader scrolled out of sight
-// (`outOfSight`): the list is not scrolled back to a row the reader scrolled away from.
 test("a marked row's held Start next the reader clicked and then scrolled out of sight hands the focus to nothing as the bar goes with its row", async () => {
   const { got, want } = await eachTakenOut({
     "a click on the marked row's held Start next, then a scroll past it": {
@@ -996,7 +1170,9 @@ test("a marked row's held Start next the reader clicked and then scrolled out of
       whileHeld: async (user, redraw) => {
         const start = startNextOf("CORE-2");
         await user.click(start);
-        // The page scrolled down past the row: its Start next stands above the window's top edge.
+        // The page scrolled down past the row: the window scrolled 400 px down, and the row's
+        // Start next stands above the window's top edge.
+        window.scrollTo(0, 400);
         start.getBoundingClientRect = () => new DOMRect(0, -400, 120, 32);
         // The armed press reads what the reader can see of the focused control at each frame.
         await act(nextFrame);
@@ -1005,6 +1181,80 @@ test("a marked row's held Start next the reader clicked and then scrolled out of
     },
   });
   expect(got).toEqual(want);
+});
+
+// With no Epic filter, Take out of epic keeps the row the reader marked last. The page draws
+// its focused Start next out of sight without scrolling, then removes that control as the
+// writes settle and the bar goes. The bar still hands focus to the checkbox in that same row.
+test("a marked row drawn out of sight without scrolling takes focus on its checkbox as Take out of epic's bar goes", async () => {
+  const last = "CORE-2";
+  let asked = 0;
+  function List({ held = false, settled = false }: { held?: boolean; settled?: boolean }) {
+    const list = useRef<HTMLDivElement>(null);
+    const place = useLastMarkedPlace({
+      bar: () => screen.queryByRole("toolbar", { name: "Selected issues" }),
+      control: (key) => screen.queryByRole("checkbox", { name: `Select ${key}` }),
+      lastMarked: () => last,
+      list: () => list.current,
+      order: () => EPIC_KEYS,
+      shown: !settled,
+    });
+    return (
+      <div ref={list}>
+        <EpicList
+          count={settled ? 0 : 1}
+          held={held}
+          keys={EPIC_KEYS}
+          noStartNext={settled ? last : undefined}
+          returnFocus={() => {
+            asked += 1;
+            place.land();
+            return null;
+          }}
+        />
+      </div>
+    );
+  }
+
+  for (const redrawn of [false, true]) {
+    const { scrollX, scrollY } = window;
+    const user = userEvent.setup();
+    const view = render(<List />);
+    asked = 0;
+    try {
+      const row = epicRow(last);
+      const mark = rowBox(last);
+      const start = startNextOf(last);
+      await user.click(mark);
+      expect(mark).toBeChecked();
+      pressInBar("Take out of epic");
+      view.rerender(<List held />);
+      const answered = holdHandOff();
+      let top = 48;
+      const box = () => new DOMRect(0, top, 120, 32);
+      for (const element of [row, mark, start]) element.getBoundingClientRect = box;
+      const scrolled = [window.scrollX, window.scrollY];
+      expect(start).toHaveAttribute("aria-disabled", "true");
+      await user.click(start);
+      expect(start).toHaveFocus();
+      top = -400;
+      // The armed press reads the new box at a frame, before Start next leaves the page.
+      await act(nextFrame);
+      expect([window.scrollX, window.scrollY]).toEqual(scrolled);
+      if (redrawn) view.rerender(<List held />);
+      view.rerender(<List held settled />);
+      answered();
+      expect(screen.queryByRole("toolbar", { name: "Selected issues" })).not.toBeInTheDocument();
+      expect(start).not.toBeInTheDocument();
+      expect(row).toBeInTheDocument();
+      expect({ asked, landed: focusLanding() }).toEqual({ asked: 1, landed: `Select ${last}` });
+      expect(mark).toHaveFocus();
+    } finally {
+      view.unmount();
+      disarm();
+      window.scrollTo(scrollX, scrollY);
+    }
+  }
 });
 
 // The same press and writes, with a click on the marked row's held Start next that took no focus
@@ -1038,7 +1288,6 @@ test("a click on a marked row's held Start next that took no focus from the bar,
   expect(got).toEqual(want);
 });
 
-/** The keys of `PlacedList`'s twenty rows, in its order. */
 const PLACED_KEYS = Array.from({ length: 20 }, (_, index) => `CORE-${index + 1}`);
 
 /** Rows, each an `<li>` with its mark, in a list, and the bar over them with one action: the
@@ -1051,20 +1300,25 @@ const PLACED_KEYS = Array.from({ length: 20 }, (_, index) => `CORE-${index + 1}`
  *  of its own after its mark, as an Inbox row does (`DismissControl`). With `selectAll`, the bar
  *  offers **Select all** after its count, as the project List's offers **Select all N matching**
  *  while fewer rows are marked than match (`countAction`). `head` is the list's sticky head, as
- *  the List names its table's. Its `returnFocus` ends at the list's own stop where the hand-off
- *  moves nothing (`focusListStop`). */
+ *  the List names its table's, and the bar is named to the hand-off as the one over the list
+ *  (`MarkedList`'s `bar`). `to` names the row the page's press hands the reader on to, the target
+ *  its `land` is given (`MarkedPlace`'s `land`), as the Inbox names R8's row. Its `returnFocus`
+ *  ends at the list's own stop where the hand-off moves nothing, as the Inbox's does. */
 function PlacedList({
   cards = false,
   count,
   dismissals = false,
   drawRow,
+  drawTarget,
   fit,
   head = null,
   headings = [],
   last,
   leaving = [],
   listed,
+  phone = false,
   selectAll = false,
+  to,
   undrawn = [],
 }: {
   cards?: boolean;
@@ -1072,19 +1326,24 @@ function PlacedList({
   dismissals?: boolean;
   /** Draws a listed, undrawn row and lands on its mark once drawn (`MarkedList`'s `drawRow`). */
   drawRow?: (id: string, onLand?: (mark: HTMLElement) => void) => () => void;
+  drawTarget?: LandingTarget["draw"];
   fit?: () => void;
   head?: Element | null;
   headings?: readonly string[];
+  phone?: boolean;
   last: string | null;
   leaving?: readonly string[];
   listed: readonly string[];
   selectAll?: boolean;
+  to?: string;
   undrawn?: readonly string[];
 }): ReactNode {
   const list = useRef<HTMLUListElement>(null);
+  const barRef = useRef<HTMLElement>(null);
   const markOf = (key: string) =>
     list.current?.querySelector<HTMLElement>(`[data-row="${key}"] input`) ?? null;
   const landAtPlace = useLastMarkedPlace({
+    bar: () => barRef.current,
     control: markOf,
     drawRow,
     fit,
@@ -1107,7 +1366,9 @@ function PlacedList({
                     Group
                   </li>
                 ) : null,
-                <li data-row={key} key={key}>
+                // The row a press hands the reader on to takes the focus itself, as an Inbox row
+                // does: it is a focus stop of its own.
+                <li data-row={key} key={key} tabIndex={key === to ? -1 : undefined}>
                   <input aria-label={`Select ${key}`} type="checkbox" />
                   {dismissals ? <button aria-label={`Dismiss ${key}`} type="button" /> : null}
                   {cards ? <article aria-label={`Card of ${key}`} /> : null}
@@ -1116,18 +1377,32 @@ function PlacedList({
         )}
       </ul>
       <SelectionBar
+        barRef={barRef}
         count={count}
-        countAction={selectAll ? <button type="button">Select all</button> : undefined}
+        countAction={!phone && selectAll ? <button type="button">Select all</button> : undefined}
         label="Selected rows"
-        returnFocus={() => (landAtPlace.land() ? null : focusListStop(list.current))}
+        marked={tickedRows}
+        phone={phone ? {} : undefined}
+        returnFocus={() =>
+          landAtPlace.land(
+            to === undefined
+              ? undefined
+              : Object.assign(
+                  () => list.current?.querySelector<HTMLElement>(`[data-row="${to}"]`) ?? null,
+                  { draw: drawTarget }
+                )
+          )
+            ? null
+            : focusListStop(list.current)
+        }
       >
+        {phone && selectAll ? <button type="button">Select all</button> : null}
         <button type="button">Dismiss</button>
       </SelectionBar>
     </>
   );
 }
 
-/** `keys` without `taken`. */
 function without(keys: readonly string[], ...taken: string[]): string[] {
   return keys.filter((key) => !taken.includes(key));
 }
@@ -1136,6 +1411,195 @@ function without(keys: readonly string[], ...taken: string[]): string[] {
 function focusedName(): string | null {
   return document.activeElement?.getAttribute("aria-label") ?? null;
 }
+
+// Keep the last marked row mounted to verify that it does not take focus while the
+// explicit target is absent. The target is already in view when it appears.
+test("a landing on a row the list draws a frame later holds the focus on the list's own stop with no scroll, and gives that row the focus once it is drawn", async () => {
+  const laidOut = layRowsOut("[data-row]", 9);
+  const view = render(
+    <PlacedList count={1} last="CORE-13" listed={PLACED_KEYS} to="CORE-14" undrawn={["CORE-14"]} />
+  );
+  const moves = watchMoves();
+  const scroll = spyOn(window, "scrollBy").mockImplementation(() => {});
+  try {
+    pressInBar("Dismiss");
+    const from = moves.focused.length;
+    view.rerender(
+      <PlacedList
+        count={0}
+        last="CORE-13"
+        listed={PLACED_KEYS}
+        to="CORE-14"
+        undrawn={["CORE-14"]}
+      />
+    );
+    expect(screen.getByRole("list", { name: "Rows" })).toHaveFocus();
+    await nextFrame();
+    view.rerender(<PlacedList count={0} last="CORE-13" listed={PLACED_KEYS} to="CORE-14" />);
+    const landing = document.querySelector<HTMLElement>('[data-row="CORE-14"]');
+    expect(landing).not.toBeNull();
+    expect(landing).toHaveFocus();
+    // The stop, then the row, each with no scroll of the engine's own; and no scroll of the page's.
+    expect(
+      moves.focused
+        .slice(from)
+        .map(({ options, target }) => [
+          target.dataset.row ?? target.getAttribute("aria-label"),
+          options?.preventScroll,
+        ])
+    ).toEqual([
+      ["Rows", true],
+      ["CORE-14", true],
+    ]);
+    expect<readonly unknown[]>(scroll.mock.calls).toEqual([]);
+    expect(moves.scrolled).toEqual([]);
+  } finally {
+    scroll.mockRestore();
+    moves.restore();
+    view.unmount();
+    laidOut();
+  }
+});
+
+test.each([false, true])(
+  "a named undrawn target is requested, focused when drawn, and cancelled if the reader moves (cancel=%s)",
+  async (cancel) => {
+    const user = userEvent.setup();
+    const laidOut = layRowsOut("[data-row]", 9);
+    let complete: ((row: HTMLElement) => void) | undefined;
+    let cancelled = 0;
+    const drawTarget: LandingTarget["draw"] = (land) => {
+      complete = land;
+      return () => {
+        cancelled += 1;
+      };
+    };
+    const placed = (count: number) => (
+      <>
+        <button type="button">Elsewhere</button>
+        <PlacedList
+          count={count}
+          drawTarget={drawTarget}
+          last="CORE-13"
+          listed={PLACED_KEYS}
+          to="CORE-14"
+          undrawn={["CORE-14"]}
+        />
+      </>
+    );
+    const view = render(placed(1));
+    try {
+      pressInBar("Dismiss");
+      view.rerender(placed(0));
+      const list = screen.getByRole("list", { name: "Rows" });
+      expect(list).toHaveFocus();
+      expect(complete).toBeDefined();
+      if (cancel) {
+        await user.click(screen.getByRole("button", { name: "Elsewhere" }));
+        expect(cancelled).toBe(1);
+      }
+      const target = document.createElement("li");
+      target.dataset.row = "CORE-14";
+      target.tabIndex = -1;
+      act(() => {
+        list.append(target);
+        complete?.(target);
+      });
+      expect(cancel ? screen.getByRole("button", { name: "Elsewhere" }) : target).toHaveFocus();
+    } finally {
+      view.unmount();
+      laidOut();
+    }
+  }
+);
+
+// The park is the hand-off's own move of the focus, so the landing still comes after it, from the
+// mark the park put the focus on. Here the press moves the row marked last, as the Inbox's Snooze
+// moves an ask into an open Later band, rather than taking it away, so that mark is still drawn
+// once the press's rows have gone, and the target the page names (`land`'s `to`, R8's row of the
+// Inbox) takes the focus then.
+test("a landing on the page's named target, with the focus parked on the row marked last, which the press then moves, is made on that target once the rows have gone", () => {
+  const laidOut = layRowsOut("[data-row]", 9);
+  const view = render(
+    <PlacedList
+      count={2}
+      last="CORE-13"
+      leaving={["CORE-12", "CORE-13"]}
+      listed={PLACED_KEYS}
+      to="CORE-14"
+    />
+  );
+  let answered: () => void = () => undefined;
+  try {
+    pressInBar("Dismiss");
+    answered = holdHandOff();
+    view.rerender(
+      <PlacedList
+        count={0}
+        last="CORE-13"
+        leaving={["CORE-12", "CORE-13"]}
+        listed={PLACED_KEYS}
+        to="CORE-14"
+      />
+    );
+    expect(rowBox("CORE-13")).toHaveFocus();
+    view.rerender(
+      <PlacedList count={0} last="CORE-13" listed={without(PLACED_KEYS, "CORE-12")} to="CORE-14" />
+    );
+    expect(document.querySelector('[data-row="CORE-14"]')).toHaveFocus();
+  } finally {
+    answered();
+    disarm();
+    view.unmount();
+    laidOut();
+  }
+});
+
+// The reader's own key is read by the Cancelled rule, not as the page moving the focus on: `k`
+// from the parked mark into another leaving row ends what is owed as it comes, and the read once it
+// has been answered owes the landing again from where the key left the focus. Here the press moves
+// both rows rather than taking them away, so the mark the key moved to is still drawn once they
+// stop leaving, and the landing is made then, on the target the page names (`land`'s `to`).
+test("k from the parked mark into another leaving row owes the landing again from that mark, and it is made on the page's named target once the rows stop leaving", async () => {
+  const user = userEvent.setup();
+  const laidOut = layRowsOut("[data-row]", 9);
+  const view = render(
+    <PlacedList
+      count={2}
+      last="CORE-13"
+      leaving={["CORE-12", "CORE-13"]}
+      listed={PLACED_KEYS}
+      to="CORE-14"
+    />
+  );
+  const keys = stepKeys();
+  let answered: () => void = () => undefined;
+  try {
+    pressInBar("Dismiss");
+    answered = holdHandOff();
+    view.rerender(
+      <PlacedList
+        count={0}
+        last="CORE-13"
+        leaving={["CORE-12", "CORE-13"]}
+        listed={PLACED_KEYS}
+        to="CORE-14"
+      />
+    );
+    expect(focusedName()).toBe("Select CORE-13");
+    await user.keyboard("k");
+    await act(afterTask);
+    expect(focusedName()).toBe("Select CORE-12");
+    view.rerender(<PlacedList count={0} last="CORE-13" listed={PLACED_KEYS} to="CORE-14" />);
+    expect(document.querySelector('[data-row="CORE-14"]')).toHaveFocus();
+  } finally {
+    keys();
+    answered();
+    disarm();
+    view.unmount();
+    laidOut();
+  }
+});
 
 // A press deep in a long list takes away the two rows marked, the row marked last among them.
 // The row after them moves up into its place, where the reader can see it, and takes the focus
@@ -1169,15 +1633,12 @@ test("a press that takes away the row marked last hands the focus to the row tha
 test("a press that takes away the row marked last, with the row now at its place under the list's sticky head, hands the focus to the nearest row after it in sight", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(<PlacedList count={1} last="CORE-10" listed={PLACED_KEYS} />);
-  // The head is 60 px tall, over the top of the row at 0 to 100 px.
   const head = document.createElement("div");
   const drawn = drawOver(head, 60, "[data-row]", 9);
   const moves = watchMoves();
   try {
     pressInBar("Dismiss");
     view.rerender(<PlacedList count={0} last="CORE-10" listed={without(PLACED_KEYS, "CORE-10")} />);
-    // CORE-11 stands at the place under the head; CORE-12, below it, is the nearest row the reader
-    // can see.
     const landing = rowBox("CORE-12");
     expect(landing).toHaveFocus();
     expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: landing });
@@ -1206,7 +1667,30 @@ for (const edge of ["bottom", "header"] as const) {
     list.getBoundingClientRect = () => new DOMRect(0, 0, 200, height);
     Object.defineProperties(list, { clientHeight: { value: height }, clientWidth: { value: 200 } });
     const hit = drawOver(head, 70, "[data-row]", 9, { at: height, element: list });
-    const scroll = spyOn(list, "scrollBy").mockImplementation(() => {});
+    // The landing moves the list through readers-place.ts's moveTheBox, which writes its
+    // `scrollTop` down and its `scrollLeft` across: each write is noted by how far it moved the
+    // list.
+    const moved: ScrollToOptions[] = [];
+    let listTop = 0;
+    let listLeft = 0;
+    Object.defineProperties(list, {
+      scrollLeft: {
+        configurable: true,
+        get: () => listLeft,
+        set: (value: number) => {
+          moved.push({ left: value - listLeft });
+          listLeft = value;
+        },
+      },
+      scrollTop: {
+        configurable: true,
+        get: () => listTop,
+        set: (value: number) => {
+          moved.push({ top: value - listTop });
+          listTop = value;
+        },
+      },
+    });
     const moves = watchMoves();
     try {
       pressInBar("Dismiss");
@@ -1216,10 +1700,9 @@ for (const edge of ["bottom", "header"] as const) {
       const mark = rowBox(next);
       expect(mark).toHaveFocus();
       expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
-      expect<readonly unknown[]>(scroll.mock.calls).toEqual([[{ top: atBottom ? 70 : -70 }]]);
+      expect(moved).toEqual([{ top: atBottom ? 70 : -70 }]);
     } finally {
       moves.restore();
-      scroll.mockRestore();
       hit();
       view.unmount();
       laidOut();
@@ -1243,7 +1726,8 @@ test("a press that takes away the row marked last, with the row now at its place
     const landing = rowBox("CORE-17");
     expect(landing).toHaveFocus();
     expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: landing });
-    expect<readonly unknown[]>(scroll.mock.calls).toEqual([[{ top: 800 - window.innerHeight }]]);
+    // The move goes through readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
+    expect<readonly unknown[]>(scroll.mock.calls).toEqual([[0, 800 - window.innerHeight]]);
     expect(moves.scrolled).toEqual([]);
   } finally {
     scroll.mockRestore();
@@ -1269,7 +1753,7 @@ test("the hand-off owes its landing while the press's rows are still listed, and
   let answered: () => void = () => undefined;
   try {
     pressInBar("Dismiss");
-    // The host holds the press through its write, as the project List's actions hold theirs.
+    // The host holds the press through its write, as the Inbox and the List hold theirs.
     answered = holdHandOff();
     view.rerender(
       <PlacedList count={0} last="CORE-13" leaving={["CORE-12", "CORE-13"]} listed={PLACED_KEYS} />
@@ -1282,7 +1766,6 @@ test("the hand-off owes its landing while the press's rows are still listed, and
       target: rowBox("CORE-13"),
     });
     expect(moves.scrolled).toEqual([]);
-    // The commit that takes those rows away is the one that lands: CORE-14 stands at the place.
     view.rerender(
       <PlacedList count={0} last="CORE-13" listed={without(PLACED_KEYS, "CORE-12", "CORE-13")} />
     );
@@ -1345,7 +1828,6 @@ test("a wheel of the reader's own leaves the focus on the parked mark of a leavi
     expect(rowBox("CORE-13")).toHaveFocus();
     const from = moves.focused.length;
     document.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
-    // Read once the act's own handlers have run.
     await act(afterTask);
     expect(focusedName()).toBe("Select CORE-13");
     expect(moves.focused.slice(from).map((move) => move.target.getAttribute("aria-label"))).toEqual(
@@ -1367,7 +1849,6 @@ test("a wheel of the reader's own leaves the focus on the parked mark of a leavi
   }
 });
 
-/** Resolves after a task, once a `setTimeout(…, 0)` queued before it has run. */
 function afterTask(): Promise<void> {
   return new Promise((settle) => setTimeout(settle, 0));
 }
@@ -1415,8 +1896,6 @@ test("j from the parked mark of a leaving row moves the focus to the next row, n
   }
 });
 
-/** The page's keymap of `PlacedList`: `j` moves the focus to the mark of the row after the one in
- *  hand, and `k` to the mark of the row before it. Answers the function that takes it off. */
 function stepKeys(): () => void {
   const keymap = (event: KeyboardEvent) => {
     const row = document.activeElement?.closest("[data-row]");
@@ -1703,14 +2182,11 @@ test("a press on another row's own Dismiss while a landing is owed is read after
       own.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
       own.click();
     });
-    // The click names CORE-15 as leaving, in the task of its release.
     view.rerender(page(0, PLACED_KEYS, [...leaving, "CORE-15"]));
     await act(afterTask);
     expect(focusedName()).toBe("Dismiss CORE-15");
-    // The bar's rows go first, and CORE-15, still leaving, keeps the focus on its Dismiss.
     view.rerender(page(0, without(PLACED_KEYS, "CORE-12", "CORE-13"), ["CORE-15"]));
     expect(focusedName()).toBe("Dismiss CORE-15");
-    // CORE-15 goes, and the focus with its Dismiss: the landing owed again is made.
     view.rerender(page(0, without(PLACED_KEYS, "CORE-12", "CORE-13", "CORE-15"), []));
     expect(focusedName()).toBe("Select CORE-14");
   } finally {
@@ -1932,7 +2408,6 @@ test("Space on the parked mark of a leaving row ticks it, and the landing is mad
     );
     const mark = rowBox("CORE-13");
     expect(mark).toHaveFocus();
-    // What held the focus as the mark was ticked.
     const tickedOn: (string | null)[] = [];
     mark.addEventListener("change", () => tickedOn.push(focusedName()));
     const from = moves.focused.length;
@@ -1962,7 +2437,6 @@ test("Space on the parked mark of a leaving row ticks it, and the landing is mad
   }
 });
 
-/** The list's rows `keys`, each an `<li>` with its mark, drawn apart from the hook. */
 function rowsApart(keys: readonly string[]): ReactNode {
   return (
     <ul aria-label="Rows">
@@ -1981,6 +2455,7 @@ function handOffApart(): RenderHookResult<MarkedPlace, unknown> {
   const stop = screen.getByRole("list", { name: "Rows" });
   return renderHook(() =>
     useLastMarkedPlace({
+      bar: () => null,
       control: (key) => stop.querySelector<HTMLElement>(`[data-row="${key}"] input`),
       lastMarked: () => "CORE-13",
       leaving: (key) => key === "CORE-13",
@@ -2141,9 +2616,6 @@ test("a landing owed on a row under the list's sticky head parks the focus on th
   }
 });
 
-// With no row marked, a press still taking away the first row in sight owes the landing: the
-// list's own stop holds the focus meanwhile, and the commit that takes that row away lands on the
-// first row in sight then.
 test("with no row marked, a press still taking away the first row in sight owes the landing to the first row in sight once it has gone", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(
@@ -2165,9 +2637,6 @@ test("with no row marked, a press still taking away the first row in sight owes 
   }
 });
 
-// INFRA-3135, round 29 (F3): where a windowed table draws the row marked last itself (`drawRow`),
-// the reader's own act takes that landing back, and once the table has landed, an act takes
-// nothing back.
 test("the reader's own act takes back the landing the page's table owes, and nothing once it has landed", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const asked: string[] = [];
@@ -2199,13 +2668,10 @@ test("the reader's own act takes back the landing the page's table owes, and not
       />
     );
     expect(asked).toEqual(["CORE-14"]);
-    // The list's own stop holds the focus until the table lands.
     expect(screen.getByRole("list", { name: "Rows" })).toHaveFocus();
     document.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
     expect(abandoned).toBe(1);
 
-    // A second press, whose landing the table makes once it draws the row: a later act takes
-    // nothing back.
     view.rerender(
       <PlacedList
         count={1}
@@ -2236,9 +2702,6 @@ test("the reader's own act takes back the landing the page's table owes, and not
   }
 });
 
-// INFRA-3135, round 29 (N1): when a landing is made after a wait (Owed -> Landed) and the row
-// marked last is still listed but outside the table's drawn window, the delayed landing asks
-// `drawRow` the same way an immediate landing does, rather than falling back to the list's stop.
 test("a delayed landing whose row marked last is listed but undrawn asks drawRow and owes its cancellation", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const asked: string[] = [];
@@ -2275,7 +2738,6 @@ test("a delayed landing whose row marked last is listed but undrawn asks drawRow
     );
     expect(asked).toEqual([]);
     expect(screen.getByRole("list", { name: "Rows" })).toHaveFocus();
-    // The action settles with CORE-14 still listed and still undrawn: `landNow` calls `drawRow`.
     view.rerender(
       <PlacedList
         count={0}
@@ -2297,9 +2759,6 @@ test("a delayed landing whose row marked last is listed but undrawn asks drawRow
   }
 });
 
-// A float at the foot keeps the foot pass pending as the bar goes. The last marked row is listed
-// but undrawn. Once the pass runs, the list makes its layout current (`fit`), then the table is
-// asked to draw and land on the row (`drawRow`). Nothing is asked of the list before the pass.
 test("with the foot's pass still to come as the bar goes, the table's own landing waits for it and follows the list's layout made current", async () => {
   const laidOut = layRowsOut("[data-row]", 9);
   // The foot's pass reads the screen under the float (`clearScrollers`); happy-dom has no hit
@@ -2333,7 +2792,6 @@ test("with the foot's pass still to come as the bar goes, the table's own landin
     expect(asked).toEqual([]);
     await act(nextFrame);
     expect(asked).toEqual(["fit", "draw CORE-14"]);
-    // The list's own stop holds the focus until the table lands.
     expect(screen.getByRole("list", { name: "Rows" })).toHaveFocus();
   } finally {
     disarm();
@@ -2344,7 +2802,6 @@ test("with the foot's pass still to come as the bar goes, the table's own landin
   }
 });
 
-/** Mounts a list at the foot of a document scroller with a float over its last line. */
 function mountEndRoomPage({
   id,
   markTop,
@@ -2417,17 +2874,38 @@ function mountEndRoomPage({
   });
   list.getBoundingClientRect = () => new DOMRect(0, 300, 800, boxHeight);
   line.getBoundingClientRect = () => new DOMRect(0, viewHeight - 20, 800, 20);
+  let markLeft = 10;
   const layOutMark = (node: HTMLElement) => {
-    node.getBoundingClientRect = () => new DOMRect(10, markTop, 16, 16);
+    node.getBoundingClientRect = () => new DOMRect(markLeft, markTop, 16, 16);
   };
   if (mark !== null) layOutMark(mark);
-  const scrolled = spyOn(list, "scrollBy").mockImplementation(
-    (options?: ScrollToOptions | number) => {
-      const dy = typeof options === "object" ? (options.top ?? 0) : 0;
-      list.scrollTop += dy;
-      markTop -= dy;
-    }
-  );
+  // The landing moves the box through readers-place.ts's moveTheBox, which writes its `scrollTop`
+  // down and its `scrollLeft` across: each moves the checkbox by as much, and is noted (`moved`)
+  // by how far it moved the box. Where the case itself puts the box (`placeBox`), as the reader's
+  // own scroll or the table's would, nothing is moved or noted.
+  let boxTop = 0;
+  let boxLeft = 0;
+  const moved: ScrollToOptions[] = [];
+  Object.defineProperties(list, {
+    scrollLeft: {
+      configurable: true,
+      get: () => boxLeft,
+      set: (value: number) => {
+        moved.push({ left: value - boxLeft });
+        markLeft -= value - boxLeft;
+        boxLeft = value;
+      },
+    },
+    scrollTop: {
+      configurable: true,
+      get: () => boxTop,
+      set: (value: number) => {
+        moved.push({ top: value - boxTop });
+        markTop -= value - boxTop;
+        boxTop = value;
+      },
+    },
+  });
   Object.defineProperty(document, "elementsFromPoint", {
     configurable: true,
     value: () => {
@@ -2437,19 +2915,20 @@ function mountEndRoomPage({
   });
   return {
     main,
-    list,
+    moved,
+    placeBox: (top: number) => {
+      boxTop = top;
+    },
     scrollHeight,
     get boxHeight() {
       return boxHeight;
     },
     fitHeights,
     layOutMark,
-    scrolled,
     rerender: (...props: Parameters<typeof page>) => view.rerender(page(...props)),
     restore: () => {
-      list.scrollTop = 0;
+      boxTop = 0;
       document.documentElement.scrollTop = 0;
-      scrolled.mockRestore();
       headBox.mockRestore();
       disarm();
       view.unmount();
@@ -2469,7 +2948,7 @@ test("a landing that scrolls a box off its end releases kept foot room and refit
   // CORE-10's checkbox starts 150 px above the sticky head's bottom (340), so the landing
   // scrolls the box up by 150 px, past main's 80 px of kept end room.
   const page = mountEndRoomPage({ id: "end", markTop: 190 });
-  const { main, list, scrollHeight, fitHeights, scrolled } = page;
+  const { main, scrollHeight, fitHeights, moved } = page;
   const mark = rowBox("CORE-10");
   try {
     // Let the foot pass mark main with 80 px of end room while the float is up.
@@ -2478,7 +2957,7 @@ test("a landing that scrolls a box off its end releases kept foot room and refit
     expect(main.style.paddingBottom).toBe("80px");
     // Put the table box at its scroll's end, then take the float away: main keeps its 80 px room
     // because taking it now would clamp the box.
-    list.scrollTop = scrollHeight - page.boxHeight;
+    page.placeBox(scrollHeight - page.boxHeight);
     page.rerender(1, false);
     expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
     expect(main.style.paddingBottom).toBe("80px");
@@ -2493,7 +2972,7 @@ test("a landing that scrolls a box off its end releases kept foot room and refit
     expect(page.boxHeight).toBe(430);
     expect(fitHeights).toEqual([400, 430]);
     expect(mark.getBoundingClientRect().top).toBe(340);
-    expect<readonly unknown[]>(scrolled.mock.calls).toEqual([[{ top: -150 }]]);
+    expect(moved).toEqual([{ top: -150 }]);
   } finally {
     page.restore();
   }
@@ -2523,9 +3002,6 @@ test("the first fit releases stale float room before choosing the row now at the
   }
 });
 
-// When a windowed table draws and focuses its target row in a later render, `onLand` runs the
-// early foot pass, refits the box and re-checks the landing in the task that lands it. The kept
-// end room is released and the box takes its new height before the next frame.
 test("a deferred drawRow landing that scrolls a box off its end releases kept foot room, refits and re-checks in the landing's own task", async () => {
   let pendingLand: ((mark: HTMLElement) => void) | undefined;
   const drawRow = (_id: string, onLand?: (mark: HTMLElement) => void) => {
@@ -2538,11 +3014,11 @@ test("a deferred drawRow landing that scrolls a box off its end releases kept fo
   // re-check scrolls it by those remaining 6 px.
   const undrawn = ["CORE-10"];
   const page = mountEndRoomPage({ id: "deferred", markTop: 720, drawRow, undrawn });
-  const { main, list, scrollHeight, fitHeights, scrolled } = page;
+  const { main, scrollHeight, fitHeights, moved } = page;
   try {
     await act(nextFrame);
     expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
-    list.scrollTop = scrollHeight - page.boxHeight;
+    page.placeBox(scrollHeight - page.boxHeight);
     page.rerender(1, false, undrawn);
     expect(main.style.paddingBottom).toBe("80px");
     pressInBar("Dismiss");
@@ -2555,7 +3031,7 @@ test("a deferred drawRow landing that scrolls a box off its end releases kept fo
     const mark = rowBox("CORE-10");
     page.layOutMark(mark);
     act(() => {
-      list.scrollTop = 1000;
+      page.placeBox(1000);
       mark.focus({ preventScroll: true });
       pendingLand?.(mark);
     });
@@ -2564,16 +3040,13 @@ test("a deferred drawRow landing that scrolls a box off its end releases kept fo
     expect(page.boxHeight).toBe(430);
     expect(fitHeights).toEqual([400, 430]);
     // Re-checked against the 430 px box (300-730): mark at 720-736 scrolled by 6 px to 714-730.
-    expect<readonly unknown[]>(scrolled.mock.calls).toEqual([[{ top: 6 }]]);
+    expect(moved).toEqual([{ top: 6 }]);
     expect(mark.getBoundingClientRect().bottom).toBe(730);
   } finally {
     page.restore();
   }
 });
 
-// If the bar goes without `returnFocus`, the hook owes a landing only when focus is in a row a
-// reader's press is taking away. A live read that clears selection while focus is in an unnamed
-// row moves nothing, and a later commit does not land focus elsewhere.
 test.each([
   ["an unnamed row that stays", "CORE-11", "Select CORE-11"],
   ["an unnamed row a later live read removes", "CORE-13", null],
@@ -2587,14 +3060,11 @@ test.each([
       const mark = rowBox(heldRow);
       act(() => mark.focus());
       const from = moves.focused.length;
-      // Another person's update clears the selection and takes the bar away: no press of the
-      // reader's is out and no row is named as leaving.
       view.rerender(<PlacedList count={0} last="CORE-13" listed={PLACED_KEYS} />);
       expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
       expect(mark).toHaveFocus();
       expect(moves.focused.slice(from)).toEqual([]);
       expect(moves.scrolled).toEqual([]);
-      // A later live read removes CORE-12 and CORE-13: because nothing was owed, nothing lands.
       view.rerender(
         <PlacedList count={0} last="CORE-13" listed={without(PLACED_KEYS, "CORE-12", "CORE-13")} />
       );
@@ -2658,8 +3128,6 @@ test.each([
       );
       expect(rowBox("CORE-13")).toHaveFocus();
       for (const event of acts()) document.dispatchEvent(event);
-      // The act leaves the focus on the body. It ended what the going owed, so the rows going now
-      // land nothing before the act's read.
       act(() => {
         (document.activeElement as HTMLElement).blur();
       });
@@ -2693,7 +3161,7 @@ test("a landing is read against the box the commit leaves, so a mark the room le
   let answered: () => void = () => undefined;
   try {
     pressInBar("Dismiss");
-    // The host holds the press through its write, as the project List's actions hold theirs.
+    // The host holds the press through its write, as the Inbox and the List hold theirs.
     answered = holdHandOff();
     view.rerender(
       <PlacedList count={0} last="CORE-13" leaving={["CORE-12", "CORE-13"]} listed={PLACED_KEYS} />
@@ -2706,7 +3174,8 @@ test("a landing is read against the box the commit leaves, so a mark the room le
     // CORE-14's mark stands at 200 to 300 under a window that ends at 150; CORE-11's, at 100 to
     // 200, is the nearest before it that the reader can see.
     expect(focusedName()).toBe("Select CORE-11");
-    expect<readonly unknown[]>(scroll.mock.calls).toEqual([[{ top: 200 - 150 }]]);
+    // The move goes through readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
+    expect<readonly unknown[]>(scroll.mock.calls).toEqual([[0, 200 - 150]]);
   } finally {
     answered();
     disarm();
@@ -2718,10 +3187,6 @@ test("a landing is read against the box the commit leaves, so a mark the room le
   }
 });
 
-// The reader marked a row near the list's top, then scrolled far down it. The press takes that
-// row away, and neither the row now at its place nor any row before it is in sight: each stands
-// above the window. The nearest row after the place that the reader can see takes the focus, with
-// no scroll, rather than a row above the window or the list itself.
 test("a press that takes away the row marked last, with no row in sight at its place or before it, hands the focus to the nearest row after it", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(<PlacedList count={1} last="CORE-3" listed={PLACED_KEYS} />);
@@ -2756,7 +3221,8 @@ test("the row marked last still listed takes the focus out of sight too, shown w
     view.rerender(<PlacedList count={0} last="CORE-3" listed={PLACED_KEYS} />);
     expect(mark).toHaveFocus();
     expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
-    expect<readonly unknown[]>(scroll.mock.calls).toEqual([[{ top: -700 }]]);
+    // The move goes through readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
+    expect<readonly unknown[]>(scroll.mock.calls).toEqual([[0, -700]]);
     expect(moves.scrolled).toEqual([]);
   } finally {
     scroll.mockRestore();
@@ -2772,7 +3238,6 @@ test("the row marked last still listed takes the focus out of sight too, shown w
 // the head by the least distance, the 60 px.
 test("the row marked last still listed under the list's sticky head takes the focus, scrolled out from under the head by the least distance", () => {
   const laidOut = layRowsOut("[data-row]", 9);
-  // The head is 60 px tall, over the top of CORE-10, which stands from 0 to 100 px.
   const head = document.createElement("div");
   const headBox = spyOn(head, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 60));
   const view = render(<PlacedList count={1} head={head} last="CORE-10" listed={PLACED_KEYS} />);
@@ -2784,7 +3249,8 @@ test("the row marked last still listed under the list's sticky head takes the fo
     const mark = rowBox("CORE-10");
     expect(mark).toHaveFocus();
     expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
-    expect<readonly unknown[]>(scrolled.mock.calls).toEqual([[{ top: -60 }]]);
+    // The move goes through readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
+    expect<readonly unknown[]>(scrolled.mock.calls).toEqual([[0, -60]]);
     expect(moves.scrolled).toEqual([]);
   } finally {
     scrolled.mockRestore();
@@ -2807,10 +3273,24 @@ test("the bar's Dismiss with the row marked last at the window's bottom edge scr
   const style = document.documentElement.style;
   const padding = style.scrollPaddingBottom;
   style.scrollPaddingBottom = "5rem";
-  const scroll = spyOn(window, "scrollBy").mockImplementation((options?: ScrollToOptions) => {
-    top -= options?.top ?? 0;
+  // The move goes through readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
+  const scroll = spyOn(window, "scrollBy").mockImplementation(
+    (_x?: number | ScrollToOptions, y?: number) => {
+      top -= y ?? 0;
+    }
+  );
+  // A write of the list's `scrollLeft`, which readers-place.ts's moveTheBox makes across, is noted
+  // by how far it moved the list.
+  const movedAcross: number[] = [];
+  let listLeft = 0;
+  Object.defineProperty(list, "scrollLeft", {
+    configurable: true,
+    get: () => listLeft,
+    set: (value: number) => {
+      movedAcross.push(value - listLeft);
+      listLeft = value;
+    },
   });
-  const scrollBox = spyOn(list, "scrollBy").mockImplementation(() => {});
   const moves = watchMoves();
   try {
     pressInBar("Dismiss");
@@ -2818,12 +3298,14 @@ test("the bar's Dismiss with the row marked last at the window's bottom edge scr
     expect(mark).toHaveFocus();
     expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
     expect(mark.getBoundingClientRect().bottom).toBe(window.innerHeight);
-    expect<readonly unknown[]>(scroll.mock.calls).toEqual([[{ top: 7 }]]);
-    expect(scrollBox).not.toHaveBeenCalled();
+    expect<readonly unknown[]>(scroll.mock.calls).toEqual([[0, 7]]);
+    // The list moves through readers-place.ts's moveTheBox: across by a write of its
+    // `scrollLeft`, noted above, and down by a write of its `scrollTop`, which happy-dom keeps.
+    expect(movedAcross, "the landing moved the list across").toEqual([]);
+    expect(list.scrollTop, "the landing scrolled the list").toBe(0);
     expect(moves.scrolled).toEqual([]);
   } finally {
     moves.restore();
-    scrollBox.mockRestore();
     scroll.mockRestore();
     style.scrollPaddingBottom = padding;
     view.unmount();
@@ -2843,16 +3325,10 @@ test("a landing while the bar stays under the header below sm shows a checkbox u
    *  `width` px wide, with the bar `height` px tall where its placement utilities stand it with
    *  `css` in the document, and every scroll of the window. happy-dom applies the utilities and
    *  lays nothing out, so the bar is given that box, and the window's scroll moves the rows,
-   *  100 px each, by as much (`layRowsOut`). */
+   *  100 px each, by as much (`layRowsOutWithScroll`). */
   const landAt = async (width: number, css: string, height: number) => {
     const restoreWidth = windowWidth(width);
-    let first = 9;
-    let laidOut = layRowsOut("[data-row]", first);
-    const scroll = spyOn(window, "scrollBy").mockImplementation((options?: ScrollToOptions) => {
-      first += (options?.top ?? 0) / 100;
-      laidOut();
-      laidOut = layRowsOut("[data-row]", first);
-    });
+    const scroll = layRowsOutWithScroll("[data-row]", 9);
     const view = render(<PlacedList count={1} last="CORE-11" listed={PLACED_KEYS} selectAll />);
     const moves = watchMoves();
     try {
@@ -2880,14 +3356,13 @@ test("a landing while the bar stays under the header below sm shows a checkbox u
       return {
         bar: [stands.top, stands.bottom],
         mark: [landed.top, landed.bottom],
-        // Each call's arguments as the spy received them: one `ScrollToOptions`.
-        scrolls: scroll.mock.calls.map((call): unknown[] => [...call]),
+        // Each call's arguments as the spy received them: (0, dy).
+        scrolls: scroll.scrolls(),
       };
     } finally {
       moves.restore();
       view.unmount();
-      scroll.mockRestore();
-      laidOut();
+      scroll.restore();
       restoreWidth();
     }
   };
@@ -2897,10 +3372,179 @@ test("a landing while the bar stays under the header below sm shows a checkbox u
   }).toEqual({
     // Under the header from 56 to 266 px, over the checkbox at 100 to 200 px: the window scrolls
     // up 166 px, which brings the checkbox's top to the bar's bottom edge and no further.
-    "below sm": { bar: [56, 266], mark: [266, 366], scrolls: [[{ top: -166 }]] },
+    "below sm": { bar: [56, 266], mark: [266, 366], scrolls: [[0, -166]] },
     // At the foot, 16 px above the window's 768 px bottom edge, below the checkbox at 100 to
     // 200 px: the checkbox stands whole in sight, and nothing scrolls.
     "from sm up": { bar: [646, 752], mark: [100, 200], scrolls: [] },
+  });
+});
+
+// A press takes its own control out of a bar that stays. The checkbox the bar cuts must be
+// shown whole by the least scroll: above the ordinary bar at the foot, below the phone bar.
+test("a landing while the bar stays scrolls a cut mark wholly above the desktop bar or wholly below the phone bar", async () => {
+  const landAt = async (width: number, phone: boolean) => {
+    const restoreWidth = windowWidth(width);
+    const scroll = layRowsOutWithScroll("[data-row]", phone ? 9.875 : 4);
+    const view = render(
+      <PlacedList count={1} last="CORE-11" listed={PLACED_KEYS} phone={phone} selectAll />
+    );
+    const moves = watchMoves();
+    try {
+      const bar = screen.getByRole("toolbar", { name: "Selected rows" });
+      // At the foot the bar cuts the checkbox's last 8 px. At the top the checkbox starts
+      // at 12.5 px, under the bar's first 44 px. Happy-dom lays neither out.
+      bar.getBoundingClientRect = () =>
+        phone ? new DOMRect(8, 0, 374, 44) : new DOMRect(8, window.innerHeight - 76, 374, 60);
+      pressInBar("Select all");
+      view.rerender(<PlacedList count={20} last="CORE-11" listed={PLACED_KEYS} phone={phone} />);
+      // The landing looks again in a microtask, once the commit it landed in is done.
+      await Promise.resolve();
+      const mark = rowBox("CORE-11");
+      expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBe(bar);
+      expect(mark).toHaveFocus();
+      expect(moves.scrolled).toEqual([]);
+      const landed = mark.getBoundingClientRect();
+      return {
+        mark: [landed.top, landed.bottom],
+        scrolls: scroll.scrolls(),
+      };
+    } finally {
+      moves.restore();
+      view.unmount();
+      scroll.restore();
+      restoreWidth();
+    }
+  };
+  expect(await landAt(640, false)).toEqual({ mark: [592, 692], scrolls: [[0, 8]] });
+  for (const width of [390, 700]) {
+    const landed = await landAt(width, true);
+    expect(landed.scrolls).toEqual([[0, -32]]);
+    expect(landed.mark[0]).toBeCloseTo(44.5);
+    expect(landed.mark[1]).toBeCloseTo(144.5);
+  }
+});
+
+// A centred bar beside the checkbox covers nothing, even where it overlaps the wide owning row.
+// Neither the window nor a clipping box scrolls the small mark or its tall row.
+test.each([
+  ["the window", false],
+  ["a scroll box", true],
+] as const)(
+  "Select all keeps the small checkbox focused without scrolling its wide row in %s when the bar is beside the checkbox",
+  async (_placement, inBox) => {
+    const restoreWidth = windowWidth(inBox ? 1440 : 1000);
+    const scroll = layRowsOutWithScroll("[data-row]", 4);
+    const view = render(<PlacedList count={1} last="CORE-11" listed={PLACED_KEYS} selectAll />);
+    const moves = watchMoves();
+    try {
+      const list = screen.getByRole("list", { name: "Rows" });
+      const mark = rowBox("CORE-11");
+      const row = mark.closest("li") as HTMLElement;
+      // Happy-dom lays nothing out. Keep the existing helper's vertical window scroll and add
+      // the box's own scroll, a wide tall row, and its small mark at the leading edge.
+      row.getBoundingClientRect = () => {
+        const drawn = Element.prototype.getBoundingClientRect.call(row);
+        return new DOMRect(0, drawn.top - list.scrollTop, 800, 1000);
+      };
+      mark.getBoundingClientRect = () =>
+        new DOMRect(24, row.getBoundingClientRect().top + 84, 16, 16);
+      if (inBox) {
+        list.style.overflowX = "auto";
+        list.style.overflowY = "auto";
+        list.getBoundingClientRect = () => new DOMRect(0, 100, 800, 600);
+      }
+      const bar = screen.getByRole("toolbar", { name: "Selected rows" });
+      bar.getBoundingClientRect = () => new DOMRect(272, 692, 455, 60);
+      expect(mark.getBoundingClientRect().right).toBeLessThan(272);
+      expect(row.getBoundingClientRect().right).toBeGreaterThan(272);
+      expect(mark.getBoundingClientRect().bottom).toBe(700);
+      pressInBar("Select all");
+      view.rerender(<PlacedList count={20} last="CORE-11" listed={PLACED_KEYS} />);
+      // Include the landing's existing second read after the commit.
+      await Promise.resolve();
+      expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBe(bar);
+      expect(mark).toHaveFocus();
+      expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
+      expect(moves.scrolled).toEqual([]);
+      expect(mark.getBoundingClientRect().bottom).toBe(700);
+      expect(mark.getBoundingClientRect().top).toBe(684);
+      expect(row.getBoundingClientRect().bottom).toBeGreaterThan(window.innerHeight);
+      expect(list.scrollTop).toBe(0);
+      expect(scroll.scrolls()).toEqual([]);
+    } finally {
+      moves.restore();
+      view.unmount();
+      scroll.restore();
+      restoreWidth();
+    }
+  }
+);
+
+// A landing reads only the host's own bar (`MarkedList`'s `bar`): its top edge where it stays
+// under the mark, and nothing where it stands beside the mark or has gone (the architect's rule,
+// dispatch://INFRA-3135/comment/c1837d63-443a-4354-9a8e-9d44758b5c2a). The fixture draws the other
+// list's bar first in the document to check that it does not count as this list's cover.
+test("a landing of one host's bar reads that bar's top edge alone as the cover at the foot, and none of another host's bar drawn first in the document over the same place", async () => {
+  /** Where the landing on the checkbox of CORE-11, the row marked last and laid out from 600 to
+   *  700 px (`layRowsOut`), leaves it on a window 640 px wide, and every scroll of the window. The
+   *  List's bar is drawn first in the document, three lines of 132 px at the foot over the
+   *  checkbox's last 80 px. The host's own bar stays with the box `own` gives it, after its
+   *  Select all, or goes, after its Dismiss, where `own` is null. happy-dom lays nothing out. */
+  const landAt = async (own: DOMRect | null) => {
+    const restoreWidth = windowWidth(640);
+    const scroll = layRowsOutWithScroll("[data-row]", 4);
+    const page = (count: number, selectAll: boolean) => (
+      <>
+        <SelectionBar count={2} label="List rows" marked={tickedRows} size="compact">
+          <button type="button">Clear selection</button>
+        </SelectionBar>
+        <PlacedList count={count} last="CORE-11" listed={PLACED_KEYS} selectAll={selectAll} />
+      </>
+    );
+    const view = render(page(1, own !== null));
+    const moves = watchMoves();
+    try {
+      // 16 px above the window's 768 px bottom edge: from 620 to 752 px.
+      screen.getByRole("toolbar", { name: "List rows" }).getBoundingClientRect = () =>
+        new DOMRect(8, window.innerHeight - 16 - 132, 374, 132);
+      if (own === null) {
+        pressInBar("Dismiss");
+        view.rerender(page(0, false));
+        expect(screen.queryByRole("toolbar", { name: "Selected rows" })).not.toBeInTheDocument();
+      } else {
+        screen.getByRole("toolbar", { name: "Selected rows" }).getBoundingClientRect = () => own;
+        pressInBar("Select all");
+        view.rerender(page(20, false));
+      }
+      // The landing looks again in a microtask, once the commit it landed in is done.
+      await Promise.resolve();
+      const mark = rowBox("CORE-11");
+      expect(mark).toHaveFocus();
+      expect(moves.scrolled).toEqual([]);
+      const landed = mark.getBoundingClientRect();
+      return {
+        mark: [landed.top, landed.bottom],
+        scrolls: scroll.scrolls(),
+      };
+    } finally {
+      moves.restore();
+      view.unmount();
+      scroll.restore();
+      restoreWidth();
+    }
+  };
+  const unmoved = { mark: [600, 700], scrolls: [] };
+  expect({
+    // One line of 60 px from 692 to 752 px, under the checkbox's last 8 px.
+    "its own bar staying under the checkbox": await landAt(new DOMRect(8, 692, 374, 60)),
+    // The same line from 400 px across, beside the checkbox, which ends at 200 px.
+    "its own bar staying beside the checkbox": await landAt(new DOMRect(400, 692, 374, 60)),
+    "its own bar gone": await landAt(null),
+  }).toEqual({
+    // Wholly above its own bar's top edge, by the least scroll: 8 px, not the List bar's 80.
+    "its own bar staying under the checkbox": { mark: [592, 692], scrolls: [[0, 8]] },
+    "its own bar staying beside the checkbox": unmoved,
+    "its own bar gone": unmoved,
   });
 });
 
@@ -2934,7 +3578,6 @@ test("with no row marked, the bar gone with the focus hands it to the first row 
 test("with no row marked, a row in sight under the list's sticky head is passed over to the next row in sight", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(<PlacedList count={20} last={null} listed={PLACED_KEYS} />);
-  // The head is 60 px tall, over the top of CORE-10, which stands from 0 to 100 px.
   const head = document.createElement("div");
   const drawn = drawOver(head, 60, "[data-row]", 9);
   const moves = watchMoves();
@@ -2953,8 +3596,6 @@ test("with no row marked, a row in sight under the list's sticky head is passed 
   }
 });
 
-// With no row marked and no row in sight - the press emptied the list - the list itself takes
-// the focus at its own stop, with no scroll, and the focus does not drop onto the page's body.
 test("with no row marked and no row left, the bar gone with the focus hands it to the list's own stop", () => {
   const view = render(<PlacedList count={20} last={null} listed={PLACED_KEYS} />);
   const moves = watchMoves();
@@ -3033,13 +3674,11 @@ test.each([
       if (when === "the names end with the act's row still listed") {
         view.rerender(<PlacedList count={0} last="CORE-12" listed={PLACED_KEYS} />);
         expect(focusedName()).toBe(ends);
-        // What the names' end settled stays settled: the act's row going later lands nothing.
         view.rerender(
           <PlacedList count={0} last="CORE-12" listed={without(PLACED_KEYS, "CORE-13")} />
         );
         expect(focusLanding()).toBe("the body");
       } else {
-        // CORE-12 and CORE-13 go while CORE-11 is still named, and the focus falls with CORE-13.
         const kept = without(PLACED_KEYS, "CORE-12", "CORE-13");
         view.rerender(<PlacedList count={0} last="CORE-12" leaving={leaving} listed={kept} />);
         view.rerender(<PlacedList count={0} last="CORE-12" listed={kept} />);
@@ -3052,11 +3691,8 @@ test.each([
   }
 );
 
-/** The rows Dismiss names as leaving in `untickWhileHeld`, CORE-13 the row marked last. */
 const UNTICK_PRESS = ["CORE-12", "CORE-13"];
 
-/** `PlacedList` with CORE-13 the row marked last, at `count` marks, holding `listed` and naming
- *  `leaving` as leaving. */
 function untickList(
   count: number,
   listed: readonly string[],
@@ -3065,10 +3701,6 @@ function untickList(
   return <PlacedList count={count} last="CORE-13" leaving={leaving} listed={listed} />;
 }
 
-/** Presses Dismiss over `untickList` with CORE-12 and CORE-13 marked, drawn in `view`, and holds
- *  its writes, which name both rows as leaving while the bar stays up. Then the reader unticks
- *  CORE-13 with a click, which leaves the focus on its checkbox, in a row the press names as
- *  leaving, while CORE-12's mark keeps the bar up. Answers what ends the writes' hold. */
 async function untickWhileHeld(view: RenderResult): Promise<() => void> {
   const user = userEvent.setup();
   pressInBar("Dismiss");
@@ -3197,7 +3829,6 @@ test.each(["⌘C, whose keyup never comes,", "a wheel"] as const)(
         );
         mark.dispatchEvent(new KeyboardEvent("keyup", meta));
       });
-      // Read once the act has been answered.
       await act(afterTask);
       expect(focusedName()).toBe("Select CORE-13");
       view.rerender(untickList(0, without(PLACED_KEYS, ...UNTICK_PRESS)));
@@ -3237,10 +3868,8 @@ test.each([
       act(() => {
         mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
       });
-      // The wheel's scroll: the row at `first` in the list's order stands at the window's top now.
       laidOut();
       laidOut = layRowsOut("[data-row]", first);
-      // Read once the act has been answered.
       await act(afterTask);
       expect(focusedName()).toBe("Select CORE-13");
       const moves = watchMoves();
@@ -3270,8 +3899,8 @@ test.each([
  *  for `open`, the one row the list holds, and is given to the hand-off as that row (`MarkedList`'s
  *  `row`) only where `gives` says so; the bar is handed what the hand-off answers of its rows
  *  (`MarkedPlace`'s `rows`). CORE-1 is the row marked last. Where `held` is given, the view's mark
- *  is ticked and the view draws a Dismiss of its own, which the bar's Dismiss holds while
- *  `held`. */
+ *  is ticked and the view draws a Dismiss of its own, which the bar's Dismiss holds while `held`,
+ *  as the Inbox's bar Snooze holds the Snooze in the view's head. */
 function OpenRowView({
   count,
   gives,
@@ -3288,8 +3917,10 @@ function OpenRowView({
   open: string;
 }): ReactNode {
   const view = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLElement>(null);
   const viewOf = (key: string) => (key === open ? view.current : null);
   const landAtPlace = useLastMarkedPlace({
+    bar: () => barRef.current,
     control: (key) => viewOf(key)?.querySelector<HTMLElement>("input") ?? null,
     lastMarked: () => "CORE-1",
     leaving: (key) => leaving.includes(key),
@@ -3307,8 +3938,10 @@ function OpenRowView({
         )}
       </div>
       <SelectionBar
+        barRef={barRef}
         count={count}
         label="Selected rows"
+        marked={tickedRows}
         returnFocus={() => (landAtPlace.land() ? null : focusListStop(view.current))}
         rows={landAtPlace.rows}
       >
@@ -3342,10 +3975,8 @@ test.each([
       );
       expect(focusLanding()).toBe("Select CORE-1");
       document.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
-      // Read once the act's own handlers have run.
       await act(afterTask);
       expect(focusLanding()).toBe("Select CORE-1");
-      // CORE-1 has gone, and the view is drawn for CORE-2, the next row.
       view.rerender(<OpenRowView count={0} gives={gives} marker={marker} open="CORE-2" />);
       expect(focusLanding()).toBe(ends);
     } finally {
@@ -3359,11 +3990,11 @@ test.each([
 // A press on a control the bar's running action holds in a marked row counts as the bar's own
 // press, and the row is the element the list gives (`MarkedList`'s `row`) where no row marker
 // makes it one: the bar hands the press it arms at its root the rows the hand-off answers
-// (`MarkedPlace`'s `rows`), such as a reading view a page draws for the row it shows. The view's
-// own mark, its first checkbox, is ticked. One press on the held control, after which the engine
-// leaves the focus on the body, as WebKit does after a click on a button, takes nothing but the
-// hold, and the bar's press stays the cause: once the write lands and the bar goes with the row,
-// the focus lands on the next row's mark in the view.
+// (`MarkedPlace`'s `rows`), as the Inbox's bar Snooze holds the Snooze in the head of its reading
+// view. The view's own mark, its first checkbox, is ticked. One press on the held control, after
+// which the engine leaves the focus on the body, as WebKit does after a click on a button, takes
+// nothing but the hold, and the bar's press stays the cause: once the write lands and the bar goes
+// with the row, the focus lands on the next row's mark in the view.
 test("a press on a control the bar's action holds in a marked row the list gives, with no row marker, counts as the bar's press, and the landing is made on the next row's mark once the row goes", async () => {
   const view = render(<OpenRowView count={1} gives held={false} marker={false} open="CORE-1" />);
   let answered: () => void = () => undefined;
@@ -3383,7 +4014,6 @@ test("a press on a control the bar's action holds in a marked row the list gives
     });
     await act(afterTask);
     expect(focusLanding()).toBe("the body");
-    // The write lands: CORE-1 goes with the bar, and the view is drawn for CORE-2, the next row.
     view.rerender(<OpenRowView count={0} gives held={false} marker={false} open="CORE-2" />);
     expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
     expect(focusLanding()).toBe("Select CORE-2");
@@ -3393,6 +4023,69 @@ test("a press on a control the bar's action holds in a marked row the list gives
     view.unmount();
   }
 });
+
+/** The Inbox's reading view as this branch draws it, under the bar: a view of one row with no mark
+ *  of its own, whose first checkbox is one of the question's options, ticked, where `option` says
+ *  so, and a Dismiss of its own that the bar's Dismiss holds while `held`. The bar is handed the
+ *  view as the row its list names (`rows`), and as marked where the page's selection holds that
+ *  row (`selected`, the bar's `marked`). */
+function ViewWithNoMark({
+  held,
+  option,
+  selected,
+}: {
+  held: boolean;
+  option: boolean;
+  selected: boolean;
+}): ReactNode {
+  const view = useRef<HTMLDivElement>(null);
+  return (
+    <>
+      <div ref={view}>
+        {option ? <input aria-label="Ledger first" defaultChecked type="checkbox" /> : null}
+        <button aria-disabled={held || undefined} aria-label="Dismiss CORE-1" type="button" />
+      </div>
+      <SelectionBar
+        count={1}
+        label="Selected rows"
+        marked={() => (selected && view.current !== null ? [view.current] : [])}
+        rows={() => (view.current === null ? [] : [view.current])}
+      >
+        <button type="button">Dismiss</button>
+      </SelectionBar>
+    </>
+  );
+}
+
+// The bar reads a row it names as marked by the page's own selection alone (`marked`), never by a
+// checkbox drawn in it: a control its running action holds in the view is its press's own while
+// the page holds the view's row, though the view draws no checkbox, and is the reader's next act
+// while the page does not, though a question's ticked option is the view's first checkbox.
+test.each([
+  ["the page's selection holds the view, which draws no checkbox", false, true, true],
+  [
+    "a ticked option is the view's first checkbox, and the page's selection holds no row",
+    true,
+    false,
+    false,
+  ],
+] as const)(
+  "a control the bar's action holds in a row it names is its press's own by the page's selection alone, where %s",
+  (_drawn, option, selected, own) => {
+    const view = render(<ViewWithNoMark held={false} option={option} selected={selected} />);
+    let answered: () => void = () => undefined;
+    try {
+      pressInBar("Dismiss");
+      view.rerender(<ViewWithNoMark held option={option} selected={selected} />);
+      answered = holdHandOff();
+      expect(pressIsArmedOwn(screen.getByRole("button", { name: "Dismiss CORE-1" }))).toBe(own);
+    } finally {
+      answered();
+      disarm();
+      view.unmount();
+    }
+  }
+);
 
 // With a landing owed (a bar press whose writes are held), a pointer press on empty space inside
 // the bar's `tabindex="-1"` line counts as the reader's own act, never as the body and never as a
@@ -3431,7 +4124,6 @@ test.each([
       act(() => line.focus());
     }
     expect(document.activeElement === line).toBe(true);
-    // The leaving rows leave while the bar stays: no landing is made over the bar's line.
     view.rerender(
       <PlacedList count={1} last="CORE-13" listed={without(PLACED_KEYS, ...leaving)} />
     );
@@ -3444,10 +4136,6 @@ test.each([
   }
 });
 
-// With a bar press whose writes are held while the bar stays drawn, a pointer press on empty space
-// inside the bar's `tabindex="-1"` line focuses that line without landing over it while the bar
-// stays, and once the writes finish and the bar goes with the rows, the focus is handed on as from
-// the bar (to the row now at the leaving rows' place), never left on the body.
 test("a pointer press on empty space in the bar's line while writes are held hands focus on from the bar when the bar goes with the rows", async () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const leaving = ["CORE-12", "CORE-13"];
@@ -3458,7 +4146,6 @@ test("a pointer press on empty space in the bar's line while writes are held han
   try {
     pressInBar("Dismiss");
     answered = holdHandOff();
-    // The bar stays drawn while the writes are out, with CORE-12 and CORE-13 named as leaving.
     view.rerender(<PlacedList count={2} last="CORE-13" leaving={leaving} listed={PLACED_KEYS} />);
     const line = screen.getByRole("button", { name: "Dismiss" }).parentElement;
     if (line === null) throw new Error("the bar draws no line around its actions");
@@ -3477,7 +4164,6 @@ test("a pointer press on empty space in the bar's line while writes are held han
       await act(afterTask);
     }
     expect(document.activeElement === line).toBe(true);
-    // The writes settle and the bar goes with the rows: focus is handed on as from the bar.
     view.rerender(
       <PlacedList count={0} last="CORE-13" listed={without(PLACED_KEYS, ...leaving)} />
     );
@@ -3526,8 +4212,6 @@ function RowsWithHandOff({
   );
 }
 
-/** `RowsWithHandOff` in the page's main content with the bar over them and its hand-off, at
- *  `count` marks, with CORE-13 the row marked last and `leaving` named as leaving. */
 function HandOffRows({
   count,
   leaving = [],
@@ -3540,7 +4224,9 @@ function HandOffRows({
   marked: readonly string[];
 }): ReactNode {
   const list = useRef<HTMLUListElement>(null);
+  const barRef = useRef<HTMLElement>(null);
   const landAtPlace = useLastMarkedPlace({
+    bar: () => barRef.current,
     control: (key) => list.current?.querySelector<HTMLElement>(`[data-row="${key}"] input`) ?? null,
     lastMarked: () => "CORE-13",
     leaving: (key) => leaving.includes(key),
@@ -3552,8 +4238,10 @@ function HandOffRows({
     <main>
       <RowsWithHandOff listRef={list} listed={listed} marked={marked} />
       <SelectionBar
+        barRef={barRef}
         count={count}
         label="Selected rows"
+        marked={tickedRows}
         returnFocus={() => (landAtPlace.land() ? null : focusListStop(list.current))}
       >
         <button type="button">Dismiss</button>
@@ -3609,11 +4297,6 @@ test("a click that unticks the row marked last while the press's writes are out,
   }
 });
 
-// With no landing of the bar's owed, the row hand-off a press on a marked row's mark arms acts as
-// it always has. Nothing of the bar's is out: the reader unticks CORE-13 with a click, the bar
-// staying over CORE-12's mark or going with the only mark, and within that click's frame and task
-// a live update takes CORE-13's row away. The list's own hand-off hands the focus the row took
-// with it to the Priority of the row before its place.
 test.each([
   ["the bar stays over another mark", ["CORE-12", "CORE-13"], 1],
   ["the bar goes with the only mark", ["CORE-13"], 0],
@@ -3671,7 +4354,6 @@ test("a click that unticks a leaving row's mark while another mark keeps the bar
     // The writes land and take CORE-12 and CORE-13 away; CORE-12 is still selected.
     const kept = without(PLACED_KEYS, ...UNTICK_PRESS);
     view.rerender(page(2, kept));
-    // The selection pruned, the bar over CORE-15 alone.
     view.rerender(page(1, kept));
     expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBeInTheDocument();
     expect(focusLanding()).toBe("Priority CORE-11");
@@ -3755,15 +4437,8 @@ test("after a click that unticks the row marked last while the press's writes ar
   }
 });
 
-// Handed on covers the table's own landing on a row it is drawing (`drawRow`). The bar goes with
-// the row marked last listed but not drawn, so the table is asked to draw it and land on its mark
-// once drawn, as table-keys' pending focus does, and the focus waits on the list's own stop. The
-// page then opens a dialog whose control takes the focus, in a commit before the table draws the
-// row: that commit takes the table's landing back, so once the row is drawn the focus stays in the
-// dialog.
 test("a landing the table owes on a row it is drawing ends unmade, taken back, where the page moves the focus to a dialog's control before the row is drawn", () => {
   const laidOut = layRowsOut("[data-row]", 9);
-  // The row the table was asked to draw and land on, until that landing is taken back.
   const table: { pending: string | null } = { pending: null };
   const drawRow = (id: string) => {
     table.pending = id;
@@ -3791,10 +4466,8 @@ test("a landing the table owes on a row it is drawing ends unmade, taken back, w
     view.rerender(placed(0, ["CORE-14"]));
     expect(table.pending).toBe("CORE-14");
     expect(screen.getByRole("list", { name: "Rows" })).toHaveFocus();
-    // The page's commit that opens the dialog, whose control takes the focus.
     act(() => screen.getByRole("button", { name: "Confirm" }).focus());
     view.rerender(placed(0, ["CORE-14"]));
-    // The table draws CORE-14 and makes its landing, unless it was taken back.
     view.rerender(placed(0, []));
     const { pending } = table;
     if (pending !== null) act(() => rowBox(pending).focus({ preventScroll: true }));

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/natsversion"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -94,6 +95,9 @@ func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) 
 type ConsumerSpec struct {
 	Project      string
 	Repositories []ghrepo.Repository
+	// RankWatch reports whether an issue of another project or one of its blockers matters
+	// to admission's rank read. Nil leaves other projects' issues untouched.
+	RankWatch func(key string, blockers []string) bool
 	// Renames is the deployment's repository equivalence (`repository_renames`,
 	// config.Config.RepositoryRenames): a pull request recorded under the name its repository
 	// moved from is the one a fact naming the repository it moved to names (recordedPullRequest,
@@ -256,8 +260,10 @@ func (r *RetryLater) Unwrap() error { return r.Err }
 
 // Consumers are this project's three durable JetStream consumers, created before intake runs so a
 // daemon whose stream is missing refuses to boot instead of booting with no intake. repos is the
-// set GitHub intake hears and decodes, which SetRepositories replaces under mu. pool is the
-// Postgres every fact is applied on and every consumer's position is kept in (consumer_positions).
+// set GitHub intake hears and decodes, which SetRepositories replaces under mu; links is the
+// decoder's index of the pull requests the issues link (linkIndex), which LoadLinks, ReplaceLinks
+// and SetLinkHead change under its own lock. pool is the Postgres every fact is applied on and
+// every consumer's position is kept in (consumer_positions).
 // progress is, per durable consumer, what JetStream does not keep: when this daemon opened it and
 // when it last handled a message (Lag). js is the JetStream they were opened on, where each read of
 // the stream's info opens a handle of its own (DispatchTarget, createConsumer); stream is the
@@ -274,12 +280,13 @@ type Consumers struct {
 	github   jetstream.Consumer
 	// wake is the durable on the Envoy listener's wake reports (legionWakeSubject): a message
 	// published to a role topic of a released pod, a message sent to the agent subject of a
-	// released session, and the listener's own `listener_ready`. It is a durable of its own
-	// because every daemon consumes the subject: the listener does not know which daemon owns a
-	// session, so each reads every report and acts only on a claim of its own. A role report of
-	// another project decodes to no fact (decodeListenerWake). A report that finds its own claim
-	// live in a release that has not ended is sent back and applied again after its delay
-	// (RetryLater, Waiting), and one that finds its claim released wakes it.
+	// released session, a message on a topic a released session follows, and the listener's own
+	// `listener_ready`. It is a durable of its own because every daemon consumes the subject:
+	// the listener does not know which daemon owns a session, so each reads every report and
+	// acts only on a claim of its own. A role report of another project decodes to no fact
+	// (decodeListenerWake). A report that finds its own claim live in a release that has not
+	// ended is sent back and applied again after its delay (RetryLater, Waiting), and one
+	// that finds its claim released wakes it.
 	wake jetstream.Consumer
 
 	progress struct{ dispatch, github, wake *consumerProgress }
@@ -288,8 +295,11 @@ type Consumers struct {
 	remade     *remadeFailures
 	sweepEvery time.Duration
 
+	stageTiming *stageSample
+
 	mu    sync.Mutex
 	repos []ghrepo.Repository
+	links *linkIndex
 }
 
 // OpenConsumers creates or updates this project's Dispatch, GitHub and listener-wake durable
@@ -335,12 +345,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	}
 
 	remade := &remadeFailures{}
-	dispatch, err := openConsumer(ctx, js, stream, pool, spec, remade, jetstream.ConsumerConfig{
-		Durable:        dispatchConsumerName(spec.Project),
-		FilterSubjects: []string{"notifications.dispatch.issue.>"},
-		AckPolicy:      jetstream.AckExplicitPolicy,
-		AckWait:        spec.AckWait,
-	})
+	dispatch, err := openConsumer(ctx, js, stream, pool, spec, remade, dispatchConsumerConfig(spec, nil))
 	if err != nil {
 		return nil, fmt.Errorf("open the Dispatch durable consumer: %w", err)
 	}
@@ -358,7 +363,9 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		return nil, fmt.Errorf("open the listener wake durable consumer: %w", err)
 	}
 	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, dispatch: dispatch, github: github, wake: wake,
-		maxAge: stream.CachedInfo().Config.MaxAge, remade: remade, sweepEvery: failureSweepEvery, repos: slices.Clone(spec.Repositories)}
+		maxAge: stream.CachedInfo().Config.MaxAge, remade: remade, sweepEvery: failureSweepEvery, repos: slices.Clone(spec.Repositories),
+		links: newLinkIndex(spec.Renames)}
+	consumers.stageTiming = newStageSample(spec.Project, spec.Logger)
 	opened := spec.Now()
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: opened}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: opened}
@@ -415,6 +422,39 @@ func consumerDeleteSubject(name string) string {
 	return "$JS.API.CONSUMER.DELETE." + notificationStream + "." + name
 }
 
+func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.ConsumerConfig {
+	keys := append(slices.Clone(projects), spec.Project)
+	slices.Sort(keys)
+	filters := []string{"notifications.dispatch.issue.>"}
+	for _, project := range slices.Compact(keys) {
+		filters = append(filters, projectUpdatedSubject(project))
+	}
+	return jetstream.ConsumerConfig{
+		Durable:        dispatchConsumerName(spec.Project),
+		FilterSubjects: filters,
+		AckPolicy:      jetstream.AckExplicitPolicy,
+		AckWait:        spec.AckWait,
+	}
+}
+
+// SetRankProjects sets which project updates the Dispatch durable hears besides its own.
+// It keeps the durable's cursor. A refused update leaves the current filters unchanged.
+func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) error {
+	for _, project := range projects {
+		if !claim.IsProjectKey(project) {
+			return fmt.Errorf("Dispatch intake cannot hear project key %q", project)
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	dispatch, err := openConsumer(ctx, c.js, c.stream, c.pool, c.spec, c.remade, dispatchConsumerConfig(c.spec, projects))
+	if err != nil {
+		return fmt.Errorf("update the Dispatch durable consumer's rank projects: %w", err)
+	}
+	c.dispatch = dispatch
+	return nil
+}
+
 func githubConsumerConfig(spec ConsumerSpec, repositories []ghrepo.Repository) jetstream.ConsumerConfig {
 	return jetstream.ConsumerConfig{
 		Durable:        githubConsumerName(spec.Project),
@@ -453,9 +493,10 @@ func (c *Consumers) repositories() []ghrepo.Repository {
 }
 
 // Records is what a replay and a discard of this project's give-ups read of the intake
-// (NewGiveUps): the pool, the consumers' spec, and the repositories GitHub intake hears now.
+// (NewGiveUps): the pool, the consumers' spec, the repositories GitHub intake hears now, and the
+// decoder's index of the pull requests the issues link.
 func (c *Consumers) Records() Records {
-	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories}
+	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories, links: c.links}
 }
 
 // openConsumer updates the durable consumer config names, keeping the start position it was created
@@ -803,18 +844,20 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 // daemon's boot-owned concern (workflowRuntime.pollHoldRelease), not intake's: this loop knows
 // nothing about either.
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
+	c.stageTiming.start()
+	defer c.stageTiming.stop()
 	c.mu.Lock()
 	dispatch, github := c.dispatch, c.github
 	c.mu.Unlock()
 	group, consumeContext := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		return c.consumeConsumer(consumeContext, dispatch, c.progress.dispatch, handlers)
+		return c.consumeConsumer(consumeContext, dispatch, c.progress.dispatch, &c.stageTiming.consumers[0], handlers)
 	})
 	group.Go(func() error {
-		return c.consumeConsumer(consumeContext, github, c.progress.github, handlers)
+		return c.consumeConsumer(consumeContext, github, c.progress.github, &c.stageTiming.consumers[1], handlers)
 	})
 	group.Go(func() error {
-		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, handlers)
+		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, &c.stageTiming.consumers[2], handlers)
 	})
 	group.Go(func() error {
 		return c.sweepFailures(consumeContext)
@@ -828,7 +871,7 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 // message handled is recorded in progress at spec.Now. A message's metadata is parsed once here,
 // for the lag watch and the handling both: the parse tokenizes the acknowledgement subject and
 // allocates.
-func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, handlers []Handler) error {
+func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, timing *consumerSample, handlers []Handler) error {
 	lag := &lagWatch{consumer: consumer.CachedInfo().Name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
 	dropped := newDroppedSettlements()
@@ -838,7 +881,8 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 			metadata = nil
 		}
 		lag.observe(message, metadata)
-		run := consumerRun{spec: c.spec, repositories: c.repositories(), pool: c.pool, maxAge: c.maxAge, names: names, remade: c.remade, dropped: dropped}
+		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, names: names, remade: c.remade,
+			dropped: dropped, timing: timing}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Now())
 		}
@@ -1066,7 +1110,7 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 // checks settlements whose drop it logged (droppedSettlements).
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
-	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, message.Data())
+	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
@@ -1082,6 +1126,18 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		attributes := append([]any{"event_id", decoded.EventID, "reason", decoded.Refused.reason}, decoded.Refused.settlement.attributes()...)
 		logMessage(spec.Logger, slog.LevelWarn, "intake: a checks settlement was dropped: the decoder refused it", message, attributes...)
 	}
+	// A pull request on an issue's branch whose head is not in the event's repository decodes to no
+	// fact and is acknowledged below, so this line is all that is left of it: at INFO when it names
+	// another repository, a fork; at WARN when it names none, which is a deleted fork or a listener
+	// before legion-envoy-v29.1.0, whose every pull-request event the daemon drops.
+	if foreign := decoded.ForeignHead; foreign != nil {
+		level := slog.LevelInfo
+		if foreign.headRepo == "" {
+			level = slog.LevelWarn
+		}
+		logMessage(spec.Logger, level, "intake: a pull request on an issue's branch was dropped: its head is not in the event's repository", message,
+			"event_id", decoded.EventID, "branch", foreign.branch, "head_repo", foreign.headRepo)
+	}
 	if decoded.LegacyName {
 		if count, due := run.names.legacyRead(spec.Now()); due {
 			logMessage(spec.Logger, slog.LevelInfo, "an issue event named in the old form", message, "legacy_count", count)
@@ -1093,10 +1149,9 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// reason a message that does not decode is given up above it: it does nothing, and the
 	// keeper, its ticker and the deadline would be the whole of its cost. Every consumer hears
 	// more of these than of anything else — the Dispatch durable takes every project's issue
-	// events, and decodeMessage answers with no fact for another project's key and for every
-	// event type the workflow does not read. It is also how a message the GitHub consumer's filter
-	// no longer takes ends its open failure: the server delivers it again after the filter moves,
-	// and it decodes to no fact.
+	// events, and decodeMessage answers with no fact for an unwatched foreign issue or an event
+	// type the daemon does not read. It is also how a message the GitHub consumer's filter
+	// no longer takes ends its open failure: it is delivered again and decodes to no fact.
 	if decoded.Fact == nil {
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
 	}
@@ -1118,16 +1173,19 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	log := func(level slog.Level, line string, attributes ...any) {
 		logMessage(spec.Logger, level, line, message, attributes...)
 	}
+	timing := run.timing.take()
+	work = withFactTiming(work, timing)
 	started := time.Now()
 	outcome := handleMessage(work, log, run.position(metadata, mayHaveFailed), spec, run.pool, decoded, handlers, run.dropped)
+	timing.mark(returnedStage)
 	took := time.Since(started)
 	stop()
+	run.timing.finish(timing, decoded, metadata, outcome)
 
 	// A fact outliving its acknowledgement window is what the progress signal makes harmless,
 	// while its signals reach the server in time (the delivery mechanism: HandlerLimit's comment
-	// above). So the daemon says when one did: this is the only line that reports how long a fact
-	// took, nothing else times one, and the consumer-lag warning (lagWatch) speaks only five
-	// minutes late.
+	// above). The daemon reports every such fact, even after the bounded stage sample ends.
+	// The consumer-lag warning (lagWatch) instead speaks only five minutes late.
 	outlived := outcome.kind != outcomeNak && took > spec.AckWait
 	// A handler the limit cut is otherwise hard to see while it still holds the message: for as
 	// long as it holds, the cut shows neither as repeated preparation work nor as a rising

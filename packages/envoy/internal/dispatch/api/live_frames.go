@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// The Go mirror of packages/contracts/src/dispatch-api.ts's Live* and DeliveryLive* frames: what an
+// The Live* and DeliveryLive* frames in packages/contracts/src/dispatch-api.ts describe what an
 // open page and Dispatch send each other over GET /ws/live, the page's one live socket. A page
-// subscribes to views by kind. A delivery view (LEGION-690) is answered a snapshot (the matching
+// subscribes to views by kind. A delivery view is answered a snapshot (the matching
 // GET route's body and a revision per key), then only deltas: list items by id, map entries by
 // key, counts two levels deep, and the other fields whole. The events view is the event feed,
 // event by event, and the agent view one session's live conversation.
@@ -59,18 +59,19 @@ type DeliveryLiveView struct {
 	At      *string             `json:"at,omitempty"`
 	Project *string             `json:"project,omitempty"`
 	// Issue is the one issue a legion_issue view names, the key GET /api/v1/issues/{key}/legion
-	// reads (dispatch://INFRA-4869), held as the frame's raw JSON. The socket's decode is a plain
-	// json.Unmarshal (decodeSocketClientFrame), which type-checks every member its struct declares,
-	// so a typed field would refuse a frame whose issue is a number or an object on any kind, a
-	// frame every kind before this one subscribed. Raw, the decode accepts an `issue` member of any
-	// JSON type on every kind; only legion_issue's parse reads it, as a string, and refuses what is
-	// not one (parseLegionIssueLiveView), and every other kind ignores it whatever its type.
+	// reads, held as the frame's raw JSON. The socket's decode is a plain json.Unmarshal (the
+	// server's decodeSocketClientFrame, in internal/dispatch/api), which type-checks every member
+	// its struct declares, so a typed field would refuse a frame whose issue is a number or an
+	// object on any kind, although non-legion_issue kinds ignore it. Raw, the decode accepts an
+	// `issue` member of any JSON type on every kind; only legion_issue's parse reads it, as a
+	// string, and refuses what is not one (the server's parseLegionIssueLiveView), and every other
+	// kind ignores it whatever its type.
 	Issue json.RawMessage `json:"issue,omitempty"`
 }
 
-// DeliveryLiveRevs is what a page holds, as revisions (deliveryLiveRevision) in the frame's own
-// sections: by list and item id, by map and key, by count map, facet and value, and by the name
-// of each field sent whole.
+// DeliveryLiveRevs is what a page holds, as revisions (the server's deliveryLiveRevision, in
+// internal/dispatch/api) in the frame's own sections: by list and item id, by map and key, by
+// count map, facet and value, and by the name of each field sent whole.
 type DeliveryLiveRevs struct {
 	Items  map[string]map[string]string            `json:"items"`
 	Maps   map[string]map[string]string            `json:"maps"`
@@ -192,16 +193,19 @@ type LiveEventFrame struct {
 }
 
 // LiveAgentFrame is one message of a session's agent stream: Event names it ("responder",
-// "replay" or "frame"), and Data is the session's own JSON, which Dispatch relays and never parses.
+// "replay" or "frame"), and Data is the session's own JSON. Only live output gets a relay stamp.
 type LiveAgentFrame struct {
-	Type  string          `json:"type"`
-	Sub   string          `json:"sub"`
-	Event string          `json:"event"`
-	Data  json.RawMessage `json:"data"`
+	Type   string          `json:"type"`
+	Sub    string          `json:"sub"`
+	Event  string          `json:"event"`
+	Data   json.RawMessage `json:"data"`
+	timing agentFrameTiming
 }
 
-// LiveEnded says Dispatch ended the subscription Sub: it fell behind ("behind"), or the relay
-// dropped its viewer ("dropped"). The page subscribes it again at once.
+// LiveEnded says Dispatch ended the subscription Sub: it fell behind or lost frames ("behind"), as
+// an agent view does when Dispatch's connection to the sessions is lost while it is open, or when
+// its session stops answering while the view holds its frames for a replay; or the relay dropped
+// its viewer ("dropped"). The page subscribes it again at once.
 type LiveEnded struct {
 	Type   string `json:"type"`
 	Sub    string `json:"sub"`
@@ -210,11 +214,13 @@ type LiveEnded struct {
 
 // liveEndedBehind is an ended frame's reason for a subscription that fell behind: an events
 // subscription the relay dropped, for a full buffer or a reset log, or one whose read failed; an
-// agent view whose buffer filled.
+// agent view whose buffer filled, or that was open when Dispatch's connection to the sessions was
+// lost, so the frames a session published until the connection came back never reached it, or
+// whose session stopped listening while the view held its frames for a replay that cannot come.
 const liveEndedBehind = "behind"
 
-// liveEndedDropped is an ended frame's reason for an agent view the relay dropped, as a lost
-// connection does, or whose relay call failed.
+// liveEndedDropped is an ended frame's reason for an agent view the relay dropped, as a connection
+// lost on the way to the page does, or whose relay call failed.
 const liveEndedDropped = "dropped"
 
 // liveEnded is the frame ending sub, for reason.
@@ -235,14 +241,14 @@ type LiveError struct {
 	Message string `json:"message"`
 }
 
-// LiveHeartbeat goes out every StreamHeartbeat beside the socket's control ping and carries
-// nothing: a browser never shows a ping to the page's script, so this frame is how an open page
-// tells a quiet socket from a dead one.
+// LiveHeartbeat goes out beside the socket's control ping, which the browser does not expose to
+// the page. Once Dispatch has measured a round trip, the frame carries the latest positive sample.
 type LiveHeartbeat struct {
-	Type string `json:"type"`
+	Type        string  `json:"type"`
+	RoundTripMS float64 `json:"round_trip_ms,omitempty"`
 }
 
-// liveHeartbeat is the one heartbeat frame.
+// liveHeartbeat is the heartbeat frame before the socket has sampled a round trip.
 var liveHeartbeat = LiveHeartbeat{Type: "heartbeat"}
 
 // viewReads is what a view kind's answer is read from, and the hub derives from it everything that
@@ -255,13 +261,15 @@ const (
 	// (touchedBy), its read holds the delivery settings, its freshness is the hub's one verdict,
 	// and a deployment with no delivery settings is DELIVERY_NOT_CONFIGURED.
 	viewReadsDelivery viewReads = iota + 1
-	// viewReadsLegion is one project's Legion daemon as the Legion intake recorded it: the view's
-	// spec holds that project, each record of its daemon or a write of its Legion setting marks it
-	// (dirtyLegionProject), and so does each connection of the hub's listener (dirtyLegionViews),
-	// since no delivery change touches it; it judges no freshness. A project that names no daemon
-	// is LEGION_NOT_CONFIGURED to the board alone, whose read answers legion.ErrNoSettings for it:
-	// one issue's read answers an issue of such a project with its configured false body
-	// (readLegionIssue), so a legion_issue view is never refused it.
+	// viewReadsLegion is one project's Legion daemon as the Legion intake recorded it, and for the
+	// board the stored per-issue facts of the issues it shows: the view's spec holds that project,
+	// each record of its daemon or a write of its Legion setting marks it (dirtyLegionProject), and
+	// so does each connection of the hub's listener (dirtyLegionViews); the one delivery change
+	// that touches it is the write of a facts row of its project, which marks the board alone
+	// (touchedBy); it judges no freshness. A project that names no daemon is LEGION_NOT_CONFIGURED
+	// to the board alone, whose read answers legion.ErrNoSettings for it: one issue's read answers
+	// an issue of such a project with its configured false body (readLegionIssue), so a
+	// legion_issue view is never refused it.
 	viewReadsLegion
 )
 
@@ -301,7 +309,8 @@ type deliveryLiveClasses struct {
 	body reflect.Type
 	// lists are sent item by item, each item by its "id" field.
 	lists []string
-	// maps are sent entry by entry, by key.
+	// maps are sent entry by entry, by key, an entry whole when its revision changes: its
+	// encoding's, or the body's own for a map the body revises itself (deliveryLiveMapReviser).
 	maps []string
 	// counts are {facet: {value: count}}, sent count by count.
 	counts []string
@@ -323,7 +332,9 @@ type deliveryLiveClasses struct {
 	// GET route reads of a query, including the key one view of this kind is held under.
 	parse func(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError
 	// read is the kind's own read and compute, outside the hub's lock: it fills the parts of the
-	// read its kind holds and answers the body, which the caller encodes by these classes.
+	// read its kind holds and answers the body, which the caller encodes by these classes. It
+	// records its compute, from its last database read to its answer, in into.times.compute, and
+	// the caller times the rest of the call as the recompute's read (deliveryRecomputeTimes).
 	read func(h *deliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
 }
 
@@ -366,14 +377,46 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 		read:  (*deliveryHub).readPipelineView,
 	},
 	// The Legion board is one project's small, whole picture, so every field of it but its
-	// computed_at is sent whole: its thirteen columns are a fixed order rather than a list a page
-	// merges by id (the page's applyDelta sorts each list it knows, which a column order would
-	// have to be taught), and the header and the settings the daemon reports each move as a
-	// block.
+	// computed_at and its issues is sent whole: its fourteen columns are a fixed order rather than
+	// a list a page merges by id (the page's applyDelta sorts each list it knows, which a column
+	// order would have to be taught), and the header and the settings the daemon reports each
+	// move as a block.
+	//
+	// The header's revision leaves out its facts_cursor_age_seconds, as the body's computed_at is
+	// left out of every delta: the age is the time since the facts consumer's oldest cursor moved,
+	// measured at the read (legionfacts.CursorAge), so it moves with the clock on every recompute
+	// in a new second, and a revision that kept it would send the header on each of them though
+	// nothing the board shows moved. The GET answers the age, and a header that is sent for
+	// anything else carries the age of the recompute that sent it.
+	//
+	// The issues map is sent entry by entry, by issue key, because the facts consumer writes one
+	// issue's row per change: a whole field would resend every issue's stored facts whenever one
+	// issue's moved, and a project holds a row for every issue Legion ever worked.
+	//
+	// An entry is sent only when its stored row moved. Each read closes every open row at its own
+	// clock (legionfacts.Row.At), so an open issue's hours, work time, slot hours and last moment
+	// of work, and the as_of they are of, differ on every recompute, each record the Legion intake
+	// makes of the daemon among them. So the board revises the map itself (legionBoardResponse's
+	// mapRevisions), from the typed values it built each entry of rather than from the entry's
+	// encoding: an entry's revision leaves out each value whose rate the entry's growth carries,
+	// and the as_of they are of, of which it keeps only whether it is null (legionBoardFacts'
+	// appendKept). A recompute that moved only the clock sends no entry, where it would otherwise
+	// resend every open issue's (about 2,600 at INFRA's size), and a value that comes to grow is
+	// left out once its rate joins the growth, which moves the revision itself. What the revision
+	// keeps moves whenever the stored row does: a write of a row whose values moved stamps its
+	// updated_at (legionfacts.WriteProject), and its growth, why it waits, its close, each value
+	// that stands and every other value the entry carries are kept as stored. An entry whose
+	// values grow carries its as_of and its growth, so a page closes the values it holds at its
+	// own clock by the rule the read closes them by; one whose values stand carries null for both.
+	// An entry that is sent goes whole, its values grown to the moment of the recompute that sent
+	// it. The board encodes the map's entries itself as well (legionBoardResponse's encodedMap),
+	// and the hub writes the body from them, the one body the GET answers, so no entry is read
+	// back out of the body's encoding.
 	legionBoardView: {
 		body: reflect.TypeFor[legionBoardResponse](),
+		maps: []string{"issues"},
 		whole: map[string][]string{
-			"project": nil, "header": nil, "columns": nil, "settings": nil,
+			"project": nil, "header": {"facts_cursor_age_seconds"}, "columns": nil, "settings": nil,
 		},
 		out:   []string{"computed_at"},
 		reads: viewReadsLegion,
@@ -403,8 +446,9 @@ func (spec deliveryLiveSpec) classes() deliveryLiveClasses {
 	return deliveryLiveKinds[spec.kind]
 }
 
-// deliveryLiveRevision is a value's revision: the 64-bit FNV-1a of its JSON encoding, as 16
-// lowercase hex digits.
+// deliveryLiveRevision is a value's revision: the 64-bit FNV-1a of its encoding, as 16 lowercase
+// hex digits. The encoding is the value's JSON but for a Legion board's issues entry, whose
+// revision is over the byte form of the values it keeps (legionBoardFacts' appendKept).
 func deliveryLiveRevision(encoded []byte) string {
 	hash := fnv.New64a()
 	_, _ = hash.Write(encoded)

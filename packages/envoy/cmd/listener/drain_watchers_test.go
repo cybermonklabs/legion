@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -57,16 +56,42 @@ var listenerKVWatchers = []string{"interest registry", "role claims", "session r
 //     the subscription. nats.go deletes that one once the answer comes and it finds the
 //     subscription closed (nats.go v1.55.0 js.go, resetOrderedConsumer), but in a goroutine nothing
 //     waits for, so a connection closed first leaves it for the server to remove once its interest
-//     is gone. So that row requires no empty bucket, only that End met no consumer gone.
+//     is gone. So that row requires no empty bucket, only that End met no consumer gone. Its time
+//     is nats.go's: the replacement comes only from the activity check, which runs every hbcThresh
+//     (2) × the ordered consumer's 5 s idle heartbeat (orderedHeartbeatsInterval, js.go:222-226,
+//     2505-2550) and resets a consumer only once a whole check heard nothing, so 5 to 20 s after
+//     the delete, 10 s in CI. Nothing shortens it: jetstream's KV Watch builds its subscribe
+//     options itself and takes no heartbeat (nats.go v1.55.0 jetstream/kv.go:1335-1348), and the
+//     reset a delivery out of sequence starts at once (js.go, checkOrderedDelivery) cannot be sent
+//     by a client, since nats-server refuses a client's publish whose reply is a JetStream ack
+//     subject ($JS.ACK., nats-server v2.15.1 server/client.go:4467-4471, isReservedReply), the one
+//     reply nats.go reads a delivery's sequences from. So the row waits for the replacements
+//     through testwait, beside the other rows.
 //   - Connection reconnecting at the drain: the server stops answering until the listener's
-//     connection reads as lost, so the drain runs its hooks on a context already ended, and each
-//     end says its consumer was left to the server.
+//     connection reads as lost, which the main client's pings find 2 to 3 s into the freeze
+//     (bus.WithSilentCutDetection), and is then stopped, so the drain runs its hooks on a context
+//     already ended, and each end says its consumer was left to the server. The server is stopped
+//     rather than left frozen because a frozen one accepts the reconnect's dial and never answers
+//     it, and nats.go holds the connection through that handshake for the bus's 5 s connect
+//     timeout, which the drain would wait out; the session-consumer and role lane connections,
+//     which still read connected on a frozen server, would wait out their drains' bounds (2 s and
+//     3 s) too. A stopped server refuses each dial at once and drops those connections, and the
+//     SIGTERM waits until the listener has read each of them as lost: a drain the bus starts on a
+//     connection it still reads as connected, whose end nats.go has not yet read, fails inside
+//     nats.go's drain, which reports that failure as an async error (nats.go v1.55.0 nats.go,
+//     drainConnection), an ERROR line, where the bus closes a connection it reads as reconnecting
+//     at once. The row proves: the main connection, lost to the silence before the server
+//     stopped, is still reconnecting when the shutdown drains it (its drain's error says so, and
+//     mainConnection reads it lost at the drain), and every watcher's end ran from the drain's
+//     hooks before the connection closed.
 //
 // A bucket "carries none" counts only consumers nats.go did not make itself in a lost one's place
 // (consumersLeft): such a replacement, in flight when its watcher's end ran, may be left to the
 // server to remove.
 func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 	t.Parallel()
+	// instance is the listener's instance, which names its main client (mainConnection).
+	const instance = "drain-watchers-pod"
 	binary := cmdtest.Build(t, "envoy-listener")
 	for _, test := range []struct {
 		name string
@@ -76,8 +101,10 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 		// the SIGTERM, until a consumer stands in each one's place: nats.go's own, or the rewatch's
 		// after a reconnect (awaitReplacedConsumer).
 		replaced bool
-		// frozen stops the server answering, then waits, still before the SIGTERM, until the
-		// listener's connection has gone stale, so the drain finds it reconnecting.
+		// frozen stops the server answering, waits, still before the SIGTERM, until the
+		// listener's connection has gone stale, then stops the server and waits until the
+		// listener has read its other connections lost too, so the drain finds every connection
+		// reconnecting.
 		frozen bool
 	}{
 		{name: "consumers present"},
@@ -86,9 +113,10 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 		{name: "connection reconnecting at the drain", frozen: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			srv, uri := testnats.Start(t)
 			testnats.Connect(t, uri).Close()
-			listener := startListenerProcess(t, binary, uri, "drain-watchers")
+			listener := startListenerProcess(t, binary, uri, "drain-watchers", "ENVOY_INSTANCE_ID="+instance)
 			listener.waitHealthy(t)
 
 			admin := testnats.Connect(t, uri)
@@ -120,7 +148,7 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 			// Each bucket's replacement is waited for once both are lost, so the waits overlap.
 			if test.replaced {
 				for _, bucket := range buckets {
-					awaitReplacedConsumer(t, js, listener, "KV_"+bucket, deleted[bucket])
+					awaitReplacedConsumer(t, js, listener, instance, "KV_"+bucket, deleted[bucket])
 				}
 			}
 			if test.frozen {
@@ -129,10 +157,22 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 				// The client pings every second and calls the connection stale at the second
 				// ping unanswered (bus/connect.go), and then reconnects, which a frozen server
 				// never completes.
-				lost := func() bool { lostAtDrain, _ := mainConnection(listener.Output.String()); return lostAtDrain }
-				if !testwait.Holds(listenerWaitBound(t), 100*time.Millisecond, lost) {
-					t.Fatalf("the listener's connection never read as lost under a frozen server:\n%s", listener.Output.String())
-				}
+				testwait.Until(t, "the listener's main connection to read as lost under the frozen server", func() (string, bool) {
+					output := listener.Output.String()
+					lostAtDrain, _ := mainConnection(output, instance)
+					return output, lostAtDrain
+				})
+				srv.Stop(t)
+				thaw()
+				testwait.Until(t, "the listener's session-consumer and role lane connections to read as lost once the server stopped", func() (string, bool) {
+					output := listener.Output.String()
+					for _, client := range []string{"envoy-session-consumers", "envoy-role-lane"} {
+						if lost, _ := clientConnection(output, client); !lost {
+							return output, false
+						}
+					}
+					return output, true
+				})
 			}
 
 			listener.Terminate(t)
@@ -147,7 +187,7 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 				}
 			}
 			everyRecord := func(map[string]any) bool { return true }
-			lostAtDrain, remade := mainConnection(output)
+			lostAtDrain, remade := mainConnection(output, instance)
 			leftToServer := 0
 			for _, watcher := range listenerKVWatchers {
 				ended := countRecords(listener, watcher+" watcher ended", everyRecord) > 0
@@ -260,38 +300,56 @@ func busRecords(output string, msgs ...string) []map[string]string {
 	return records
 }
 
-// mainConnection reads the listener's main client's connection (the client named envoy) from
-// internal/bus's own records in output, in the order it wrote them. lostAtDrain: a disconnect
-// carrying the error that ended the connection came after its last reconnect, so the connection was
-// still lost when the shutdown drained it. A disconnect with no error is a close, which leaves a
-// lost connection lost: nats.go's close reports one whenever the connection has a socket (nats.go
-// v1.55.0 nats.go, close), and a reconnect to a frozen server has one, since the kernel still
-// accepts the dial, so the drain's close of a connection still reconnecting can log one after the
-// loss. remade: it reconnected at least once, which makes every KV watcher again (the reconnect
-// hook's rewatch).
-func mainConnection(output string) (lostAtDrain, remade bool) {
+// mainConnection reads the connection of the main client of the listener running as instance from
+// internal/bus's own records in output, in the order it wrote them. That client is named
+// `envoy-listener <instance>` (connectListenerBus), and the bus writes in a line's name field the
+// name its connection presents (bus.WithName): that name, followed by a space and the binary's
+// build when the binary records one (connectionName). cmdtest builds the listener with none
+// (-buildvcs=false, no stamped commit), so the field is `envoy-listener <instance>` alone, which
+// slog quotes for its space. It is compared whole, since the listener's other clients write the
+// same lines under names of their own: the role lane's `envoy-role-lane`, the session consumers'
+// `envoy-session-consumers` and the relay sockets' `envoy-relay-sockets`. lostAtDrain: a
+// disconnect carrying the error that ended the connection came after its last reconnect, so the
+// connection was still lost when the shutdown drained it. A disconnect with no error is a close,
+// which leaves a lost connection lost:
+// nats.go's close reports one whenever the connection has a socket (nats.go v1.55.0 nats.go,
+// close), and a reconnect to a frozen server has one, since the kernel still accepts the dial, so
+// the drain's close of a connection still reconnecting can log one after the loss. remade: it
+// reconnected at least once, which makes every KV watcher again (the reconnect hook's rewatch).
+func mainConnection(output, instance string) (lostAtDrain, remade bool) {
+	return clientConnection(output, "envoy-listener "+instance)
+}
+
+// clientConnection reads the connection of the listener's client named name as mainConnection
+// reads the main client's: lost, a disconnect carrying the error that ended it came after its last
+// reconnect, and remade, it reconnected at least once.
+func clientConnection(output, name string) (lost, remade bool) {
 	for _, fields := range busRecords(output, "envoy nats disconnected", "envoy nats reconnected") {
 		switch {
-		case fields["name"] != "envoy":
+		case fields["name"] != name:
 		case fields["msg"] == "envoy nats reconnected":
-			lostAtDrain, remade = false, true
+			lost, remade = false, true
 		case fields["error"] != "":
-			lostAtDrain = true
+			lost = true
 		}
 	}
-	return lostAtDrain, remade
+	return lost, remade
 }
 
 // mainConnection reads the main connection's state from the bus's records alone: the error a
 // disconnect carries, the order of the lines and the client's name, not a line's text elsewhere.
+// The name it reads is the listener's main client's whole name field, `envoy-listener <instance>`
+// (mainConnection says why), which slog's text handler quotes for its space; the role lane's line,
+// under a name of its own, is not read.
 func TestTheShutdownTestReadsTheMainConnectionAtTheDrain(t *testing.T) {
 	t.Parallel()
 	const (
-		mainLost   = `2026/11/18 07:00:01 INFO envoy nats disconnected name=envoy error="nats: stale connection"`
-		mainClosed = `2026/11/18 07:00:02 INFO envoy nats disconnected name=envoy`
-		mainBack   = `2026/11/18 07:00:03 INFO envoy nats reconnected name=envoy url=nats://127.0.0.1:4222`
+		instance   = "pod-a"
+		mainLost   = `2026/11/18 07:00:01 INFO envoy nats disconnected name="envoy-listener pod-a" error="nats: stale connection"`
+		mainClosed = `2026/11/18 07:00:02 INFO envoy nats disconnected name="envoy-listener pod-a"`
+		mainBack   = `2026/11/18 07:00:03 INFO envoy nats reconnected name="envoy-listener pod-a" url=nats://127.0.0.1:4222`
 		laneLost   = `2026/11/18 07:00:01 INFO envoy nats disconnected name=envoy-role-lane error="nats: stale connection"`
-		jsonQuote  = `{"time":"2026-11-18T07:00:01Z","level":"INFO","msg":"envoy nats disconnected name=envoy error=x"}`
+		jsonQuote  = `{"time":"2026-11-18T07:00:01Z","level":"INFO","msg":"envoy nats disconnected name=\"envoy-listener pod-a\" error=x"}`
 	)
 	for _, row := range []struct {
 		name                string
@@ -306,29 +364,36 @@ func TestTheShutdownTestReadsTheMainConnectionAtTheDrain(t *testing.T) {
 		{name: "lost and made again before the drain", lines: []string{mainLost, mainBack, mainClosed}, remade: true},
 		{name: "made again, then lost again at the drain", lines: []string{mainLost, mainBack, mainLost, mainClosed}, lostAtDrain: true, remade: true},
 	} {
-		lostAtDrain, remade := mainConnection(strings.Join(row.lines, "\n"))
+		lostAtDrain, remade := mainConnection(strings.Join(row.lines, "\n"), instance)
 		if lostAtDrain != row.lostAtDrain || remade != row.remade {
 			t.Errorf("%s: mainConnection = lost at the drain %t, remade %t; want %t, %t", row.name, lostAtDrain, remade, row.lostAtDrain, row.remade)
 		}
 	}
 }
 
-// streamConsumerInfos is every consumer stream carries, as the server reports them. A listing that
-// fails fails the test (jetstream's lister reports its error, where nats.go's older one closes its
-// channel and says nothing), so a listing that read nothing is never taken for an empty stream.
+// streamConsumerInfos is every consumer the stream name carries, as the server reports them
+// (consumerInfos).
 func streamConsumerInfos(t *testing.T, js jetstream.JetStream, name string) []*jetstream.ConsumerInfo {
 	t.Helper()
 	stream, err := js.Stream(t.Context(), name)
 	if err != nil {
 		t.Fatalf("read stream %s: %v", name, err)
 	}
+	return consumerInfos(t, stream)
+}
+
+// consumerInfos is every consumer stream carries, as the server reports them. A listing that
+// fails fails the test (jetstream's lister reports its error, where nats.go's older one closes its
+// channel and says nothing), so a listing that read nothing is never taken for an empty stream.
+func consumerInfos(t *testing.T, stream jetstream.Stream) []*jetstream.ConsumerInfo {
+	t.Helper()
 	lister := stream.ListConsumers(t.Context())
 	var infos []*jetstream.ConsumerInfo
 	for info := range lister.Info() {
 		infos = append(infos, info)
 	}
 	if err := lister.Err(); err != nil {
-		t.Fatalf("list %s's consumers: %v", name, err)
+		t.Fatalf("list %s's consumers: %v", stream.CachedInfo().Config.Name, err)
 	}
 	return infos
 }
@@ -374,27 +439,24 @@ func cacheWatcherConsumer(t *testing.T, js jetstream.JetStream, stream string) s
 // (js.go:2520). Such a run cannot judge nats.go's reset. Without a reconnect only nats.go's consumer
 // counts, so a broken ordered reset still fails the row. It logs, under -v, which consumer replaced
 // the deleted one.
-func awaitReplacedConsumer(t *testing.T, js jetstream.JetStream, listener *listenerProcess, stream, deleted string) {
+func awaitReplacedConsumer(t *testing.T, js jetstream.JetStream, listener *listenerProcess, instance, stream, deleted string) {
 	t.Helper()
-	var by string
-	remade := false
-	replaced := func() bool {
-		_, remade = mainConnection(listener.Output.String())
-		for _, consumer := range streamConsumerInfos(t, js, stream) {
+	handle, err := js.Stream(testwait.Context(t), stream)
+	if err != nil {
+		t.Fatalf("read stream %s: %v", stream, err)
+	}
+	by := testwait.Until(t, "a consumer on "+stream+" in the place of the watcher consumer "+deleted+" deleted from it: one of nats.go's, or the watcher's own under a new name once the listener's main connection was made again", func() (string, bool) {
+		_, remade := mainConnection(listener.Output.String(), instance)
+		for _, consumer := range consumerInfos(t, handle) {
 			switch {
 			case replacedByNATS(consumer):
-				by = "nats.go's ordered consumer " + consumer.Name
-				return true
+				return "nats.go's ordered consumer " + consumer.Name, true
 			case remade && consumer.Name != deleted && !consumer.Config.HeadersOnly && consumer.Config.DeliverPolicy == jetstream.DeliverLastPerSubjectPolicy:
-				by = "the watcher's own consumer " + consumer.Name + ", made again by the rewatch after the main connection was lost and made again, so this run does not judge nats.go's reset"
-				return true
+				return "the watcher's own consumer " + consumer.Name + ", made again by the rewatch after the main connection was lost and made again, so this run does not judge nats.go's reset", true
 			}
 		}
-		return false
-	}
-	if !testwait.Holds(listenerWaitBound(t), 100*time.Millisecond, replaced) {
-		t.Fatalf("no consumer replaced the watcher consumer %s deleted from %s: none of nats.go's, and none of the watcher's own under a new name; the listener's main connection was made again: %t", deleted, stream, remade)
-	}
+		return "none of nats.go's, and none of the watcher's own under a new name; the listener's main connection was made again: " + strconv.FormatBool(remade), false
+	})
 	t.Logf("%s: the deleted watcher consumer %s was replaced by %s", stream, deleted, by)
 }
 

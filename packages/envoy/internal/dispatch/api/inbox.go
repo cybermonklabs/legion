@@ -7,6 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -64,6 +67,8 @@ type inboxAsk struct {
 	ResolvedPriority *int                `json:"resolved_priority"`
 	PriorityFrom     *string             `json:"priority_from"`
 	LastReply        *model.AskLastReply `json:"last_reply"`
+	// A project document's ask has no issue and no gate.
+	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
 	// SnoozedUntil is the caller's own snooze on this row, null when they have not snoozed it.
 	// It is surfaced, never filtered: the row stays in everyone's inbox including its snoozer's,
 	// who folds it away while this moment is still ahead and sees it again once it passes.
@@ -93,12 +98,13 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 }
 
 // inboxListedAsks is the filter of the asks the Inbox lists, over the ask aliased a, its issue i and
-// its own document ar (the joins of askReadFrom): an open ask, on an open issue where it has one,
-// of the project $1 names, or of any where $1 is empty. listInbox reads it twice, as its own filter
-// and as the filter of `subjects`, the issues its priority walk climbs from, so the walk climbs
-// from the issue of every ask the read can list: a change of which asks the Inbox lists moves the
-// walk with it, and no listed ask reads a resolved priority of null for want of a climb.
-const inboxListedAsks = `a.state = 'open'
+// its own document ar (the joins of askReadFrom): an open ask, as its row and its node both say
+// (askOpenOf), on an open issue where it has one, of the project $1 names, or of any where $1 is
+// empty. listInbox reads it twice, as its own filter and as the filter of `subjects`, the issues
+// its priority walk climbs from, so the walk climbs from the issue of every ask the read can list:
+// a change of which asks the Inbox lists moves the walk with it, and no listed ask reads a
+// resolved priority of null for want of a climb.
+var inboxListedAsks = askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)
 		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
 
@@ -118,12 +124,20 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// bare, never inside an expression such as `waiting_on = 'agent'`, so the rule runs once a row.
 	//
 	// ?assignee= filters on the person the ask waits on (askedOfPersonExpression), not on the
-	// issue's assignee: an ask handed to somebody is in that person's list and out of the
-	// assignee's, and an ask on an issue nobody holds is in the list of the person its project
-	// defaults to. askReadFrom joins all three tables that expression reads - the ask's issue as
+	// issue's assignee: an ask with an explicit recipient is in that person's list, while an ask
+	// with no explicit recipient on an unassigned issue follows the project default.
+	// askReadFrom joins all three tables that expression reads - the ask's issue as
 	// i, its own document as ar and their project as p - so this read joins none of them itself
 	// and reads the document's columns off the shared join. `unassigned` is left standing for
 	// the caller that sends it: every question reaches a person now, so it answers nothing.
+	//
+	// An ask is open here while its row and its node both say so (askOpenOf): the row's state
+	// lets the partial index asks_open (0001) pick the candidates out of every ask of the
+	// instance, and the node, the state every row here shows (scanAskRead), decides (R3). An
+	// owner's lists by state read one owner's asks through that owner's own index and pick by the
+	// node alone (listIssueAsksQueryOpen); the Inbox reads every owner's, which without the row's
+	// test would probe the node of every ask stored. At a cut the asks shadow names no node, so
+	// the shadow's state decides.
 	//
 	// The rows are ordered by the priority each ask's issue resolves to (refs.IssuePriorityTerms:
 	// its own, else the nearest issue's above it), so an ask on a child that takes P0 from a parent
@@ -205,11 +219,25 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	askPointers := make([]*model.Ask, len(asks))
 	askIDs := make([]string, len(asks))
+	var issueKeys []string
 	for index := range asks {
 		askPointers[index] = &asks[index].Ask
 		askIDs[index] = asks[index].ID
+		if issue := asks[index].Issue; issue != nil {
+			issueKeys = append(issueKeys, issue.Key)
+		}
 	}
-	if err := loadAskDetails(r.Context(), s.deps.Store.Pool, caller, askPointers); err != nil {
+	// Read gates for the same issues the Inbox listed, in its ask-details batch.
+	batch := &pgx.Batch{}
+	applyAskDetails := queueAskReadDetails(r.Context(), batch, caller, askPointers)
+	gates := queueApprovalGates(r.Context(), batch, issueKeys)
+	if batch.Len() != 0 {
+		if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if err := applyAskDetails(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -222,7 +250,14 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	gated := 0
 	for index := range asks {
+		if issue := asks[index].Issue; issue != nil {
+			asks[index].ApprovalGate = gates[issue.Key]
+		}
+		if len(asks[index].ApprovalGate) > 0 {
+			gated++
+		}
 		asks[index].Thread = threads[asks[index].ID]
 		// The row's shape is taken once the ask is final: attachAskReadFields has just written
 		// the part ids of its options and of its answer into the row these fields stand in
@@ -234,5 +269,8 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	accesslog.NoteInboxGated(r.Context(), gated)
+	// The route answers open asks alone, and no ask is a comment, so none quotes document text.
+	accesslog.NoteInboxQuoted(r.Context(), 0)
 	WriteJSON(w, http.StatusOK, asks)
 }

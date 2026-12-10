@@ -1,10 +1,16 @@
 package gcp
 
 import (
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // dispatchMergeWindowPort is the port the merge window's conflict worker serves its API on
@@ -31,10 +37,66 @@ func dispatchMergeWindowURL(s dispatchSettings) string {
 	return "http://" + clusterLocal(dispatchMergeWindowName(s), s.namespace) + ":" + strconv.Itoa(dispatchMergeWindowPort)
 }
 
+// refuseDispatchMergeWindowRepos refuses a mergeWindowRepos the app would refuse at startup: a
+// repository without the conflict worker, whose address only mergeWindowImage renders, or an
+// entry that is not one `owner/name` the conflict worker accepts.
+func refuseDispatchMergeWindowRepos(repos []string, image string) error {
+	if len(repos) > 0 && image == "" {
+		return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos requires mergeWindowImage to run the merge window's conflict worker")
+	}
+	for i, repo := range repos {
+		if err := conflicts.CheckRepo(strings.ToLower(repo)); err != nil {
+			return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos[%d] %q: %v", i, repo, err)
+		}
+	}
+	return nil
+}
+
+// refuseDispatchMergeWindowQueueCaps refuses a mergeWindowQueueCaps the app would refuse at
+// startup: a repository that is not one of repos, compared without case as the app compares them,
+// a cap below 1, or one repository named twice in two cases.
+func refuseDispatchMergeWindowQueueCaps(caps map[string]int, repos []string) error {
+	named := map[string]bool{}
+	for _, repo := range slices.Sorted(maps.Keys(caps)) {
+		lower := strings.ToLower(repo)
+		switch {
+		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
+			return core.InputErrorf("mergeWindowQueueCaps", "mergeWindowQueueCaps[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
+		case caps[repo] < 1:
+			return core.InputErrorf("mergeWindowQueueCaps", "mergeWindowQueueCaps[%q] %d must be at least 1", repo, caps[repo])
+		case named[lower]:
+			return core.InputErrorf("mergeWindowQueueCaps", "mergeWindowQueueCaps names %s twice", lower)
+		}
+		named[lower] = true
+	}
+	return nil
+}
+
+// dispatchMergeWindowQueueCaps is caps as the app's DISPATCH_MERGE_WINDOW_QUEUE_CAPS: each
+// repository's `owner/name=<cap>`, in the order of the names, joined by commas.
+func dispatchMergeWindowQueueCaps(caps map[string]int) string {
+	entries := make([]string, 0, len(caps))
+	for _, repo := range slices.Sorted(maps.Keys(caps)) {
+		entries = append(entries, repo+"="+strconv.Itoa(caps[repo]))
+	}
+	return strings.Join(entries, ",")
+}
+
 // dispatchMergeWindowPod is the worker's pod: the image's own non-root user, no account token,
 // no Dispatch secret and no writable path but its clones. The clones live on a generic ephemeral
 // volume of 20 GiB, created and deleted with the pod, because Autopilot rejects a pod whose
 // ephemeral storage, an emptyDir's included, is over 10 GiB (autopilotPodMaxEphemeralStorage).
+//
+// Its size is the one at which the worker answers one base of each repository within the
+// evaluator's 5-minute askTimeout. The questions are those mergewindow.Needed asked for one base,
+// asked 64 to a request and 4 requests at once, as the evaluator asks them, in gVisor pods whose
+// CPU request equals the limit, each run with a maintenance pass inside the base. In eleven runs
+// at 16 CPU, a worker that held the base one merge before took 99.2 s to 112.2 s for legion's
+// 14,960 questions (four runs), 134.8 s to 172.5 s for the deployment repository's 8,871 (four
+// runs) and 179.4 s to 202.6 s for legion bases of 22,318 and 23,079 (three runs). A new worker
+// took 250.8 s to 273.4 s, 160.4 s to 203.3 s and 402.5 s to 474.8 s on the same sets: one pass
+// for the first two, two passes for the legion bases of 22,318 and 23,079 questions. Memory stays
+// 2 GiB for each CPU.
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 	probe := &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String("/livez"), Port: pulumi.Int(dispatchMergeWindowPort)}}
 	podSecurity := restrictedPodSecurity(dispatchMergeWindowUID)
@@ -46,7 +108,7 @@ func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 		EnableServiceLinks:           pulumi.Bool(false),
 		SecurityContext:              podSecurity,
 		Containers: corev1.ContainerArray{corev1.ContainerArgs{
-			Name: pulumi.String("merge-window"), Image: pulumi.String(image), Resources: sizedResources("2", "4Gi", "1Gi"),
+			Name: pulumi.String("merge-window"), Image: pulumi.String(image), Resources: sizedResources("16", "32Gi", "1Gi"),
 			Ports:         corev1.ContainerPortArray{corev1.ContainerPortArgs{ContainerPort: pulumi.Int(dispatchMergeWindowPort)}},
 			LivenessProbe: probe, ReadinessProbe: probe,
 			VolumeMounts:    corev1.VolumeMountArray{corev1.VolumeMountArgs{Name: pulumi.String("git"), MountPath: pulumi.String(dispatchMergeWindowGitDir)}},

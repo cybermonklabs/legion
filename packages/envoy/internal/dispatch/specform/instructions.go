@@ -15,8 +15,6 @@ import (
 // a description, a sentence of a procedure that describes a program among them, has 25.
 const maxProcedureWords = 20
 
-// instructionQuote is how many words of the second instruction a finding of the rule instructions
-// quotes, as the rule sentence-words quotes the first words of its sentence.
 const instructionQuote = 8
 
 // codeWord starts and ends the word that stands for a span in code font among the words that the
@@ -32,7 +30,6 @@ const codeWord = "\uE000"
 //go:embed instruction-verbs.txt
 var instructionVerbsFile string
 
-// wordSet is a set of words in lower case.
 func wordSet(words ...string) map[string]bool {
 	set := make(map[string]bool, len(words))
 	for _, word := range words {
@@ -42,7 +39,6 @@ func wordSet(words ...string) map[string]bool {
 }
 
 var (
-	// instructionVerbs is each verb of instructionVerbsFile, in its base form and in lower case.
 	instructionVerbs = func() map[string]bool {
 		verbs := map[string]bool{}
 		for line := range strings.Lines(instructionVerbsFile) {
@@ -52,15 +48,11 @@ var (
 		}
 		return verbs
 	}()
-	// conditions open a condition. At the start of a sentence a comma ends it, and the instruction
-	// starts after that comma.
 	conditions = wordSet("if", "when", "after", "before", "once", "unless", "until", "while")
 	// objectStarts start the object of an instruction: an article, a word of quantity, a
 	// possessive, a demonstrative, a pronoun, or a span in code font.
 	objectStarts = wordSet("the", "a", "an", "each", "every", "all", "any", "both", "no", "its", "their",
 		"this", "these", "those", "it", "them", codeWord)
-	// wholePhrases are the object starts that are a whole noun phrase alone: a pronoun, and a span
-	// in code font.
 	wholePhrases = wordSet("it", "them", codeWord)
 	// auxiliaries are the verbs that, after a noun phrase, make it the subject of a clause.
 	auxiliaries = wordSet("is", "are", "was", "were", "has", "have", "had", "does", "do", "did", "can", "could",
@@ -71,10 +63,6 @@ var (
 	joiners = wordSet("and", "or", "then")
 )
 
-// instructionBreaks is a finding of the rule instructions for each sentence of a procedure that
-// gives two instructions (instructionStarts). A span in code font counts as one word of the
-// sentence, where the rules that count words read none. The finding quotes the first words of the
-// second instruction.
 func instructionBreaks(line string) []broken {
 	var found []broken
 	coded, spans := codeAsWords(line)
@@ -118,7 +106,6 @@ func codeAsWords(line string) (string, *strings.Replacer) {
 	return written.String(), strings.NewReplacer(spans...)
 }
 
-// sentenceWords is each word of sentence as wordCore reads it, and whether a comma ends it.
 func sentenceWords(sentence []string) ([]string, []bool) {
 	words := make([]string, len(sentence))
 	commas := make([]bool, len(sentence))
@@ -128,9 +115,6 @@ func sentenceWords(sentence []string) ([]string, []bool) {
 	return words, commas
 }
 
-// instructionStart is where the instruction of a sentence starts: its first word, or the word
-// after the comma that ends a condition at its start (conditions). It is false for a condition
-// that no comma ends, and for a sentence whose words there are no instruction (opensInstruction).
 func instructionStart(words []string, commas []bool) (int, bool) {
 	start := 0
 	if len(words) > 0 && conditions[words[0]] {
@@ -142,9 +126,6 @@ func instructionStart(words []string, commas []bool) (int, bool) {
 	return start, opensInstruction(words, commas, start)
 }
 
-// opensInstruction reports whether an instruction starts at at: a verb of instructionVerbs with
-// no comma after it, then the first word of its object (objectStarts), which is no clause of its
-// own (contactClause). A word that the list does not name is no verb.
 func opensInstruction(words []string, commas []bool, at int) bool {
 	return at+1 < len(words) && instructionVerbs[words[at]] && !commas[at] && objectStarts[words[at+1]] &&
 		!contactClause(words, commas, at)
@@ -167,8 +148,6 @@ func contactClause(words []string, commas []bool, at int) bool {
 	return auxiliaries[next] || inflected(next)
 }
 
-// inflected reports whether word, in lower case and of letters alone, ends in -ed or in an -s that
-// is no part of -ss, -us or -is.
 func inflected(word string) bool {
 	if len(word) < 3 || strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsLetter(r) }) {
 		return false
@@ -205,7 +184,6 @@ func eachInstruction(words []string, commas []bool, visit func(at int) bool) {
 	}
 }
 
-// instructionStarts is where each instruction of a sentence starts (eachInstruction).
 func instructionStarts(words []string, commas []bool) []int {
 	var starts []int
 	eachInstruction(words, commas, func(at int) bool {
@@ -233,9 +211,6 @@ func (s sentence) isInstruction(line string) bool {
 	return ok
 }
 
-// wordCore is word in lower case without the marks that open or close it and the stops and
-// commas after it, and whether a comma ends it. A span in code font is codeWord, as codeAsWords
-// writes it or as a word of the line that opens with "`".
 func wordCore(word string) (string, bool) {
 	word = strings.TrimLeft(word, openingMarks)
 	word = strings.TrimRight(word, closingMarks+".!?:;")

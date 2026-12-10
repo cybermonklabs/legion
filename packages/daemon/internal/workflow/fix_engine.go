@@ -34,10 +34,10 @@ func (e *Engine) takeOwedMerge(ctx context.Context, tx pgx.Tx, pass *fixPass, nu
 }
 
 // reviewBesideFix is ReviewBesideFix of issue as the fact's transaction holds it.
-func (e *Engine) reviewBesideFix(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil || !w.Stored {
-		return "", err
+func (e *Engine) reviewBesideFix(ctx context.Context, tx pgx.Tx, s TaskScope) (string, error) {
+	issue, w := s.issue, s.walk
+	if !w.Stored {
+		return "", nil
 	}
 	step, ok := standingStep(w, issue)
 	if !ok || step.typ != plan.TypeReview || step.place.Kind != record.PlaceStep {
@@ -52,7 +52,7 @@ func (e *Engine) reviewBesideFix(ctx context.Context, tx pgx.Tx, issue record.Is
 		return "", err
 	}
 	if fix.State != record.FixRunning {
-		pr, err := e.store.PullRequest(ctx, tx, issue.Key)
+		pr, err := e.scopePullRequest(ctx, tx, s)
 		if err != nil {
 			return "", err
 		}
@@ -90,5 +90,9 @@ func (e *Engine) ReviewBesideFix(ctx context.Context, tx pgx.Tx, issue string) (
 	if err != nil || recorded == nil {
 		return "", err
 	}
-	return e.reviewBesideFix(ctx, tx, *recorded)
+	s, err := e.standingScope(ctx, tx, *recorded)
+	if err != nil {
+		return "", err
+	}
+	return e.reviewBesideFix(ctx, tx, s)
 }

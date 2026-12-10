@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/credential-requests", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/credential-requests"),
 		Description: "The credential requests waiting on the caller, from the secrets broker: those still pending, newest " +
 			"first, then the expired ones nobody has dismissed, newest first. They are those naming the caller or a " +
 			"group whose last good read lists the caller and is at most two hours old, a shared secret's request that " +

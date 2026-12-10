@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ import (
 // person pasted there, and no fresh key stands in for it. Every other machine proves a fresh key of
 // its own.
 func TestMachineKeyIsTheRolesKey(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	roleKey := testKey(t)
 	writeRoleKey(t, dir, roleKey)
@@ -111,8 +113,8 @@ func getenvOf(env map[string]string) func(string) string {
 	return func(name string) string { return env[name] }
 }
 
-// tradeThumbprint trades once at a stub broker proving key and answers the RFC 7638 thumbprint of
-// the key the trade's DPoP proof embeds.
+// tradeThumbprint trades once at a stub broker proving key, on a transport of the test's own, and
+// answers the RFC 7638 thumbprint of the key the trade's DPoP proof embeds.
 func tradeThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
@@ -121,6 +123,7 @@ func tradeThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	client, err := New(Config{
 		BrokerURL: broker.Address(), Key: key,
 		Subject: &scriptedSource{token: "projected.role.token", tokenType: oauthwire.SubjectTokenTypeKubernetes, describe: "the role's projected token"},
+		HTTP:    &http.Client{Transport: ownTransport(t)},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

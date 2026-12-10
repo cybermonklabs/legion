@@ -46,7 +46,9 @@ import (
 // differently: a merge forward still owed to its role is asked again at a launch later than the one
 // a row of the ask was last delivered at (askAgainAtLaunch), the worker another role's open merge
 // holds is held again (holdSentWorker), and it is given its phase's task again when it holds that
-// phase with no work pending (supervise.HoldsWork, readyWorkerTask).
+// phase with no work pending (supervise.HoldsWork, readyWorkerTask). The ask and the task are the
+// work of the claim that works the role's step (record.WorkerClaim), read once here for both, so
+// the worker on a step is asked and given its task by the claim its row names.
 //
 // The catch-up a start writes in place of a launch (intake.ClaimReady.Paced) is a wake of the
 // architect — it reads its whole context when the catch-up arrives, which is what the per-minute
@@ -69,17 +71,54 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, fact); err != nil {
-		return intake.Result{}, err
-	}
-	if fact.Role != claim.RoleArchitect {
-		if err := e.askAgainAtLaunch(ctx, tx, *issue, fact); err != nil {
+	if fact.Role == claim.RoleArchitect {
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, "", nil); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.holdSentWorker(ctx, tx, *issue, fact.Role); err != nil {
+	} else {
+		// The ready is of the claim of the worker on its step (record.WorkerClaim), read from one
+		// read of the issue's phases rows, which the conflict notice, the ask and the hold, each for
+		// the task its agent holds (agentTask), and the phase's task (readyWorkerTask) each take from
+		// here, so a ready reads the rows once under the fact lock.
+		workers, err := e.workersOf(ctx, tx, *issue)
+		if err != nil {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, fact)
+		// The plan of the run is read once, for the conflict notice's, the ask's and the hold's task
+		// (agentTask) and the scope of the ready's step (scopeOfStepOn).
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		// Two claims of one issue can hold one role (record.WorkerClaim): only the ready of the claim of the worker on
+		// a step of the role (intake.ClaimReady.Claim, the role's own claim where it names none) asks
+		// that step's merge forward again, holds its worker and gives it its phase's task. Of the
+		// role's open steps, the one whose task's row names the ready claim is the ready's step
+		// (readyStepOf), so two tasks whose steps one role works each answer their own claim's ready.
+		ready, err := claimOf(*issue, fact.Role, fact.Claim)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		scope, stepped, works, err := e.readyStepOf(ctx, tx, *issue, stored, fact.Role, ready, workers)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if !works {
+			return intake.Result{}, nil
+		}
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, ready, &workers); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.askAgainAtLaunch(ctx, tx, *issue, stored, fact, ready, &workers); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.holdSentWorker(ctx, tx, *issue, stored, fact.Role, &workers); err != nil {
+			return intake.Result{}, err
+		}
+		if !stepped {
+			return intake.Result{}, nil
+		}
+		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, scope, fact, ready, workers)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
@@ -99,7 +138,10 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if fact.Paced {
 		hold = e.cfg.HoldCatchUp
 	}
-	return intake.Result{}, queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold)
+	if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
 }
 
 // QueueCatchUp is the one composer of an architect's catch-up, which both the ready (claimReady)
@@ -142,7 +184,8 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 //
 // The catch-up is due now. The one the wake pacing holds is the paced ready's alone (claimReady,
 // queueCatchUp): every other caller writes one no pacing holds (CatchUpTheTreesOwed for
-// HandOverKept).
+// HandOverKept). Each writer of a catch-up tells the owner its owed acceptance after it by the
+// ready's one rule (tellOwedAfterCatchUp): claimReady and Engine.CatchUpTheTreesOwed.
 func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64, relaunch string, now time.Time) error {
 	return queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil)
 }
@@ -228,12 +271,14 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // (dispatch://INFRA-714 R7).
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
-// one claim: the issue is recorded and in the workflow, this claim's role works its open phase
-// (OpenRoles: the role of its phase, or the implementer while a fix runs beside its step, which
-// is given the fix's own work either way, as a start of the fix: sendOwedEntry, resumeFix),
-// its tree does not linger, and its phase's own terminating fact has not arrived (PhaseFinished) —
-// a merged root stands in merging for as long as the rest of its tree runs, and its merger must
-// not be handed merging again at every launch. A claim of another project's issue finds no record
+// one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
+// work is this claim's (readyStep) - token, the claim of the worker on the role the ready names
+// (record.WorkerClaim), and workers, the issue's phases rows, which claimReady read once for the
+// ready - its tree does not linger, and its phase's own terminating fact has not arrived
+// (PhaseFinished) —
+// a root whose pull request merged into another issue's branch stands in merging, since that
+// merge moves nothing (record.PullRequest.MergedIntoIssueBase), and its merger must not be handed
+// merging again at every launch. A claim of another project's issue finds no record
 // here, as a claim of an issue nobody records finds none: the daemon's store reads no record of
 // another project (internal/daemon's projectRecords). A claim that holds a task is left alone: it
 // has work, and a second task would be a second prompt for work under way. So is a role a queued
@@ -266,9 +311,9 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // place (supervise's queue).
 //
 // What such a claim is sent is decided by the entry its role's phases row names
-// (record.PhaseRow.Entry), read here as admission reads it for the same decision (admit's
-// owedEntryRoles): the whole row, below the skips above, so a ready this function passes over
-// costs no query and the row the rule is weighed against is the row whose work is sent. A claim
+// (record.PhaseRow.Entry), as admission reads it for the same decision (admit's
+// owedEntryRoles): the whole row, from the ready's one read of the issue's rows (workers), so the
+// row the rule is weighed against is the row whose work is sent. A claim
 // behind that entry — the entry it was given is under the row's and no queued start carries that
 // entry (OwedEntry) — is sent the work of that entry at that entry (sendOwedEntry, unmarked as
 // SendOwedEntry sends it; claimReady holds the worker itself), which is the
@@ -292,15 +337,17 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // its work, so a level claim's resume is no new work and goes at once, while an owed entry's work
 // is work the claim does not have, and its start waits until the issue holds a slot again, as the
 // slot repair's does (admit's resumeSlottedWorkers). The rule is "Admission and the `legion`
-// label" in docs/site/src/content/docs/legion/concepts.md.
-func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimReady) error {
+// label" in docs/site/src/content/docs/legion/concepts.md. scope is the scope of the ready's step
+// (readyStepOf): the open step of the role whose task's row names the ready claim, on that step's
+// task at the phase its step runs as (scopeOfStepOn), on which the step's worker is given its task.
+func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, scope TaskScope, fact intake.ClaimReady, token claim.Token,
+	workers stepWorkers) error {
 	if record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
 	role := fact.Role
-	if !slices.Contains(OpenRoles(issue), role) {
-		return nil
-	}
+	stood := issue.Phase
+	issue = scope.issue
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil || root == nil || root.Lingers() {
 		return err
@@ -309,15 +356,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || finished {
 		return err
 	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return err
-	}
-	token, err := claim.NewToken(project, issue.Key, role)
-	if err != nil {
-		return err
-	}
-	run, err := e.store.RoleRun(ctx, tx, token, issue.Key, role, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, token, issue, role)
 	if err != nil {
 		return err
 	}
@@ -337,31 +376,41 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if queuedRowCovers(run, *root, WorkStanding(issue, role).Phase) {
 		return nil
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, role)
-	if err != nil {
-		return err
-	}
+	row := phaseRowIn(workers.rows, issue, scope.walk, role)
 	if OwedEntry(run, *root, row.Entry) {
-		if err := e.sendOwedEntry(ctx, tx, issue, role, row, startMarks{}); err != nil {
+		if err := e.sendOwedEntry(ctx, tx, scope, role, row, &workers, startMarks{}); err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: a ready worker behind the entry its phases row names is sent that entry's work",
 			"issue", issue.Key, "role", role, "phase", issue.Phase, "entry", row.Entry, "launch", fact.Launch)
 		return nil
 	}
-	if sent, err := e.resumeFix(ctx, tx, issue, role, row, 0, startMarks{resumeTask: true}); sent || err != nil {
-		if sent {
-			e.logOnCommit(ctx, "workflow: a ready worker of the fix beside its issue's step is given the fix's task",
-				"issue", issue.Key, "role", role, "fix", issue.RunningFix, "launch", fact.Launch)
-		}
+	if sent, err := e.resumeFix(ctx, tx, scope, role, row, 0, startMarks{resumeTask: true}); sent || err != nil {
 		return err
 	}
-	resume, err := e.ResumeTask(ctx, tx, issue)
+	// The resume task writes the reports of the steps before from the ready's read of the rows
+	// (standingPart), so the composition reads them no second time.
+	resume, err := e.resumeTaskFrom(ctx, tx, scope, &workers)
 	if err != nil {
 		return err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role,
-		Generation: issue.Generation, Phase: issue.Phase, Task: resume, ResumeTask: true}); err != nil {
+	// A reviewer's task names its round from the ready's read of the rows, as the queue would name
+	// it from a read of its own (queuedRow, ReviewerTask): the phase the issue stands in, as the
+	// record holds it, and the reviewer's row.
+	named := role == claim.RoleReviewer
+	if named {
+		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, row)
+	}
+	worker, err := claimNamed(issue, role, token)
+	if err != nil {
+		return err
+	}
+	// The level claim's resume is enqueued directly (StartOrOwe says why), built by the one builder
+	// of a phase worker's start (startRequest), so it names the plan task of its step, the claim of
+	// its worker, the agent of its step and the generation of its role's start
+	// (record.Issue.GenerationOf) as every other start of the step does; a reviewer's carries its
+	// round named, so the queue adds none (startMarks.roundNamed).
+	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, worker, resume, 0, startMarks{resumeTask: true, roundNamed: named})); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",
@@ -369,9 +418,71 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	return nil
 }
 
+// readyStep is the first open step of issue whose role is role (OpenStepsOf, in task id order),
+// and false where none is: the one each reader of a role's open step that holds no claim of it
+// takes (a ready's step is readyStepOf's, of its own claim). Each running step's worker is given
+// its own, at the phase its step runs as (IssueAtStep), whichever phase the issue stands in.
+func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
+	for _, step := range issue.Running {
+		if issue.TakesWork(step) && step.Role == role {
+			return step, true
+		}
+	}
+	return record.RunningStep{}, false
+}
+
+// readyStepOf is the scope of the ready's step: of issue's open steps whose role is role
+// (OpenStepsOf, in task id order), the first whose task's row names the claim ready
+// (scopeOfStepOn, ScopeWorker over workers' rows), so where two tasks each stand at a step of one
+// role, the ready of each step's claim is that step's own; and whether ready is the worker. stepped
+// says it found such a step. Where role has open steps and no row of theirs names ready, ready is
+// no worker. Where role has no open step, ready is the worker where it is the claim role's row now
+// names (stepWorkers.of), which the ready's conflict notice, ask and hold read there.
+func (e *Engine) readyStepOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, ready claim.Token, workers stepWorkers) (scope TaskScope, stepped, works bool, err error) {
+	if issue.RunningFix > 0 && role == claim.RoleImplementer {
+		fixing, found, err := e.FixWorker(ctx, tx, issue, workers.rows)
+		if err != nil {
+			return TaskScope{}, false, false, err
+		}
+		if found && fixing.Token == ready {
+			return fixing.Scope, true, true, nil
+		}
+	}
+	open := false
+	for _, step := range OpenStepsOf(issue) {
+		if step.Role != role {
+			continue
+		}
+		open = true
+		if scope, err = scopeOfStepOn(issue, stored, step); err != nil {
+			return TaskScope{}, false, false, err
+		}
+		var worker claim.Token
+		if worker, err = ScopeWorker(scope, role, workers.rows); err != nil {
+			return TaskScope{}, false, false, err
+		}
+		if worker == ready {
+			return scope, true, true, nil
+		}
+	}
+	if open {
+		return TaskScope{}, false, false, nil
+	}
+	token, err := workers.of(role)
+	return TaskScope{}, false, err == nil && token == ready, err
+}
+
+// openStepIn is the first step of open whose role is role, and false where none is.
+func openStepIn(open []record.RunningStep, role claim.Role) (record.RunningStep, bool) {
+	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
+		return open[at], true
+	}
+	return record.RunningStep{}, false
+}
+
 // heldLookEnded says whether pending, the task a phase worker's claim holds, is the task of a
 // production check look that no longer holds (record.LookHolds, against issue and its check read
-// in tx): a look that ended, of a check that closed or that a later merge replaced, or of an issue
+// in tx): a look that ended, of a check that closed or of no check at that opening, or of an issue
 // that runs again, which the issue of every ready phase worker does. Such a task is no work of the
 // phase (the HoldsWork rule of dispatch://INFRA-3518): the claim's own send drops it (supervise's
 // look fence), so a worker holding it alone would be sent nothing. A task of no look is never one.
@@ -379,7 +490,7 @@ func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if pending.CheckLook.Look <= 0 {
 		return false, nil
 	}
-	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
+	check, err := e.store.ProductionCheckAt(ctx, tx, issue.Key, pending.CheckLook.OpenedAt)
 	if err != nil {
 		return false, err
 	}

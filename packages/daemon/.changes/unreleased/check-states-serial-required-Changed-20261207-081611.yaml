@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+    Daemon API contract entry `20261207081611` check-states-serial-required: the daemon refuses a
+    tester's new completion of testing whose `test` record carries no `check_states_serial`, such
+    as one written before Dispatch stored it, with `409 CHECK_STATES_SERIAL_REQUIRED`, on every
+    plugin contract, and records nothing. A completion that the release before recorded, sent again
+    naming the same record, answers `409 HANDOFF_ALREADY_RECORDED` by its stored key, whose verdict
+    segment is `pass` or `fail`, before that refusal, and records nothing: at the issue's position
+    now, and, while the tester's row still holds that completion of its claim naming the same
+    record at the same version, at the position that release keyed it at, after its pass moved the
+    issue on or its fail moved it back and raised the pass; an entry fence refusal does not hide that
+    answer. The key is matched whole, so a completion of another generation, run, task or return
+    step is refused as before. The tester writes the test handoff again, Dispatch stores the
+    serial on it, and the completion that follows moves the issue; a serial of 0 is taken. The
+    route reads the test record before it decides `TESTED_HEAD_REQUIRED`. The daemon keeps no
+    serial, rather than 0, on a phase row that holds none (`phases.states_serial` null), and the
+    testing move decides nothing on a tester's row that holds none. A tester on a plugin below
+    contract entry `20261208004537` may name `returnTo` whatever verdict it sends, which the daemon
+    still ignores.
+time: 2026-12-07T08:16:11Z
+custom:
+    Issue: check-states-serial-required

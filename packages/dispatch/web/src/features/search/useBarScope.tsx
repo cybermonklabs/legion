@@ -1,16 +1,19 @@
 import { type KeyboardEvent, type ReactNode, useState } from "react";
 
 import { usePageAddress } from "../../lib/page-address";
-import { borderDefault, textMutedOnSurface, textSecondaryOnSurface } from "../../theme/classes";
+import {
+  borderDefault,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
-import { routeProjectOf, unknownToShell } from "../refs/routes";
+import { documentRouteOf, routeProjectOf, unknownToShell } from "../refs/page-routes";
 import { KeyHints } from "../shell/ShortcutHelp";
 import {
   type BarScopeLevel,
   type BarTargets,
   barTargets,
-  documentRouteOf,
   issueOfPage,
   readSelectedIssues,
   scopeAtCursor,

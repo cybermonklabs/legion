@@ -37,10 +37,7 @@ import (
 // blocks, which the two tests below hold to the headers and internal/textcheck's
 // TestTheWayBackExtractIsTheGuidesWayBackBlock and
 // TestTheArchitectEntryWayBackExtractIsTheGuidesWayBackBlock hold equal to the blocks the guide
-// carries. The split is what takes docs/kubernetes.md out of this job's filter: a declared read
-// applies to every compiled source file of a run, so a test that reads the guide starts the
-// whole daemon Go lane on a documentation-only edit however the run selects it, and only a test
-// that does not read it at all stops doing that.
+// carries.
 //
 // Finding a block in the guide — the fenced block holding the one line only that rollback's
 // block holds, wherever the edits above it move it — is those other tests' job, on the guide
@@ -57,9 +54,7 @@ const (
 	claimHandshakeMigrationFile          = "internal/store/migrations/20261114020537_claim_entry_handshake.up.sql"
 	entryVerbatimMigrationFile           = "internal/store/migrations/20261114061900_phase_entry_verbatim.up.sql"
 	reviewedHeadMigrationFile            = "internal/store/migrations/20261116234034_phase_reviewed_head.up.sql"
-	// wayBackExtract, the copy of the phase entry's block, and architectEntryWayBackExtract, the
-	// copy of contract 146's, are read from this package's own directory, where each file sits
-	// beside the code it is about and needs no declared read of its own.
+	// wayBackExtract and architectEntryWayBackExtract are read from this package's own directory.
 	wayBackExtract               = "upgrade_way_back_extract.txt"
 	architectEntryWayBackExtract = "upgrade_architect_entry_way_back_extract.txt"
 	// wayBackGuideFile is the guide the extracts copy. The failures below name it, so a failing
@@ -362,12 +357,13 @@ func wayBackBlockDifference(header, extract string) string {
 func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) {
 	t.Helper()
 	ctx := context.Background()
-	// A rollback past the phase entry runs, before the phase entry's own block, the way back of
-	// each migration recorded above it that docs/kubernetes.md lists for the rollback, the newest
-	// first: the phase verdict's removal's, which empties phases.verdict and drops
-	// phases.states_serial, so that the roll-forward adds it again at 0; then the reviewed
-	// commit's, which deletes the key this release writes on a reviewer's start row
-	// (`roundNamed`), which the release before decodes strictly and would refuse.
+	// Before the phase entry's own block, run two ways back, newest first. The testing release's
+	// 20261207134405_phase_verdict_gone (docs/rollbacks/20261207134404_check_state_serials.md)
+	// empties tester verdicts, reopens testers who completed while still in testing, and drops
+	// phases.states_serial. The guide's 20261116234034_phase_reviewed_head then strips roundNamed
+	// from queued reviewer starts, which the earlier release decodes strictly. Other ways back,
+	// including 20261207134406_phase_return_to and 20261207134404_check_state_serials, remove
+	// columns or tables these earlier reads don't name.
 	verdictWayBack, err := migrations.WayBack(phaseVerdictGoneVersion)
 	if err != nil {
 		t.Fatalf("read the way back of migration %d: %v", phaseVerdictGoneVersion, err)

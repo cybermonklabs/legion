@@ -20,8 +20,6 @@ func NewPgSessionStore(pool *Pool) *PgSessionStore {
 	return &PgSessionStore{pool: pool}
 }
 
-// EnsureSession creates the initial generation for a newly authenticated login
-// and returns the current generation.
 func (s *PgSessionStore) EnsureSession(ctx context.Context, login string) (int64, error) {
 	if s == nil || s.pool == nil {
 		return 0, errors.New("ensure session: Postgres pool required")

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    A task starts at its first step once the tasks it needs are done.
+    A failed claim of a step's agent, or a stop of a task, holds that one task, and the tasks that need it wait for it, while the other tasks go on; the issue stands held only while no task of it runs.
+    A queued start of a plan task (the start's `planTask`) is replaced in the outbox only by a start of the same plan task, and a queued start that names no plan task by a start of any plan task or of none, so a task's later step replaces the start of its earlier step and the starts of two tasks stand side by side; the way back of migration `20261204000100_task_held`, which `docs/kubernetes.md` holds, takes `planTask` off every queued start.
+    A claim keeps the plan task its start named with its pending task.
+    Migration `20261204000100_task_held` adds the task state `held`, `plan_tasks.hold_reason`, the three columns `plan_tasks.children_wait_start`, `plan_tasks.children_wait_task` and `plan_tasks.children_wait_reason`, and `pending_task_deliveries.plan_task`, and holds the running task of each issue held at the upgrade; `docs/kubernetes.md` holds its way back, and `docs/rollbacks/20261204000100_task_held.md` its entry.
+    While `register_plan` refuses plans of several tasks, none of it changes what an issue of one task does.
+time: 2026-12-03T03:00:02Z
+custom:
+    Issue: INFRA-4113

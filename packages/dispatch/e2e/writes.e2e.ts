@@ -1,3 +1,5 @@
+/** @stack real a failed pin's retry, one comment from a double Submit, and a pin removed from
+ *  Pinned */
 import {
   createComment,
   createIssue,

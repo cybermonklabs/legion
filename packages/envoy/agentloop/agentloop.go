@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"time"
 )
@@ -54,8 +55,9 @@ type Endpoint struct {
 	// azure-anthropic it is called for each attempt, the one retry included, so a caller
 	// may read a key that has been rotated or mint a token scoped to the call. On
 	// azure-anthropic it is called once per model call: the Azure provider's credential
-	// middleware sets the header above this package's HTTP client, and the retry below it
-	// resends the first attempt's token.
+	// middleware sets the header above this package's HTTP client, and a retry after an
+	// outage below it resends the first attempt's token. The resend after a 401 calls it
+	// again on every kind.
 	Token func(context.Context) (string, error)
 }
 
@@ -114,6 +116,18 @@ type Bounds struct {
 	// where the caller set one; so is the call after a reply out of form that the run drops,
 	// which is then the run's last (Request.Final).
 	Calls, OutputTokens int
+}
+
+// Clock is the time a run reads and waits on: its Bounds.Time, the transport's one retry pause,
+// and the reading of a wait an endpoint names. It is the part of the module's clock
+// (internal/clock) a run needs, in the standard library's types alone, so the wall clock, the
+// module's fake (clocktest.Fake) and a caller's own clock outside the module all fit it.
+type Clock interface {
+	Now() time.Time
+	// After is a channel that receives the time once d has passed.
+	After(d time.Duration) <-chan time.Time
+	// WithTimeout is a context that ends with context.DeadlineExceeded once d has passed.
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 // Role is whose turn a message is.
@@ -312,6 +326,15 @@ type Request struct {
 	// Log takes the run's warnings, such as a call whose Final schema could not be put back in
 	// Final's order (doc.go, "The structured reply"). A nil Log logs to slog.Default().
 	Log *slog.Logger
+	// Clock is the time the run's waits run on: Bounds.Time, the one retry's pause, and the
+	// wait a response names, read against Clock's now. The retry also holds its pause to the
+	// run's end on Clock, since a context a clock other than the wall clock made need not
+	// report its deadline (a clocktest.Fake's does not). A nil Clock is the wall clock.
+	Clock Clock
+
+	// base is the transport the run's model calls go out through: http.DefaultTransport where
+	// nil, as every caller outside this package leaves it.
+	base http.RoundTripper
 }
 
 // Usage is what one model call, or a whole run, consumed and what it cost.
@@ -340,6 +363,11 @@ type Step struct {
 	// word for it: stop, length, content-filter, tool-calls, error or other. A reply the
 	// provider cut at its token limit reads length, whatever the provider called it.
 	Finish string
+	// Model is the model id the provider's response says served the call, which can differ
+	// from Model.ID: an Azure deployment, a gateway alias or a provider's own versioned name
+	// answers with the model behind it. A provider whose response names no model leaves the
+	// id the call asked for.
+	Model string
 	// AskedAgain is the sentence the run sent the model, as a user message, after this
 	// step's reply, when Request.Check refused the value the reply held; the next step is
 	// the reply to it. It is empty on every other step, and on every step OnStep is given,

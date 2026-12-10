@@ -232,7 +232,7 @@ func (r *statesRig) toldNobody(what string) {
 func (r *statesRig) noStartIn(at phase.Phase) {
 	r.t.Helper()
 	assertPhase(r.t, r.pool, at)
-	if starts := r.starts(); starts != 0 {
+	if starts := len(superviseRowsOf(r.t, r.pool, "LEGION-208", "start")); starts != 0 {
 		r.t.Fatalf("a failed CI job started %d workers, want none", starts)
 	}
 }

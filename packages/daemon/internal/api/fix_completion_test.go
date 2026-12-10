@@ -209,7 +209,7 @@ func TestAnImplementerCompletionWithAnOldEntryIsRefused(t *testing.T) {
 		"LEGION-208 handed the implementer phase implementing again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
 		"the entry the phase is on is fix 1 of the task, for check unit failed at head " + headSHA,
 		"your turn began before the daemon's task for entry 2 (" + implementingTask(fixEntry) + ") reached this session",
-		staleEntryInstruction,
+		intake.StaleEntryInstruction,
 	} {
 		if !strings.Contains(message, says) {
 			t.Fatalf("the refusal = %q, want it to say %q", message, says)

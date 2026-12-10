@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // liveRepo is the repository every issue a live proof and the idle rig seed is on.
@@ -26,10 +27,12 @@ const liveRepo = "acme/widgets"
 // liveDispatch is workflowConfig's Dispatch stand-in — the calls every boot makes and an empty
 // issue list — grown into the board the daemon reads and writes: it holds each issue's status, parent and
 // labels, and the priorities of an issue a test gives them (prioritize), as Dispatch's own board does,
-// answers the issue reads the daemon makes (the outbox's
+// answers the read of one issue's row the daemon makes (dispatch.Client.IssueRow: the outbox's
 // before a status write, a release's walk up an issue's parent chain, an event's walk up its
-// Dispatch chain to the top) and 404s an issue it does not hold, records every status and message
-// the daemon posted, so a step can read back what the daemon told Dispatch and tell a write that
+// Dispatch chain to the top) and the read of its children for a close (dispatch.Client's
+// IssueChildren) with no child, and Dispatch's /api/v1 detail of an issue, and 404s an issue it
+// does not hold, records every status and message the daemon posted, so a step can read back what
+// the daemon told Dispatch and tell a write that
 // never came from one it cannot see, serves the handoff records a step seeds (handoff), which a
 // phase completion names and the daemon reads back, serves the event log a test seeds of an issue
 // (logEvents) to the daemon's read of it after a cursor, recording each such read (logReads), and
@@ -38,8 +41,11 @@ const liveRepo = "acme/widgets"
 // the record's issue (putExperiment) and the plan of each run (putPlan) from the daemon's own
 // session alone, as Dispatch's routes take them, and refuses a write whose id names another issue's
 // record or plan 409 STEP_OTHER_ISSUE or PLAN_OTHER_ISSUE, as Dispatch's store
-// does, keeping nothing of it. Anything else is a call a live proof does not expect, and fails the
-// test as workflowConfig's stand-in does.
+// does, keeping nothing of it. It keeps no document: the read of close-wait.md's token answers a
+// missing document's 404, an upload of close-wait.md answers the slug Dispatch files it under,
+// keeping nothing (takeCloseWait), and the results read answers an issue with no Verification
+// document, so no check, with or without ?at=. Anything else is a call a live proof does not
+// expect, and fails the test as workflowConfig's stand-in does.
 type liveDispatch struct {
 	t       *testing.T
 	project string
@@ -204,7 +210,9 @@ func liveDispatchLabels(handed bool) []string {
 }
 
 // handoff seeds version 1 of key's handoff record of phase word, written by session, as a worker's
-// `dispatch handoff-write` leaves it, and answers its id for the completion to name.
+// `dispatch handoff-write` leaves it, and answers its id for the completion to name. A test record
+// carries the check states serial Dispatch stores on every test record it takes, 0 here, as for an
+// issue with no state event yet.
 func (b *liveDispatch) handoff(key, word, session string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -212,6 +220,9 @@ func (b *liveDispatch) handoff(key, word, session string) string {
 	b.handoffs[id] = map[string]any{
 		"id": id, "issue_key": key, "phase": word, "version": 1, "created_at": "2026-10-27T00:00:00Z",
 		"author": map[string]any{"kind": "session", "id": session}, "body": "{}",
+	}
+	if word == "test" {
+		b.handoffs[id]["check_states_serial"] = 0
 	}
 	return id
 }
@@ -299,6 +310,9 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if b.approvals.serve(w, req) {
 		return
 	}
+	if serveFixtureRank(b.t, w, req, b.project, b.rankIssue) {
+		return
+	}
 	if servedBootCall(b.t, w, req, b.project) {
 		return
 	}
@@ -319,7 +333,30 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// answered with an issue body the caller would read as an empty field and carry on with. A
 	// broad arm answering a narrow route is worse than no arm at all, which at least fails here.
 	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key:
-		b.showIssue(key, req, w)
+		b.showIssue(key, "NOT_FOUND", req, w)
+	// The read of the issue's row alone, its path and its query exactly, for the reason above: any
+	// other read of /api/v2/issues/{key}, the issue's detail among them, is reported.
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts":
+		b.showIssue(key, dispatch.IssueNotFound, req, w)
+	// The read of the issue's row with its children (dispatch.Client's IssueChildren), its path and
+	// its query exactly, for the same reason.
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts&include=children":
+		b.showIssue(key, dispatch.IssueNotFound, req, w)
+	// The read of the token of an issue's close-wait.md before the close_wait_publish row writes it
+	// (dispatch.Client's ArtifactToken). This board keeps no document, so it answers as Dispatch
+	// answers for a document never written, and the row's write names no token.
+	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts/"+record.CloseWaitDocumentSlug+"/text":
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"code":"`+dispatch.ArtifactNotFound+`","error":"document \"`+record.CloseWaitDocumentSlug+`\" not found by slug"}`)
+	// The read of an issue's checks for its close (dispatch.Client's IssueResults and
+	// IssueResultsAt): this board holds no Verification document, so the issue has no check, as
+	// Dispatch answers for such an issue.
+	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/results":
+		if err := json.NewEncoder(w).Encode(map[string]any{"checks": []any{}, "issue": key, "verification_artifact_id": ""}); err != nil && !clientGone(req, err) {
+			b.t.Errorf("write the Dispatch results of %s: %v", key, err)
+		}
+	case req.Method == http.MethodPost && key != "" && path == "/api/v1/issues/"+key+"/artifacts":
+		b.takeCloseWait(key, req, w)
 	case req.Method == http.MethodPost && strings.HasSuffix(path, "/messages"):
 		b.record(liveDispatchWrite{Issue: key, Body: b.decode(req, w)}, w)
 	case req.Method == http.MethodPatch && key != "" && path == "/api/v1/issues/"+key:
@@ -329,6 +366,13 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		issue.status = write.Status
 		b.issues[key] = issue
 		b.mu.Unlock()
+		// Dispatch's keyed layer names a keyed request's Idempotency-Key back on its answer, and the
+		// daemon's client reads an answer that names no key back as no answer of that request
+		// (dispatch.HTTPClient's requestKeyed): sign_off and close_root send their status write
+		// under a key.
+		if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
+			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
+		}
 		b.record(write, w)
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/handoffs/"):
 		b.showHandoff(strings.TrimPrefix(path, "/api/v1/handoffs/"), req, w)
@@ -353,6 +397,11 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// record whose id is <id>/experiment.
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/") && strings.HasSuffix(path, "/experiment"):
 		b.putExperiment(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), "/experiment"), req, w)
+	// Before the step route's arm too: that arm would make a record whose id is <id>/commit-set,
+	// which counts as one more run of its step, so every later attempt of that step would read one
+	// too high.
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/") && strings.HasSuffix(path, "/commit-set"):
+		b.putCommits(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), "/commit-set"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/"):
 		b.putStep(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/plans/"):
@@ -379,24 +428,51 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	}
 }
 
-// showIssue answers Dispatch's issue read of key from the board, and 404 for an issue it does not
-// hold.
-func (b *liveDispatch) showIssue(key string, req *http.Request, w http.ResponseWriter) {
+// showIssue answers Dispatch's issue read of key from the board, and 404 with the code notFound,
+// the code the read's route answers with, for an issue it does not hold.
+func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, ok := b.issues[key]; !ok {
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"code":"NOT_FOUND","error":"no such issue"}`)
+		_, _ = io.WriteString(w, `{"code":"`+notFound+`","error":"no such issue"}`)
 		return
 	}
-	if err := json.NewEncoder(w).Encode(b.issueBody(key)); err != nil && !clientGone(req, err) {
+	body := b.issueBody(key)
+	// The issue's detail lists the issue's direct children, as its read of the children does
+	// (include=children), which a listing does not carry. This board places no child under an
+	// issue for the close's read.
+	body["children"] = []any{}
+	if err := json.NewEncoder(w).Encode(body); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch issue %s: %v", key, err)
 	}
 }
 
-// issueBody is one issue as Dispatch answers it, the listing's row and the detail read alike, with
-// its three priority keys only where the test gave it priorities (prioritize). The caller holds the
-// lock.
+// takeCloseWait answers the upload of key's close-wait.md (dispatch.Client's
+// UploadArtifactOver) as Dispatch answers a document upload: 201 with the artifact and its slug.
+// The board keeps nothing of it, and an upload of any other document fails the test, as a call a
+// live proof does not expect.
+func (b *liveDispatch) takeCloseWait(key string, req *http.Request, w http.ResponseWriter) {
+	var upload struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&upload); err != nil || upload.Name != record.CloseWaitDocumentName {
+		b.t.Errorf("Dispatch upload of %s = %q (%v), want %s", key, upload.Name, err, record.CloseWaitDocumentName)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+	if err := json.NewEncoder(w).Encode(map[string]any{
+		"artifact": map[string]any{"slug": record.CloseWaitDocumentSlug, "name": record.CloseWaitDocumentName, "kind": "doc", "issue_key": key},
+		"version":  map[string]any{"number": 1},
+	}); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the Dispatch upload of %s: %v", key, err)
+	}
+}
+
+// issueBody is one issue as Dispatch answers it, the listing's row, the row read and the detail
+// read alike, with its three priority keys only where the test gave it priorities (prioritize).
+// The caller holds the lock.
 func (b *liveDispatch) issueBody(key string) map[string]any {
 	issue := b.issues[key]
 	var parent any
@@ -472,6 +548,19 @@ func (b *liveDispatch) putRating(key, id string, req *http.Request, w http.Respo
 // refuses one without the other where its row is queued (record's NewOutboxRow), and its settings
 // refuse a name off the rule at load, so no write of the daemon's carries one.
 func (b *liveDispatch) putExperiment(key, id string, req *http.Request, w http.ResponseWriter) {
+	write, ok := b.daemonWrite(key, "a step record", req, w)
+	if !ok {
+		return
+	}
+	b.writeStep(key, id, write, false, req, w)
+}
+
+// putCommits takes the commits of a run onto the step record id of key, as Dispatch's PUT
+// /api/v1/issues/{key}/steps/{id}/commit-set does: the step write's body and writer, which makes
+// the record where the run's start and end have not landed, on a record of key's (409
+// STEP_OTHER_ISSUE otherwise), each field written once. It does not refuse a commit for its form,
+// as Dispatch does (40 lowercase hexadecimal digits): the daemon names only the heads it records.
+func (b *liveDispatch) putCommits(key, id string, req *http.Request, w http.ResponseWriter) {
 	write, ok := b.daemonWrite(key, "a step record", req, w)
 	if !ok {
 		return
@@ -676,9 +765,12 @@ func (b *liveDispatch) wrote(issue, status string) bool {
 	return false
 }
 
-// issueOfDispatchPath is the issue key in /api/v1/issues/<key>[/...].
+// issueOfDispatchPath is the issue key in /api/v1/issues/<key>[/...] or /api/v2/issues/<key>[/...].
 func issueOfDispatchPath(path string) string {
-	rest := strings.TrimPrefix(path, "/api/v1/issues/")
+	rest, ok := strings.CutPrefix(path, "/api/v1/issues/")
+	if !ok {
+		rest = strings.TrimPrefix(path, "/api/v2/issues/")
+	}
 	key, _, _ := strings.Cut(rest, "/")
 	return key
 }

@@ -99,7 +99,9 @@ func newFixRig(t *testing.T, issues ...fixRigIssue) *fixRig {
 	// reconciles ENVOY_NOTIFICATIONS on it on its first connection, which the daemon consumes.
 	natsURL := testnats.URL(t)
 	checks := githubtest.ServeChecks(t)
-	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: checks})
+	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: checks.URL, env: []string{
+		"DISPATCH_APP_CLIENT_ID=" + checks.App.ClientID, "DISPATCH_APP_PEM_B64=" + checks.App.Key,
+	}})
 	dispatchDB, err := pgxpool.New(ctx, dispatch.database)
 	if err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)

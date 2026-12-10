@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -58,18 +59,23 @@ func answeredBy(holds func(context.Context) bool) *consumerGrantAnswer {
 }
 
 // dispatchListener is a listener of the rig's deployment that connects as the grant hub's dispatch
-// user, on the row's clock and with the rig's takeover seams (depsOn). Its takeover grant's answer
-// is a session delivery of its own, on that user, as main.go wires it.
+// user, on the row's clock and with the rig's takeover seams (depsOn), its own bounds held on a
+// clock of its own that nothing moves (holdDeliveryBounds). Its takeover grant's answer is a session
+// delivery of its own, on that user, as main.go wires it.
 func (rig *crashRig) dispatchListener(dispatchURL string) listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	return *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
+	cfg := *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
+	// Held after depsOn wired the forwarder, so the forward is built again on the held clock
+	// (holdDeliveryBounds) and the forwarder wired with it, as holdHarnessDeliveryBounds does.
+	holdDeliveryBounds(&cfg)
+	return wireTestRoleForwarder(rig.t, cfg)
 }
 
-// refusedProbes is how many reads of a session consumer the server refused the dispatch user.
+// refusedProbes counts the dispatch user's consumer list requests the server refused.
 func refusedProbes(server *testnats.Server) int {
 	refused := 0
 	for line := range strings.SplitSeq(server.Log(), "\n") {
-		if strings.Contains(line, "Publish Violation") && strings.Contains(line, "$JS.API.CONSUMER.INFO."+bus.Stream+".") {
+		if strings.Contains(line, "Publish Violation") && strings.Contains(line, "$JS.API.CONSUMER.LIST."+bus.Stream) {
 			refused++
 		}
 	}
@@ -95,10 +101,8 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 	names := rig.burstRecords("nogrant", records, roles, 10*time.Minute, false)
 	dispatch := rig.dispatchListener(dispatchURL)
 	wire := watchTakeoverWire(t, listenerURL)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
 
-	sweepOnce(ctx, dispatch)
+	sweepOnce(rig.ctx, dispatch)
 	if reads := wire.count(dispatch.client); reads.records != 0 || reads.previous != 0 {
 		t.Fatalf("the sweep of the listener without the grant read %d takeover records and %d previous holders' subjects, want none", reads.records, reads.previous)
 	}
@@ -107,10 +111,10 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 		t.Fatalf("the claim handover of the listener without the grant read %d takeover records and %d previous holders' subjects, want none", reads.records, reads.previous)
 	}
 	if refused := refusedProbes(server); refused == 0 {
-		t.Fatalf("the server refused no session consumer read of the dispatch user, so no row asked it for the grant:\n%s", server.Log())
+		t.Fatalf("the server refused no consumer list of the dispatch user, so no row asked it for the grant:\n%s", server.Log())
 	}
 
-	sweepOnce(ctx, rig.cfg())
+	sweepOnce(rig.ctx, rig.cfg())
 	if reads := wire.count(rig.cfg().client); reads.records < records || reads.previous < records {
 		t.Fatalf("control: the sweep of the listener with the grant read %d takeover records and %d previous holders' subjects, want at least %d of each", reads.records, reads.previous, records)
 	}
@@ -120,7 +124,8 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 // from the pass of the listener whose user holds the session consumers' calls, while the claim's own
 // handover and the sweep of Dispatch's listener, which holds none of them, copy nothing and read no
 // record. The claim here starts no handover of its own (skipClaimHandover), as a claim through
-// Dispatch's listener runs no pass, so the copy is the sweep's.
+// Dispatch's listener runs no pass, so the copy is the sweep's. The holder receives it once,
+// counted up to a marker on its own subject once no handover runs (crashRig.heardThroughHandover).
 func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 	t.Parallel()
 	_, listenerURL, dispatchURL := grantHub(t)
@@ -150,9 +155,8 @@ func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 	requireNoneHeard(t, heard, b, unread...)
 
 	rig.sweep(rig.cfg(), role)
-	if !heard.await(crashWatch, unread...) {
-		t.Fatalf("the new holder never received the message the previous holder did not read; it received %v", heard.all())
-	}
+	heard.awaitEach(t, "the new holder to receive the message the previous holder did not read", unread...)
+	rig.heardThroughHandover(heard, b, role)
 	if n := heard.count(unread[0]); n != 1 {
 		t.Fatalf("the new holder received the unread message %d times, want once", n)
 	}
@@ -169,21 +173,21 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	var clock stateClock
 	delivery := func(url string) *sessionDelivery {
 		t.Helper()
-		client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+		client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
 		t.Cleanup(client.Close)
-		m, err := connectSessionDelivery([]string{url}, 0, client, newListenerDeliveryHarnessOn(t, client).config.logger)
+		m, err := connectSessionDelivery([]string{url}, 0, client, newListenerDeliveryHarnessOn(t, client).config.logger, heldClient(t)...)
 		if err != nil {
 			t.Fatalf("open the session delivery: %v", err)
 		}
 		t.Cleanup(m.close)
+		awaitConsumerDeletesAtEnd(t, m)
 		m.now = clock.Now
 		return m
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	ctx := testwait.Context(t)
 
 	dispatch := delivery(dispatchURL)
 	for range 3 {
@@ -211,7 +215,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	}
 	// The reads go out on the delivery's own connection, so the mark does too.
 	reads := wire.countAfter(func() error { return listener.consumers.Publish(ctx, &natsgo.Msg{Subject: wire.mark}) })
-	if reads.consumers != 1 {
-		t.Fatalf("three asks of the listener user's delivery read %d session consumers, want one: the first answer counts as a call that succeeded", reads.consumers)
+	if reads.consumerLists != 1 || reads.consumers != 0 {
+		t.Fatalf("three asks of the listener user's delivery sent %d consumer lists and %d consumer info reads, want one list and no info: the first answer counts as a call that succeeded", reads.consumerLists, reads.consumers)
 	}
 }

@@ -1,0 +1,151 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "contracts",
+    srcs = [
+        "dedupe.go",
+        "dispatch_frame.go",
+        "dispatch_frame_generated.go",
+        "dispatch_tool_dispatch_answer_generated.go",
+        "dispatch_tool_dispatch_answers_generated.go",
+        "dispatch_tool_dispatch_api_generated.go",
+        "dispatch_tool_dispatch_architecture_source_generated.go",
+        "dispatch_tool_dispatch_architecture_sync_generated.go",
+        "dispatch_tool_dispatch_artifact_generated.go",
+        "dispatch_tool_dispatch_ask_generated.go",
+        "dispatch_tool_dispatch_claim_generated.go",
+        "dispatch_tool_dispatch_comment_generated.go",
+        "dispatch_tool_dispatch_constraint_generated.go",
+        "dispatch_tool_dispatch_constraints_generated.go",
+        "dispatch_tool_dispatch_delete_comment_generated.go",
+        "dispatch_tool_dispatch_delete_message_generated.go",
+        "dispatch_tool_dispatch_delivery_rank_generated.go",
+        "dispatch_tool_dispatch_deploy_generated.go",
+        "dispatch_tool_dispatch_deploys_generated.go",
+        "dispatch_tool_dispatch_doc_edit_generated.go",
+        "dispatch_tool_dispatch_doc_read_generated.go",
+        "dispatch_tool_dispatch_edit_ask_generated.go",
+        "dispatch_tool_dispatch_edit_comment_generated.go",
+        "dispatch_tool_dispatch_edit_message_generated.go",
+        "dispatch_tool_dispatch_finding_generated.go",
+        "dispatch_tool_dispatch_follow_generated.go",
+        "dispatch_tool_dispatch_handoff_read_generated.go",
+        "dispatch_tool_dispatch_handoff_write_generated.go",
+        "dispatch_tool_dispatch_inbox_generated.go",
+        "dispatch_tool_dispatch_issue_generated.go",
+        "dispatch_tool_dispatch_issue_update_generated.go",
+        "dispatch_tool_dispatch_issues_generated.go",
+        "dispatch_tool_dispatch_lens_generated.go",
+        "dispatch_tool_dispatch_lenses_generated.go",
+        "dispatch_tool_dispatch_limits_generated.go",
+        "dispatch_tool_dispatch_message_generated.go",
+        "dispatch_tool_dispatch_open_asks_generated.go",
+        "dispatch_tool_dispatch_plan_approve_generated.go",
+        "dispatch_tool_dispatch_plans_generated.go",
+        "dispatch_tool_dispatch_pointer_generated.go",
+        "dispatch_tool_dispatch_premortem_convert_generated.go",
+        "dispatch_tool_dispatch_priorities_generated.go",
+        "dispatch_tool_dispatch_project_generated.go",
+        "dispatch_tool_dispatch_project_update_generated.go",
+        "dispatch_tool_dispatch_projects_generated.go",
+        "dispatch_tool_dispatch_proposed_generated.go",
+        "dispatch_tool_dispatch_read_generated.go",
+        "dispatch_tool_dispatch_related_generated.go",
+        "dispatch_tool_dispatch_request_approval_generated.go",
+        "dispatch_tool_dispatch_resolve_ask_generated.go",
+        "dispatch_tool_dispatch_resolve_comment_generated.go",
+        "dispatch_tool_dispatch_result_generated.go",
+        "dispatch_tool_dispatch_results_generated.go",
+        "dispatch_tool_dispatch_review_generated.go",
+        "dispatch_tool_dispatch_risk_generated.go",
+        "dispatch_tool_dispatch_search_generated.go",
+        "dispatch_tool_dispatch_send_to_agent_generated.go",
+        "dispatch_tool_dispatch_settle_generated.go",
+        "dispatch_tool_dispatch_spec_form_generated.go",
+        "dispatch_tool_dispatch_spec_source_generated.go",
+        "dispatch_tool_dispatch_state_generated.go",
+        "dispatch_tool_dispatch_steps_generated.go",
+        "dispatch_tool_dispatch_suggest_generated.go",
+        "dispatch_tool_dispatch_unfollow_generated.go",
+        "dispatch_tool_dispatch_whoami_generated.go",
+        "dispatch_tools.go",
+        "dispatch_tools_head_generated.go",
+        "generated.go",
+        "listenerwire.go",
+        "message_envelope.go",
+        "normalize.go",
+        "plan_rating.go",
+        "step_answers.go",
+        "step_place.go",
+        "subject_project.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/contracts",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/id",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
+go_test(
+    name = "contracts_test",
+    srcs = [
+        "ci_observations_test.go",
+        "dedupe_test.go",
+        "dispatch_frame_test.go",
+        "envelope_size_test.go",
+        "export_test.go",
+        "generated_test.go",
+        "golden_test.go",
+        "message_envelope_test.go",
+        "normalize_test.go",
+        "parallel_rule_test.go",
+        "plan_rating_test.go",
+        "push_subject_test.go",
+        "step_answers_test.go",
+        "subject_project_test.go",
+        "verdict_app_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_github_envelopes_all",  # keep
+        "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
+        "//packages/contracts:fixtures/daemon-api/plan-rating-cases.json",  # keep
+        "//packages/contracts:fixtures/dedupe-keys.json",  # keep
+        "//packages/contracts:fixtures/dispatch-frame-verdicts.json",  # keep
+        "//packages/contracts:fixtures/subject-project.json",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_any",  # keep
+    ],
+    embed = [":contracts"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/webhook",
+        "//packages/envoy/testparallel",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "generated.go",
+    ],
+    visibility = [
+        "//packages/daemon/internal/claim:__pkg__",
+    ],
+)
+
+# The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
+# compares with its renders, named in their data: one dispatch_tool_*_generated.go per tool and
+# dispatch_tools_head_generated.go among them.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = glob(["dispatch_tool*_generated.go"]) + [
+        "dispatch_frame_generated.go",
+        "generated.go",
+    ],
+    visibility = ["//packages/contracts:__pkg__"],
+)

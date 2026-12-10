@@ -138,11 +138,12 @@ func reviewReadRuntimeLogging(pool *store.Pool, api string, log *slog.Logger) *w
 // session on, and the claim each of the reviewer's completions carries.
 const captureReviewClaim claim.Token = "legion-capture-capture-1-reviewer"
 
-// seedReviewerSession records the reviewer claim of project's issue with session, under the token
-// the daemon starts the reviewer under (workflow's reviewerToken: claim.NewToken of the project's
-// token), as a registration records it: the session and its transcript. A claim already recorded
-// takes the session given, as a registration writes it on the claim the outbox made with none; an
-// empty session is that claim before any registration.
+// seedReviewerSession records the reviewer claim of project's issue with session, under the
+// reviewer role's own token (claim.NewToken of the project's token), the claim the daemon starts
+// the reviewer under where the reviewer's row runs no step of a plan, as each row here does
+// (workflow's reviewersClaim), as a registration records it: the session and its transcript. A
+// claim already recorded takes the session given, as a registration writes it on the claim the
+// outbox made with none; an empty session is that claim before any registration.
 func seedReviewerSession(t *testing.T, pool *store.Pool, project, issue, session string) {
 	t.Helper()
 	projectToken, err := claim.ProjectToken(project)
@@ -365,7 +366,7 @@ func TestAReviewDecisionDeliveredTwiceActsOnce(t *testing.T) {
 			apply("implementer-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2})
 			passed, id := testedFact(t, pool, "CAPTURE-1", captureHead, true)
 			apply(id, passed)
-			apply("tester-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested", Commit: captureHead, HandoffRecord: "test-2", HandoffVersion: 2})
+			apply("tester-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested", Commit: captureHead, HandoffRecord: "test-2", HandoffVersion: 2, StatesSerial: new(int64(0))})
 			apply("reviewer-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim", Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2})
 			expect("round 2's completion", phase.Reviewing, "", 1)
 			apply("delivery-11-in-round-2", webhook)
@@ -431,7 +432,7 @@ func TestADecidingReviewOutsideARoundDecidesNoLaterRound(t *testing.T) {
 			}
 			passed, id := testedFact(t, pool, "CAPTURE-1", captureHead, true)
 			apply(id, passed)
-			apply("tester", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested", Commit: captureHead, HandoffRecord: "test-1", HandoffVersion: 1})
+			apply("tester", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested", Commit: captureHead, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 			apply("reviewer", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim", Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
 			readCapture(t, w)
 			expect("the reviewer's completion and the next read", phase.Reviewing)
@@ -488,7 +489,7 @@ func TestADecidingReviewBetweenRoundsDecidesNoLaterRound(t *testing.T) {
 			apply("implementer-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2})
 			passed, id := testedFact(t, pool, "CAPTURE-1", captureHead, true)
 			apply(id, passed)
-			apply("tester-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested", Commit: captureHead, HandoffRecord: "test-2", HandoffVersion: 2})
+			apply("tester-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested", Commit: captureHead, HandoffRecord: "test-2", HandoffVersion: 2, StatesSerial: new(int64(0))})
 			apply("reviewer-round-2", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim", Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2})
 			readCapture(t, w)
 			expect("round 2's completion and the next read", phase.Reviewing, "", 1)

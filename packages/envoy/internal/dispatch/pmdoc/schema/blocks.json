@@ -1,5 +1,5 @@
 {
-  "version": 11,
+  "version": 15,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -57,6 +57,7 @@
       "name": "ask",
       "content": "paragraph+ bullet_list?",
       "render": "host",
+      "waits_on_person": true,
       "attributes": {
         "urgency": {
           "kind": "enum",
@@ -91,7 +92,8 @@
         },
         "invalid": {
           "kind": "string",
-          "server": true
+          "server": true,
+          "markdown": false
         },
         "copied_from": {
           "kind": "string",
@@ -100,6 +102,11 @@
         "copied_from_document": {
           "kind": "string",
           "server": true
+        },
+        "shaped": {
+          "kind": "block[]",
+          "since": 12,
+          "creatable_since": 15
         }
       }
     },
@@ -189,10 +196,98 @@
           "kind": "string",
           "since": 6,
           "creatable_since": 7
+        },
+        "ci_repo": {
+          "kind": "string",
+          "since": 14,
+          "creatable_since": 16
         }
       },
       "since": 3,
       "creatable_since": 3
+    },
+    {
+      "name": "decision",
+      "content": "block+",
+      "render": "host",
+      "attributes": {
+        "uncertainty": {
+          "kind": "enum",
+          "choices": ["low", "medium", "high"],
+          "since": 12,
+          "creatable_since": 15
+        },
+        "uncertainty_reason": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 15
+        },
+        "shaped": {
+          "kind": "block[]",
+          "since": 12,
+          "creatable_since": 15
+        },
+        "from_ask": {
+          "kind": "ask",
+          "since": 12,
+          "creatable_since": 15
+        },
+        "replaced": {
+          "kind": "bool",
+          "default": false,
+          "since": 12,
+          "creatable_since": 15
+        },
+        "decided_by": {
+          "kind": "actor",
+          "server": true,
+          "markdown": false,
+          "since": 12,
+          "creatable_since": 15
+        },
+        "kept_by": {
+          "kind": "actor",
+          "server": true,
+          "markdown": false,
+          "since": 12,
+          "creatable_since": 15
+        },
+        "kept_text_sum": {
+          "kind": "string",
+          "server": true,
+          "markdown": false,
+          "since": 12,
+          "creatable_since": 15
+        }
+      },
+      "since": 12,
+      "creatable_since": 15
+    },
+    {
+      "name": "reading",
+      "content": "paragraph+",
+      "render": "host",
+      "attributes": {},
+      "parents": ["decision", "ask"],
+      "since": 12,
+      "creatable_since": 15
+    },
+    {
+      "name": "plan_role",
+      "content": "block+",
+      "render": "host",
+      "attributes": {
+        "type": {
+          "kind": "string",
+          "default": ""
+        },
+        "model": {
+          "kind": "string",
+          "default": ""
+        }
+      },
+      "since": 13,
+      "creatable_since": 16
     }
   ]
 }

@@ -41,6 +41,7 @@ func readRecord(t *testing.T, sessions *session.SessionRegistry, sessionID strin
 // record waits for the wake, and a read that did not answer is neither: the listener sends the
 // message back and decides again.
 func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
+	t.Parallel()
 	sessions := newSessionRegistry(t)
 	// A record with no consumer of its own: the consumer the session's next registration starts
 	// delivers the message, so the record alone decides.
@@ -49,6 +50,7 @@ func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 	}
 	here := &store.Interest{SessionID: "ses_target", MachineID: "test-machine"}
 	elsewhere := &store.Interest{SessionID: "ses_target", MachineID: "other-machine"}
+	stopped := &store.Interest{SessionID: "ses_target", Stopped: true}
 	unanswered := fmt.Errorf("read session ses_unread from the bucket: %w", context.DeadlineExceeded)
 
 	for _, tc := range []struct {
@@ -64,11 +66,14 @@ func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 		{"no record and a row here", here, readRecord(t, sessions, "ses_unknown"), session.AgentNoRecord},
 		{"no record and a row elsewhere", elsewhere, readRecord(t, sessions, "ses_unknown"), session.AgentOwnedElsewhere},
 		{"no record and a row naming no listener", &store.Interest{SessionID: "ses_target"}, readRecord(t, sessions, "ses_unknown"), session.AgentNoRecord},
+		{"a record and a stopped row", stopped, readRecord(t, sessions, "ses_recorded"), session.AgentHasRecord},
+		{"no record and a stopped row", stopped, readRecord(t, sessions, "ses_unknown"), session.AgentNoRecord},
 		{"an unanswered read and no row", nil, unanswered, session.AgentRecordUnread},
 		{"an unanswered read and a row here", here, unanswered, session.AgentRecordUnread},
 		{"an unanswered read and a row elsewhere", elsewhere, unanswered, session.AgentOwnedElsewhere},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if got := session.HandleAgentMessage("test-machine", tc.interest, tc.readErr); got != tc.want {
 				t.Fatalf("HandleAgentMessage(row %+v, read %v) = %d, want %d", tc.interest, tc.readErr, got, tc.want)
 			}
@@ -87,6 +92,7 @@ func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 // message is neither acknowledged as one for a session with a record, nor left to another
 // listener, nor taken as one for a session with no record, which reports a wake.
 func TestHandleAgentMessage_StoredInterestHereWithAnUnansweredRead(t *testing.T) {
+	t.Parallel()
 	interest := &store.Interest{
 		SessionID: "ses_target",
 		Dir:       "/test",

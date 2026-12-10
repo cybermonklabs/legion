@@ -1,36 +1,40 @@
-import type { Table } from "@tanstack/react-table";
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import type { SortingState, Table } from "@tanstack/react-table";
+import {
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import type { IssueSummary } from "../../api/types";
 import { Chip } from "../../components/Chip";
-import { ColumnsMenu } from "../../components/ColumnsMenu";
 import { ControlRow } from "../../components/ControlRow";
-import { DisplayMenu } from "../../components/DisplayMenu";
 import {
   columnFilterChip,
   columnFilterPicks,
   type FilterChip,
-  filterChips,
 } from "../../components/filter-chips";
 import { MultiSelect } from "../../components/MultiSelect";
-import { PanelTrigger } from "../../components/PanelTrigger";
-import { SearchBox } from "../../components/SearchBox";
 import { SelectionBar } from "../../components/SelectionBar";
 import { StepButton } from "../../components/StepButton";
 import { useAddressUpdate } from "../../lib/page-address";
+import { issueStatusScale } from "../../theme/classes";
 import {
   borderDefault,
-  issueStatusScale,
   surfaceBg,
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { issueStatuses, statusLabel } from "./board-model";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
+import { AllInContext } from "./issues-table-columns";
 import {
   defaultView,
+  ISSUE_ROWS_WAIT,
   type Item,
   isDefaultStatus,
   readUrl,
@@ -52,10 +56,11 @@ const SEGMENT = `px-3 ${SEGMENT_TYPE}`;
 const COUNT_SEGMENT = `px-2 ${SEGMENT_TYPE} md:px-3`;
 
 /** How narrow a segment that draws its count alone may be: 24 px, WCAG 2.5.8's least target
- *  width, in place of the 44 px floor `styles.css` gives every button below 1280 px, so the eight
- *  segments of a priority's work fit its 316 px bar at 390 px and none scrolls past its edge. Its
- *  height keeps that floor. Set as an inline style, since the floor stands in no cascade layer
- *  and outranks every utility class; from `md` up each count with its padding is wider anyway. */
+ *  width, in place of the 44 px floor `styles.css` gives buttons below 1280 px where a pointer
+ *  of the device is coarse. The eight segments of a priority's work fit its 316 px bar at
+ *  390 px and none scrolls past its edge. Its height keeps that floor where it applies.
+ *  Set as an inline style, since the floor stands in no cascade layer and outranks every
+ *  utility class; from `md` up each count with its padding is wider anyway. */
 const COUNT_SEGMENT_MIN = 24;
 
 /**
@@ -211,19 +216,27 @@ export function IssueTableStatus({
 type ToolbarPanel = "flags" | "view";
 
 /**
- * The one row the List's controls sit in: the search box, the trigger over the three flags
- * (Needs you, Unread and Unclaimed), the chips of every narrowing that is on - the issues a link
- * names (`only=`), the flags, and every column's filter - **Clear filters** (which the row
- * draws), the columns menu, and the display menu carrying the grouping.
- * A column's filter is set on that column's header, where `ColumnFilter` draws it, and its chip
- * is drawn here as well, so a column the reader hid keeps its narrowing in sight.
+ * The control bar the List's controls sit in (`ControlRow`), handed each control as its props:
+ * the search box, **Filters** over the three flags, with
+ * **Clear filters** beside it, the chips of every narrowing that is on - the issues a link names
+ * (`only=`), the flags, and every column's filter - the columns menu, and the display menu
+ * carrying the grouping. The trigger's panel lists those chips at its top, the column filters
+ * among them. A column's filter is set on that column's header, where `ColumnFilter` draws it,
+ * and its chip is drawn here as well, so a column the reader hid keeps its narrowing in sight.
+ *
+ * Use the short placeholder `Search issues` so it stays legible on a phone or beside
+ * a priority's margin.
  */
 export function IssueTableToolbar({
+  defaultSorting,
   selection,
   stateKey,
   table,
   unclaimedUnchecked,
 }: {
+  /** The sort the table opens with (`useTableView`), which **Clear filters** reads an address
+   *  that names none as; unset is Queue, every table's but one read in pages. */
+  defaultSorting?: SortingState;
   /** The chip of the issues a link names, which the row draws first among its chips. */
   selection?: FilterChip;
   /** The prefix this table's view is written under (`useTableView`), which **Clear filters**
@@ -303,25 +316,30 @@ export function IssueTableToolbar({
     return picks.length === 0 ? [] : [columnFilterChip(column, picks)];
   });
   // Exactly the scope it has always had: the table's own filters and search, and the two flags
-  // the write below takes out of the address.
-  const narrowed = filters.length > 0 || search !== "" || flags.needsYou || flags.unread;
-  const chips = filterChips(
-    [...(selection === undefined ? [] : [selection]), ...flagged, ...columned],
-    "toolbar"
-  );
+  // the write below takes out of the address. It is offered while one of those differs from the
+  // view the table opens with, so the open statuses alone, which it goes back to, offer nothing.
+  const ownFilters =
+    filters.length === 1 && filters[0]?.id === "status" && isDefaultStatus(filters[0].value);
+  const narrowed = !ownFilters || search !== "" || flags.needsYou || flags.unread;
+  const chips: FilterChip[] = [
+    ...(selection === undefined ? [] : [selection]),
+    ...flagged,
+    ...columned,
+  ];
   const clearFilters = () =>
     update((current) => {
       const next = writeUrl(
         current,
         {
-          ...readUrl(current, stateKey),
+          ...readUrl(current, stateKey, defaultSorting),
           // Back to the view the table opens with, not to no filter at all: an empty status pick
           // asks the server for every closed issue in the project.
           filters: defaultView.filters,
           search: "",
           page: 0,
         },
-        stateKey
+        stateKey,
+        defaultSorting
       );
       for (const flag of ["needs-you", "unread"]) next.delete(flag);
       return next;
@@ -330,70 +348,57 @@ export function IssueTableToolbar({
     <>
       <ControlRow
         chips={chips}
-        display={
-          <DisplayMenu
-            label="View"
-            onOpenChange={(open) => setOpenPanel(open ? "view" : undefined)}
-            open={openPanel === "view"}
-            sections={[
-              {
-                id: "group",
-                label: "Group by",
-                onChange: (next) => {
-                  setGrouping(next ? [next] : []);
-                  setExpanded(true);
-                },
-                options: [
-                  { label: "Nothing", value: "" },
-                  ...table
-                    .getAllLeafColumns()
-                    .filter((column) => column.getCanGroup())
-                    .map((column) => ({
-                      label: String(column.columnDef.header),
-                      value: column.id,
-                    })),
-                ],
-                value: grouping[0] ?? "",
+        clear={narrowed ? clearFilters : undefined}
+        columns={{ columns: table.getAllLeafColumns() }}
+        display={{
+          label: "View",
+          onOpenChange: (open) => setOpenPanel(open ? "view" : undefined),
+          open: openPanel === "view",
+          sections: [
+            {
+              id: "group",
+              label: "Group by",
+              onChange: (next) => {
+                setGrouping(next ? [next] : []);
+                setExpanded(true);
               },
-            ]}
-            size="toolbar"
-          />
-        }
-        onClear={narrowed ? clearFilters : undefined}
-        search={
-          <SearchBox
-            className="w-full"
-            label="Search issues"
-            onChange={(value) => setSearch(value)}
-            placeholder="Search issues: key, title, epic, assignee, author, labels"
-            size="toolbar"
-            value={search}
-          />
-        }
-        searchLine
+              options: [
+                { label: "Nothing", value: "" },
+                ...table
+                  .getAllLeafColumns()
+                  .filter((column) => column.getCanGroup())
+                  .map((column) => ({
+                    label: String(column.columnDef.header),
+                    value: column.id,
+                  })),
+              ],
+              value: grouping[0] ?? "",
+            },
+          ],
+        }}
+        search={{
+          label: "Search issues",
+          onChange: (value) => setSearch(value),
+          placeholder: "Search issues",
+          value: search,
+        }}
         size="toolbar"
-        trigger={
-          <PanelTrigger
-            count={flagged.length + columned.length}
-            label="Filters"
-            onOpenChange={(open) => setOpenPanel(open ? "flags" : undefined)}
-            open={openPanel === "flags"}
-            size="toolbar"
-            stacked
-          >
-            {() => (
-              <>
-                <IssueFlagChips size="compact" />
-                <Chip onClick={() => setUnclaimed(!unclaimed)} selected={unclaimed} size="compact">
-                  Unclaimed
-                </Chip>
-              </>
-            )}
-          </PanelTrigger>
-        }
-      >
-        <ColumnsMenu columns={table.getAllLeafColumns()} size="toolbar" />
-      </ControlRow>
+        trigger={{
+          children: () => (
+            <>
+              <IssueFlagChips size="compact" />
+              <Chip onClick={() => setUnclaimed(!unclaimed)} selected={unclaimed} size="compact">
+                Unclaimed
+              </Chip>
+            </>
+          ),
+          count: flagged.length + columned.length,
+          label: "Filters",
+          onOpenChange: (open) => setOpenPanel(open ? "flags" : undefined),
+          open: openPanel === "flags",
+          stacked: true,
+        }}
+      />
       <UnclaimedUnchecked reason={unclaimedUnchecked} />
     </>
   );
@@ -409,7 +414,8 @@ export function IssueTableToolbar({
  * and its steps take the List's compact size, as its control row does.
  *
  * Its groups, in this order: Count ("N selected" and "Select all N matching"), Start next, Move
- * (the epic list and its Move), Epic (Take out of epic, New epic from these) and Clear. A screen
+ * (the epic list and its Move), Epic (Take out of epic, New epic from these) and Clear. "Select
+ * all N matching" and Start next wait for every issue of the listing (`AllInContext`). A screen
  * too narrow for one line moves the last groups that do not fit to the next line whole, so every
  * action stays in sight and nothing scrolls sideways. Below `sm` the bar stands under the header;
  * from `sm` up it stands at the foot of the screen, where the List keeps room for its whole
@@ -417,6 +423,7 @@ export function IssueTableToolbar({
  */
 export function IssueTableSelection({
   barRef,
+  marked,
   returnFocus,
   table,
   epics,
@@ -429,6 +436,9 @@ export function IssueTableSelection({
   /** The bar's own element while it is drawn (`SelectionBar`'s `barRef`), where the List arms the
    *  bar's hand-off for the press that answers a dialog the bar opened (`IssuesTable`). */
   barRef: RefObject<HTMLElement | null>;
+  /** The rows of the selected issues the table draws now (`SelectionBar`'s `marked`), which the
+   *  List reads from TanStack's own row selection. */
+  marked: () => readonly Element[];
   /** Where the focus goes when the bar goes with it (`SelectionBar`), which the List names. */
   returnFocus: () => HTMLElement | null;
   table: Table<Item>;
@@ -442,6 +452,7 @@ export function IssueTableSelection({
   newEpic?: (keys: readonly string[]) => void;
 }): ReactNode {
   const selectedKeys = table.getSelectedRowModel().flatRows.map((row) => row.original.issue.key);
+  const allIn = useContext(AllInContext);
   const leafCount = table.getFilteredRowModel().rows.length;
   const setSelection = table.setRowSelection;
   /** The epic the reader has picked to move the selection into; no write has been sent yet. */
@@ -454,7 +465,7 @@ export function IssueTableSelection({
       barRef={barRef}
       count={selectedKeys.length}
       countAction={
-        selectedKeys.length < leafCount ? (
+        allIn && selectedKeys.length < leafCount ? (
           <StepButton
             ariaDisabled={busy}
             onClick={() => table.toggleAllRowsSelected(true)}
@@ -465,19 +476,20 @@ export function IssueTableSelection({
         ) : undefined
       }
       label="Selected issues"
+      marked={marked}
       returnFocus={returnFocus}
       size="compact"
     >
       {/* A selection the reader cannot see all of — "Select all N matching" — is asked
           about first: Start next writes once per issue. */}
       <StepButton
-        ariaDisabled={busy}
+        ariaDisabled={busy || !allIn}
         onClick={() =>
           startNext(selectedKeys, selectedKeys.length > table.getRowModel().rows.length)
         }
         size="compact"
       >
-        Start next
+        Start next{allIn ? null : ` ${ISSUE_ROWS_WAIT}`}
       </StepButton>
       {/* Two steps, since a Move reparents every selected issue: the list stages an epic and
           Move commits it, so no press or key in the list writes anything. While a press is out

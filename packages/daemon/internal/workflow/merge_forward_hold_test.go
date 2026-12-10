@@ -28,21 +28,21 @@ import (
 // why: the message that tells role to stop writing the workspace while another role merges.
 func heldIn(role claim.Role, at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: role, Step: record.MergeForwardHold, Head: conflictHead, Base: "main", Phase: at,
-		PullRequest: 42, Why: why}
+		Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 }
 
 // withdrawnIn is the implementer's withdrawal of the merge forward of conflictHead onto main, told
 // while the issue stands at at, for why: the message that the merge is no longer its work.
 func withdrawnIn(at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardWithdrawn, Head: conflictHead, Base: "main",
-		Phase: at, PullRequest: 42, Why: why}
+		Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 }
 
 // mergerAsked is the merger's ask of the merge forward of conflictHead onto main in merging, where
 // the merge comes next.
 func mergerAsked() record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: conflictHead, Base: "main",
-		Phase: phase.Merging, PullRequest: 42, Why: record.ConflictMergeNext}
+		Phase: phase.Merging, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictMergeNext}
 }
 
 // approvesConflictHead is the reviewer's approval of conflictHead, a minute before the first read
@@ -99,8 +99,8 @@ func TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk(t *testing.T) {
 		t.Errorf("the landing in testing queued %v, want no landing message or new review", toldWho(got))
 	}
 	result := applyFacts(t, pool, readsAfter(4*time.Minute))("the tester's pass at the replaced head", intake.HandoffComplete{Generation: 1,
-		Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Commit: conflictHead,
-		HandoffRecord: "test-1", HandoffVersion: 1})
+		Issue: "LEGION-208", Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleTester)), Summary: "tested", Commit: conflictHead,
+		HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 	if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {
 		t.Errorf("the tester's pass at %s, the head the merge replaced, was answered %q, want HANDOFF_HEAD_MERGED_FORWARD", conflictHead, code)
 	}
@@ -124,7 +124,7 @@ func TestATesterStartedByTheSignOffWithdrawsTheImplementersAsk(t *testing.T) {
 		t.Fatalf("after the owner's sign-off the issue is in %s, want testing", got)
 	}
 	why := record.ConflictCheckNotGreen
-	want := []record.MergeForwardMessage{implementerAsked(phase.Accepting, why), withdrawnIn(phase.Testing, why)}
+	want := []record.MergeForwardMessage{withChecks(implementerAsked(phase.Accepting, why), "ci"), withdrawnIn(phase.Testing, why)}
 	asked := mergeForwardMessages(t, pool)
 	if !reflect.DeepEqual(asked, want) {
 		t.Errorf("the merge-forward messages are %+v, want %+v: the tester's round withdraws the ask and holds nobody", asked, want)
@@ -153,7 +153,7 @@ func TestAPlannerAfterTheImplementerIsHeldAndFenced(t *testing.T) {
 		t.Fatalf("after the implementer's completion the issue is in %s, want planning", got)
 	}
 	unread := record.ConflictRulesUnread
-	want := []record.MergeForwardMessage{implementerAsked(phase.Implementing, record.ConflictCheckNotGreen),
+	want := []record.MergeForwardMessage{withChecks(implementerAsked(phase.Implementing, record.ConflictCheckNotGreen), "ci"),
 		implementerAsked(phase.Planning, unread), heldIn(claim.RolePlanner, phase.Planning, unread)}
 	asked := mergeForwardMessages(t, pool)
 	if !reflect.DeepEqual(asked, want) {
@@ -165,7 +165,7 @@ func TestAPlannerAfterTheImplementerIsHeldAndFenced(t *testing.T) {
 		t.Errorf("the landing in planning queued %v, want the planner told the new head", got)
 	}
 	planned := func(commit string) intake.HandoffComplete {
-		return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RolePlanner, Claim: "planner-claim", Summary: "planned",
+		return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RolePlanner, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RolePlanner)), Summary: "planned",
 			Commit: commit, HandoffRecord: "plan-" + commit, HandoffVersion: 1}
 	}
 	result := applyFacts(t, pool, readsAfter(4*time.Minute))("the planner at the replaced head", planned(conflictHead))
@@ -200,8 +200,8 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 		started record.MergeForwardMessage
 	}{
 		{name: "the move into reviewing after the tester's completion withdraws the ask", from: phase.Testing,
-			start: intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim",
-				Summary: "tested", Commit: conflictHead, HandoffRecord: "test-1", HandoffVersion: 1},
+			start: intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleTester)),
+				Summary: "tested", Commit: conflictHead, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))},
 			to: phase.Reviewing, started: withdrawnIn(phase.Reviewing, why)},
 		{name: "the reviewer's move back into testing withdraws the ask", from: phase.Reviewing,
 			start: intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Testing, Reason: "the work needs another look"},
@@ -337,15 +337,15 @@ func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	why := record.ConflictRequiresCurrent
 	for _, tc := range []struct {
 		name string
-		send func(ctx context.Context, tx pgx.Tx, e *Engine, issue record.Issue, row record.PhaseRow) error
+		send func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope, row record.PhaseRow) error
 	}{
-		{name: "the silence repair", send: func(ctx context.Context, tx pgx.Tx, e *Engine, issue record.Issue, row record.PhaseRow) error {
-			return e.repairSilence(ctx, tx, issue, issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}}, row,
+		{name: "the silence repair", send: func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope, row record.PhaseRow) error {
+			return e.repairSilence(ctx, tx, s, s.issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}}, row,
 				intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, LastStep: e.now().Add(-2 * time.Hour), Bound: time.Hour},
 				e.now())
 		}},
-		{name: "admission's send of an owed entry", send: func(ctx context.Context, tx pgx.Tx, e *Engine, issue record.Issue, row record.PhaseRow) error {
-			return e.SendOwedEntry(ctx, tx, issue, claim.RoleTester, row)
+		{name: "admission's send of an owed entry", send: func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope, row record.PhaseRow) error {
+			return e.SendOwedEntry(ctx, tx, s, claim.RoleTester, row)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -356,11 +356,15 @@ func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				row, err := engine.phaseRow(ctx, tx, "LEGION-208", claim.RoleTester)
+				row, err := engine.phaseRow(ctx, tx, *issue, claim.RoleTester)
 				if err != nil {
 					return err
 				}
-				return tc.send(ctx, tx, engine, *issue, row)
+				s, err := engine.PromotedScope(ctx, tx, *issue, claim.RoleTester)
+				if err != nil {
+					return err
+				}
+				return tc.send(ctx, tx, engine, s, row)
 			})
 			want := []record.MergeForwardMessage{implementerAsked(phase.Testing, why), heldIn(claim.RoleTester, phase.Testing, why),
 				heldIn(claim.RoleTester, phase.Testing, why)}
@@ -399,7 +403,7 @@ func TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) 
 	}
 
 	result := applyFacts(t, pool, readsAfter(7*time.Minute))("the planner at the first replaced head", intake.HandoffComplete{Generation: 1,
-		Issue: "LEGION-208", Role: claim.RolePlanner, Claim: "planner-claim", Summary: "planned", Commit: conflictHead,
+		Issue: "LEGION-208", Role: claim.RolePlanner, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RolePlanner)), Summary: "planned", Commit: conflictHead,
 		HandoffRecord: "plan-1", HandoffVersion: 1})
 	if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {
 		t.Fatalf("the planner's completion at %s was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD", conflictHead, code, result.Refusal)
@@ -509,7 +513,7 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 	sent("the sign-off", phase.Retro)
 
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: conflictHead})
+		Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer)), Summary: "retro done", Commit: conflictHead})
 	want = append(want, heldIn(claim.RoleMerger, phase.Merging, why))
 	sent("the retro's completion", phase.Merging)
 

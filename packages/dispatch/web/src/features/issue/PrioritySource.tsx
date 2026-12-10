@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { usePageWords } from "../../components/tooltips";
-import { pageInkText, pageQuietText, textMutedOnSurface } from "../../theme/classes";
+import { pageInkText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReferenceLink } from "../refs/ReferenceLink";
 import { buildDispatchReference } from "../refs/routes";
 

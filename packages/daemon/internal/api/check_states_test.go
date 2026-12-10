@@ -2,12 +2,12 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -51,10 +51,7 @@ func statesEngine(h *harness) *workflow.Engine {
 // completion names, on acme/widgets where issue has no pull request.
 func testedAs(t *testing.T, h *harness, issue, head string, passes bool) {
 	t.Helper()
-	fact, id := checkstatetest.Tested(t, h.store.Pool(), issue, "acme/widgets", head, passes)
-	if result, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", id, fact, statesEngine(h)); err != nil || result.Refusal != nil {
-		t.Fatalf("apply the state event %s: %+v, %v", id, result.Refusal, err)
-	}
+	checkstatetest.ApplyTested(t, h.store.Pool(), issue, "acme/widgets", head, passes, statesEngine(h))
 }
 
 // passOf is check's state yes from roles, at a head whose set is checks.
@@ -68,41 +65,218 @@ func passOf(check string, checks []string, roles ...string) intake.DispatchCheck
 func (c liveClaim) writeTestHandoff(version int, serial int64) string {
 	id := c.writeHandoff("test", version)
 	handoff := c.h.handoffs.handoffs[id]
-	handoff.CheckStatesSerial = serial
+	handoff.CheckStatesSerial = new(serial)
 	c.h.handoffs.handoffs[id] = handoff
 	return id
 }
 
-// A tester's completion keeps the route's pass/fail shape, but carries the test record's check
-// states serial into the fact. Either verdict must preserve that serial and the tested head.
+// writeUnserialedTestHandoff is c writing version of its issue's test handoff under its own
+// session to a Dispatch that stored no check states serial on it, as a Dispatch before the release
+// that stores one did, and returns its id.
+func (c liveClaim) writeUnserialedTestHandoff(version int) string {
+	id := c.writeHandoff("test", version)
+	handoff := c.h.handoffs.handoffs[id]
+	handoff.CheckStatesSerial = nil
+	c.h.handoffs.handoffs[id] = handoff
+	return id
+}
+
+// serialIs says whether serial is held and is want.
+func serialIs(serial *int64, want int64) bool {
+	return serial != nil && *serial == want
+}
+
+// A tester's completion carries the test record's check state serial and tested head.
 func TestATestersCompletionCarriesItsRecordsCheckStatesSerial(t *testing.T) {
-	for _, verdict := range []string{"pass", "fail"} {
-		t.Run(verdict, func(t *testing.T) {
-			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-			seedIssueAt(t, h, "LEGION-208", phase.Testing)
-			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Testing)
+	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	written := tester.writeTestHandoff(1, 5)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "Every check ran.",
+		Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
+	if fact := lastCompletion(t, facts); fact.Role != claim.RoleTester || fact.HandoffRecord != written || !serialIs(fact.StatesSerial, 5) || fact.Commit != headSHA {
+		t.Fatalf("the completion = %+v, want the tester's naming %s at %s with the record's serial 5", fact, written, headSHA)
+	}
+}
+
+// A tester must complete testing at the head it tested, even on a contract that still sent
+// verdicts. Refusing the headless completion leaves the tester's row and the completion's fact
+// key untouched, so the same call with the head can still be taken.
+func TestATestersCompletionNamingNoHeadIsRefused(t *testing.T) {
+	const issue = "LEGION-208"
+	for _, tc := range []struct {
+		name   string
+		legacy bool
+	}{
+		{name: "current contract"},
+		{name: "previous contract", legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := &factRecorder{}
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, facts)
+			seedIssueAt(t, h, issue, phase.Testing)
+			seedEntry(t, h, issue, claim.RoleTester, 1)
+			tester := newLiveClaim(t, h, issue, claim.RoleTester)
 			written := tester.writeTestHandoff(1, 5)
-			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "Every check ran.", Verdict: verdict,
-				Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
-			if fact := lastCompletion(t, facts); fact.Role != claim.RoleTester || fact.HandoffRecord != written || fact.StatesSerial != 5 || fact.Commit != headSHA {
-				t.Fatalf("the completion = %+v, want the tester's naming %s at %s with the record's serial 5", fact, written, headSHA)
+			req := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "Every check ran.",
+				HandoffID: written, HandoffVersion: 1}
+			if tc.legacy {
+				h.makeStale(t, tester.token, tester.session, tester.secret, entryNumber(testingCompletionContract)-1)
+				req.Verdict = "pass"
+			}
+			before := phaseRowOf(t, h, issue, claim.RoleTester)
+			if before == nil || before.Completed() {
+				t.Fatalf("the tester's row before the completion = %+v, want an open entry", before)
+			}
+
+			message := refused(t, h.complete(req), http.StatusBadRequest, "TESTED_HEAD_REQUIRED")
+			if !strings.Contains(message, "dispatch handoff-write --issue "+issue+" --phase test --body-file <file>") {
+				t.Fatalf("the refusal = %q, want the command that writes the test handoff", message)
+			}
+			if got := facts.recorded(); len(got) != 0 {
+				t.Fatalf("facts after the refusal = %#v, want none", got)
+			}
+			if after := phaseRowOf(t, h, issue, claim.RoleTester); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the tester's row after the refusal = %+v, want it unchanged: %+v", after, before)
+			}
+
+			req.Commit = headSHA
+			completion(t, h.complete(req))
+			if fact := lastCompletion(t, facts); fact.Issue != issue || fact.Role != claim.RoleTester || fact.Commit != headSHA || fact.HandoffRecord != written {
+				t.Fatalf("the completion = %+v, want the tester's naming %s at %s", fact, written, headSHA)
+			}
+			if row := phaseRowOf(t, h, issue, claim.RoleTester); row == nil || !row.Completed() || row.HandoffCommit != headSHA || row.HandoffRecord != written {
+				t.Fatalf("the tester's row = %+v, want it completed with handoff %s at %s", row, written, headSHA)
 			}
 		})
 	}
 }
 
-// A completion waits for its record's check states serial even when the held check already has a
-// result. Once that serial arrives, the state decides the move against the completion's verdict.
-func TestATestersVerdictDoesNotDecideItsMove(t *testing.T) {
+// A tester's completion whose test record carries no check states serial, as one written before
+// Dispatch stored the serial does, is refused 409 CHECK_STATES_SERIAL_REQUIRED on either contract
+// and records nothing: no fact, no key, no change to the tester's row, and the issue stays in
+// testing. The route reads the record before it decides the tested head, so a completion that
+// names no commit either is refused for its serial. The tester writes its test handoff again,
+// which Dispatch stores a serial on, 0 here, for an issue with no state event when it was written,
+// and the completion naming it is taken with that serial and moves the issue by the states.
+func TestATestersCompletionWhoseRecordCarriesNoSerialIsRefused(t *testing.T) {
+	const issue = "LEGION-208"
 	for _, tc := range []struct {
+		name    string
+		legacy  bool
+		commit  string
 		verdict string
-		state   string
-		want    phase.Phase
 	}{
-		{"pass", "no", phase.Implementing},
-		{"fail", "yes", phase.Reviewing},
+		{name: "current contract", commit: headSHA},
+		{name: "current contract naming no commit"},
+		{name: "previous contract", legacy: true, commit: headSHA, verdict: "pass"},
 	} {
-		t.Run(tc.verdict, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := &factRecorder{}
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, facts)
+			seedIssueAt(t, h, issue, phase.Testing)
+			seedPullRequest(t, h, issue, headSHA)
+			seedEntry(t, h, issue, claim.RoleTester, 1)
+			tester := newLiveClaim(t, h, issue, claim.RoleTester)
+			written := tester.writeUnserialedTestHandoff(1)
+			if tc.legacy {
+				h.makeStale(t, tester.token, tester.session, tester.secret, entryNumber(testingCompletionContract)-1)
+			}
+			before := phaseRowOf(t, h, issue, claim.RoleTester)
+			if before == nil || before.Completed() {
+				t.Fatalf("the tester's row before the completion = %+v, want an open entry", before)
+			}
+
+			message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "Every check ran.",
+				Verdict: tc.verdict, Commit: tc.commit, HandoffID: written, HandoffVersion: 1}), http.StatusConflict, "CHECK_STATES_SERIAL_REQUIRED")
+			for _, want := range []string{"carries no check states serial", "dispatch handoff-write --issue " + issue + " --phase test --body-file <file>", "nothing was recorded"} {
+				if !strings.Contains(message, want) {
+					t.Fatalf("the refusal = %q, want it to say %q", message, want)
+				}
+			}
+			if got := facts.recorded(); len(got) != 0 {
+				t.Fatalf("facts after the refusal = %#v, want none", got)
+			}
+			if keys := completionKeys(t, h, issue); len(keys) != 0 {
+				t.Fatalf("the completion keys after the refusal = %q, want none", keys)
+			}
+			if after := phaseRowOf(t, h, issue, claim.RoleTester); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the tester's row after the refusal = %+v, want it unchanged: %+v", after, before)
+			}
+			assertIssuePhase(t, h, phase.Testing)
+
+			again := tester.writeTestHandoff(2, 0)
+			testedAs(t, h, issue, headSHA, true)
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "Every check ran.",
+				Verdict: tc.verdict, Commit: headSHA, HandoffID: again, HandoffVersion: 2}))
+			if fact := lastCompletion(t, facts); fact.HandoffRecord != again || !serialIs(fact.StatesSerial, 0) {
+				t.Fatalf("the completion = %+v, want the tester's naming %s with the record's serial 0", fact, again)
+			}
+			assertIssuePhase(t, h, phase.Reviewing)
+		})
+	}
+}
+
+// When the issue has already left testing, a tester's completion whose test record names no head
+// (as packages/pi-shared/src/handoff-record.ts sends for a left phase) must reach the engine's
+// left-phase handling rather than being refused 400 TESTED_HEAD_REQUIRED with instructions to
+// write a new test handoff and complete again.
+func TestATestersCompletionOfALeftPhaseWithoutACommitIsNotRefusedTestedHeadRequired(t *testing.T) {
+	const issue = "LEGION-208"
+
+	t.Run("its completion of testing taken, the issue in reviewing", func(t *testing.T) {
+		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+		seedIssueAt(t, h, issue, phase.Testing)
+		seedPullRequest(t, h, issue, headSHA)
+		tester := newLiveClaim(t, h, issue, claim.RoleTester)
+		testedAs(t, h, issue, headSHA, true)
+		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass",
+			Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+		assertIssuePhase(t, h, phase.Reviewing)
+
+		written := tester.writeHandoff("test", 2)
+		refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "late note",
+			HandoffID: written, HandoffVersion: 2}), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+		assertIssuePhase(t, h, phase.Reviewing)
+	})
+
+	t.Run("the issue held from testing", func(t *testing.T) {
+		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+		seedIssueAt(t, h, issue, phase.Testing)
+		seedPullRequest(t, h, issue, headSHA)
+		tester := newLiveClaim(t, h, issue, claim.RoleTester)
+		holdFrom(t, h, issue, phase.Testing)
+		assertIssuePhase(t, h, phase.Held)
+
+		written := tester.writeHandoff("test", 1)
+		refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "late note",
+			HandoffID: written, HandoffVersion: 1}), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+		assertIssuePhase(t, h, phase.Held)
+	})
+
+	t.Run("unreported testing step after issue moved to implementing", func(t *testing.T) {
+		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+		seedIssueAt(t, h, issue, phase.Implementing)
+		seedEntry(t, h, issue, claim.RoleTester, 1)
+		tester := newLiveClaim(t, h, issue, claim.RoleTester)
+		written := tester.writeHandoff("test", 1)
+		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "late report",
+			HandoffID: written, HandoffVersion: 1}))
+		assertIssuePhase(t, h, phase.Implementing)
+	})
+}
+
+// A completion waits for its record's check states serial even when the held check already has a
+// result. Once that serial arrives, the state decides the move.
+func TestATestersMoveFollowsTheStatesOfItsCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		state string
+		want  phase.Phase
+	}{
+		{"no", phase.Implementing},
+		{"yes", phase.Reviewing},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
 			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 			seedIssueAt(t, h, "LEGION-208", phase.Testing)
 			seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -110,10 +284,10 @@ func TestATestersVerdictDoesNotDecideItsMove(t *testing.T) {
 			state := intake.DispatchCheckState{Check: "k1", State: tc.state, Roles: []string{"tester"}, Checks: []string{"k1"}}
 			applyStates(t, h, "LEGION-208", "acme/widgets", headSHA, 1, state)
 			written := tester.writeTestHandoff(1, 2)
-			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "Every check ran.", Verdict: tc.verdict,
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "Every check ran.",
 				Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
 			assertIssuePhase(t, h, phase.Testing)
-			if row := phaseRowOf(t, h, "LEGION-208", claim.RoleTester); row == nil || row.HandoffRecord != written || row.StatesSerial != 2 {
+			if row := phaseRowOf(t, h, "LEGION-208", claim.RoleTester); row == nil || row.HandoffRecord != written || !serialIs(row.StatesSerial, 2) {
 				t.Fatalf("the tester's row = %+v, want its completion naming %s at serial 2", row, written)
 			}
 			applyStates(t, h, "LEGION-208", "acme/widgets", headSHA, 2, state)
@@ -149,8 +323,13 @@ func (d *dispatchWire) RoundTrip(request *http.Request) (*http.Response, error) 
 		if !held {
 			answer = map[string]string{"code": "HANDOFF_NOT_FOUND", "error": "handoff record " + id + " not found"}
 		} else {
-			status, answer = http.StatusOK, map[string]any{"id": handoff.ID, "issue_key": handoff.IssueKey, "phase": handoff.Phase, "version": handoff.Version,
-				"author": map[string]string{"kind": handoff.Author.Kind, "id": handoff.Author.ID}, "check_states_serial": handoff.CheckStatesSerial}
+			record := map[string]any{"id": handoff.ID, "issue_key": handoff.IssueKey, "phase": handoff.Phase, "version": handoff.Version,
+				"author": map[string]string{"kind": handoff.Author.Kind, "id": handoff.Author.ID}}
+			// Dispatch answers the member only on a record that stores a serial.
+			if handoff.CheckStatesSerial != nil {
+				record["check_states_serial"] = *handoff.CheckStatesSerial
+			}
+			status, answer = http.StatusOK, record
 		}
 	}
 	body, err := json.Marshal(answer)
@@ -207,7 +386,7 @@ func TestTheTesterMoveReadsNothingOfDispatchButTheHandoff(t *testing.T) {
 	written := tester.writeTestHandoff(1, 1)
 	grant := tester.grant(t)
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "Every check passes.", Verdict: "pass", Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "Every check passes.", Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
 	if at, _, _ := handoffRecord(t, h, "LEGION-208"); at != phase.Testing {
 		t.Fatalf("after the completion LEGION-208 is in %s, want testing: no state of k2 is held", at)
 	}

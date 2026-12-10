@@ -36,7 +36,7 @@ func TestAStepsCompletionWithNoCheckCompletesTheStep(t *testing.T) {
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
 	c := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	takeTask(t, h, c.token, "outbox:testing-1", "test it", 1, 1)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass", Verdict: "pass",
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass",
 		Commit: headSHA, HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1}))
 	lastCompletion(t, facts)
 }
@@ -72,6 +72,144 @@ func TestADoneIssuesLookReportThatNamesNoCheckIsRefused(t *testing.T) {
 	assertNoNamedFact(t, h, facts)
 }
 
+func TestAVerifyingIssuesUnnamedLookReportAsksForItsCheckOpening(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	const key = "LEGION-208"
+	seedIssueAt(t, h, key, phase.Verifying)
+	seedCheck(t, h, key, claim.RoleTester, false, false)
+	c := newCheckLookClaim(t, h, key, claim.RoleTester, 2)
+	// The plugin prepares a phase completion from the tester's handoff record when the
+	// call omits the opening. Its commit must not bypass the unnamed-look refusal.
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "production passes", Verdict: "pass",
+		Commit: headSHA, HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1}),
+		http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
+	if !strings.Contains(message, "serves a look of "+key+"'s production check") ||
+		!strings.Contains(message, "checkOpenedAt") || strings.Contains(message, "no phase of it is open") {
+		t.Fatalf("refusal = %q, want it to say the claim serves a look and ask for checkOpenedAt", message)
+	}
+	assertNoNamedFact(t, h, facts)
+}
+
+func TestAMergerCanCompleteItsMergeWhileTheIssueIsVerifying(t *testing.T) {
+	h, handlers, _ := statusHarness(t)
+	merger := newLiveClaim(t, h, statusRoot, claim.RoleMerger)
+	mergedWithItsMergerAtWork(t, h, handlers, merger.token)
+	takeTask(t, h, merger.token, "outbox:merge-1", "Merge pull request #42.", 1, 1)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}))
+	var owed bool
+	if err := h.store.Pool().QueryRow(t.Context(), `select merger_completion_owed from issues where key = $1`, statusRoot).Scan(&owed); err != nil || owed {
+		t.Fatalf("merger completion owed after reporting = %t, %v; want false", owed, err)
+	}
+}
+
+// A merger whose claim has served no run may finish the merge while its merging task is still
+// unread and the issue is already in verifying. The held task backs that merge's completion, so
+// it clears what the issue owes, and still backs a retry after the mark is cleared: the retry
+// reaches the recorded completion's key instead of being refused as a completion of no run.
+func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *testing.T) {
+	h, handlers, _ := statusHarness(t)
+	merger := untaskedClaim(t, h, statusRoot, claim.RoleMerger)
+	mergedWithItsMergerAtWork(t, h, handlers, merger.token)
+	holdingTask(t, h, merger, supervise.RequestDeliver{
+		ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1})
+
+	request := HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}
+	completion(t, h.complete(request))
+	if stored := readIssue(t, h, statusRoot); stored == nil || stored.MergerCompletionOwed {
+		t.Fatalf("the record of %s after reporting = %+v, want it to owe no merger completion", statusRoot, stored)
+	}
+	request.GrantID = merger.grant(t)
+	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+}
+
+// The merger's held-task exception takes only its own unread merging task, of the issue's current
+// generation and of the entry its row stands on, and only while the issue is in verifying. A
+// merger's held merging task of another entry is refused naming both entries. A task of another
+// generation, a task of another phase, another role's claim holding the merging task, and the
+// merger's own merging task while the issue is in implementing, after a move back, are each
+// refused HANDOFF_NO_RUN with their case's reason. None records a completion or clears what the
+// issue still owes its merger.
+func TestACompletionInVerifyingOrImplementingFromAHeldTaskThatBacksNoneIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		role        claim.Role
+		mergerEntry int64
+		at          phase.Phase // the issue's phase at the completion; zero leaves it in verifying
+		task        supervise.RequestDeliver
+		says        []string
+	}{
+		{
+			name: "a merging task of another entry", role: claim.RoleMerger, mergerEntry: 2,
+			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1},
+			says: []string{"the task this claim holds (outbox:merge-1) is entry 1 of the merging phase, and the merger's row of LEGION-208 stands on entry 2"},
+		},
+		{
+			name: "a merging task of another generation", role: claim.RoleMerger, mergerEntry: 1,
+			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 2, Phase: phase.Merging, Entry: 1},
+			says: []string{"the task this claim holds (outbox:merge-1) is generation 2's, and LEGION-208 is on generation 1"},
+		},
+		{
+			name: "an implementing task", role: claim.RoleImplementer, mergerEntry: 1,
+			task: supervise.RequestDeliver{ID: "outbox:implement-1", Task: "Implement the change.", Generation: 1, Phase: phase.Implementing, Entry: 1},
+			says: []string{"the task this claim holds (outbox:implement-1) is the implementing phase's, and LEGION-208 is in verifying"},
+		},
+		{
+			name: "a merger holding a task of another phase", role: claim.RoleMerger, mergerEntry: 1,
+			task: supervise.RequestDeliver{ID: "outbox:implement-2", Task: "Implement the change.", Generation: 1, Phase: phase.Implementing, Entry: 2},
+			says: []string{"the task this claim holds (outbox:implement-2) is the implementing phase's, and LEGION-208 is in verifying"},
+		},
+		{
+			name: "a reviewer holding the merging task", role: claim.RoleReviewer, mergerEntry: 1,
+			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1},
+			says: []string{"the task this claim holds (outbox:merge-1) is the merging phase's, and LEGION-208 is in verifying"},
+		},
+		{
+			name: "a merger holding its merge task while the issue is in implementing", role: claim.RoleMerger, mergerEntry: 1, at: phase.Implementing,
+			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1},
+			says: []string{"the task this claim holds (outbox:merge-1) is the merging phase's, and LEGION-208 is in implementing"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, handlers, _ := statusHarness(t)
+			var merger, worker liveClaim
+			if tc.role == claim.RoleMerger {
+				merger = untaskedClaim(t, h, statusRoot, claim.RoleMerger)
+				worker = merger
+			} else {
+				merger = newLiveClaim(t, h, statusRoot, claim.RoleMerger)
+				worker = untaskedClaim(t, h, statusRoot, tc.role)
+			}
+			mergedWithItsMergerAtWork(t, h, handlers, merger.token)
+			if tc.mergerEntry != 1 {
+				if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: statusRoot, Role: claim.RoleMerger, Claim: merger.token,
+						EntryTask: "Merge pull request #42.", Entry: tc.mergerEntry})
+				}); err != nil {
+					t.Fatalf("raise the merger's entry: %v", err)
+				}
+			}
+			if tc.at != "" {
+				acceptPhase(t, h, statusRoot, tc.at)
+			}
+			holdingTask(t, h, worker, tc.task)
+
+			message := refused(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "the work is done", Commit: defectHead}),
+				http.StatusConflict, "HANDOFF_NO_RUN")
+			for _, want := range append(tc.says, "nothing was recorded") {
+				if !strings.Contains(message, want) {
+					t.Fatalf("the refusal = %q, want it to say %q", message, want)
+				}
+			}
+			if stored := readIssue(t, h, statusRoot); stored == nil || !stored.MergerCompletionOwed {
+				t.Fatalf("the record of %s after the refusal = %+v, want it still to owe the merger's completion", statusRoot, stored)
+			}
+			if stored := recordedCompletions(t, h, tc.role); stored != 0 {
+				t.Fatalf("the refused completion was recorded as processed %d times, want none", stored)
+			}
+		})
+	}
+}
+
 func assertNoNamedFact(t *testing.T, h *harness, facts *factRecorder) {
 	t.Helper()
 	if got := facts.recorded(); len(got) != 0 {
@@ -93,7 +231,7 @@ func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
 			takeTask(t, h, c.token, "outbox:testing-1", "test it", 1, 1)
 			m, _ := h.supervisor.Machine(c.token)
 			step := func() {
-				completion(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass", Verdict: "pass",
+				completion(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass",
 					Commit: headSHA, HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1}))
 				lastCompletion(t, facts)
 			}
@@ -266,7 +404,7 @@ func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	req := HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass", Verdict: "pass", Commit: headSHA}
+	req := HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass", Commit: headSHA}
 	if hasRecord {
 		req.HandoffID, req.HandoffVersion = c.writeHandoff("test", 1), 1
 	}

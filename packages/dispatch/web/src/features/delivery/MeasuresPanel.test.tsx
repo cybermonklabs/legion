@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import type { DeliveryDailyPoint, DeliveryMeasuresResponse } from "../../api/types";
-import { borderDefault } from "../../theme/classes";
+import { borderDefault } from "../../theme/shell-classes";
 import { MeasuresPanel } from "./MeasuresPanel";
 
 afterEach(cleanup);
@@ -164,6 +164,22 @@ test("the panel shows the six KPI cards, each with its badge, number and target"
   expect(link).toHaveAttribute("href", "/issues/ACME-103");
   expect(link).toHaveAttribute("title", "Production deploy gate flakes");
   expect(p0.getByText(/^no claim or route, as of /)).toBeDefined();
+});
+
+test("the panel shows lead-time median and p90 in minutes and hours", () => {
+  renderPanel({
+    ...fixtureMeasures,
+    measures: {
+      ...fixtureMeasures.measures,
+      lead_time: {
+        ...fixtureMeasures.measures.lead_time,
+        opened_to_merge: { median_minutes: 5, p90_minutes: 120, max_minutes: 120 },
+      },
+    },
+  });
+  const opened = within(card("PR open \u2192 merge"));
+  expect(opened.getByText("5.0m")).toBeInTheDocument();
+  expect(opened.getByText("2.0h")).toBeInTheDocument();
 });
 
 test("met, missed and no-data badges follow the response's status", () => {

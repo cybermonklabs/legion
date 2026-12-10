@@ -22,13 +22,14 @@ import (
 // goroutine of its own (answer), the context every such command runs on, which the shim ends at
 // its own end and waits out before Run returns (endCommands, drainCommands), and the start of
 // every command that runs in the role's workspace (openWorkspace). The workspace read is a
-// command of this kind too and lives in workspace_work.go.
+// command of this kind too and lives in workspace_work.go, and so is the start of a next change's
+// working copy at its branch, in start_at_branch.go.
 
-// answer runs one frame's answer — the adoption, the workspace read — in a goroutine of its own,
-// so the connection's reader never waits on the git and jj it starts, and counts it so that Run
-// waits for it before it returns (drainCommands). Every one of them is dispatched from
-// fromDaemon, which the reader calls one frame at a time, so a command is counted before the
-// frame after it is read. Two counts are kept: commandRuns, which the drain waits on, and
+// answer runs one frame's answer — the adoption, the workspace read, the start at the branch — in
+// a goroutine of its own, so the connection's reader never waits on the git and jj it starts, and
+// counts it so that Run waits for it before it returns (drainCommands). Every one of them is
+// dispatched from fromDaemon, which the reader calls one frame at a time, so a command is counted
+// before the frame after it is read. Two counts are kept: commandRuns, which the drain waits on, and
 // commandsInFlight, which says whether there is anything to wait for at all. The second is
 // lowered first, so a count of 0 means every command has returned and nothing but the
 // goroutines' own last line is left.
@@ -119,31 +120,29 @@ func (s *shim) drainCommands() {
 }
 
 // openedWorkspace is what one request of the daemon's runs its commands with in the workspace
-// its role works in (openWorkspace): the workspace, the jj of PATH, and run, which runs one
-// command there with the request's environment and within its budget, with stdin fed to it, and
-// answers its trimmed standard output (workspace.RunCommand). runIn runs one command the same way
-// in another directory: the adoption's in the fix's working copy beside the workspace.
+// its role works in: the directory, PATH's jj, the bounded command runner and its context.
 type openedWorkspace struct {
 	dir   string
 	jj    string
-	run   func(stdin []byte, args ...string) (string, error)
 	runIn func(dir string, stdin []byte, args ...string) (string, error)
+	ctx   context.Context
 }
 
 // openWorkspace is the one start of every request a shim answers in its role's workspace: the
-// read (readWorkspaceWork) and the adoption (runAdoption). The workspace is the one the shim's
-// environment names in LEGION_WORKSPACE, which the runtime sets on every role, and the jj is the
-// one of PATH, which the pane's or pod's own shell runs, since no runtime pins it on a pane or a
-// pod. env is the environment the request's commands run with: the shim's own (s.cfg.Env) for the
-// read, and for the adoption that environment with the requested identity added (JJ_USER,
-// JJ_EMAIL). The budget is a bound on the shim's command context (s.commands) rather than a
-// context of its own, so the shim's own end ends the request's commands at once and a command that
-// outlives the budget is still reported as a timeout. The caller calls done once its commands have
-// run. verb is what the caller does to the workspace ("read", "adopt"), which both refusals name:
-// "no workspace to <verb>" for a shim with no LEGION_WORKSPACE, and "no jj to <verb> the
-// workspace with" for a PATH with no jj.
+// read (readWorkspaceWork), the adoption (runAdoption) and the start at the branch
+// (runStartAtBranch). The workspace is the one the shim's environment names in LEGION_WORKSPACE,
+// which the runtime sets on every role, and the jj is the one of PATH, which the pane's or pod's
+// own shell runs, since no runtime pins it on a pane or a pod. env is the environment the
+// request's commands run with: the shim's own (s.cfg.Env) for the read and the start, and for the
+// adoption that environment with the requested identity added (JJ_USER, JJ_EMAIL). The budget is a
+// bound on the shim's command context (s.commands) rather than a context of its own, so the shim's
+// own end ends the request's commands at once and a command that outlives the budget is still
+// reported as a timeout. The caller calls done once its commands have run. verb is what the caller
+// does to the workspace ("read", "adopt", "start"), which both refusals name: "no workspace to
+// <verb>" for a shim with no LEGION_WORKSPACE, and "no jj to <verb> the workspace with" for a PATH
+// with no jj.
 func (s *shim) openWorkspace(verb string, env []string, budget time.Duration) (opened openedWorkspace, done context.CancelFunc, err error) {
-	dir := envValue(s.cfg.Env, "LEGION_WORKSPACE")
+	dir := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE")
 	if dir == "" {
 		return openedWorkspace{}, nil, fmt.Errorf("worker-shim: LEGION_WORKSPACE is not set; no workspace to %s", verb)
 	}
@@ -157,10 +156,7 @@ func (s *shim) openWorkspace(verb string, env []string, budget time.Duration) (o
 	runIn := func(at string, stdin []byte, args ...string) (string, error) {
 		return workspace.RunCommand(ctx, start, budget, started, env, at, stdin, args)
 	}
-	run := func(stdin []byte, args ...string) (string, error) {
-		return runIn(dir, stdin, args...)
-	}
-	return openedWorkspace{dir: dir, jj: jj, run: run, runIn: runIn}, cancel, nil
+	return openedWorkspace{dir: dir, jj: jj, runIn: runIn, ctx: ctx}, cancel, nil
 }
 
 // adopt answers `adopt-working-copy`, which fromDaemon hands it, with the adoption's outcome
@@ -198,64 +194,31 @@ func describedArgs(jj, dir string) []string {
 	return []string{jj, "log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", dir}
 }
 
-// fixWorkArgs prints each commit of the fix's working copy at fix that holds work over fixFrom: a
-// commit between fixFrom and the working copy, the working copy included, that changes something.
-// It prints nothing where the working copy does not stand over fixFrom, or holds nothing over it.
-// It is no --ignore-working-copy read, so it records the copy's last edits first.
+// fixWorkArgs prints commits holding work in the fix's copy over fixFrom, snapshotting edits.
 func fixWorkArgs(jj, fix, fixFrom string) []string {
 	return []string{jj, "log", "-r", fixFrom + "::@ ~ " + fixFrom + " ~ empty()", "--no-graph", "-T", `commit_id ++ "\n"`, "-R", fix}
 }
 
-// runAdoption runs the adoption under the requested identity and budget, in the workspace the
-// shim's environment names in LEGION_WORKSPACE and with PATH's jj (openWorkspace): the one the
-// pane's own shell runs, since no runtime pins a jj on a pane or pod. Every role of an issue
-// shares the workspace, so a working copy the previous role left described (its pushed commit) is
-// kept as it is, and the incoming role starts on a fresh one of its own (`jj new`): otherwise its
-// work would land in the previous role's commit, authored by the previous role's App. One read
-// decides which of the two changes the working copy needs, and only that one runs: `jj metaedit
-// --update-author` on an undescribed @ (adoptionArgs), `jj new` on a described one. That read, like
-// any jj command run without --ignore-working-copy, first snapshots the working copy. Every command
-// runs in the working copy it acts on, never in the shim's own directory: jj reads the repository
-// of the directory it runs in, whatever -R names, and migrates that repository's legacy
-// configuration (workspace.RunCommand). A failure is answered in workspace.RunCommand's words,
-// which name the command and its exit or its timeout, with jj's standard error: the daemon decides
-// what a failed adoption means. A shim without LEGION_WORKSPACE was not started by a runtime, and
-// refuses; a PATH without jj refuses naming jj and the PATH searched (openWorkspace).
-//
-// A request may name two commits. With MoveTo, the task's working copy moves first: one read of
-// the commit it stands on, and a `jj new` onto MoveTo only where that is another commit; the answer
-// names MoveTo as moved to. With FixFrom, the adoption is of the fix's working copy, beside the
-// workspace (workspace.FixDir), in place of the workspace's: a jj workspace of the same clone added
-// where none is there, on the head of the fix's own branch where the request names it (FixBranch)
-// and origin holds it, and on FixFrom otherwise (fixStart). Either is read to the commit it names
-// before anything is made at it, and the task's branch is fetched where the clone has not got that
-// commit (startCommit); the copy the add made is read back, so an adoption answers the fix's
-// directory only where the copy stands on the commit the fix was given.
-//
-// Where a copy is there, it is brought up to date, and one read (fixWorkArgs) asks whether it holds
-// work of its own over FixFrom — a commit, or an edit the read itself records. A copy that holds
-// work is resumed only where it is this fix's (fixOfCopy): the adoption before a fix's task runs
-// again each time that task is sent again. A copy that holds the work of another fix of the task —
-// one whose claim failed, say, leaving commits it never pushed — is not resumed: this fix starts on
-// a fresh commit over FixFrom, as a copy with no work of its own does. The other fix's commits stay
-// in the clone's store, which abandons none of them, under the ids the shim logs, but under no
-// working copy and no bookmark: the pod's work read no longer counts them (workspace.WorkRevset),
-// so a release of the pod does not keep them. Then the copy is bound to this fix (bindCopyToFix)
-// and the adoption command runs there, so the fix's commits carry the role's identity. The answer
-// names that directory.
-// Every workspace of the clone shares its store, so a commit a step makes in the workspace is there
-// in the fix's working copy by its id, and a rewrite made from the fix's working copy of a commit
-// under the workspace's working copy leaves that working copy stale. So where the fix's working
-// copy exists, every adoption that acts on the workspace brings it up to date first (`jj workspace
-// update-stale`).
+// runAdoption runs under the requested identity in the task's own working copy (adoptionDir).
+// A described commit belongs to the previous role and is kept; only an undescribed commit takes
+// this role's identity. One read decides the command: `jj metaedit
+// --update-author` on an undescribed @, `jj new` on a described one. A fix instead adopts its
+// copy beside the task's. MoveTo moves the task first. A fix's existing work is resumed only
+// where it belongs to that fix; other commits remain in the store without a working copy.
 func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) (fixDir, movedTo string, err error) {
 	env := append(slices.Clone(s.cfg.Env), "JJ_USER="+request.JJUser, "JJ_EMAIL="+request.JJEmail)
-	opened, done, err := s.openWorkspace("adopt", env, time.Duration(request.TimeoutMs)*time.Millisecond)
+	budget := time.Duration(request.TimeoutMs) * time.Millisecond
+	opened, done, err := s.openWorkspace("adopt", env, budget)
 	if err != nil {
 		return "", "", err
 	}
 	defer done()
-	dir, jj, run, runIn := opened.dir, opened.jj, opened.run, opened.runIn
+	jj, runIn := opened.jj, opened.runIn
+	dir, err := s.adoptionDir(opened.ctx, budget, jj, opened.dir, request.Branch)
+	if err != nil {
+		return "", "", err
+	}
+	run := func(stdin []byte, args ...string) (string, error) { return runIn(dir, stdin, args...) }
 	fix := workspace.FixDir(dir)
 	fixMade, err := workspace.HoldsJJ(fix)
 	if err != nil {
@@ -394,8 +357,8 @@ func fixStart(request shimwire.AdoptWorkingCopy, dir, jj string, run func(stdin 
 // registered its workspace, so the fix's task is never sent and the next adoption finds a copy
 // standing nowhere. One read says whether the clone has the commit; where it has not, one fetch
 // of the task's branch, whose head that commit is or is under, brings it, and the read runs
-// again. The task's branch is the fix's own branch's issue (taskBranchOf), and a request that
-// names no branch of a fix names no branch to fetch, so the read's own failure is the answer.
+// again. Branch names the task's actual branch. An older frame with no Branch used the issue's
+// working copy, so only that frame derives the issue's branch from FixBranch (taskBranchOf).
 // Both reads ignore dir's working copy: they ask what the clone holds, and record nothing of the
 // edits of the step or the fix whose copy dir is.
 func startCommit(request shimwire.AdoptWorkingCopy, rev, jj, dir string, runIn func(dir string, stdin []byte, args ...string) (string, error)) (string, error) {
@@ -406,7 +369,10 @@ func startCommit(request shimwire.AdoptWorkingCopy, rev, jj, dir string, runIn f
 	if err == nil {
 		return at, nil
 	}
-	branch := taskBranchOf(request.FixBranch)
+	branch := request.Branch
+	if branch == "" {
+		branch = taskBranchOf(request.FixBranch)
+	}
 	if branch == "" {
 		return "", err
 	}
@@ -420,9 +386,9 @@ func startCommit(request shimwire.AdoptWorkingCopy, rev, jj, dir string, runIn f
 	return at, nil
 }
 
-// taskBranchOf is the branch of the task the fix of fixBranch is of: the branch of the issue a
-// branch beside a fix is of (claim.BesideBranchIssue, claim.IssueBranch). It is "" for a name of
-// any other form, the empty name of a request that names no branch of the fix among them.
+// taskBranchOf is the issue branch used by an adoption frame sent before Branch existed.
+// Such a frame adopts the issue's working copy (adoptionDir), never a task-specific copy.
+// The task part of a beside-fix branch is not used to infer a task branch.
 func taskBranchOf(fixBranch string) string {
 	issue, ok := claim.BesideBranchIssue(fixBranch)
 	if !ok {
@@ -468,3 +434,30 @@ func bindCopyToFix(fix, branch string) error {
 // own, or one bound to no fix (fixOfCopy). A request with no branch of a fix takes the copy as it
 // finds it.
 func boundToFix(bound, branch string) bool { return bound == "" || branch == "" || bound == branch }
+
+// adoptionDir resolves and provisions the task's own working copy. A branch of another issue
+// is refused, and the issue's branch keeps a reviewer's separate clone.
+func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, branch string) (string, error) {
+	if branch == "" {
+		return dir, nil
+	}
+	issue := workspace.IssueWorkspace(dir)
+	target, err := workspace.TaskDir(issue, branch)
+	if err != nil {
+		return "", fmt.Errorf("worker-shim: the working copy of %s: %w", branch, err)
+	}
+	if target == issue {
+		return dir, nil
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return "", fmt.Errorf("worker-shim: git is not on PATH (%s); no git to make the working copy of %s with", os.Getenv("PATH"), branch)
+	}
+	run := workspace.NewRunner(s.children.Starter(), budget, map[string]string{"git": git, "jj": jj})
+	task, err := workspace.ProvisionTask(ctx, s.commands, run, issue, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) })
+	if err != nil {
+		return "", fmt.Errorf("worker-shim: make the working copy of %s: %w", branch, err)
+	}
+	s.warmCodegraphOf(task.Dir)
+	return task.Dir, nil
+}

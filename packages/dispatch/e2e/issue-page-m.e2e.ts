@@ -1,15 +1,17 @@
-/** the history reads the issue's event log and its live stream, the people rows read the fake
- *  listener's subscriptions and Legion's record, and every row signs in for real with the new
- *  page turned on, by that login's stored preference or by the issue's own address */
+/** @stack real
+ *  the history reads the issue's event log and its live stream, the people rows read the fake
+ *  listener's subscriptions and the issue's role holders, and every row signs in for real with
+ *  the new page turned on, by that login's stored preference or by the issue's own address */
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { HANDOFF_BODIES_MAX_IDS, type LegionRole, roleToken } from "@legion/contracts";
+import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
 
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
+import { referencedByControlName } from "../web/src/features/issue-page/details-names";
 import { KEY_REPORTS, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
@@ -23,13 +25,17 @@ import {
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import {
   agentRow,
+  collaboratorRowNameSelector,
+  expectCollaboratorsWhileListenerDown,
   getUnsubscribeCalls,
-  legionAgentEntry,
+  liveTester,
+  newReviewer,
+  oldImplementer,
+  oldReviewer,
+  seedCollaboratorsFixture,
   setInterests,
-  setLegionAgents,
-  setLegionRegistryState,
+  setListsState,
   setLiveSessions,
-  setSessionRecord,
 } from "./agents";
 import {
   answerAsk,
@@ -55,8 +61,10 @@ import {
   getMyState,
   patchIssue,
   putArchitectureSource,
+  putIssueRoleHolders,
   putIssueState,
   putStep,
+  renameArtifact,
   requestApproval,
   resolveAsk,
   resolveComment,
@@ -69,7 +77,9 @@ import {
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
+import { handTo as handCardTo } from "./hand-on";
 import {
   historyScrollRange,
   historyScrollTop,
@@ -129,6 +139,7 @@ import {
   daemonOf,
   drawnInstant,
   expectDashboardDrawn,
+  expectHandoffLanded,
   expectShowMoreCounts,
   fieldsPastTheirEntry,
   focusedNodeFacts,
@@ -168,7 +179,7 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
-import { tabWalk } from "./issue-page-v";
+import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
@@ -197,8 +208,8 @@ import { asUser } from "./users";
  * The rows of c-history and of c-people-facts.
  * Most are copies of rows the source rewrote for the new page while it was the only page: the
  * checkpoint's `issue-layout.e2e.ts` row, and the rows of `activity.e2e.ts`, `handoffs.e2e.ts`,
- * `collaborators.e2e.ts`, `asked-of.e2e.ts`, `asked-of-cli.e2e.ts` and `attention.e2e.ts` at
- * `750e2716`, whose files stay as `main` has them for today's page. Each copy signs its reader
+ * `collaborators.e2e.ts`, `asked-of.e2e.ts`, `asked-of-cli.e2e.ts` and `attention.e2e.ts`,
+ * whose files stay as `main` has them for today's page. Each copy signs its reader
  * in with the new page turned on (`reader`, `withIssuePage`) and opens it with `gotoIssue`; an
  * item's own address does not put the focus on its node yet, so a copy that read a
  * node's facts from its address focuses the node's row through the outline (`rowFacts`). The
@@ -273,6 +284,7 @@ async function readHistoryDown(
     const drawn = await historyEntries(page).count();
     const answered = state === "reads" ? olderPageAnswered(page, key) : undefined;
     await press(historyShowMore(page));
+    await page.mouse.move(0, 0);
     await answered;
     await expect
       .poll(() => historyEntries(page).count(), {
@@ -565,7 +577,7 @@ test("the conversation is the outline and the history is in the panel", async ({
 });
 
 // ---------------------------------------------------------------------------------------------
-// c-history (2) to (6): `activity.e2e.ts` at `750e2716`.
+// c-history (2) to (6): `activity.e2e.ts`.
 // ---------------------------------------------------------------------------------------------
 
 const activityAgent = {
@@ -929,7 +941,7 @@ test("the history draws an agent's comment longer than one event whole, linked t
 });
 
 // ---------------------------------------------------------------------------------------------
-// c-history (7) to (9): `handoffs.e2e.ts` at `750e2716`.
+// c-history (7) to (9): `handoffs.e2e.ts`.
 // ---------------------------------------------------------------------------------------------
 
 // The session that writes both versions, as `dispatch handoff-write` does: under the agent bearer,
@@ -1141,7 +1153,7 @@ test("the history has one line per recorded handoff version", async ({ browser }
 });
 
 // ---------------------------------------------------------------------------------------------
-// c-history (10) to (15): `attention.e2e.ts` at `750e2716`, with `e2e/history-scroll.ts`.
+// c-history (10) to (15): `attention.e2e.ts`, with `e2e/history-scroll.ts`.
 // ---------------------------------------------------------------------------------------------
 
 const attentionSession = {
@@ -1467,6 +1479,7 @@ test("loading older history entries keeps the reader anchor", async ({ browser }
     const drawn = await historyEntries(page).count();
     const answered = olderPageAnswered(page, issue.key);
     await showMore.click();
+    await page.mouse.move(0, 0);
 
     // The older page was the log's last: once it has landed and the press has drawn the next
     // entries, the count says no "+".
@@ -1514,10 +1527,9 @@ const UNDER_COMMENTS = 30;
 const OVER_ENTRIES = 205;
 
 // The log's first page is its newest 200 events, and on a real issue most of them are comments
-// of people, which the outline draws and the history leaves out. Found by a row on copies of real
-// issues: the first page held 0, 12 or 17 entries of the history, which drew them under a Show
-// more that said no number, the older pages unread. The history now reads the log without the
-// events that write a post (`exclude_types`), so a log of thousands of comments is read in one
+// of people, which the outline draws and the history leaves out. The history reads the log
+// without the events that write a post (`exclude_types`), so a log of thousands of comments is
+// read in one
 // request. Here the log read whole holds the person's comments in its first page of 200 and the
 // events of the history's entries in its second: the first view is one read of the log, which
 // answers the issue's creation alone, while the daemon's threads come from the messages read; it
@@ -1646,13 +1658,8 @@ async function seedRunAcrossPage(
 // press made by keyboard hands the focus to a control the page it read added, never one out of
 // the reader's view. One author's newest upload and their uploads made at most a minute before
 // it are one entry (`history-model.ts`), so a run whose uploads straddle the log's 200-event page
-// is extended by the older page. Found by the tester on a running build of e3bf280f with a copy
-// of a large real issue, when a run listed its files oldest first and was keyed by its oldest
-// upload read so far: a reader on a file of such a run saw it move 572 px down when the older
-// page landed (the entry's key went from uploads:4736 to uploads:4709), where an event line in
-// the same place stayed put; and the press by keyboard put the focus on that run's author link
-// 752 px above Details' view (6,624 px on the next press). A run now lists its files newest first
-// and keeps its key as the older page extends it. The run stands at the foot of the log's first
+// is extended by the older page. A run lists its files newest first and keeps its key as the
+// older page extends it. The run stands at the foot of the log's first
 // page (`seedRunAcrossPage`), so the reader first draws that page's entries down to it, pressing
 // Show more while it draws the next ones at once; those presses are dispatched to the control, so
 // they move neither the focus nor Details, and the reader comes to the run by a scroll of their
@@ -1764,11 +1771,8 @@ test("loading older keeps the reader's place on an upload run the older page ext
 // view, where a press of Enter would follow a link the reader cannot see. Here a status move
 // stands between the run and Show more, so the older page's files of the run land above that
 // line and push every control below it down by their height: the first entry the press
-// draws, the next status move between the uploads, is pushed down under Details' foot. Found by the
-// tester on a running build of 864163bf with a copy of a large real issue: after the press by
-// keyboard the focus was on a turn's time link at 1,425 px, the view ending at 900, with 13 files
-// of a run (572 px) added above the entry between that run and the control; the next page's Retry
-// did the same. The run and the status move stand at the foot of the log's first page
+// draws, the next status move between the uploads, is pushed down under Details' foot. The run
+// and the status move stand at the foot of the log's first page
 // (`seedRunAcrossPage`), so the reader first draws that page's entries down to them, by presses
 // dispatched to Show more while it draws the next ones at once, which move neither the focus nor
 // Details.
@@ -1920,11 +1924,8 @@ const TURN_PARAGRAPH = "the agents read the history and wrote what they found ".
 // a control of that entry the reader can see, its time at its head, where the control stood,
 // and not its Reply a thousand pixels below at its foot. The place keeper records the reader's
 // place at each focus that moves into the history, so it holds the entry the hand-on puts the
-// focus in as the turns under it are drawn. Found by the tester on a running build of f589637b
-// with a copy of a large real issue, when turns were still cut as they came near the screen: a
-// press made as the focus reached the control left the focus on a turn's time link 212 px above
-// Details' view at 1440 px (two runs of four), 224 px above at 768 px and 280 px above at 390
-// px. Every turn is drawn whole now, and Enter is still pressed as the focus reaches the control.
+// focus in as the turns under it are drawn. Every turn is drawn whole, and Enter is pressed as
+// the focus reaches the control.
 test("Show more pressed as the focus reaches it hands the focus to the first long turn it draws, in view", async ({
   browser,
 }) => {
@@ -2055,11 +2056,8 @@ async function showMoreAtViewFoot(
 // earlier day, so the line that names that day stands above the first of them, where the control
 // stood. Tab reaches the control from the entries above it and Enter presses it, up to the last
 // press. A Tab leaves the control anywhere from the middle of Details' view to its foot, so before
-// that press the reader's own scroll puts it at the foot, where the tester's Tab had left it: the
-// first entry the press draws then stands under the day's line, below the view. Found by the
-// tester on a running build of 82e96bda with a copy of a large real issue, at 1440 by 900 after
-// four presses: the press of "Show more (14 left)" left the focus on the first added entry's link,
-// its top at 849 px in a view that ended at 847, wholly below it.
+// that press the reader's own scroll puts it at the foot: the first entry the press draws then
+// stands under the day's line, below the view.
 // SLOW(>=2s): 53 notes written and 14 entries dated a day back, and at each of two widths one load
 // of the history, read down by Tab and Enter.
 test("a keyboard press of the history's last Show more leaves the focus in view", async ({
@@ -2182,7 +2180,7 @@ test("a keyboard press of the history's last Show more leaves the focus in view"
   expect(failures, failures.join("; ")).toEqual([]);
 });
 
-/** The start of the title of the issue `seedApprovalUnderFirstPage` cites, which the link to it
+/** The start of the name of the document `seedApprovalUnderFirstPage` cites, which the link to it
  *  reads once the names of the references are read. */
 const CITED_TITLE = "Cited:";
 
@@ -2223,40 +2221,50 @@ async function approvalBeneathNotes(
 
 /**
  * An issue whose history's first Show more draws, as its first entry, the line of a person's
- * approval request whose question cites another issue by its address: that issue's title is long
- * enough to wrap over several lines of Details, and the person's name is no control, so the link
- * to it is the line's first control. `PAGE_SIZE` notes of the Legion daemon's, each a thread of
- * its own, are newer than the request. Answers the issue's key, the cited issue's key, and the
- * sequence of the request's `ask.opened`.
+ * approval request whose question cites a document of another issue by its address. The address
+ * is short, since a document's slug is the one its first name gave it, and the name the document
+ * is renamed to is long enough to wrap over several lines of Details, so the link is drawn short
+ * until its target's name is read and tall after. The person's name is no control, so the link is
+ * the line's first control. `PAGE_SIZE` notes of the Legion daemon's, each a thread of its own,
+ * are newer than the request. Answers the issue's key, the key of the issue the cited document is
+ * on, the document's slug, and the sequence of the request's `ask.opened`.
  */
-async function seedApprovalUnderFirstPage(): Promise<{ cited: string; key: string; seq: number }> {
+async function seedApprovalUnderFirstPage(): Promise<{
+  cited: string;
+  key: string;
+  seq: number;
+  slug: string;
+}> {
   await createProject({ key: "CORE", name: "Core" });
-  const cited = await createIssue({
-    project: "CORE",
-    title: `${CITED_TITLE} ${"a title long enough to wrap over several lines of Details ".repeat(3)}`,
+  const cited = await createIssue({ project: "CORE", title: "The cited document's issue" });
+  const { artifact: notes } = await createIssueArtifact(cited.key, {
+    content: "# Notes\n\nWhat the plan follows.\n",
+    name: "notes.md",
+  });
+  await renameArtifact(notes.id, {
+    name: `${CITED_TITLE} ${"a name long enough to wrap over several lines of Details ".repeat(3)}`,
   });
   const issue = await createIssue({
     project: "CORE",
     spec: "The plan.",
     title: "An approval request under Show more",
   });
-  const opened = await approvalBeneathNotes(issue, cited.key);
-  return { cited: cited.key, key: issue.key, seq: opened.seq };
+  const opened = await approvalBeneathNotes(issue, `${cited.key}/artifact/${notes.slug}`);
+  return { cited: cited.key, key: issue.key, seq: opened.seq, slug: notes.slug };
 }
 
 // A keyboard press of Show more hands the focus to the first control of the first entry it drew,
 // brought into Details' view by the least scroll (`IssueHistory.tsx`'s `handTo`). That control
 // can be a reference in the entry's line, drawn by its address until the names of the references
 // are read, then by its target's name, which can wrap over several lines and so grow the link
-// after the hand-on. Found by the tester on a running build of 9bcd9f18 with a copy of a large
-// real issue: about 120 ms after the press the focused link grew from 15 px to 51 px, and its
-// foot stood 35 px below Details' view at 1440 px, 9 px at 390. Here the names are read late, as
-// a slow answer is: the batched read of the references' names, and the cited issue's summary,
-// which names a reference to an issue, are held back until the press has landed and the focus is
+// after the hand-on. Here the link names a document, which is drawn by its whole name, and the
+// names are read late, as a slow answer is: the batched read of the references' names, and the
+// summary of the issue the document is on, which names a reference to a document of an issue,
+// are held back until the press has landed and the focus is
 // read. The reader's own scroll puts Show more at the foot of Details' view before the press, so
 // the hand-on brings the link in by its foot.
-// SLOW(>=2s): two issues, an approval request and 20 notes written, and at each of two widths a
-// sign-in and one load of the history.
+// SLOW(>=2s): two issues, a document written and renamed, an approval request and 20 notes
+// written, and at each of two widths a sign-in and one load of the history.
 test("a keyboard press of the history's Show more keeps the reference link it focused wholly in Details' view as the link's target's long name lands and wraps it", async ({
   browser,
 }) => {
@@ -2290,7 +2298,9 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
         first,
         "the press did not draw the approval request's line first, so the row proves nothing"
       ).toHaveAttribute("data-event-seq", String(seeded.seq));
-      const link = first.locator(`.dispatch-markdown a[href="/issues/${seeded.cited}"]`);
+      const link = first.locator(
+        `.dispatch-markdown a[href="/issues/${seeded.cited}/artifacts/${seeded.slug}"]`
+      );
       await expect(
         link,
         `at ${size.width} px the press did not hand the focus to the reference in the line it drew first`
@@ -2298,14 +2308,14 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
       await detailsStandStill(page, `the press of ${CONTROL_LABELS.show_more}`);
       await expect(
         link,
-        "the cited issue's name landed before the press, so the row proves nothing"
+        "the cited document's name landed before the press, so the row proves nothing"
       ).not.toContainText(CITED_TITLE);
       // Read once Details' box has stood still after the press: where the hand-on left the link.
       const handed = (await boxOf(link, "the focused link")).y;
 
       names.resolve();
-      await expect(link, "the cited issue's name never landed").toContainText(CITED_TITLE);
-      await detailsStandStill(page, "the cited issue's name landing");
+      await expect(link, "the cited document's name never landed").toContainText(CITED_TITLE);
+      await detailsStandStill(page, "the cited document's name landing");
       // Two reads once Details' box has stood still for two frames: the link, and the view.
       const landed = await link.evaluate((element) => {
         const at = element.getBoundingClientRect();
@@ -2324,7 +2334,7 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
       expect(landed.focused, `at ${size.width} px the focus left the link`).toBe(true);
       expect(
         landed.top >= shown.top - 1 && landed.bottom <= shown.bottom + 1,
-        `at ${size.width} px once the cited issue's name landed, the focused link stood at ${Math.round(landed.top)} to ${Math.round(landed.bottom)} px, out of Details' view (${Math.round(shown.top)} to ${Math.round(shown.bottom)})`
+        `at ${size.width} px once the cited document's name landed, the focused link stood at ${Math.round(landed.top)} to ${Math.round(landed.bottom)} px, out of Details' view (${Math.round(shown.top)} to ${Math.round(shown.bottom)})`
       ).toBe(true);
     } finally {
       names.resolve();
@@ -2636,6 +2646,7 @@ test("the history draws 20 entries at a time and its control says how many are l
     );
 
     await more.click();
+    await page.mouse.move(0, 0);
     await expect(entries, "a press of Show more did not draw the next 20").toHaveCount(40);
     await expect(
       entries.first(),
@@ -2727,73 +2738,12 @@ test("a history turn carries the marks of a post its author corrected", async ({
 });
 
 // ---------------------------------------------------------------------------------------------
-// c-people-facts (1) and (2): `collaborators.e2e.ts` at `750e2716`.
+// c-people-facts (1) and (2): `collaborators.e2e.ts`.
 // ---------------------------------------------------------------------------------------------
 
 // An issue's agents stay reachable from its page once they stop: Details
 // lists everyone who worked the issue, running or not, each agent one click from its live
 // conversation.
-//
-// Fixture: a closed issue assigned to alice, which bob commented on and messaged before the close;
-// one live Legion tester, two reviewer sessions of one role token (the old one started first) and a
-// stopped implementer. Every role token is built from a Legion project token, `e2elegion`, that is
-// not the Dispatch project.
-
-const LEGION_PROJECT = "e2elegion";
-const liveTester = "e2e-live-tester";
-const oldReviewer = "e2e-old-reviewer";
-const newReviewer = "e2e-new-reviewer";
-const oldImplementer = "e2e-old-implementer";
-
-async function seedCollaborators(): Promise<string> {
-  await createProject({ key: "E2E", name: "Collaborators" });
-  const issue = await createIssue({
-    project: "E2E",
-    spec: "The quick brown fox jumps over the lazy dog.",
-    title: "Asked after it closed",
-  });
-  const issueKey = issue.key;
-  await patchIssue(issueKey, { assignee: "alice" });
-  await createComment(issueKey, { body: "Bob was here before the close" }, { login: "bob" });
-  await createMessage(issueKey, { body: "Bob's question" }, { login: "bob" });
-  await patchIssue(issueKey, { status: "done" }, { login: "bob" });
-
-  const token = (role: LegionRole) => roleToken(LEGION_PROJECT, issueKey, role);
-  const entry = (sessionId: string, role: LegionRole, startedAt: string) =>
-    legionAgentEntry({
-      issue: issueKey,
-      legionProject: LEGION_PROJECT,
-      role,
-      sessionId,
-      startedAt,
-    });
-  await setLiveSessions([
-    {
-      capabilities: ["aside", "btw", "steer"],
-      roles: [token("tester")],
-      session_id: liveTester,
-      title: `Legion tester · ${issueKey}`,
-    },
-    { session_id: oldReviewer, title: `Legion reviewer · ${issueKey}` },
-    { session_id: newReviewer, title: `Legion reviewer · ${issueKey}` },
-    { session_id: oldImplementer, title: `Legion implementer · ${issueKey}` },
-  ]);
-  for (const stopped of [oldReviewer, newReviewer, oldImplementer]) {
-    await setSessionRecord(stopped, "absent");
-  }
-  await setLegionAgents([
-    entry(oldImplementer, "implementer", "2026-10-26T00:00:00Z"),
-    entry(liveTester, "tester", "2026-10-26T01:00:00Z"),
-    entry(oldReviewer, "reviewer", "2026-10-26T02:00:00Z"),
-    entry(newReviewer, "reviewer", "2026-10-26T03:00:00Z"),
-  ]);
-  return issueKey;
-}
-
-/** The selector for an agent's own row name: the name `Row` marks `data-collaborator`
- *  (`IssueCollaboratorList.tsx`), never one that names it as another row's replacement. */
-const rowNameSelector = (sessionId: string) =>
-  `[data-collaborator] [data-agent-name="${sessionId}"]`;
 
 // No `@phone` tag: this row starts at the project's own desktop width and narrows the window
 // itself, so under `iphone` it would start from the wrong layout (packages/dispatch/AGENTS.md,
@@ -2801,7 +2751,7 @@ const rowNameSelector = (sessionId: string) =>
 test("the panel lists an issue's people and its Legion agents, running or not", async ({
   browser,
 }) => {
-  const issueKey = await seedCollaborators();
+  const { issueKey } = await seedCollaboratorsFixture();
   const alice = await reader(browser, "alice");
 
   try {
@@ -2844,7 +2794,9 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
     ).toEqual([newReviewer, oldReviewer]);
     // Only the old reviewer's own row names its replacement; the newest row names nobody else.
     const rowOf = (sessionId: string) =>
-      reviewers.getByRole("listitem").filter({ has: page.locator(rowNameSelector(sessionId)) });
+      reviewers
+        .getByRole("listitem")
+        .filter({ has: page.locator(collaboratorRowNameSelector(sessionId)) });
     await expect(rowOf(oldReviewer).locator(`[data-replaced-by="${newReviewer}"]`)).toContainText(
       `replaced by Legion reviewer · ${issueKey}`
     );
@@ -2852,7 +2804,8 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
 
     // Each agent's running state, as the agents registry has it: the tester is live, and every
     // session the listener has lost reads as stopped.
-    const agentRowName = (sessionId: string) => legion.locator(rowNameSelector(sessionId));
+    const agentRowName = (sessionId: string) =>
+      legion.locator(collaboratorRowNameSelector(sessionId));
     await expect(agentRowName(liveTester)).toHaveAttribute("data-agent-state", "running");
     await expect(agentRowName(liveTester).getByRole("img", { name: "Running" })).toBeVisible();
     for (const stopped of [oldReviewer, newReviewer, oldImplementer]) {
@@ -2874,6 +2827,7 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
       page.getByRole("heading", { level: 1 }).locator(`[data-agent-name="${oldReviewer}"]`)
     ).toBeVisible();
     await page.goBack();
+    await page.mouse.move(0, 0);
     await agentRowName(oldImplementer).getByRole("link").click();
     await expect(page).toHaveURL(`/agents/${oldImplementer}/live`);
     await expect(
@@ -2884,38 +2838,29 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
   }
 });
 
-// A registry the listener cannot read is an answer of its own, never a list that failed:
-// Dispatch answers `legion_registry: "unavailable"` and still names the issue's people and the
-// sessions its own events hold. So Details says the record could not be read, and alice and bob
-// stand where they did.
-test("the panel says so when Legion's record of the issue cannot be read", async ({ browser }) => {
-  const issueKey = await seedCollaborators();
-  await setLegionRegistryState("unreadable");
+// Details asks no listener for the issue's Legion agents: they are Dispatch's own record of its
+// role holders. So a listener that answers none of its list reads takes none of them away: the
+// read answers `legion_registry: "ok"` and every pair the daemon published, by role in workflow
+// order and each role's newest first, the old reviewer replaced by the new one at the new one's
+// start; and the panel lists them under their roles, with no notice that Legion's record could
+// not be read. Whether a session runs is the listener's to say, so this row reads no running state.
+test("the panel lists the issue's Legion agents while the Envoy listener is unreachable", async ({
+  browser,
+}) => {
+  const { issueKey } = await seedCollaboratorsFixture();
+  await setListsState("down");
   const alice = await reader(browser, "alice");
 
   try {
     const page = await alice.newPage();
-    const collaborators = page.waitForResponse(
-      (response) =>
-        response.request().method() === "GET" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issueKey}/collaborators`
-    );
+    const collaborators = answerTo(page, "GET", `/api/v1/issues/${issueKey}/collaborators`);
     await gotoIssue(page, `/issues/${issueKey}/collaborators`);
-    // What Details is showing is the server's answer: the read itself succeeded, and it named
-    // the registry unavailable and held no agent.
-    const answer = await collaborators;
-    expect(answer.status()).toBe(200);
-    expect(await answer.json()).toMatchObject({ agents: [], legion_registry: "unavailable" });
-
     const panel = marginShell(page).getByRole("region", {
       exact: true,
       name: PROPERTY_LABELS.collaborators,
     });
-    await expect(panel.getByRole("status")).toHaveText(
-      "Legion's record of this issue's agents could not be read."
-    );
+    await expectCollaboratorsWhileListenerDown(collaborators, issueKey, panel);
 
-    // The people are Dispatch's own, so the notice takes none of them with it.
     const people = panel.getByRole("region", { name: "People" });
     await expect(people.getByRole("listitem").filter({ hasText: "alice" })).toContainText(
       CONTROL_LABELS.collaborator_reasons.assignee
@@ -2923,15 +2868,13 @@ test("the panel says so when Legion's record of the issue cannot be read", async
     await expect(people.getByRole("listitem").filter({ hasText: "bob" })).toContainText(
       CONTROL_LABELS.collaborator_reasons.posted
     );
-    // And nothing stands in for the agents.
-    await expect(panel.getByRole("region", { name: "Legion agents" })).toHaveCount(0);
   } finally {
     await alice.close();
   }
 });
 
 // ---------------------------------------------------------------------------------------------
-// c-people-facts (3) and (4): `asked-of.e2e.ts` and `asked-of-cli.e2e.ts` at `750e2716`.
+// c-people-facts (3) and (4): `asked-of.e2e.ts` and `asked-of-cli.e2e.ts`.
 // ---------------------------------------------------------------------------------------------
 
 /** The session that asks these questions: an agent of the team, live, so the Agents page has a
@@ -2945,19 +2888,39 @@ const asker = {
   as: "agent" as const,
 };
 
-/** The ask card's hand-on control, wherever that card is drawn: a native `<select>` scoped to the
- *  card's own ask. */
+/** The hand-on control of the focused ask's facts in the new page's Details
+ *  (`ask-body/AskHandOn.tsx`, which only the facts and an Inbox row whose hand-on is out or
+ *  refused draw now): the trigger of the list of people, inside the badge marked with its ask's
+ *  id. Every query for it is scoped to the ask rather than to a bare role, since a page can draw
+ *  many asks. */
 function handOnControl(scope: Locator | Page, askId: string): Locator {
-  return scope.locator(`select[data-ask-hand-on="${askId}"]`);
+  return scope
+    .locator(`[data-ask-hand-on="${askId}"]`)
+    .getByRole("button", { name: "Hand this question to" });
 }
 
-/** Hands the ask the control belongs to over to `login`, as a reader does: the people it offers
- *  are read only once the reader reaches for it, so the control is focused first and the option
- *  waited for. */
+/** An ask card's split button, whose menu holds Hand this question to…: the
+ *  card draws it wherever it draws an open ask - the Inbox, a margin, a decision block. */
+function cardHandOn(card: Locator): Locator {
+  return card.locator("[data-ask-menu-button]");
+}
+
+/** Hands the ask the facts' control belongs to over to `login`, as a reader does: opens the list
+ *  and presses that person, whose option the list holds once the people are read - they are read
+ *  only once the reader reaches for the control. Naming the assignee of the ask's own issue is
+ *  how a reader hands it back, and that option carries their role after the login. A pick of the
+ *  person the ask already waits on writes nothing, so the option is pressed only once the list no
+ *  longer marks that person as picked: a control still to read the last hand-on is waited for
+ *  rather than pressed. A card hands its ask on from its menu instead (`handCardTo`). */
 async function handTo(control: Locator, login: string): Promise<void> {
-  await control.focus();
-  await expect(control.locator(`option[value="${login}"]`)).toHaveCount(1);
-  await control.selectOption(login);
+  await control.click();
+  const person = control
+    .page()
+    .getByRole("listbox", { name: "Hand this question to options" })
+    .getByRole("option", { name: new RegExp(`^${login}(?: \\(the issue's assignee\\))?$`) });
+  await expect(person).toHaveCount(1);
+  await expect(person).toHaveAttribute("aria-selected", "false");
+  await person.click();
 }
 
 /** Every band heading the Inbox list is drawing, with its count. */
@@ -2982,7 +2945,8 @@ async function handsOff(page: Page): Promise<void> {
 // turned on, so the Inbox, the Agents page and the document stay today's; each reads the ask's
 // facts in Details, its row focused through the outline (`askFacts`), because the ask's own
 // address does not focus its row yet.
-test("a person hands an ask to another person and it moves between the two Inboxes", async ({
+// WebKit: a pointer press opens Hand on's shared listbox and a press on a person picks them.
+test("a person hands an ask to another person and it moves between the two Inboxes @webkit", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(240_000);
@@ -3053,7 +3017,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(inboxRow(alicePage, moved.id)).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(2);
     await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (2)"]);
-    await expect(alicePage.getByText(/^Blocked on you: 2 items/)).toBeVisible();
+    await expect(alicePage.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
     await expect(
       agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 2" })
     ).toBeVisible();
@@ -3061,20 +3025,20 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(inboxRow(bobPage, moved.id)).toHaveCount(0);
     await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(1);
     await expect(bandHeadings(bobPage)).toHaveText(["Waiting on you (1)"]);
-    await expect(bobPage.getByText(/^Blocked on you: 1 item/)).toBeVisible();
+    await expect(bobPage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expect(
       agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
     ).toBeVisible();
 
     // 2. Alice hands it to bob with the control on the question's card, in the view her row
-    // opens. The hand-on is her own write, so the view then reads her next question, as the
-    // column does, and she goes back to the list from there.
+    // opens, which names nobody's turn while it waits on her. The hand-on is
+    // her own write, so the view then reads her next question, as the column does, and she goes
+    // back to the list from there.
     await selectRow(alicePage, moved.id);
-    const rowControl = handOnControl(inboxPane(alicePage), moved.id);
-    await expect(rowControl).toHaveCount(1);
-    await expect(rowControl).toHaveValue("alice");
-    await expect(inboxPane(alicePage)).toContainText("Asked of alice");
-    await handTo(rowControl, "bob");
+    const rowCard = inboxPane(alicePage).getByTestId(`ask-${moved.id}`);
+    await expect(cardHandOn(rowCard)).toHaveCount(1);
+    await expect(rowCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
+    await handCardTo(rowCard, "bob");
     await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
     await backToList(alicePage);
     await handsOff(alicePage);
@@ -3083,7 +3047,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
     await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (1)"]);
-    await expect(alicePage.getByText(/^Blocked on you: 1 item/)).toBeVisible();
+    await expect(alicePage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expect(
       agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
     ).toBeVisible();
@@ -3091,7 +3055,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
     await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(2);
     await expect(bandHeadings(bobPage)).toHaveText(["Waiting on you (2)"]);
-    await expect(bobPage.getByText(/^Blocked on you: 2 items/)).toBeVisible();
+    await expect(bobPage.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
     await expect(
       agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 2" })
     ).toBeVisible();
@@ -3131,21 +3095,21 @@ test("a person hands an ask to another person and it moves between the two Inbox
     // below the column's width (pressed above), on the reading column's card, in the facts of the
     // focused ask, on a document's margin and in a document's ask block.
     await selectRow(bobPage, moved.id);
-    const paneControl = handOnControl(inboxPane(bobPage), moved.id);
-    await expect(paneControl).toHaveCount(1);
-    await expect(paneControl).toHaveValue("bob");
+    const paneCard = inboxPane(bobPage).getByTestId(`ask-${moved.id}`);
+    await expect(cardHandOn(paneCard)).toHaveCount(1);
+    await expect(paneCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
     await expect(handOnControl(aliceCard, moved.id)).toHaveCount(1);
 
     const docPage = await alice.newPage();
     await docPage.goto(`/projects/CORE/documents/${runbook.artifact.slug}`);
     const marginCard = needsYouCards(docPage).getByTestId(`ask-${docAsk.id}`);
     await expect(marginCard).toBeVisible();
-    await expect(handOnControl(marginCard, docAsk.id)).toHaveCount(1);
+    await expect(cardHandOn(marginCard)).toHaveCount(1);
     await docPage.goto(`/issues/${blocked.key}`);
     const block = documentEditor(docPage).locator('[data-dispatch-ask-block="rollout-decision"]');
     const blockCard = block.locator(`article[data-testid="ask-${blockAsk.id}"]`);
     await expect(blockCard).toBeVisible();
-    await expect(handOnControl(blockCard, blockAsk.id)).toHaveCount(1);
+    await expect(cardHandOn(blockCard)).toHaveCount(1);
     await docPage.close();
 
     // 6. Each person's Replies list follows the same expression.
@@ -3167,7 +3131,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
 
     // 7. The same control on the reading column hands it back to the issue's assignee, and the
     // row returns to her list, each Replies list following with no reload.
-    await handTo(paneControl, "alice");
+    await handCardTo(paneCard, "alice");
     await handsOff(bobPage);
     await expect
       .poll(async () => (await getAsk(moved.id, { login: "alice" })).ask.asked_of ?? null)
@@ -3941,11 +3905,7 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
 // `t o`, and a load of `/collaborators`, put the focus on the Collaborators control: Details
 // brings the control's row into its view, then focuses it. A row above it that reads what it
 // shows once Details opens - Blocked by, which reads the titles of the issues it names - grows
-// when that read lands, after the focus, and pushes the focused control down out of Details'
-// view, where the reader cannot see the focus. Found by the tester on a running build of 7c09739d
-// with a copy of a large real issue whose Blocked by names five issues: `t o` and three loads of
-// `/collaborators` each left the focused Collaborators control at 1,135 px, under Details' view
-// (53 to 900 px) at 1440 px, once the five titles landed and the row grew from 181 px to 481 px.
+// when that read lands, after the focus.
 // Here the titles' read is held back until the focus has landed, as a slow answer is, so it lands after the focus.
 test("t o and a load of /collaborators keep the focused Collaborators control in Details' view when a row above it grows", async ({
   browser,
@@ -4203,11 +4163,9 @@ async function grows(
 // its last 80 px still in it, the focused Collaborators control below them in the view. Blocked
 // by then grows as the titles of the issues it names land. The browser's own scroll anchoring
 // keeps a node in the part of Blocked by left in view, which a growth below that node does not
-// move, so it puts nothing back; the hold of the place `t o` landed the focus at had ended at the
-// wheel, and every row under Blocked by went down by the growth, the focused control with them.
-// Found on a running build with a copy of a large real issue: the control went from 635 to 935 px
-// in a view of 53 to 900 at 1440 px, and the same at 768. The hold now lasts while the focus
-// stays on the control, and takes the place where the reader's scroll left it.
+// move, so it puts nothing back.
+// The hold lasts while the focus stays on the control, and takes the place where the
+// reader's scroll left it.
 test("t o, then a wheel that leaves Blocked by partly in view above the focused control: the control stays where the wheel left it as Blocked by grows", async ({
   browser,
 }) => {
@@ -4254,11 +4212,8 @@ test("t o, then a wheel that leaves Blocked by partly in view above the focused 
 });
 
 // After `t o` the reader presses Shift, a key that leaves the focus on the control and scrolls
-// nothing, and Blocked by, in view above the control, grows as the titles land. The hold had
-// ended at the key, and the growth pushed the focused control down out of Details' view. Found on
-// a running build with a copy of a large real issue: the control went from 835 to 1,135 px in a
-// view of 53 to 900 at 1440 px, and the same at 768 and 390. The hold now lasts while the focus
-// stays on the control.
+// nothing, and Blocked by, in view above the control, grows as the titles land. The hold lasts
+// while the focus stays on the control.
 test("t o, then Shift: the focused Collaborators control stays where it landed as Blocked by grows above it", async ({
   browser,
 }) => {
@@ -4296,8 +4251,7 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
 // At 390 px the reader's wheel after `t o` takes Blocked by wholly above Details' view. Its
 // growth as the titles land is then above every row in view, and the browser's own scroll
 // anchoring keeps those rows where they are, while the hold, which keeps the control's place
-// from where the wheel left it, finds nothing to put back. Found on a running build at 390 px,
-// where nothing moved; the row holds that case, which the hold that ended at the wheel kept too.
+// from where the wheel left it, finds nothing to put back. The row holds that case.
 test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' view: no row in view moves as Blocked by grows", async ({
   browser,
 }) => {
@@ -4570,18 +4524,15 @@ async function seedCollaboratorsOverLongHistory(): Promise<{ events: number; key
     LONG_HISTORY_NOTES,
     "Older message"
   );
+  // The daemon's publications, each the issue's whole set: every round a new session in each of
+  // the four roles, so each role's sessions succeed one another and the view lists every pair.
   const roles: readonly LegionRole[] = ["implementer", "tester", "reviewer", "planner"];
-  await setLegionAgents(
-    Array.from({ length: MANY_AGENTS }, (_, index) =>
-      legionAgentEntry({
-        issue: issue.key,
-        legionProject: LEGION_PROJECT,
-        role: roles[index % roles.length] ?? "implementer",
-        sessionId: `e2e-agent-${index}`,
-        startedAt: `2026-10-26T${String(index).padStart(2, "0")}:00:00Z`,
-      })
-    )
-  );
+  for (let round = 0; round < MANY_AGENTS / roles.length; round += 1) {
+    await putIssueRoleHolders(
+      issue.key,
+      roles.map((role, place) => ({ role, session: `e2e-agent-${round * roles.length + place}` }))
+    );
+  }
   return { events: (await allEvents(issue.key)).length, key: issue.key };
 }
 
@@ -4641,13 +4592,10 @@ async function keyAfterReadingDown(
 // control focused; the reader then reads the history down to its end, pressing Show more by
 // Enter until it goes, and presses `t o`. Details brings the collaborators' row into its view by
 // the least scroll (`useOpenDetailsAt`), and the row, its list open, is taller than the view:
-// coming from below, that scroll shows the row's foot, and the control at its head stayed above
-// the view, where the hold of the landed place found it wholly outside the view and kept nothing.
-// The hold now brings the focused control into the view as the focus lands. At 390 px Details is
+// coming from below, that scroll shows the row's foot.
+// The hold brings the focused control into the view as the focus lands. At 390 px Details is
 // a sheet whose dialog masks the page's keys, so there the reader closes it with Escape before the
-// key, and `t o` opens it again (`readyForPageKey`). Found by the tester on a running build with a
-// copy of a large real issue, Details' box scrolled to 43,854 px: the control 151 px above
-// Details' view at 1440 px and 435 px above it at 390, in two runs of two.
+// key, and `t o` opens it again (`readyForPageKey`).
 test("t o after the history is read down by Show more leaves the focused Collaborators control wholly in Details' view, though its open list makes its row taller than the view", async ({
   browser,
 }) => {
@@ -4706,10 +4654,7 @@ test("t o after the history is read down by Show more leaves the focused Collabo
 // still the loading line, and Details cannot yet scroll it to the top: the landing must still
 // leave the heading at the top of Details' view once the list is drawn. The log's answer is
 // held for 1.5 s, which a cold load over a slow link gives, and the window is short, so what
-// Details draws above the history is taller than its view. Found by the tester on a running
-// build of 3bd86200 with a copy of a large real issue: a load of /activity, and `t v` from a
-// load with Details shut, left the heading at 828 of 900 px, under every property, with one
-// entry's top in view and Details scrolled to the end of what it then held.
+// Details draws above the history is taller than its view.
 test("/activity read cold opens Details with the history's heading at the top of its view", async ({
   browser,
 }) => {
@@ -4743,14 +4688,8 @@ test("/activity read cold opens Details with the history's heading at the top of
 // `t v` from a load with Details shut opens Details at the history and puts the focus there. The
 // log is unread when the key is pressed, so the history first stands at the end of what Details
 // holds, its list still the loading line, and the landing brings the heading to the top of
-// Details' view once the list is drawn, as a load of `/activity` does. The hold of the place a
-// key lands the focus at (`details-more.tsx`) took the history's top as the focus found it, at
-// the end of Details, and put it back there when the list drew, undoing the landing. Found by
-// the tester on a running build of 52f5803d with a copy of a large real issue: `t v` left the
-// heading at 860 of 900 px at 1440 px, 984 of 1,024 at 768 and 804 of 844 at 390, in every run;
-// a frame trace shows the heading reach 53 px as the list drew and go back to 860 px a frame
-// later. Round 3 found the same place for `t v` and a load of `/activity`; this row holds the
-// key, as the row above holds the load.
+// Details' view once the list is drawn, as a load of `/activity` does. This row
+// holds the key, as the row above holds the load.
 test("t v from a load with Details shut opens Details with the history's heading at the top of its view", async ({
   browser,
 }) => {
@@ -4804,12 +4743,9 @@ test("t v from a load with Details shut opens Details with the history's heading
 // A load of `/activity` opens Details with the history's heading at the top of its view; the
 // reader then reads the history down to its end, pressing Show more by Enter until it goes, and
 // presses `t v`. Each press is a following of `/activity` of its own (`useFollowing`), which
-// brings the heading back to the top of Details' view. The history's landing told one following
-// from the next by the address alone, the same for every following of `/activity`, so `t v` put
-// the focus on the history and left its heading far above the view. At 390 px Details is a sheet
+// brings the heading back to the top of Details' view. At 390 px Details is a sheet
 // whose dialog masks the page's keys, so there the reader closes it with Escape before the key
-// (`readyForPageKey`). Found by the tester on a running build with a copy of a large real issue:
-// the heading 39,585 px above Details' view at 1440 px and 121 px above it at 390.
+// (`readyForPageKey`).
 test("t v after the history is read down by Show more brings the history's heading to the top of Details' view", async ({
   browser,
 }) => {
@@ -4909,9 +4845,7 @@ test("t v at 390 px with the history's log read leaves its heading at the top of
 // The address of an agents' turn opens Details with that turn marked
 // and on screen. Every turn is drawn whole, so a long one is taller than
 // Details' view: its head - the author and the time that is its address - must be what the
-// reader lands on, never cut above the view. Found by the tester on a running build of
-// 3bd86200 with a copy of a large real issue: a turn of 338 words, 1,083 px tall, landed
-// centred, its top at -65 px, its author and time out of view.
+// reader lands on, never cut above the view.
 test("the address of a long agents' turn lands on its head", async ({ browser }) => {
   await phase(
     browser,
@@ -4953,13 +4887,9 @@ test("the address of a long agents' turn lands on its head", async ({ browser })
 
 // The address of a short reply under a long agents' turn opens Details with the reply marked in
 // the middle of its view, the turn above it drawn whole. A change of that turn's height after the
-// landing's scroll - its words finishing their drawing, as a cut to six lines once did - moves
-// the reply and leaves the top of the thread's entry where it was; the history's anchor kept
-// that entry's top, so the reply went up by the change, out of Details' view. Found by the
-// tester on a running build with a copy of a large real issue, when the turn was still cut: at
-// 1440 px 3 of 12 reply addresses showed none of the reply, up to 2,820 px above the view, and 8
-// left its head above it; at 390 px too. The anchor now keeps the landed turn's own place inside
-// its entry (`ViewportAnchor.tsx`'s `keepRow`).
+// landing's scroll - its words finishing their drawing - moves the reply and leaves the top of the
+// thread's entry where it was. The anchor
+// keeps the landed turn's own place inside its entry (`ViewportAnchor.tsx`'s `keepRow`).
 test("the address of a short reply under a long agents' turn keeps the reply in Details' view, the turn above it drawn whole", async ({
   browser,
 }) => {
@@ -5032,10 +4962,8 @@ test("the address of a short reply under a long agents' turn keeps the reply in 
 
 // Each turn of the history is drawn whole, and a node's words keep a wide block - a table of
 // many columns, a long line of code - scrolling sideways inside itself (`styles.css`, the rule on
-// `[data-node-words] .dispatch-markdown table` and `pre`), so Details' own box never scrolls
-// sideways. Found by the tester on a running build with a copy of a large real issue: an agent's
-// turn holding a table 565 px wide made Details' box 605 px wide in a box of 368 px at 1440 px
-// and of 389 px at 390 px, so the whole of Details, its headings included, moved sideways.
+// `.dispatch-markdown table` and `[data-node-words] .dispatch-markdown pre`), so Details' own box
+// never scrolls sideways.
 test("a wide table or a long line of code in a history turn scrolls inside itself, and Details never scrolls sideways", async ({
   browser,
 }) => {
@@ -5154,6 +5082,7 @@ test("on a phone a link of the history and Reply close Details", async ({ browse
         }).observe(aside, { attributeFilter: ["hidden", "class"], attributeOldValue: true });
       });
       await historyItem(page, seeded.message).locator("[data-history-time]").click();
+      await page.mouse.move(0, 0);
       await expect(page).toHaveURL(new RegExp(`/messages/${seeded.message}$`));
       await expect(marginShell(page), "a turn's time closed Details").toBeVisible();
       await nextFrames(page);
@@ -5175,6 +5104,7 @@ test("on a phone a link of the history and Reply close Details", async ({ browse
       // A file's link closes it.
       const file = historyPanel(page).getByRole("link", { exact: true, name: "phone-shot.png" });
       await file.click();
+      await page.mouse.move(0, 0);
       await expect(marginShell(page), "the history's link left Details over the page").toBeHidden();
 
       // Reply closes it too.
@@ -5356,6 +5286,7 @@ test("what references the focused row opens from its facts, and each row leads t
       await expect(control).toHaveAttribute("aria-expanded", "false");
       expect(references, "the references were read before the reader asked").toEqual([]);
       await control.click();
+      await page.mouse.move(0, 0);
       await expect(control).toHaveAttribute("aria-expanded", "true");
       const rows = facts.locator("[data-node-references] li");
       await expect(rows).toHaveCount(2);
@@ -5402,6 +5333,7 @@ test("what references the focused row opens from its facts, and each row leads t
       // The row's link focuses the citing comment's row.
       await control.click();
       await short.getByRole("link").click();
+      await page.mouse.move(0, 0);
       await expect.poll(() => focusedNodeId(page)).toBe(seeded.comment);
 
       // A read that fails says so, with Retry, after at most three requests.
@@ -5509,10 +5441,8 @@ test("at 1440 px Tab from a row passes through the box at the foot into its fact
 
 // Decision 573: a person's reply from the box to a turn of an agent's comment tied to no text, a
 // thread the history holds, takes that thread out of the history (`agents-only.ts`), so the reply
-// lands in the outline: its row under the comment it answers, focused and on screen. The history
-// no longer draws the thread, and the focus never falls to the page's body. Found by the tester
-// on a running build of 8e624e35, where the writer sent that landing to the history, which never
-// drew it, and the focus fell to the body at 1440 px by keyboard and at 390 px by pointer.
+// lands in the outline: its row under the comment it answers, focused and on screen. The focus
+// never falls to the page's body.
 // SLOW(>=2s): an issue with three entries written, a sign-in, one load of the issue and one reply.
 test("a reply sent by keyboard from the box to an agent's comment in the history lands in the outline under it, focused and on screen", async ({
   browser,
@@ -5667,8 +5597,6 @@ const LONG_OPENER_TASK_LINES = [
 // opening line alone; one that serves fewer holds the opening line and the start of its first
 // sentence. Neither may name its row by that excerpt: each row names its task by the task's own
 // first line, as the outline names a row, and draws no markup of its block.
-// Found by the tester on a running build of 621ddcba with a copy of INFRA-3570: its statement
-// spec#b-w-tasks drew `:::plan_task{#p-tasks serves="R1.` and `A and` for two of its rows.
 // SLOW(>=2s): a spec of 41 statements and a plan of two tasks written, the plan's index waited for,
 // and one load of the issue with the list opened.
 test("what references the focused row names a task whose block opens with long attributes by the task's first line", async ({
@@ -5985,11 +5913,13 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       await expect(facts.getByText("Which store holds the drafts?", { exact: true })).toBeVisible();
       await expect(facts.getByText(/^Reworded by /)).toBeVisible();
 
+      // The list stands open in the facts under its `Reaches N` heading (`AskRecipients`, which
+      // the card's asker popover draws too).
       const recipients = facts.getByRole("region", { name: "Recipients" });
-      await expect(recipients, "the question's recipients are not in its facts").toContainText(
-        "Reaches 2"
-      );
-      await recipients.getByRole("button", { name: /^Reaches/ }).click();
+      await expect(
+        recipients.getByRole("heading", { name: "Reaches 2" }),
+        "the question's recipients are not in its facts"
+      ).toBeVisible();
       const followers = recipients.getByRole("list", { name: "Followers" });
       await expect(followers).toContainText(factsAsker.actor.origin.session_title);
       await expect(followers).toContainText("Facts follower (e2e)");
@@ -6153,6 +6083,7 @@ async function showEveryEntry(
       showMoreName(total - drawn)
     );
     await more.click();
+    await more.page().mouse.move(0, 0);
     await expect(entries, `${what}'s Show more did not draw the next entries`).toHaveCount(
       Math.min(drawn + PAGE_SIZE, total)
     );
@@ -6397,13 +6328,10 @@ async function afterOpener(
   return { context, page };
 }
 
-// The tester's case. After `t o` the reader turns the wheel until the history's newest entry
+// After `t o` the reader turns the wheel until the history's newest entry
 // stands at 500 px, and rests the pointer 12 px below that entry's top, so a growth of more than
 // 12 px above takes the entry from under it. Blocked by, wholly above the view, grows as the
-// titles land, by 500 px at 1440 px here. The anchor read the entry's `pointerout` as the hand
-// moving, let its place go, and the growth's observation found nothing to put back. Found by the
-// tester on a running build at 1440 px with a copy of a large real issue: the entry under the
-// pointer went from 500 to 800 px in three runs of three, and every row in view with it.
+// titles land, by 500 px at 1440 px here.
 test("t o, a wheel to the history and the pointer coming to rest on its newest entry: Blocked by growing wholly above Details' view moves no row in the view", async ({
   browser,
 }) => {
@@ -6466,9 +6394,9 @@ interface ReaderPlace {
 
 /** The places of the sweep below: each key and each focus at each of the three places of the
  *  history's top, the act going round the three so that each key with each focus, and each
- *  place of the history's top, meets each act. The first is the tester's case: `t o`, the focus
- *  left on the Collaborators control, and a wheel that brings the history's newest entry to some
- *  500 px. */
+ *  place of the history's top, meets each act. The first is the case of the row above: `t o`,
+ *  the focus left on the Collaborators control, and a wheel that brings the history's newest
+ *  entry to some 500 px. */
 const READER_PLACES: readonly ReaderPlace[] = (["t o", "t v"] as const).flatMap((opener, o) =>
   [0.45, 0.1, 0.75].flatMap((historyTop, t) =>
     (["Details", "page"] as const).map((focus, f) => ({
@@ -7698,6 +7626,7 @@ test("the history is the one timeline: each run holds the handoff it reported @p
     await expect(fold).toHaveAttribute("aria-expanded", "true");
     await expect(unreportedFields.first()).toBeVisible();
     await fold.click();
+    await page.mouse.move(0, 0);
     await expect(fold).toHaveAttribute("aria-expanded", "false");
 
     // A run written while the history is open, which it follows live, and which reports the
@@ -7860,6 +7789,34 @@ function entryAtPoint(page: Page, x: number, y: number): Promise<{ id: string; t
   );
 }
 
+/**
+ * Where the reader's pointer stands on an entry of the history, at or below the point (`x`, `y`)
+ * of the page: `y` where an entry stands there, else the middle of the first entry below it,
+ * the part of it above `bottom`. The point can miss every entry because the runs of `seedBand`
+ * start from 59 to 21 minutes before the row: where the browser's day turned within that time,
+ * the history draws the heading of a day between two of their entries, and the view's middle can
+ * stand on it. The page then keeps the entry below the heading in its place, since its own search
+ * for the row at the view's middle looks down first (`rowAtCenter`,
+ * `features/shell/ViewportAnchor.tsx`).
+ */
+function readerPoint(page: Page, x: number, y: number, bottom: number): Promise<number> {
+  return page.evaluate(
+    ([atX, fromY, toY]) => {
+      for (let atY = fromY; atY < toY; atY += 1) {
+        const box = document
+          .elementFromPoint(atX, atY)
+          ?.closest("[data-history-entry]")
+          ?.getBoundingClientRect();
+        if (box !== undefined) {
+          return atY === fromY ? fromY : (box.top + Math.min(box.bottom, toY)) / 2;
+        }
+      }
+      throw new Error(`no entry of the history at or below ${atX}, ${fromY} in the view`);
+    },
+    [x, y, bottom] as const
+  );
+}
+
 /** The top of the history's entry `id` on the screen. */
 async function entryTop(page: Page, id: string): Promise<number> {
   // The row waited for the entry drawn before it reads this, so one instant's box is its box.
@@ -7967,7 +7924,11 @@ async function readTheBand(page: Page, runs: BandIssue): Promise<void> {
     (await bandPlaces(page, [unread]))[unread]?.above,
     "the handoff the scroll brought near stands in the view, not above it"
   ).toBe(true);
-  const reading = await entryAtPoint(page, x, y + 1);
+  // The band's runs can cross a day in the browser's time zone, so the view's middle can stand on
+  // a day's heading (`readerPoint`): the reader's pointer moves onto the entry below it.
+  const at = await readerPoint(page, x, y + 1, view.bottom);
+  await page.mouse.move(x, at);
+  const reading = await entryAtPoint(page, x, at);
   held.passAll();
   for (const id of second?.ids ?? []) {
     await expect(handoffFieldsOf(page, id).filter({ hasText: "The handoff of run" })).toHaveCount(
@@ -8188,38 +8149,6 @@ async function seedAddresses(): Promise<AddressSeed> {
     today,
     yesterdayAt,
   };
-}
-
-/**
- * Waits until the history at a handoff's page address has landed on handoff `id`, whose entry is
- * `entry`: Details open, the entry marked, the handoff drawn open with its fields and its line
- * wholly in Details' view, and no day of the history folded. `what` names the case.
- */
-async function expectHandoffLanded(
-  page: Page,
-  entry: string,
-  id: string,
-  what: string
-): Promise<void> {
-  await expect(marginShell(page), `${what}: the address did not open Details`).toBeVisible();
-  await expect(
-    historyPanel(page).locator(`[data-history-entry="${entry}"]`),
-    `${what}: the address did not mark the entry that holds the handoff`
-  ).toHaveAttribute("aria-current", "true");
-  await expect(
-    handoffFoldControl(page, id),
-    `${what}: the address left the handoff folded`
-  ).toHaveAttribute("aria-expanded", "true");
-  await expect(
-    handoffFieldsOf(page, id).first(),
-    `${what}: the handoff's fields are not drawn`
-  ).toBeVisible();
-  await expect
-    .poll(() => whollyInHistoryView(handoffLineOf(page, id)), {
-      message: `${what}: the handoff is not in Details' view`,
-    })
-    .toBe(true);
-  expect(await historyDaysNotOpen(page), `${what}: a day of the history is folded`).toEqual([]);
 }
 
 // A handoff's page address opens the new page with Details open at the history's entry that
@@ -8663,8 +8592,8 @@ declare global {
 /**
  * Opens the issue `seedCitedIssue` writes at `?issue_page=new` as alice, who has never turned the
  * new page on, at `width` px; opens Details' Referenced by; presses `part` of the excerpt's link
- * to the issue itself (the key the link draws in a span of its own, or the link); and holds that
- * the press kept the parameter and the new page, and loaded no document.
+ * to the issue itself (the span the link holds its status mark and its key in, or the link); and
+ * holds that the press kept the parameter and the new page, and loaded no document.
  */
 async function pressLinkToItself(
   browser: Browser,
@@ -8709,11 +8638,11 @@ async function pressLinkToItself(
 
 // At 767 px and below Details covers the page, and a link pressed inside it closes Details in the
 // capture phase (`Margin.tsx`'s `closeOnLink`), before the press reaches the document. A reference
-// to a known issue is drawn as its key in a span, then its title, so a press on the key lands on
-// that span, and Details' unmount takes the span out of the link before the document hears the
-// press. The page must still follow the link in place, with `?issue_page=new` kept, and load no
-// document. SLOW(>=2s): two issues and a citing comment written, a sign-in, and one load of the
-// issue with Referenced by opened.
+// to a known issue is drawn as its status mark and its key, held on one line in a span inside the
+// link, so a press on the key lands on that span, and Details' unmount takes the span out of the
+// link before the document hears the press. The page must still follow the link in place, with
+// `?issue_page=new` kept, and load no document. SLOW(>=2s): two issues and a citing comment
+// written, a sign-in, and one load of the issue with Referenced by opened.
 test("at 390 px a press on the key of a link in Details' Referenced by to the issue itself keeps ?issue_page=new and loads no document", async ({
   browser,
 }) => {
@@ -8736,6 +8665,66 @@ test("a reference in an excerpt of Details' Referenced by is drawn in the words'
       await openDetails(page);
       const { panel } = await openReferencedBy(page);
       await expectLinkInWordsInk(excerptLinkTo(panel, seeded.key), "Referenced by");
+    }
+  );
+});
+
+// The issue read's count of the issue's backlinks, `referenced_by_count`, reaches the new page in
+// one place: Details' References row, which uses it only to tell zero from nonzero
+// (`IssueMargin.tsx`). An issue another issue's comment cites draws a Referenced by button, named
+// from the list's own rows once they are read; a count of zero draws no button and the row's
+// text, "Referenced by (0)", in its place. Every issue the API makes holds its spec, which the
+// count holds (the issue's `attached_to` arm), so no issue it makes answers 0: the zero case is the
+// same issue's read answered with a count of 0. It carries `@phone`: at 390 px Details covers the
+// page and draws the row in its own layout, from the same answer.
+// SLOW(>=2s): two issues and a citing comment written, a sign-in, and two loads at each width.
+test("the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => ({ key: await seedCitedIssue() }),
+    async (page, seeded) => {
+      const read = (url: URL) => url.pathname === `/api/v1/issues/${seeded.key}`;
+      const desktopProject = test.info().project.name !== "iphone";
+      for (const width of desktopProject ? [1440, 390] : [390]) {
+        await page.setViewportSize(viewportAt(width));
+        const references = marginSection(page, "references");
+        const control = references.getByRole("button", {
+          name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
+        });
+        const zero = references.getByText(referencedByControlName(0), { exact: true });
+
+        await gotoIssue(page, `/issues/${seeded.key}`);
+        await openDetails(page);
+        await expect(
+          control,
+          `at ${width} px a cited issue draws no Referenced by button`
+        ).toBeVisible();
+        await expect(zero, `at ${width} px a cited issue draws the zero count`).toHaveCount(0);
+
+        await page.route(read, async (route) => {
+          const response = await route.fetch();
+          await route.fulfill({
+            json: { ...(await response.json()), referenced_by_count: 0 },
+            response,
+          });
+        });
+        try {
+          await gotoIssue(page, `/issues/${seeded.key}`);
+          await openDetails(page);
+          await expect(
+            zero,
+            `at ${width} px a count of 0 draws no Referenced by (0)`
+          ).toBeVisible();
+          await expect(
+            control,
+            `at ${width} px a count of 0 draws a Referenced by button`
+          ).toHaveCount(0);
+        } finally {
+          await page.unroute(read);
+        }
+      }
     }
   );
 });

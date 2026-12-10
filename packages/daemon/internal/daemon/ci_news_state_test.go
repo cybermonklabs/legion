@@ -51,7 +51,7 @@ func newCIStateRig(t *testing.T) *ciStateRig {
 		if _, err := records.PutCheckSet(ctx, tx, ciIssue, "acme/widgets", ciHeadX, []string{"k"}, seq); err != nil {
 			return err
 		}
-		_, err := records.PutCheckState(ctx, tx, record.CheckState{Issue: ciIssue, Repo: "acme/widgets", Head: ciHeadX, Check: "k",
+		_, err := records.PutCheckState(ctx, tx, record.HeldCheckState{Issue: ciIssue, Repo: "acme/widgets", Head: ciHeadX, Check: "k",
 			State: "yes", Roles: []string{"tester"}, Seq: seq})
 		return err
 	})

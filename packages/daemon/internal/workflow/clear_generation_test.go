@@ -62,17 +62,42 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 		ConflictRead: &record.ConflictRead{Head: "red-tests", Base: "main", At: time.Date(2026, 9, 25, 21, 1, 0, 0, time.UTC)},
 		MergeForward: &record.MergeForward{Head: "fix", Base: "main", Phase: phase.Reviewing, Why: record.ConflictRequiresCurrent,
 			AskedAt: time.Date(2026, 9, 25, 20, 58, 0, 0, time.UTC), Landed: "red-tests"},
+		// The review decision of the old run goes with the run, and the link the issue holds to
+		// another pull request stays with its told mark and its mark of the old run's clear's read
+		// cleared (dispatch://INFRA-5910 decision 23, D3).
+		ReviewDecision: &record.ReviewDecision{State: "approved", Head: "red-tests"},
 	}
 	seedPR(t, pool, pr)
+	told := time.Date(2026, 9, 25, 21, 2, 0, 0, time.UTC)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.ReplacePullRequestLinks(t.Context(), tx, issue.Key, []record.PullRequestLink{{Repo: "acme/gadgets", Number: 7}}); err != nil {
+			return err
+		}
+		if err := records.SetPullRequestLinkTold(t.Context(), tx, "acme/gadgets", 7, &told); err != nil {
+			return err
+		}
+		return records.MarkPullRequestLinkClearedRead(t.Context(), tx, "acme/gadgets", 7)
+	})
 	clearIssueGeneration(t, pool, issue)
 	var got *record.PullRequest
+	var links []record.PullRequestLink
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		got, err = record.NewStore().PullRequest(t.Context(), tx, issue.Key)
+		if got, err = record.NewStore().PullRequest(t.Context(), tx, issue.Key); err != nil {
+			return err
+		}
+		links, err = record.NewStore().PullRequestLinksOf(t.Context(), tx, issue.Key)
 		return err
 	})
 	if got == nil {
 		t.Fatal("the open pull request is gone, want it kept")
+	}
+	if got.ReviewDecision != nil {
+		t.Fatalf("after ClearGeneration: the review decision = %+v, want none: it was the old run's", *got.ReviewDecision)
+	}
+	if len(links) != 1 || links[0].Repo != "acme/gadgets" || links[0].Number != 7 || links[0].ToldAt != nil || links[0].ClearedRead {
+		t.Fatalf("after ClearGeneration: the links = %+v, want the one link kept with its told mark and its clear's read cleared", links)
 	}
 	if got.CheckedHead != "" || len(got.Failing) != 0 || len(got.Statuses) != 0 || got.Run != nil {
 		t.Fatalf("after ClearGeneration: checkedHead=%q failing=%v statuses=%v run=%+v, want \"\", none, none and nil",
@@ -96,10 +121,10 @@ func TestClearGenerationKeepsThePassAndResetsTheRounds(t *testing.T) {
 	issue := clearedIssue("LEGION-286")
 	seedIssue(t, pool, issue)
 	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-286-implementer",
-		HandoffCommit: "handoff-4", Pass: 4, Rounds: 2, StatesSerial: 4})
+		HandoffCommit: "handoff-4", Pass: 4, Rounds: 2, StatesSerial: new(int64(4))})
 	clearIssueGeneration(t, pool, issue)
 	phases := issuePhases(t, pool, issue.Key)
-	if len(phases) != 1 || phases[0].Pass != 4 || phases[0].Rounds != 0 || phases[0].HandoffCommit != "" || phases[0].StatesSerial != 0 {
+	if len(phases) != 1 || phases[0].Pass != 4 || phases[0].Rounds != 0 || phases[0].HandoffCommit != "" || phases[0].StatesSerial != nil {
 		t.Fatalf("phases after ClearGeneration = %#v, want one row with pass 4, no rounds, no handoff and no check states serial", phases)
 	}
 }
@@ -115,7 +140,7 @@ func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T)
 	pool := migratedPool(t)
 	issue := clearedIssue("LEGION-286")
 	seedIssue(t, pool, issue)
-	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "tester", HandoffRecord: "test-record", HandoffVersion: 2, LastHandoff: "test-record", StatesSerial: 5, ReturnTo: 2})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "tester", HandoffRecord: "test-record", HandoffVersion: 2, LastHandoff: "test-record", StatesSerial: new(int64(5)), ReturnTo: 2})
 	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer", HandoffCommit: "head", HandoffRecord: "implement-record", HandoffVersion: 1, LastHandoff: "implement-record", Rounds: 1,
 		BackwardMoves: map[string]int{"testing-implementing": 1}, CapTold: 3})
 	clearIssueGeneration(t, pool, issue)
@@ -125,7 +150,7 @@ func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T)
 		t.Fatalf("phases after ClearGeneration = %#v, want both rows kept", rows)
 	}
 	for _, row := range rows {
-		if row.Completed() || row.HandoffVersion != 0 || row.StatesSerial != 0 || row.ReturnTo != 0 || row.LastHandoff != want[row.Role] {
+		if row.Completed() || row.HandoffVersion != 0 || row.StatesSerial != nil || row.ReturnTo != 0 || row.LastHandoff != want[row.Role] {
 			t.Fatalf("the %s row after ClearGeneration = %#v, want no commit, record, version, check states serial or step to return to, and %q kept as the record it last named", row.Role, row, want[row.Role])
 		}
 		if len(row.BackwardMoves) != 0 || row.CapTold != 0 {
@@ -197,7 +222,7 @@ func TestClearGenerationClearsTheWaitTheArchitectsEntryKept(t *testing.T) {
 			return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, issue, time.Now().UTC())
 		}},
 		{name: "a re-admission of the tree", key: "LEGION-292", clear: func(tx pgx.Tx, issue record.Issue) error {
-			return testEngine(config.DesignGateRootIssues, nil).ClearTreeGeneration(t.Context(), tx, issue.Tree, time.Now().UTC())
+			return testEngine(config.DesignGateRootIssues, nil).ClearTreeGeneration(t.Context(), tx, issue.Tree, issue.Generation, time.Now().UTC())
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -287,7 +312,7 @@ func TestAClearForgetsTheKeptDecisionsAStartForgets(t *testing.T) {
 		clear func(ctx context.Context, tx pgx.Tx, tree string) error
 	}{
 		{name: "the clear of the tree", clear: func(ctx context.Context, tx pgx.Tx, tree string) error {
-			return engine.ClearTreeGeneration(ctx, tx, tree, engine.now())
+			return engine.ClearTreeGeneration(ctx, tx, tree, 1, engine.now())
 		}},
 		{name: "the clear of each issue", clear: func(ctx context.Context, tx pgx.Tx, tree string) error {
 			for _, key := range []string{superseded.Issue, stands.Issue} {

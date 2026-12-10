@@ -4,32 +4,20 @@ import { handoffFields } from "../conversation/conversation-model";
 import capturedBodies from "./fixtures/handoff-bodies.json";
 import { type HandoffRow, handoffRows, jsonText } from "./handoff-rows";
 
-// The rows the history draws of a handoff's body (`handoff-rows.ts`): the rows today's
-// Conversation card reads of it (`handoffFields`), each list or object as the value parsed once
-// rather than as indented text, and the JSON text of a value past the bound the history draws
-// as lists and keys, written with no recursion.
-
-/** A handoff's body whose one field `f` is `depth` lists, the innermost holding 1. */
 function nestedBody(depth: number): string {
   return `{"f":${"[".repeat(depth)}1${"]".repeat(depth)}}`;
 }
 
-/** `handoffFields`' rows of `body` as `handoffRows` gives them, each but its `entry`: a list's or
- *  an object's indented text parsed back to the value it was written from. */
 function conversationRows(body: string): unknown[] | undefined {
   return handoffFields(body)?.map(({ shape, text, ...row }) =>
     shape === "json" ? { ...row, shape, value: JSON.parse(text) } : { ...row, shape, text }
   );
 }
 
-/** `rows` each without its `entry`, which `handoffFields` does not give. */
 function withoutEntries(rows: readonly HandoffRow[] | undefined): unknown[] | undefined {
   return rows?.map(({ entry: _entry, ...row }) => row);
 }
 
-/** Values `JSON.parse` gives, each with what it shows: every kind of string escape, numbers
- *  `JSON.stringify` writes in another form than they were read in, lists and objects empty and
- *  nested, and the order of an object's keys. */
 const VALUES: readonly (readonly [string, unknown])[] = [
   ["quotes and backslashes", 'say "now" \\ and \\" again'],
   ["control characters", "a\u0000b\u0001c\u001fd\n\t\r\b\f"],
@@ -127,8 +115,6 @@ test("handoffRows gives the rows handoffFields gives for each edge of a body", (
   }
 });
 
-// Each entry of a `proof` list is numbered from 1, and no other row is: not a field, and not a
-// `proof` that is no list.
 test("handoffRows numbers each entry of a proof list", () => {
   expect(
     handoffRows('{"summary": "s", "proof": ["a", {"b": 1}], "after": 1}')?.map(

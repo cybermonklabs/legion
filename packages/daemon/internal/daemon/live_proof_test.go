@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -114,7 +115,21 @@ func newLiveProof(t *testing.T, script string) liveProof {
 // on cfg before it boots: nothing here reads more of it than the project and the store.
 func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 	t.Helper()
+	return newLiveProofWith(t, natsURL, true, true)
+}
+
+// newLiveProofWith is newLiveProofOn that creates the stream the daemon's intake consumes only
+// where createStream is set, and migrates the store only where migrate is set: a run whose
+// Dispatch publishes its events on natsURL (a scratch Dispatch with its events on) reconciles the
+// stream itself, and one created beside it by another configuration is refused; and a run that
+// upgrades a store an earlier release migrated builds that store itself, which the daemon's boot
+// then migrates.
+func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) liveProof {
+	t.Helper()
 	cfg := workflowConfig(t, natsURL)
+	if !migrate {
+		cfg.PostgresDSN = testdb.Database(t, "legion_daemon_upgrade")
+	}
 	p := liveProof{t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), records: record.NewStore()}
 	p.cfg.DispatchURL = p.board.url
 	envoyServer := httptest.NewServer(p.notices)
@@ -126,12 +141,17 @@ func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 		t.Fatal(err)
 	}
 	p.js = workflowJetStream(t, natsURL)
-	testnats.CreateStream(t, p.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	if createStream {
+		testnats.CreateStream(t, p.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	}
 	ctx := context.Background()
 	if p.st, err = store.Open(ctx, p.cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(p.st.Close)
+	if !migrate {
+		return p
+	}
 	if _, err := p.st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the store: %v", err)
 	}
@@ -147,6 +167,15 @@ func (p *liveProof) log() *slog.Logger {
 		return quietLogger()
 	}
 	return slog.New(slog.NewTextHandler(evidenceFile(p.t, path), &slog.HandlerOptions{Level: slog.LevelDebug}))
+}
+
+// turnStartRecorded is whether the store holds a start of token's turn at or after since, the
+// moment a fake agent took just before it wrote that turn's agent_start. The store keeps
+// LastTurnStart to the microsecond, so since is read at that precision too: a start stamped in
+// the same microsecond is not taken for an earlier one. A read that fails answers false.
+func (p *liveProof) turnStartRecorded(token claim.Token, since time.Time) bool {
+	held, found, err := p.st.ReadClaim(context.Background(), token)
+	return err == nil && found && !held.LastTurnStart.Before(since.Truncate(time.Microsecond))
 }
 
 // evidenceFile opens path, a file of the run's evidence, to append to, and closes it when the test
@@ -219,7 +248,7 @@ func (p *liveProof) publishMergeOf(number int, issue, head, base string) string 
 	p.t.Helper()
 	payload, err := json.Marshal(map[string]string{
 		"action": "closed", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(number), "merged": "true",
-		"merge_commit_sha": "merge-" + head, "head_sha": head, "base_ref": base, "head_ref": claim.IssueBranch(issue),
+		"merge_commit_sha": "merge-" + head, "head_sha": head, "base_ref": base, "head_ref": claim.IssueBranch(issue), "head_repo": liveRepo,
 		"updated_at": time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
@@ -227,6 +256,47 @@ func (p *liveProof) publishMergeOf(number int, issue, head, base string) string 
 	}
 	subject := fmt.Sprintf("notifications.github.%s.pr.%d", p.subjectRepo(), number)
 	return p.publish(subject, "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
+}
+
+// livePullRequestEvent is one GitHub event of a pull request as a live proof publishes it: its
+// action, the pull request numbered number from issue's branch into base, titled title, at head,
+// GitHub's clock of it (updated), for a "closed" event that merged it, the merge commit (merge, ""
+// for any other event), and, for a synchronize made by a named account, that account (sender) and
+// the head the move left (before), both "" for an event that names no sender, as Envoy's relay
+// named none before it relayed one.
+type livePullRequestEvent struct {
+	action                   string
+	number                   int
+	issue, head, base, title string
+	updated                  time.Time
+	merge                    string
+	before, sender           string
+}
+
+// publishPullRequest publishes event under eventID, as Envoy relays a GitHub pull-request event
+// (intake's decodePullRequest reads it), and answers the published message for a caller that
+// waits for the daemon to apply it (waitProcessed).
+func (p *liveProof) publishPullRequest(event livePullRequestEvent, eventID string) string {
+	p.t.Helper()
+	fields := map[string]string{
+		"action": event.action, "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(event.number),
+		"head_sha": event.head, "base_ref": event.base, "head_ref": claim.IssueBranch(event.issue), "head_repo": liveRepo,
+		"title":      event.title,
+		"url":        "https://github.com/" + liveRepo + "/pull/" + strconv.Itoa(event.number),
+		"updated_at": event.updated.Format(time.RFC3339),
+	}
+	if event.merge != "" {
+		fields["merged"], fields["merge_commit_sha"] = "true", event.merge
+	}
+	if event.sender != "" {
+		fields["before"], fields["sender"] = event.before, event.sender
+	}
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		p.t.Fatalf("encode the %s payload of pull request #%d: %v", event.action, event.number, err)
+	}
+	subject := fmt.Sprintf("notifications.github.%s.pr.%d", p.subjectRepo(), event.number)
+	return p.publish(subject, "github", eventID, string(payload))
 }
 
 // admit seeds issues, in order, into the next free admission slots in tx. Slot indexes are unique
@@ -293,15 +363,8 @@ func (p *liveProof) architectNotices(key, kind string) []listenerPublish {
 	}
 	var got []listenerPublish
 	for _, published := range p.notices.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
-		var payload struct {
-			Kind   string `json:"kind"`
-			Reason string `json:"reason"`
-		}
-		if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-			p.t.Fatalf("decode the notice payload %q: %v", published.Payload, err)
-		}
-		if payload.Kind == kind {
-			published.Payload = payload.Reason
+		if noticeKind, reason := decodeNotice(p.t, published.Payload); noticeKind == kind {
+			published.Payload = reason
 			got = append(got, published)
 		}
 	}
@@ -331,6 +394,19 @@ func (p *liveProof) testerNotices(key string) []record.Notice {
 		}
 	}
 	return notices
+}
+
+// decodeNotice is the kind and the reason of payload, a notice as the outbox publishes it.
+func decodeNotice(t testing.TB, payload string) (kind, reason string) {
+	t.Helper()
+	var notice struct {
+		Kind   string `json:"kind"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(payload), &notice); err != nil {
+		t.Fatalf("decode the notice payload %q: %v", payload, err)
+	}
+	return notice.Kind, notice.Reason
 }
 
 // waitArchitectNotices polls until the daemon has told key's architect count notices of kind, and

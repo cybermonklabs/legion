@@ -1,4 +1,4 @@
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
+import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor, DispatchEvent } from "../../api/types";
 import { queuedWait } from "../conversation/delivery";
@@ -6,6 +6,7 @@ import {
   blockInvalidDescription,
   checkStateSentence,
   noRoleRecorder,
+  pullRequestCloseLine,
 } from "../issue/event-description";
 import { textSourceOf } from "../refs/text-references";
 import { askQuestionProse, askResolvedParts, eventProse, type SentencePart } from "./SentenceParts";
@@ -73,6 +74,8 @@ function describe(
         : `set the default assignee of ${event.payload.project} to ${event.payload.assignee}`;
     case "settings.architecture_source.updated":
       return `${event.payload.deleted ? "removed" : "updated"} architecture source ${event.payload.source.repo}`;
+    case "settings.spec_source.updated":
+      return `${event.payload.deleted ? "removed" : "updated"} spec source ${event.payload.source.repo}`;
     // An event retained from before a project had several sources names no repository and
     // keeps its original wording.
     case "architecture.synced":
@@ -95,6 +98,8 @@ function describe(
       return `${event.payload.change} priority ${event.payload.id}`;
     case "project.access_changed":
       return `changed access: ${event.payload.change.replace("_", " ")}`;
+    case "project.controller_changed":
+      return event.payload.session === null ? "cleared the controller" : "registered a controller";
     case "issue.created":
       return "created the issue";
     case "issue.updated":
@@ -135,6 +140,8 @@ function describe(
       return `renamed ${event.payload.previous_name} to ${event.payload.artifact.name}`;
     case "artifact.removed":
       return `removed ${event.payload.artifact.name}`;
+    case "document.retired":
+      return `retired ${event.payload.name}`;
     case "artifact.version":
       return `saved ${event.payload.name} v${event.payload.version.number}`;
     case "artifact.human_edited":
@@ -210,6 +217,21 @@ function describe(
         askQuestionProse(event),
         "”",
       ];
+    case "ask.rewriting":
+    case "ask.rewrite_failed":
+      // The question as the agent wrote it, which the rewrite keeps as its original.
+      return [
+        event.type === "ask.rewriting"
+          ? "asked Dispatch to rewrite the question “"
+          : "could not rewrite the question “",
+        eventProse(
+          event,
+          "payload.rewrite.original.body",
+          event.payload.rewrite.original.body,
+          textSourceOf("ask", event.payload.id, event.issue_key)
+        ),
+        "”",
+      ];
     case "ask.edited":
       return ['edited the question "', askQuestionProse(event), '"'];
     case "ask.handed_back":
@@ -248,6 +270,8 @@ function describe(
     }
     case "message.accepted":
       return "took a message as its own turn";
+    case "message.withdrawn":
+      return "withdrew a queued message";
     case "message.answered":
       return "answered a message";
     case "message.edited":
@@ -320,6 +344,8 @@ function describe(
       return `reported that ${checkStateSentence(event.payload)}`;
     case "issue.pull_request_attribution_changed":
       return `moved pull request ${event.payload.repo}#${event.payload.number} from ${event.payload.from ?? "no issue"} to ${event.payload.to ?? "no issue"}, decided by ${event.payload.source}`;
+    case "issue.pull_request_closed":
+      return pullRequestCloseLine(event.payload, "closed");
     // Same rule as the issue timeline's line: the outbox, as a system actor, reports an event's
     // copy for a role that reached no session, and why it stopped keeping it.
     case "role.undelivered": {

@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/daemon-api/* golden and stateGolden (testgolden.Check, path from apifixture.Path)
-
 import (
 	"bytes"
 	"context"
@@ -40,16 +38,19 @@ var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this 
 // TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds reads it from this file's source
 // (apiSettings) for state.json and the other fixtures whose seeds load it, and
 // state-narrowed-repositories.json (TestStateNarrowedRepositoriesGolden) is written from
-// populatedState, which reads state.json back. Every key the loader models is set, and every value
-// a credential, its source or its file could be is a planted fixture a test can look for in the
-// wire bytes (a PEM that is no key, a DSN password that opens nothing, `*_file` paths, the
-// kubeconfig, the session DSN secret's key, each provider key's store key, the pod's env values,
-// volume, Secret and ServiceAccount names, userinfo on `envoy_url` and the first `nats_urls` entry,
-// which the settings mask, and userinfo and a query on `plugins.pi_envoy`'s tarball URL, which the
-// settings mask and drop while `pi_legion` pins the version form). Every path the settings emit
-// (`state_dir`, `instructions`, `private_name_rules_file`, the hook's `prompt_file`) is a fixed
-// absolute literal, so the fixtures do not churn with the temporary directory the file is written
-// under.
+// populatedState, which reads state.json back. Every key the loader models is set but `roles` and
+// `role_types`, which settings_test.go appends to this file where it pins them (the populated
+// seed adds its checker to `roles` after it loads this file, internal/daemon's
+// populatedDeployment), and every value a credential, its source or its file could be is a
+// planted fixture a test can look for in the wire bytes (a PEM that is no key, a DSN password that
+// opens nothing, `*_file` paths, the kubeconfig, the session DSN secret's key, each provider key's
+// store key, the pod's env values, volume, Secret and ServiceAccount names, userinfo on `envoy_url`
+// and the first `nats_urls` entry, which the settings mask, and userinfo and a query on
+// `plugins.pi_envoy`'s tarball URL, which the settings mask and drop while `pi_legion` pins the
+// version form). Every path the settings emit
+// (`state_dir`, `instructions`, `plan_guidance`, `private_name_rules_file`, the hook's
+// `prompt_file`) is a fixed absolute literal, so the fixtures do not churn with the temporary
+// directory the file is written under.
 // Hosts are placeholders.
 const settingsFixtureFile = `project: LEGION
 port: 13370
@@ -57,12 +58,13 @@ bind: 0.0.0.0
 advertise_host: legion-daemon.internal.example
 postgres_dsn: postgres://legion:fixture-dsn-password@postgres.internal.example:5432/legion
 state_dir: /var/lib/legion
-admission_cap: 6
+admission_cap: 7
 admission_p0_bound: 4
 daemon_url: http://legion-daemon.internal.example:13370
 worker_stream_port: 13371
 provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY_FIXTURE, GEMINI_API_KEY: GEMINI_API_KEY_FIXTURE}
 instructions: /etc/legion/deployment-instructions.md
+plan_guidance: /etc/legion/plan-guidance.md
 private_name_rules_file: /etc/legion/private-names.toml
 worker_boot_timeout_seconds: 180
 worker_boot_registration_deadline_intervals: 2
@@ -169,6 +171,8 @@ runtime:
       pi_legion: 10.4.0
       pi_envoy: https://legion:fixture-plugin-password@plugins.internal.example/pi-envoy-10.4.0.tgz?token=fixture-plugin-token
     setup: [/bin/sh, -c, 'echo fixture-setup']
+    test_postgres: true
+    test_postgres_disk: 8Gi
     repository_cache:
       volume: 40Gi
       refresh_minutes: 15
@@ -253,6 +257,13 @@ func composedFixture(t *testing.T, path string) State {
 		t.Fatalf("%s does not read back as it was written (run %s): line %d holds %q, and the state read from it writes %q",
 			path, apifixture.StateFixturesRewrite, line, held, read)
 	}
+	// The composed fixture shows only the current wire shape. Its starting members are roots,
+	// whose own board place is also the legacy root place used by the serving-down tests.
+	for key, issue := range state.Issues {
+		if line := issue.WaitingLine; line != nil && line.RootKey == key {
+			line.LegacyRootRank = line.OwnRank
+		}
+	}
 	return state
 }
 
@@ -310,7 +321,9 @@ func keepNullPriorities(t *testing.T, path string, written []byte, state State) 
 // view's `lastDeathAt` or `lastStartFailureAt` (withoutCauseTimes, causeTimesContract's row) and
 // no `dispatchCredential` (withoutDispatchCredential, dispatchCredentialContract's row), and every
 // other key as a caller at shapedAnswersContract is served it, since no other row of
-// stateNarrowings stands between shapedAnswersContract and repositoriesLiveContract.
+// stateNarrowings stands between shapedAnswersContract and repositoriesLiveContract; the rows of
+// deploymentRolesContract and claimLeftContract, entries above them all, hold back only the roles
+// of the deployment and the issues' claimLeft, which this caller is served without too.
 // shapedAnswersContract's row stands at or below the contract it is served at, which is why the
 // golden carries `lowestPluginContract` and each claim view's `updateState`; the populated state
 // holds no pause, so it carries no `paused`. The mark's `daemon` names this daemon's own contract,
@@ -339,8 +352,9 @@ func TestIssueRecordGolden(t *testing.T) {
 
 // The observed view's golden (observed-state.json): what `GET /legion/v1/state?view=observed`
 // answers over the state state.json holds (observedOf), the same daemon block, settings and
-// admission block, and each issue with the members Dispatch observes (ObservedIssue), so
-// `legion-api.test.ts` holds the observed schema to the body a deployment with this state serves.
+// admission block but for the admission's `slots`, which only the full state serves, and each
+// issue with the members Dispatch observes (ObservedIssue), so `legion-api.test.ts` holds the
+// observed schema to the body a deployment with this state serves.
 func TestObservedStateGolden(t *testing.T) {
 	stateGolden(t, "observed-state.json", observedOf(populatedState(t)))
 }
@@ -412,11 +426,14 @@ func (s stubPauses) Paused() (int64, bool) { return s.paused, s.paused != 0 }
 
 // pauseRouteAnswer is what the operator's route at target answers with svc behind it (nil for a
 // daemon with no pause service), held to want and decoded strictly into into, so a key the Go type
-// does not name fails here before it reaches a fixture.
+// does not name fails here before it reaches a fixture. The server reads a record of its own: the
+// operator's spawn reads the claim of the agent on the role's step before the pause refuses it, so
+// the refusal names the claim the spawn would have reached.
 func pauseRouteAnswer(t *testing.T, svc PauseService, target string, body any, want int, into any) {
 	t.Helper()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := NewServer("127.0.0.1", 8437, Options{Project: testProject, OperatorToken: testOperatorToken, Pause: svc, Log: quiet}).Handler
+	handler := NewServer("127.0.0.1", 8437, Options{Project: testProject, OperatorToken: testOperatorToken, Pause: svc, Log: quiet,
+		Pool: testStore(t).Pool(), Record: record.NewStore()}).Handler
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -829,6 +846,24 @@ func TestOperatorClaimsGolden(t *testing.T) {
 			LeakCheckCause: "the shared public leak check could not be installed: the pod's launcher did not answer the install of leak-check-v3 within 2m0s",
 		},
 	}})
+}
+
+// One page of the operator's list (contract entry 20261205113131 operator-claims-page): the
+// claims of the page in token order, the sweep's record, and `next`, the token of the page's last
+// claim, after which more claims follow. packages/contracts/src/legion-api.test.ts parses it and
+// holds its reader to `next`.
+func TestOperatorClaimsPageGolden(t *testing.T) {
+	golden(t, "operator-claims-page.json", OperatorClaims{Claims: []OperatorClaim{
+		{
+			Token:      "legion-legion-legion-208-architect",
+			Tree:       "LEGION-208",
+			Issue:      "LEGION-208",
+			Role:       claim.RoleArchitect,
+			Generation: 0,
+			State:      "queued",
+		},
+		operatorClaim(),
+	}, Next: string(operatorClaim().Token)})
 }
 
 // An issue the daemon has admitted but not yet given a worker still has to answer the plugin's

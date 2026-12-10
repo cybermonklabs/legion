@@ -9,11 +9,14 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/nodes", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/people/{login}/nodes"),
 		Description: "The nodes of one person, newest first, read from the node and tuple store across projects: " +
 			"what they wrote and what reached a session of theirs. person=<login> names the person and is required " +
 			"(400 INVALID_QUERY without it). Each row carries the node's kind and id, the relations that put it on " +
 			"the list (authored_by, delivered_to, or both), the first line of its text, when it was written and the " +
-			"dashboard path it opens at. A comment its author edited carries edited_at, and one its author deleted " +
+			"dashboard path it opens at. A caller that sent Dispatch-Trees: 1 is also given title_tree on each row " +
+			"with a title: the title as the tree a reader is shown. A comment its author edited carries edited_at, " +
+			"and one its author deleted " +
 			"keeps its row with deleted_at and deleted_by and an empty title. project=<key>, repeatable, keeps the " +
 			"rows of each project it names; none " +
 			"keeps every project's (400 INVALID_PROJECT for a value that is no project key). {items, total, limit, " +

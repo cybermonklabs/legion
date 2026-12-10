@@ -337,7 +337,7 @@ func TestLogWholeLogsAMegabyteInPartsThatJoinToTheWholeCleanedText(t *testing.T)
 	}
 	lines := logged(t, &buf)
 	var whole strings.Builder
-	movedBack := 0 // parts before the last that a character at the bound made shorter
+	movedBack := 0
 	for i, line := range lines {
 		if line.Level != "INFO" || line.Msg != "outbox: the row's error" || line.Row != 7 || line.Part != i+1 || line.Parts != len(lines) {
 			t.Fatalf("line %d is %s %q row %d part %d of %d, want INFO, the message, row 7 and part %d of %d",

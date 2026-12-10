@@ -15,9 +15,10 @@ import { changed, fakeDispatchRead } from "./fake-dispatch-command";
 // records of the issue's newest run name an experiment, the line
 // `Experiment <experiment>: variant <variant>.`, and no such line where they name none; then the
 // line of each task of the issue's plan before that task's runs, and one run per line. Each run's
-// line ends in its set model and the models that answered it. The plan answers are what `dispatch
-// plans` (dispatch-commands/plans.ts) prints of typed finished issues, rendered by that command
-// itself, so a plan line the command prints and the script cannot read fails here.
+// 16 words end in its set model and the models that answered it, and its commits and the check a
+// fix fixes may follow them. The plan answers are what `dispatch plans`
+// (dispatch-commands/plans.ts) prints of typed finished issues, rendered by that command itself,
+// so a plan line the command prints and the script cannot read fails here.
 const script = join(import.meta.dir, "..", "step-records-read.sh");
 const dir = temporaryDirectory("step-records-read-test");
 
@@ -46,8 +47,6 @@ const whole = [
   "default 0 retro implementer - attempt 1 legion-infra-infra-42-implementer anthropic/claude-opus-5 2026-11-20T11:00:00Z 2026-11-20T11:10:00Z passed set - answered unknown",
   "default 0 merge merger - attempt 1 legion-infra-infra-42-merger - 2026-11-20T11:11:00Z 2026-11-20T11:20:00Z passed set anthropic/claude-opus-5 answered none",
 ];
-// unended is line as `dispatch steps` prints a run that has not ended: `running` for its end, its
-// result and its answers.
 const unended = (line: string) =>
   line.replace(/ \S+ \S+ set (\S+) answered \S+$/, " running running set $1 answered running");
 // The line `dispatch steps` prints before the runs of the plan's one task, and the line of the
@@ -55,11 +54,9 @@ const unended = (line: string) =>
 const taskLine =
   "task default needs []: 1 planner passed, 2 implementer passed, 3 tester passed, 4 reviewer passed, 5 acceptance:owner passed";
 const variantLine = "Experiment planning: variant b.";
-// records is the answer of these runs alone, the header's count following.
 function records(lines: string[]): string {
   return `${[`${key}: ${lines.length} steps in 1 tasks`, ...lines].join("\n")}\n`;
 }
-// without is the whole answer with the lines that match drop taken out.
 function without(drop: RegExp): string {
   return records(whole.slice(1).filter((line) => !drop.test(line)));
 }
@@ -96,20 +93,22 @@ function finished(issue: string, tasks: string[][] | null): FinishedIssue {
     duration_seconds: null,
     failed_steps: 1,
     set_model_steps: { on: 7, off: 1, unknown: 2 },
+    fixes: 0,
     experiment: null,
     variant: null,
   };
 }
 
-/** What `dispatch plans --project INFRA` prints of these finished issues: by default INFRA-42 on
- *  the default steps and INFRA-41, which the read passes over, on another plan. */
+/** What `dispatch plans --project INFRA --since 1970-01-01T00:00:00Z`, the read the script runs,
+ *  prints of these finished issues: by default INFRA-42 on the default steps and INFRA-41, which
+ *  the read passes over, on another plan. */
 async function plans(
   issues: FinishedIssue[] = [finished(key, [defaultSteps]), finished("INFRA-41", [["implementer"]])]
 ): Promise<string> {
   const answer: ProjectPlans = { project, issues };
   const rendered = await executeDispatchTool({
     tool: "dispatch_plans",
-    args: { project },
+    args: { project, since: "1970-01-01T00:00:00Z" },
     cwd: dir,
     host: "omp",
     sessionId: "session-1",
@@ -124,15 +123,11 @@ async function plans(
   return `${rendered.text}\n`;
 }
 
-// The plans answer of INFRA-42 on the default steps, rendered once.
 let planned = "";
 const readOf = fakeDispatchRead(script, dir, [key]);
 beforeAll(async () => {
   planned = await plans();
 });
-// read runs the script with args against the fake dispatch, which answers `dispatch steps` with
-// steps and `dispatch plans` with plan (by default INFRA-42 on the default steps), prints err on
-// stderr and exits exit, on path, which by default finds the fake first.
 const read = (
   steps: string,
   args?: string[],
@@ -145,9 +140,10 @@ const read = (
 describe("step-records-read.sh", () => {
   test("a whole answer passes, exit 0, read with dispatch steps --issue, then the plan with dispatch plans --project", () => {
     const { code, stdout, calls } = read(`${whole.join("\n")}\n`);
-    expect(calls).toBe(`steps --issue ${key}\nplans --project ${project}\n`);
+    expect(calls).toBe(
+      `steps --issue ${key}\nplans --project ${project} --since 1970-01-01T00:00:00Z\n`
+    );
     expect(stdout).toContain(whole[0]);
-    // The plan read prints the issue's own line alone, not the other finished issues.
     expect(stdout).toContain(
       `${key} closed 2026-11-20T12:00:00Z plan default (1 tasks: ${defaultSteps.join(" ")})`
     );
@@ -173,6 +169,60 @@ describe("step-records-read.sh", () => {
     expect(stdout).toContain(`PASS: ${key}: 10 records`);
     expect(stderr).toContain(warning.trim());
     expect(code).toBe(0);
+  });
+
+  test("a run's line that ends with its commits and the check a fix fixes is a run: the read passes", () => {
+    for (const tail of [
+      " at a1b2c3d4e5..b2c3d4e5f6",
+      " at a1b2c3d4e5..-",
+      " at -..b2c3d4e5f6",
+      " fix of k-ci",
+      " at a1b2c3d4e5..b2c3d4e5f6 fix of k-ci",
+      ' at a1b2c3d4e5..b2c3d4e5f6 fix of "ci / go test (1.27)"',
+      ' fix of "the check \\"k-ci\\""',
+      ' fix of "k-ci\\nforged"',
+      ' fix of "k-ci\\u2028default 9 step reviewer"',
+      ' fix of "k-ci##\\u005bset-output]"',
+    ]) {
+      const { code, stdout } = read(
+        changed(whole, / 3 step tester testing attempt 2 /, (line) => `${line}${tail}`)
+      );
+      expect(stdout, tail).toContain(`PASS: ${key}: 10 records;`);
+      expect(stdout, tail).not.toContain("UNKNOWN");
+      expect(code, tail).toBe(0);
+    }
+  });
+
+  test("a run's line that ends with anything else after its 16 words is no run: UNKNOWN, exit 2, naming it", () => {
+    for (const tail of [
+      " more",
+      " at",
+      " at a1b2c3d4e5",
+      " at a1b2c3d4e5..b2c3d4e5f6 again",
+      " at a1b2c3..b2c3d4e5f6",
+      " at a1b2c3..b2",
+      " at A1B2C3D4E5..-",
+      " at a1b2c3d4e5f6..-",
+      " fix of",
+      " fix of k ci",
+      " fix of k\\ci",
+      ' fix of "k-ci',
+      ' fix of "k ci',
+      ' fix of "k-ci" more',
+      ' fix of "k\\qci"',
+      " fix of k-ci at a1b2c3d4e5..-",
+      " at a1b2c3d4e5..- at a1b2c3d4e5..-",
+      " fix of k-ci fix of k-ci",
+      "  at a1b2c3d4e5..-",
+    ]) {
+      const line = `${run("3 step tester testing attempt 2")}${tail}`;
+      const { code, stdout } = read(
+        changed(whole, / 3 step tester testing attempt 2 /, () => line)
+      );
+      expect(stdout, tail).toContain(`UNKNOWN: the line is no run: ${line}\n`);
+      expect(stdout, tail).not.toContain("PASS");
+      expect(code, tail).toBe(2);
+    }
   });
 
   test("the line of the issue's experiment right after the header is no fault: the read passes", () => {
@@ -241,9 +291,6 @@ describe("step-records-read.sh", () => {
     expect(code).toBe(1);
   });
 
-  // A plan in another order than the default steps runs only its own steps: `implementer reviewer`
-  // is two steps, and its read passes on steps 1 to 2; without step 1, or without step 2, its
-  // last, it fails, naming it.
   test("a plan of two steps passes on its steps 1 to 2, and fails without step 1 or its last", async () => {
     const plan = await plans([finished(key, [["implementer", "reviewer"]])]);
     const two = [
@@ -489,8 +536,6 @@ describe("step-records-read.sh", () => {
     expect(code).toBe(2);
   });
 
-  // The command before the set model printed 12 words, ending at the result. A read of such a line
-  // would judge no record's models, so it is no run.
   test("an answer of the command before the set model, 12 words a line, is UNKNOWN, exit 2, naming the line", () => {
     const old = whole.map((line) => line.replace(/ set \S+ answered \S+$/, ""));
     const { code, stdout } = read(`${old.join("\n")}\n`);

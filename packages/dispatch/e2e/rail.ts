@@ -6,17 +6,12 @@
 // (`e2e/settled.ts`), because a page still reading the person's sign-in shows no rail at all.
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { LiveViewState } from "../web/src/features/agent-view/live-views";
 import { settledState } from "./settled";
 
 /** What the Agents heading's chevron folds (`PINNED_AGENTS_ID`, `features/sidebar/Sidebar.tsx`):
  *  the list of pinned agents, or the one line that stands in for it while the person has pinned
  *  nothing. Folded away, it is in no part of the page. */
 export const RAIL_AGENTS_ID = "rail-pinned-agents";
-
-/** The three words a rail row can say its live view is doing, so a row that holds one of them
- *  holds the other two to absent. */
-const VIEW_STATES: readonly LiveViewState[] = ["live", "live 30s", "asleep"];
 
 /** The sheet the rail is below 1280 pixels: the same navigation, in a dialog over the page. */
 function railSheet(page: Page): Locator {
@@ -77,20 +72,6 @@ export function railAgentIds(page: Page): Promise<string[]> {
 export async function expectRailAgents(page: Page, sessionIds: readonly string[]): Promise<void> {
   await expect(railAgentRows(page)).toHaveCount(sessionIds.length);
   await expect.poll(() => railAgentIds(page)).toEqual([...sessionIds]);
-}
-
-/** Holds `sessionId`'s rail row to the one word it says its live view is doing, and to that word
- *  alone: a row read for `live` with `toContainText` would pass on the `live 30s` of a view left
- *  lingering, so each of the three words is read exactly and the other two must be absent. */
-export async function expectRailViewState(
-  page: Page,
-  sessionId: string,
-  state: LiveViewState
-): Promise<void> {
-  const row = railAgentRow(page, sessionId);
-  for (const word of VIEW_STATES) {
-    await expect(row.getByText(word, { exact: true })).toHaveCount(word === state ? 1 : 0);
-  }
 }
 
 /** Opens the rail where it is a sheet closed behind the Menu control, and does nothing where it

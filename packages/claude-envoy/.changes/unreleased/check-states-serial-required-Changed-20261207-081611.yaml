@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    `handoff_complete` sends the tester's `test` handoff as it stands and relays the daemon's answer. The daemon refuses a new completion whose handoff carries no check states serial, such as one written before Dispatch stored it (`CHECK_STATES_SERIAL_REQUIRED`): write the test handoff again, then complete. A completion recorded before the serial, sent again naming the same handoff, is answered `HANDOFF_ALREADY_RECORDED`.
+time: 2026-12-07T08:16:11Z
+custom:
+    Issue: check-states-serial-required

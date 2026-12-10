@@ -1,0 +1,3 @@
+kind: Added
+body: Disable the run-end ask self-check with ENVOY_ASK_NUDGE=off or askNudge.enabled=false in the session's envoy.json after restarting Oh My Pi. Invalid settings show startup warnings that report the effective combined state. Ignored checkout switches show startup notices only. Dispatch, Envoy and AskGate keep their own settings.
+time: 2026-12-05T01:27:47Z

@@ -1,675 +1,1308 @@
 package cireconcile
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// cursor is one place in the order a pass walks: a covered repository, one page of its open pull
-// requests, and a pull request number within that page.
-//
-// As the Reconciler's resume it is where the next pass starts, and it is set only by a pass
-// that was cut short -- by its own bound or by a rate limit -- at the first page or REST head
-// that pass did not finish. Its zero value is the start of the order, which is where a process
-// that has run no pass yet begins and where a pass that reached the end of the order leaves the
-// pass after it: a pass does not wrap round, so the cursor is never a place a finished pass
-// stopped at.
-//
-// after is GitHub's own cursor for the page -- the end cursor of the page before it, empty for
-// a repository's first page -- which is the only way to ask GitHub for a page again, and page
-// is that page's position in the repository, counting from zero.
-//
-// Resuming a query on that cursor is safe across the merges a pass takes its time over because
-// GitHub's cursor is a keyset cursor and not an offset into the result. The one captured from
-// the real API in testdata/graphql-page.json decodes from base64 to the ten bytes `cursor:v2:`
-// followed by msgpack: a two-element array (0x92) of the twenty-character string
-// `2026-10-06T21:55:28Z` (0xb4) and the unsigned 64-bit integer 4765085978 (0xcf). The string
-// is a moment eleven seconds after the `updatedAt` of the first check suite of the one head
-// that page answered, so the pair is that pull request's own sort key -- its created-at and an
-// id of it -- under the query's own `orderBy: {field: CREATED_AT, direction: ASC}`
-// (graphql.go), and not a count of anything. The capture holds no id of its own to compare the
-// integer with, so which id it is, is read from the shape and not from the fixture. GitHub
-// answers such a cursor with the nodes ordered after that key, so a pull request merged below
-// the page leaves every page after it exactly where it was, as a number does for the REST
-// listing. The stand-in answers a cursor keyed the same way, so the suite cannot pass an
-// offset off as one (graphql_test.go, queryAfter).
-//
-// rest says the page comes from the repository's REST listing rather than from a query: GitHub
-// gave the pass that fell back to the listing no cursor for the pages after the one it refused,
-// so the pass taking this cursor up reads the repository on from the listing rather than asking
-// a query for a page it holds no cursor for. The cycle after it begins the repository at its
-// first page and queries it again.
-//
-// from is the number that names the page: one more than the last head of the page before it,
-// and zero for a repository's first page (walk.sweep). Every page of a repository carries it,
-// the page a query answered as much as the page cut from the REST listing, and a page is cut
-// from that listing at the first open pull request at or above from (walk.window). A page is
-// named by a number and never by the position it sat at because the pass taking the cursor up
-// reads the listing again, and a pull request closed or merged below moves every position
-// after it down: a window cut at that position would begin further on than the page did, the
-// heads between would be read by no pass of this cycle, and the pass that closed the cycle
-// would record that it had covered them. A number names the same place in the listing whatever
-// has closed below it, and the page a query was refused for is named like any other: the page
-// before it was answered, and every head a query answers carries a number, so the refused page
-// begins above the last of them.
-//
-// Nothing checks that a page begins where from says: under GitHub's keyset cursor (above), a
-// page whose heads have all merged legitimately begins above it, and a check would fire on
-// ordinary traffic.
-//
-// number is the first head of the page the pass did not finish, and zero is the whole page: a
-// head below it was read by the pass that left the cursor. counted says the heads of that page
-// have already been counted among the repository's known heads: the pass taking the cursor up
-// reads the page again, and counting it again would have the line report more open heads than
-// the repository has. It is the one page it names, whichever way that page was read.
-//
-// It lives in this process's memory beside the ETags the Reconciler keeps, and is written
-// nowhere. A restart loses it and deliberately begins a new cycle at the first head of the
-// order: the cursor is how a pass too big for its bound shares the order out between passes,
-// not a record of what has been read, so losing it costs one cycle its fairness and nothing
-// else, and a process restarts far less often than a pass runs.
-type cursor struct {
-	repository string
-	after      string
-	page       int
-	from       int64
-	number     int64
-	counted    bool
-	rest       bool
+// unreadHead is one open pull request's head the pass takes up, as pull_request_heads stores it:
+// the repository under the row's name, the pull request's number, the head commit, whether a
+// pass stamped the row at that commit (stamped), which only the read beside the older listener
+// takes up (openHeadsQuery), and when the row says the head's record leaves the CI bucket
+// (expiresAt, ci_record_expires_at) as the pass read it, null where no deadline is kept and
+// infinity where the bucket keeps records for ever; a clear of that deadline is made only where
+// the row still holds the value read (clearExpiry). The row's name is canonical but lower-cased
+// where a rename pair maps it, while every CI record is keyed by the name GitHub gives the
+// repository, in GitHub's case (cistore.Key does not lower-case); so the pass keys records by
+// GitHub's name, which a head's read answers (githubName).
+type unreadHead struct {
+	repo      string
+	number    int
+	sha       string
+	stamped   bool
+	expiresAt pgtype.Timestamptz
 }
 
-// ending is a walk of the order that stopped before the end of what it was given: where the
-// next pass is to take the order up, and the rate limit that ended this pass, nil for the
-// pass's own bound. A walk that reached the end of what it was given answers no ending at all.
+// headsQuerySelect and headsQueryOrder are the parts of the two reads of the heads a pass takes
+// up, which differ only in whether a stamped head is among them.
 //
-// It is how the cursor leaves a walk. Each step of a pass answers an ending or nil, and
-// reconcile, the one place that writes the Reconciler's resume, reads the cursor off it: a step
-// added later says what ended it and nothing about where the next pass starts, so no way out
-// can forget the cursor.
-type ending struct {
-	resume cursor
-	at     *stop
+// unreadHeadsQuery reads the open heads no pass has taken up since an event moved them: a row
+// whose ci_read_sha is not its head_sha. Every write of a row's head -- the `pull_request` event's,
+// the delivery reconcile's read, a read-through -- moves head_sha and leaves ci_read_sha where it
+// was, so a new head commit is unread with no writer having to say so, and a write that does not
+// move the head leaves a head the pass took up as it is. The partial index of migration
+// 20261130021129, pull_request_heads_ci_unread, holds exactly the rows its where clause reads, so
+// the read never touches a head a pass has taken up, nor a closed or merged pull request.
+// openHeadsQuery reads every open head, stamped or not, as the pass that listed every open pull
+// request read every open head at each pass; it reads the open rows through the partial index
+// pull_request_heads_open_stale, and its order sorts them rather than reading them in an index's
+// order. Neither reads a head the pass gave up for good (ci_gave_up_sha, giveUp), nor a row that
+// another row of its pull request wins over across the names of its repository (authoritativeRow),
+// so a row the boot's rename pass has not rewritten yet takes no place of the $2 a pass takes up.
+//
+// In both, a head is taken up only once its event is $1 seconds old (UnreadGrace), so its own
+// check runs' webhooks have reached the listener first. The heads the pass waits on (waits.go),
+// named by the arrays $3, $4 and $5, are left out, so a head waiting holds no place of the $2 a
+// pass takes up. Of the heads the pass has not read, the newest event comes first, beside either
+// listener, so a head just pushed is read at the next pass however many heads older events left
+// unread: a new process, which waits on no head yet, reads the heads pushed since the heads the
+// process before it waited on ahead of those, rather than spending its bound on them first. Beside
+// a listener that writes no mark the heads the pass read before that are due again are named,
+// each with when it read it, by the arrays $6, $7, $8 and $9, and come after every head the pass
+// has not read, the one read longest ago first, so a round of passes reaches each head before it
+// reads one again. Beside a listener that marks records those arrays are empty and every read_at
+// is null.
+const (
+	headsQuerySelect = `
+	select h.repo, h.number, h.head_sha, h.ci_read_sha is not distinct from h.head_sha, h.ci_record_expires_at
+	from pull_request_heads h
+	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
+	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha
+	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha`
+	headsQueryOrder = `
+	  and (h.event_at is null or h.event_at <= now() - make_interval(secs => $1))
+	  and not exists (
+		select 1 from unnest($3::text[], $4::bigint[], $5::text[]) as w(repo, number, sha)
+		where w.repo = h.repo and w.number = h.number and w.sha = h.head_sha)
+	order by r.read_at nulls first, h.event_at desc nulls last, h.repo, h.number
+	limit $2`
+)
+
+// unreadHeadsQuery and openHeadsQuery are the two reads of the heads (above) under renames.
+func unreadHeadsQuery(renames refs.Renames) string {
+	return headsQuerySelect + ` and h.ci_read_sha is distinct from h.head_sha and ` + authoritativeRow(renames, "h") + headsQueryOrder
 }
 
-// walk is one pass's read of one repository: the collaborators every step of it needs, and the
-// place in the order the walk stands at, which is the cursor the endings below carry.
-type walk struct {
-	r          *Reconciler
-	writer     Writer
-	repository reconciled
-	c          *counts
-	// here is where the walk stands: the page of this repository's open pull requests it is
-	// reading, and the head of that page it is at. It is what the next pass takes up, so it
-	// moves only as the walk finishes with a head or a page.
-	here cursor
-	// listing is this repository's open pull requests as one REST listing, read once for the
-	// walk and only by a walk that fell back to it, which is a walk GitHub refused a query of
-	// (walk.restPage). Its pages are windows of it, so the listing is read once however many
-	// pages the walk takes from it.
-	listing []githubapp.PullRequestHead
+func openHeadsQuery(renames refs.Renames) string {
+	return headsQuerySelect + ` and ` + authoritativeRow(renames, "h") + headsQueryOrder
 }
 
-// cut is the ending the pass's own bound, or its caller's cancellation, makes; stopped is the
-// ending a rate limit makes. Both leave the next pass where this walk stands.
-func (w *walk) cut() *ending {
-	return &ending{resume: w.here}
+// authoritativeRow is the condition that row h of pull_request_heads is the one row of its pull
+// request that wins across the names of its repository under renames: no other row of the pull
+// request -- one of the same number whose repository has the same canonical name, compared without
+// case -- comes before it, a row under the canonical name before one under an old name and then
+// the repository in order. That is the order check_states_owe_pull_request and authoritativeHead
+// read a pull request's rows in, so a read bounded by a LIMIT never spends a place on a row the
+// boot's rename pass has not rewritten yet beside the row under the new name, nor on the second of
+// two old names of one new name. With no pair the canonical name of a row is its own, and the
+// condition leaves out a second spelling of one name that differs in case alone.
+func authoritativeRow(renames refs.Renames, h string) string {
+	own := refs.CanonicalRepoSQL(renames, h+".repo")
+	other := refs.CanonicalRepoSQL(renames, "c.repo")
+	return `not exists (select 1 from pull_request_heads c
+	    where lower(` + other + `) = lower(` + own + `) and c.number = ` + h + `.number
+	      and (case when lower(c.repo) = lower(` + other + `) then 0 else 1 end, c.repo)
+	        < (case when lower(` + h + `.repo) = lower(` + own + `) then 0 else 1 end, ` + h + `.repo))`
 }
 
-func (w *walk) stopped(at *stop) *ending {
-	return &ending{resume: w.here, at: at}
+// unreadHeads reads at most limit heads for the pass to take up, whose event is at least grace
+// old: the open heads an event left unread for CI (unreadHeadsQuery), and with stamped every open
+// head, those a pass stamped included (openHeadsQuery), the newest event first. It leaves out the
+// heads the pass waits on at now beside a listener that marks records or not (marks), and beside
+// the older listener takes the heads it read before after the rest. It answers how many heads it
+// left out.
+func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit int, now time.Time, marks, stamped bool) ([]unreadHead, int, error) {
+	pending := r.waitingHeads(now, marks)
+	held := len(pending.waitRepos)
+	query := unreadHeadsQuery(r.Renames)
+	if stamped {
+		query = openHeadsQuery(r.Renames)
+	}
+	rows, err := r.Pool.Query(ctx, query, grace.Seconds(), limit,
+		pending.waitRepos, pending.waitNumbers, pending.waitSHAs,
+		pending.readRepos, pending.readNumbers, pending.readSHAs, pending.readTimes)
+	if err != nil {
+		return nil, held, err
+	}
+	defer rows.Close()
+	var heads []unreadHead
+	for rows.Next() {
+		var head unreadHead
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.stamped, &head.expiresAt); err != nil {
+			return nil, held, err
+		}
+		heads = append(heads, head)
+	}
+	return heads, held, rows.Err()
+}
+
+// stampRead marks head taken up: its row's ci_read_sha becomes the head it was taken up at, and
+// only where the row still holds that head, so a head an event moved since the pass read the row
+// stays unread for the next pass, and a stamped head the round beside the older listener takes up
+// again costs no write unless its deadline moves. Its row's ci_record_expires_at moves to when the
+// record that carried the head, put at created, leaves the bucket (recordExpiry), and never back:
+// a key's MaxAge runs from its latest put, so a record the listener wrote again lives on, and
+// checkExpired takes the head up again once that deadline passes. Beside a listener that marks
+// records (marks) the pass forgets any wait of the head; beside the older listener, whose round
+// reads stamped heads too, it remembers when it took the head up (headStamped), so the round
+// reads it again only after every head read before it. A stamp that fails is logged, and the
+// head comes back unstamped: beside a listener that marks records at the next pass, which takes
+// it up again and stamps it then, and beside the older listener in its round, after every head
+// read before it.
+func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHead, marks bool, created time.Time) {
+	if marks {
+		delete(r.headWaits, head.key())
+	} else {
+		r.headStamped(head, r.clock())
+	}
+	// greatest leaves out a null, so an unknown deadline ($4 null) keeps the row's, and a row
+	// with none takes the record's.
+	if _, err := r.Pool.Exec(ctx, `
+		update pull_request_heads set ci_read_sha = $3, ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
+		where repo = $1 and number = $2 and head_sha = $3
+		  and (ci_read_sha is distinct from $3 or ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz))
+	`, head.repo, head.number, head.sha, r.recordExpiry(writer, created)); err != nil {
+		r.Logger.Warn("ci reconcile did not stamp a head it took up", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	}
+}
+
+// keepExpiry moves the deadline of head's row to when its record, put at created, leaves the
+// bucket (recordExpiry), and never back, without stamping it: a head whose record carries nothing
+// is read again on the pass's wait, and the deadline is what says, once it passes, that a state
+// computed from that record no longer stands (checkExpired). A write that fails is logged, and
+// the record's own writes keep the deadline too (delivery's record watch).
+func (r *Reconciler) keepExpiry(ctx context.Context, writer Writer, head unreadHead, created time.Time) {
+	expires := r.recordExpiry(writer, created)
+	if !expires.Valid {
+		return
+	}
+	if _, err := r.Pool.Exec(ctx, `
+		update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
+		where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz)
+	`, head.repo, head.number, head.sha, expires); err != nil {
+		r.Logger.Warn("ci reconcile did not keep when a head's CI record expires", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	}
+}
+
+// giveUp stamps head given up for good, for a failure no later read of it mends: its row's
+// ci_read_sha and ci_gave_up_sha both become its head, so neither read of the heads
+// (unreadHeadsQuery, openHeadsQuery) nor checkExpired takes it up again at that commit, while
+// every other stamped head stays one checkExpired reads again once its record expires. The pass
+// forgets any wait of the head. In the stamp's own transaction, while the row that wins across the
+// names of its repository still holds the head as its open pull request's (markHead), it marks the
+// issues that hold the pull request, whether or not the bucket holds a record of the head: with
+// none, the check states settler withdraws a state it computed from a record that is gone; with
+// one, a webhook's that came before the refusal, the settler sees the head given up and keeps the
+// expiry of that record itself, which no pass reads again. The stamp and the mark commit together
+// or not at all (stampGivenUp), since nothing reads a head given up again: a write that fails is
+// logged, neither stands, and the head stays as the pass took it up, which a later pass takes up
+// again. The pass remembers it (givenUp), and that later pass gives it up again at once, with no
+// read of GitHub, whose refusal no read mends; the memory is this process's own, so after a
+// restart, or a move of the lease, the head costs one read more before it is given up again.
+// Only where the bucket holds no record of the head, which it asks before the stamp, and once the
+// stamp and the mark have committed, is the row's deadline cleared (clearExpiry).
+func (r *Reconciler) giveUp(ctx context.Context, writer Writer, head unreadHead) {
+	delete(r.headWaits, head.key())
+	// A name GitHub does not allow names no record (recordName).
+	exists := false
+	if owner, name, ok := r.recordName(head); ok {
+		var err error
+		if exists, _, err = writer.HasRecord(ctx, owner, name, strconv.Itoa(head.number), head.sha); err != nil {
+			// The record is unknown, so the deadline stays for the settler to read.
+			exists = true
+			r.Logger.Warn("ci reconcile did not read whether the CI bucket holds a record of a head it gave up",
+				"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		}
+	}
+	if !r.stampGivenUp(ctx, head) {
+		remember(&r.givenUp, head.key(), r.clock())
+		return
+	}
+	delete(r.givenUp, head.key())
+	if !exists {
+		r.clearExpiry(ctx, head, false)
+	}
+}
+
+// stampGivenUp writes giveUp's stamp of head and its mark of the issues that hold head's pull
+// request (markHead) in one transaction, and reports whether both committed. A write that fails
+// is logged, and the transaction is rolled back, so neither stands.
+func (r *Reconciler) stampGivenUp(ctx context.Context, head unreadHead) bool {
+	failed := func(err error) bool {
+		r.Logger.Warn("ci reconcile did not stamp a head it gave up", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		return false
+	}
+	tx, err := r.Pool.Begin(ctx)
+	if err != nil {
+		return failed(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := tx.Exec(ctx, `
+		update pull_request_heads set ci_read_sha = $3, ci_gave_up_sha = $3
+		where repo = $1 and number = $2 and head_sha = $3
+	`, head.repo, head.number, head.sha); err != nil {
+		return failed(err)
+	}
+	if !r.markHead(ctx, tx, head) {
+		return false
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return failed(err)
+	}
+	return true
+}
+
+// forgetGivenUp forgets each head givenUp remembers from more than verifyForget before now, which
+// no pass has taken up since: its pull request closed or moved to another commit, or another
+// process gave it up.
+func (r *Reconciler) forgetGivenUp(now time.Time) {
+	for key, at := range r.givenUp {
+		if now.Sub(at) > verifyForget {
+			delete(r.givenUp, key)
+		}
+	}
+}
+
+// leftUnstamped is every way out of takeUpHead but a give-up that leaves head unstamped, and the
+// end of a pass for each head whose record had expired that it did not reach (checkExpired): a
+// read that failed or that a rate limit stopped, a write of what GitHub answered that did not
+// land, and a read whose record carries nothing after it, GitHub's answer empty or one the record
+// held already. It asks the bucket whether it holds a record of the head at all (HasRecord, under
+// recordName). Where it does, the row's deadline moves to that record's expiry (keepExpiry): the
+// record's own writes mark the issues that hold its pull request (delivery's settlement intake and
+// record watch). Where it does not, and the row that wins across the names of its repository
+// still holds the head as its open pull request's, it marks those issues (markHead), so the check
+// states settler withdraws a state it computed from a record that is gone, with no read of GitHub;
+// and only once that mark is made does it clear the row's stamp and deadline, where the deadline
+// is still the one the pass read (clearExpiry), so a pass after it marks nothing more until a
+// record lands again. A check that fails is logged and changes nothing: a deadline that has passed
+// stays, and the next pass checks it again. A pass that has ended checks nothing.
+func (r *Reconciler) leftUnstamped(ctx context.Context, writer Writer, head unreadHead) {
+	if ctx.Err() != nil {
+		return
+	}
+	var exists bool
+	var created time.Time
+	if owner, name, ok := r.recordName(head); ok {
+		var err error
+		if exists, created, err = writer.HasRecord(ctx, owner, name, strconv.Itoa(head.number), head.sha); err != nil {
+			r.Logger.Warn("ci reconcile did not read whether the CI bucket holds a record of a head it wrote nothing to",
+				"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+			return
+		}
+	}
+	if exists {
+		r.keepExpiry(ctx, writer, head, created)
+		return
+	}
+	if r.markHead(ctx, r.Pool, head) {
+		r.clearExpiry(ctx, head, true)
+	}
+}
+
+// clearExpiry clears the deadline of head's row once a mark of its pull request's issues is made
+// (markHead), and with unstamp its stamp too, only where the row still holds head and the deadline
+// the pass read (unreadHead.expiresAt): a record that landed again meanwhile, whose later deadline
+// a writer has put on the row, keeps it. A clear that fails is logged; the deadline stays, and a
+// later pass marks the head again.
+func (r *Reconciler) clearExpiry(ctx context.Context, head unreadHead, unstamp bool) {
+	if hooks := r.hooks; hooks != nil && hooks.beforeClear != nil {
+		hooks.beforeClear(head)
+	}
+	if _, err := r.Pool.Exec(ctx, `
+		update pull_request_heads set ci_record_expires_at = null,
+		  ci_read_sha = case when $5::boolean then null else ci_read_sha end
+		where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is not distinct from $4::timestamptz
+	`, head.repo, head.number, head.sha, head.expiresAt, unstamp); err != nil {
+		r.Logger.Warn("ci reconcile did not clear when a head's CI record expires", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	}
+}
+
+// markHeadQuery marks every issue that holds pull request $2 of the repository $1 names
+// (check_states_owe_pull_request, which marks only where the row that wins across the names of
+// its repository is open), where that row, the first of the rows under $3, every name of the
+// repository in lower case, by the canonical name ($3[1]) first and then the repository in order,
+// holds the commit $4, or any commit where $4 is empty. It answers a row where it marked.
+const markHeadQuery = `
+	select check_states_owe_pull_request($1, $2)
+	from (select w.state, w.head_sha from pull_request_heads w
+	      where lower(w.repo) = any($3::text[]) and w.number = $2
+	      order by case when lower(w.repo) = ($3::text[])[1] then 0 else 1 end, w.repo
+	      limit 1) w
+	where w.state = 'open' and ($4::text = '' or w.head_sha = $4::text)`
+
+// markHead marks the issues that hold head's pull request, under the canonical name of its
+// repository, where the row that wins across the names of that repository still holds head as its
+// open pull request's head (markPullRequest), through q, the pool or a transaction, and reports
+// whether the mark, or the finding that none is owed, is made: false where the write failed, which
+// is logged.
+func (r *Reconciler) markHead(ctx context.Context, q execer, head unreadHead) bool {
+	err := r.markPullRequest(ctx, q, head.repo, head.number, head.sha)
+	if err != nil {
+		r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head's record is gone",
+			"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		return false
+	}
+	return true
+}
+
+// markPullRequest marks every issue that holds pull request number of repo, attributed or linked,
+// as owed a settle of its check states (markHeadQuery), through q, the pool or a transaction:
+// under the canonical name of repo, where the row that wins across its names is open and, unless
+// sha is "", holds sha as its head. A Reconciler with no Pool marks nothing.
+func (r *Reconciler) markPullRequest(ctx context.Context, q execer, repo string, number int, sha string) error {
+	if r.Pool == nil {
+		return nil
+	}
+	_, err := q.Exec(ctx, markHeadQuery, r.Renames.Canonical(repo), number, repoSpellingsLower(r.Renames, repo), sha)
+	return err
+}
+
+// repoSpellingsLower is every name of repo's repository under renames, in lower case, its
+// canonical name first and then each old name of it: the array a read of a pull request's rows
+// binds for `lower(repo) = any($1)`, which compares lower-case names, so no element may keep the
+// case Renames.Canonical keeps for a name no pair maps.
+func repoSpellingsLower(renames refs.Renames, repo string) []string {
+	canonical := renames.Canonical(repo)
+	spellings := []string{strings.ToLower(canonical)}
+	if owner, name, ok := strings.Cut(canonical, "/"); ok {
+		for _, alias := range renames.RepoAliases(owner, name) {
+			if lower := strings.ToLower(alias); !slices.Contains(spellings, lower) {
+				spellings = append(spellings, lower)
+			}
+		}
+	}
+	return spellings
+}
+
+// rowQuerier is the pool or a transaction, either of which reads a pull request's winning row
+// (authoritativeHead).
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// execer is the pool or a transaction, either of which marks a pull request's issues
+// (markPullRequest).
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// winningRow is the row of a pull request that wins across the names of its repository
+// (authoritativeHead): the name it is stored under, its state, its head, when the event that wrote
+// it happened, and whether the commit asked is a former head of the pull request (a head a
+// `synchronize` push of its current open lifetime replaced, pull_request_former_heads) that is not
+// its head now.
+type winningRow struct {
+	repo    string
+	state   string
+	sha     string
+	eventAt *time.Time
+	former  bool
+}
+
+// authoritativeHeadQuery reads the row of pull request $2 that wins across $1, every name of its
+// repository in lower case with the canonical one first: the rows under the canonical name first,
+// then the repository in order, the order of authoritativeRow and check_states_owe_pull_request.
+// It reads whether $3 is a former head of the pull request under any of those names.
+const authoritativeHeadQuery = `
+	select w.repo, w.state, coalesce(w.head_sha, ''), w.event_at,
+	  exists (select 1 from pull_request_former_heads f
+	          where lower(f.repo) = any($1::text[]) and f.number = $2 and f.head_sha = $3)
+	from pull_request_heads w
+	where lower(w.repo) = any($1::text[]) and w.number = $2
+	order by case when lower(w.repo) = ($1::text[])[1] then 0 else 1 end, w.repo
+	limit 1`
+
+// authoritativeHead reads the one row of pull request number that wins across spellings, the
+// names of its repository (repoSpellingsLower), before anything of it is tested, and whether sha
+// is a former head of it: a mixed-case request, a row under an old name the boot's rename pass has
+// not rewritten, or a stale old-name row beside the canonical one never answers for the pull
+// request. It answers false where Dispatch holds no row of it.
+func authoritativeHead(ctx context.Context, q rowQuerier, spellings []string, number int, sha string) (winningRow, bool, error) {
+	var row winningRow
+	err := q.QueryRow(ctx, authoritativeHeadQuery, spellings, number, sha).Scan(&row.repo, &row.state, &row.sha, &row.eventAt, &row.former)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return winningRow{}, false, nil
+	}
+	if err != nil {
+		return winningRow{}, false, err
+	}
+	row.former = row.former && row.sha != sha
+	return row, true, nil
+}
+
+// stillCurrent reports whether head is still the head of its open pull request by the row that
+// wins across the names of its repository (authoritativeHead): that row is head's own, open, at
+// head's commit. A head that moved on, a pull request that closed or merged, and a row a row under
+// the canonical name has superseded all answer false, and the pass writes nothing of them.
+func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unreadHead) (bool, error) {
+	row, found, err := authoritativeHead(ctx, q, repoSpellingsLower(r.Renames, head.repo), head.number, head.sha)
+	if err != nil || !found {
+		return false, err
+	}
+	return row.repo == head.repo && row.state == "open" && row.sha == head.sha, nil
+}
+
+// writeUnderHeadLock runs write while it holds the lock every write of pull request number's
+// head row takes (delivery.LockPullRequestHead, under canonical, the canonical name of its
+// repository), once check, the final check of whether the head sha is still one to write, read in
+// the lock's own transaction, answers true; and answers whether write ran. So a head move and the
+// write of a read of the head it moved from come one after the other: either the write ends while
+// the head is still current, before the move can commit, or the move commits first and nothing is
+// written. The lock is let go once write returns; a write the caller gave up on that still lands
+// on the NATS server after it returned is the one write it does not order (the accepted boundary
+// of this serialization: such a write lands on the former head as a late webhook does). No GitHub
+// request is made while it is held.
+func (r *Reconciler) writeUnderHeadLock(ctx context.Context, canonical string, number int, sha string, check func(pgx.Tx) (bool, error), write func()) (bool, error) {
+	tx, err := r.Pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := delivery.LockPullRequestHead(ctx, tx, canonical, number); err != nil {
+		return false, err
+	}
+	current, err := check(tx)
+	if err != nil || !current {
+		return false, err
+	}
+	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
+		hooks.headLocked(canonical, number, sha)
+	}
+	write()
+	return true, nil
+}
+
+// headLockRelease bounds the rollback that lets a head's lock go (rollbackOnItsOwnContext): the
+// transaction holds the lock and a read, so ending it is one round trip.
+const headLockRelease = 2 * time.Second
+
+// rollbackOnItsOwnContext ends tx on a context of its own, so the lock it holds is let go even
+// where the caller's context has ended, which is when pgx would otherwise destroy the connection
+// rather than end the transaction on it.
+func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), headLockRelease)
+	defer cancel()
+	_ = tx.Rollback(rollback)
+}
+
+// recordAge is the bucket's MaxAge as one pass reads it (Writer.MaxAge), once, at its first need:
+// how long the bucket keeps a key after its latest put, zero or less where it keeps it for ever.
+// ok is false where the read failed, which leaves every deadline the pass would write unwritten.
+type recordAge struct {
+	read bool
+	ok   bool
+	age  time.Duration
+}
+
+// recordExpiry is when a record whose latest put was at created leaves the bucket: created plus
+// the bucket's MaxAge, infinity where the bucket keeps records for ever, and null (not Valid) where
+// created is unknown or the pass could not read MaxAge, which a write of a deadline then leaves as
+// it was (greatest leaves out a null).
+func (r *Reconciler) recordExpiry(writer Writer, created time.Time) pgtype.Timestamptz {
+	if created.IsZero() {
+		return pgtype.Timestamptz{}
+	}
+	if !r.recordAge.read {
+		age, err := writer.MaxAge()
+		r.recordAge = recordAge{read: true, ok: err == nil, age: age}
+		if err != nil {
+			r.Logger.Warn("ci reconcile did not read how long the CI bucket keeps a record", "error", err)
+		}
+	}
+	switch {
+	case !r.recordAge.ok:
+		return pgtype.Timestamptz{}
+	case r.recordAge.age <= 0:
+		return pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
+	}
+	return pgtype.Timestamptz{Time: created.Add(r.recordAge.age), Valid: true}
+}
+
+// passHooks are a test's pauses inside a pass and a verify read, each run on the goroutine of
+// the pass or the read at the moment it names. A nil field pauses nowhere.
+type passHooks struct {
+	// expiryChecked runs once a normal pass has checked the heads whose record is due to have
+	// expired (checkExpired), before it lists the heads it takes up.
+	expiryChecked func()
+	// headsListed runs once a pass has listed the heads it takes up, before the first of them.
+	headsListed func(heads []unreadHead)
+	// headLocked runs while the lock of a pull request's head is held (writeUnderHeadLock), after
+	// the final check found the head still one to write and before the write.
+	headLocked func(canonical string, number int, sha string)
+	// beforeClear runs after the mark of a head whose record is gone, before the clear of its
+	// deadline (clearExpiry).
+	beforeClear func(head unreadHead)
+}
+
+// leaveUnread clears the stamp of one stamped head whose read left a record that carries nothing,
+// only where the row still holds that head and that stamp, so the head ends unread as a head the
+// pass read and left unread does: beside a listener that marks records, a pass reads it again on
+// its doubling wait. The record the pass has just read decides it, for that one head. A clear that
+// fails is logged; the head stays stamped, and the round beside the older listener reads it again.
+func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
+	if _, err := r.Pool.Exec(ctx, `
+		update pull_request_heads set ci_read_sha = null
+		where repo = $1 and number = $2 and head_sha = $3 and ci_read_sha = $3
+	`, head.repo, head.number, head.sha); err != nil {
+		r.Logger.Warn("ci reconcile did not leave unread a head whose record carries nothing", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	}
 }
 
 // Pass runs one reconcile pass within ctx and logs exactly one INFO line for it: the pass line
-// below, or, for a pass that could not bind the CI record writer, the line saying so. It also
-// records the pass in ci_reconcile_passes, which is that line in a table a person can read a day
-// later, after the container log has rotated, and one thing more: how the pass ended, which the
-// line does not say, since a pass its caller cancelled logs the line a pass that finished logs
-// (passes.go).
+// (report), or, for a pass that could not bind the CI record writer, the line saying so. It also
+// records the pass in ci_reconcile_passes (passes.go), and how the pass ended, which the line
+// does not say, since a pass its caller cancelled logs the line a pass that finished logs.
+//
+// The pass takes up the open heads an event left unread for CI (unreadHeads), the newest event
+// first, and beside the older listener, where this process knows which listener ran in the last
+// MarkWindow, every open head, stamped or not (below). For each it asks the CI bucket whether the
+// head's record carries it on by itself (cistore's CarriesHead, which reads it under every
+// spelling of the repository's name that differs in case alone): a record a webhook marked
+// (cistore's State.Webhook) that holds a check run, whose head settles or whose unfinished run the
+// listener asks Dispatch to read, or GitHub Actions' suite waiting for a person to approve its run,
+// which holds the head and has the listener ask for reads too. Such a head is stamped read with no
+// GitHub call. One with no record, or whose record carries nothing, is read from GitHub whole
+// (readWhole) and recorded by the record's own rules (record), under the name GitHub gives the
+// repository. So a pass costs GitHub the heads whose record no webhook has marked and nothing for
+// the rest. A read whose writes made the head's record where the bucket held none, or moved the
+// record's snapshot, is named at INFO (noteRepair). A process's first pass that reads the heads it
+// takes up first reads their records alone, before it takes up any, and names at INFO what the
+// bucket holds of them (readStart); that pass takes up first the heads it found with no record at
+// all, newest first among them, and then the rest, newest first.
+//
+// A head whose record a webhook marked is stamped after its read. A head whose record no webhook
+// has marked is stamped while that lasts only where its record overflowed, which no read mends, or
+// where the pass gives the head up (below): a fork's head, whose webhooks name no pull request, a
+// head whose every delivery was lost, and a head whose record a listener that does not mark records
+// wrote last, until a webhook of the head marks it. The pass cannot tell such a record from one
+// only Dispatch's reads change, so it reads the head again, and when depends on the listener it
+// runs beside, which it tells, with no setting, by the newest webhook mark the bucket's records
+// hold as the pass begins (readMarks, besideMarks, waits.go). Beside a listener that marks records,
+// which marks every record it writes and asks Dispatch to read the heads it holds, the pass reads
+// such a head again after a wait that doubles from 10 minutes to 6 hours, for as long as the pull
+// request is open at that commit, and a rerun, a reopen, a workflow_run chain or a late App's check
+// reaches the record at the next read. Beside a listener that writes no mark and asks for no read,
+// only an overflowed record carries its head, and a held head whose end webhook was lost reaches
+// its record only through the pass's read, so the pass reads every open head again in turn, as the
+// pass that listed every open pull request did, stamped or not (openHeadsQuery): first the heads it
+// has not read, the newest event first, then those it read longest ago. A process that does not
+// know which listener ran in the last MarkWindow (knowsTheLastHour) reads the unread heads by that
+// listener's rule and no stamped head. No pass clears the stamps of other heads: a head is stamped
+// only where its record carries it or the pass gives it up, and a stamped head whose read leaves a
+// record that carries nothing, or whose record the bucket expired (checkExpired), ends unread
+// (leaveUnread, leaveExpired). That round costs what the listing pass spent, bound by the pass's
+// own bound and RequestPace: some 200 heads a pass. A head whose read failed waits the verify
+// loop's wait, 1 minute doubled to 8, before it is read again: beside a listener that marks
+// records at the first pass after that wait, and beside the older listener in the round, after
+// every head read before its failed read, as the listing pass reached such a head only in its next
+// round. One whose read no later read mends (permanentVerifyFailure) is given up for good (giveUp)
+// and named at WARN: no pass takes it up again at that commit, beside either listener, and the
+// issues that hold its pull request are marked. Each pass costs the bucket one read of the records
+// written since the last read of them that succeeded, and the first pass of a process, or one
+// whose last such read began more than MarkWindow before, the metadata of every record and the
+// records written in the last MarkWindow (cistore's ReadMarks).
+//
+// Before it takes up the heads, a pass checks the open heads whose record is due to have left the
+// bucket (checkExpired): the bucket's MaxAge runs from a key's latest put, and each head's row
+// keeps when its last record goes (ci_record_expires_at), so a record the listener keeps writing is
+// never looked at, and a head whose deadline has not passed costs nothing. A due head whose record
+// is still there has its deadline moved on; one whose record is gone is taken up, its stamp
+// cleared, and read from GitHub like any unread head, and a record the read writes marks the
+// issues that hold its pull request through the record's own writes (delivery's settlement intake
+// and record watch). A head the pass takes up and writes no record of -- its read failed or a
+// limit stopped it, GitHub answered nothing, or the pass ended before it reached a head whose
+// record was gone -- marks those issues itself where the bucket holds no record of it and it is
+// still its open pull request's head (leftUnstamped), so the check states settler withdraws a
+// state it computed from a record that is gone. A pass a limit on the App ends at its start, or
+// one that binds no writer, still checks the due heads, with no GitHub call: under the limit it
+// marks each whose record is gone, and with no bucket each whose deadline has passed
+// (markDueWithoutBucket).
+//
+// No pass writes the record of a head that is no longer its pull request's: it checks, against the
+// row that wins across the names of the head's repository (authoritativeHead), that the head is
+// still current before it reads GitHub, and again under the lock of the pull request's head before
+// it writes what GitHub answered (writeUnderHeadLock), so a `synchronize` that moves the pull
+// request while GitHub answers leaves the former head's record as it was.
+//
+// A pass then reads each CI-results run an event missed (readCIResultsRuns): the completed runs of
+// the two CI-results workflows of each repository a project defaults to, created since the
+// listing's watermark, or once each CIResultsSweepInterval since CIResultsSweepReach ago, the
+// longest a run can hold a fresh report, resumed from the sweep's own position where a pass cut it
+// short (readRunsOf), whose latest attempt no read is recorded of, at most CIResultsReadsPerPass
+// of them, each read with the reader of CI-results runs (CIResults) under the same bound, pace and
+// limits as the heads. A process's first listing of each workflow of each repository lists the
+// runs of its recent window (recentSince, recentUntil) ahead of any sweep's older windows
+// (readRecentRuns), and moves neither a watermark nor a sweep's resume position, so the listings
+// from the watermark miss no run, the sweep still lists every run of CIResultsSweepReach in later
+// passes, and no pass reads more than CIResultsReadsPerPass runs. A bound pass with a reader of
+// the runs (CIResults) leaves them a share of its bound (CIResultsShare): it stops taking up heads
+// once only that share is left, reads the runs, and takes up the heads it left in what remains, so
+// heads a pass cannot read within its bound, as a new process's first passes hold, never keep the
+// runs from being read. A rate limit ends the heads and the runs alike, and its caller's end and
+// its bound end the pass where it stands. Its counts are on the pass's one line (report).
 //
 // The pass's loop belongs to its caller, which runs it under Lease every Interval. PassTimeout is
 // that same interval, and the pass is bound at it: a pass too big for one interval ends on that
-// bound rather than holding its loop's lease past the pass that is due next, and the pass after
-// it takes the cycle up where this one left it (reconcile).
+// bound, and the heads and the runs it did not reach stay for the next. A test's PassDeadline ends
+// the pass in that bound's place.
 //
 // Each pass is one attempt at reading GitHub (githubreads), recorded through GitHubReads when it
 // ends: the GitHub client notes on it each request and each failure no caller takes as data, and
-// the pass notes each part of its read it gives up on an answer the client takes as data -- a
-// repository it skips, a head it does not read, a head's commit statuses it does not read, and a
-// rate limit that ends the pass. A read the pass's own ending killed is none of those (cutShort),
-// and a pass its caller cancelled, which is this process shutting down, records nothing. Begin
-// also names the read as the caller kind its calls to GitHub are counted under, for the rate
-// reading.
+// the pass notes each head it gave up and a rate limit that ends the pass. A read the pass's own
+// ending killed is none of those (cutShort), and a pass its caller cancelled, which is this
+// process shutting down, records nothing. Begin also names the read as the caller kind its calls
+// to GitHub are counted under, for the rate reading.
 func (r *Reconciler) Pass(ctx context.Context) {
 	started := time.Now()
-	var c counts
-	// The context the caller handed this pass, kept before the pass's own bound goes on it.
-	// Its cancellation is the process shutting down, which the row records apart from the
-	// bound: the two end a pass for different reasons, and neither is a pass that finished
+	c := counts{paced: true, marks: r.besideMarks(r.clock())}
+	r.recordAge = recordAge{}
+	// The period counts as served before anything can end the pass, a limit in force or a writer
+	// that does not bind among them (serve).
+	r.serve(r.clock())
+	// The process's first pass fixes where its recent listings start (recentSince).
+	if r.recentSince.IsZero() {
+		r.recentSince = r.clock().Add(-r.period() - CIResultsRecentReach)
+	}
+	// The context the caller handed this pass, kept before the pass's own bound goes on it. Its
+	// cancellation is the process shutting down, which the row records apart from the bound
 	// (passOutcome). It is what the attempt is recorded on, so a pass cut by its own bound is
 	// recorded and one cut by the shutdown is not.
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.CIReconcile)
 	defer githubreads.Finish(caller, attempt, r.GitHubReads, r.Logger)
-	if r.PassTimeout > 0 {
-		// Every read of the pass is made within this, and so is every gap it leaves between two
-		// of them, so the pass ends whatever it is waiting for. Zero is unbounded, which is what
-		// a test that is not about the bound wants.
-		bounded, done := r.deadlineClock().WithTimeout(ctx, r.PassTimeout)
+	// headsUntil is the moment on the pass's clock the heads leave the rest of the bound to the
+	// CI-results runs (CIResultsShare), a share of PassTimeout, and zero, which leaves the heads the
+	// whole bound, for a pass with no PassTimeout or no reader of CI-results runs.
+	var headsUntil time.Time
+	if r.PassTimeout > 0 || !r.PassDeadline.IsZero() {
+		bounded, done := r.PassDeadline.WithTimeout(r.deadlineClock(), ctx, r.PassTimeout)
 		defer done()
 		ctx = bounded
+		if r.CIResults != nil && r.PassTimeout > 0 {
+			headsUntil = r.deadlineClock().Now().Add(r.PassTimeout - r.PassTimeout/CIResultsShare)
+		}
 	}
 	// The row this pass leaves behind, opened before it reads anything and closed on every way
-	// out below. at is the rate limit that ended the pass, read by the deferred close beside the
-	// caller's context: a pass that ends at a limit records that, one its caller cancelled
-	// records the cancellation, and a pass whose own bound or whose process's shutdown cut it
-	// short records its end all the same, because beginPass and endPass both write on a context
-	// detached from the pass's own (duty.LeaseCall).
+	// out below, on a context detached from the pass's own (duty.LeaseCall).
 	var at *stop
 	record := r.beginPass()
 	defer func() { r.endPass(record, &c, at, caller.Err() != nil) }()
-	// A limit in force ends the pass before it binds anything or reads GitHub: the App's budget is
-	// shared, and a process that waits out a limit another met is why it is recorded at all.
+	// A limit in force ends the pass before it reads GitHub: the App's budget is shared, and a
+	// process that waits out a limit another met is why it is recorded at all. The heads whose
+	// record is gone are marked all the same, which asks GitHub nothing.
 	if at = r.limited(ctx, githubapp.AppScope); at != nil {
-		githubreads.NoteFailure(ctx, at.ended("before it read any repository"))
+		if writer, err := r.Open(); err != nil {
+			r.markDueWithoutBucket(ctx, &c)
+		} else {
+			r.checkExpired(ctx, writer, &c, false)
+		}
+		githubreads.NoteFailure(ctx, at.ended("before it took up any head"))
 		r.report(&c, at, time.Since(started))
 		return
 	}
 	// The writer is bound for this pass alone, never kept for the next: when nats.go gives up on
 	// a connection the bus dials a replacement and installs it under the client, and a writer
-	// held from before that would write through the connection nats.go gave up on, so every
-	// later pass would read GitHub in full and record nothing until a restart. One KV bind is
-	// one JetStream request every five minutes, which is nothing beside the GitHub reads the
-	// pass makes, and it leaves no handle to go stale.
+	// held from before that would write through the connection nats.go gave up on.
 	writer, err := r.Open()
 	if err != nil {
 		// The listener makes the CI bucket and Dispatch's NATS connects in the background, and
-		// every pass binds the writer afresh, so a pass before either, or one while NATS is down
-		// at any later moment of the process's life, is no fault: it reads GitHub nothing, logs
-		// no pass line, and a later pass binds the writer again. Its row is closed as complete
-		// with every count at zero, which is what such a pass did.
+		// every pass binds the writer afresh, so a pass before either, or one while NATS is down,
+		// is no fault: it takes up nothing, logs no pass line, and a later pass binds the writer
+		// again. Its row is closed as complete with every count at zero. A head whose deadline
+		// has passed is marked all the same, so a state computed from its record is withdrawn
+		// while the bucket cannot be read.
+		r.markDueWithoutBucket(ctx, &c)
 		r.Logger.Info("ci reconcile pass bound no CI record writer", "error", err)
 		return
 	}
-	at = r.reconcile(ctx, writer, &c)
-	if at != nil {
-		// The limit cut the pass's read short at the repository reconcile has just left the
-		// cursor at. A limit GitHub answered is noted already by the client, and stays the cause;
-		// a limit the pass read from the shared ledger is noted here alone.
-		githubreads.NoteFailure(ctx, at.ended("at "+r.resume.repository))
+	r.checkApp(ctx)
+	marks := r.readMarks(ctx, writer, &c)
+	now := r.clock()
+	c.marks = r.besideMarks(now)
+	expired := r.checkExpired(ctx, writer, &c, true)
+	if hooks := r.hooks; hooks != nil && hooks.expiryChecked != nil {
+		hooks.expiryChecked()
 	}
-	// The pass's own bound ending it before it reached a head sets the floor of the passes after
-	// it, and a pass that reached a head clears it (Reconciler.starved; gap says why). The bound
-	// is read off the pass's context, not off the cut the walk counted (counts.deadline), so a
-	// bound that ends the pass before the walk reads GitHub -- inside the read of the repositories
-	// it covers (covered()) -- counts too. Every other way a pass ends with no head reached leaves
-	// the floor as it was: a rate limit, whether in force as the pass began (above), answered
-	// inside it or answered as its bound fell; its caller's cancellation, or a deadline of the
-	// caller's own; and the end of an order with no head in it, reached before the bound.
-	ownBound := at == nil && caller.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
-	switch {
-	case c.heads > 0:
-		r.starved = false
-	case ownBound:
-		r.starved = true
+	heads := r.headsToTakeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now), marks)
+	// The heads until headsUntil, then the CI-results runs, then the heads headsUntil left, in what
+	// is left of the bound. A rate limit ends all three where it stands.
+	var rest []unreadHead
+	var where string
+	rest, at, where = r.takeUp(ctx, writer, heads, &c, headsUntil, expired)
+	if at == nil {
+		at, where = r.readCIResultsRuns(ctx, &c)
+	}
+	if at == nil && len(rest) > 0 {
+		_, at, where = r.takeUp(ctx, writer, rest, &c, time.Time{}, expired)
+	}
+	// A head whose record was gone that the pass did not reach, a limit or the pass's bound
+	// stopping it short of the head, marks the issues that hold its pull request now, so no state
+	// computed from a record that is gone waits for a later pass (leftUnstamped); a pass that ends
+	// before even that leaves the head's deadline passed for the next pass to find.
+	for _, head := range expired {
+		r.leftUnstamped(ctx, writer, head)
+	}
+	if at != nil {
+		// A limit GitHub answered is noted already by the client, and stays the cause; a limit
+		// the pass read from the shared ledger is noted here alone.
+		githubreads.NoteFailure(ctx, at.ended("at "+where))
 	}
 	r.report(&c, at, time.Since(started))
 }
 
-// reconcile is one pass over the repositories covered() answers — every project's default
-// repository and every repository an issue names as its own — from the cursor onwards, and the
-// stop that ended it early.
-//
-// The order is covered()'s, which is sorted, and within a repository its open pull requests by
-// number (headsQuery orders them, and the REST fallback sorts them): one order every pass
-// walks, so a pass that does not reach the end of it can say where the next pass is to take it
-// up. A pass starts at the cursor, reads to the end of the order and ends there -- it does not
-// begin the order again -- and it ends early on its own bound or at a rate limit.
-//
-// The sweep those passes make together is the cycle: one walk of the order from its first
-// repository to the last page of its last, however many passes it takes. The pass that reaches
-// the end of the order closes it (closeCycle) and leaves the cursor at the start of the order,
-// so the pass after it begins the next cycle there.
-func (r *Reconciler) reconcile(ctx context.Context, writer Writer, c *counts) *stop {
-	rows, defaults, err := r.covered(ctx)
+// headsToTakeUp reads the heads one pass takes up (unreadHeads), at most UnreadPerPass of them. It
+// chooses them by the listener the pass runs beside once its read of the marks ended
+// (counts.marks), and with stamped, beside the older listener where this process knows which
+// listener ran in the last MarkWindow, it takes up the stamped open heads too (openHeadsQuery). A
+// process that does not know takes up the unread heads by the older listener's rule, which stamps
+// none that a marked record carries, and no stamped head. It first forgets the give-ups that did
+// not commit that no pass has taken up for long enough (forgetGivenUp). A read of them that fails
+// is named at WARN and takes up nothing. The process's first read of them that succeeds is
+// followed by the start read of their records (readStart), with what this pass's read of the marks
+// answered, and that pass takes the heads up in the order the start read answers: those with no
+// record at all first.
+func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, stamped bool, marks bucketMarks) []unreadHead {
+	r.forgetGivenUp(r.clock())
+	heads, held, err := r.unreadHeads(ctx, UnreadGrace, UnreadPerPass, r.clock(), c.marks, stamped)
+	c.held = held
 	if err != nil {
-		r.Logger.Warn("ci reconcile read no repositories to cover", "error", err)
+		if !r.cutShort(ctx, c) {
+			r.Logger.Warn("ci reconcile read no unread heads", "error", err)
+		}
 		return nil
 	}
-	// The gap is set before the pass's first REST request and left between every one of them
-	// after it: the REST work the last pass learned there is, spread over the share of this
-	// pass's own bound it may spend waiting.
-	c.pace = r.gap(len(rows))
-	// What this pass reaches is added to what the passes of this cycle have reached already
-	// (seenRows and the two beside it), which only the pass that closes the cycle reads: a
-	// cycle takes as many passes as its bound leaves it, and what one of them saw is what the
-	// whole of it saw. read is this pass's own, the repositories it has already read the heads
-	// of, which two rows naming one repository share.
-	read := make(map[int64]struct{}, len(rows))
-	for _, from := range order(rows, r.resume) {
-		// Whether a project's default repository names this repository decides how the pass
-		// reads the App missing from it (appAbsent).
-		_, byDefault := defaults[from.repository]
-		end := r.visitRepository(ctx, writer, from, byDefault, c, read)
-		if end == nil {
+	if !r.startRead {
+		heads = r.readStart(ctx, writer, heads, c, marks)
+	}
+	if hooks := r.hooks; hooks != nil && hooks.headsListed != nil {
+		hooks.headsListed(heads)
+	}
+	return heads
+}
+
+// takeUp takes up heads in turn (takeUpHead), until the last of them, the pass's own bound, a rate
+// limit or, where until is not zero, the moment until on the pass's clock (deadlineClock), which
+// leaves a share of the bound to the CI-results runs (Pass). It answers the heads until left, which
+// the pass takes up after the runs, and the limit that ended the pass with the head it ended at.
+// A head under way at until is taken up whole, as one under way at the bound is cut short. Each
+// head it takes up leaves expired, the heads whose record checkExpired found gone, so what is left
+// there once the pass's last takeUp returns is the heads it did not reach.
+func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHead, c *counts, until time.Time, expired map[headKey]unreadHead) (rest []unreadHead, at *stop, where string) {
+	for i, head := range heads {
+		if r.cutShort(ctx, c) {
+			return nil, nil, ""
+		}
+		if !until.IsZero() && !r.deadlineClock().Now().Before(until) {
+			return heads[i:], nil, ""
+		}
+		c.unread++
+		delete(expired, head.key())
+		if at := r.takeUpHead(ctx, writer, head, c); at != nil {
+			return nil, at, head.repo + "#" + strconv.Itoa(head.number)
+		}
+	}
+	return nil, nil, ""
+}
+
+// takeUpHead takes up one head: it stamps a head whose record carries it on by itself, and reads
+// and records one whose record does not, or that has none (Pass), each by the listener the pass
+// runs beside as it began (carriesHead). A read whose writes all landed and repaired the head's
+// record is named at INFO (noteRepair). A head whose record still carries nothing after its read
+// is left unread to read again, a stamped one among them (leaveUnread): after a wait, named at
+// INFO, beside a listener that marks records, and in the round, named by no line of its own,
+// beside the older listener, where such heads are some hundreds a pass. It answers the rate limit
+// that ended the pass at this head, which leaves the head as it was, and nil for every other
+// outcome.
+//
+// The head is read from GitHub, and what GitHub answered written, only while it is still the head
+// of its open pull request by the row that wins across the names of its repository
+// (stillCurrent): checked right before the first request, so a head a push moved after the pass
+// listed it costs GitHub nothing, and again under the lock of the pull request's head before the
+// write (writeUnderHeadLock), so a push that moves it while GitHub answers leaves its record as it
+// was. GitHub is read, and the record keyed, under the canonical name of the repository, since
+// GitHub answers 404 for the installation of a repository renamed away. Every way out that writes
+// the head no record and does not give it up checks whether the bucket holds a record of it at
+// all, and marks the issues that hold the pull request where it does not (leftUnstamped). A head
+// this process gave up whose stamp and mark did not commit (givenUp) is given up again at once,
+// with no read of GitHub.
+func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
+	if _, held := r.givenUp[head.key()]; held {
+		c.gaveUp++
+		r.giveUp(ctx, writer, head)
+		return nil
+	}
+	canonical := r.Renames.Canonical(head.repo)
+	owner, name, err := refs.SplitGitHubRepo(r.githubName(canonical))
+	if err != nil {
+		// A name GitHub does not allow can name no record and no repository a read reaches.
+		c.gaveUp++
+		r.Logger.Warn("ci reconcile gave up a head whose repository name GitHub does not allow", "repository", head.repo, "pr", head.number, "error", err)
+		r.giveUp(ctx, writer, head)
+		return nil
+	}
+	number := strconv.Itoa(head.number)
+	carried, created, ok := r.carriesHead(writer, owner, name, number, head, c)
+	if !ok {
+		r.leftUnstamped(ctx, writer, head)
+		return nil
+	}
+	if carried {
+		c.recorded++
+		r.stampRead(ctx, writer, head, c.marks, created)
+		return nil
+	}
+	if at := r.limited(ctx, githubapp.AppScope); at != nil {
+		r.leftUnstamped(ctx, writer, head)
+		return at
+	}
+	if current, err := r.stillCurrent(ctx, r.Pool, head); err != nil || !current {
+		if err != nil && !r.cutShort(ctx, c) {
+			c.failed++
+			retry := r.headFailed(head, r.clock())
+			r.Logger.Warn("ci reconcile did not read whether a head is still its pull request's", "repository", head.repo, "pr", head.number, "sha", head.sha,
+				"retry_in", retry.String(), "error", err)
+		}
+		return nil
+	}
+	fail := func(err error) {
+		githubreads.NoteFailure(ctx, err)
+		if permanentVerifyFailure(err) {
+			c.gaveUp++
+			r.Logger.Warn("ci reconcile gave up a head: no later read of it mends its failure",
+				"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+			r.giveUp(ctx, writer, head)
+			return
+		}
+		c.failed++
+		retry := r.headFailed(head, r.clock())
+		r.Logger.Warn("ci reconcile did not read a head", "repository", head.repo, "pr", head.number, "sha", head.sha,
+			"retry_in", retry.String(), "error", err)
+		r.leftUnstamped(ctx, writer, head)
+	}
+	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, owner, name)
+	if at := r.stopAt(err, githubapp.AppScope); at != nil {
+		r.leftUnstamped(ctx, writer, head)
+		return at
+	}
+	if err != nil {
+		if !r.cutShort(ctx, c) {
+			fail(err)
+		}
+		return nil
+	}
+	scope := r.GitHub.TokenScope(token)
+	if at := r.limited(ctx, scopes(scope)...); at != nil {
+		r.leftUnstamped(ctx, writer, head)
+		return at
+	}
+	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, statuses: statuses}
+	answer, err := r.readWhole(ctx, pull, c)
+	if err != nil {
+		if at := r.stopAt(err, scope); at != nil {
+			r.leftUnstamped(ctx, writer, head)
+			return at
+		}
+		if !r.cutShort(ctx, c) {
+			fail(err)
+		}
+		return nil
+	}
+	// The record is keyed by the name GitHub gave the repository in its answer, the name the
+	// listener's webhook records are keyed by, which the row may spell in another case.
+	if gitHubOwner, gitHubName, ok := r.learnGitHubName(canonical, answer.suites); ok {
+		pull.owner, pull.repo = gitHubOwner, gitHubName
+	}
+	// before is the record the read's writes are judged against (noteRepair): the record under the
+	// key the writes go to, GitHub's name for the repository, as the bucket held it before them
+	// (cistore's ReadHead). It is read here, before the writes, under that key alone: the look that
+	// took the head up (carriesHead) reads every spelling of the repository's name and answers no
+	// one key's record, and GitHub may spell the repository otherwise than the head was looked up
+	// under, as it does a row lower-cased by a rename pair until a read teaches the pass GitHub's
+	// name. A read that fails leaves the writes unjudged, and they name no repair.
+	before, err := writer.ReadHead(pull.owner, pull.repo, number, head.sha)
+	judged := err == nil
+	c.heads++
+	c.mark(pull)
+	var changed, landed bool
+	wrote, err := r.writeUnderHeadLock(ctx, canonical, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
+		return r.stillCurrent(ctx, tx, head)
+	}, func() {
+		changed, landed = r.record(ctx, writer, pull, answer)
+	})
+	if err != nil {
+		if !r.cutShort(ctx, c) {
+			c.failed++
+			retry := r.headFailed(head, r.clock())
+			r.Logger.Warn("ci reconcile wrote nothing of a head it read: it did not hold the lock of the pull request's head",
+				"repository", head.repo, "pr", head.number, "sha", head.sha, "retry_in", retry.String(), "error", err)
+			r.leftUnstamped(ctx, writer, head)
+		}
+		return nil
+	}
+	if !wrote {
+		r.Logger.Info("ci reconcile wrote nothing of a head it read: its pull request moved on while GitHub answered",
+			"repository", head.repo, "pr", head.number, "sha", head.sha)
+		return nil
+	}
+	if changed {
+		c.records++
+	}
+	if !landed {
+		// A write that a later read might make land did not: the pass stamps nothing, and a pass
+		// after the wait, finding no record or one without what GitHub holds, reads it again.
+		c.failed++
+		r.headFailed(head, r.clock())
+		r.leftUnstamped(ctx, writer, head)
+		return nil
+	}
+	// The head is stamped once its record carries it on by itself (cistore's CarriesHead), which
+	// the record decides and keeps across a restart. A head whose record no webhook has marked, or
+	// that holds no check run at all, is left unread for the pass to read again (waits.go), and a
+	// stamp a pass wrote before, at a read whose record carried the head, is cleared: nothing else
+	// reads such a head again beside a listener that marks records.
+	carried, created, ok = r.carriesHead(writer, pull.owner, pull.repo, number, head, c)
+	if !ok {
+		return nil
+	}
+	// after is the record under the writes' key once they landed (cistore's ReadHead), read only
+	// where a write changed it and before was read, for the repair line alone: a read that fails
+	// names no repair.
+	if changed && judged {
+		if after, err := writer.ReadHead(pull.owner, pull.repo, number, head.sha); err == nil {
+			r.noteRepair(head, before, after)
+		}
+	}
+	if !carried {
+		c.waiting++
+		if head.stamped {
+			r.leaveUnread(ctx, head)
+		}
+		if retry := r.headUnrecorded(head, r.clock(), c.marks); retry > 0 {
+			r.Logger.Info("ci reconcile reads a head again later: its record carries nothing on by itself",
+				"repository", head.repo, "pr", head.number, "sha", head.sha, "retry_in", retry.String())
+		}
+		r.leftUnstamped(ctx, writer, head)
+		return nil
+	}
+	r.stampRead(ctx, writer, head, c.marks, created)
+	return nil
+}
+
+// dueHeadsQuery reads at most $1 open heads whose record is due to have left the CI bucket, which
+// pull_request_heads_ci_expiry (migration 20261206090013) holds: a row whose deadline
+// (ci_record_expires_at) has passed, or one stamped at its head with no deadline, as a pass stamped
+// a head before rows kept one. A row whose deadline has not passed is never read, so a record the
+// listener keeps writing is never looked at however often it writes it, and a head given up for
+// good (ci_gave_up_sha) never comes back. The row that wins across the names of its pull request's
+// repository is the one read (authoritativeRow), the deadline longest passed first.
+func dueHeadsQuery(renames refs.Renames) string {
+	return `
+	select h.repo, h.number, h.head_sha, h.ci_read_sha is not distinct from h.head_sha, h.ci_record_expires_at
+	from pull_request_heads h
+	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
+	  and (h.ci_record_expires_at is not null or h.ci_read_sha = h.head_sha)
+	  and (h.ci_record_expires_at <= now() or (h.ci_read_sha = h.head_sha and h.ci_record_expires_at is null))
+	  and ` + authoritativeRow(renames, "h") + `
+	order by h.ci_record_expires_at nulls first, h.repo, h.number
+	limit $1`
+}
+
+// dueHeads reads at most limit heads whose record is due to have left the bucket (dueHeadsQuery).
+// A head's expiresAt is the deadline that passed, and null for a stamp kept with none.
+func (r *Reconciler) dueHeads(ctx context.Context, limit int) ([]unreadHead, error) {
+	rows, err := r.Pool.Query(ctx, dueHeadsQuery(r.Renames), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var heads []unreadHead
+	for rows.Next() {
+		var head unreadHead
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.stamped, &head.expiresAt); err != nil {
+			return nil, err
+		}
+		heads = append(heads, head)
+	}
+	return heads, rows.Err()
+}
+
+// checkExpired checks the heads whose record is due to have left the CI bucket (dueHeads), at most
+// UnreadPerPass of them, before the pass takes up any head, and answers those whose record is gone
+// for the pass to read from GitHub (reading). It asks the bucket of each (probeRecord): a stamped
+// head whether its record still carries it (CarriesHead), and any other head, or every head of a
+// pass that reads nothing (not reading), whether it holds a record of it at all (HasRecord).
+//
+//   - A record still there moves the deadline on to its expiry, and at least Interval on (advance),
+//     with no mark: a record a webhook wrote again lives on, and its settlement is the listener's.
+//   - A probe that fails moves the deadline Interval on, so the head is probed again at a later
+//     pass, and where the deadline had passed -- not on the first probe of a stamp kept with none
+//     -- marks the issues that hold its pull request (markHead), so the check states settler
+//     withdraws a state it computed from a record it cannot read.
+//   - A record that is gone, on a pass that reads, clears the head's stamp and keeps its deadline,
+//     setting one where the row held none (leaveExpired), with no mark: the head is then unread,
+//     and the pass reads it from GitHub like any unread head, its wait forgotten, and the record
+//     that read writes marks the issues through the record's own writes. Until a record lands or a
+//     mark is made the deadline stays passed, so a pass that ends, or a process that dies, between
+//     the two leaves the head for the next pass to find, under a limit as well.
+//   - A record that is gone, on a pass that reads nothing, marks the issues that hold its pull
+//     request where the head is still current (markHead), and once the mark is made clears the
+//     head's stamp and deadline (clearExpiry), so a pass after it marks nothing more.
+func (r *Reconciler) checkExpired(ctx context.Context, writer Writer, c *counts, reading bool) map[headKey]unreadHead {
+	due, err := r.dueHeads(ctx, UnreadPerPass)
+	if err != nil {
+		if !r.cutShort(ctx, c) {
+			r.Logger.Warn("ci reconcile did not read the heads whose CI record is due to expire", "error", err)
+		}
+		return nil
+	}
+	var expired map[headKey]unreadHead
+	for _, head := range due {
+		if r.cutShort(ctx, c) {
+			break
+		}
+		exists, created, err := r.probeRecord(ctx, writer, head, reading)
+		switch {
+		case err != nil:
+			r.Logger.Warn("ci reconcile did not read whether a head's CI record is still in the bucket", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+			r.advanceExpiry(ctx, head, pgtype.Timestamptz{})
+			if head.expiresAt.Valid {
+				r.markHead(ctx, r.Pool, head)
+			}
+		case exists:
+			r.advanceExpiry(ctx, head, r.recordExpiry(writer, created))
+		case reading:
+			if left, ok := r.leaveExpired(ctx, head); ok {
+				delete(r.headWaits, head.key())
+				remember(&expired, head.key(), left)
+			}
+		default:
+			if r.markHead(ctx, r.Pool, head) {
+				r.clearExpiry(ctx, head, true)
+			}
+		}
+	}
+	return expired
+}
+
+// probeRecord asks the bucket whether it still holds head's record (checkExpired): with reading,
+// a stamped head's whether that record still carries it (CarriesHead), with when its newest
+// carrying key was put; otherwise whether it holds any record of the head (HasRecord), with when
+// its newest key was put. A repository name that can name no record holds none.
+func (r *Reconciler) probeRecord(ctx context.Context, writer Writer, head unreadHead, reading bool) (bool, time.Time, error) {
+	owner, name, ok := r.recordName(head)
+	if !ok {
+		return false, time.Time{}, nil
+	}
+	if reading && head.stamped {
+		carriage, err := writer.CarriesHead(owner, name, strconv.Itoa(head.number), head.sha)
+		return carriage.Carried, carriage.Created, err
+	}
+	return writer.HasRecord(ctx, owner, name, strconv.Itoa(head.number), head.sha)
+}
+
+// recordName is the owner and name head's record is keyed by: the name GitHub gives the
+// canonical name of the row's repository (githubName). The bucket is read under every spelling of
+// it that differs in case alone (cistore's headKeys). ok is false for a name GitHub does not
+// allow, which names no record.
+func (r *Reconciler) recordName(head unreadHead) (owner, name string, ok bool) {
+	owner, name, err := refs.SplitGitHubRepo(r.githubName(r.Renames.Canonical(head.repo)))
+	return owner, name, err == nil
+}
+
+// advanceExpiry moves the deadline of head's row to expires, and at least Interval on from now,
+// and never back: a deadline checkExpired found passed whose record is still there, or whose
+// bucket it could not read, which a later pass checks again. A write that fails is logged.
+func (r *Reconciler) advanceExpiry(ctx context.Context, head unreadHead, expires pgtype.Timestamptz) {
+	if _, err := r.Pool.Exec(ctx, `
+		update pull_request_heads
+		set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz, now() + make_interval(secs => $5::float8))
+		where repo = $1 and number = $2 and head_sha = $3
+	`, head.repo, head.number, head.sha, expires, Interval.Seconds()); err != nil {
+		r.Logger.Warn("ci reconcile did not move on when a head's CI record expires", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	}
+}
+
+// leaveExpired leaves unread a head checkExpired found the record of gone: its row's stamp is
+// cleared, and its deadline kept, or set to now where the row held none, in one write made only
+// where the row still holds the head and the deadline the pass read, so a record that landed again
+// meanwhile, whose writer moved the deadline on, leaves the row as it is. The deadline is never
+// cleared here, so the head stays one checkExpired finds until a read lands a record or a mark is
+// made (leftUnstamped). It answers the head as left, with the deadline the row now holds, and
+// false where no row was written; a write that fails is logged.
+func (r *Reconciler) leaveExpired(ctx context.Context, head unreadHead) (unreadHead, bool) {
+	left := head
+	left.stamped = false
+	err := r.Pool.QueryRow(ctx, `
+		update pull_request_heads set ci_read_sha = null, ci_record_expires_at = coalesce(ci_record_expires_at, now())
+		where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is not distinct from $4::timestamptz
+		returning ci_record_expires_at
+	`, head.repo, head.number, head.sha, head.expiresAt).Scan(&left.expiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return unreadHead{}, false
+	}
+	if err != nil {
+		r.Logger.Warn("ci reconcile did not leave unread a head whose CI record is gone", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		return unreadHead{}, false
+	}
+	return left, true
+}
+
+// markDueWithoutBucket is checkExpired for a pass that could not bind the CI record writer, read
+// from Postgres alone: each open head whose deadline has passed (at most UnreadPerPass, the
+// deadline longest passed first), never one whose deadline has not and never a stamp kept with
+// none, has its deadline moved Interval on and the issues that hold its pull request marked, in
+// one statement, so the check states settler withdraws a state it computed from a record it cannot
+// read while the bucket stays down, and marks it again each Interval until it can.
+func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
+	if _, err := r.Pool.Exec(ctx, `
+		with due as (
+		  select h.repo, h.number, h.head_sha, h.ci_record_expires_at as observed
+		  from pull_request_heads h
+		  where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
+		    and h.ci_record_expires_at is not null and h.ci_record_expires_at <= now()
+		    and `+authoritativeRow(r.Renames, "h")+`
+		  order by h.ci_record_expires_at, h.repo, h.number
+		  limit $1
+		), advanced as (
+		  update pull_request_heads h
+		  set ci_record_expires_at = greatest(h.ci_record_expires_at, now() + make_interval(secs => $2::float8))
+		  from due
+		  where h.repo = due.repo and h.number = due.number and h.head_sha = due.head_sha
+		    and h.ci_record_expires_at is not distinct from due.observed
+		  returning h.repo, h.number
+		)
+		select check_states_owe_pull_request(`+refs.CanonicalRepoSQL(r.Renames, "advanced.repo")+`, advanced.number) from advanced
+	`, UnreadPerPass, Interval.Seconds()); err != nil {
+		if !r.cutShort(ctx, c) {
+			r.Logger.Warn("ci reconcile did not mark the heads whose CI record is due to have expired", "error", err)
+		}
+	}
+}
+
+// readMarks reads the webhook marks of the records the CI bucket changed since this process's last
+// read of them that succeeded (cistore's ReadMarks), or, at its first and wherever that read began
+// more than MarkWindow ago, of every record written in the last MarkWindow, and moves markedAt to
+// the newest of them, at most now: the mark's time is the listener's clock, which may run ahead of
+// the pass's. A mark is the time a listener's webhook wrote it, which no read or write of
+// Dispatch's moves (cistore's State.WebhookAt), so the pass tells the listener it runs beside from
+// what the bucket holds rather than from the heads this process has read: a new process beside a
+// listener that marked a record in the last MarkWindow begins beside it, and a mark a rolled-back
+// listener left in the bucket keeps the pass beside a listener that marks records for MarkWindow
+// after that listener's last webhook write and no longer, however often Dispatch writes the record.
+//
+// A read that fails is named at WARN and moves neither markedAt nor the cursor: the pass goes on
+// with what the reads before it found, so it still takes up the heads, and the next pass reads
+// again from where the last read that succeeded ended. Which heads a pass takes up then is
+// knowsTheLastHour's to say.
+//
+// It answers what the read answered (cistore's Marks), and the zero Marks for a read that failed.
+// A read that read every record's key, which a process's first read does, answers the spellings of
+// the repositories those keys name (Marks.Whole, Marks.Spellings), which the start read keys its
+// reads by (readStart).
+func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bucketMarks {
+	now := r.clock()
+	marks, err := writer.ReadMarks(ctx, now, now.Add(-MarkWindow), r.markCursor)
+	if err != nil {
+		if !r.cutShort(ctx, c) {
+			r.Logger.Warn("ci reconcile did not read the webhook marks of the CI bucket", "error", err)
+		}
+		return bucketMarks{}
+	}
+	c.marksRead = true
+	r.markCursor = marks.Cursor
+	at := marks.Newest
+	if at.After(now) {
+		at = now
+	}
+	if at.After(r.markedAt) {
+		r.markedAt = at
+	}
+	return marks
+}
+
+// carriesHead asks the CI bucket whether head's record, keyed by owner, repo and number, carries
+// the head on by itself (cistore's CarriesHead, under every spelling of the repository's name that
+// differs in case alone), and answers it with ok, and with created, when the newest record that
+// carries it was put, from which the row's deadline is kept (stampRead).
+//
+// Beside a listener that marks records (counts.marks), the record carries the head as cistore
+// decides it. Beside one that writes no mark, only an overflowed record does, which no read mends:
+// that listener asks Dispatch for no read of a head it holds, so a marked record it left in place
+// carries nothing, and the pass reads the head as the listing pass read every open head.
+// A read that fails is counted failed, read again after the verify loop's wait and named at
+// WARN, and answers ok false.
+func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head unreadHead, c *counts) (carried bool, created time.Time, ok bool) {
+	carriage, err := writer.CarriesHead(owner, repo, number, head.sha)
+	if err != nil {
+		c.failed++
+		r.headFailed(head, r.clock())
+		r.Logger.Warn("ci reconcile did not read whether a head's CI record carries it", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		return false, time.Time{}, false
+	}
+	if c.marks {
+		return carriage.Carried, carriage.Created, true
+	}
+	return carriage.Overflowed, carriage.Created, true
+}
+
+// noteRepair names at INFO a head whose read repaired its CI record: the read's writes, all of
+// which landed and one of which changed the record, made a record where the bucket held none
+// before them, or moved the record's snapshot (cistore's HeadRecord.Snapshot), which is what the
+// listener settles on. A write that changed only what the snapshot leaves out, an App id restored
+// among it, repaired nothing and names nothing. before and after are the record as the bucket held
+// it under the writes' key before them and after them; the snapshots are taken only here, so a
+// read that changed nothing costs no hash. packages/envoy/cmd/dispatch/README.md ("CI reconcile")
+// gives operators the line, which names the head as its row does, as the start read's line does
+// (readStart).
+func (r *Reconciler) noteRepair(head unreadHead, before, after headRecord) {
+	if !after.Found || (before.Found && before.Snapshot() == after.Snapshot()) {
+		return
+	}
+	r.Logger.Info("ci reconcile repaired a head's CI record", "repository", head.repo, "pr", head.number, "sha", head.sha)
+}
+
+// githubName is the name GitHub gives the repository a canonical name names, as a head's read
+// last answered it (learnGitHubName), and that name itself before any read has.
+func (r *Reconciler) githubName(canonical string) string {
+	if known, ok := r.githubNames[canonical]; ok {
+		return known
+	}
+	return canonical
+}
+
+// learnGitHubName takes the name GitHub gives a repository, under its canonical name, from the
+// check suites of a head's read -- each carries its repository's full_name, in GitHub's case --
+// remembers it for the later heads of every row of that name, and answers it split into owner and
+// name. A read that answered no suite names nothing, and the canonical name stands.
+func (r *Reconciler) learnGitHubName(canonical string, suites []object) (owner, name string, ok bool) {
+	for _, suite := range suites {
+		repository, _ := suite["repository"].(map[string]any)
+		fullName, _ := repository["full_name"].(string)
+		owner, name, err := refs.SplitGitHubRepo(fullName)
+		if err != nil {
 			continue
 		}
-		// Wherever the pass stopped, this is the one place its cursor is set: the walk carries
-		// where it stood, and the pass after this one begins there.
-		r.resume = end.resume
-		return end.at
+		remember(&r.githubNames, canonical, fullName)
+		return owner, name, true
 	}
-	// The pass reached the end of the order, so every head of it has been read by this pass or
-	// by one before it in this cycle, and the cycle closes.
-	r.closeCycle(c)
-	// A pass does not wrap round, so the pass after one that reached the end of the order
-	// begins the next cycle at the start of it.
-	r.resume = cursor{}
-	return nil
+	return "", "", false
 }
 
-// visitRepository reads one repository of the order from the cursor the pass begins it at: the
-// checks every repository is read under -- the pass's own bound, the shared rate limits, and
-// what the covered name resolves to -- and then the walk of its pages. It answers the ending that
-// stopped the pass within this repository, and nil for a repository the pass read to the end
-// of, which includes one it passed over. byDefault says a project's default repository names the
-// repository, which resolve reads the App missing from it by.
-func (r *Reconciler) visitRepository(ctx context.Context, writer Writer, from cursor, byDefault bool, c *counts, read map[int64]struct{}) *ending {
-	// The walk stands at this repository from here on, so every way out below leaves the next
-	// pass where it has reached: until a page is read, that is this repository from the top.
-	w := walk{r: r, writer: writer, c: c, here: from}
-	// The pass's bound is checked between repositories as well as between pages and heads,
-	// so a pass whose time is up ends where it stands rather than reading on through the
-	// repositories after this one. What it leaves behind is the next pass's to read, from
-	// this cursor.
-	if r.cutShort(ctx, c) {
-		return w.cut()
-	}
-	// Another process may have met a limit since this pass started, so the shared limits are
-	// read again before each repository.
-	if at := r.limited(ctx, githubapp.AppScope, githubapp.GraphQLScope); at != nil {
-		return w.stopped(at)
-	}
-	repository, at := r.resolve(ctx, from.repository, byDefault, c, read)
-	if at != nil {
-		return w.stopped(at)
-	}
-	if r.cutShort(ctx, c) {
-		// The bound fell while this repository was being resolved, which is no fault of the
-		// repository's and no head of it read: the next pass reads it from the top.
-		return w.cut()
-	}
-	if !repository.reconcile {
-		// A repository the App is not installed on, one the pass holds no token for, one
-		// GitHub did not answer about, or one another row naming the same repository was
-		// read under. resolve has said so once.
-		return nil
-	}
-	w.repository = repository
-	return w.sweep(ctx)
-}
-
-// sweep reads one repository from the page the walk stands at to its last, and the heads of
-// each of them. The ending it answers is the pass ending inside the repository -- on its own
-// bound or at a rate limit -- and nil is the answer for a repository read to its last page.
-//
-// The pages are GitHub's own: a query answers twenty open pull requests and the cursor the page
-// after them begins at, so the pass asks for one page, reads its heads, and asks for the next
-// with that cursor until GitHub says there is no next page. A page GitHub will not answer a
-// query for comes from the repository's REST listing instead, windowed into pages of that same
-// twenty (walk.page), so the two ways of reading a repository share this one loop: one rule for
-// what a page adds to the heads the repository is known to have, one check of the pass's bound
-// between a page's heads, and one cursor advance.
-func (w *walk) sweep(ctx context.Context) *ending {
-	r, c := w.r, w.c
-	if _, held := r.listed[w.repository.id]; !held || (w.here.page == 0 && !w.here.counted) {
-		// The pass begins this repository at a page no pass of this cycle has counted, which
-		// at its first page is the repository from the top: what the passes before it counted
-		// belonged to the cycle before this one, and the count starts again.
-		remember(&r.listed, w.repository.id, 0)
-	}
-	for {
-		page, end, ok := w.page(ctx)
-		if !ok {
-			return end
-		}
-		if !w.here.counted {
-			// The heads of a page are counted when a pass of this cycle first lists them and
-			// never again: the pass taking a cursor up reads the page it was cut short in
-			// again, and a second count of it would say the repository has heads it has not.
-			r.listed[w.repository.id] += countHeads(page.heads)
-			w.here.counted = true
-		}
-		for _, head := range page.heads {
-			// The pass's bound is checked between the heads of a page as well as between the
-			// pages, so a pass whose time is up stops writing here rather than writing every
-			// head left on a context that is already dead -- writes that fail, under a cursor
-			// moved past them, with the pass recorded as one that completed. The cursor is left
-			// at the last head the pass began, which is the first the next pass is sure it must
-			// read again.
-			if r.cutShort(ctx, c) {
-				return w.cut()
-			}
-			if head.sha == "" || head.number < w.here.number {
-				// A pull request GitHub listed with no head commit is no head to read, and a
-				// head below the cursor's number was read by the pass that left the cursor.
-				continue
-			}
-			w.here.number = head.number
-			if end := w.visitHead(ctx, head); end != nil {
-				return end
-			}
-		}
-		// The bound is checked once more after the page's heads, which is the check between
-		// two pages: the check inside the loop above runs before a head, so the writes of the
-		// page's last head are covered by nothing else. Without it the cursor would move past
-		// a head whose writes the dead context failed -- a head the next pass skips and the
-		// cycle after it reads -- and a pass cut on the last head of the order would record
-		// that it completed.
-		if r.cutShort(ctx, c) {
-			return w.cut()
-		}
-		if !page.hasNextPage {
-			return nil
-		}
-		// The page after this one begins above its last head. A query answers a repository's
-		// pages in pull request number order (graphql.go, headsQuery's orderBy), and the listing
-		// is sorted the same way, so one more than the last head of either kind of page names
-		// the page after it in any listing of this repository, whatever has closed below; an
-		// orderBy that is not number ascending breaks this rule. A page that answered no head
-		// at all names nothing of its own, so the cursor keeps the number this page was named
-		// by: that number is at or below the first head of the page after it, so a walk
-		// resuming there reads heads a second time at worst and skips none.
-		from := w.here.from
-		if read := len(page.heads); read > 0 {
-			from = page.heads[read-1].number + 1
-		}
-		w.here = cursor{repository: w.here.repository, after: page.endCursor, page: w.here.page + 1, from: from, rest: w.here.rest}
-	}
-}
-
-// page is the page of open pull requests the walk stands at. ok is false for a walk that reads
-// this repository no further, and the ending beside it is then the pass's own -- a rate limit,
-// or its bound -- or nil for a repository GitHub would answer neither a query nor a listing
-// for, which the pass passes over having said so once.
-//
-// It comes from the query while GitHub answers the queries, and from the repository's REST
-// listing from the page GitHub refuses a query for onwards (restPage). The pass reads from
-// there to the end of the repository rather than that page alone, since the pages after a page
-// it did not get are pages it cannot ask for.
-func (w *walk) page(ctx context.Context) (queryPage, *ending, bool) {
-	r, c := w.r, w.c
-	if w.here.rest {
-		// A pass before this one fell back to the listing within this repository and was cut
-		// short there, and the cursor it left names its page by a number: one more than the
-		// last head read before it (cursor.from), which need not be an open pull request's.
-		return w.restPage(ctx)
-	}
-	if at := r.limited(ctx, w.repository.queryScopes...); at != nil {
-		return queryPage{}, w.stopped(at), false
-	}
-	// The query's failures are held (githubreads.Hold) until the pass knows what came of the
-	// page: a query whose repository the REST listing then reads is a read the pass made the
-	// other way, and no failure of it, while every other outcome keeps them. Kept on the way out,
-	// after any note of the listing's own, unless that listing read the repository and dropped
-	// them first.
-	queried, held := githubreads.Hold(ctx)
-	defer held.Keep()
-	page, err := r.query(queried, w.repository, w.here.after, c)
-	if at := stopAt(err, githubapp.GraphQLScope); at != nil {
-		// A rate limit is the pass ending, never a page to read another way: reading this
-		// page's heads over REST would be exactly the requests GitHub has just asked this
-		// App to stop sending.
-		return queryPage{}, w.stopped(at), false
-	}
-	if err != nil {
-		if r.cutShort(ctx, c) {
-			// The pass's own ending killed the query, which says nothing about the page.
-			return queryPage{}, w.cut(), false
-		}
-		// GitHub refused the query, gave up on it, or answered past what githubapp reads.
-		// The cursor of the page after this one comes only in the answer the pass did not
-		// get, so there is no next page to ask for: this page and the pages after it are read
-		// from the listing instead, and the cursor says so from here on.
-		r.Logger.Warn("ci reconcile read a repository over REST: GitHub did not answer the query",
-			"repository", w.repository.owner+"/"+w.repository.repo, "page", w.here.page, "error", err)
-		w.here.rest = true
-		listed, end, ok := w.restPage(ctx)
-		if ok {
-			held.Drop()
-		}
-		// Otherwise the listing did not read the repository either, which restPage has noted
-		// when it was GitHub's doing.
-		return listed, end, ok
-	}
-	return page, nil, true
-}
-
-// restPage is the page the walk stands at taken from the repository's open pull requests as one
-// REST listing: the window of twenty open pull requests that page begins at, each head of it
-// marked to be read over REST, and whether a page follows it. The listing is read once for the
-// walk, page by page and each page conditional on its own ETag, and every head it names is read
-// as every other head a query could not answer is (visitHeadOverREST).
-//
-// The window begins at the first open pull request of the listing at or above the number the
-// cursor names, which is where the page the walk stands at begins (walk.window). The cursor
-// carries that number for every page: a pass cut short in this listing left it, and the page
-// a query answered before a refusal named the page after it, which is the page the refusal
-// fell on (walk.sweep, cursor.from). Nothing here reads the listing by position, so whatever
-// stands between the read that wrote the number and this one -- a pass's bound, a rate limit,
-// or only the time the pages before it took -- costs the walk no head: a pull request closed
-// or merged below the number moves no page of this listing.
-func (w *walk) restPage(ctx context.Context) (queryPage, *ending, bool) {
-	r, c, repository := w.r, w.c, w.repository
-	if w.listing == nil {
-		pulls, at, err := r.openPullRequests(ctx, repository.id, repository.owner, repository.repo, repository.token, repository.scope, c)
-		if at != nil {
-			return queryPage{}, w.stopped(at), false
-		}
-		if err != nil {
-			if r.cutShort(ctx, c) {
-				return queryPage{}, w.cut(), false
-			}
-			c.defaultsSkipped++
-			r.Logger.Warn("ci reconcile read no open pull requests of a repository",
-				"repository", repository.owner+"/"+repository.repo, "error", err)
-			githubreads.NoteFailure(ctx, err)
-			return queryPage{}, nil, false
-		}
-		w.listing = pulls
-	}
-	from := w.window()
-	to := min(from+pullsPerQuery, len(w.listing))
-	page := queryPage{heads: make([]queryHead, 0, to-from), hasNextPage: to < len(w.listing)}
-	for _, pull := range w.listing[from:to] {
-		page.heads = append(page.heads, queryHead{number: pull.Number, sha: pull.HeadSHA, overflow: refusedPage})
-	}
-	return page, nil, true
-}
-
-// window is where in the listing the page the walk stands at begins: the first open pull
-// request of the listing at or above the number the cursor names.
-//
-// The listing is sorted by number ascending, and a number names the same place in it however
-// many pull requests below have closed or merged since that number was written. The number is
-// one above the last head the walk read, so the window begins at the first head still open
-// above that one -- no pull request of the listing need carry the number itself -- and that
-// head is the first this cycle has not read.
-//
-// Zero is the start of the listing, which is a repository read over REST from its first page:
-// every pull request number is above zero, so no page of the listing is skipped for it.
-func (w *walk) window() int {
-	at, _ := slices.BinarySearchFunc(w.listing, w.here.from, func(pull githubapp.PullRequestHead, number int64) int {
-		return cmp.Compare(pull.Number, number)
-	})
-	return at
-}
-
-// refusedPage is why a head of a page GitHub would not answer the query for is read over REST,
-// which the head's own line carries beside the reasons one query could not answer a head whole
-// (queryHead.overflow).
-const refusedPage = "GitHub did not answer the query for the head's page"
-
-// visitHead reads and records one head of a page: from the query's own answer where it could
-// answer the head whole, and over REST where it could not. The ending it answers is the pass
-// ending at this head, in which case the next pass reads the head again from the start.
-//
-// A head the query answered the objects the pass already recorded for is written nothing: the
-// fingerprint of a query's answer is what the ETag of a listing is to a REST read, and a pass
-// that wrote every head again would be 30,000 reads, unmarshals and hashes of records nothing
-// had changed. The rules it is kept and dropped by are the ETags' (headState.fingerprint).
-func (w *walk) visitHead(ctx context.Context, head queryHead) *ending {
-	r, c := w.r, w.c
-	pull := w.repository.head(head.number, head.sha)
-	if len(head.statusesRefused) > 0 {
-		// GitHub has just refused this head's statuses, which costs the head its statuses alone:
-		// they are named at WARN, as a refused REST read of them is (readStatuses), since what
-		// GitHub refused is the only way an operator tells a Commit statuses grant taken away
-		// while a token lives, and a head read over REST for its checks asks for none of them
-		// again.
-		r.statusesUnread(ctx, pull, errors.New(errorText(head.statusesRefused)))
-		pull.statuses = false
-	}
-	if head.overflow != "" {
-		return w.visitHeadOverREST(ctx, pull, head.overflow)
-	}
-	// The query answered this head whole, so there is nothing to ask GitHub and nothing
-	// the pass's bound can cut short: the writes alone are left.
-	c.heads++
-	// This cycle has reached the head, which is what keeps its fingerprint when the cycle
-	// closes. A head read in a query is marked here and one read over REST in visitHeadOverREST,
-	// so every head of the cycle is in the set whichever way it was read (closeCycle).
-	see(&r.seenHeads, pull.key())
-	// kept is what the pass holds of the head, and nothing at all when the record those writes
-	// went to has gone: the fingerprint then stands for observations no record holds any more,
-	// and the head is written again.
-	kept := r.kept(w.writer, pull)
-	if kept.fingerprint == head.fingerprint {
-		c.unchanged++
-		c.mark(pull)
-		return nil
-	}
-	// The fingerprint is kept only where every write landed, exactly as the ETags of a head
-	// read over REST are (recordHead): a write that did not land must not be hidden behind it,
-	// and the next pass writes this head again.
-	r.recordHead(ctx, w.writer, pull, pagesOf(head.runs), pagesOf(head.suites), pagesOf(head.statuses), kept, headState{fingerprint: head.fingerprint}, c)
-	c.mark(pull)
-	return nil
-}
-
-// visitHeadOverREST reads and records one head over REST: paged, and conditional on the ETags
-// the pass kept of it. Both the heads one query could not answer whole (visitHead) and every
-// head of a page GitHub would not answer the query for at all (restPage) are read here, and why
-// names which of the two the head's own line reports. The ending it answers is the pass ending
-// at this head, as visitHead's is.
-func (w *walk) visitHeadOverREST(ctx context.Context, pull pullHead, why string) *ending {
-	r, c := w.r, w.c
-	// These reads are budgeted under the installation rather than under GraphQL, so the shared
-	// limits are read again for them.
-	if at := r.limited(ctx, w.repository.headScopes...); at != nil {
-		return w.stopped(at)
-	}
-	r.Logger.Info("ci reconcile reads a head over REST",
-		"repository", pull.repository(), "pr", pull.number, "sha", pull.sha, "why", why)
-	see(&r.seenHeads, pull.key())
-	if at := r.readHead(ctx, w.writer, pull, c); at != nil {
-		return w.stopped(at)
-	}
-	if r.cutShort(ctx, c) {
-		// The bound fell while this head was being read, so it was not read whole and the next
-		// pass takes the cycle up at it. A head that was read whole just as the bound fell is
-		// read again by that pass, which costs it the head's conditional requests and nothing
-		// more: the honest place to take a cycle up is the last head the pass finishing it is
-		// sure of.
-		return w.cut()
-	}
-	c.restHeads++
-	c.mark(pull)
-	return nil
-}
-
-// pagesOf is the objects one query answered for a head, as record takes them: one page, read in
-// full, so every object of it is one the pass records. A query's answer has no pages of its own
-// and no ETag -- it is one answer for twenty heads, which GitHub's conditional reads do not
-// cover -- so the one page here stands for the whole of what GitHub said about that head.
-func pagesOf(items []object) []pageOf[object] {
-	if len(items) == 0 {
-		return nil
-	}
-	return []pageOf[object]{{items: items, modified: true}}
-}
-
-// closeCycle ends the cycle this pass has just walked the last of. What no pass of the cycle
-// reached is forgotten here and nowhere else: a pass forgetting by its own sight alone would
-// drop the ETags of every head the passes before it read, and the cycle after it would read all
-// of those heads over REST in full. The answers held about repositories the App is not on are
-// forgotten by the same rule, so the Reconciler holds one for no repository the order has left.
-func (r *Reconciler) closeCycle(c *counts) {
-	c.cycle = true
-	forget(r.rows, r.seenRows)
-	forget(r.absent, r.seenRows)
-	forget(r.pulls, r.seenRepositories)
-	forget(r.listed, r.seenRepositories)
-	forget(r.heads, r.seenHeads)
-	r.seenRows, r.seenRepositories, r.seenHeads = nil, nil, nil
-}
-
-// cutShort reports whether the pass's time is up: its own bound (PassTimeout) has passed, or the
-// caller whose loop runs it cancelled it. The pass ends where it stands on either, and logs the
-// one line every pass logs.
-//
-// It is also what tells a failed read that is the pass's own ending from one that is the
-// repository's or the head's own fault: a request the ending killed is named at no WARN, since
-// one for every repository and head the ending cut off would be a storm of them, and it costs
-// what the pass kept of that head nothing.
+// cutShort reports whether the pass's time is up: its own bound (PassTimeout, or a test's
+// PassDeadline) has passed, or the caller whose loop runs it cancelled it. The pass ends where it
+// stands on either, and logs the one line every pass logs. It is also what tells a failed read that
+// is the pass's own ending from one that is the head's own fault: a request the ending killed is
+// named at no WARN, and the head is left as it was.
 func (r *Reconciler) cutShort(ctx context.Context, c *counts) bool {
 	if ctx.Err() == nil {
 		return false
 	}
 	// Only the pass's own bound is the deadline the line reports: a cancelled caller is the
-	// process going down, which is not a pass that ran out of its interval. The row says which
-	// of the two it was, read off the caller's own context rather than from here, so every way
-	// out of a cancelled pass records it and not only the ones that come through here (Pass,
-	// passOutcome).
+	// process going down, which is not a pass that ran out of its interval.
 	c.deadline = c.deadline || errors.Is(ctx.Err(), context.DeadlineExceeded)
 	return true
-}
-
-// order is the repositories a pass reads, in the order it reads them and each as the cursor the
-// pass begins it at: covered()'s own order from the cursor onwards and no further. A pass ends at
-// the last repository rather than beginning the order again, so the order holds each repository
-// once and the pass that reaches the end of it closes the cycle.
-//
-// Every repository of a pass but the one it takes up in the middle of begins at the whole of
-// that repository, which is the zero page and the zero number of its cursor.
-//
-// A cursor naming something the order no longer holds strands no pass: a repository that has
-// dropped out of the order leaves the pass starting at the first repository after it, and a
-// cursor every covered repository sorts before -- the repository it named was the last and has
-// gone -- is a cursor into a cycle that cannot be finished, so the pass begins a fresh one at
-// the first repository rather than reading nothing at all.
-func order(rows []string, at cursor) []cursor {
-	if len(rows) == 0 {
-		return nil
-	}
-	start := 0
-	for start < len(rows) && rows[start] < at.repository {
-		start++
-	}
-	if start == len(rows) {
-		start = 0
-	}
-	visits := make([]cursor, 0, len(rows)-start)
-	for _, row := range rows[start:] {
-		visits = append(visits, cursor{repository: row})
-	}
-	if rows[start] == at.repository {
-		visits[0] = at
-	}
-	return visits
 }

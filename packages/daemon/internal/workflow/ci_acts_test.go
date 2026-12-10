@@ -38,10 +38,11 @@ func TestTheStopIsOfferedOnlyWhereItIsTaken(t *testing.T) {
 
 			var got ciActs
 			onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-				w, err := engine.walk(ctx, tx, issue)
+				s, err := firstScope(ctx, tx, engine, issue)
 				if err != nil {
 					return err
 				}
+				w := s.walk
 				if !w.Stored {
 					return fmt.Errorf("%s has no plan rows after its first step", issue.Key)
 				}

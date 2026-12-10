@@ -27,14 +27,14 @@
 #     gatedSteps, and a new Verification version closes the criteria row;
 #   - a3-a-checks-change-reaches-accepting-and-implementing: a checks-only approval reaches the
 #     root architect for a root in accepting and the implementer for one in implementing; an
-#     answered decision block alone sends nothing, in a window the accepting root's task arrives in;
+#     answered ask block alone sends nothing, in a window the accepting root's task arrives in;
 #   - a5-the-tester-passes-and-the-reviewer-is-told: a tester in a turn at a checks-only approval
 #     completes with a pass, and the reviewer's start task names the changed check, while in a
 #     second tree, whose root waits at admitted for its child, the start task of that child's
 #     reviewer, whose issue its root's checks-only version changed nothing of, names none;
-#   - a6-a-merged-root-is-told-nothing: a root in merging on a pull request GitHub reports merged
-#     is sent nothing and its merger's request_backward_move is refused naming the merge, while
-#     its unmerged child in reviewing is sent the task;
+#   - a6-a-merged-root-is-told-nothing: a root whose pull request GitHub reports merged moves from
+#     merging to verifying, where its close waits for its child, is sent nothing, and its merger's
+#     request_backward_move is refused, while its unmerged child in reviewing is sent the task;
 #   - a7-the-merger-waits-then-reads-the-opening: with the gate closed the merger is not launched,
 #     in the window a merger whose gate is open is launched; the approval launches it with a start
 #     task that holds the start's own text, a blank line, and then the news, which opens with the
@@ -101,16 +101,18 @@
 # gateway-token check mints it into a key file of the run's own scratch, mode 600, before anything
 # is built, and a refresher in the background mints it again whenever the token in that file has
 # gateway_keep_seconds left, until the script ends (mint_gateway_token, refresh_gateway_token). A
-# run of part two with no key in the file and no audience is refused with exit 2. The driver reads
-# the key file at the start of each run of part two and gives the key to that run's panes'
-# environment alone, so a run that starts late reads the token minted last. This script exports
+# run of part two with no key in the file and no audience is refused with exit 2. Part two's
+# driver reads the key file in its counting proxy at each model request and adds the key to the
+# request it forwards, so a request made late carries the token minted last; each pane holds only
+# a placeholder, so a session that prints its environment shows no key. This script exports
 # no key and prints no token, and it unsets the caller's ANTHROPIC_API_KEY before either part, so
-# no build, broker or service it starts holds one. Each of its functions that holds the key or the
-# token turns the shell's xtrace off for itself (jwt_exp, mint_gateway_token, key_leaks), and the
-# loopback guard reads LEGION_TEST_PG_DSN by its name (require_loopback_env), so a run under
-# `bash -x` traces no part of the key, the token or the DSN. Once part two ran, the key-leak check
-# counts in the evidence directory, without printing them, the key file's first 8 characters, or,
-# for a minted token, the header of each token the run minted, and fails the run on any.
+# no build, broker or service it starts holds one. Each function it runs that holds the key or the
+# token turns the shell's xtrace off for itself (jwt_exp, mint_gateway_token, and key_leaks,
+# lib/live-daemon-proof.sh's), and the loopback guard reads LEGION_TEST_PG_DSN by its name
+# (require_loopback_env), so a run under `bash -x` traces no part of the key, the token or the DSN.
+# Once part two ran, the key-leak check counts in the evidence directory, without printing them,
+# the first 8 characters of the key file's key, or its header where that key is a JWT, or, for a
+# minted token, the header of each token the run minted, and fails the run on any.
 #
 # Three variables narrow part two to the runs one measurement needs, and the script passes them to
 # its driver unchanged: APPROVED_VERSION_NEWS_STEP names one step by the word the last line names
@@ -173,10 +175,9 @@
 # the head's mark, and part one's control passes there, so the merge base is no control. The base
 # no longer moves with main, so it differs from the head by main's later changes as well. The
 # driver compiles there, and its registeredStep refuses nothing A2 needs, since A2 registers its
-# spec alone. The base's Dispatch serves no PUT /api/v1/projects/{key}/default-repository, which
-# #4457 added after #3995, so the driver sets the project's default repository through the route
-# that Dispatch serves where it answers 404 (setDefaultRepository in its file). The plan's own
-# control runs used 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges.
+# spec alone. Each tree's root names its repository as its own. The base's Dispatch accepts it too,
+# so the driver sets no project default. The plan's own control runs used
+# 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges.
 # Part two's base arm takes that commit's role prompt files (`git archive <base>
 # packages/daemon/internal/prompts/{roles,go}`), which its driver writes over the snapshot the
 # daemon takes at boot. So part two and the control need the checkout's history down to the base,
@@ -386,21 +387,6 @@ control_verdict() {
   return 1
 }
 
-# check_jj fails the run unless the jj the daemon runs is 0.38 or later: LEGION_JJ_PATH where it is
-# set, which the daemon reads first (packages/daemon/internal/daemon/tools.go, toolEnv), and the jj
-# on PATH otherwise. Both parts boot the whole daemon over the tmux runtime with a project, and its
-# boot refuses a jj older than that (tools.go, minimumJJ), deep inside a driver this run has built
-# by then. The release is read as the daemon reads it: `jj <major>.<minor>.<patch>` opening the
-# first line of `jj --version`, a build's suffix after it ignored.
-check_jj() {
-  local jj=${LEGION_JJ_PATH:-jj} said
-  said=$("$jj" --version 2>/dev/null) || fail "$jj --version failed, so this run cannot tell its jj is 0.38 or later"
-  [[ "$said" =~ ^jj\ ([0-9]+)\.([0-9]+)\.[0-9]+ ]] ||
-    fail "$jj --version printed '${said%%$'\n'*}', which names no release, so this run cannot tell its jj is 0.38 or later"
-  ((BASH_REMATCH[1] > 0 || BASH_REMATCH[2] >= 38)) ||
-    fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
-}
-
 # news_base sets base_sha to the base where no --base-commit names one: the first parent of the
 # first commit, in HEAD's history, that adds a news mark to prompts_dir, which is the newest commit
 # that carries none. The news marks are the text between the quotes of every sessions…Mark
@@ -465,9 +451,33 @@ news_base() {
 # returns the base's constant api.DaemonAPIVersion, which #5399 made a function of the registry.
 # versionNewsTesterPass, a tester's completion of a testing phase that passes
 # (approved-version-news-control-pass.go.txt), names the verdict pass and gives the store no check
-# state, since the base's testing move reads the tester's verdict, where the head's reads the check
-# states at the head the completion names and moves nothing by the verdict the route still takes.
+# state, since the base's testing move reads the tester's verdict. At this checkout the tester
+# completes without a verdict, and the check states at the tested head move the issue.
 # The transcript names each file written and each seam TREE already defines.
+#
+# The other seams the copied files call belong to another package (phase, workflow, api) or to a
+# type of the base's own tests (the shim), which no file of package daemon can add to, so where
+# TREE lacks one, control_adapt writes a function of the control's own for it and points the
+# copied files' calls at that function. Each is read from TREE's own source:
+#   - phase.Verifying: approved-version-news-control-verifying.go.txt names the phase
+#     versionNewsVerifying, which no issue of the base's daemon ever stands in;
+#   - workflow.Engine's PromotedScope and its six-argument StartPromotedWorker:
+#     approved-version-news-control-promoted.go.txt takes the issue as its own scope and starts
+#     the worker through the base's StartPromotedWorker of the issue and the role;
+#   - workflow.Engine's OpenFact and SettleFact: approved-version-news-control-fact.go.txt
+#     opens no fact and settles nothing, since the base applies each start as it runs;
+#   - workflow.Engine's StartArchitect: approved-version-news-control-architect.go.txt
+#     starts a root's architect as the base's admission does, with the decisions parked for its
+#     tree as its task, but, as the head does, tells a fresh root's architect its first act and
+#     raises its entry on it, since the seed waits for each start's task at an entry of 1 or more;
+#   - the shim's serve and serving: approved-version-news-control-serve.go.txt runs and
+#     counts a claim's reader as the head's serve does;
+#   - api.HandoffCompleteRequest's PlanRating and PlanReason: no file; the retro's
+#     completion carries no rating, as every completion did before the plan was rated.
+# One more is a refusal of the base's Dispatch rather than a seam it lacks: an older Dispatch
+# refuses an issue on a repository that no mapping gives the issue's project (REPO_NOT_MAPPED),
+# so where TREE's Dispatch still does, approved-version-news-control-repository.go.txt maps each
+# boot's repository to its project just before the boot's fixture creates the trees.
 control_compat() {
   local tree=$1 daemon_dir seam fn source file use
   daemon_dir=$tree/packages/daemon/internal/daemon
@@ -484,14 +494,64 @@ control_compat() {
       note "wrote $daemon_dir/$file: the base's package daemon defines no $fn, which part one's driver $use"
     fi
   done
-  # Only the copied driver's calls change. The control still runs the base's worker start code.
-  if grep -q -E '^func .*StartPromotedWorker\(.*role claim\.Role\) error \{' \
-    "$tree/packages/daemon/internal/workflow/effects.go" 2>/dev/null; then
-    local copied_seed=$daemon_dir/approved_version_news_seed_live_test.go
-    sed -i -E 's/if _, err := (engine\.StartPromotedWorker\(.*), false\);/if err := \1);/' "$copied_seed" ||
-      fail "could not adapt StartPromotedWorker calls in $copied_seed"
-    note "adapted the copied seed's StartPromotedWorker calls to the base's signature"
+  local phase_dir=$tree/packages/daemon/internal/phase workflow_dir=$tree/packages/daemon/internal/workflow
+  local api_dir=$tree/packages/daemon/internal/api
+  grep -q -E '^[[:space:]]*Verifying[[:space:]]+Phase[[:space:]]*=' "$phase_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" verifying "the base lacks phase.Verifying" 'phase\.Verifying\b' 'versionNewsVerifying'
+  grep -q -E '^func \(e \*Engine\) PromotedScope\(' "$workflow_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" promoted "the base lacks workflow.Engine's PromotedScope and its six-argument StartPromotedWorker" \
+      'engine\.PromotedScope\(' 'versionNewsPromotedScope(engine, ' \
+      'engine\.StartPromotedWorker\(' 'versionNewsStartPromotedWorker(engine, '
+  grep -q -E '^func \(e \*Engine\) OpenFact\(' "$workflow_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" fact "the base lacks workflow.Engine's OpenFact and SettleFact" \
+      'engine\.OpenFact\(' 'versionNewsOpenFact(engine, ' \
+      'engine\.SettleFact\(' 'versionNewsSettleFact(engine, '
+  grep -q -E '^func \(e \*Engine\) StartArchitect\(' "$workflow_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" architect "the base lacks workflow.Engine's StartArchitect" 'engine\.StartArchitect\(' 'versionNewsStartArchitect(engine, '
+  grep -q -E '^func \(s \*shim\) serve\(' "$daemon_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" serve "the base lacks the test shim's serve and serving" \
+      'c\.sh\.serve\(' 'versionNewsServe(c.sh, ' \
+      'c\.sh\.serving\.' 'versionNewsServing(c.sh).'
+  grep -q -E '^[[:space:]]+PlanRating[[:space:]]+\*int' "$api_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" - "the base lacks api.HandoffCompleteRequest's PlanRating and PlanReason" \
+      'PlanRating: &rating, PlanReason: &reason\}' '}' \
+      '^([[:space:]]*)rating, reason := ' '\1_, _ = '
+  if grep -q -F 'REPO_NOT_MAPPED' "$tree"/packages/envoy/internal/dispatch/api/issue_repo.go 2>/dev/null; then
+    control_adapt "$tree" repository "the base's Dispatch refuses an issue on a repository that no mapping gives its project" \
+      '^([[:space:]]*)fixture\(\)$' '\1versionNewsMapRepository(r); fixture()'
   fi
+}
+
+# control_adapt TREE SEAM WHY FROM TO [FROM TO ...] adapts the part-one files the control copied
+# into TREE to a base on which they would not build or run, for WHY, a clause that names the
+# seam of another package the base lacks (control_compat). Where SEAM is not -, the seam file
+# scripts/e2e/lib/approved-version-news-control-SEAM.go.txt is written into TREE's package daemon
+# as approved_version_news_control_SEAM_live_test.go. Each FROM, an extended regular expression,
+# is then replaced by its TO wherever it stands in the copied driver, steps and seed files. A FROM
+# that none of them holds fails the run, naming it: the head then calls the seam in a way the
+# control does not adapt, and the driver would not build or run over the base.
+control_adapt() {
+  local tree=$1 seam=$2 why=$3 from to file found
+  shift 3
+  if [ "$seam" != - ]; then
+    file=$tree/packages/daemon/internal/daemon/approved_version_news_control_${seam}_live_test.go
+    cp "$root/scripts/e2e/lib/approved-version-news-control-$seam.go.txt" "$file" || fail "could not write $file"
+    note "wrote $file, since $why"
+  fi
+  while [ $# -ge 2 ]; do
+    from=$1 to=$2
+    shift 2
+    found=no
+    for file in "$driver_file" "$steps_file" "$seed_file"; do
+      if grep -q -E "$from" "$tree/$file"; then
+        sed -i -E "s/$from/$to/g" "$tree/$file" || fail "could not adapt $tree/$file, though $why"
+        found=yes
+      fi
+    done
+    [ "$found" = yes ] ||
+      fail "the copied part-one files hold no $from, which the control adapts since $why: read how the head's driver reads that seam now"
+  done
+  note "adapted the copied part-one files, since $why"
 }
 
 # jwt_exp TOKEN prints the exp claim of the JWT TOKEN, the second it ends at, read from its payload
@@ -588,23 +648,6 @@ refresh_gateway_token() {
       note "the identity token for the audience $gateway_audience was not minted again at $(date -u +%Y-%m-%dT%H:%M:%SZ): $gateway_said; the token in $key_file has $((gateway_exp - now)) seconds left, and the next try is in $gateway_retry_seconds s" >&2
     fi
   done
-}
-
-# key_leaks prints how many times the first 8 characters of the key in key_file occur in the
-# evidence directory (the key-leak check), and prints nothing of the key: grep reads those
-# characters from a pipe, and only the count of matches leaves it. The key stands in a variable of
-# this function alone, which turns the shell's xtrace off for itself (`local -`) before it reads
-# the file, so a run under `bash -x` writes no part of the key into its transcript. It fails, and
-# prints no count, where the key file cannot be read or holds nothing: its caller runs it in a
-# command substitution, where bash clears -e, so a read that failed would otherwise count the
-# empty key's no characters and pass the check.
-key_leaks() {
-  local -
-  set +x
-  local key
-  key=$(<"$key_file") || return 1
-  [ -n "$key" ] || return 1
-  { grep -rFoa -f <(printf '%s\n' "${key:0:8}") "$version_news_evidence" || true; } | wc -l
 }
 
 # head_only_why WORD prints the why of WORD's entry of head_only, and answers 1 for a step that
@@ -872,8 +915,8 @@ check_jj
 # the variable and not its value (require_loopback_env), so a run under `bash -x` traces no DSN.
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 # A caller's own model key reaches nothing the run starts, in either part: no build, no Dispatch
-# and no daemon holds it, and part two's driver reads the key file and gives the key to each pane
-# alone.
+# and no daemon holds it. Part two's driver reads the key file in its counting proxy alone, which
+# adds the key to each model request; a pane holds only a placeholder.
 unset ANTHROPIC_API_KEY
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
@@ -1074,20 +1117,21 @@ proof=$part_two/proof.log
 
 # The key, counted in every file the run kept and printed nowhere: grep reads what it looks for from
 # a pipe or a file, and only the count of matches leaves it. For a key file's key that is the key's
-# first 8 characters (key_leaks). For the identity token it is the header of each token the run
-# minted, which mint_gateway_token lists: the first 8 characters of a JWT are those of every JWT
-# whose header names its algorithm first, while the header of a token Google signs also names the
-# key it signs with, and every token signed with that key opens with it, so the list stands for
-# every token a run of part two read.
+# first 8 characters, or its header where the key is a JWT (lib/live-daemon-proof.sh's key_leaks).
+# For the identity token it is the header of each token the run minted, which mint_gateway_token
+# lists: the first 8 characters of a JWT are those of every JWT whose header names its algorithm
+# first, while the header of a token Google signs also names the key it signs with, and every token
+# signed with that key opens with it, so the list stands for every token a run of part two read.
 begin key-leak
 if [ -n "$gateway_audience" ]; then
   leaks=$({ grep -rFoa -f "$gateway_tree/headers" "$version_news_evidence" || true; } | wc -l)
   note "the headers of the identity tokens the run minted occur $leaks times in $version_news_evidence"
   [ "$leaks" -eq 0 ] || fail "the header of an identity token the run minted is in the evidence directory $leaks times"
 else
-  leaks=$(key_leaks) || fail "the key-leak check could not read the model key file $key_file"
-  note "the key's first 8 characters occur $leaks times in $version_news_evidence"
-  [ "$leaks" -eq 0 ] || fail "the model key's first 8 characters are in the evidence directory $leaks times"
+  leaks=$(key_leaks "$key_file" "$version_news_evidence") ||
+    fail "the key-leak check could not read the model key file $key_file"
+  note "the model key's first 8 characters, or its header where it is a JWT, occur $leaks times in $version_news_evidence"
+  [ "$leaks" -eq 0 ] || fail "the model key is in the evidence directory $leaks times"
 fi
 pass
 

@@ -49,11 +49,11 @@ const staleCompletionAfterTheReturn = "the stopped tester's completion from befo
 // leaves that (supervise's RetireStoppedTask). Once no child is open the return takes the held
 // testing back as testing, on an entry of its own raised as a move back out of awaiting_children
 // (record.PhaseRow.EntryMovedBack). The engine reads a tester's completion as one of the phase the
-// issue stands in, and the completion carries no entry, so what refuses the stopped round's
-// completion is the route's entry fence (entryFence, behindEntryClause): it is behind an entry a
-// move back raised, and is refused HANDOFF_STALE_ENTRY at the very head the record holds, before
-// any fact is applied, moving nothing and recording nothing. The completion of the return's own
-// task is taken.
+// issue stands in, so what refuses the stopped round's completion is the entry fence
+// (intake.EntryFence, intake.BehindEntryClause), which the route judges first and the workflow's
+// handoff again under the fact's lock: it is behind an entry a move back raised, and the route
+// refuses it HANDOFF_STALE_ENTRY at the very head the record holds, before any fact is applied,
+// moving nothing and recording nothing. The completion of the return's own task is taken.
 func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	const parent, child = "LEGION-208", "LEGION-301"
 	h, engine, facts := newEntryHarness(t)
@@ -102,8 +102,8 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	// Before the return's task reaches the tester, the stopped round's turn reports its completion
 	// at the head the record holds. Refused, with nothing moved and nothing recorded.
 	before := recordedCompletions(t, h, claim.RoleTester)
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, staleEntryCode)
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass",
+		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, intake.StaleEntryCode)
 	for _, want := range []string{
 		"the move that handed the phase out again moved the issue back",
 		"nothing was recorded",
@@ -131,6 +131,6 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	}
 	testedAs(t, h, parent, headSHA, true)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass on the head merged with its base",
-		Verdict: "pass", Commit: headSHA, HandoffID: tester.writeHandoff("test", 2), HandoffVersion: 2}))
+		Commit: headSHA, HandoffID: tester.writeHandoff("test", 2), HandoffVersion: 2}))
 	assertIssuePhase(t, h, phase.Reviewing)
 }

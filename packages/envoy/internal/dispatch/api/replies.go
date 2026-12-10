@@ -14,10 +14,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // GET /api/v1/me/replies and GET /api/v2/me/threads are the Inbox's thread read (readMyReplies),
@@ -33,24 +38,25 @@ import (
 // user_agent_thread_dismissed (20261105093505), since an Agent row has no user_threads row to
 // carry one.
 //
-// A thread stays in the Inbox, read or not, until the person dismisses it (api/inbox_dismiss.go):
-// state=inbox answers what is in it, state=dismissed what has been taken out of it, and
-// state=unread, the default, answers the unread rows the Inbox's count reads.
+// Marking a thread read changes its unread state, not its Inbox membership. Dismissing it removes
+// it from the Inbox, whether the person presses Dismiss (inbox_dismiss.go) or sends an eligible
+// answer or reply (own_dismiss.go). state=inbox lists threads still in the Inbox, state=dismissed
+// lists threads taken out, and state=unread, the default, answers the unread rows the Inbox's
+// count reads.
 //
-// The Agent half - the statements each state reads those rows through, the row read and the
-// session names the page shows - is api/replies_agent.go's. This file holds the /api/v1 route's
-// handler, listMyReplies (v2_logs.go holds the /api/v2 one's, listMyThreadsV2), the Reply half and
-// what the two share.
+// The Agent half's statements and row scan are in replies_agent.go. This file holds the
+// /api/v1 route's handler, listMyReplies (v2_logs.go holds /api/v2's listMyThreadsV2), the Reply
+// half and what the two share.
 
 // myRepliesOwner is the filter every Reply read shares: the caller's rows ($1, their canonical
 // login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
 // less an open ask the Inbox already lists in Waiting on you, whose row there shows its reply
 // (api/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
-// which askedOfPersonExpression decides: the person the ask was handed to, the assignee of its
-// issue until somebody hands it on, and its project's default assignee while the issue holds
-// nobody. The issue is reached by a left join, deliberately, and so are the ask's own document
-// and their project, so an ask on a project document is tested too: it waits on the person it
-// was handed to, else on that project's default, and either way it is that person's Inbox row
+// which askedOfPersonExpression decides: the explicit recipient, the assignee of its issue
+// when no recipient is named, and its project's default assignee while the issue holds nobody.
+// The issue is reached by a left join, deliberately, and so are the ask's own document and
+// their project, so an ask on a project document is tested too: it waits on its explicit
+// recipient, else on that project's default, and either way it is that person's Inbox row
 // and not their Reply row. An ask on another person's issue is a Reply row here the same way. A
 // close withdraws its issue's open asks, so an open ask on a closed issue is one a close by an
 // older release left during a roll; it stays too.
@@ -58,29 +64,34 @@ import (
 // The ask is excluded by a test keyed on the thread's own id rather than by two left joins over
 // the row's kind and issue, so every column this filter reads of user_threads is one the state's
 // own index holds and the read above it can answer from that index alone (myRepliesPage). An ask's
-// thread id is the ask's own id, which is what makes the id enough to key the test on.
-const myRepliesOwner = `
+// thread id is the ask's own id, which is what makes the id enough to key the test on. The ask is
+// open as the Inbox picks it (askOpenOf: its row's state and its node's), so the two lists leave
+// out and list the same asks.
+//
+// It and the statements built on it are vars, not consts, because askOpenOf builds its read of
+// the ask's node from graphstore.CurrentTupleRead.
+var myRepliesOwner = `
 	from user_threads u
 	where u.login = $1
 	  and ($2::text = '' or u.issue_key = $2::text)
 	  and ($3::uuid is null or u.artifact_id = $3::uuid)
 	  and not exists (
 		select 1 from asks a` + askedOfPersonJoins + `
-		where a.id = u.thread_id and a.state = 'open' and i.closed_at is null
+		where a.id = u.thread_id and ` + askOpenOf("a") + ` and i.closed_at is null
 		  and ` + askedOfPersonExpression + ` = $1
 	  )`
 
 // myRepliesUnread, myRepliesInbox and myRepliesDismissed are the three states of that filter,
-// spelled as three constants over the one base above rather than as one bound parameter. A
+// spelled as three statements over the one base above rather than as one bound parameter. A
 // parameter defeats every partial index: `case when $n then u.dismissed_at is null else u.unread
 // end` leaves the planner nothing to imply any index's predicate from, and on PostgreSQL 18
 // `explain (generic_plan)` of that form reads user_threads_pkey with the state as a filter, while
-// each constant below reads its own index. A prepared statement reaches a generic plan after five
+// each statement below reads its own index. A prepared statement reaches a generic plan after five
 // executions, so the parameter would cost every Inbox read a scan of every row of the caller's.
 //
 // "Dismissed" is exactly `dismissed_at is not null`: user_threads_record clears the mark when
 // somebody else writes again (migration 20261105093501), so no read compares the two marks.
-const (
+var (
 	myRepliesUnread    = myRepliesOwner + ` and u.unread`
 	myRepliesInbox     = myRepliesOwner + ` and u.replied_at is not null and u.dismissed_at is null`
 	myRepliesDismissed = myRepliesOwner + ` and u.dismissed_at is not null`
@@ -104,7 +115,7 @@ const myRepliesCountRest = `
 	)
 	select count(*) from matched`
 
-const (
+var (
 	myRepliesCountQuery      = myRepliesCount + myRepliesUnread + myRepliesCountRest
 	myRepliesInboxCountQuery = myRepliesCount + myRepliesInbox + myRepliesCountRest
 )
@@ -112,14 +123,14 @@ const (
 // myRepliesPage reads the caller's Reply rows in one state, newest reply first, and what a row
 // shows: who wrote the newest write someone else made and its text (last_reply_id: a comment for
 // an ask or a comment thread, a message for a message thread, or the ask itself when that write is
-// its answer, read as the answerer and the answer's options and text), what the thread is about
-// (the ask's question, or its root's text) and who wrote it (the ask's asker, or its root's
-// author, as stored), where it lives (the row's own owner columns, its issue's own priority and
-// the one it resolves to, and its project), how far the caller has read it, whether it is still
-// unread, how many writes in it they have not read, the document mark its root is anchored to, and
-// the version a dismissal of the row is held to (user_threads.version, migration 20261105093500).
-// Its ref always names the thread's root, never the reply: a reply carries no anchor, so a link
-// to it would skip the document redirect an anchored root takes.
+// its answer, which the statement only marks and answerReplyRows reads off the ask's node), what
+// the thread is about (the ask's question, or its root's text) and who wrote it (the ask's asker,
+// or its root's author, as stored), where it lives (the row's own owner columns, its issue's own
+// priority and the one it resolves to, and its project), how far the caller has read it, whether
+// it is still unread, how many writes in it they have not read, the document mark its root is
+// anchored to, and the version a dismissal of the row is held to (user_threads.version, migration
+// 20261105093500). Its ref always names the thread's root, never the reply: a reply carries no
+// anchor, so a link to it would skip the document redirect an anchored root takes.
 //
 // $4 is the number of rows to read, null for every row; a Dismissed page resumes from $5 and $6
 // (myRepliesDismissedCursor).
@@ -180,13 +191,15 @@ const myRepliesDismissedCut = `
 		order by u.dismissed_at desc, u.thread_id desc
 		limit $4`
 
-// myRepliesPageRest is what every state selects over the rows the cut kept. A row carries the
-// priority its issue resolves to and its source beside the issue's own (refs.IssuePriorityTerms),
-// climbed once for the page from the issues of its rows (`subjects`), never once per row. The
-// subjects keep the issue of every row, an issue twice where two of its threads are on the page:
-// the terms answer one row per issue whatever they start from, and a distinct here is a sort the
-// planner may put over the page, which no Reply read may make (replies_plan_test.go). It is a
-// variable, as the terms are, so the four page reads below it are too.
+// myRepliesPageRest is what every state selects over the rows the cut kept. The unread count
+// reads an ask's answer as a write in its thread as the ask's node holds it (asks.NodeAnswererOf,
+// asks.NodeAnsweredAtOf), as every read of an answer reads it (R3). A row carries the priority its
+// issue resolves to and its source beside the issue's own (refs.IssuePriorityTerms), climbed once
+// for the page from the issues of its rows (`subjects`), never once per row. The subjects keep the
+// issue of every row, an issue twice where two of its threads are on the page: the terms answer
+// one row per issue whatever they start from, and a distinct here is a sort the planner may put
+// over the page, which no Reply read may make (replies_plan_test.go). It is a variable, as the
+// terms are, so the four page reads below it are too.
 var myRepliesPageRest = `
 	subjects as (
 		select p.issue_key as key from page p where p.issue_key is not null
@@ -212,10 +225,9 @@ var myRepliesPageRest = `
 	       coalesce(a.question, root.body, mroot.body, ''),
 	       coalesce(root.edited_at, mroot.edited_at),
 	       coalesce(root.deleted_at, mroot.deleted_at), coalesce(root.deleted_by, mroot.deleted_by),
-	       p.last_reply_id::text, answered.id is not null,
-	       coalesce(rc.author, rm.author,
-	         case when answered.id is not null then jsonb_build_object('kind', 'user', 'id', answered.answer->>'user') end),
-	       coalesce(rc.body, rm.body, answered.text, ''),
+	       p.last_reply_id::text, coalesce(p.last_reply_id = a.id, false),
+	       coalesce(rc.author, rm.author),
+	       coalesce(rc.body, rm.body, ''),
 	       coalesce(rc.deleted_at, rm.deleted_at), coalesce(rc.deleted_by, rm.deleted_by),
 	       coalesce(rc.created_at, rm.created_at, p.replied_at, a.created_at, root.created_at, mroot.created_at),
 	       i.priority, ` + refs.IssuePriorityColumns + `, p.project_key, p.read_through, p.unread,
@@ -233,7 +245,7 @@ var myRepliesPageRest = `
 	-- person may dismiss any thread they wrote in (PATCH /api/v2/me/marks/thread/{id} under the
 	-- version GET of that mark answers), and a row's reply time is never null.
 	left join lateral (
-		select a.id, a.question, a.anchor, a.answer, a.created_at, a.author
+		select a.id, a.question, a.anchor, a.created_at, a.author
 		from asks a where p.kind = 'ask' and a.id = p.thread_id
 		offset 0
 	) a on true
@@ -258,24 +270,15 @@ var myRepliesPageRest = `
 		offset 0
 	) rm on true
 	left join lateral (
-		select a.id, a.answer,
-		       concat_ws(' - ',
-		         nullif(array_to_string(array(select jsonb_array_elements_text(
-		           case when jsonb_typeof(a.answer->'selected') = 'array' then a.answer->'selected' else '[]'::jsonb end
-		         )), ', '), ''),
-		         nullif(a.answer->>'text', '')) as text
-		where p.last_reply_id = a.id and a.answer->>'user' is not null
-	) answered on true
-	left join lateral (
 		select count(*)::int as unread_count
 		from (
 			select c.created_at, c.author from comments c
 			where p.kind = 'ask' and c.ask_id = p.thread_id
 			union all
-			select (ac.answer->>'at')::timestamptz,
-			       jsonb_build_object('kind', 'user', 'id', ac.answer->>'user')
+			select ` + asks.NodeAnsweredAtOf("ac") + `,
+			       jsonb_build_object('kind', 'user', 'id', ` + asks.NodeAnswererOf("ac") + `)
 			from asks ac
-			where p.kind = 'ask' and ac.id = p.thread_id and ac.answer->>'user' is not null
+			where p.kind = 'ask' and ac.id = p.thread_id and ` + asks.NodeAnswererOf("ac") + ` is not null
 			union all
 			select c.created_at, c.author from comments c
 			where p.kind = 'comment' and (c.id = p.thread_id or c.reply_to = p.thread_id)
@@ -582,7 +585,41 @@ func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	noteInboxRead(r.Context(), state, from != nil || offset > 0, response.Rows)
 	WriteJSON(w, http.StatusOK, response)
+}
+
+// noteInboxRead names on a replies read's request line the state it read, whether its page is
+// past the top of that state (a cursor, or an offset above 0; an empty cursor= is the top), and
+// how many of the rows it answered carry an approval gate or are comments anchored to document
+// text, the rows the Inbox opens in their document, orphaned or not. GET /api/v2/me/threads,
+// which reads through readMyReplies too, names none of them.
+func noteInboxRead(ctx context.Context, state string, past bool, rows []model.MyReplyRow) {
+	switch state {
+	case myRepliesStateUnread:
+		accesslog.NoteInboxState(ctx, accesslog.InboxStateUnread)
+	case myRepliesStateInbox:
+		accesslog.NoteInboxState(ctx, accesslog.InboxStateInbox)
+	case myRepliesStateDismissed:
+		accesslog.NoteInboxState(ctx, accesslog.InboxStateDismissed)
+	}
+	page := accesslog.InboxPageFirst
+	if past {
+		page = accesslog.InboxPageNext
+	}
+	accesslog.NoteInboxPage(ctx, page)
+	gated, quoted := 0, 0
+	for index := range rows {
+		row := &rows[index]
+		if len(row.ApprovalGate) > 0 {
+			gated++
+		}
+		if row.Kind == "comment" && row.Anchor != nil {
+			quoted++
+		}
+	}
+	accesslog.NoteInboxGated(ctx, gated)
+	accesslog.NoteInboxQuoted(ctx, quoted)
 }
 
 // myRepliesRead is one read of the caller's Inbox threads, as a route has read it off its own
@@ -621,7 +658,8 @@ type myRepliesRead struct {
 // offset+limit of its own order cannot be inside the merged page, and the total is then counted by
 // a statement of its own. An unpaged read needs neither: in the same snapshot over the same filter
 // it reads every matching row, so what it read is the total. The Agent rows' sessions are named
-// after the cut (nameAgentSessions), so a row the page throws away costs no title.
+// after the cut (delivery.QueueSessionTitles, on the page's batch below), so a row the page throws
+// away costs no title.
 //
 // The two kinds' blocks below stay two blocks. They share a shape - count when the read is
 // paged, then read the rows - but every line of it differs: a pair of queries each, a login
@@ -744,8 +782,34 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	if state == myRepliesStateDismissed && !forward && limit != nil && len(rows) == *limit {
 		response.NextCursor = myRepliesCursorOf(rows[len(rows)-1])
 	}
-	if err := nameAgentSessions(ctx, tx, rows); err != nil {
-		return model.MyRepliesResponse{}, err
+	// Enrich only the rows on the cut page, in the same snapshot as the reads that picked it.
+	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
+	var issueKeys, sessions []string
+	for index := range rows {
+		row := &rows[index]
+		if showGates && row.Issue != nil {
+			issueKeys = append(issueKeys, row.Issue.Key)
+		}
+		if row.Session != nil {
+			sessions = append(sessions, row.Session.ID)
+		}
+	}
+	if len(issueKeys) != 0 || len(sessions) != 0 {
+		var batch pgx.Batch
+		gates := queueApprovalGates(ctx, &batch, issueKeys)
+		titles := delivery.QueueSessionTitles(&batch, sessions)
+		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+			return model.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
+		}
+		for index := range rows {
+			row := &rows[index]
+			if issue := row.Issue; issue != nil && gates != nil {
+				row.ApprovalGate = gates[issue.Key]
+			}
+			if session := row.Session; session != nil {
+				session.Name = delivery.SessionTitle(titles, session.ID)
+			}
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
@@ -754,12 +818,18 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// Each row's subject carries the reading of its own line, for the caller that asked for the
 	// trees. The Inbox draws that line through the one renderer every body is drawn with
 	// (web/src/features/inbox/ThreadTitle.tsx), so the reading goes out beside it and no browser
-	// parses it. A subject is the thread root's first line cut by refs.FirstLine, which no writer
-	// stores a tree of, so each is read where it stands (shapeBuilt), neither asked of the table nor
-	// stored in it.
+	// parses it. A subject is read in the mode of the text it was cut from (texttrees.ModeOfKind),
+	// an Agent row's being an agent's comment. A subject is the thread root's first line cut by
+	// refs.FirstLine, which no writer stores a tree of, so each is read where it stands
+	// (shapeBuilt), neither asked of the table nor stored in it.
 	shapeBuilt(read.trees, func(reader *displayTreeReader) {
 		for index := range response.Rows {
-			reader.text(&response.Rows[index].SubjectTree, response.Rows[index].Subject)
+			row := &response.Rows[index]
+			kind := row.Kind
+			if kind == myReplyKindAgent {
+				kind = "comment"
+			}
+			reader.textIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject)
 		}
 	})
 	return response, nil
@@ -814,7 +884,9 @@ func myRepliesOrderOf(state string, row model.MyReplyRow) time.Time {
 	return row.Reply.CreatedAt
 }
 
-// readMyReplyRows reads one state's Reply rows under the parameters myRepliesPageArgs built.
+// readMyReplyRows reads one state's Reply rows under the parameters myRepliesPageArgs built, then
+// the answer of each row whose newest write by somebody else is its ask's answer
+// (answerReplyRows).
 func (s *server) readMyReplyRows(
 	ctx context.Context, tx pgx.Tx, query string, args []any,
 ) ([]model.MyReplyRow, error) {
@@ -824,13 +896,14 @@ func (s *server) readMyReplyRows(
 	}
 	defer rows.Close()
 	read := []model.MyReplyRow{}
+	var answered []int
 	for rows.Next() {
 		var row model.MyReplyRow
 		var issueKey, issueTitle, project, slug, name, replyID *string
 		var subject, body string
 		var author, rootAuthor, anchor, subjectDeletedBy, replyDeletedBy []byte
 		var subjectEditedAt, subjectDeletedAt, replyDeletedAt *time.Time
-		var isAnswer bool
+		var answerWrite bool
 		var readThrough time.Time
 		var projectKey string
 		// The version is a Reply row's alone, so this scan is the one place that sets it: an
@@ -840,7 +913,7 @@ func (s *server) readMyReplyRows(
 			&row.ThreadID, &row.Kind, &row.Ref,
 			&issueKey, &issueTitle, &project, &slug, &name,
 			&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
-			&replyID, &isAnswer, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
+			&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 			&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
 			&row.DismissedAt, &version, &rootAuthor,
 		); err != nil {
@@ -858,8 +931,8 @@ func (s *server) readMyReplyRows(
 			return nil, err
 		}
 		row.Reply.Kind = "reply"
-		if isAnswer {
-			row.Reply.Kind = "answer"
+		if answerWrite {
+			answered = append(answered, len(read))
 		}
 		if issueKey != nil {
 			row.Issue = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}
@@ -897,7 +970,68 @@ func (s *server) readMyReplyRows(
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list my replies: %w", err)
 	}
+	rows.Close()
+	if err := answerReplyRows(ctx, tx, read, answered, s.deps.Origins); err != nil {
+		return nil, err
+	}
 	return read, nil
+}
+
+// answerReplyRows sets the reply of each row of read that answered names, a row whose newest write
+// by somebody else is its ask's answer, from that answer as the ask's node holds it
+// (asks.ReadAnswer), as every read of an answer reads it (R3): kind answer, the answerer as its
+// author, and the answer's options and then its text, joined by " - ", as its first line, cut as
+// the page cuts every other first line (refs.FirstLine), so no reference is cut in half. A row
+// whose ask holds no answer as its node holds it keeps the reply the page's statement read for it,
+// a reply with no author and no line. It is a statement of its own, over the asks of those rows
+// alone, rather than a lateral of the page's: the node's facts are read through one text
+// (asks.NodeAnswerTuples), whose relations and values no one index orders, and the page's plan is
+// held to sorting nothing (TestMyRepliesQueriesReadTheirStatesIndex). It runs in the page's
+// transaction, so it reads the snapshot the page read.
+func answerReplyRows(ctx context.Context, tx pgx.Tx, read []model.MyReplyRow, answered []int, origins text.Origins) error {
+	if len(answered) == 0 {
+		return nil
+	}
+	ids := make([]string, len(answered))
+	rowOf := make(map[string]int, len(answered))
+	for index, row := range answered {
+		ids[index] = read[row].ThreadID
+		rowOf[read[row].ThreadID] = row
+	}
+	rows, err := tx.Query(ctx, `select a.id::text, a.state, a.answer, `+asks.NodeAnswerColumn("a")+` from asks a where a.id = any($1::uuid[])`, ids)
+	if err != nil {
+		return fmt.Errorf("read the answers of my replies: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, state string
+		var answer, nodeAnswer []byte
+		if err := rows.Scan(&id, &state, &answer, &nodeAnswer); err != nil {
+			return fmt.Errorf("scan the answer of my reply: %w", err)
+		}
+		ask, err := asks.ReadAnswer(id, state, answer, nodeAnswer)
+		if err != nil {
+			return err
+		}
+		if ask.Answer == nil {
+			continue
+		}
+		reply := &read[rowOf[id]].Reply
+		reply.Kind = "answer"
+		reply.Author = model.Actor{Kind: "user", ID: ask.Answer.User}
+		var line []string
+		if selected := strings.Join(ask.Answer.Selected, ", "); selected != "" {
+			line = append(line, selected)
+		}
+		if ask.Answer.Text != nil && *ask.Answer.Text != "" {
+			line = append(line, *ask.Answer.Text)
+		}
+		reply.FirstLine = refs.FirstLine(strings.Join(line, " - "), origins)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the answers of my replies: %w", err)
+	}
+	return nil
 }
 
 // threadReadInput is the body of PUT /api/v1/me/threads/{id}/read.
@@ -945,7 +1079,7 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidState, "read_through is required")
 		return
 	}
-	if _, err := parseAgentStateCutoff("read_through", input.ReadThrough); err != nil {
+	if _, err := parseAgentStateCutoff(s.clock().Now(), "read_through", input.ReadThrough); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

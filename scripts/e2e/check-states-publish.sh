@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# The live proof that Dispatch publishes one check.state_changed event for each change of the
+# state of a `before_merge` check of an issue at each open head of its pull requests and at each
+# head an open pull request left (packages/envoy/internal/dispatch/api/check_states.go), and that a
+# `test` handoff waits until those states are published and carries the serial of the newest
+# (api/check_states_fence.go, api/handoffs.go). It runs the real envoy-dispatch binary against a
+# PostgreSQL the caller names, a NATS server of the run's own (internal/testnats/cmd/natsd), the
+# e2e harness's fake Envoy listener (packages/dispatch/e2e/fake-envoy.ts) and its fake GitHub
+# (packages/dispatch/e2e/fake-github.ts, which the server reads as DISPATCH_GITHUB_API_BASE),
+# records each result and writes each handoff with the real `dispatch` command, publishes each
+# pull-request event as the normalized `pull_request` envelope on
+# `notifications.github.acme.app.pr.70`, the one path Dispatch's delivery intake reads, and reads
+# what the server's outbox publishes on `notifications.dispatch.issue.ACME-1.>`, which holds the
+# subject the Legion daemon's durable consumes (check-states-publish.ts beside this script).
+#
+# Its cases, on the issue ACME-1 with the `before_merge` checks k1 and k2 and its pull request #70
+# at H1 and then at H2, chosen with CHECK_STATES_PUBLISH_E2E_CASES (a comma- or space-separated
+# list; every case when it is unset or empty), in this order: open-head, the `opened` envelope at
+# H1 and a fail of k1 there, one envelope of k1 at H1, no for fail; former-head, the
+# `synchronize` envelope from H1 to H2 and a pass of k1 at H1, one envelope of k1 at H1, yes;
+# no-change, a pass of k2 at H2 publishes one envelope and the same pass again none within 10 s;
+# test-handoff, a fail of k2 at H2 and at once `dispatch handoff-write --phase test`, k2's envelope
+# before `handoff.recorded`, and the handoff's check_states_serial that envelope's serial; and
+# test-handoff-unsettled, with the settler's lease of ACME-1 held on a connection of the driver's
+# own, a pass of k1 at H2 and `dispatch handoff-write --phase test`, which exits 1 naming
+# CHECK_STATES_UNSETTLED after the server's 30 s wait and records nothing, then with the lease let
+# go the envelope of k1 at H2 and a second handoff-write recording one test handoff with that
+# envelope's serial. Each case brings the pull request to the head it needs itself, so each runs
+# alone. Each case prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`;
+# every chosen case runs, and any FAIL exits 1.
+#
+#   DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+#     [DISPATCH_BIN=<envoy-dispatch>] [CHECK_STATES_PUBLISH_E2E_CASES=<case>[,<case>...]] \
+#     bash scripts/e2e/check-states-publish.sh
+#
+# DATABASE_URL is required, and the run refuses to start without it: it names a loopback PostgreSQL
+# (127.0.0.1, localhost or ::1, as scripts/e2e/lib/loopback-dsn.py reads the DSN with libpq's own
+# parser) whose `public` schema this run empties before the server migrates it, keeping the
+# extensions that schema holds, and it leaves what the run wrote there for inspection. The driver
+# reads it too, for the one connection of its own the last case holds the settler's lease on.
+# DISPATCH_BIN is optional and names a prebuilt envoy-dispatch: built from main, which has no
+# settler, it is this proof's negative control, and every case fails (no case finds its first
+# envelope, and test-handoff-unsettled's first handoff-write is recorded at once); unset, the
+# script builds ./cmd/dispatch from this checkout.
+#
+# Every process serves on a port the kernel picks. NATS (`-p -1`) and the two fakes, whose port
+# variables (FAKE_ENVOY_PORT, FAKE_GITHUB_PORT) the sweep below drops, bind port 0 themselves and log
+# the port they got, which the script reads back (lib/rig.sh's report_port). envoy-dispatch serves
+# on a socket the script holds from the kernel's pick until the server serves on it, handed over as
+# DISPATCH_LISTEN_FD (lib/rig.sh's start_held). The work directory, under TMPDIR, holds the
+# binaries, the server's port file and every process's log: removed when the run passes, kept and
+# printed when it fails.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+started=$SECONDS
+check=setup
+
+begin() {
+  check=$1
+  echo "== $check"
+}
+note() { echo "   $*"; }
+pass() { echo "ok $check"; }
+fail() {
+  echo "FAIL $check: $*" >&2
+  exit 1
+}
+# What lib/rig.sh reads of its caller: start_process and await_start log under $evidence/logs, the
+# work directory's once the build makes it, and start_held keeps the server's port file in $work.
+evidence=''
+timeout_hook=''
+# shellcheck source-path=SCRIPTDIR source=lib/rig.sh
+. "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
+. "$root/scripts/e2e/lib/run-verdict.sh"
+
+# DISPATCH_BIN is this script's input, read before the sweep below drops every DISPATCH_* variable.
+dispatch_bin=${DISPATCH_BIN:-}
+database_url=${DATABASE_URL:-}
+cases=${CHECK_STATES_PUBLISH_E2E_CASES:-}
+
+# A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
+# DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it.
+# PGHOSTADDR, PGSERVICE and PGSERVICEFILE go with them: require_loopback_dsn in
+# scripts/e2e/lib/loopback-dsn.sh says why a caller of the loopback guard clears the three.
+mapfile -t inherited < <(compgen -e)
+for name in "${inherited[@]}"; do
+  case "$name" in
+    DISPATCH_* | ENVOY_* | NATS_* | FAKE_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
+  esac
+done
+
+# The work directory is made once the prerequisites hold, so a refused run leaves nothing behind.
+work=''
+nats_pid=''
+fake_envoy_pid=''
+fake_github_pid=''
+dispatch_pid=''
+
+# cleanup stops what the run started and prints the run's last line through lib/run-verdict.sh,
+# which exits with rc: the script's own status for EXIT, 128 plus the signal's number for INT and
+# TERM. PASS needs rc 0 and run_end, the script's last statement, so a run that a HUP ended, whose
+# EXIT trap reads 0, reads FAIL as an interrupted run does. The work directory goes with a pass.
+cleanup() {
+  local rc=$1
+  trap - EXIT INT TERM
+  set +e
+  stop_pid "$dispatch_pid"
+  stop_pid "$fake_github_pid"
+  stop_pid "$fake_envoy_pid"
+  stop_pid "$nats_pid"
+  if [ -n "$work" ]; then
+    if run_passed "$rc"; then
+      rm -rf "$work"
+    else
+      rm -rf "${work:?}/bin" "${work:?}/nats-store"
+    fi
+  fi
+  run_verdict "$rc" \
+    "check states publish e2e: PASS in $((SECONDS - started))s" \
+    "check states publish e2e: FAIL at $check after $((SECONDS - started))s${work:+ (logs: $work)}"
+}
+trap 'cleanup "$?"' EXIT
+trap 'cleanup 130' INT
+trap 'cleanup 143' TERM
+
+begin prerequisites
+[ -n "$database_url" ] ||
+  fail "DATABASE_URL is required: it names a loopback PostgreSQL database this run resets (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable)"
+for tool in go bun curl psql openssl python3; do
+  command -v "$tool" >/dev/null || fail "$tool is not on PATH"
+done
+case "$database_url" in
+  postgres://* | postgresql://*) ;;
+  *) fail "DATABASE_URL must be a postgres:// or postgresql:// URL" ;;
+esac
+require_loopback_dsn db_host DATABASE_URL "$database_url" "this run resets the database" || fail "$db_host"
+if [ -n "$dispatch_bin" ]; then
+  [ -x "$dispatch_bin" ] || fail "DISPATCH_BIN=$dispatch_bin is not an executable file"
+fi
+note "database host $db_host (URL not printed); cases ${cases:-all}"
+pass
+
+begin build
+work=$(mktemp -d "${TMPDIR:-/tmp}/check-states-publish.XXXXXXXX")
+evidence=$work
+note "work directory $work"
+mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
+if [ -z "$dispatch_bin" ]; then
+  dispatch_bin=$work/bin/envoy-dispatch
+  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
+  note "built envoy-dispatch from $root/packages/envoy"
+else
+  note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
+fi
+go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+  fail "./internal/testnats/cmd/natsd did not build"
+pass
+
+begin reset-database
+# Empty, migrations included: the server migrates the new schema at boot, so a binary of main and
+# this checkout's each start from a database of their own migrations. empty_public_schema
+# (lib/loopback-dsn.sh) says what goes and why the schema's extensions stay.
+empty_public_schema "$database_url" || fail "could not empty the database's public schema"
+pass
+
+begin nats
+# The port is the kernel's pick (`-p -1`), read back from the line the server logs once it listens.
+start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
+await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$work/logs/nats.log"
+nats_port=$(report_port "$work/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
+  fail "natsd logged no client port; see $work/logs/nats.log"
+nats_url=nats://127.0.0.1:$nats_port
+note "JetStream on $nats_url"
+pass
+
+begin fake-envoy
+# FAKE_ENVOY_PORT is unset, so the fake binds port 0 (packages/dispatch/e2e/harness-ports.ts) and
+# logs `fake envoy listener on 127.0.0.1:<port>` once it listens.
+start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
+await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to report its port" \
+  report_port "$work/logs/fake_envoy.log" 'fake envoy listener on 127\.0\.0\.1:'
+envoy_port=$(report_port "$work/logs/fake_envoy.log" 'fake envoy listener on 127\.0\.0\.1:') ||
+  fail "the fake Envoy listener logged no port; see $work/logs/fake_envoy.log"
+await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to answer /healthz" \
+  curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
+note "fake Envoy listener on http://127.0.0.1:$envoy_port"
+pass
+
+begin fake-github
+# FAKE_GITHUB_PORT is unset, so the fake binds port 0 as the fake Envoy does, and logs
+# `fake github listener on 127.0.0.1:<port>` once it listens.
+start_process fake_github bun "$root/packages/dispatch/e2e/fake-github.ts"
+await_start fake_github "$fake_github_pid" 60 "the fake GitHub to report its port" \
+  report_port "$work/logs/fake_github.log" 'fake github listener on 127\.0\.0\.1:'
+github_port=$(report_port "$work/logs/fake_github.log" 'fake github listener on 127\.0\.0\.1:') ||
+  fail "the fake GitHub logged no port; see $work/logs/fake_github.log"
+await_start fake_github "$fake_github_pid" 60 "the fake GitHub to answer /healthz" \
+  curl -fsS --max-time 2 "http://127.0.0.1:$github_port/healthz"
+github_url=http://127.0.0.1:$github_port
+note "fake GitHub on $github_url"
+pass
+
+begin dispatch
+# The server gets this environment and nothing else. Identity is the production cookie, minted at
+# the dev sign-in route (DISPATCH_DEV_SIGNIN=1) with a signing key the process generates for itself;
+# HOME and the XDG directories name nothing, so no envoy.json, data directory or AWS profile of the
+# caller's is read. The GitHub App is a throwaway RSA key beside a fake client id, as the browser
+# harness's own server runs with (packages/dispatch/e2e/run-server.sh): it is what makes the
+# delivery intake run at all, and every call it makes goes to the fake GitHub above. No setting
+# and no test hook touches the check states settler: it runs on the schedule a deployment runs,
+# and the test handoff waits the 30 s a deployment waits.
+# It serves on a socket held from the kernel's pick of its port until it serves on it
+# (lib/rig.sh's start_held), handed over as descriptor 3: `env -i` clears the DISPATCH_LISTEN_FD
+# the helper sets, so the command names it itself. held-port.py puts the port in for {port}, and
+# start_held sets dispatch_port once the socket is held.
+agent_token=$(openssl rand -hex 24)
+app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
+start_held dispatch dispatch_port DISPATCH_LISTEN_FD -- env -i \
+  PATH="$PATH" \
+  TMPDIR="$work" \
+  HOME=/nonexistent \
+  XDG_CACHE_HOME=/nonexistent \
+  XDG_CONFIG_HOME=/nonexistent \
+  XDG_DATA_HOME=/nonexistent \
+  DATABASE_URL="$database_url" \
+  DISPATCH_AGENT_TOKEN="$agent_token" \
+  DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
+  DISPATCH_APP_PEM_B64="$app_pem" \
+  DISPATCH_DEV_SIGNIN=1 \
+  DISPATCH_GITHUB_API_BASE="$github_url" \
+  DISPATCH_IDENTITY=cookie \
+  DISPATCH_INSECURE_COOKIE=1 \
+  DISPATCH_LISTEN_FD=3 \
+  DISPATCH_LISTEN_HOST=127.0.0.1 \
+  DISPATCH_PORT='{port}' \
+  DISPATCH_SERVER_URL='http://127.0.0.1:{port}' \
+  DISPATCH_WEB_DIST="$work/web-dist" \
+  ENVOY_URL="http://127.0.0.1:$envoy_port" \
+  NATS_URLS="$nats_url" \
+  "$dispatch_bin"
+dispatch_url=http://127.0.0.1:$dispatch_port
+await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
+  curl -fsS --max-time 2 "$dispatch_url/healthz"
+note "envoy-dispatch on $dispatch_url, NATS on, delivery intake reading $nats_url"
+pass
+
+check=cases
+status=0
+CHECK_STATES_PUBLISH_E2E_AGENT_TOKEN=$agent_token \
+  CHECK_STATES_PUBLISH_E2E_DATABASE_URL=$database_url \
+  CHECK_STATES_PUBLISH_E2E_CASES=$cases \
+  bun "$root/scripts/e2e/check-states-publish.ts" "$dispatch_url" "$nats_url" "$github_url" ||
+  status=$?
+kill -0 "$dispatch_pid" 2>/dev/null || fail "envoy-dispatch exited during the run; see $work/logs/dispatch.log"
+case "$status" in
+  0) ;;
+  1) fail "a case failed (above)" ;;
+  *) fail "the driver stopped before its cases (status $status)" ;;
+esac
+run_end

@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // MaxPayload is the max payload of the server SmallPayloadNATS starts: far under the 1 MiB
@@ -22,16 +22,24 @@ import (
 const MaxPayload = 64 << 10
 
 // SmallPayloadNATS starts a NATS server of the test's own, with JetStream, whose max payload is
-// MaxPayload, and connects to it.
+// MaxPayload (SmallPayloadURL), and connects to it.
 func SmallPayloadNATS(t *testing.T) *natsgo.Conn {
 	t.Helper()
-	_, uri := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\njetstream {}\n", MaxPayload), []string{"-js"}, true)
-	conn := testnats.Connect(t, uri)
+	conn := testnats.Connect(t, SmallPayloadURL(t))
 	t.Cleanup(conn.Close)
 	if got := conn.MaxPayload(); got != MaxPayload {
 		t.Fatalf("the server's max payload is %d bytes, want %d", got, MaxPayload)
 	}
 	return conn
+}
+
+// SmallPayloadURL starts a NATS server of the test's own, with JetStream, whose max payload is
+// MaxPayload, and returns its client URL, for a test that connects to it through a client of its
+// own, such as a bus client's.
+func SmallPayloadURL(t *testing.T) string {
+	t.Helper()
+	_, uri := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\njetstream {}\n", MaxPayload), []string{"-js"}, true)
+	return uri
 }
 
 // Topics is the wildcard `notifications.team.<label>.>` and count topics of about 300 bytes each
@@ -62,6 +70,21 @@ func LiveChunkKeys(t *testing.T, kv natsgo.KeyValue) []string {
 	return keys
 }
 
+// HeadLayout is the layout the head under key names, read from the bucket through kv, a raw
+// handle, so no store's copy answers it. It fails the test unless that head is a manifest.
+func HeadLayout(t *testing.T, kv natsgo.KeyValue, key string) kvchunk.Layout {
+	t.Helper()
+	head, err := kv.Get(key)
+	if err != nil {
+		t.Fatalf("read %s's head from the bucket: %v", key, err)
+	}
+	layout, err := kvchunk.ReadLayout(head.Value())
+	if err != nil || !layout.Chunked() {
+		t.Fatalf("%s's head holds %.60q (%v), want a manifest", key, head.Value(), err)
+	}
+	return layout
+}
+
 // LiveKeys reads every key kv still holds a message for, and what that message is.
 func LiveKeys(t *testing.T, kv natsgo.KeyValue) map[string]natsgo.KeyValueOp {
 	t.Helper()
@@ -70,15 +93,24 @@ func LiveKeys(t *testing.T, kv natsgo.KeyValue) map[string]natsgo.KeyValueOp {
 		t.Fatalf("watch the bucket: %v", err)
 	}
 	defer func() { _ = watcher.Stop() }()
+	// The scan runs under the shared wait: one that ends with its nil returns the keys, one whose
+	// channel closes before that nil fails, and one that never ends fails at the wait's give-up,
+	// where the deferred Stop closes the channel and ends the scan's goroutine.
 	ops := map[string]natsgo.KeyValueOp{}
-	for entry := range watcher.Updates() {
-		if entry == nil {
-			return ops
+	complete := false
+	testwait.Returns(t, "the bucket's scan to deliver every key and its end", func() {
+		for entry := range watcher.Updates() {
+			if entry == nil {
+				complete = true
+				return
+			}
+			ops[entry.Key()] = entry.Operation()
 		}
-		ops[entry.Key()] = entry.Operation()
+	})
+	if !complete {
+		t.Fatal("the bucket's scan ended before it had delivered every key")
 	}
-	t.Fatal("the bucket's scan ended before it had delivered every key")
-	return nil
+	return ops
 }
 
 // LeaderReadAnswer is the size of the answer the stream's leader sends to a read of key from bucket
@@ -88,7 +120,7 @@ func LiveKeys(t *testing.T, kv natsgo.KeyValue) map[string]natsgo.KeyValueOp {
 func LeaderReadAnswer(t *testing.T, conn *natsgo.Conn, bucket, key string) int {
 	t.Helper()
 	request := fmt.Sprintf(`{"last_by_subj":"$KV.%s.%s"}`, bucket, key)
-	answer, err := conn.Request("$JS.API.STREAM.MSG.GET.KV_"+bucket, []byte(request), 10*time.Second)
+	answer, err := conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.MSG.GET.KV_"+bucket, []byte(request))
 	if err != nil {
 		t.Fatalf("read %s from the stream's leader: %v", key, err)
 	}

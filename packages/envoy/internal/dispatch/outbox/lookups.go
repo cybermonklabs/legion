@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // lookup answers the reads an event's destinations depend on: an ask's followers in the order they
@@ -245,11 +246,6 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 	return author, true, nil
 }
 
-// queryer is the read surface loadLookups needs of the outbox's pool.
-type queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // loadLookups reads what want asks for, one statement per kind that asks anything, so a batch costs
 // at most nine reads however many events it holds: ask followers, thread root authors, message
 // authors, document credits (loadDocumentSessionAuthors), mention deliveries and the fallback
@@ -280,7 +276,7 @@ type queryer interface {
 // credit list jsonb_array_elements refuses - backs off the events that read it and holds back
 // their owners' later session copies, and nothing else. A recipient read that fails for the stop
 // or for the connection fails every event that asked it, as each run alone would.
-func loadLookups(ctx context.Context, db queryer, want *wanted) (*lookups, error) {
+func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups, error) {
 	found := &lookups{
 		asks: map[string][]string{}, roots: map[string]json.RawMessage{},
 		messages: map[string]json.RawMessage{}, documents: map[string][]string{},
@@ -371,11 +367,7 @@ func canonicalID(id string) string {
 	return id
 }
 
-// recipientRead is a recipient read - loadDocumentSessionAuthors, loadCommentRecipients or
-// loadPrimaryDocumentAuthors: one statement over ids, answering each id's recipients keyed by it.
-// T is what the read says of each recipient: a session id for the document reads, and the session
-// id with where the read found it for the comment recipients (threadRecipient).
-type recipientRead[T any] func(ctx context.Context, db queryer, ids []string) (map[string][]T, error)
+type recipientRead[T any] func(ctx context.Context, db store.Queryer, ids []string) (map[string][]T, error)
 
 // loadRecipients runs read over ids in one statement and adds each id's sessions to into. A
 // statement Postgres refuses (refusedStatement) - over a row of one id no read can take, a credit
@@ -390,7 +382,7 @@ type recipientRead[T any] func(ctx context.Context, db queryer, ids []string) (m
 // yet run failed too and returns it in turn: every id not yet run is recorded failed, which
 // releases the events when the error is the stop (batchEvent.resolveLost). The error the outermost
 // run returns leaves nothing to record, and loadLookups drops it.
-func loadRecipients[T any](ctx context.Context, db queryer, read recipientRead[T], ids []string, kind string, into map[string][]T, failed map[string]error) error {
+func loadRecipients[T any](ctx context.Context, db store.Queryer, read recipientRead[T], ids []string, kind string, into map[string][]T, failed map[string]error) error {
 	recipients, err := read(ctx, db, ids)
 	switch {
 	case err == nil:
@@ -434,10 +426,6 @@ func refusedStatement(ctx context.Context, err error) bool {
 	return !slices.ContainsFunc(serverClasses, func(class string) bool { return strings.HasPrefix(refused.Code, class) })
 }
 
-// failRecipients records err, a recipient read of ids that failed - document credits, comment
-// recipients or primary document authors - against every id of ids under kind, as unanswered
-// recipients: every event that asked one of those ids carries the failure, and no other event
-// does.
 func failRecipients(ids []string, kind string, err error, failed map[string]error) {
 	unanswered := &unansweredRecipients{err: err}
 	for _, id := range ids {
@@ -445,9 +433,7 @@ func failRecipients(ids []string, kind string, err error, failed map[string]erro
 	}
 }
 
-// loadFollowers reads the followers of every ask in ids, each ask's in the order they joined (the
-// order asks.Followers reads them in).
-func loadFollowers(ctx context.Context, db queryer, ids []string, found *lookups) error {
+func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -474,7 +460,7 @@ func loadFollowers(ctx context.Context, db queryer, ids []string, found *lookups
 // reply_to chain to the comment humans reply under. comments.reply_to has no acyclicity
 // constraint, so the walk unions on the visited row and stops at maxCommentThreadDepth: a cycle
 // then finds no reply_to-is-null row and reports no root rather than spinning.
-func loadRootCommentAuthors(ctx context.Context, db queryer, ids []string, found *lookups) error {
+func loadRootCommentAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -562,15 +548,14 @@ const threadLeavesQuery = `
 // (validIDs): an id that is no uuid names no thread and has no entry. It is run as a recipient read
 // is (loadRecipients), so a stop that cancels it releases the events that asked it rather than
 // failing the batch.
-func loadThreadLeaves(ctx context.Context, db queryer, ids []string) (map[string][]string, error) {
+func loadThreadLeaves(ctx context.Context, db store.Queryer, ids []string) (map[string][]string, error) {
 	if len(ids) == 0 {
 		return map[string][]string{}, nil
 	}
 	return loadKeyedSessions(ctx, db, "load the batch's thread leaves", threadLeavesQuery, ids, maxCommentThreadDepth)
 }
 
-// loadMessageAuthors reads the author of every message in ids.
-func loadMessageAuthors(ctx context.Context, db queryer, ids []string, found *lookups) error {
+func loadMessageAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -590,7 +575,6 @@ func loadMessageAuthors(ctx context.Context, db queryer, ids []string, found *lo
 	return nil
 }
 
-// documentSessionAuthorsQuery is loadDocumentSessionAuthors' one statement. $1 is the artifact ids.
 const documentSessionAuthorsQuery = `
 	with documents as (
 		select id as key, id as artifact_id
@@ -604,12 +588,7 @@ const documentSessionAuthorsQuery = `
 	order by key, min(rank)
 `
 
-// loadDocumentSessionAuthors lists, for every artifact in ids that is a document, the sessions it
-// credits (documentCreditsSQL), keyed by the artifact's id: the one that created it and every one
-// a version lists, each once and in the order the document first credits it, its creator first.
-// People, and session credits with no id, are left out (sessionCreditSQL). An artifact that is no
-// document, or has no row, has no entry.
-func loadDocumentSessionAuthors(ctx context.Context, db queryer, ids []string) (map[string][]string, error) {
+func loadDocumentSessionAuthors(ctx context.Context, db store.Queryer, ids []string) (map[string][]string, error) {
 	if len(ids) == 0 {
 		return map[string][]string{}, nil
 	}
@@ -677,8 +656,6 @@ type fallbackChoice struct {
 	settledOf map[string]settledMention
 }
 
-// settledMention is the mention of one session whose key that session's settled key is taken
-// from: the target it was sent under, and whether an attempt of it delivered the comment.
 type settledMention struct {
 	target    string
 	delivered bool
@@ -717,7 +694,7 @@ func (m settledMention) beats(current settledMention) bool {
 // (unpinnedRoleMentions.record), for as long as its send is still coming: that role is all there
 // is to say whose copies of the comment the attempt decides, and its holder is resolved once the
 // batch has read every comment (resolveUnpinnedRoleMentions).
-func loadMentionDeliveries(ctx context.Context, db queryer, ids []string, found *lookups) error {
+func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -813,7 +790,7 @@ func loadMentionDeliveries(ctx context.Context, db queryer, ids []string, found 
 // is of every mention of that comment, not of that key's alone, which is what lets the pass key
 // a role destination's forward by the holder's own settled mention as the event's own publish
 // does (decideFallbackCopy, roleFallbackKey).
-func mentionDeliveriesOf(ctx context.Context, db queryer, commentID string) (mentionDeliveries, error) {
+func mentionDeliveriesOf(ctx context.Context, db store.Queryer, commentID string) (mentionDeliveries, error) {
 	found := &lookups{mentions: map[string]mentionDeliveries{}, failed: map[string]error{}}
 	id := canonicalID(commentID)
 	if err := loadMentionDeliveries(ctx, db, []string{id}, found); err != nil {

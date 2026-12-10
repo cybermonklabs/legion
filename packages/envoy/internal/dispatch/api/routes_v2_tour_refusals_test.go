@@ -14,10 +14,12 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // tourRefusal is a refusal a route answers, its handler's or a layer's in front of it (the keyed
@@ -44,6 +47,9 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an id that is not a positive integer", Change: refusalPath("id", "0"), Code: apicode.RunIDInput},
 		{Name: "no delivery settings", Change: withoutDeliverySettings, Code: apicode.DeliveryNotConfigured},
 	},
+	"GET /api/v2/source-maps/{file}": {
+		{Name: "a name that is no chunk's map", Change: refusalPath("file", "index-tour.js"), Code: apicode.SourceMapNotFound},
+	},
 	"GET /api/v2/nodes": {
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
 	},
@@ -52,6 +58,11 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"GET /api/v2/agents/{session_id}/artifacts": {
 		{Name: "the list, on a person's broker token, naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
+	},
+	"GET /api/v2/agents/{session_id}/stream/history": {
+		{Name: "a session_id that is not a UUID", Change: refusalPath("session_id", "no session"), Code: apicode.SessionIDInput},
+		{Name: "an empty cursor", Change: refusalQueryReplaced("before", ""), Code: apicode.InvalidQuery},
+		{Name: "a cursor the session did not answer", Change: refusalQueryReplaced("before", "unanswered"), Code: apicode.AgentHistoryNoAnswer},
 	},
 	"GET /api/v2/artifacts/{id}/versions/{number}": {
 		{Name: "the blocks of a version holding an element a newer build wrote", Change: refusalStoredVersion(tourNewerContentVersion), Code: apicode.DocNewerContent},
@@ -65,6 +76,16 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a number_project that is no project key", Change: refusalQuery("number_project", "lower"), Code: apicode.InvalidNumberProject},
 		{Name: "a status that is no issue status", Change: refusalQuery("status", "nope"), Code: apicode.InvalidStatus},
 		{Name: "an author that is no actor id", Change: refusalQuery("author", "has space"), Code: apicode.InvalidAuthor},
+	},
+	"GET /api/v2/search-records": {
+		{Name: "an after that is no time and id", Change: refusalQuery("after", "yesterday"), Code: apicode.PositionInvalid},
+		{Name: "no window", Change: refusalWithoutWindow, Code: apicode.SearchRecordsWindowOver24Hours},
+		{Name: "a window of 24 hours and one second", Change: refusalWindowOverADay, Code: apicode.SearchRecordsWindowOver24Hours},
+	},
+	"POST /api/v2/search-records/{id}/opened-hits": {
+		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SearchRecordNotFound},
+		{Name: "another person's search", Change: refusalAsBob, Code: apicode.SearchRecordNotYours},
+		{Name: "a hit the search did not answer at that rank", Change: refusalBody("id", "a-hit-the-search-never-answered"), Code: apicode.OpenedHitNotAtRank},
 	},
 	"GET /api/v2/related-check-stats": {
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
@@ -110,6 +131,12 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": legionDaemonSessionPrefix + "OTHER"}), Code: apicode.StepWriter},
 		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
 	},
+	"PUT /api/v2/issues/{key}/steps/{id}/commit-set": {
+		{Name: "a start_commit that is no whole commit id", Change: refusalBody("start_commit", headX[:39]), Code: apicode.StepInput},
+		{Name: "a fix_check of a run named a retro", Change: refusalBody("kind", "retro"), Code: apicode.StepInput},
+		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": legionDaemonSessionPrefix + "OTHER"}), Code: apicode.StepWriter},
+		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
+	},
 	"POST /api/v2/artifacts/{id}/edits": {
 		{Name: "a precondition behind the document", Change: refusalBody("precondition", map[string]any{"document": tourStaleDocumentToken}), Code: apicode.PreconditionFailed},
 		{Name: "a precondition naming neither document nor blocks", Change: refusalBody("precondition", map[string]any{}), Code: apicode.InvalidPrecondition},
@@ -123,6 +150,7 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a mark_id the document does not hold", Change: refusalDocumentAnchor("mark_id", "mark-the-tour-never-made"), Code: apicode.AnchorMissing},
 	},
 	"POST /api/v2/artifacts/{id}/asks": {
+		{Name: "a recipient who has not signed in", Change: refusalBody("asked_of", "unknown@example.com"), Code: apicode.AssigneeNotAllowed},
 		{Name: "a quote the document does not hold", Change: refusalDocumentAnchor("quote", "words the tour never wrote"), Code: apicode.TargetNotFound},
 		{Name: "a quote the document holds in several places", Change: refusalDocumentAnchor("quote", "a"), Code: apicode.TargetAmbiguous},
 		{Name: "a mark_id the document does not hold", Change: refusalDocumentAnchor("mark_id", "mark-the-tour-never-made"), Code: apicode.AnchorMissing},
@@ -133,6 +161,7 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an anchor naming no document of the issue", Change: refusalBody("anchor", map[string]any{"artifact": "no-such-document", "quote": "a"}), Code: apicode.NotFound},
 	},
 	"POST /api/v2/issues/{key}/asks": {
+		{Name: "a recipient who has not signed in", Change: refusalBody("asked_of", "unknown@example.com"), Code: apicode.AssigneeNotAllowed},
 		{Name: "a quote the spec does not hold", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "words the tour never wrote"}), Code: apicode.TargetNotFound},
 		{Name: "a quote the spec holds in several places", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "a"}), Code: apicode.TargetAmbiguous},
 		{Name: "an anchor naming no document of the issue", Change: refusalBody("anchor", map[string]any{"artifact": "no-such-document", "quote": "a"}), Code: apicode.NotFound},
@@ -148,12 +177,14 @@ var tourRefusals = map[string][]tourRefusal{
 				return request
 			}, Code: apicode.ParentStatusConflict},
 		{Name: "a keyed status change with no credential", Change: refusalKeyedStatusChange, Code: apicode.NoIdentity},
+		{Name: "a due_date that is no calendar day", Change: refusalBody("due_date", "2026-13-01"), Code: apicode.DueDateInput},
 	},
 	"POST /api/v2/issues": {
 		{Name: "a spec that is no Proof document", Change: refusalBody("spec", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
 		{Name: "a spec whose ask breaks its content rule", Change: refusalBody("spec", tourAskBlockBroken), Code: apicode.InvalidAskBlock},
 		{Name: "a spec whose check breaks a rule of a check CI proves", Change: refusalBody("spec", tourCICheckBroken), Code: apicode.InvalidCICheck},
 		{Name: "a token that names another project, into a private project it does not name", Change: refusalCreateInAPrivateProject, Code: apicode.NotFound},
+		{Name: "a due_date that is no calendar day", Change: refusalBody("due_date", "2026-13-01"), Code: apicode.DueDateInput},
 	},
 	"POST /api/v2/issues/{key}/artifacts": {
 		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
@@ -169,6 +200,12 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"POST /api/v2/agents/{session_id}/artifacts": {
 		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/agents/{session_id}/artifacts"), Code: apicode.PreconditionFailed},
+	},
+	"POST /api/v2/agents/{session_id}/interrupts": {
+		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
+		{Name: "an empty turn id", Change: refusalBody("turn_id", ""), Code: apicode.InterruptInput},
+		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
+		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
 	"GET /api/v2/credential-grants": {
 		{Name: "the broker's refusal of the approver", Change: brokerRefuses(http.MethodGet, "/v1/grants", "APPROVER_REQUIRED", http.StatusBadRequest), Code: apicode.ApproverRequired},
@@ -201,6 +238,12 @@ var tourRefusals = map[string][]tourRefusal{
 	"DELETE /api/v2/me/signins/{id}": {
 		{Name: "a sign-in id the broker refuses", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "SIGNIN_ID_INPUT", http.StatusBadRequest), Code: apicode.SigninIDInput},
 		{Name: "Dispatch's own account, past the broker's rate", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "RATE_LIMITED", http.StatusTooManyRequests), Code: apicode.RateLimited},
+	},
+	"PUT /api/v2/comments/{id}/body": {
+		{Name: "no If-Match", Change: refusalWithoutHeader("If-Match"), Code: apicode.PreconditionRequired},
+		{Name: "If-Match: *", Change: refusalHeader("If-Match", "*"), Code: apicode.PreconditionRequired},
+		{Name: "an If-Match naming a body another save replaced", Change: refusalCommentSavedSince, Code: apicode.PreconditionFailed},
+		{Name: "another person's comment", Change: refusalAsBob, Code: apicode.NotAuthor},
 	},
 }
 
@@ -304,12 +347,94 @@ func refusalPath(name, value string) func(*testing.T, *routeTour, tourRequest) t
 	}
 }
 
-// refusalQuery sets the query key name to value.
+// refusalQuery adds value to the query key name, after any value the step's request holds.
 func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 		request.Query = withQueryValue(request.Query, name, value)
 		return request
 	}
+}
+
+// refusalQueryReplaced sets the query key name to value alone, in place of any value the step's
+// request holds: a key the route takes once is refused when given twice, whatever the value.
+func refusalQueryReplaced(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+		query := url.Values{name: {value}}
+		for key, values := range request.Query {
+			if key != name {
+				query[key] = slices.Clone(values)
+			}
+		}
+		request.Query = query
+		return request
+	}
+}
+
+// refusalAsBob is a tourRefusal's change that sends its step's request as bob signed in at a
+// browser, a person other than alice, who made what the step's request names (for an opened hit,
+// the search it was opened from).
+func refusalAsBob(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.As = tourPerson("bob")
+	return request
+}
+
+// refusalHeader is a tourRefusal's change that sends its step's request with the header name set
+// to value, its other headers left as they were.
+func refusalHeader(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+		request.Header = request.Header.Clone()
+		if request.Header == nil {
+			request.Header = http.Header{}
+		}
+		request.Header.Set(name, value)
+		return request
+	}
+}
+
+// refusalWithoutHeader is a tourRefusal's change that sends its step's request without the header
+// name, its other headers left as they were.
+func refusalWithoutHeader(name string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+		request.Header = request.Header.Clone()
+		request.Header.Del(name)
+		return request
+	}
+}
+
+// refusalCommentSavedSince is a tourRefusal's change that saves its step's comment once more,
+// through PATCH /api/v1/comments/{id}, after the step read the ETag its If-Match names: that ETag
+// is then of a body the save replaced.
+func refusalCommentSavedSince(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	saved := dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v1/comments/"+request.Path["id"],
+		map[string]any{"body": "Another tab's save of the toured comment."}, "alice")
+	if saved.Code != http.StatusOK {
+		t.Fatalf("the other save: %d %s", saved.Code, saved.Body.String())
+	}
+	return request
+}
+
+// refusalWithoutWindow is a tourRefusal's change that leaves the from and to of its step's query
+// out, the rest of the query as it was.
+func refusalWithoutWindow(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	query := url.Values{}
+	for name, values := range request.Query {
+		if name != "from" && name != "to" {
+			query[name] = slices.Clone(values)
+		}
+	}
+	request.Query = query
+	return request
+}
+
+// refusalWindowOverADay is a tourRefusal's change that sets its step's window to one second more
+// than the widest the read of the search records takes (searchRecordsWindowMax), ending now.
+func refusalWindowOverADay(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	request = refusalWithoutWindow(t, tour, request)
+	to := time.Now().UTC()
+	request.Query.Set("from", to.Add(-searchRecordsWindowMax-time.Second).Format(time.RFC3339))
+	request.Query.Set("to", to.Format(time.RFC3339))
+	return request
 }
 
 // withoutDeliverySettings deletes the deployment's delivery settings for the length of the
@@ -323,7 +448,7 @@ func withoutDeliverySettings(t *testing.T, tour *routeTour, request tourRequest)
 	if _, err := tour.database.Pool.Exec(t.Context(), `delete from delivery_settings`); err != nil {
 		t.Fatalf("delete the delivery settings: %v", err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if _, err := delivery.PutSettings(context.Background(), tour.database.Pool, settings, model.Actor{Kind: "system", ID: "tour"}); err != nil {
 			t.Errorf("write the delivery settings back: %v", err)
 		}

@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -221,6 +222,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}/decisions":              "/api/v1/issues/" + c.issue + "/decisions",
 		"/api/v1/issues/{key}/events":                 "/api/v1/issues/" + c.issue + "/events",
 		"/api/v1/issues/{key}/handoffs":               "/api/v1/issues/" + c.issue + "/handoffs",
+		"/api/v1/issues/{key}/map":                    "/api/v1/issues/" + c.issue + "/map",
 		"/api/v1/issues/{key}/references":             "/api/v1/issues/" + c.issue + "/references?versions=latest",
 		"/api/v1/issues/{key}/results":                "/api/v1/issues/" + c.issue + "/results",
 		"/api/v1/issues/{key}/subscribers":            "/api/v1/issues/" + c.issue + "/subscribers",
@@ -613,7 +615,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	seedPipelineFixture(t, database, pipelineSettings())
 	upsertPR(t, database, hubPR(1, pipelineFixtureTime(32, 10, 0)))
 	socketServer := httptest.NewServer(handler)
-	t.Cleanup(socketServer.Close)
+	testcleanup.Add(t, socketServer.Close)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(socketServer.URL, "http")+"/ws/live", http.Header{"Cookie": {cookie.String()}}).servedBy(database).read()
 	runsRead := false
 	for _, kind := range listed.Live {
@@ -645,10 +647,10 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	// pool, by a document service of the test's own: the test server's names no identity for its
 	// sockets.
 	documents := docs.New(docs.Deps{Store: traced, Identity: cookies, Settle: 20 * time.Millisecond})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	roomServer := httptest.NewServer(sockets.serve(documents.ServeHTTP))
-	t.Cleanup(roomServer.Close)
+	testcleanup.Add(t, roomServer.Close)
 	statements.watch()
 	page := &syncedPeer{
 		wsURL: "ws" + strings.TrimPrefix(roomServer.URL, "http") + "/ws/doc/" + corpus.spec, sockets: sockets,
@@ -669,10 +671,13 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	record(shotRoomChannel, seen)
 
 	// The planted edit: a person's keystroke in the room is named by the room and its table.
+	stored := storedUpdateCount(t, database, corpus.spec)
 	statements.watch()
 	page.connect(t)
 	page.appendParagraph(t, "A keystroke the visual guard would have stopped.")
 	page.closeAndWait(t)
+	// Closing the socket does not wait for settlement once the room's timer has fired.
+	awaitStoredUpdates(t, database, corpus.spec, stored+1)
 	served.detached.wait()
 	nothingOwed(t, database)
 	edited := statements.stop()

@@ -24,7 +24,7 @@ func TestTheFixRuleTextsQuoteEachCheckAndCase(t *testing.T) {
 		quotesCase bool
 	}{
 		{"the ci-failed notice", ciFailedNotice(issue, Walk{Task: "a"}, hostileCheck, head, "no fix takes it", ciActs{}).Reason, false},
-		{"the repair sentence", ciFailureSentence(record.CheckState{Check: hostileCheck, CICase: hostileCase}, head), true},
+		{"the repair sentence", ciFailureSentence(record.HeldCheckState{Check: hostileCheck, CICase: hostileCase}, head), true},
 		{"the notice of a claim that failed while it ran the fix", fixClaimFailedReason(fix, "the pod did not start", "", "Each step keeps its result."), false},
 		{"the reason of the way's move", wayMoveReason(fix), false},
 	} {

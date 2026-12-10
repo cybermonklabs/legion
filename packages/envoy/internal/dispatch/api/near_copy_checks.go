@@ -35,6 +35,9 @@ const (
 	nearCopyNotMade = "not_made"
 )
 
+// NearCopyOutcomes are the outcomes recorded by the near-copy gate.
+var NearCopyOutcomes = []string{nearCopyRefused, nearCopyForced, nearCopyNudged, nearCopyPassed, nearCopyNotMade}
+
 // The reasons near_copy_checks.reason gives for a check not made: why the gate's read did not
 // answer (duplicateGateResult.NotMade), or that it found a near copy whose refusal could not be
 // recorded (nearCopyOutcome.unrecorded).
@@ -43,6 +46,9 @@ const (
 	nearCopyNotMadeFailed     = "failed"
 	nearCopyNotMadeUnrecorded = "unrecorded"
 )
+
+// NearCopyNotMadeReasons describe why a near-copy check has no result.
+var NearCopyNotMadeReasons = []string{nearCopyNotMadeBound, nearCopyNotMadeFailed, nearCopyNotMadeUnrecorded}
 
 // The steps of the gate's read (readDuplicateCandidates), as near_copy_checks.read_stage records
 // the one a read was in when it ended (duplicateGateResult.ReadStage): taking a pool connection and
@@ -55,6 +61,9 @@ const (
 	nearCopyStageKeys    = "keys"
 	nearCopyStageScore   = "score"
 )
+
+// NearCopyReadStages are the stages at which a near-copy read can end.
+var NearCopyReadStages = []string{nearCopyStageConnect, nearCopyStageTerms, nearCopyStageKeys, nearCopyStageScore}
 
 // nearCopyRecordTimeout bounds the first attempt of each write recordNearCopyRefusal and
 // recordNearCopyCheck make: a refusal's row, and the row of a create after its commit. Such a row
@@ -198,7 +207,7 @@ func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopy
 // as unrecorded and writes that create's row in its own transaction (writeNearCopyCheck), which
 // replaces the refused row if the refusal's insert landed after all.
 func (s *server) recordNearCopyRefusal(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) bool {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
+	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
 	defer cancel()
 	if err := s.writeNearCopyCheck(ctx, s.deps.Store.Pool, row, check); err != nil {
 		slog.Warn("dispatch: the near-copy refusal's record was not written, so the create goes in unrecorded",
@@ -219,7 +228,7 @@ func (s *server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, 
 		return
 	}
 	write := func(ctx context.Context) error { return s.writeNearCopyCheck(ctx, s.deps.Store.Pool, row, check) }
-	first, cancel := context.WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
+	first, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
 	err := write(first)
 	cancel()
 	if err == nil {

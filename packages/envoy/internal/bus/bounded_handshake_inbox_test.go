@@ -40,7 +40,7 @@ import (
 // with stored.go's waits so changed, the probe and the consumer request answer only when the
 // attempt ends; with nats.go's, the forward does.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
-	// Serial (busTestParallelism): each answer has a wall-clock bound, heldBound and heldMargin.
+	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
@@ -87,7 +87,7 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		reply, err := client.requestConfirmed(ctx, subject, []byte("{}"))
 		answers <- answer{what: "requestConfirmed", reply: reply, err: err}
 	}()
-	forward, err := client.StartRequestStoredTo(stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", time.Minute)
+	forward, err := client.StartRequestStoredTo(stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", time.Minute, Keep{})
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}

@@ -48,16 +48,29 @@ var burstableLiveRepository = ghrepo.MustParse("octocat/Hello-World")
 // kubectl to read and nothing dials a model, Dispatch or NATS.
 var burstableLiveStub = []string{"/bin/sh", "-c", "exec sleep infinity", "burstable-stub"}
 
+// The two stop-eviction annotation keys the proof reads off the pod the API server holds. They are
+// spelled out here, as an operator reading a live pod spells them, because the renderer's own
+// constants (internal/runtime/sandbox/manifest.go) are unexported: a rename there that did not
+// reach the cluster would show as a proof that reads no annotation.
+const (
+	liveDoNotDisruptAnnotation = "karpenter.sh/do-not-disrupt"
+	liveSafeToEvictAnnotation  = "cluster-autoscaler.kubernetes.io/safe-to-evict"
+)
+
 // burstableLiveCases are the two deployments the proof launches: the issue pod requesting 8Gi of
-// memory under a 32Gi limit, which must be Burstable, and a file with no `resources` block, whose
-// issue pod must stay Guaranteed at the daemon's defaults.
+// memory under a 32Gi limit, which must be Burstable and must ask for no extended run time, and a
+// file with no `resources` block, whose issue pod must stay Guaranteed at the daemon's defaults
+// and ask for it. extendedRunTime is whether that pod carries the Cluster Autoscaler's
+// safe-to-evict annotation, which GKE Autopilot answers with a node of the pod's own; Karpenter's
+// do-not-disrupt is on both pods, since it is the AWS scheduler's and this rule is Autopilot's.
 var burstableLiveCases = []struct {
 	name, project, resources string
 	qos                      corev1.PodQOSClass
+	extendedRunTime          bool
 	issue                    corev1.ResourceRequirements
 }{
 	{
-		name: "burstable", project: "BURST", qos: corev1.PodQOSBurstable,
+		name: "burstable", project: "BURST", qos: corev1.PodQOSBurstable, extendedRunTime: false,
 		resources: "    resources:\n      issue: {memory: 32Gi, memory_request: 8Gi}\n",
 		issue: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("8Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("6Gi")},
@@ -65,12 +78,36 @@ var burstableLiveCases = []struct {
 		},
 	},
 	{
-		name: "guaranteed", project: "GUARD", qos: corev1.PodQOSGuaranteed,
+		name: "guaranteed", project: "GUARD", qos: corev1.PodQOSGuaranteed, extendedRunTime: true,
 		issue: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("8Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("6Gi")},
 			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("8Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("80Gi")},
 		},
 	},
+}
+
+// checkBurstableLiveStopEviction holds the pod the API server returned to the case's stop-eviction
+// annotations: Karpenter's on every pod, and the Cluster Autoscaler's only where the case's
+// reservation asks GKE Autopilot for extended run time. A Burstable issue pod carrying
+// safe-to-evict would be a pod Autopilot still gives a node of its own, which is what lowering a
+// request is meant to stop. It lives in this untagged file with the case table it reads, so `go
+// vet ./internal/daemon/...` and `go build` hold it to the API types on every run, as the proof's
+// configurations are held.
+func checkBurstableLiveStopEviction(t *testing.T, name string, pod *corev1.Pod, extendedRunTime bool) {
+	t.Helper()
+	if got := pod.Annotations[liveDoNotDisruptAnnotation]; got != "true" {
+		t.Errorf("%s: pod %s carries %s=%q, want \"true\": every Legion pod carries Karpenter's annotation, whatever it requests",
+			name, pod.Name, liveDoNotDisruptAnnotation, got)
+	}
+	got, carried := pod.Annotations[liveSafeToEvictAnnotation]
+	switch {
+	case extendedRunTime && got != "false":
+		t.Errorf("%s: pod %s carries %s=%q (present %v), want \"false\": a Guaranteed issue pod asks GKE Autopilot for extended run time",
+			name, pod.Name, liveSafeToEvictAnnotation, got, carried)
+	case !extendedRunTime && carried:
+		t.Errorf("%s: pod %s carries %s=%q, want no such annotation: an issue pod requesting less than its limit asks for no extended run time, so Autopilot may share its node",
+			name, pod.Name, liveSafeToEvictAnnotation, got)
+	}
 }
 
 // writeBurstableLiveConfig writes the case's legion.yaml, and the token files it names, under
@@ -123,6 +160,9 @@ runtime:
 	return path
 }
 
+// burstableLiveRuntimeOption adjusts the sandbox options before the proof starts the runtime.
+type burstableLiveRuntimeOption func(*sandbox.Options)
+
 // burstableLiveRuntime builds the Sandbox runtime from cfg as boot does for a first launch:
 // sandboxOptions over the loaded configuration on the cluster client rc and the worker stream
 // listener, with the proof's stand-ins: the store answers as the daemon's does for an issue's
@@ -134,7 +174,7 @@ runtime:
 // outboxTokens under leakCheckAPI (serveLiveLeakCheck). It returns the options the runtime was
 // built from, which hold the issue pod's reservation as sandboxOptions translated it and the
 // runtime's reader of the leak check.
-func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Config, listener *stream.Listener, leakCheckAPI string, log *slog.Logger, cache ghrepo.Repository) (*sandbox.Runtime, sandbox.Options, error) {
+func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Config, listener *stream.Listener, leakCheckAPI string, log *slog.Logger, cache ghrepo.Repository, options ...burstableLiveRuntimeOption) (*sandbox.Runtime, sandbox.Options, error) {
 	k := *cfg.Runtime.Kubernetes
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -149,11 +189,15 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 	}
 	opts.Conns, opts.StreamURL, opts.Store = listener, listener.Addr(), firstLaunchStore{}
 	opts.Tokens = publicCloneTokens{}
-	opts.GitHubCredential = func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		rendered := ghconfig.Render("ghs_placeholder", string(appauth.AppRoleFor(role)), time.Now().Add(time.Hour))
+	opts.GitHubBundles = appauth.BundlesOf(func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		app, err := appauth.AppRoleFor(role, nil)
+		if err != nil {
+			return ghconfig.Bundle{}, err
+		}
+		rendered := ghconfig.Render("ghs_placeholder", string(app), time.Now().Add(time.Hour))
 		owner := strings.ToLower(repo.Owner())
 		return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: rendered}}, nil
-	}
+	})
 	// The controller's own bundle, which its launch and its refresh both ask for by owner
 	// (sandbox.Options.ControllerCredential, appauth.ControllerCredential): the review App's, over
 	// the proof's one owner, since the project serves cache alone.
@@ -174,6 +218,9 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 	// Each pod's launcher is pushed the check before any role of the pod starts, and a launch
 	// whose launcher names the image's pin is refused without a reader (launchers.serveLeakCheck).
 	opts.LeakCheck = leakCheckSource(outboxTokens{}, leakCheckAPI, opts.LeakCheckSetting)
+	for _, option := range options {
+		option(&opts)
+	}
 	rt, err := sandbox.New(ctx, rc, opts)
 	if err != nil {
 		return nil, sandbox.Options{}, fmt.Errorf("sandbox.New: %w", err)
@@ -328,6 +375,12 @@ func liveRootSpec(project, issue string, token claim.Token, bootToken, prompt st
 // passes the spawn-spec checks. shared_clone_kind_test.go and issue_pod_start_kind_test.go use it.
 func kindProofOptions(t *testing.T, project, slug string, repo ghrepo.Repository, defaultBranch, resources string, issues ...string) sandbox.Options {
 	t.Helper()
+	return kindProofOptionsWith(t, project, slug, repo, defaultBranch, resources, nil, issues...)
+}
+
+// kindProofOptionsWith checks the configured runtime with the supplied option overrides.
+func kindProofOptionsWith(t *testing.T, project, slug string, repo ghrepo.Repository, defaultBranch, resources string, options []burstableLiveRuntimeOption, issues ...string) sandbox.Options {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	server := httptest.NewServer(newIssueSandboxAPI())
 	t.Cleanup(func() { cancel(); server.Close() })
@@ -347,7 +400,7 @@ func kindProofOptions(t *testing.T, project, slug string, repo ghrepo.Repository
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, opts, err := burstableLiveRuntime(ctx, cfg, rc, listener, serveLiveLeakCheck(t), quietLogger(), repo)
+	_, opts, err := burstableLiveRuntime(ctx, cfg, rc, listener, serveLiveLeakCheck(t), quietLogger(), repo, options...)
 	if err != nil {
 		t.Fatalf("the proof's runtime: %v", err)
 	}
@@ -385,7 +438,18 @@ func (firstLaunchStore) IssueSandboxHome(_ context.Context, _, issue string) (st
 }
 
 func (firstLaunchStore) ClaimUnretired(context.Context, claim.Token) (bool, error) { return false, nil }
-func (firstLaunchStore) Claims(context.Context) ([]supervise.Claim, error)         { return nil, nil }
+func (firstLaunchStore) IssueClaims(context.Context, string, string) ([]supervise.Claim, error) {
+	return nil, nil
+}
+func (firstLaunchStore) IssuesClaims(context.Context, string, []string) ([]supervise.Claim, error) {
+	return nil, nil
+}
+func (firstLaunchStore) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
+func (firstLaunchStore) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
+	return nil, nil
+}
 
 // publicCloneTokens is the provisioning token for a public repository, which GitHub never asks
 // git for.
@@ -481,7 +545,7 @@ func requireLiveLeakCheckInstalls(t *testing.T, reader sandbox.LeakCheckReader) 
 	dir := filepath.Join(t.TempDir(), "leak-check")
 	// The test process reaps no child it did not start, so the install's run starts as cmd.Start
 	// starts it (procgroup.NoReaper); a pod's launcher passes its guard's starter instead.
-	if err := leakguard.InstallServed(ctx, leakguard.ServedInstall{Dir: dir, Tag: served.Tag, Body: served.Body, Start: procgroup.NoReaper}); err != nil {
+	if _, err := leakguard.InstallServed(ctx, leakguard.ServedInstall{Dir: dir, BuildDir: t.TempDir(), Tag: served.Tag, Body: served.Body, Start: procgroup.NoReaper}); err != nil {
 		t.Fatalf("the launcher's install of the stand-in check: %v", err)
 	}
 	env := []string{leakguard.TagVariable + "=" + leakCheckTag, leakguard.CheckerVar + "=" + setting.ManifestSHA256}

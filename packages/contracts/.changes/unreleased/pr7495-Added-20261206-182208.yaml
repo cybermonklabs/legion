@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `CHECK_STATES_UNSETTLED` (`src/dispatch-api-constants.ts`) is the code of the `503` a `test`
+  handoff answers when the check states its issue's results changed are not all published within
+  its 30 s wait, which records nothing; `scripts/gen-go.ts` generates it into Go as
+  `contracts.CheckStatesUnsettled`, which the server answers. `retriesUnderKey` answers false for it:
+  Dispatch stores that answer under the request's `Idempotency-Key`, the one 5xx it stores, so the
+  page and the `dispatch` command do not ask again under that key, and `IDEMPOTENCY_KEY_HEADER`'s
+  description says so. The handoff routes' descriptions in `schemas/dispatch-openapi.json` and
+  `schemas/dispatch-openapi-v2.json` say that a `test` handoff waits, stores and answers
+  `check_states_serial`, the serial of its issue's newest `check.state_changed` event before
+  `handoff.recorded`, which the summary and detail reads carry, and answers that 503 past its wait.
+time: 2026-12-06T18:22:08Z
+custom:
+  Issue: pr7495

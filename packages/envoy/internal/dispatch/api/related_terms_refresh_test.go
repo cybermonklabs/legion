@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -545,7 +546,7 @@ func itemRowsRead(t *testing.T, pool *store.Pool) int64 {
 func TestARefreshWithNoChangeReadsNoItem(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "QUIET")
-	config, err := pgxpool.ParseConfig(fixture.database.Pool.Config().ConnString())
+	config, err := store.PoolConfig(fixture.database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("read the test database's connection string: %v", err)
 	}
@@ -554,7 +555,7 @@ func TestARefreshWithNoChangeReadsNoItem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open a pool of one connection: %v", err)
 	}
-	t.Cleanup(raw.Close)
+	testcleanup.Add(t, raw.Close)
 	alone := store.NewPool(raw)
 
 	// The pass that empties the queue, so that the measured one has nothing to apply.

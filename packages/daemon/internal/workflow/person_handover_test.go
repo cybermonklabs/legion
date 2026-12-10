@@ -118,7 +118,7 @@ func TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon(t *tes
 func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *testing.T) {
 	t.Parallel()
 	carried := approvalOf(askPerson, parkedRootView("backlog"))
-	carried.Reason = intake.CarriedApprovalReasonPrefix + " 2: the answer to the decision block was the whole change"
+	carried.Reason = intake.CarriedApprovalReasonPrefix + " 2: this version's text is that version's, unchanged."
 	changes := approvalOf(askPerson, parkedRootView("backlog"))
 	changes.Kind, changes.Reason = intake.DispatchArtifactChangesRequested, "tighten it"
 	child := parkedRootView("backlog")
@@ -148,6 +148,40 @@ func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *te
 
 			assertOutboxKinds(t, pool, []string{})
 		})
+	}
+}
+
+// An issue under a Dispatch parent of another project is at the top of a tree of its own, since
+// that parent's own project's daemon runs the parent's tree: a person's approval of the primary
+// document of such a parked labelled issue queues its todo as the person's handover, as it does for
+// a root. An issue under a parent of its own project is a child, and the same approval of its
+// document queues nothing.
+func TestAPersonsApprovalQueuesAParkedRootUnderAParentOfAnotherProject(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox"} {
+		for _, tc := range []struct {
+			name   string
+			parent string
+			kinds  []string
+			writes []record.StatusWrite
+		}{
+			{"a parent of another project", "OTHR-17", []string{"dispatch_status"}, []record.StatusWrite{personHandoverWrite(status)}},
+			{"a parent of the same project", "LEGION-200", []string{}, nil},
+		} {
+			t.Run(tc.name+" at "+status, func(t *testing.T) {
+				pool := migratedPool(t)
+				apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+				view := parkedRootView(status)
+				view.Parent = new(tc.parent)
+
+				apply("approval", approvalOf(askPerson, view))
+
+				assertOutboxKinds(t, pool, tc.kinds)
+				if got := statusWrites(t, pool, "LEGION-208"); !reflect.DeepEqual(got, tc.writes) {
+					t.Fatalf("status writes = %#v, want %#v", got, tc.writes)
+				}
+			})
+		}
 	}
 }
 

@@ -70,8 +70,13 @@ func (r *vfixRig) ciFails(head string, checks ...string) {
 // and statesSerial as the serial of the check states its record was written after.
 func (r *vfixRig) completes(role claim.Role, commit, report string, statesSerial int64) {
 	r.t.Helper()
-	fact := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim"),
-		Summary: string(role) + " is done", Commit: commit, HandoffRecord: report, HandoffVersion: 1, StatesSerial: statesSerial}
+	row := roleRowOf(r.t, r.pool, r.engine, "LEGION-208", role)
+	token := row.Claim
+	if token == "" {
+		token = claim.Token(treeRoleToken(r.t, "LEGION-208", role))
+	}
+	fact := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: role, Claim: token,
+		Summary: string(role) + " is done", Commit: commit, HandoffRecord: report, HandoffVersion: 1, StatesSerial: new(statesSerial)}
 	if result := r.apply(r.eventID(string(role)+"-done"), fact); result.Refusal != nil {
 		r.t.Fatalf("the %s's completion at %q was refused: %+v", role, commit, result.Refusal)
 	}

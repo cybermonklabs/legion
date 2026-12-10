@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -32,7 +33,7 @@ const (
 	hiddenCheckChild = "LEGION-209"
 	// hiddenLookTaskFmt is a look's task as workflow's checkTask writes it: the issue, the check's
 	// opening time twice and, on a line of its own, the look-id line (intake.LookIDLine).
-	hiddenLookTaskFmt = "Production check of %s: child.\nRepository acme/widgets, pull request #42, merge commit merge-42. Look 1, woken by the merge. The check opened at `%s`: your report names it with check_opened_at `%s`.\n%s\nDo what the deployment instructions say to reach production."
+	hiddenLookTaskFmt = "Production check of %s: child.\nRepository acme/widgets, pull request acme/widgets#42, merge commit merge-42. Look 1, woken by the merge. The check opened at `%s`: your report names it with check_opened_at `%s`.\n%s\nDo what the deployment instructions say to reach production."
 )
 
 // lookIDFixture is a live API server backed by a real Postgres store whose production check on
@@ -58,11 +59,11 @@ type projectedLookState struct {
 }
 
 func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
-	claims, err := p.st.ClaimsTx(ctx, tx)
+	claims, err := p.st.EveryClaimOfProjectTx(ctx, tx, testProject)
 	if err != nil {
 		return State{}, nil, err
 	}
-	check, err := p.records.ProductionCheck(ctx, tx, hiddenCheckChild)
+	check, err := p.records.NewestProductionCheck(ctx, tx, hiddenCheckChild)
 	if err != nil {
 		return State{}, nil, err
 	}
@@ -111,6 +112,11 @@ func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supe
 	}, claims, nil
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (p projectedLookState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
+	return p.State(ctx, tx)
+}
+
 func (p projectedLookState) ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
 	return p.State(ctx, tx)
 }
@@ -156,7 +162,6 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		ClaimActivity:     h.store,
 		Handlers:          []intake.Handler{engine},
 		Dispatch:          h.handoffs,
-		RoleFor:           workflow.RoleFor,
 		Tokens:            handoffTokens{},
 		GitHubAPI:         github.url,
 	}).Handler
@@ -662,6 +667,8 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/children/rerun":               {notRead: "re-enters a done child issue and answers an empty object or refusal"},
 		"POST /legion/v1/intake/replay":                {notRead: "replays intake give-ups and returns only each replayed record's id, consumer, stream sequence, outcome and error, and how many remain"},
 		"POST /legion/v1/intake/discard":               {notRead: "discards intake give-ups and returns only the id of each record it closed"},
+		"POST /legion/v1/defects/report":               {notRead: "records a defect of the change and returns only the defect's id, its state and the next change that carries it"},
+		"POST /legion/v1/defects/withdraw":             {notRead: "withdraws a reported defect and returns only the defect's id and its state"},
 		"POST /legion/v1/project/pause":                {notRead: "pauses the project and returns only the pause record"},
 		"POST /legion/v1/project/resume":               {notRead: "resumes the paused project and returns only the pause record"},
 		"POST /legion/v1/project/p0-bound":             {notRead: "sets the project's P0 bound and returns only the bound"},

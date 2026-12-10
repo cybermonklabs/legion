@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -48,7 +49,7 @@ type endHold struct {
 // waits for may need, and nothing of its own runs on one. The hold ends once nothing holds the
 // issue here any longer (StartHeldRetro).
 func (e *Engine) retroHold(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, to phase.Phase) (endHold, error) {
-	if to != phase.Retro {
+	if to != w.afterSteps() {
 		return endHold{}, nil
 	}
 	held, err := e.retroHeld(ctx, tx, issue, w, to)
@@ -75,7 +76,7 @@ func (e *Engine) retroHold(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if err != nil || !fixesCI {
 		return endHold{}, err
 	}
-	_, waits, err := e.ciWaits(ctx, tx, issue.Key)
+	_, waits, err := e.ciWaits(ctx, tx, issue.Key, w.Task)
 	if err != nil || len(waits) == 0 {
 		return endHold{}, err
 	}
@@ -89,8 +90,8 @@ func (e *Engine) retroHold(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // waits on a set not held (judgeStates). A check that no CI job runs waits for nothing here,
 // whatever its state, and a set held empty waits for nothing. An issue with no open pull request
 // has no head, and nothing waits.
-func (e *Engine) ciWaits(ctx context.Context, tx pgx.Tx, key string) (head string, waits []string, err error) {
-	pr, err := e.store.PullRequestRow(ctx, tx, key)
+func (e *Engine) ciWaits(ctx context.Context, tx pgx.Tx, key, task string) (head string, waits []string, err error) {
+	pr, err := e.store.PullRequestRowOfTask(ctx, tx, key, task)
 	if err != nil {
 		return "", nil, err
 	}
@@ -98,7 +99,7 @@ func (e *Engine) ciWaits(ctx context.Context, tx pgx.Tx, key string) (head strin
 	if head == "" {
 		return "", nil, nil
 	}
-	held, err := e.store.HeadStates(ctx, tx, key, repo, head)
+	held, err := e.store.HeadStates(ctx, tx, key, e.cfg.RepositoryRenames.CanonicalKey(repo), head)
 	if err != nil {
 		return "", nil, err
 	}
@@ -148,23 +149,26 @@ func retroHeldFor(reason string) record.Notice {
 }
 
 // retroHeld is the first of the three holds on issue's acceptance that holds it (acceptanceHeld,
-// in R8's order) where issue moves into the retro (to) and its task's last step is not the owner's
-// sign-off, and no hold for every other move. A parent is accepted only once checks across the
-// issues under it prove each of its requirements (dispatch://INFRA-3320 R8): after the issues
-// beneath it in its tree, the roots of any tree that rest on its approval, and its open Dispatch
-// children. The owner's sign-off is refused while any of them holds it (acceptanceHolds), so a
-// task whose last step is the sign-off passes into its retro with none of them holding it. A task
-// whose last step is another has no such refusal before its retro: a task with no step
-// acceptance:owner, and a task whose sign-off stands before another step (`implementer
-// acceptance:owner reviewer`), where an issue may come to hold the parent after the sign-off. Such
-// a parent is held before its retro instead (transition, retroHold), from retro for its children
-// (record.HoldForChildren), until none of the three holds it (StartHeldRetro). The hold stands in
-// place of the retro, which keeps no slot (record.KeepsSlot reads record.StandsAt), so the parent
-// holds none of the slots its children may need. An issue with no plan rows walks today's line
+// in R8's order) where issue moves into the phase the pass of its task's last step moves it into
+// (to, Walk.afterSteps: the retro, or merging on the line of the retro beside the merge) and its
+// task's last step is not the owner's sign-off, and no hold for every other move. A parent is
+// accepted only once checks across the issues under it prove each of its requirements
+// (dispatch://INFRA-3320 R8): after the issues beneath it in its tree, the roots of any tree that
+// rest on its approval, and its open Dispatch children. The owner's sign-off is refused while any
+// of them holds it (acceptanceHolds), so a task whose last step is the sign-off passes into its
+// retro, or its merge, with none of them holding it. A task whose last step is another has no such
+// refusal before its retro: a task with no step acceptance:owner, and a task whose sign-off stands
+// before another step (`implementer acceptance:owner reviewer`), where an issue may come to hold
+// the parent after the sign-off. Such a parent is held before its retro instead (transition), from
+// the phase it moved into for its children (record.HoldForChildren), until none of the three holds
+// it (StartHeldRetro): on the line of the retro beside the merge it is held before its merge and
+// its retro, from merging. The hold releases the parent's slot even with a live binding
+// (record.SlotRule.KeepsSlotAt, which reads such a parent at its retro on either line), leaving
+// that slot free for a child. An issue with no plan rows walks today's line
 // (todaysWalk), whose last step is the owner's sign-off, so it is never held so.
 func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, to phase.Phase) (acceptanceHold, error) {
 	steps := w.steps()
-	if to != phase.Retro || len(steps) == 0 || steps[len(steps)-1] == phase.Accepting {
+	if to != w.afterSteps() || len(steps) == 0 || steps[len(steps)-1] == phase.Accepting {
 		return acceptanceHold{}, nil
 	}
 	return e.acceptanceHeld(ctx, tx, issue)
@@ -172,22 +176,25 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 
 // retroHeldNotice tells the owner of parent that Legion holds it before its retro while held, the
 // first of the three holds on its acceptance, holds it: the move that entered the hold, the pass of
-// its task's last step or, where movedBack, a move back out of merging; each issue of that hold, in
-// the words of the sign-off's refusal of it (acceptanceHold.holding); what that refusal tells the
-// owner to do about them (holdTexts.retro); and what starts the retro
+// its task's last step or, where movedBack, a move back out of merging; what the hold holds the
+// parent before, by from, the phase it is from (intake.HeldParentWaitsBefore: on the line of the
+// retro beside the merge, from merging, its merge and its retro, which start together); each issue
+// of that hold, in the words of the sign-off's refusal of it (acceptanceHold.holding); what that
+// refusal tells the owner to do about them (holdTexts.retro); and what starts the retro
 // (intake.HeldParentRetroStarts). A notice of the issues beneath it or of its open Dispatch
 // children ends with the sentence on a write the daemon has not taken yet and that write's rules
-// word for word (endChildWords), as the pr-merged notice does (waitingForTree); a resting root is
-// a tree of its own, which no status write of this architect ends. It names the retro and the
+// word for word (endChildWords), as the sign-off's refusal does (endChildrenFirst); a resting root
+// is a tree of its own, which no status write of this architect ends. It names the retro and the
 // implementer whose work the hold keeps, as the held notice of any hold names the phase it is from
-// (retroHeldFor).
-func retroHeldNotice(parent string, held acceptanceHold, movedBack bool) record.Notice {
+// (HeldNotice).
+func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from phase.Phase) record.Notice {
 	texts := acceptanceHolds[held.code]
 	entered := "%[1]s passed its last step"
 	if movedBack {
 		entered = "%[1]s moved back from merging"
 	}
-	reason := fmt.Sprintf(entered+", and Legion holds it before its retro while %[2]s. "+texts.retro+" %[3]s", parent, held.holding(), intake.HeldParentRetroStarts)
+	reason := fmt.Sprintf(entered+", and Legion holds it before %[4]s while %[2]s. "+texts.retro+" %[3]s", parent, held.holding(), intake.HeldParentRetroStarts,
+		intake.HeldParentWaitsBefore(from))
 	if texts.childRules {
 		reason += " " + endChildWords
 	}
@@ -202,9 +209,11 @@ func retroHeldNotice(parent string, held acceptanceHold, movedBack bool) record.
 // where entry is "") tells the first that holds it then where no notice of the run has named that
 // hold: so the owner hears of each hold as it comes first in R8's order, naming each issue that
 // holds the parent then, and never again for a settle or a pass that finds the same hold. The run
-// is the count of starts of the retro's place on the parent's task (record.StepStarts) in its
-// generation, which the release raises, so a parent held again after a later move into its retro
-// is told again. The marks are written in the notice's own transaction (enterRetroHeld).
+// is the count of starts of the place the hold stands in place of on the parent's task
+// (record.StepStarts) in its generation, which the release raises: its retro's, or its merge's on
+// the line of the retro beside the merge, whose retro starts once in a run and whose merger starts
+// at each release. So a parent held again after a later pass of its last step is told again. The
+// marks are written in the notice's own transaction.
 //
 // Each notice of a run names the move that entered its hold: the hold marks a run a move back out
 // of merging entered (TriggerBackward), and a later read words its notice by that mark. A run with
@@ -237,7 +246,7 @@ func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Iss
 			return err
 		}
 	}
-	return e.notice(ctx, tx, parent.Key, retroHeldNotice(parent.Key, held, movedBack))
+	return e.notice(ctx, tx, parent.Key, retroHeldNotice(parent.Key, held, movedBack, record.PlacedAt(parent)))
 }
 
 // enterRetroHeld is the run of the retro that issue's hold before it on w, the walk of its run,
@@ -246,7 +255,8 @@ func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Iss
 // (holdBeforeRetro), it marks the run entered by this release, and moved back out of merging where
 // entry is TriggerBackward; a later read of the holds (entry "") marks nothing.
 func (e *Engine) enterRetroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, entry TriggerKind) (string, error) {
-	retro, err := e.store.StepStarts(ctx, tx, issue.Key, record.TaskPlace{Kind: record.PlaceRetro}.StepPlace(w.Task))
+	place, _ := w.PlaceOf(w.afterSteps())
+	retro, err := e.store.StepStarts(ctx, tx, issue.Key, place.StepPlace(w.Task))
 	if err != nil {
 		return "", err
 	}
@@ -295,9 +305,9 @@ func (e *Engine) heldParentWaitOf(ctx context.Context, tx pgx.Tx, parent record.
 // tree runs nothing yet (intake.RetryOfHeldParentUntilTreeRuns).
 func (w heldParentWait) refusal() *intake.Refusal {
 	if w.held.code != "" {
-		return intake.RetryOfHeldParent(w.parent.Key, w.held.holding())
+		return intake.RetryOfHeldParent(w.parent.Key, record.PlacedAt(w.parent), w.held.holding())
 	}
-	return intake.RetryOfHeldParentUntilTreeRuns(w.parent.Key, w.parent.Tree, w.lingers)
+	return intake.RetryOfHeldParentUntilTreeRuns(w.parent.Key, record.PlacedAt(w.parent), w.parent.Tree, w.lingers)
 }
 
 // reason is the reason posted beside the status a todo on the held root is set back to, which the
@@ -307,9 +317,9 @@ func (w heldParentWait) refusal() *intake.Refusal {
 // which only the architect's retro-held notice gives (retroHeldNotice).
 func (w heldParentWait) reason() string {
 	if w.held.code != "" {
-		return intake.HeldParentWaitsForChildren(w.parent.Key, w.held.holding())
+		return intake.HeldParentWaitsForChildren(w.parent.Key, record.PlacedAt(w.parent), w.held.holding())
 	}
-	return intake.HeldParentWaitsForTree(w.parent.Key, w.parent.Tree, w.lingers)
+	return intake.HeldParentWaitsForTree(w.parent.Key, record.PlacedAt(w.parent), w.parent.Tree, w.lingers)
 }
 
 // releaseHeldParents is where a parent held before its retro (record.HoldForChildren) is released
@@ -387,19 +397,34 @@ func (e *Engine) releaseRetroHold(ctx context.Context, tx pgx.Tx, key string) er
 // to icebox or moved out from under the parent, never released or not, and the start of one,
 // change the daemon's mirror of Dispatch alone, which no settle of the engine reads.
 //
-// Where nothing holds the issue any longer, the hold is cleared and the issue stands in its
-// retro, where its task already stands ({retro 0}, moveTask at the hold), or, for a run with no
-// plan rows, the retro its sign-off moved it to. The retro's Dispatch status is queued through
-// Engine.status, since the hold wrote none and the record still holds the status of the last step
-// (PhaseStatus(held) is empty). The implementer is started with the task the pass into the retro
-// would have started it with (transition): the report of the step the task passed last
-// (retroReport), which the hold kept on that step's phases row, and the pull request. Its start
-// raises its entry and the count of starts of the retro's place (start, which writes the retro's
-// step), not restart, which raises neither, since this retro never ran. The act, which the log
-// line names, is children_done for a parent's hold and ci_passed for a task's end: no row of the
-// table moves a held issue.
-func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, held record.Issue) (bool, error) {
-	if !(record.HeldForChildren(held) || atTaskEnd(held)) || !record.InWorkflow(held) {
+// The release starts the same post-step act as the pass of the last step: the retro on the
+// older line, or the merger and the retro together on the newer line. A merged pull request
+// follows startMove's merge and close policy. Every held task is read on its own scope.
+func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Issue) (bool, error) {
+	if !record.InWorkflow(parent) {
+		return false, nil
+	}
+	scopes, err := e.scopes(ctx, tx, parent)
+	if err != nil {
+		return false, err
+	}
+	started := false
+	for _, s := range scopes {
+		if !record.HeldForChildren(s.issue) && !atTaskEnd(s.issue) {
+			continue
+		}
+		took, err := e.startHeldTaskRetro(ctx, tx, s)
+		if err != nil {
+			return false, err
+		}
+		started = started || took
+	}
+	return started, nil
+}
+
+func (e *Engine) startHeldTaskRetro(ctx context.Context, tx pgx.Tx, s TaskScope) (bool, error) {
+	held, w := s.issue, s.walk
+	if !w.Stored {
 		return false, nil
 	}
 	root, err := e.store.Issue(ctx, tx, held.Tree)
@@ -409,134 +434,112 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, held record.Issu
 	if running, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps); err != nil || !running {
 		return false, err
 	}
-	w, err := e.walk(ctx, tx, held)
-	if err != nil {
-		return false, err
+	into := w.afterSteps()
+	if place, _ := w.PlaceOf(into); len(w.steps()) == 0 || w.Place != place {
+		return false, fmt.Errorf("start the held retro of %s: task %s stands at %+v of the line %v, not at its %s", held.Key, w.Task, w.Place, w.Line, into)
 	}
-	// A parent whose plan rows a way back dropped is held by no plan (planHold): it is a plain
-	// hold, which a retry releases, and nothing starts a retro its task cannot stand at. A task's
-	// end is held for its CI or its fix only in a run that takes a fix, which has plan rows
-	// (retroHold), so its place is checked below.
-	if !w.Stored && record.HeldForChildren(held) {
-		return false, nil
-	}
-	steps := w.steps()
-	if w.Stored && (len(steps) == 0 || w.Place != (record.TaskPlace{Kind: record.PlaceRetro})) {
-		return false, fmt.Errorf("start the held retro of %s: task %s stands at %+v of the line %v, not at its retro", held.Key, w.Task, w.Place, w.Line)
-	}
-	hold, err := e.retroHold(ctx, tx, held, w, phase.Retro)
+	hold, err := e.retroHold(ctx, tx, held, w, into)
 	if err != nil {
 		return false, err
 	}
 	if hold.reason != "" {
-		return false, e.rehold(ctx, tx, held, w, hold)
+		return false, e.rehold(ctx, tx, s, hold)
 	}
-	// Nothing holds the task any longer, and no step of it runs again: the branches beside its
-	// fixes go (queueTaskEnd).
 	if err := e.queueTaskEnd(ctx, tx, held, w); err != nil {
 		return false, err
 	}
-	report, err := e.retroReport(ctx, tx, held, w)
+	last, err := e.retroReport(ctx, tx, s)
 	if err != nil {
 		return false, err
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, held.Key)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
+		return false, err
+	}
+	status := PhaseStatus(into)
+	if err := e.status(ctx, tx, held, status, ""); err != nil {
+		return false, err
+	}
+	if err := e.releaseTask(ctx, tx, &s); err != nil {
+		return false, err
+	}
+	s.issue.Phase, s.issue.Hold, s.issue.Status = into, nil, status
+	if err := e.readRunning(ctx, tx, &s.issue); err != nil {
+		return false, err
+	}
+	if binding := s.issue.LiveSlotBinding(); binding != nil && binding.Task == w.Task && e.cfg.SlotRule.KeepsSlotAt(s.issue, into) {
+		if err := e.oweSlot(ctx, tx, &s.issue, *binding); err != nil {
+			return false, err
+		}
+	}
+	if _, err := e.putScope(ctx, tx, &s); err != nil {
+		return false, err
+	}
+	if err := e.store.MarkIssueMoved(ctx, tx, held.Key, e.now()); err != nil {
 		return false, err
 	}
 	act := "ci_passed"
 	if record.HeldForChildren(held) {
 		act = "children_done"
 	}
-	status := PhaseStatus(phase.Retro)
-	if err := e.status(ctx, tx, held, status, ""); err != nil {
+	e.logOnCommit(ctx, "workflow: nothing holds a task before its post-step work any longer", "issue", held.Key, "tree", held.Tree,
+		"task", w.Task, "act", act, "hold", held.Hold.Reason, "from", phase.Held, "to", into, "status", status)
+	if err := e.startMove(ctx, tx, s, pr, moveStart{into: into, role: phase.RoleFor(into),
+		start:             record.WaitedStart{StartReport: startReport(s.issue, last, pr), StepWaitFrom: phase.Held},
+		skipsMergeForward: !w.RetroBesideMerge}); err != nil {
 		return false, err
 	}
-	released := held
-	released.Phase, released.Hold, released.Status = phase.Retro, nil, status
-	if err := e.WriteIssue(ctx, tx, released); err != nil {
-		return false, err
-	}
-	// The release takes the issue out of held into a phase, which is a movement (the rule in
-	// dispatchIssue).
-	if err := e.store.MarkIssueMoved(ctx, tx, released.Key, e.now()); err != nil {
-		return false, err
-	}
-	e.logOnCommit(ctx, "workflow: nothing holds a task before its retro any longer, and its retro starts", "issue", released.Key, "tree", released.Tree,
-		"task", w.Task, "act", act, "hold", held.Hold.Reason, "from", phase.Held, "to", phase.Retro, "status", released.Status)
-	// The issue now stands in its retro, so it is accepted (record.Accepted) as a pass into the
-	// retro makes it, and every step of another root that waits on it as an ancestor ends its wait
-	// (dispatch://INFRA-3320, transition).
-	if err := e.endPendingOn(ctx, tx, released.Key, movedAccepted(released.Key, phase.Retro)); err != nil {
-		return false, err
-	}
-	role := phase.RoleFor(phase.Retro)
-	if err := e.clearHandoff(ctx, tx, released.Key, role); err != nil {
-		return false, err
-	}
-	if err := e.start(ctx, tx, released, w, role, func(at Standing) string {
-		return task(released, at, report, pr, "")
-	}, phase.Held, false); err != nil {
-		return false, err
-	}
-	// The release moves the issue into its retro as the pass into the retro would have
-	// (transition), so it queues the reconcile of its tree's news as that pass does
-	// (queueMovedNews). It asks nothing of the merge forward, as the hold before it asked nothing
-	// (holdBeforeRetro): the retro is where the merge comes next (classify.MergeComesNext), where a
-	// move asks nothing (mergeForwardOnEntry).
-	return true, e.queueMovedNews(ctx, tx, released)
+	return true, nil
 }
 
-// rehold keeps held, standing before its retro, held for what holds it now (hold, retroHold). A
-// parent still held for its children is told a hold on its acceptance no notice of its run has
-// named yet (tellRetroHeld). Any other hold of the reason held stands for already changes nothing.
-// A hold of another reason is written in its place, from retro still, and its owner is told what
-// holds the task now: by the notice of the hold on its acceptance (tellRetroHeld) for its children,
-// and by its retro-held notice (endHoldNotice) for its fix or its CI. So the last issue beneath a
-// parent can leave while its CI has not passed, and a fix can end at a head where it has not.
-func (e *Engine) rehold(ctx context.Context, tx pgx.Tx, held record.Issue, w Walk, hold endHold) error {
+// rehold changes only this task's end hold, and tells each new reason once. The task keeps its
+// post-step place, so the same release later starts either the retro or the merge and retro.
+func (e *Engine) rehold(ctx context.Context, tx pgx.Tx, s TaskScope, hold endHold) error {
+	held, w := s.issue, s.walk
 	if held.Hold.Reason == hold.reason {
 		if hold.reason == record.HoldForChildren {
 			return e.tellRetroHeld(ctx, tx, held, w, hold.held, "")
 		}
 		return nil
 	}
-	was := held.Hold.Reason
+	if err := e.holdTask(ctx, tx, &s, hold.reason); err != nil {
+		return err
+	}
 	next := *held.Hold
 	next.Reason = hold.reason
-	held.Hold = &next
-	if err := e.WriteIssue(ctx, tx, held); err != nil {
+	s.issue.Hold = &next
+	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: what holds a task before its retro changed", "issue", held.Key, "task", w.Task, "was", was,
-		"reason", hold.reason, "waitsFor", hold.waits, "holding", hold.held.names)
 	if hold.reason == record.HoldForChildren {
-		return e.tellRetroHeld(ctx, tx, held, w, hold.held, "")
+		return e.tellRetroHeld(ctx, tx, s.issue, w, hold.held, "")
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, held.Key)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return err
 	}
-	acts, err := e.ciActsOf(ctx, tx, held, w)
+	acts, err := e.ciActsOf(ctx, tx, s.issue, w)
 	if err != nil {
 		return err
 	}
-	return e.notice(ctx, tx, held.Key, endHoldNotice(held, w, pr, hold.reason, hold.waits, acts))
+	return e.notice(ctx, tx, held.Key, endHoldNotice(s.issue, w, pr, hold.reason, hold.waits, acts))
 }
 
-// retroReport is the one answer of the report issue's retro is told, on w, the walk of its run:
-// where its task's last step is the owner's acceptance (a stored walk ending in
-// acceptance:owner, or today's line), the report of the step the sign-off accepted
-// (acceptedReport), which the sign-off's own move hands its transition; else the phases row of the
-// last step's role. The move into the retro and the release of a hold before it read it alike, so
-// the two cannot tell the retro two reports.
-func (e *Engine) retroReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, error) {
-	steps := w.steps()
-	if len(steps) == 0 {
-		return record.PhaseRow{}, fmt.Errorf("the retro's report of %s: task %s of its line %v has no step", issue.Key, w.Task, w.Line)
+// retroReport reads the last step's own row, not the retro's implementer row. An owner's
+// acceptance instead carries the report it accepted, as its original transition does.
+func (e *Engine) retroReport(ctx context.Context, tx pgx.Tx, s TaskScope) (record.PhaseRow, error) {
+	w := s.walk
+	if len(w.Steps) == 0 {
+		return record.PhaseRow{}, fmt.Errorf("the retro's report of %s: task %s has no step", s.issue.Key, w.Task)
 	}
-	if last := steps[len(steps)-1]; last != phase.Accepting {
-		return e.phaseRow(ctx, tx, issue.Key, phase.RoleFor(last))
+	last := w.Steps[len(w.Steps)-1]
+	if last.Role == "acceptance" {
+		return e.acceptedReport(ctx, tx, s.issue, s.walk)
 	}
-	return e.acceptedReport(ctx, tx, issue, w)
+	rows, err := e.store.Phases(ctx, tx, s.issue.Key)
+	if err != nil {
+		return record.PhaseRow{}, err
+	}
+	row, _ := record.StepRowOf(rows, claim.Role(last.Role), w.Task, len(w.Steps))
+	return row, nil
 }

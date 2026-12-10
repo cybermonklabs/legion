@@ -17,7 +17,11 @@ import {
 } from "../dispatch-command";
 import { executeDispatchTool } from "../dispatch-execute";
 import { NotUtf8Error } from "../dispatch-file-text";
-import { projectBody } from "./dispatch-command-surface-responses";
+import {
+  architectureSource,
+  projectBody,
+  specSourceBody,
+} from "./dispatch-command-surface-responses";
 
 const noFiles = {
   readText: (path: string): string => {
@@ -85,8 +89,7 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  test("names map both ways for all 47 tools, and no two flags of one command collide", () => {
-    expect(dispatchToolSpecs).toHaveLength(47);
+  test("names map both ways for all tools, and no two flags of one command collide", () => {
     for (const spec of dispatchToolSpecs) {
       expect(toolForCommand(commandName(spec.name))).toBe(spec.name);
       const flags = commandFlags(spec.name);
@@ -264,12 +267,24 @@ describe("the dispatch command surface", () => {
     expect(
       parseCommand(["message", "--issue", "LEGION-2", "--body-file", "-"], stdin)
     ).toMatchObject({ args: { body: "line one\nline two\n" } });
-    expect(
-      parseCommand(
-        ["issues", "--project", "LEGION", "--priority", "0", "--priority", "none"],
-        noFiles
-      )
-    ).toMatchObject({ args: { priority: [0, null] } });
+  });
+
+  test("a number-or-null list flag takes null and none as null and refuses other words", () => {
+    for (const value of ["none", "null"]) {
+      expect(
+        parseCommand(
+          ["issues", "--project", "ACME", "--priority", "0", "--priority", value],
+          noFiles
+        )
+      ).toMatchObject({ args: { priority: [0, null] } });
+    }
+    for (const value of ["nul", "NULL", "Null", "None"]) {
+      expect(parseCommand(["issues", "--project", "ACME", "--priority", value], noFiles)).toEqual({
+        kind: "refused",
+        tool: "dispatch_issues",
+        problems: [`--priority must be a number, not "${value}"`],
+      });
+    }
   });
 
   test("a single-value flag given twice is named twice whether or not its first value parsed", () => {
@@ -379,19 +394,29 @@ describe("the dispatch command surface", () => {
         "ask",
         "claim",
         "comment",
+        "constraint",
+        "constraints",
         "doc-edit",
         "doc-read",
+        "finding",
         "handoff-read",
         "handoff-write",
         "issue-update",
+        "lens",
         "message",
         "plan-approve",
+        "pointer",
+        "premortem-convert",
+        "proposed",
         "read",
         "request-approval",
         "review",
+        "risk",
         "result",
         "results",
+        "settle",
         "spec-form",
+        "state",
         "steps",
         "suggest",
       ].sort()
@@ -702,6 +727,31 @@ describe("the dispatch command surface", () => {
     });
   });
 
+  // `dispatch result --issue` takes `--commit` as the project form does: a script writes
+  // `--commit "$SHA"`, and an empty one would reach Dispatch only for its refusal. So it is
+  // refused before any request, as `--commit=` is on the project form, and the same calls with a
+  // commit are calls. The rows above hold the rest.
+  test("an empty --commit of dispatch result --issue, or --commit= of --project, is refused, naming the flag", () => {
+    const commit = "a".repeat(40);
+    for (const argv of [
+      ["result", "--issue", "DSP-1", "--check", "c1", "--verdict", "pass", "--commit", ""],
+      ["result", "--project", "ACME", "--check", "p-1", "--verdict", "pass", "--commit="],
+    ]) {
+      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
+        kind: "refused",
+        problems: [
+          "--commit is empty, so the call names no commit: a variable that gives it may be empty or unset",
+        ],
+      });
+    }
+    for (const argv of [
+      ["result", "--issue", "DSP-1", "--check", "c1", "--verdict", "pass", "--commit", commit],
+      ["results", "--project", "ACME", "--commit", commit],
+    ]) {
+      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({ kind: "call" });
+    }
+  });
+
   test("a second bare issue key is refused", () => {
     expect(parseCommand(["read", "ACME-12", "ACME-13"], noFiles)).toEqual({
       kind: "refused",
@@ -745,33 +795,31 @@ describe("the dispatch command surface", () => {
   });
 });
 
+const commit = "1111111111111111111111111111111111111111";
+/** A result call with every required field, then `rest`. */
+const result = (...rest: string[]): string[] => [
+  "result",
+  "--issue",
+  "DSP-1",
+  "--check",
+  "k1",
+  "--verdict",
+  "pass",
+  "--commit",
+  commit,
+  ...rest,
+];
+const resultArgs = {
+  issue: "DSP-1",
+  check: "k1",
+  verdict: "pass",
+  commit,
+};
+
 // `--run -` would send the one character "-" to a caller who meant stdin, which only `--run-file -`
 // reads. So every text flag refuses a bare `-`, but `dispatch artifact --path`, whose value names
 // a local file. Every other value passes as given.
 describe("a bare - given to a text flag", () => {
-  const commit = "1111111111111111111111111111111111111111";
-  /** A result call with every required field, then `rest`. */
-  const result = (...rest: string[]): string[] => [
-    "result",
-    "--issue",
-    "DSP-1",
-    "--check",
-    "k1",
-    "--role",
-    "implementer",
-    "--verdict",
-    "pass",
-    "--commit",
-    commit,
-    ...rest,
-  ];
-  const resultArgs = {
-    issue: "DSP-1",
-    check: "k1",
-    role: "implementer",
-    verdict: "pass",
-    commit,
-  };
   /** The problem a bare `-` given to `flag` is refused with. */
   const bareDash = (flag: string): string =>
     `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`;
@@ -802,19 +850,7 @@ describe("a bare - given to a text flag", () => {
   test("an enum flag is a text flag", () => {
     expect(
       parseCommand(
-        [
-          "result",
-          "--issue",
-          "DSP-1",
-          "--check",
-          "k1",
-          "--role",
-          "implementer",
-          "--verdict",
-          "-",
-          "--commit",
-          commit,
-        ],
+        ["result", "--issue", "DSP-1", "--check", "k1", "--verdict", "-", "--commit", commit],
         noFiles
       )
     ).toEqual({
@@ -931,6 +967,312 @@ describe("a bare - given to a text flag", () => {
   });
 });
 
+// A second read of stdin from a pipe gets nothing, since the first read took all of it, so a
+// result whose `--observed-file /dev/stdin` came after `--run-file -` would store an empty
+// reading. Every path that names stdin counts, so the second such flag is refused and never read.
+describe("stdin read by two flags", () => {
+  const stdinPaths = ["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"];
+  /** An io that records every path it is asked to read: stdin holds "x", and the file `f` holds
+   *  "file text". */
+  const recordingReads = (): { readonly reads: string[]; readonly io: typeof noFiles } => {
+    const reads: string[] = [];
+    const io = {
+      readText: (path: string): string => {
+        reads.push(path);
+        if (stdinPaths.includes(path)) return "x";
+        if (path === "f") return "file text";
+        throw new Error(`unexpected read ${path}`);
+      },
+    };
+    return { reads, io };
+  };
+
+  test("are refused, naming both flags and paths in command-line order, and the second is not read", () => {
+    for (const path of stdinPaths) {
+      const after = recordingReads();
+      expect(
+        parseCommand(result("--run-file", "-", "--observed-file", path), after.io),
+        path
+      ).toStrictEqual({
+        kind: "refused",
+        tool: "dispatch_result",
+        problems: [`--run-file - and --observed-file ${path} both read stdin; only one flag can`],
+      });
+      expect(after.reads, path).toEqual(["-"]);
+
+      const before = recordingReads();
+      expect(
+        parseCommand(result("--observed-file", path, "--run-file", "-"), before.io),
+        path
+      ).toStrictEqual({
+        kind: "refused",
+        tool: "dispatch_result",
+        problems: [`--observed-file ${path} and --run-file - both read stdin; only one flag can`],
+      });
+      expect(before.reads, path).toEqual([path]);
+    }
+  });
+
+  test("one flag reads stdin by any path that names it, as before", () => {
+    for (const path of stdinPaths) {
+      const { reads, io } = recordingReads();
+      expect(parseCommand(result("--run-file", path, "--observed-file", "f"), io), path).toEqual({
+        kind: "call",
+        tool: "dispatch_result",
+        args: { ...resultArgs, run: "x", observed: "file text" },
+        dryRun: false,
+      });
+      expect(reads, path).toEqual([path, "f"]);
+    }
+  });
+
+  /** An upload call with every required field, then `rest`. */
+  const upload = (...rest: string[]): string[] => [
+    "artifact",
+    "--issue",
+    "DSP-1",
+    "--name",
+    "a.txt",
+    ...rest,
+  ];
+
+  // `dispatch artifact --path` names a local file that the upload opens as it sends, not one that
+  // `read` takes, so a path there that names stdin reads it as the upload goes out: beside a `-file`
+  // flag that took stdin first, the upload sends an empty file. `--path -` names the local file `-`.
+  test("an upload's --path that names stdin is a reader beside a -file flag", () => {
+    for (const path of stdinPaths.filter((stdinPath) => stdinPath !== "-")) {
+      expect(
+        parseCommand(upload("--path", path, "--summary-file", "-"), recordingReads().io),
+        path
+      ).toStrictEqual({
+        kind: "refused",
+        tool: "dispatch_artifact",
+        problems: [`--path ${path} and --summary-file - both read stdin; only one flag can`],
+      });
+      expect(
+        parseCommand(upload("--summary-file", "-", "--path", path), recordingReads().io),
+        path
+      ).toStrictEqual({
+        kind: "refused",
+        tool: "dispatch_artifact",
+        problems: [`--summary-file - and --path ${path} both read stdin; only one flag can`],
+      });
+      expect(parseCommand(upload("--path", path), noFiles), path).toEqual({
+        kind: "call",
+        tool: "dispatch_artifact",
+        args: { issue: "DSP-1", name: "a.txt", path },
+        dryRun: false,
+      });
+    }
+    expect(parseCommand(upload("--path", "-", "--summary-file", "-"), recordingReads().io)).toEqual(
+      {
+        kind: "call",
+        tool: "dispatch_artifact",
+        args: { issue: "DSP-1", name: "a.txt", path: "-", summary: "x" },
+        dryRun: false,
+      }
+    );
+  });
+
+  // `--path-file` gives `--path` its text, which the upload opens as it sends, so a text that is
+  // one of the paths that name stdin makes `--path-file` a stdin reader as `--path` given it is.
+  // `--path-file -` whose text names stdin reads stdin twice: for the text, then for the upload.
+  test("an upload's --path-file whose text names stdin is a reader too", () => {
+    for (const path of stdinPaths.filter((stdinPath) => stdinPath !== "-")) {
+      /** stdin holds "x", and the file `p` holds `path`. */
+      const pathInFile = {
+        readText: (read: string): string => {
+          if (read === "p") return path;
+          if (stdinPaths.includes(read)) return "x";
+          throw new Error(`unexpected read ${read}`);
+        },
+      };
+      expect(
+        parseCommand(upload("--path-file", "p", "--summary-file", "-"), pathInFile),
+        path
+      ).toEqual({
+        kind: "refused",
+        tool: "dispatch_artifact",
+        problems: [
+          expect.stringMatching(
+            /^--path-file .+ and --summary-file - both read stdin; only one flag can$/
+          ),
+        ],
+      });
+      expect(
+        parseCommand(upload("--summary-file", "-", "--path-file", "p"), pathInFile),
+        path
+      ).toEqual({
+        kind: "refused",
+        tool: "dispatch_artifact",
+        problems: [
+          expect.stringMatching(
+            /^--summary-file - and --path-file .+ both read stdin; only one flag can$/
+          ),
+        ],
+      });
+      expect(parseCommand(upload("--path-file", "p"), pathInFile), path).toEqual({
+        kind: "call",
+        tool: "dispatch_artifact",
+        args: { issue: "DSP-1", name: "a.txt", path },
+        dryRun: false,
+      });
+
+      /** stdin holds `path`. */
+      const pathOnStdin = {
+        readText: (read: string): string => {
+          if (read === "-") return path;
+          throw new Error(`unexpected read ${read}`);
+        },
+      };
+      expect(parseCommand(upload("--path-file", "-"), pathOnStdin), path).toEqual({
+        kind: "refused",
+        tool: "dispatch_artifact",
+        problems: [
+          expect.stringMatching(
+            /^--path-file .+ and --path-file .+ both read stdin; only one flag can$/
+          ),
+        ],
+      });
+    }
+    /** stdin holds "x", and the file `p` holds "-", which names the local file `-`. */
+    const dashInFile = {
+      readText: (read: string): string => {
+        if (read === "p") return "-";
+        if (read === "-") return "x";
+        throw new Error(`unexpected read ${read}`);
+      },
+    };
+    expect(parseCommand(upload("--path-file", "p", "--summary-file", "-"), dashInFile)).toEqual({
+      kind: "call",
+      tool: "dispatch_artifact",
+      args: { issue: "DSP-1", name: "a.txt", path: "-", summary: "x" },
+      dryRun: false,
+    });
+  });
+
+  test("a refusal of an upload's --path-file names the file and the path it holds", () => {
+    const pathInFile = {
+      readText: (read: string): string => {
+        if (read === "p") return "/dev/stdin";
+        if (read === "-") return "x";
+        throw new Error(`unexpected read ${read}`);
+      },
+    };
+    expect(
+      parseCommand(upload("--path-file", "p", "--summary-file", "-"), pathInFile)
+    ).toStrictEqual({
+      kind: "refused",
+      tool: "dispatch_artifact",
+      problems: [
+        "--path-file p (which holds /dev/stdin) and --summary-file - both read stdin; only one flag can",
+      ],
+    });
+    expect(
+      parseCommand(upload("--summary-file", "-", "--path-file", "p"), pathInFile)
+    ).toStrictEqual({
+      kind: "refused",
+      tool: "dispatch_artifact",
+      problems: [
+        "--summary-file - and --path-file p (which holds /dev/stdin) both read stdin; only one flag can",
+      ],
+    });
+    const pathOnStdin = {
+      readText: (read: string): string => {
+        if (read === "-") return "/dev/stdin";
+        throw new Error(`unexpected read ${read}`);
+      },
+    };
+    expect(parseCommand(upload("--path-file", "-"), pathOnStdin)).toStrictEqual({
+      kind: "refused",
+      tool: "dispatch_artifact",
+      problems: [
+        "--path-file - and --path-file - (which holds /dev/stdin) both read stdin; only one flag can",
+      ],
+    });
+    for (const path of stdinPaths.filter((stdinPath) => stdinPath !== "-")) {
+      const samePathOnStdin = {
+        readText: (read: string): string => {
+          if (read === path) return path;
+          throw new Error(`unexpected read ${read}`);
+        },
+      };
+      expect(parseCommand(upload("--path-file", path), samePathOnStdin), path).toStrictEqual({
+        kind: "refused",
+        tool: "dispatch_artifact",
+        problems: [
+          `--path-file ${path} and --path-file ${path} (which holds ${path}) both read stdin; only one flag can`,
+        ],
+      });
+    }
+  });
+
+  // With stdin redirected from a regular file, the picture `--image /dev/stdin` names is that
+  // file, so it reads stdin; `--image -` names the local file `-`.
+  test("an --image that names stdin is a reader beside another one, on ask, comment and message", () => {
+    /** A `dispatch <command> --issue DSP-1` call, then `rest`. */
+    const post = (command: string, ...rest: string[]): string[] => [
+      command,
+      "--issue",
+      "DSP-1",
+      ...rest,
+    ];
+    /** The refusal of `tool` that names `first` and `second` as two flags that read stdin. */
+    const twoReaders = (tool: string, first: string, second: string) => ({
+      kind: "refused" as const,
+      tool,
+      problems: [`${first} and ${second} both read stdin; only one flag can`],
+    });
+    for (const path of stdinPaths.filter((stdinPath) => stdinPath !== "-")) {
+      const after = recordingReads();
+      expect(
+        parseCommand(post("comment", "--body-file", "-", "--image", path), after.io),
+        path
+      ).toStrictEqual(twoReaders("dispatch_comment", "--body-file -", `--image ${path}`));
+      expect(after.reads, path).toEqual(["-"]);
+
+      const before = recordingReads();
+      expect(
+        parseCommand(post("comment", "--image", path, "--body-file", "-"), before.io),
+        path
+      ).toStrictEqual(twoReaders("dispatch_comment", `--image ${path}`, "--body-file -"));
+      expect(before.reads, path).toEqual([]);
+    }
+    const textFileFlags = [
+      { command: "ask", flag: "--question-file" },
+      { command: "comment", flag: "--body-file" },
+      { command: "message", flag: "--body-file" },
+    ];
+    for (const { command, flag } of textFileFlags) {
+      expect(
+        parseCommand(post(command, flag, "-", "--image", "/dev/stdin"), recordingReads().io),
+        command
+      ).toStrictEqual(twoReaders(`dispatch_${command}`, `${flag} -`, "--image /dev/stdin"));
+    }
+    expect(
+      parseCommand(
+        post("comment", "--body", "x", "--image", "/dev/stdin", "--image", "/dev/fd/0"),
+        noFiles
+      )
+    ).toStrictEqual(twoReaders("dispatch_comment", "--image /dev/stdin", "--image /dev/fd/0"));
+
+    expect(parseCommand(post("comment", "--body", "x", "--image", "/dev/stdin"), noFiles)).toEqual({
+      kind: "call",
+      tool: "dispatch_comment",
+      args: { issue: "DSP-1", body: "x", images: ["/dev/stdin"] },
+      dryRun: false,
+    });
+    const { reads, io } = recordingReads();
+    expect(parseCommand(post("comment", "--body-file", "-", "--image", "-"), io)).toEqual({
+      kind: "call",
+      tool: "dispatch_comment",
+      args: { issue: "DSP-1", body: "x", images: ["-"] },
+      dryRun: false,
+    });
+    expect(reads).toEqual(["-"]);
+  });
+});
+
 describe("a file flag whose bytes are not UTF-8", () => {
   const bytes = Uint8Array.of(0x41, 0xff);
   const notUtf8 = {
@@ -961,37 +1303,36 @@ describe("a file flag whose bytes are not UTF-8", () => {
   });
 });
 
+const config = {
+  enabled: true,
+  url: "http://dispatch.test",
+  credential: bearerCredential("secret"),
+  error: null,
+};
+
+/** `tool` with `args` over a fake Dispatch that answers every request with `answer()`. */
+function run(tool: string, args: Record<string, unknown>, answer: () => Response) {
+  const dispatch = fakeDispatchFetch({ handler: answer });
+  const result = executeDispatchTool({
+    tool,
+    args,
+    cwd: "/workspace",
+    host: "omp",
+    sessionId: "session-1",
+    config,
+    env: {},
+    exec: async (file, argv) => {
+      throw new Error(`unexpected command: ${file} ${argv.join(" ")}`);
+    },
+    fetchImpl: dispatch.fetchImpl,
+  });
+  return { result, requests: dispatch.calls };
+}
+
 // `dispatch project-update` turns a project's proven-sessions setting on with a PUT and off with a
 // DELETE of `/api/v1/projects/{key}/proven-sessions`, and prints the setting as Dispatch answered
-// it; `dispatch projects` marks each project that has it on. Each case drives `executeDispatchTool`
-// over the shared fake Dispatch (`test/fake-dispatch.ts`) as a fetch.
+// it; `dispatch projects` marks each project that has it on.
 describe("dispatch project-update and the proven-sessions line of dispatch projects", () => {
-  const config = {
-    enabled: true,
-    url: "http://dispatch.test",
-    credential: bearerCredential("secret"),
-    error: null,
-  };
-
-  /** `tool` with `args` over a fake Dispatch that answers every request with `answer()`. */
-  function run(tool: string, args: Record<string, unknown>, answer: () => Response) {
-    const dispatch = fakeDispatchFetch({ handler: answer });
-    const result = executeDispatchTool({
-      tool,
-      args,
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: async (file, argv) => {
-        throw new Error(`unexpected command: ${file} ${argv.join(" ")}`);
-      },
-      fetchImpl: dispatch.fetchImpl,
-    });
-    return { result, requests: dispatch.calls };
-  }
-
   test("on sends PUT /api/v1/projects/CORE/proven-sessions as the session, and prints the answered setting", async () => {
     const { result, requests } = run(
       "dispatch_project_update",
@@ -1056,5 +1397,232 @@ describe("dispatch project-update and the proven-sessions line of dispatch proje
         { key: "OPS", name: "Ops" },
       ],
     });
+  });
+});
+
+// `dispatch spec-source --action list` reads `GET /api/v1/projects/{key}/spec-sources` and prints
+// each source as `repo@branch`, and `--action remove` sends `DELETE` of the source's path with no
+// body, since that route acts as the person the credential names.
+describe("dispatch spec-source list and remove", () => {
+  test("list of a project that names none sends GET and says so", async () => {
+    const { result, requests } = run(
+      "dispatch_spec_source",
+      { action: "list", project: "CORE" },
+      () => Response.json([])
+    );
+
+    const answered = await result;
+
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
+      "GET /api/v1/projects/CORE/spec-sources",
+    ]);
+    expect(answered.text).toBe("CORE names no spec source.");
+    expect(answered.details).toEqual({ project: "CORE", sources: [] });
+  });
+
+  test("list prints each source as repo@branch, in the order Dispatch answered", async () => {
+    const { result } = run("dispatch_spec_source", { action: "list", project: "CORE" }, () =>
+      Response.json([
+        specSourceBody("CORE", "acme/app", "release"),
+        specSourceBody("CORE", "acme/lib", "main"),
+      ])
+    );
+
+    const answered = await result;
+
+    expect(answered.text).toBe("Spec sources of CORE:\n- acme/app@release\n- acme/lib@main");
+    expect(answered.details).toEqual({
+      project: "CORE",
+      sources: [
+        { repo: "acme/app", branch: "release", enabled: true },
+        { repo: "acme/lib", branch: "main", enabled: true },
+      ],
+    });
+  });
+
+  test("remove sends DELETE of the source's path with no body, and says what it removed", async () => {
+    const { result, requests } = run(
+      "dispatch_spec_source",
+      { action: "remove", project: "CORE", repo: "acme/app" },
+      () => new Response(null, { status: 204 })
+    );
+
+    const answered = await result;
+
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
+      "DELETE /api/v1/projects/CORE/spec-sources/acme/app",
+    ]);
+    expect(requests[0]?.body).toBe("");
+    expect(answered.text).toBe("Removed acme/app from the spec sources of CORE.");
+    expect(answered.details).toEqual({ project: "CORE", repo: "acme/app", removed: true });
+  });
+});
+
+// `dispatch architecture-source --action remove` sends the actor alone, which the DELETE route
+// requires.
+describe("dispatch architecture-source add, list and remove", () => {
+  /** The one refusal of a call whose fields do not fit its action: the message of the
+   *  contract's shared `sourceActionValidation`. */
+  const MISFIT =
+    "add names repo as owner/name and a branch; remove names repo alone; list names neither.";
+
+  test("add sends PUT of the source's path with the branch as the session, and prints the saved source with how it is imported", async () => {
+    const { result, requests } = run(
+      "dispatch_architecture_source",
+      { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
+      () =>
+        Response.json(architectureSource({ last_sync_at: null, last_commit: null, components: 0 }))
+    );
+
+    const answered = await result;
+
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
+      "PUT /api/v1/projects/CORE/architecture-sources/acme/infra",
+    ]);
+    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
+      branch: "main",
+      actor: { kind: "session", id: "session-1" },
+    });
+    expect(answered.text).toBe(
+      "CORE takes acme/infra@main as an architecture source. Dispatch imports it on its five-minute schedule; dispatch architecture-sync --project CORE --repo acme/infra imports it now."
+    );
+    expect(answered.details).toEqual({
+      project: "CORE",
+      repo: "acme/infra",
+      branch: "main",
+      enabled: true,
+    });
+  });
+
+  test("list of a project that has none sends GET and says so", async () => {
+    const { result, requests } = run(
+      "dispatch_architecture_source",
+      { action: "list", project: "CORE" },
+      () => Response.json([])
+    );
+
+    const answered = await result;
+
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
+      "GET /api/v1/projects/CORE/architecture-sources",
+    ]);
+    expect(answered.text).toBe("CORE has no architecture source.");
+    expect(answered.details).toEqual({ project: "CORE", sources: [] });
+  });
+
+  // An imported source, one whose last import failed after an earlier one, and one never
+  // imported: each line names the commit or its absence, the components and the error alone.
+  test("list prints each source's commit, components and last error, in the order Dispatch answered", async () => {
+    const { result } = run(
+      "dispatch_architecture_source",
+      { action: "list", project: "CORE" },
+      () =>
+        Response.json([
+          architectureSource(),
+          architectureSource({
+            repo: "acme/app",
+            branch: "release",
+            last_commit: "c0ffee",
+            last_error: "api.md: duplicate component id",
+            components: 1,
+          }),
+          architectureSource({
+            repo: "acme/new",
+            last_sync_at: null,
+            last_commit: null,
+            components: 0,
+          }),
+        ])
+    );
+
+    const answered = await result;
+
+    expect(answered.text).toBe(
+      [
+        "Architecture sources of CORE:",
+        "- acme/infra@main: commit abc1234, 3 components",
+        "- acme/app@release: commit c0ffee, 1 component, last error: api.md: duplicate component id",
+        "- acme/new@main: no commit imported, 0 components",
+      ].join("\n")
+    );
+    expect(answered.details).toEqual({
+      project: "CORE",
+      sources: [
+        { repo: "acme/infra", branch: "main", commit: "abc1234", error: null, components: 3 },
+        {
+          repo: "acme/app",
+          branch: "release",
+          commit: "c0ffee",
+          error: "api.md: duplicate component id",
+          components: 1,
+        },
+        { repo: "acme/new", branch: "main", commit: null, error: null, components: 0 },
+      ],
+    });
+  });
+
+  test("remove sends DELETE of the source's path with the actor alone, and says what it removed", async () => {
+    const { result, requests } = run(
+      "dispatch_architecture_source",
+      { action: "remove", project: "CORE", repo: "acme/infra" },
+      () => new Response(null, { status: 204 })
+    );
+
+    const answered = await result;
+
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
+      "DELETE /api/v1/projects/CORE/architecture-sources/acme/infra",
+    ]);
+    const sent = JSON.parse(requests[0]?.body ?? "") as Record<string, unknown>;
+    expect(Object.keys(sent)).toEqual(["actor"]);
+    expect(sent.actor).toMatchObject({ kind: "session", id: "session-1" });
+    expect(answered.text).toBe(
+      "Removed acme/infra from the architecture sources of CORE, with the components it projected."
+    );
+    expect(answered.details).toEqual({ project: "CORE", repo: "acme/infra", removed: true });
+  });
+
+  test("a call whose fields do not fit its action is refused by name before any request", async () => {
+    for (const args of [
+      { action: "add", project: "CORE", repo: "acme/infra" },
+      { action: "remove", project: "CORE", repo: "acme/infra", branch: "main" },
+      { action: "list", project: "CORE", repo: "acme/infra" },
+      { action: "add", project: "CORE", repo: "acme", branch: "main" },
+      { action: "remove", project: "CORE", repo: "acme" },
+    ]) {
+      const { result, requests } = run("dispatch_architecture_source", args, () =>
+        Response.json(architectureSource())
+      );
+
+      await expect(result, JSON.stringify(args)).rejects.toThrow(MISFIT);
+      expect(requests, JSON.stringify(args)).toEqual([]);
+    }
+  });
+
+  test("a refusal of add or remove keeps the server's code and status, and prints the code before its message", async () => {
+    for (const [args, status, code, error] of [
+      [
+        { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
+        409,
+        "SOURCE_ACCESS",
+        "the GitHub App cannot read acme/infra",
+      ],
+      [
+        { action: "remove", project: "CORE", repo: "acme/infra" },
+        404,
+        "SOURCE_NOT_FOUND",
+        "no architecture source acme/infra configured for CORE",
+      ],
+    ] as const) {
+      const { result } = run("dispatch_architecture_source", args, () =>
+        Response.json({ code, error }, { status })
+      );
+
+      await expect(result, code).rejects.toMatchObject({
+        code,
+        status,
+        message: `${code}: ${error}`,
+      });
+    }
   });
 });

@@ -31,7 +31,7 @@ func TestAStopEndsTheFixAndTheReview(t *testing.T) {
 	slices.Sort(stops)
 	assertStrings(t, "the step_stops", stops, []string{string(claim.RoleImplementer), string(claim.RoleReviewer)})
 	issue := issueOf(t, r.pool, r.engine, "LEGION-208")
-	if issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}) || issue.RunningFix != 0 {
+	if !holdIs(issue.Hold, phase.Reviewing, record.HoldTaskStopped, r.holdSince()) || issue.RunningFix != 0 {
 		t.Fatalf("LEGION-208 after the stop stands in %s with hold %+v and running fix %d, want held from reviewing for the stopped task, no fix",
 			issue.Phase, issue.Hold, issue.RunningFix)
 	}
@@ -199,7 +199,7 @@ func TestANewGenerationEndsTheOldFixAndJudgesTheHeadAgain(t *testing.T) {
 		if err := r.engine.store.PutIssue(ctx, tx, issue); err != nil {
 			return err
 		}
-		return r.engine.ClearTreeGeneration(ctx, tx, issue.Tree, stepClock.Add(time.Hour))
+		return r.engine.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation-1, stepClock.Add(time.Hour))
 	})
 
 	r.assertWayDropped("stopped", fixHead)
@@ -217,14 +217,14 @@ func TestAStopAtAnEndHoldForAFixCountsNoReturn(t *testing.T) {
 	r.fails(fixHead, "k-ci")
 	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
 	r.move(TriggerReviewApproved, "", reviewReport("approved"))
-	if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForFix}) {
+	if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); !holdIs(issue.Hold, phase.Retro, record.HoldForFix, r.holdSince()) {
 		t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held at its end for its fix", issue.Phase, issue.Hold)
 	}
 
 	r.stop()
 
 	r.assertWayDropped("stopped", fixHead)
-	if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldTaskStopped}) {
+	if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); !holdIs(issue.Hold, phase.Retro, record.HoldTaskStopped, r.holdSince()) {
 		t.Fatalf("LEGION-208 after the stop stands in %s with hold %+v, want held from the retro for the stopped task", issue.Phase, issue.Hold)
 	}
 	if counts := r.counts(); counts.Pass != 0 || len(counts.BackwardMoves) != 0 {
@@ -243,7 +243,7 @@ func TestAFailedFixClaimLeavesTheEndToTheOwnersMoveBack(t *testing.T) {
 
 	r.move(TriggerReviewApproved, "", reviewReport("approved"))
 
-	if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForCI}) {
+	if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); !holdIs(issue.Hold, phase.Retro, record.HoldForCI, r.holdSince()) {
 		t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held at its end for its CI", issue.Phase, issue.Hold)
 	}
 	if fix := r.latestFix(); fix.Fix != 1 {

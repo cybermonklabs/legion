@@ -51,7 +51,7 @@ func seedStage3(s *seeding) composition {
 			nextAt = time.Date(2126, 9, 22, 17, 32, 0, 0, time.UTC)
 		}
 		s.in("a failed attempt of LEGION-208's status write", func(ctx context.Context, tx pgx.Tx) error {
-			return s.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, "Dispatch unavailable")
+			return s.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, "Dispatch unavailable", nil)
 		})
 	}
 	stage3At := time.Date(2126, 9, 22, 17, 30, 0, 0, time.UTC)
@@ -60,6 +60,8 @@ func seedStage3(s *seeding) composition {
 		_, err := s.st.RecordBoot(s.ctx, "LEGION", booted)
 		s.must("a boot", err)
 	}
+	s.ranked(cfg.Project, stage3At, "LEGION-209", []string{"LEGION-209"}, []record.RankHolder{{Issue: "LEGION-208"}},
+		record.RankBand{Band: "none", Starting: []string{"LEGION-209"}})
 	return composition{cfg: cfg, now: time.Date(2126, 9, 22, 17, 30, 30, 0, time.UTC), startedAt: stage3At}
 }
 
@@ -217,7 +219,7 @@ func seedDaemonController(s *seeding) composition {
 			[]string{"ci / build", "ci / lint", "ci / test (ubuntu-24.04)"}, 1); err != nil {
 			return err
 		}
-		for _, state := range []record.CheckState{
+		for _, state := range []record.HeldCheckState{
 			{Check: "ci / build", State: "no", Reason: "no_result", CICase: record.CINotCompleted},
 			{Check: "ci / lint", State: "yes", CICase: "success"},
 			{Check: "ci / test (ubuntu-24.04)", State: "no", Reason: "fail", CICase: "failure"},
@@ -275,6 +277,9 @@ func seedDaemonController(s *seeding) composition {
 	// durable consumers, which are caught up, and its store holds state events (seeding.published).
 	caughtUp := admitted.Add(50 * time.Second)
 	s.published(cfg.Project, caughtUp)
+	// LEGION-210 waits on an issue, so LEGION-211 alone waits for a slot.
+	s.ranked(cfg.Project, caughtUp, "LEGION-211", []string{"LEGION-211"}, []record.RankHolder{{Issue: "LEGION-208"}},
+		record.RankBand{Band: "none", Starting: []string{"LEGION-210", "LEGION-211"}})
 	return composition{cfg: cfg, now: admitted.Add(time.Minute), startedAt: admitted.Add(-time.Minute),
 		secretsIssued: true, probed: true, image: bootprobe.ImageReport{ModelFallback: "on"},
 		consumers: []intake.ConsumerLag{

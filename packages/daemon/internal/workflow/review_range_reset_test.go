@@ -35,7 +35,7 @@ func readmitsTheTree(t *testing.T, pool *pgxpool.Pool, engine *Engine, at time.T
 	t.Helper()
 	clockReads(engine, at)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.ClearTreeGeneration(ctx, tx, "LEGION-207", at)
+		return engine.ClearTreeGeneration(ctx, tx, "LEGION-207", 1, at)
 	})
 }
 
@@ -46,8 +46,7 @@ func promotesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine, at ti
 	clockReads(engine, at)
 	member := issueRecord(t, pool, "LEGION-208")
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := engine.StartPromotedWorker(ctx, tx, *member, claim.RoleReviewer, false)
-		return err
+		return engine.startPromotedOn(ctx, tx, *member, claim.RoleReviewer)
 	})
 }
 
@@ -90,9 +89,9 @@ func TestAReviewFromBeforeAReadmissionAppliedBeforeThePromotionMovesNoCommit(t *
 		t.Fatalf("after the late approval the reviewer's row reads the reviewed commit %q, want none: the approval was submitted before the re-admission cleared the generation", got)
 	}
 	promotesTheReviewer(t, pool, engine, entered.Add(3*time.Hour))
-	want := "Working copy: branch legion/LEGION-208.\nContinue child. Issue: LEGION-208. Phase: reviewing. Resume the existing phase work." + reviewedPartOf("none") + reviewEntryPartOf(reviewerRow(t, pool).Entry)
-	if task := reviewerRow(t, pool).EntryTask; task != want {
-		t.Fatalf("the promoted reviewer's first task = %q, want %q: the first review of the new generation reads the whole change", task, want)
+	if row := reviewerRow(t, pool); !endsNamingNoCommit(row.EntryTask, row.Entry) {
+		t.Fatalf("the promoted reviewer's first task = %q, want it to end naming no reviewed commit, then entry %d: the first review of the new generation reads the whole change",
+			row.EntryTask, row.Entry)
 	}
 }
 
@@ -350,7 +349,7 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 			state, id := testedFact(t, pool, "LEGION-208", headOne, true)
 			apply(id, state)
 			apply("round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
-				Summary: "tested", Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1})
+				Summary: "tested", Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 			first := reviewerRow(t, pool).Entry
 			apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))

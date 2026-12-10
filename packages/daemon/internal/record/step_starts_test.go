@@ -258,7 +258,7 @@ func TestAClearedGenerationKeepsTheCountOfStarts(t *testing.T) {
 						t.Fatalf("ClearGeneration: %v", err)
 					}
 				} else {
-					if _, err := store.ClearTreeGeneration(t.Context(), tx, "LEGION-1", forgetNothing); err != nil {
+					if _, err := store.ClearTreeGeneration(t.Context(), tx, "LEGION-1", 0, forgetNothing); err != nil {
 						t.Fatalf("ClearTreeGeneration: %v", err)
 					}
 					cleared = append(cleared, "LEGION-2")

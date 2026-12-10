@@ -28,46 +28,47 @@ import (
 // one writer then. Every other role gets the zero push, the ask of a task with no fix: the
 // reviewer, which creates no commit, and a step whose start no fix named. An issue with no fix,
 // and one whose run has no plan rows, gets nothing but zero pushes. The role of each step is the
-// role of its phase, a phase of a step of the plan, which admitted, the architect's phase of the
-// tree's design, never is.
+// step's own (Walk.stepRole): the role of its phase, a phase of a step of the plan, which
+// admitted, the architect's phase of the tree's design, never is, and at step the role the plan
+// names.
 func (e *Engine) UpdatePushes(ctx context.Context, tx pgx.Tx, key string) (map[claim.Role]supervise.UpdatePush, error) {
 	pushes := map[claim.Role]supervise.UpdatePush{}
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return pushes, err
 	}
-	w, err := e.walk(ctx, tx, *issue)
-	if err != nil || !w.Stored {
-		return pushes, err
-	}
-	fix, err := e.store.RunningFix(ctx, tx, issue.Key, issue.Generation, w.Task)
+	scopes, err := e.scopes(ctx, tx, *issue)
 	if err != nil {
 		return nil, err
 	}
-	for i, at := range w.steps() {
-		start, err := e.store.StepStarts(ctx, tx, issue.Key, record.StepPlace{Task: w.Task, Kind: record.PlaceStep, Place: i + 1})
+	for _, s := range scopes {
+		w := s.walk
+		if !w.Stored {
+			continue
+		}
+		fix, err := e.store.RunningFix(ctx, tx, issue.Key, issue.Generation, w.Task)
 		if err != nil {
 			return nil, err
 		}
-		// A step's open start is bound to a branch beside a fix only where its role pushes one
-		// (bindBesideFix, toldBranch, by besideBranchOf), so the reviewer's names none.
-		if start.Run != record.RunOpen {
+		for i := range w.Steps {
+			start, err := e.store.StepStarts(ctx, tx, issue.Key, record.StepPlace{Task: w.Task, Kind: record.PlaceStep, Place: i + 1})
+			if err != nil {
+				return nil, err
+			}
+			if start.Run == record.RunOpen && start.PushBranch != "" {
+				pushes[w.stepRole(i+1)] = supervise.UpdatePush{Branch: start.PushBranch}
+			}
+		}
+		if fix == nil {
 			continue
 		}
-		branch := start.PushBranch
-		if branch != "" {
-			pushes[RoleFor(at)] = supervise.UpdatePush{Branch: branch}
-		}
-	}
-	if fix == nil {
-		return pushes, nil
-	}
-	switch fix.State {
-	case record.FixReading:
-		pushes[claim.RoleImplementer] = supervise.UpdatePush{FixReads: true}
-	case record.FixRunning:
-		if own, ok := e.besideBranchOf(*issue, w.Task, fix.Fix, claim.RoleImplementer); ok {
-			pushes[claim.RoleImplementer] = supervise.UpdatePush{Branch: own, OwnFix: true}
+		switch fix.State {
+		case record.FixReading:
+			pushes[claim.RoleImplementer] = supervise.UpdatePush{FixReads: true}
+		case record.FixRunning:
+			if own, ok := e.besideBranchOf(*issue, w.Task, fix.Fix, claim.RoleImplementer); ok {
+				pushes[claim.RoleImplementer] = supervise.UpdatePush{Branch: own, OwnFix: true}
+			}
 		}
 	}
 	return pushes, nil

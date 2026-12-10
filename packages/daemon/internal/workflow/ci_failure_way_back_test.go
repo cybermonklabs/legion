@@ -31,7 +31,7 @@ func unstrippedKeys(t *testing.T, payload []byte, block string) []string {
 // The implementer's message of a failed CI job (ciFailureMessage) is a role message that carries,
 // beside its role and its body, the pull request, the head, the check and the job's case. The
 // release before the fix beside steps decodes a role message strictly, so a rollback to it runs the
-// way back of 20261130205630_fix_beside_steps (migrations.WayBack), which takes those keys off
+// way back of 20261210194455_fix_beside_steps (migrations.WayBack), which takes those keys off
 // each queued role message; the store's TestTheFixBesideStepsWayBackLeavesRoleMessagesTheReleaseBeforeDecodes
 // holds the strip to a message of that shape. This holds the message the workflow writes to the
 // strip: each key of its payload beside its role and its body is one the way back takes off, so a
@@ -43,7 +43,7 @@ func TestTheWayBackStripsEveryKeyOfTheCIFailureMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the way back of the fix beside steps: %v", err)
 	}
-	message := ciFailureMessage("legion.sjawhar-legion.LEGION-208.implementer", 42, record.CheckState{Check: "k3",
+	message := ciFailureMessage("legion.sjawhar-legion.LEGION-208.implementer", 42, record.HeldCheckState{Check: "k3",
 		Head: "1111111111111111111111111111111111111111", State: "no", Reason: "fail", CICase: "failure"})
 	payload, err := json.Marshal(message)
 	if err != nil {

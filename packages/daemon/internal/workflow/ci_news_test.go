@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,7 +91,7 @@ func (r *fixRig) fixReader() string {
 }
 
 // heldState is the state the daemon holds of check at fixHead.
-func (r *fixRig) heldState(check string) record.CheckState {
+func (r *fixRig) heldState(check string) record.HeldCheckState {
 	r.t.Helper()
 	var held record.HeadStates
 	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -102,12 +103,15 @@ func (r *fixRig) heldState(check string) record.CheckState {
 }
 
 // testerCompletedAt writes LEGION-208's tester's row completed with its test record naming head,
-// as its completion writes it, while the issue stays in testing.
+// as its completion writes it, while the issue stays in testing: the record's check states serial
+// among it (record.PhaseRow.StatesSerial), which every tester's completion carries, the serial the
+// rig last applied.
 func (r *fixRig) testerCompletedAt(head string) {
 	r.t.Helper()
 	row := roleRowOf(r.t, r.pool, r.engine, "LEGION-208", claim.RoleTester)
 	row.Issue, row.Role = "LEGION-208", claim.RoleTester
-	row.HandoffRecord, row.HandoffVersion, row.HandoffCommit, row.Summary = "test-record", 1, head, "tested"
+	serial := r.serial
+	row.HandoffRecord, row.HandoffVersion, row.HandoffCommit, row.Summary, row.StatesSerial = "test-record", 1, head, "tested", &serial
 	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error { return r.engine.store.PutPhase(ctx, tx, row) })
 }
 
@@ -160,7 +164,7 @@ func TestARawSuccessAuthorizesNothing(t *testing.T) {
 }
 
 // sameHeld says whether a and b are one held state: its state, reason, CI case and sequence.
-func sameHeld(a, b record.CheckState) bool {
+func sameHeld(a, b record.HeldCheckState) bool {
 	return a.State == b.State && a.Reason == b.Reason && a.CICase == b.CICase && a.Seq == b.Seq
 }
 
@@ -403,22 +407,22 @@ func TestTheCINewsNamesASkippedRunSkippedBesideASucceededOne(t *testing.T) {
 var acceptedChangeCases = []struct {
 	name          string
 	written, held bool
-	before, after record.CheckState
+	before, after record.HeldCheckState
 	want          bool
 }{
-	{"a first state", true, false, record.CheckState{}, record.CheckState{State: "yes", Roles: []string{"tester"}, Seq: 1}, true},
-	{"a lower sequence the store refused", false, true, record.CheckState{State: "yes", Seq: 4}, record.CheckState{State: "no", Reason: "fail", Seq: 3}, false},
-	{"the same content at a higher sequence", true, true, record.CheckState{State: "yes", Roles: []string{"tester"}, Seq: 1},
-		record.CheckState{State: "yes", Roles: []string{"tester"}, Seq: 2}, false},
-	{"yes then no", true, true, record.CheckState{State: "yes", Seq: 2}, record.CheckState{State: "no", Reason: "fail", Seq: 3}, true},
-	{"no then yes again", true, true, record.CheckState{State: "no", Reason: "fail", Seq: 3}, record.CheckState{State: "yes", Seq: 4}, true},
-	{"a change of reason", true, true, record.CheckState{State: "no", Reason: "fail", Seq: 1}, record.CheckState{State: "no", Reason: "read_failed", Seq: 2}, true},
-	{"a change of CI case", true, true, record.CheckState{State: "no", Reason: reasonNoResult, CICase: record.CINotCompleted, Seq: 1},
-		record.CheckState{State: "no", Reason: reasonNoResult, CICase: "absent", Seq: 2}, true},
-	{"a change of roles", true, true, record.CheckState{State: "yes", Roles: []string{"tester"}, Seq: 1},
-		record.CheckState{State: "yes", Roles: []string{"tester", "reviewer"}, Seq: 2}, true},
-	{"the same roles in another order", true, true, record.CheckState{State: "yes", Roles: []string{"reviewer", "tester"}, Seq: 1},
-		record.CheckState{State: "yes", Roles: []string{"tester", "reviewer"}, Seq: 2}, false},
+	{"a first state", true, false, record.HeldCheckState{}, record.HeldCheckState{State: "yes", Roles: []string{"tester"}, Seq: 1}, true},
+	{"a lower sequence the store refused", false, true, record.HeldCheckState{State: "yes", Seq: 4}, record.HeldCheckState{State: "no", Reason: "fail", Seq: 3}, false},
+	{"the same content at a higher sequence", true, true, record.HeldCheckState{State: "yes", Roles: []string{"tester"}, Seq: 1},
+		record.HeldCheckState{State: "yes", Roles: []string{"tester"}, Seq: 2}, false},
+	{"yes then no", true, true, record.HeldCheckState{State: "yes", Seq: 2}, record.HeldCheckState{State: "no", Reason: "fail", Seq: 3}, true},
+	{"no then yes again", true, true, record.HeldCheckState{State: "no", Reason: "fail", Seq: 3}, record.HeldCheckState{State: "yes", Seq: 4}, true},
+	{"a change of reason", true, true, record.HeldCheckState{State: "no", Reason: "fail", Seq: 1}, record.HeldCheckState{State: "no", Reason: "read_failed", Seq: 2}, true},
+	{"a change of CI case", true, true, record.HeldCheckState{State: "no", Reason: reasonNoResult, CICase: record.CINotCompleted, Seq: 1},
+		record.HeldCheckState{State: "no", Reason: reasonNoResult, CICase: "absent", Seq: 2}, true},
+	{"a change of roles", true, true, record.HeldCheckState{State: "yes", Roles: []string{"tester"}, Seq: 1},
+		record.HeldCheckState{State: "yes", Roles: []string{"tester", "reviewer"}, Seq: 2}, true},
+	{"the same roles in another order", true, true, record.HeldCheckState{State: "yes", Roles: []string{"reviewer", "tester"}, Seq: 1},
+		record.HeldCheckState{State: "yes", Roles: []string{"tester", "reviewer"}, Seq: 2}, false},
 }
 
 // Only an accepted change of state prompts. The rule (acceptedChange) is a pure function held to a
@@ -429,7 +433,7 @@ var acceptedChangeCases = []struct {
 // where it is not.
 func TestOnlyAnAcceptedChangeOfStatePrompts(t *testing.T) {
 	t.Parallel()
-	type rule func(written, held bool, before, after record.CheckState) bool
+	type rule func(written, held bool, before, after record.HeldCheckState) bool
 	misses := func(change rule) []string {
 		var missed []string
 		for _, tc := range acceptedChangeCases {
@@ -443,11 +447,11 @@ func TestOnlyAnAcceptedChangeOfStatePrompts(t *testing.T) {
 		assertStrings(t, "the cases acceptedChange misses", misses(acceptedChange), nil)
 	})
 	for name, broken := range map[string]rule{
-		"the store's answer ignored": func(_, held bool, before, after record.CheckState) bool {
+		"the store's answer ignored": func(_, held bool, before, after record.HeldCheckState) bool {
 			return acceptedChange(true, held, before, after)
 		},
-		"the answer alone compared": func(written, _ bool, _, _ record.CheckState) bool { return written },
-		"one key for ever":          func(written, held bool, _, _ record.CheckState) bool { return written && !held },
+		"the answer alone compared": func(written, _ bool, _, _ record.HeldCheckState) bool { return written },
+		"one key for ever":          func(written, held bool, _, _ record.HeldCheckState) bool { return written && !held },
 	} {
 		t.Run("the control: "+name+" fails the table", func(t *testing.T) {
 			if missed := misses(broken); len(missed) == 0 {
@@ -783,11 +787,11 @@ func TestAnIssueAtAdmittedHasNoReaderOfItsCINews(t *testing.T) {
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect, Claim: "architect-claim", Entry: 2, EntryTask: "Take the tree up."})
 		var lines []string
 		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			w, err := engine.walk(ctx, tx, issue)
+			s, err := firstScope(ctx, tx, engine, issue)
 			if err != nil {
 				return err
 			}
-			readers, err := engine.ciReaders(ctx, tx, issue, w)
+			readers, err := engine.ciReaders(ctx, tx, s.issue, s.walk)
 			for _, reader := range readers {
 				lines = append(lines, string(reader.role)+" "+reader.issue+" "+readerLine(&reader.reader))
 			}
@@ -883,38 +887,11 @@ func (r *fixRig) releasedBesideTheFix(role claim.Role) {
 // step; the test fails where no end was written.
 func (r *fixRig) reviewEndCommit() string {
 	r.t.Helper()
-	_, end := runRecords(r.t, r, record.PlaceStep, 3, 1)
+	_, end := runRecords(r.t, r.pool, 3, 1)
 	if end == nil {
 		r.t.Fatalf("LEGION-208's records hold no end of the review step's run")
 	}
 	return commitOf(end.EndCommit)
-}
-
-// commitOf is the commit a record's field names, "" for none.
-func commitOf(commit *string) string {
-	if commit == nil {
-		return ""
-	}
-	return *commit
-}
-
-// runRecords is the start and the end record of run starts of the step at place of key's task a,
-// each nil where none was written.
-func runRecords(t *testing.T, r *fixRig, kind string, place int, starts int64) (start, end *record.StepRecord) {
-	t.Helper()
-	id := StepID("LEGION-208", 1, record.StepPlace{Task: "a", Kind: kind, Place: place}, starts)
-	for _, write := range stepWrites(t, r.pool, "LEGION-208") {
-		if write.ID != id {
-			continue
-		}
-		switch {
-		case isStart(write):
-			start = &write
-		case isEnd(write):
-			end = &write
-		}
-	}
-	return start, end
 }
 
 // steppingBackClock makes engine's clock step back a second at each read, from an hour after
@@ -926,6 +903,7 @@ func steppingBackClock(engine *Engine) {
 		at = at.Add(-time.Second)
 		return at
 	}
+	movingClocks.Store(engine, true)
 }
 
 // tickingClock makes engine's clock move on a second at each read, from an hour after stepClock,
@@ -936,4 +914,10 @@ func tickingClock(engine *Engine) {
 		at = at.Add(time.Second)
 		return at
 	}
+	movingClocks.Store(engine, true)
 }
+
+// movingClocks is each engine a test gave a clock that moves at each read (steppingBackClock,
+// tickingClock): such a clock reads no one instant, so a moment it stamped is known only to be set
+// (fixRig.holdSince).
+var movingClocks sync.Map

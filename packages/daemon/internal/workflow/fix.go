@@ -35,8 +35,8 @@ func taskHead(pr *record.PullRequest) (repo, head string) {
 
 // failedChecks is each check of head's set that fails there by the rule of a CI check
 // (record.CIVerdict's CIFailed), in the set's order, with its state. A set not held fails nothing.
-func failedChecks(head record.HeadStates) []record.CheckState {
-	var failed []record.CheckState
+func failedChecks(head record.HeadStates) []record.HeldCheckState {
+	var failed []record.HeldCheckState
 	for _, check := range head.Checks {
 		state, held := head.States[check]
 		if record.CIVerdict(state, held) == record.CIFailed {
@@ -50,7 +50,7 @@ func failedChecks(head record.HeadStates) []record.CheckState {
 // record.TaskRunning, and the task of a run with no plan rows while its issue is in the workflow.
 func taskRuns(issue record.Issue, w Walk) bool {
 	if w.Stored {
-		return w.State == record.TaskRunning
+		return w.State == record.TaskRunning || w.State == record.TaskHeld && fixOrCIHold(issue)
 	}
 	return InWorkflow(issue)
 }
@@ -58,13 +58,13 @@ func taskRuns(issue record.Issue, w Walk) bool {
 // atTaskEnd says whether issue stands at its task's end: held before its retro for its fix or
 // for its CI. A hold for the fix from a step before the end (besideFix) is no end.
 func atTaskEnd(issue record.Issue) bool {
-	return fixOrCIHold(issue) && issue.Hold.From == phase.Retro
+	return fixOrCIHold(issue) && (issue.Hold.From == phase.Retro || issue.Hold.From == phase.Merging)
 }
 
 // stepEntry is the open entry of role's phases row of issue, one raised that its completion has
 // not ended, and 0 where the row holds none: whether role's step runs, and the work it runs.
-func (e *Engine) stepEntry(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (int64, error) {
-	row, err := e.phaseRow(ctx, tx, issue, role)
+func (e *Engine) stepEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role) (int64, error) {
+	row, err := e.phaseRowOn(ctx, tx, issue, w, role)
 	if err != nil || row.Completed() {
 		return 0, err
 	}
@@ -114,7 +114,7 @@ func (e *Engine) fixLines(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 	case err != nil || facts.Own:
 		return "", err
 	case facts.Kept:
-		return keptSentence(facts, claim.IssueBranch(issue.Key)), nil
+		return keptSentence(facts, w.Branch), nil
 	case facts.Fix > 0:
 		return besideStepSentence(facts), nil
 	case len(facts.Failed) == 0:
@@ -139,12 +139,18 @@ func failedChecksSentence(head string, failed []string) string {
 // ownFacts is what fix's own start is told of the fix itself (startFacts), ciCase being how the
 // check's CI job ended at the fix's head (CICase): its number, check, head, job, and page or the
 // read's failure, its own branch F and the directory of its own working copy.
-func (e *Engine) ownFacts(issue record.Issue, fix record.TaskFix, ciCase string) startFacts {
+func (e *Engine) ownFacts(issue record.Issue, w Walk, fix record.TaskFix, ciCase string) startFacts {
 	facts := startFacts{Fix: fix.Fix, Own: true, Check: fix.Check, Head: fix.Head, CICase: ciCase,
 		Job: fix.JobName, Page: fix.JobURL, ReadFailed: fix.ReadFailed}
 	facts.Branch, _ = e.besideBranchOf(issue, fix.Task, fix.Fix, claim.RoleImplementer)
-	if dir := fixDirOf(e.cfg.WorkspaceDir); dir != nil {
-		facts.FixDir = dir(issue)
+	if dir := fixDirAt(e.cfg.WorkspaceDir); dir != nil {
+		if repo, err := issue.Repository(); err == nil {
+			name := issue.Key
+			if w.Branch != "" {
+				name, _ = workingCopyName(issue.Key, w.Branch)
+			}
+			facts.FixDir = dir(name, repo, claim.RoleImplementer)
+		}
 	}
 	return facts
 }
@@ -154,7 +160,7 @@ func (e *Engine) ownFacts(issue record.Issue, fix record.TaskFix, ciCase string)
 // the daemon holds of a push of that branch.
 func (e *Engine) unboundFacts(issue record.Issue, w Walk, place int, open record.TaskFix) startFacts {
 	facts := startFacts{Fix: open.Fix, Check: open.Check, Head: open.Head}
-	role := RoleFor(w.steps()[place-1])
+	role := w.stepRole(place)
 	if branch, ok := e.besideBranchOf(issue, w.Task, open.Fix, role); ok {
 		facts.Branch, facts.Pushed = branch, open.Pushed[string(role)]
 	}
@@ -171,8 +177,8 @@ func (e *Engine) unboundFacts(issue record.Issue, w Walk, place int, open record
 // (owedMergeSentence), and how it pushes (fixPushSentence). FixTask composes a world's fix task
 // with it too.
 func fixTaskText(fixing record.Issue, w Walk, rows []record.PhaseRow, pr *record.PullRequest, fix record.TaskFix, facts startFacts) (string, error) {
-	dirOf := func(string, ghrepo.Repository) string { return facts.FixDir }
-	standing, err := standingText(fixing, dirOf, w, rows)
+	dirOf := func(string, ghrepo.Repository, claim.Role) string { return facts.FixDir }
+	standing, err := standingText(fixing, dirOf, w, rows, pullRequestPart(fixing, pr, scopedPulls{}))
 	if err != nil {
 		return "", err
 	}
@@ -183,7 +189,7 @@ func fixTaskText(fixing record.Issue, w Walk, rows []record.PhaseRow, pr *record
 	// The reports of the steps that failed to the fix's own step before it started wait on its row
 	// (record.TaskFix.Reports, besideFix): this task is the first thing that can name the entry its
 	// start raises, so it speaks them, in the words a running fix's message carries.
-	sentences += fix.Reports + owedMergeSentence(facts) + fixPushSentence(fixing, fix, facts.Branch, facts.FixDir)
+	sentences += fix.Reports + owedMergeSentence(facts) + fixPushSentence(fixing, fix, facts.Branch, facts.FixDir, w.Branch)
 	standing.lines = sentences + standing.lines
 	return task(fixing, standing, record.PhaseRow{}, pr, ""), nil
 }
@@ -215,6 +221,9 @@ func (e *Engine) fixJobRead(ctx context.Context, tx pgx.Tx, fact intake.FixJobRe
 	}
 	fix.JobName, fix.JobURL, fix.ReadFailed = fact.Name, fact.URL, fact.ReadFailed
 	if err := e.store.UpdateFix(ctx, tx, *fix); err != nil {
+		return intake.Result{}, err
+	}
+	if _, err := e.store.MarkProcessed(ctx, tx, "fix-job-ready", fmt.Sprintf("%s:%d:%s:%d", issue.Key, issue.Generation, fact.Task, fact.Fix)); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.startFix(ctx, tx, *issue, *fix)
@@ -258,13 +267,9 @@ func (e *Engine) ciReaders(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	switch role := RoleFor(standsAt); {
 	case atTaskEnd(issue):
 	case standsAt == phase.Accepting:
-		owner, err := e.owningArchitect(ctx, tx, issue)
-		if err != nil {
-			return nil, err
-		}
-		readers = append(readers, ciReader{role: claim.RoleArchitect, issue: owner, reader: record.CIReader{Phase: phase.Accepting}})
+		readers = append(readers, ciReader{role: claim.RoleArchitect, issue: issue.Key, reader: record.CIReader{Phase: phase.Accepting}})
 	case role != "" && role != claim.RoleArchitect:
-		entry, err := e.stepEntry(ctx, tx, issue.Key, role)
+		entry, err := e.stepEntry(ctx, tx, issue, w, role)
 		if err != nil {
 			return nil, err
 		}
@@ -335,23 +340,6 @@ func pushBesideSentence(branch string) string {
 		branch, workspace.BesidePushCommand(branch))
 }
 
-// fixDirOf is fixDirAt of dir for an issue, on the repository its record holds (WorkingCopy):
-// nil stays none, and an issue whose record holds no repository that parses, which no launch can
-// work either, has none.
-func fixDirOf(dir func(key string, repo ghrepo.Repository) string) func(record.Issue) string {
-	at := fixDirAt(dir)
-	if at == nil {
-		return nil
-	}
-	return func(issue record.Issue) string {
-		repo, err := issue.Repository()
-		if err != nil {
-			return ""
-		}
-		return at(issue.Key, repo)
-	}
-}
-
 // fixPushSentence is how fix pushes, which its task says after the failures it holds: from its own
 // working copy at dir, its work in progress only to its own branch own (F), never to the task's
 // branch; once, when it ends, to the task's branch, then it completes. Before that push it takes the
@@ -362,11 +350,10 @@ func fixDirOf(dir func(key string, repo ghrepo.Repository) string) func(record.I
 // by its id and could not push is copied under the working copy (`--insert-before @`), so it becomes
 // `@-`; a copy `--onto @-` would be a sibling of `@`. A fix whose own branch cannot be named, which
 // the fix rule refuses to open (refuseFixName), pushes to the task's branch alone.
-func fixPushSentence(issue record.Issue, fix record.TaskFix, own, dir string) string {
+func fixPushSentence(issue record.Issue, fix record.TaskFix, own, dir, taskBranch string) string {
 	if dir == "" {
 		dir = "."
 	}
-	taskBranch := claim.IssueBranch(issue.Key)
 	prefix, err := claim.BesideFixPrefix(issue.Key, issue.Generation, fix.Task, fix.Fix)
 	if own == "" || err != nil {
 		return " Push only from this working copy, to the branch of the task, once, when your fix ends, then complete; before you push, fetch the branch and rebase your commits onto its head where it moved. " +
@@ -403,20 +390,34 @@ func owedMergeSentence(facts startFacts) string {
 // and each other step of the task that was handed work in this run is told of the fix
 // (tellStepsOfFix).
 func (e *Engine) startFix(ctx context.Context, tx pgx.Tx, issue record.Issue, fix record.TaskFix) error {
-	w, err := e.walk(ctx, tx, issue)
+	s, err := e.scopeOf(ctx, tx, issue, fix.Task)
 	if err != nil {
 		return err
 	}
+	w := s.walk
 	if !w.Stored || fix.Place < 1 || fix.Place > len(w.Steps) {
 		return fmt.Errorf("start fix %d of task %s of %s: its place %d is no step of the task", fix.Fix, fix.Task, issue.Key, fix.Place)
 	}
-	at := w.steps()[fix.Place-1]
-	role := RoleFor(at)
-	task, err := e.fixTask(ctx, tx, issue, w, fix, at)
+	fixing := s
+	fixing.walk.Place = record.TaskPlace{Kind: record.PlaceStep, Position: fix.Place}
+	fixing.walk.State, fixing.walk.Wait = record.TaskRunning, record.StepWaitNone
+	fixing.issue.Phase, fixing.issue.Hold = w.steps()[fix.Place-1], nil
+	running, err := e.store.RunningSteps(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	entry, sent, err := e.enterAt(ctx, tx, issue, &w, role, at, task, "", false, nil, fix.Check)
+	agent := w.Steps[fix.Place-1].AgentName()
+	if _, busy := agentBusyIn(running, issue, s.plan, agent, w.Task); agent != "" && busy {
+		e.logOnCommit(ctx, "workflow: a fix waits for its implementation agent", "issue", issue.Key, "task", w.Task, "fix", fix.Fix, "agent", agent)
+		return nil
+	}
+	at := w.steps()[fix.Place-1]
+	role := fixing.walk.endingRole(at)
+	task, err := e.fixTask(ctx, tx, fixing.issue, fixing.walk, fix, at)
+	if err != nil {
+		return err
+	}
+	entry, sent, err := e.enterAt(ctx, tx, &fixing, role, task, "", false, nil, fix.Check)
 	if err != nil {
 		return err
 	}
@@ -425,9 +426,7 @@ func (e *Engine) startFix(ctx context.Context, tx pgx.Tx, issue record.Issue, fi
 	if err := e.store.UpdateFix(ctx, tx, fix); err != nil {
 		return err
 	}
-	fixing := issue
-	fixing.Phase, fixing.Hold = at, nil
-	marks := startMarks{stored: true, fix: fix.Fix, fixFrom: fix.Head, fixBranch: e.fixBranchOf(issue, fix)}
+	marks := startMarks{roundNamed: true, fix: fix.Fix, fixFrom: fix.Head, fixBranch: e.fixBranchOf(issue, fix)}
 	if err := e.started(ctx, tx, fixing, role, sent, entry, marks); err != nil {
 		return err
 	}
@@ -561,7 +560,7 @@ func (e *Engine) tellStepsOfFix(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return err
 	}
 	for i, at := range w.steps() {
-		role := RoleFor(at)
+		role := w.stepRole(i + 1)
 		if i+1 == fix.Place || role == "" {
 			continue
 		}
@@ -586,7 +585,9 @@ func (e *Engine) tellStepsOfFix(ctx context.Context, tx pgx.Tx, issue record.Iss
 				return err
 			}
 		} else {
-			row, err := e.phaseRow(ctx, tx, issue.Key, role)
+			stepWalk := w
+			stepWalk.Place = record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}
+			row, err := e.phaseRowOn(ctx, tx, issue, stepWalk, role)
 			if err != nil {
 				return err
 			}
@@ -617,11 +618,13 @@ const refusedPushSentence = " If GitHub refuses that push, push nothing else, an
 // repository (Config.WorkspaceDir), as the directory of a fix's own working copy beside it
 // (workspace.FixDir, which owns the rule): nil stays none, and so does a key and a repository dir
 // gives none for.
-func fixDirAt(dir func(key string, repo ghrepo.Repository) string) func(key string, repo ghrepo.Repository) string {
+func fixDirAt(dir WorkspaceDir) WorkspaceDir {
 	if dir == nil {
 		return nil
 	}
-	return func(key string, repo ghrepo.Repository) string { return workspace.FixDir(dir(key, repo)) }
+	return func(key string, repo ghrepo.Repository, role claim.Role) string {
+		return workspace.FixDir(dir(key, repo, role))
+	}
 }
 
 // fixTask is the task of fix, a run of the step that runs as at: the task a start of that step
@@ -641,7 +644,7 @@ func (e *Engine) fixTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w W
 	if !facts.Own || facts.Fix != fix.Fix {
 		return "", fmt.Errorf("compose the task of fix %d of task %s of %s: the start at its place stands beside fix %d", fix.Fix, fix.Task, issue.Key, facts.Fix)
 	}
-	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
+	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, w.Task)
 	if err != nil {
 		return "", err
 	}
@@ -659,7 +662,7 @@ func jobOf(fix record.TaskFix) string {
 
 // fixStartedOf is the fixStarted of fix, a fix of w's task of issue.
 func (e *Engine) fixStartedOf(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, fix record.TaskFix) (fixStarted, error) {
-	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
+	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, w.Task)
 	if err != nil {
 		return fixStarted{}, err
 	}
@@ -667,7 +670,7 @@ func (e *Engine) fixStartedOf(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if pr != nil {
 		news.number = pr.Number
 	}
-	held, err := e.store.HeadStates(ctx, tx, issue.Key, news.repo, fix.Head)
+	held, err := e.store.HeadStates(ctx, tx, issue.Key, e.cfg.RepositoryRenames.CanonicalKey(news.repo), fix.Head)
 	if err != nil {
 		return fixStarted{}, err
 	}
@@ -685,7 +688,7 @@ func (e *Engine) fixStartedOf(ctx context.Context, tx pgx.Tx, issue record.Issue
 // (fixStartedBody) is built from the same values.
 func (e *Engine) tellFixStarted(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, news fixStarted, to roleRecipient,
 	reader *record.CIReader, branch string) error {
-	addressed, err := e.addressRoles(issue.Project, []roleRecipient{to}, nil)
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{to}, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -795,7 +798,7 @@ const (
 // startFacts is the typed facts of a start of the step of issue's task standing in issue.Phase on w
 // (the type's doc).
 func (e *Engine) startFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (startFacts, error) {
-	place, ok := w.PlaceOf(issue.Phase)
+	place, ok := w.placeIn(issue.Phase)
 	if !w.Stored || !ok || place.Kind != record.PlaceStep || place.Position > len(w.Steps) {
 		return startFacts{}, nil
 	}
@@ -814,7 +817,7 @@ func (e *Engine) startFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return facts, err
 		}
 	}
-	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
+	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, w.Task)
 	if err != nil {
 		return startFacts{}, err
 	}
@@ -832,7 +835,7 @@ func (e *Engine) startFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if head == "" {
 		return startFacts{}, nil
 	}
-	held, err := e.store.HeadStates(ctx, tx, issue.Key, repo, head)
+	held, err := e.store.HeadStates(ctx, tx, issue.Key, e.cfg.RepositoryRenames.CanonicalKey(repo), head)
 	if err != nil {
 		return startFacts{}, err
 	}
@@ -847,11 +850,11 @@ func (e *Engine) startFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // record: ownFacts, with the case of the check's CI job at the fix's head that Dispatch published,
 // each other check failing there that the fix holds, and the merge forward its implementer owes.
 func (e *Engine) fixFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, fix record.TaskFix, pr *record.PullRequest) (startFacts, error) {
-	held, err := e.store.HeadStates(ctx, tx, issue.Key, prRepo(issue, pr), fix.Head)
+	held, err := e.store.HeadStates(ctx, tx, issue.Key, e.cfg.RepositoryRenames.CanonicalKey(prRepo(issue, pr)), fix.Head)
 	if err != nil {
 		return startFacts{}, err
 	}
-	facts := e.ownFacts(issue, fix, held.States[fix.Check].CICase)
+	facts := e.ownFacts(issue, w, fix, held.States[fix.Check].CICase)
 	for _, state := range failedChecks(held) {
 		if state.Check == fix.Check {
 			continue
@@ -895,15 +898,16 @@ func (e *Engine) boundFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // way is taken (taskStepRuns), so every start and resume of a step after the fix's place from then
 // on comes after the fix's end. The way's own start is among them, and its task is composed before
 // that start is counted (start, stepStanding), when the step's latest start is still its start from
-// before the fix ended. The role is the role of the step's phase, a phase of a step of the plan,
-// which admitted never is; the implementer's branch beside the fix is the fix's own, which its end
-// push took whole. false for every other start.
+// before the fix ended. The role is the step's own (Walk.stepRole): the role of the step's phase,
+// a phase of a step of the plan, which admitted never is, and at step the role the plan names; the
+// implementer's branch beside the fix is the fix's own, which its end push took whole. false for
+// every other start.
 func (e *Engine) keptFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, place int) (startFacts, bool, error) {
 	fix, err := e.store.LatestFix(ctx, tx, issue.Key, issue.Generation, w.Task)
 	if err != nil || fix == nil || fixWay(fix.Way) != wayAfterFix || place <= fix.Place {
 		return startFacts{}, false, err
 	}
-	role := RoleFor(w.steps()[place-1])
+	role := w.stepRole(place)
 	pushed := fix.Pushed[string(role)]
 	if role == claim.RoleImplementer || pushed == "" {
 		return startFacts{}, false, nil
@@ -961,12 +965,12 @@ func (e *Engine) boundBranch(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // retry (restart) and every resume (resumeTaskOn) compose their task from it, so each of those
 // starts of a step beside a fix carries the same lines. A parent's return out of awaiting_children
 // (ReturnFromChildren) composes its task from standingPart alone, so it carries none of them.
-func (e *Engine) stepStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (Standing, error) {
-	at, err := e.standingPart(ctx, tx, issue, w)
+func (e *Engine) stepStanding(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers) (Standing, error) {
+	at, err := e.standingPart(ctx, tx, s, workers)
 	if err != nil {
 		return Standing{}, err
 	}
-	beside, err := e.fixLines(ctx, tx, issue, w)
+	beside, err := e.fixLines(ctx, tx, s.issue, s.walk)
 	if err != nil {
 		return Standing{}, err
 	}

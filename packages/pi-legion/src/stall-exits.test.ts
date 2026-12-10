@@ -251,7 +251,7 @@ function ladder(exits: StallWatchdogExits, teller?: StallWatchdogTeller): Ladder
 async function stall(rig: LadderRig, toolCallId: string): Promise<void> {
   const input = { command: "sleep 100000", pty: true };
   rig.watchdog.callRequested({ toolName: "bash", toolCallId, input });
-  rig.watchdog.executionStarted({ toolName: "bash", toolCallId, input });
+  rig.watchdog.executionStarted({ toolName: "bash", toolCallId, args: input });
   rig.tick(10 * MINUTE + SECOND);
   await rig.watchdog.sweep();
   rig.tick(2 * MINUTE);

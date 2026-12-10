@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -92,6 +93,17 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 		pool := migratedPool(t)
 		engine := workBackEngine(50, oneFiring)
 		seedWorkBackIssue(t, pool, headOne)
+
+		// A tester's fail, sent as a plugin before the check states sends it, moves nothing back
+		// and fires nothing: the testing move reads no verdict and waits for Dispatch's states at
+		// the head the completion names.
+		standsIn(t, pool, phase.Testing, "testing")
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
+		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester,
+			Claim: "test-claim", Summary: "the fix is not in", Verdict: "fail", Commit: headOne, HandoffRecord: "test-0", HandoffVersion: 1, StatesSerial: new(int64(0))})
+		if got, prompts := storedIssue(t, pool, "LEGION-208").Phase, hookPrompts(t, pool); got != phase.Testing || len(prompts) != 0 {
+			t.Fatalf("after a tester's fail with no state at %s the issue stands in %s with %d hook messages, want testing and none", headOne, got, len(prompts))
+		}
 
 		testerFails(t, pool, engine, "1")
 

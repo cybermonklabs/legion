@@ -29,11 +29,20 @@ type BlockTypeSchema struct {
 	Content BlockContentRule `json:"content"`
 	// Render names who draws the block. Only the host does.
 	Render string `json:"render"`
+	// WaitsOnPerson marks a block of this type that waits on a person's answer: it is an ask, which
+	// the server opens, settles and carries as one.
+	WaitsOnPerson bool `json:"waits_on_person,omitempty"`
 	// Attributes is the block's attributes, in the order this file declares them: the order the server
 	// writes them in a typed block's markdown, and the order every client reads them back in. A JSON
 	// object holds no order of its own, so the decoder keeps the keys in the order the source text
 	// carries them and the encoder writes them back in that order.
 	Attributes BlockAttributes `json:"attributes"`
+	// Parents is the typed blocks a block of this type stands in, and nowhere else: each of them
+	// admits any number of this type's blocks after its own content, so its content rule reads as its
+	// own with `<name>*` appended, and a type that names parents is in no node group, so no other
+	// content admits it. Absent or empty, the type is in the block group and stands wherever a block
+	// does.
+	Parents []string `json:"parents,omitempty"`
 	// Since is the schema version from which a build reads the typed block; 1 when the manifest names
 	// none.
 	Since int `json:"since,omitempty"`
@@ -53,6 +62,10 @@ type BlockAttributeSchema struct {
 	// Server marks an attribute the server owns: a client never writes it, and an agent's markdown
 	// never carries it.
 	Server bool `json:"server,omitempty"`
+	// Markdown is whether a typed block's markdown carries the attribute, true when the manifest names
+	// none. An attribute it is false for is never written into markdown, and markdown that names it is
+	// read as if it did not: the value lives on the block's node, where the server writes it.
+	Markdown *bool `json:"markdown,omitempty"`
 	// Targets limits a `block[]` attribute to blocks of the named types (a typed block the schema
 	// declares, or a built-in block the link graph holds); absent or empty, it points at any block. No
 	// other kind carries it.
@@ -119,7 +132,13 @@ const (
 
 // BlockAttributeKind is the kind of value a typed block attribute holds. A `block[]` attribute
 // points at blocks: canonical block references (parseBlockPointerValue in @legion/contracts'
-// dispatch-block-ref.ts), each making an edge of the attribute's name.
+// dispatch-block-ref.ts), each making an edge of the attribute's name. An `ask` attribute names one
+// ask of the block's own issue, as `dispatch://<ISSUE>/ask/<id>`, never a part of one. A `minutes`
+// attribute holds a non-negative whole number of minutes, at most 9007199254740991. Its written
+// form is ASCII digits followed by `h`, `m`, or both in that order (45m, 2h, 1h30m), with no
+// spaces, signs, fractions or days; writers normalize it to total minutes followed by `m`. Leading
+// zeros and minute components above 59 are accepted. JSON and Yjs store numeric minute counts, not
+// unit-bearing strings.
 type BlockAttributeKind string
 
 const (
@@ -130,4 +149,6 @@ const (
 	BlockAttributeBlockList  BlockAttributeKind = "block[]"
 	BlockAttributeActor      BlockAttributeKind = "actor"
 	BlockAttributeTimestamp  BlockAttributeKind = "timestamp"
+	BlockAttributeAsk        BlockAttributeKind = "ask"
+	BlockAttributeMinutes    BlockAttributeKind = "minutes"
 )

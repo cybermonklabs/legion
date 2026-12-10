@@ -11,7 +11,7 @@
 // Nothing is seeded. Each root reaches the daemon as Dispatch's own issue.updated event of a person
 // handing it to Legion, in the shape a Dispatch that resolves priorities writes, as the hand-written
 // files of internal/intake/testdata/dispatch-resolved are: `resolved_priority` and `priority_from`
-// beside `priority`, and `changed`. The daemon applies the stand-in's detail read of a root it does
+// beside `priority`, and `changed`. The daemon applies the stand-in's read of the row of a root it does
 // not record yet in place of the event (prepareIssue), so the stand-in answers the same three keys
 // for it. Each change of the bound goes through the daemon's own routes: the operator's, which
 // `legion project set-p0-bound` and `clear-p0-bound` call under the operator's bearer, and the
@@ -21,7 +21,8 @@
 //
 // Like admission_issues_live_test.go it carries no build tag and runs in the ordinary
 // `go test ./internal/daemon/`, over the broker that package's other tests take (workflowNATS):
-// `.github/go-legs.yaml` runs this package in daemon-go / daemon-go-race, the job c-bound-boot names.
+// the daemon's Go targets run this package in the race legs, daemon-go-race-legs of
+// .github/workflows/ci-job-daemon-go.yaml, whose check runs are `daemon-go / daemon-go-race (daemon <n>)`.
 package daemon
 
 import (
@@ -264,11 +265,12 @@ func holdsSlot(state api.State, key string) bool {
 	return slices.Contains(state.Admission.Active, key) && state.Issues[key].Slot != nil
 }
 
-// waitsFirst says whether the state shows key first in the admission line, holding no slot.
+// waitsFirst says whether key is first in the currently ranked admission line, holding no slot.
 func waitsFirst(state api.State, key string) bool {
 	waiting := state.Admission.Waiting
 	issue := state.Issues[key]
-	return len(waiting) > 0 && waiting[0] == key && issue.WaitingLine != nil && issue.Slot == nil
+	return state.Admission.Rank != nil && state.Admission.Rank.Unread == nil &&
+		len(waiting) > 0 && waiting[0] == key && issue.WaitingLine != nil && issue.Slot == nil
 }
 
 // priorityText is a priority of the state as Dispatch names it, P0 to P3, or "none" for a field

@@ -52,11 +52,12 @@ import type {
   Subscriber,
   UserState,
 } from "../../api/types";
+import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { stepRecord } from "../steps/step-record-fixture";
@@ -68,6 +69,7 @@ import { type FocusedNode, FocusedNodeProvider, useSetFocusedNode } from "./focu
 import { arriveInHistoryLog } from "./history-log-fixture";
 import { presetPath } from "./issue-address";
 import { DETAILS_ATTRIBUTE, type MarginDrawer, MarginSlotProvider } from "./margin-slot";
+import { NoTooltips } from "./NoTooltips";
 import { framesByHand, type HeldFrames } from "./outline-fixtures";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { PROPERTY_LABELS } from "./page-structure";
@@ -1077,10 +1079,13 @@ const PLANNERS_NODE: FocusedNode = {
 
 /** What the facts of the planner's question draw from its thread: its edit history, whose one
  *  earlier wording its control counts, and who a person's answer reaches, its follower and the
- *  issue's claimant, which its control counts. Each is the ask card's own words. */
+ *  issue's claimant, which the heading of its Recipients counts. Each is the ask card's own
+ *  words: the facts draw `AskRecipients` open, as the popover behind the card's asker draws it,
+ *  its count a heading and no control. */
 async function threadDrawn(facts: HTMLElement): Promise<void> {
   expect(await within(facts).findByText("Show 1 previous version")).toBeDefined();
-  expect(within(facts).getByRole("button", { name: "Reaches 2" })).toBeDefined();
+  const recipients = within(facts).getByRole("region", { name: "Recipients" });
+  expect(within(recipients).getByRole("heading", { name: "Reaches 2" })).toBeDefined();
 }
 
 /** Details as the page holds it around the facts: a drawer that starts shut, which `hold.open`
@@ -1108,7 +1113,8 @@ function FactsInDrawer({
 // Where the page holds the issue's questions read with each one's thread, the facts of a focused
 // question draw its edit history, its recipients and, behind its asker's name, the asking
 // session's copy handles, from that read: they send no read of the question, and no read of the
-// issue's questions of their own.
+// issue's questions of their own. They are drawn inside `NoTooltips`, as the page draws Details
+// (`slots/details.tsx`), where no row of the recipients sets a `title`.
 test("a focused question's facts draw its edit history, its recipients and its copy handles from the issue's questions read with their threads, and send no read", async () => {
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(PLANNERS_READ);
   const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([]);
@@ -1118,10 +1124,12 @@ test("a focused question's facts draw its edit history, its recipients and its c
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <FocusedNodeProvider>
-          <Focus node={PLANNERS_NODE} />
-          <DetailsFocusedNode issue={issue} state={undefined} />
-        </FocusedNodeProvider>
+        <NoTooltips>
+          <FocusedNodeProvider>
+            <Focus node={PLANNERS_NODE} />
+            <DetailsFocusedNode issue={issue} state={undefined} />
+          </FocusedNodeProvider>
+        </NoTooltips>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1133,6 +1141,11 @@ test("a focused question's facts draw its edit history, its recipients and its c
     );
     const facts = screen.getByTestId("focused-node-facts");
     await threadDrawn(facts);
+    const recipients = within(facts).getByRole("region", { name: "Recipients" });
+    expect(
+      [...recipients.querySelectorAll("[title]")].map((titled) => titled.getAttribute("title")),
+      "a row of the recipients sets a title inside NoTooltips"
+    ).toEqual([]);
 
     // The handles stand behind the asker's name, shut until a press on it opens them.
     const handles = [
@@ -1755,17 +1768,14 @@ function attempt(target: string, over: Partial<CommentDelivery>): CommentDeliver
 /** One attempt to deliver `message-1` to the session it reached, `""` where it reached none. */
 function messageAttempt(over: Partial<MessageDelivery>): MessageDelivery {
   return {
-    accepted_as: null,
-    accepted_at: null,
+    ...messageDeliveryFields(),
     attempt: 1,
     created_at: new Date().toISOString(),
     delivery: "btw",
-    duplicate: false,
     envelope_id: null,
     error: null,
     message_id: "message-1",
     reply_id: null,
-    requested_by: null,
     session_id: "",
     state: "sent",
     ...over,
@@ -2743,16 +2753,30 @@ test("an agents' turn's address draws the history down to it, and each following
   const log = Array.from({ length: 25 }, (_, index) => claimMade(25 - index, index + 1));
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue(log);
   const { client, getIssueCoverage, names } = agentsThreadClient();
-  // Each element the page brings into view.
-  const intoView: Element[] = [];
-  const scrolls = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+  const id = AGENTS_THREAD.message.id;
+  // Each landing on the turn. The landing goes through readers-place.ts's placeInView, which
+  // measures the browser's own `scrollIntoView({ block: "center" })` and scrolls the page by
+  // (0, dy). happy-dom lays nothing out, so the turn is laid out 2,000 px down the page and
+  // 100 px tall, the page's placing port is the window (`document.documentElement.clientHeight`,
+  // which happy-dom lays out as 0), and the page's scroll is only noted: each landing scrolls it
+  // by the same distance, which takes the turn's middle to the window's.
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    intoView.push(this);
+    return this.getAttribute("data-history-item") === id
+      ? new DOMRect(0, 2000, 100, 100)
+      : real.call(this);
   });
-  const id = AGENTS_THREAD.message.id;
+  const root = document.documentElement;
+  const port = Object.getOwnPropertyDescriptor(root, "clientHeight");
+  Object.defineProperty(root, "clientHeight", {
+    configurable: true,
+    get: () => window.innerHeight,
+  });
+  const scrolls = spyOn(window, "scrollBy").mockImplementation(() => {});
   const landings = () =>
-    intoView.filter((element) => element.getAttribute("data-history-item") === id).length;
+    scrolls.mock.calls.filter(([x, y]) => x === 0 && y === 2050 - window.innerHeight / 2).length;
   const hold: DrawerHold = {};
   const address = buildIssuePath({ id, key: KEY, kind: "message" });
   const view = render(
@@ -2783,7 +2807,9 @@ test("an agents' turn's address draws the history down to it, and each following
     expect(turnMarked(id)).toBe(true);
   } finally {
     view.unmount();
-    for (const spy of [getIssueCoverage, getIssueEvents, names, scrolls]) spy.mockRestore();
+    for (const spy of [getIssueCoverage, getIssueEvents, names, scrolls, rect]) spy.mockRestore();
+    if (port === undefined) Reflect.deleteProperty(root, "clientHeight");
+    else Object.defineProperty(root, "clientHeight", port);
   }
 });
 
@@ -3105,9 +3131,10 @@ interface PeopleHold {
   open?: (open: boolean) => void;
 }
 
-/** Details as the new page draws it around its People rows: a drawer, shut, whose box scrolls
- *  what Details holds - a row above the People rows, the People rows, a row below them, and the
- *  history, which an address that opens Details waits for. `of` is the issue. */
+/** Details as the new page draws it around its People rows: a drawer, shut, fixed over the page as
+ *  `Margin.tsx` fixes it, whose box scrolls what Details holds - a row above the People rows, the
+ *  People rows, a row below them, and the history, which an address that opens Details waits for.
+ *  `of` is the issue. */
 function PeopleInDrawer({ hold, of }: { hold: PeopleHold; of: IssueDetails }): ReactNode {
   const [open, setOpen] = useState(false);
   hold.open = setOpen;
@@ -3116,7 +3143,7 @@ function PeopleInDrawer({ hold, of }: { hold: PeopleHold; of: IssueDetails }): R
   return (
     <MarginSlotProvider drawer={drawer}>
       <IssueScope />
-      <aside hidden={!open} {...{ [DETAILS_ATTRIBUTE]: "" }}>
+      <aside hidden={!open} style={{ position: "fixed" }} {...{ [DETAILS_ATTRIBUTE]: "" }}>
         <div data-testid="details-box" style={{ overflowY: "auto" }}>
           <div>
             <div data-testid="row-above" />
@@ -3164,15 +3191,15 @@ async function nextFrames(count: number): Promise<void> {
  * the case does not size. The history's block is laid out inside its row as blocks stack: each
  * entry of the history under the one before (`HISTORY_UNITS`), everything inside an entry as the
  * entry, and each line outside them one `HISTORY_LINE` tall. The box's view is `BOX_HEIGHT`
- * tall (`clientHeight`), what it scrolls is its content's height (`scrollHeight`), a point of
- * the page names what is drawn there (`elementFromPoint`), and `scrollIntoView` scrolls the box
- * as the browser does. happy-dom lays nothing out, never calls a resize observer back and raises
- * no scroll event, so `grow` sets a row's height, by its `data-testid` or its `data-details-row`,
- * or an entry's by its `data-history-entry`, and `resized` calls every observer back, as the
- * browser does once a row's height has changed; `heightsChanged` calls back only the observers of
- * an element whose height changed, as the browser does; and `frame` is the next frame: the box's
- * scroll event, where the box moved since the last one, then the observers of what changed
- * height.
+ * tall (`clientHeight`), what it scrolls is its content's height (`scrollHeight`), and a point of
+ * the page names what is drawn there (`elementFromPoint`). The drawer is fixed, so a placing in
+ * view scrolls the box and stops there, never the page (`readers-place.ts`'s `placeInView`).
+ * happy-dom lays nothing out, never calls a resize observer back and raises no scroll event, so
+ * `grow` sets a row's height, by its `data-testid` or its `data-details-row`, or an entry's by
+ * its `data-history-entry`, and `resized` calls every observer back, as the browser does once a
+ * row's height has changed; `heightsChanged` calls back only the observers of an element whose
+ * height changed, as the browser does; and `frame` is the next frame: the box's scroll event,
+ * where the box moved since the last one, then the observers of what changed height.
  */
 function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
   const log = drawn.log ?? Promise.resolve([]);
@@ -3299,36 +3326,6 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
       top += height;
     }
     return box;
-  });
-  const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
-    this: Element,
-    how?: boolean | ScrollIntoViewOptions
-  ) {
-    const box = detailsBox();
-    if (box === null || !box.contains(this)) return;
-    const at = this.getBoundingClientRect();
-    const bottom = BOX_TOP + BOX_HEIGHT;
-    const block =
-      typeof how === "object" ? (how.block ?? "start") : how === false ? "end" : "start";
-    // `nearest` leaves an element wholly in the view, or over all of it, where it is; else it
-    // scrolls by the smaller of the two moves that line an edge of the element up with the same
-    // edge of the view: an element above the view no taller than it comes in by its top, and a
-    // taller one by its foot, and an element below the view the other way about.
-    const over = at.top < BOX_TOP;
-    const under = at.bottom > bottom;
-    const nearest =
-      over === under
-        ? 0
-        : over
-          ? Math.max(at.top - BOX_TOP, at.bottom - bottom)
-          : Math.min(at.bottom - bottom, at.top - BOX_TOP);
-    const by: Record<ScrollLogicalPosition, number> = {
-      center: at.top + at.height / 2 - (BOX_TOP + BOX_HEIGHT / 2),
-      end: at.bottom - bottom,
-      nearest,
-      start: at.top - BOX_TOP,
-    };
-    box.scrollTop += by[block];
   });
   /** The first element of `parent` the browser's own scroll anchoring anchors on: the first one
    *  wholly in the box's view, looked for inside the first one only partly in it. */
@@ -3466,7 +3463,6 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
       globalThis.ResizeObserver = RealResizeObserver;
       rect.mockRestore();
       point.mockRestore();
-      intoView.mockRestore();
       heldNow?.mockRestore();
       for (const read of reads) read.mockRestore();
     },

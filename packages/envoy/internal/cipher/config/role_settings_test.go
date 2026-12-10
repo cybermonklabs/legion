@@ -46,6 +46,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_ENVOY_TOKEN_FILE":     givesNone("a removed setting, refused when set"),
 	"BROKER_AIRLOCK_RULES_FILE":   givesNone("a removed setting, refused when set"),
 	"BROKER_FAKE_SECRETS_FILE":    givesNone("a removed setting, refused when set"),
+	"BROKER_LEASE_TEST_SECONDS":   givesNone("a removed setting, refused when set"),
 
 	"BROKER_DATABASE_URL": givesNone("the database's URL"),
 	"BROKER_SIGNIN":       givesNone("the person sign-in's switch"),
@@ -102,8 +103,12 @@ var settingRoles = map[string]settingRole{
 	"BROKER_AIRLOCK_TEST_KEEP_VALUES":     givesNone("a test-only switch"),
 	"BROKER_AIRLOCK_TEST_NO_KIND":         givesNone("a test-only switch"),
 	"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY": givesNone("a test-only host"),
+	"BROKER_AIRLOCK_TEST_GITHUB_API_HOST": givesNone("a test-only host"),
 	"BROKER_JUDGE_TEST_SKIP_CHECKS":       givesNone("a test-only switch"),
 	"BROKER_RESULT_GRANT_TEST_SECONDS":    givesNone("a test-only lifetime"),
+	"BROKER_TEST_SECOND":                  givesNone("a test-only duration"),
+
+	"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL": givesNone("a test-only duration"),
 
 	"BROKER_SECRETS_KMS_KEY_ARN":    givesNone("a KMS key"),
 	"BROKER_SECRETS_KMS_KEY_NAME":   givesNone("a KMS key"),
@@ -115,10 +120,15 @@ var settingRoles = map[string]settingRole{
 		"a BROKER_SERVICES entry names its login service",
 		"a BROKER_SERVICES entry binds it",
 	),
-	"BROKER_SERVICE_LOGINS": givesARole("BROKER_SERVICE_LOGINS does not name it"),
+	"BROKER_SERVICE_LOGINS":    givesARole("BROKER_SERVICE_LOGINS does not name it"),
+	"BROKER_SERVICE_ENROLLERS": givesNone("pairs of services: an entry names no account, and a person's pod login never reads it (enroll.Service.podUnderTokenLogin, sameLauncher)"),
 	"BROKER_SESSION_ACCOUNT_PAIRS": givesARole(
 		"a BROKER_SESSION_ACCOUNT_PAIRS pair names it as the first account",
 		"a BROKER_SESSION_ACCOUNT_PAIRS pair names it as the second account",
+	),
+	"BROKER_SESSION_HANDOVERS": givesARole(
+		"a BROKER_SESSION_HANDOVERS entry hands a session name to it",
+		"a BROKER_SESSION_HANDOVERS entry takes a session name from it",
 	),
 	"BROKER_SERVICE_ACCOUNT_SECRETS":  givesNone("a Google account for each secret"),
 	"BROKER_DIRECTORY_URL":            givesNone("the Directory API's URL"),
@@ -134,6 +144,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_EXCHANGE_GITHUB_ISSUER":    givesNone("an issuer"),
 	"BROKER_EXCHANGE_GITHUB_AUDIENCE":  givesNone("an audience"),
 	"BROKER_EXCHANGE_K8S_AUDIENCE":     givesNone("an audience"),
+	"BROKER_EXCHANGE_K8S_ISSUER":       givesNone("issuer names"),
 	"BROKER_EXCHANGE_ACCOUNTS":         givesARole("a BROKER_EXCHANGE_ACCOUNTS entry maps it to another person"),
 	"BROKER_EXCHANGE_READ_ACCOUNTS":    givesARole("a BROKER_EXCHANGE_READ_ACCOUNTS entry names it"),
 	"BROKER_EXCHANGE_JOB_ACCOUNTS":     givesARole("a BROKER_EXCHANGE_JOB_ACCOUNTS entry names it"),
@@ -147,10 +158,13 @@ var settingRoles = map[string]settingRole{
 	"BROKER_NATS_SEED_FILE":        givesNone("a file path"),
 	"BROKER_NATS_ISSUER_SEED_FILE": givesNone("a file path"),
 	"BROKER_NATS_XKEY_SEED_FILE":   givesNone("a file path"),
-	"BROKER_NATS_SERVICES":         givesARole("a BROKER_NATS_SERVICES entry names it"),
-	"BROKER_NATS_K8S_AUDIENCE":     givesNone("an audience"),
-	"BROKER_NATS_GOOGLE_AUDIENCE":  givesNone("an audience"),
-	"BROKER_NATS_URLS":             givesNone("the NATS hub's URLs"),
+	"BROKER_NATS_SERVICES": givesARole(
+		"a BROKER_NATS_SERVICES entry names it",
+		"a BROKER_NATS_SERVICES entry that names its issuers names it",
+	),
+	"BROKER_NATS_K8S_AUDIENCE":    givesNone("an audience"),
+	"BROKER_NATS_GOOGLE_AUDIENCE": givesNone("an audience"),
+	"BROKER_NATS_URLS":            givesNone("the NATS hub's URLs"),
 	// loadNATSHold's: the operator BROKER_NATS_HOLD_READ needs is a BROKER_NATS_SERVICES entry, which
 	// that setting's row marks.
 	"BROKER_NATS_HOLD_READ":         givesNone("a switch"),
@@ -176,6 +190,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_GITHUB_APP_FIELD":            givesNone("a switch, off or unset"),
 	"BROKER_GITHUB_APP_FIELD_REQUESTERS": givesNone("services and people a github_app field is answered for"),
 	"BROKER_GITHUB_APP_FIELD_SECRETS":    givesNone("the stored secrets a github_app field hands over"),
+	"BROKER_UPPERCASE_NAMES":             givesNone("a switch, on or off"),
 
 	// parseSignIn's.
 	"BROKER_SIGNIN_ISSUER":             givesNone("an issuer"),

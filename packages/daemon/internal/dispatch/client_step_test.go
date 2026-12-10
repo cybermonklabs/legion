@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -98,9 +99,7 @@ func TestPutStepCommitsWritesTheCommitsOnTheCommitsRoute(t *testing.T) {
 				"task": `"a"`, "step": "1", "kind": `"step"`, "role": `"implementer"`, "type": `"implementation"`,
 				"agent": `"legion-leg-leg-1-implementer"`, "generation": "2", "actor": `{"kind":"session","id":"legion-daemon:LEG"}`,
 			}
-			for name, value := range tc.want {
-				want[name] = value
-			}
+			maps.Copy(want, tc.want)
 			for name, value := range want {
 				if got := string(body[name]); got != value {
 					t.Errorf("the body writes %s as %q, want %s", name, got, value)

@@ -16,11 +16,8 @@ import (
 // takes the same 60 s.
 const DefaultCallDeadline = 60 * time.Second
 
-// CallDeadline is the bound a writer puts on each store call it makes (WriterOptions.CallDeadline):
-// DefaultCallDeadline where it is not positive. Tests shorten it.
 type CallDeadline time.Duration
 
-// length is d, or DefaultCallDeadline where d is not positive.
 func (d CallDeadline) length() time.Duration {
 	if d > 0 {
 		return time.Duration(d)
@@ -28,12 +25,10 @@ func (d CallDeadline) length() time.Duration {
 	return DefaultCallDeadline
 }
 
-// Bound is ctx bounded by d, for one store call.
 func (d CallDeadline) Bound(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, d.length())
 }
 
-// String is d as a line says it: whole seconds as such ("60s"), any other length as Go writes it.
 func (d CallDeadline) String() string {
 	if t := d.length(); t >= time.Second && t%time.Second == 0 {
 		return strconv.FormatInt(int64(t/time.Second), 10) + "s"

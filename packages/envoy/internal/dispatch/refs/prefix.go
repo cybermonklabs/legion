@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -20,8 +21,6 @@ import (
 // id. A prefix more items carry is listed to this bound.
 const prefixCandidateLimit = 10
 
-// prefixLimit is prefixCandidateLimit as the `limit` of every query of this file and of
-// target_prefixes.go.
 var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 
 // Candidate is one item an id prefix names, as ResolvePrefix answers with and
@@ -67,9 +66,6 @@ type Candidate struct {
 	DeletedBy     *model.Actor      `json:"deleted_by,omitempty"`
 }
 
-// ErrPrefixAmbiguous is the refusal of an id prefix two items or more carry, with the matches for
-// the caller to choose from, in id order. Candidates holds at most prefixCandidateLimit of them:
-// a prefix more items carry is refused with that many listed.
 type ErrPrefixAmbiguous struct {
 	Prefix     string
 	Candidates []Candidate
@@ -175,7 +171,7 @@ type Scope struct {
 // index serves; a prefix whose hyphens are not where a uuid's are can start no id and matches
 // nothing without a query. A block's is matched among the block ids of the one document version
 // named. Either way it is one query, which fills every candidate's first line too.
-func ResolvePrefix(ctx context.Context, q Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) (Candidate, error) {
+func ResolvePrefix(ctx context.Context, q store.Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) (Candidate, error) {
 	found, err := readPrefixCandidates(ctx, q, who, kind, scope, prefix, viewer)
 	if err != nil {
 		return Candidate{}, err
@@ -183,14 +179,7 @@ func ResolvePrefix(ctx context.Context, q Queryer, who model.Actor, kind string,
 	return choosePrefixCandidate(kind, prefix, found)
 }
 
-// readPrefixCandidates is every candidate of kind whose id starts with prefix, looked for where
-// scope says among the items who may see and read as viewer reads them, in id order and at most
-// prefixCandidateLimit of them: the read ResolvePrefix answers from, and the one the resolver
-// picks a short id's whole id from (Reader.resolveItem). A prefix text.IsIDPrefix refuses, a kind
-// it does not know and a scope the kind cannot have are no candidate, answered without a query.
-// An error is a failure reaching the database alone, whose text holds nothing of the reference
-// (ResolvePrefix).
-func readPrefixCandidates(ctx context.Context, q Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
+func readPrefixCandidates(ctx context.Context, q store.Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	if !text.IsIDPrefix(prefix) {
 		return nil, nil
 	}
@@ -207,11 +196,6 @@ func readPrefixCandidates(ctx context.Context, q Queryer, who model.Actor, kind 
 	return nil, nil
 }
 
-// choosePrefixCandidate is ResolvePrefix's answer among found, every candidate of kind the read of
-// prefix found, in id order: the one item pickPrefixCandidate picks, pgx.ErrNoRows where found
-// holds none, and ErrPrefixAmbiguous, which lists them all, where it holds two or more and no id
-// among them wins. ResolvePrefixes answers each of its ids by it too, so a short id names the
-// same item either way.
 func choosePrefixCandidate(kind, prefix string, found []Candidate) (Candidate, error) {
 	if candidate, ok := pickPrefixCandidate(kind, prefix, found); ok {
 		return candidate, nil
@@ -253,7 +237,7 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 // scope narrows the uuid range by the column that owns the row. An item who may not see is none
 // of them. Its errors name the table it reads, which kind chooses and does not spell
 // (ResolvePrefix).
-func itemPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, kind string, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
 		return nil, nil
@@ -307,7 +291,7 @@ func itemPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, kind
 // the session, or the session authored one of the messages of the thread, found back down
 // in_reply_to. A human needs neither arm, and nor does an index-time resolver, which reads no
 // direct message's first line at all.
-func messagePrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
+func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.Document != "" {
 		return nil, nil
@@ -403,7 +387,7 @@ func itemCandidate(kind, id string, issueKey *string, project, slug, body string
 // artifactPrefixCandidates is the documents and files prefix names, oldest id first. A document
 // is owned by an issue or by a project, never by a document, so a document scope names nothing.
 // A document who may not see is none of them.
-func artifactPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.Document != "" {
 		return nil, nil
@@ -433,9 +417,6 @@ func artifactPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, 
 	return found, rows.Err()
 }
 
-// artifactCandidate is one document row as a candidate: addressed as the graph addresses it
-// (documentParent.parent) and owned by its issue, where an issue owns it. origins are the
-// server's, whose dashboard URLs in name are references (FirstLine).
 func artifactCandidate(document documentParent, name string, origins text.Origins) Candidate {
 	candidate := Candidate{Kind: "artifact", ID: *document.id, FirstLine: FirstLine(name, origins)}
 	if parent := document.parent(); parent != nil {
@@ -456,7 +437,7 @@ func artifactCandidate(document documentParent, name string, origins text.Origin
 // prefix is matched on it, which is a read of the one document's blocks and not a scan. A block
 // who may not see is none of them, at its node's id, the document's ref_key, '#' and the block
 // id, whichever version names it.
-func blockPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
 	if scope.Document == "" || scope.IssueKey != "" || scope.Version < 0 || scope.Version > math.MaxInt32 {
 		return nil, nil
 	}
@@ -551,7 +532,6 @@ func (a *queryArgs) visible(who *model.Actor, kind, address string) string {
 	return VisibleKind(kind, address, a.seen)
 }
 
-// andVisible is ` and ` the predicate visible renders, and nothing where who is nil.
 func (a *queryArgs) andVisible(who *model.Actor, kind, address string) string {
 	if who == nil {
 		return ""
@@ -566,7 +546,6 @@ func (a *queryArgs) andVisible(who *model.Actor, kind, address string) string {
 // hex digit where a uuid has a hyphen, as a prefix of an id whose hyphens it drops does - and
 // nothing is then queried, since nothing can match.
 func uuidRange(prefix string) (lower, upper string, ok bool) {
-	// The canonical form a uuid's text is compared as: 8-4-4-4-12 hex digits.
 	const canonical = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 	if len(prefix) > len(canonical) {
 		return "", "", false

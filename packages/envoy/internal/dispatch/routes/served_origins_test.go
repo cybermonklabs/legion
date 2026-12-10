@@ -24,14 +24,7 @@ func newServedRig(t *testing.T) *signInRig {
 	rig.issuer.EnableCodeFlow(rig.issuer.PublishKey(t, "served-signing-key"), rigClientID, "dispatch-secret", tableCanonical+"/auth/callback", tableServed+"/auth/callback")
 	rig.options.ServedOrigins = []string{tableServed}
 	rig.options.FormerOrigins = []string{tableFormer}
-	ctx, err := BuildAppContext(withDocuments(t, rig.options))
-	if err != nil {
-		t.Fatalf("build context: %v", err)
-	}
-	standInEventLog(ctx, 0)
-	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
-	rig.ctx, rig.handler = ctx, handler
+	rig.build(t)
 	return rig
 }
 
@@ -240,7 +233,8 @@ func rawWhoamiAt(t *testing.T, handler http.Handler, host, login string) (int, s
 // canonical one, a served one, a former one and one the server names no origin at. With neither
 // list, its answer is byte for byte the one it was before either existed, with no origins key.
 func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
-	t.Parallel()
+	// Not parallel: as the full suite's first storetest.Open caller, this test migrates the
+	// template (storetest.OpenFrom) before parallel tests resume.
 	const answer = `{"event_head":"0","kind":"user","login":"alice@example.com"`
 	lists := whoamiRouter(t, func(options *AppContextOptions) {
 		options.ServerURL, options.ServedOrigins, options.FormerOrigins = tableCanonical, []string{tableServed}, []string{tableFormer}

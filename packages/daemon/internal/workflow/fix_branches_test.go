@@ -204,11 +204,11 @@ func TestAContinuingStepKeepsItsBoundBranchUntilItEnds(t *testing.T) {
 	}
 	var branch, pushed string
 	onStored(t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		w, err := r.engine.walk(ctx, tx, issue)
+		s, err := firstScope(ctx, tx, r.engine, issue)
 		if err != nil {
 			return err
 		}
-		branch, pushed, _, err = r.engine.boundBranch(ctx, tx, issue, w, 2)
+		branch, pushed, _, err = r.engine.boundBranch(ctx, tx, issue, s.walk, 2)
 		return err
 	})
 	if branch != "" || pushed != "" {
@@ -380,7 +380,7 @@ func TestBesideBranchesAreDeletedAtTheirEnds(t *testing.T) {
 			if err := r.engine.store.PutIssue(ctx, tx, issue); err != nil {
 				return err
 			}
-			return r.engine.ClearTreeGeneration(ctx, tx, issue.Tree, stepClock.Add(time.Hour))
+			return r.engine.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation-1, stepClock.Add(time.Hour))
 		})
 		assertStrings(t, "the deletions", r.deletions(), task)
 	})
@@ -472,7 +472,7 @@ func TestANewGenerationQueuesDeletionAfterItsLastOldStartEnds(t *testing.T) {
 		if err := r.engine.store.PutIssue(ctx, tx, issue); err != nil {
 			return err
 		}
-		return r.engine.ClearTreeGeneration(ctx, tx, issue.Tree, stepClock.Add(time.Hour))
+		return r.engine.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation-1, stepClock.Add(time.Hour))
 	})
 
 	assertStrings(t, "the deletion after every old start ended", r.deletions(), []string{"1 a through 1"})
@@ -626,7 +626,11 @@ func TestNoFixOpensWhileTheWayOfTheLastIsPending(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if err := r.engine.transition(ctx, tx, issue, TriggerTesterPassed, "", record.PhaseRow{}, pr, moveWhy{}); err != nil {
+			s, err := firstScope(ctx, tx, r.engine, issue)
+			if err != nil {
+				return err
+			}
+			if err := r.engine.transition(ctx, tx, s, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{}, pr, moveWhy{}); err != nil {
 				return err
 			}
 			return r.engine.fixRule(ctx, tx, issue.Key)
@@ -698,8 +702,8 @@ func TestAFixWhoseBranchCannotBeNamedIsRefused(t *testing.T) {
 		Branch: "legion/" + key, HeadSHA: fixHead, Failing: []string{}})
 	seedStepsPlan(t, pool, key, 1, "implementer", "tester", "reviewer")
 	firstStep(t, pool, engine, key)
-	move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
-	move(t, pool, engine, key, TriggerTesterPassed, "", record.PhaseRow{})
+	move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 	if issue := issueOf(t, pool, engine, key); issue.Phase != phase.Reviewing {
 		t.Fatalf("%s stands in %s, want reviewing", key, issue.Phase)
 	}
@@ -749,6 +753,6 @@ func (r *fixRig) ownerMovesBack() intake.Result {
 // result.
 func (r *fixRig) testerCompletesAt(commit, handoff string) intake.Result {
 	r.t.Helper()
-	return r.apply("test-done-"+handoff, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim",
-		Summary: "tested", Commit: commit, HandoffRecord: handoff, HandoffVersion: 1, StatesSerial: r.serial})
+	return r.apply("test-done-"+handoff, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(r.t, "LEGION-208", claim.RoleTester)),
+		Summary: "tested", Commit: commit, HandoffRecord: handoff, HandoffVersion: 1, StatesSerial: new(r.serial)})
 }

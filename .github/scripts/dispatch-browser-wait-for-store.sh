@@ -9,14 +9,12 @@
 # redirected the server's log, which is what a job in a container has in place of `docker logs`.
 # The runner sets $RUNNER_TEMP for every step.
 #
-# It is POSIX sh, as the shard job's own steps are (`sh -e`), and it holds every request and every
-# wait to a bound. Every request goes through s3 below, under curl's --max-time, and one the store
+# It holds every request and every wait to a bound. Every request goes through s3 below,
+# under curl's --max-time, and one the store
 # took and did not answer within it fails the step at once, by name; a store that is still
 # starting refuses the connection at once instead, which the waits try again a second later. Each
 # wait counts seconds, not tries, since a try can take its whole bound, and ends the step by name
-# once its deadline passes. packages/envoy's TestTheStoreStepsRunTheRuleWholeUnderTheirBounds
-# (internal/tests3/storesteps_test.go) holds its first statement to `set -eu`, each
-# one-collection.sh line to a statement of its own and the S3 port's wait to portDeadline.
+# once its deadline passes.
 #
 # Run from the repository's root, with $RUNNER_TEMP set:
 #   .github/scripts/dispatch-browser-wait-for-store.sh
@@ -40,8 +38,8 @@ s3() {
 # The S3 port's wait ends when the store answers; its 2 minutes decide only a store that never
 # does. They are the shard job's budget rule over the slowest store start read in CI, 66.2 s
 # (.github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object),
-# and packages/envoy/internal/tests3/seaweedfs.go's portDeadline, the Go tests' bound for the same
-# start, which TestTheStoreStepsRunTheRuleWholeUnderTheirBounds holds these seconds to.
+# and match packages/envoy/internal/tests3/seaweedfs.go's portDeadline, the Go tests' bound for the
+# same start.
 deadline=$(( $(date +%s) + 120 ))
 until s3 10 "the S3 port's first request" -o /dev/null http://127.0.0.1:18333/; do
   [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::the file store's S3 port did not answer within two minutes"; cat "$RUNNER_TEMP/weed.log"; exit 1; }

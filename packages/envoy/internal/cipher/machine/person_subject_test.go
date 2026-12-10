@@ -164,6 +164,22 @@ func TestAnApprovalCheckedBeforeAReplacementIsRefusedByItsGeneration(t *testing.
 // (ErrApprovalNamesNoAccount), and the second case fails with a live credential recording none;
 // drop its refusal by the generation (ErrApprovalCheckedBeforeReplacement), and the third case
 // fails with a live credential recording none.
+//
+// The rounds make a statistical claim: with the code changed as any control above says, at least
+// one round of each case that control reaches fails in one run of the test with probability at
+// least 1 − α, α = 10⁻⁶. So rounds = ⌈ln α / ln(1 − p)⌉, where p is the Wilson 95 % lower bound of
+// a control's catch rate in a case, read on the worst run, over the worst control and case. It is
+// one number for the three cases, which run at once as they did in the measurement: running them
+// at once lowers the lock control's rate. The measurements (600 rounds a run, the three cases at
+// once):
+//
+//   - In a build Job of 4 CPUs with CI's Postgres image (five runs), the worst case was
+//     store.LockPerson taking no lock, as the replaced account: 403 to 453 of 600 caught,
+//     p = 0.633, 14 rounds.
+//   - In a gVisor pod of 2 CPUs (three runs), the same case caught 251 to 272 of 600,
+//     p = 0.380, 29 rounds. The rounds are this larger reading.
+//   - The ErrApprovalNamesNoAccount and ErrApprovalCheckedBeforeReplacement controls each caught
+//     at least 598 of 600 in the case they reach. The unchanged code caught nothing in any run.
 func TestARevokeAndAnApprovalByTheReplacedAccountNeverLeaveItALiveLogin(t *testing.T) {
 	for _, approver := range []struct {
 		name    string
@@ -181,9 +197,10 @@ func TestARevokeAndAnApprovalByTheReplacedAccountNeverLeaveItALiveLogin(t *testi
 			new(int64(1)), 2},
 	} {
 		t.Run(approver.name, func(t *testing.T) {
+			t.Parallel()
 			svc := newFixture(t)
 			ctx := context.Background()
-			const rounds = 200
+			const rounds = 29
 			var approvedFirst, refused int
 			for i := range rounds {
 				person := fmt.Sprintf("race-%d@example.com", i)

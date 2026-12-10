@@ -39,21 +39,23 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 			return PhaseRow{
 				Issue: issue, Role: role, Claim: claim.Token("legion-" + strings.ToLower(issue) + "-" + string(role)),
 				HandoffCommit: "commit-" + issue, Pass: 2, HandoffRecord: "record-" + issue, HandoffVersion: 3, Rounds: 4,
-				ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 5, StatesSerial: 7, ReturnTo: 2,
+				ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 5, StatesSerial: new(int64(7)), ReturnTo: 2,
 				Summary: "the summary of " + issue, LastHandoff: "last-" + issue,
 				Decision:    &ReviewDecision{State: "approved", Body: "ship it", Head: "head-" + issue},
 				CompletedAt: at, Entry: 6, EntryTask: "the task of " + issue, EntryRaisedAt: at,
 				EntryAwaiting:  &Awaiting{Ask: "ask-" + issue, AnsweredBy: AnsweredByAsk, Since: EventMark{Seq: 4}},
-				EntryMovedBack: true, ReviewedHead: "reviewed-" + issue,
+				EntryMovedBack: true, ReviewedHead: "reviewed-" + issue, StepTask: "task-" + issue, StepPlace: 2,
 			}
 		}
-		// listed is row as AllPhases reads it: the columns the state route reads, and the zero
-		// value in every other field.
+		// listed is row as AllPhases reads it: the columns the state route reads, the step's task and
+		// place among them, which with the entry pick a role's row now (PhaseRowOf) and with the claim
+		// name the worker on the role's step (WorkerClaim), and the zero value in every other field.
 		listed := func(row PhaseRow) PhaseRow {
 			return PhaseRow{
 				Issue: row.Issue, Role: row.Role, Claim: row.Claim, HandoffCommit: row.HandoffCommit, Pass: row.Pass,
 				HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion, Rounds: row.Rounds,
-				BackwardMoves: row.BackwardMoves, Decision: row.Decision, Entry: row.Entry,
+				BackwardMoves: row.BackwardMoves, Decision: row.Decision, Entry: row.Entry, StepTask: row.StepTask,
+				StepPlace: row.StepPlace,
 			}
 		}
 		rows := []PhaseRow{

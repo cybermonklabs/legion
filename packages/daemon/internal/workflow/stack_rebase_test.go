@@ -52,11 +52,11 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1",
 					HandoffVersion: 1, Summary: "reviewed", Decision: &record.ReviewDecision{State: "approved", Head: "head"}})
 				engine := mergingEngine()
-				var reads []string
-				engine.cfg.ReadMergeState = func(issue string, _ bool) { reads = append(reads, issue) }
+				var reads []PullRequestKey
+				engine.cfg.ReadMergeState = func(pr PullRequestKey, _ bool) { reads = append(reads, pr) }
 				applyRefusingNothing(t, pool, engine, tc.facts...)
-				if !slices.Contains(reads, "LEGION-208") {
-					t.Fatalf("after the rebase the daemon asked a merge-state read of %v, want LEGION-208's", reads)
+				if !slices.Contains(reads, PullRequestKey{Repo: "sjawhar/legion", Number: 42}) {
+					t.Fatalf("after the rebase the daemon asked a merge-state read of %v, want sjawhar/legion#42", reads)
 				}
 				applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main",
 					HeadSHA: "rebased", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
@@ -82,8 +82,8 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 					return
 				}
 				applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: "rebased"})
-				if got := issuePhase(t, pool); got != phase.Done {
-					t.Fatalf("after the merge at the rebased head the issue is in %s, want done", got)
+				if got := issuePhase(t, pool); got != phase.Verifying {
+					t.Fatalf("after the merge at the rebased head the issue is in %s, want verifying: its close waits for its checks", got)
 				}
 			})
 		}

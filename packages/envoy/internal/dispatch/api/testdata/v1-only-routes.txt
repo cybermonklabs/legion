@@ -9,11 +9,10 @@
 # declares.
 #
 # It holds the 184 rows of c8a44f97's testdata/routes.txt that are no rows of the INFRA-979 tree
-# (those five are rows marked OfINFRA979, served in both versions), less the two a pull request merged
-# into main took out of /api/v1 (#4457 removed PUT and DELETE
-# /api/v1/settings/repo-projects/{owner}/{repo}, so 182), and each row another pull request
-# merged into main before /api/v2's change merged. Such a row is added here at the forward merge
-# that brings it, with its successor and its route-map entry in the same commit, and ends in a
+# (those five are rows marked OfINFRA979, served in both versions), less the rows that
+# v1RowsMainRemoved in routes_versions_test.go counts. It also holds each row another pull
+# request merged into main before /api/v2's change merged. Such a row is added here at the forward
+# merge that brings it, with its successor and its route-map entry in the same commit, and ends in a
 # ` # ` note naming that pull request: it is outside the bound of 137 /api/v2 routes for the rows
 # of c8a44f97 (TestEveryV1RowNamesItsV2Route). A row a pull request merged into main after
 # /api/v2's freeze (67bcd7c7) is added here the same way and to v1-awaiting-v2-routes.txt too: it
@@ -115,6 +114,7 @@ POST /api/v1/issues/{key}/artifacts
 GET /api/v1/issues/{key}/artifacts/{slug}
 GET /api/v1/issues/{key}/artifacts/{slug}/blocks
 POST /api/v1/issues/{key}/artifacts/{slug}/edits
+POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert # #4193, convert a pre-mortem document into a lens and its risks (post-freeze, awaiting /api/v2)
 GET /api/v1/issues/{key}/artifacts/{slug}/text
 POST /api/v1/issues/{key}/artifacts/{slug}/versions
 GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}
@@ -125,6 +125,8 @@ POST /api/v1/issues/{key}/claim
 GET /api/v1/issues/{key}/collaborators
 GET /api/v1/issues/{key}/comments
 POST /api/v1/issues/{key}/comments
+GET /api/v1/issues/{key}/constraints # #4193, list the constraints under an issue (post-freeze, awaiting /api/v2)
+POST /api/v1/issues/{key}/constraints # #4193, record a constraint under an issue (post-freeze, awaiting /api/v2)
 GET /api/v1/issues/{key}/coverage
 GET /api/v1/issues/{key}/decisions
 PUT /api/v1/issues/{key}/design-gates
@@ -134,14 +136,21 @@ GET /api/v1/issues/{key}/handoffs/bodies # #5759, the new issue page shows an is
 POST /api/v1/issues/{key}/handoffs/{phase}
 GET /api/v1/issues/{key}/handoffs/{phase}/latest
 GET /api/v1/issues/{key}/legion # #5300, one issue's Legion state, its live view and the runs' revision
+POST /api/v1/issues/{key}/lenses # #4193, record a lens invocation under an issue (post-freeze, awaiting /api/v2)
 GET /api/v1/issues/{key}/messages
 POST /api/v1/issues/{key}/messages
 GET /api/v1/issues/{key}/messages/{id}
+POST /api/v1/issues/{key}/nodes/{id}/findings # #4193, add a finding to a lens (post-freeze, awaiting /api/v2)
+POST /api/v1/issues/{key}/nodes/{id}/pointers # #4193, assert, retract or retarget a pointer tuple on a node (post-freeze, awaiting /api/v2)
+POST /api/v1/issues/{key}/nodes/{id}/settle # #4193, settle a proposed node (post-freeze, awaiting /api/v2)
+POST /api/v1/issues/{key}/nodes/{id}/state # #4193, write a node's state (post-freeze, awaiting /api/v2)
 PUT /api/v1/issues/{key}/plans/{id} # #4488, each retro rates the plan its issue ran
+GET /api/v1/issues/{key}/proposed # #4193, list the proposed nodes under an issue (post-freeze, awaiting /api/v2)
 GET /api/v1/issues/{key}/references
 GET /api/v1/issues/{key}/results
 POST /api/v1/issues/{key}/results
 POST /api/v1/issues/{key}/results/dry-run # #4517, the pull-request body line a result prints keeps only plain words, with no issue key or private host
+POST /api/v1/issues/{key}/risks # #4193, record a risk under an issue (post-freeze, awaiting /api/v2)
 GET /api/v1/issues/{key}/role-holders # #4228, merged after c8a44f97
 PUT /api/v1/issues/{key}/role-holders # #4228, merged after c8a44f97
 POST /api/v1/issues/{key}/status-change # #4631, change a status with related issue moves that keep the parent-status rule
@@ -152,6 +161,7 @@ PUT /api/v1/issues/{key}/steps/{id}/rating # #4488, each retro rates the plan it
 GET /api/v1/issues/{key}/subscribers
 DELETE /api/v1/issues/{key}/subscribers/{session_id}
 GET /api/v1/issues/{key}/summary
+GET /api/v1/lenses # #4193, read the lenses invoked on a node and their triggered chains (post-freeze, awaiting /api/v2)
 GET /api/v1/limits
 GET /api/v1/machine-logins
 POST /api/v1/machine-logins/{id}/revoke
@@ -172,8 +182,10 @@ POST /api/v1/me/inbox/dismiss
 POST /api/v1/me/inbox/read
 PUT /api/v1/me/issues/{key}/state
 GET /api/v1/me/replies
+GET /api/v1/me/reviews # filtered direct document reviews (post-freeze, awaiting /api/v2)
 GET /api/v1/me/state
 PUT /api/v1/me/threads/{id}/read
+GET /api/v1/merge-window/repos/{owner}/{name}/tail # #7274, the merge window's queue cap and its one tail removal (post-freeze, awaiting /api/v2)
 DELETE /api/v1/messages/{id} # #3512, the author of a comment or an issue message can correct or delete it
 GET /api/v1/messages/{id}
 PATCH /api/v1/messages/{id} # #3512, the author of a comment or an issue message can correct or delete it
@@ -184,6 +196,7 @@ GET /api/v1/messages/{id}/history # #3512, the author of a comment or an issue m
 POST /api/v1/messages/{id}/reply
 GET /api/v1/near-copy-checks # #4103, merged after c8a44f97
 GET /api/v1/near-copy-checks/{id} # #4103, merged after c8a44f97
+GET /api/v1/people # #7085, people directory (post-freeze, awaiting /api/v2)
 GET /api/v1/people/{login}/nodes # #3178, a person's page read from the graph of nodes and tuples
 GET /api/v1/priorities
 POST /api/v1/priorities
@@ -219,6 +232,9 @@ GET /api/v1/projects/{key}/related
 POST /api/v1/projects/{key}/related
 GET /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
 POST /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
+GET /api/v1/projects/{key}/spec-sources # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
+DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo} # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
+PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo} # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
 GET /api/v1/reference-targets # #4178, the reads the new issue page needs
 GET /api/v1/references
 GET /api/v1/references/questions
@@ -231,7 +247,6 @@ GET /api/v1/search/results
 GET /api/v1/settings/architecture-sources
 GET /api/v1/settings/new-issue
 GET /api/v1/settings/project-default-assignees
-GET /api/v1/settings/repo-projects
 GET /api/v1/signins
 POST /api/v1/signins/{id}/revoke
 GET /api/v1/users

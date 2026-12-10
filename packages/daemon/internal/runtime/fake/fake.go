@@ -13,11 +13,13 @@ package fake
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -47,8 +49,10 @@ type Call struct {
 	Known    []runtime.Known
 	Grace    time.Duration
 	Identity runtime.GitIdentity
-	// Adoption is AdoptWorkingCopy's: the fix's commit and the task's move it named.
+	// Adoption names the task's branch and any fix or move.
 	Adoption runtime.Adoption
+	// Branch is the task's branch, also recorded in Adoption.
+	Branch string
 	// Tree is CleanupTree's tree.
 	Tree string
 	// Issue is IssuePod's, WorkspaceWork's and ReplaceIssuePod's issue.
@@ -56,8 +60,15 @@ type Call struct {
 	// PodUID is ReplaceIssuePod's pod, and the pod a launch replaced as its round's own
 	// replacement (ReplaceRoundPodAtLaunch, whose Spec is the launch's).
 	PodUID string
-	// Role is WorkspaceWork's role.
-	Role claim.Role
+	// Token is WorkspaceWork's claim.
+	Token claim.Token
+	// AllHeads is the scope requested of the pod's launcher.
+	AllHeads bool
+	// MergedHeads are the merged heads WorkspaceWork's and PodWorkspaceWork's read was sent, which
+	// the read leaves out with their ancestors: what the daemon read from the issue's record.
+	MergedHeads []string
+	// StartAt is StartAtBranch's bookmark, base, and merged head.
+	StartAt runtime.StartAt
 }
 
 // SpawnResult is one scripted answer to Spawn or Resume.
@@ -131,6 +142,7 @@ type Runtime struct {
 	keptVolumes  map[string]time.Time
 	sessions     map[claim.Token]string
 	work         map[string]runtime.WorkspaceWork
+	startedAt    runtime.StartedAt
 	holdReplace  func()
 	replaceNoPod bool
 	holdIssue    func()
@@ -271,14 +283,21 @@ func (r *Runtime) FailReconcileOrphans(err error) { r.fail("ReconcileOrphans", e
 // FailAdoptWorkingCopy makes every later AdoptWorkingCopy return err.
 func (r *Runtime) FailAdoptWorkingCopy(err error) { r.fail("AdoptWorkingCopy", err) }
 
-// AnswerAdoptionsAsAnOlderShim makes every later AdoptWorkingCopy answer as a shim built before
-// an adoption named a fix's commit and the task's move: ok, with neither echo, whatever it was
-// asked, which is what the daemon reads as a pod its update round must replace. false puts back the
-// shim of this release, which echoes each member it is asked (Echo).
+// AnswerAdoptionsAsAnOlderShim makes adoptions answer without the fix and move echoes.
 func (r *Runtime) AnswerAdoptionsAsAnOlderShim(older bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.olderShim = older
+}
+
+// FailStartAtBranch makes every later StartAtBranch return err; nil clears it.
+func (r *Runtime) FailStartAtBranch(err error) { r.fail("StartAtBranch", err) }
+
+// ScriptStartAtBranch sets the answer of later successful starts.
+func (r *Runtime) ScriptStartAtBranch(started runtime.StartedAt) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.startedAt = started
 }
 
 // FailCleanupTree makes every later CleanupTree return err; nil clears it.
@@ -412,13 +431,14 @@ func (r *Runtime) ScriptWorkspaceWork(issue string, work runtime.WorkspaceWork) 
 // launcher refused. nil clears it, and the issue's scripted reading answers again.
 func (r *Runtime) FailWorkspaceWork(issue string, err error) { r.fail("WorkspaceWork:"+issue, err) }
 
-// WorkspaceWork records its call and answers what FailWorkspaceWork set for the issue, else what
-// ScriptWorkspaceWork set, else no work.
-func (r *Runtime) WorkspaceWork(_ context.Context, issue string, role claim.Role) (runtime.WorkspaceWork, error) {
+// WorkspaceWork records its call, the claim it reads through and the merged heads it was sent among
+// it, and answers what FailWorkspaceWork set for the issue, else what ScriptWorkspaceWork set, else
+// no work.
+func (r *Runtime) WorkspaceWork(_ context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "WorkspaceWork", Issue: issue, Role: role})
+	r.calls = append(r.calls, Call{Method: "WorkspaceWork", Issue: issue, Token: token, MergedHeads: slices.Clone(mergedHeads)})
 	return r.workspaceWork(issue)
 }
 
@@ -442,15 +462,15 @@ func (r *Runtime) reading() {
 }
 
 // PodWorkspaceWork is the read the Sandbox runtime has the issue pod's launcher make: it records
-// its call, with no role, and answers as WorkspaceWork does, naming the pod the issue's Sandbox
+// its call, with no claim, and answers as WorkspaceWork does, naming the pod the issue's Sandbox
 // holds at the call (ScriptIssuePod, followed through the replacements the fake made), as the
 // Sandbox runtime names the pod its launcher read, error or not. An issue no ScriptIssuePod named
 // names no pod.
-func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue})
+	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, AllHeads: allHeads, MergedHeads: slices.Clone(mergedHeads)})
 	pod := ""
 	if scripted, ok := r.issuePods[issue]; ok && scripted != "" {
 		if now, live := r.podNow(scripted); live {
@@ -806,12 +826,11 @@ func copyKnown(k runtime.Known) runtime.Known {
 	return k
 }
 
-// AdoptWorkingCopy records its call with the adoption's members and answers a scripted failure,
-// else the echo a shim of this release gives (Echo), else, told to answer as an older shim, none.
+// AdoptWorkingCopy records the request and returns its failure or the shim's echoes.
 func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id runtime.GitIdentity, adoption runtime.Adoption) (runtime.Adopted, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "AdoptWorkingCopy", Locator: loc, Identity: id, Adoption: adoption})
+	r.calls = append(r.calls, Call{Method: "AdoptWorkingCopy", Locator: loc, Identity: id, Adoption: adoption, Branch: adoption.Branch})
 	if err := r.failures["AdoptWorkingCopy"]; err != nil {
 		return runtime.Adopted{}, err
 	}
@@ -821,13 +840,10 @@ func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id ru
 	return Echo(adoption), nil
 }
 
-// FixDir is the directory the fakes answer as the fix's working copy, where the shim of this
-// release answers workspace.FixDir of its own workspace: the fakes know no workspace.
+// FixDir is the directory the fake answers as the fix's working copy.
 const FixDir = "/fake/workspace-fix"
 
-// Echo is the answer a shim of this release gives an adoption that went through: FixDir for a
-// fix's commit, which a fix's own branch only rides with, and the commit itself for a move, each
-// only where the adoption named it.
+// Echo returns the echoes a current shim gives for the requested fix and move.
 func Echo(adoption runtime.Adoption) runtime.Adopted {
 	var adopted runtime.Adopted
 	if adoption.FixFrom != "" {
@@ -835,6 +851,26 @@ func Echo(adoption runtime.Adoption) runtime.Adopted {
 	}
 	adopted.MovedTo = adoption.MoveTo
 	return adopted
+}
+
+// StartAtBranch records the start of the working copy at the branch the daemon asked for, and
+// answers what ScriptStartAtBranch scripted, or FailStartAtBranch's error. The fake runs no shim
+// and no jj: the start itself is the shim's, which its own tests run (internal/shim). It first holds
+// the start to the rule the wire holds the frame the daemon would send to
+// (shimwire.StartAtBranch.Validate): a malformed start, an empty merged head or one that is no
+// commit id among them, is a bug the fake names rather than a start it records, as the wire would.
+func (r *Runtime) StartAtBranch(_ context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
+	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(runtime.StartAtBranchTimeout.Milliseconds())}
+	if err := frame.Validate(); err != nil {
+		return runtime.StartedAt{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "StartAtBranch", Locator: loc, StartAt: at})
+	if err := r.failures["StartAtBranch"]; err != nil {
+		return runtime.StartedAt{}, err
+	}
+	return r.startedAt, nil
 }
 
 func (r *Runtime) ProvisionsWorkspaces() bool {

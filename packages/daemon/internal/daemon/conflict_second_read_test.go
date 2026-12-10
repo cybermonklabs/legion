@@ -403,14 +403,19 @@ func (rig *readRig) lines(t *testing.T, msg string) []map[string]any {
 	return loggedMessages(t, rig.logs.String(), msg)
 }
 
-// GitHub answers for pull request 86 at head code: `mergeable` null (unknown), false (conflicting)
-// or true (clean), with the merge state that goes with each; a 502 (unavailable); and refusedPull,
-// GitHub's answer once the implement App installation's REST budget is spent: 403, with the
-// budget's remaining count at 0.
+// answeredBase is the base commit GitHub's answers for pull request 86 name: the `base.sha` of
+// unknownPull, conflictingPull and cleanPull, and the `baseRefOid` of each pull request a batch's
+// query answers (batchNode, graphQLAnswerOf).
+const answeredBase = "main-tip"
+
+// GitHub answers for pull request 86 at head code on main at answeredBase: `mergeable` null
+// (unknown), false (conflicting) or true (clean), with the merge state that goes with each; a 502
+// (unavailable); and refusedPull, GitHub's answer once the implement App installation's REST budget
+// is spent: 403, with the budget's remaining count at 0.
 var (
-	unknownPull     = pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":null,"mergeable_state":"unknown"}`}
-	conflictingPull = pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":false,"mergeable_state":"dirty"}`}
-	cleanPull       = pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"clean"}`}
+	unknownPull     = pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main","sha":"` + answeredBase + `"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":null,"mergeable_state":"unknown"}`}
+	conflictingPull = pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main","sha":"` + answeredBase + `"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":false,"mergeable_state":"dirty"}`}
+	cleanPull       = pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main","sha":"` + answeredBase + `"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"clean"}`}
 	unavailablePull = pullAnswer{status: http.StatusBadGateway, body: `{"message":"Server Error"}`}
 	refusedPull     = pullAnswer{status: http.StatusForbidden, header: http.Header{"X-Ratelimit-Remaining": {"0"}},
 		body: `{"message":"API rate limit exceeded for installation ID 171972716.","documentation_url":"https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api"}`}
@@ -420,14 +425,19 @@ var (
 // same head a minute on (record.ConflictConfirm), and that row reads GitHub again. It reads once
 // when GitHub answers, and its answer decides: CONFLICTING again confirms the conflict, which R0
 // decides on with the base's rules that read carried, asking the implementer of an issue in
-// implementing to merge the base forward (captureInImplementing). GitHub's UNKNOWN is read again,
+// implementing to merge the base forward (captureInImplementing). There the decision reads the
+// head's checks, so the read's CONFLICTING REST answer takes the whole
+// answer, GitHub's GraphQL answer with the head's rollup (applyMergeability), which the rig counts
+// as a second read of GitHub. GitHub's UNKNOWN is read again,
 // the runtime's wait later, five attempts in all, and so is a read that failed; after the last, the
 // row releases the first read, so the next conflicting read starts the two reads again. A row whose
 // head the record has left, or whose first read a later read already released, reads nothing.
 func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 	t.Parallel()
-	// The record keeps the times to the microsecond.
-	first := time.Now().UTC().Truncate(time.Microsecond)
+	// The record keeps the times to the microsecond. The first read stands minutes in the past, so
+	// the rows' clock stands before the real clock that times a whole answer (queryChunk), as it
+	// does where the daemon runs.
+	first := time.Now().UTC().Add(-3 * time.Minute).Truncate(time.Microsecond)
 
 	t.Run("a first read queues it a minute on, and it reads once", func(t *testing.T) {
 		rig := newReadRig(t, captureInImplementing, func(int32) pullAnswer { return conflictingPull })
@@ -441,8 +451,8 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 		if ran := runSecondReads(t, rig.runner, first.Add(time.Minute)); ran != 1 {
 			t.Fatalf("%d second reads ran a minute after the first read, want one", ran)
 		}
-		if got := rig.reads.Load(); got != 1 {
-			t.Fatalf("GitHub was read %d times, want once: its first answer decided", got)
+		if got := rig.reads.Load(); got != 2 {
+			t.Fatalf("GitHub was read %d times, want twice: its first answer decided, with the whole answer that reads the head's checks", got)
 		}
 		if _, _, found := secondReadRow(t, rig.pool); found {
 			t.Fatalf("the second read's row is still queued, want it finished on GitHub's answer")
@@ -549,14 +559,17 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 // row then reads nothing and leaves the newer first read standing: neither the read it would make
 // nor the release its last attempt applies is about that first read. The newer first read's own
 // row reads GitHub a minute after it, and GitHub's CONFLICTING then confirms the conflict, which
-// R0 decides on: the issue stands in implementing (captureInImplementing), so the implementer is
+// the daemon decides on: the issue stands in implementing (captureInImplementing), so the read
+// takes the whole answer, which reads the head's checks, and the implementer is
 // asked to merge the base forward.
 func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(t *testing.T) {
 	t.Parallel()
 	// The reads are timed below the microsecond, as the daemon's clock times them: the row and the
 	// record keep a first read's time in jsonb, whole, so the newer first read's own row still
-	// finds the record holding its first read.
-	first := time.Now().UTC().Truncate(time.Microsecond).Add(789 * time.Nanosecond)
+	// finds the record holding its first read. They stand minutes in the past, so the rows' clock
+	// stands before the real clock that times the whole answer (queryChunk), as it does where the
+	// daemon runs.
+	first := time.Now().UTC().Add(-3 * time.Minute).Truncate(time.Microsecond).Add(789 * time.Nanosecond)
 	rig := newReadRig(t, captureInImplementing, func(read int32) pullAnswer {
 		if read == 1 {
 			return unknownPull
@@ -619,8 +632,8 @@ func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(
 		t.Fatalf("the record holds merge forward %+v, want one asked of code in implementing for %s: lint is required and green nowhere",
 			asked, record.ConflictCheckNotGreen)
 	}
-	if got := rig.reads.Load(); got != 2 {
-		t.Fatalf("GitHub was read %d times, want the released first read's one attempt and the newer first read's second read", got)
+	if got := rig.reads.Load(); got != 3 {
+		t.Fatalf("GitHub was read %d times, want the released first read's one attempt and the newer first read's second read with its whole answer", got)
 	}
 }
 

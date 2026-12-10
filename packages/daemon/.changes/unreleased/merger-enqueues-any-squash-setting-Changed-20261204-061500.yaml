@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The merger enqueues a pull request on a merge-queue base whatever the repository''s `squash_merge_commit_message` reads. On `COMMIT_MESSAGES` it used to enqueue nothing and tell the architect that only a person can change the setting, so trees asked a person whether a merger may merge. Now it enqueues at the head it read and watches as step 5 says; on `PR_BODY` it puts the `Dispatch:` line in the body first, and on `BLANK`, where only the title lands, it adds nothing.'
+time: 2026-12-04T06:15:00Z
+custom:
+    Issue: INFRA-1033

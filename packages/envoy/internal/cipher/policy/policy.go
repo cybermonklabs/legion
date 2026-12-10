@@ -664,9 +664,9 @@ var ErrPendingValue = errors.New("exists and awaits its first value; ask again a
 var ErrServedOnlyAsProfiles = errors.New("is served only through its profiles")
 
 // ErrProfileRefused is a request for a name the profiles file decides and the policy refuses: a
-// profile that failed against its source, or a github-app or github-installations secret no
-// profile names (ReasonGitHubAppNoProfile, ReasonGitHubInstallationsNoProfile). Evaluate's error
-// gives the reason and its detail.
+// profile that failed against its source, a dotted github-app secret asked for by its own name, or
+// an uppercase github-app or github-installations secret no profile names (ReasonGitHubAppByName,
+// ReasonGitHubInstallationsNoProfile). Evaluate's error gives the reason and its detail.
 var ErrProfileRefused = errors.New("is refused by the profiles file")
 
 // ReasonAbsent is LoadOne's answer for a name no secret carries: none exists under the prefix, or
@@ -687,8 +687,10 @@ const (
 
 // Secret is one namespace secret the policy serves.
 type Secret struct {
-	// Name is what a session asks for: the secret's name under the prefix, uppercased, each hyphen
-	// an underscore (<prefix>deel-api-key is DEEL_API_KEY).
+	// Name is what a session asks for, the name the secret's name under the prefix gives back
+	// (SlugToName): an uppercase name, uppercased with each hyphen an underscore
+	// (<prefix>deel-api-key is DEEL_API_KEY), or a dotted name, each underscore a dot
+	// (<prefix>github_legion is github.legion).
 	Name string
 	// Source is what the secret's value is read by: its ARN in Secrets Manager, or its resource
 	// name in Secret Manager. A type secret's is TypeSource of its type and that store source, so
@@ -886,11 +888,11 @@ type Set struct {
 	// is its (Profiles.SourceOf, Profiles.Of), built once as the file was read.
 	profiles Profiles
 	// profileRefused is, for each name a request may ask for that the set refuses because of the
-	// profiles file, its refusal as Refused holds it: each failed profile's name, and each
-	// github-app or github-installations secret no profile names (ReasonGitHubAppNoProfile,
-	// ReasonGitHubInstallationsNoProfile). Evaluate answers it
-	// ErrProfileRefused. Refused itself is keyed by store id, which Evaluate, holding no prefix,
-	// cannot form.
+	// profiles file or the access-word rule, its refusal: each failed profile's name, each
+	// github-app secret that gets access words by its own name (naming them, not in Refused), and
+	// each other github-app or github-installations secret no profile names (ReasonGitHubAppByName,
+	// ReasonGitHubInstallationsNoProfile). Evaluate answers it ErrProfileRefused. Refused itself
+	// is keyed by store id, which Evaluate, holding no prefix, cannot form.
 	profileRefused map[string]Refusal
 	// groups is the group reader of the Current that published the set (Loader.Groups), which
 	// every decision on the set asks who is a member of a group, and nil for a set no Current
@@ -900,6 +902,9 @@ type Set struct {
 	// rules is ProxyRules, built once with the set (setOf, apply), since the proxy reads it on
 	// every request and the release on every use of a grant.
 	rules proxyrules.Rules
+	// kinds is Kinds, the profiles file's declared kinds (Profiles.Kinds), held with the set as
+	// rules is (setOf), so a set the profiles' apply answers as it was holds them too.
+	kinds []proxyrules.Kind
 	// redundantProxy is each profile the set serves whose proxy string names the kind its source's
 	// proxy tag names too, in the file's order: Current's reload writes ProxyKindRedundantMessage
 	// for each, once per load. It goes with the proxy string, once every source a profile names
@@ -925,6 +930,16 @@ func (s *Set) ProfilesOf(source string) []string { return s.profiles.Of(source) 
 // accepted. The answer is the set's own and is never changed. A set NewSet builds, outside a
 // load, has none.
 func (s *Set) ProxyRules() proxyrules.Rules { return s.rules }
+
+// Kinds is the kinds the profiles file declares, in the file's order (Profiles.Kinds), which GET
+// /v1/settings lists: the kinds a secret's proxy tag or a profile's proxy string may name. It holds
+// neither the kind a file that declares none serves each transitional proxy block behind
+// (readsBlocks) nor a dpop block's inline rule, which ProxyRules holds beside them, so it is empty
+// for a set of a file that declares no kind. It is built once with the set, as ProxyRules is, so a
+// set of a file that holds kinds and no profile, which the profiles' apply answers as it was, names
+// them too; a set NewSet builds, outside a load, has none. The answer is the set's own and is
+// never changed.
+func (s *Set) Kinds() []proxyrules.Kind { return s.kinds }
 
 // ValueVersion is the version of the type secret name's value as s lists it, and "" for a name s
 // lists no type secret's value for: what a mint the decoder refuses hands Current.RefuseValue, so
@@ -967,11 +982,12 @@ type Pending struct {
 }
 
 // setOf is NewSet(secrets) carrying refused, pending and versions, which NewSet's Version leaves
-// out, and the proxy rules of profiles' kinds over the secrets it serves (Profiles.proxyRules).
+// out, the proxy rules of profiles' kinds over the secrets it serves (Profiles.proxyRules), and
+// the kinds the profiles file declares (Profiles.Kinds).
 func setOf(profiles Profiles, secrets map[string]Secret, refused map[string]Refusal, pending map[string]Pending, versions map[string]string) *Set {
 	set := NewSet(secrets)
 	set.Refused, set.Pending, set.versions = refused, pending, versions
-	set.rules = profiles.proxyRules(secrets)
+	set.rules, set.kinds = profiles.proxyRules(secrets), profiles.Kinds()
 	return set
 }
 

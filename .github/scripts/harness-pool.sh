@@ -128,9 +128,7 @@ if ! [[ $seconds_per_minute =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::harness-pool: HARNESS_POOL_SECONDS_PER_MINUTE is '$seconds_per_minute', not a positive whole number" >&2
   exit 2
 fi
-# How often the harness next in line for a slot, and the wait, look again. Not part of any verdict.
 poll=${HARNESS_POOL_POLL:-0.5}
-# The stamper the recorder starts beside each harness, on the harness's log (header above).
 line_times=${HARNESS_POOL_LINE_TIMES:-$(dirname "${BASH_SOURCE[0]}")/harness_line_times.py}
 
 # proc_start <pid>: sets `pstart` to the process's start time (field 22 of /proc/<pid>/stat), or
@@ -532,8 +530,6 @@ wait_all() {
         continue
       fi
       if [[ -e $base.ended ]]; then
-        # Its harness has ended and its recorder was draining the stamper (drain_stamper) when
-        # the wait was stopped: the harness ran for a known time, and its status is not written.
         read -r ended_at 2> /dev/null < "$base.ended" || ended_at=""
         wall=$(awk -v a="$(< "$base.started")" -v b="$ended_at" 'BEGIN { if (b == "") print "?"; else printf "%.1f", b - a }')
         echo "::group::$name: ended after $wall s, and its status was not yet written when the wait was stopped; its log"

@@ -19,14 +19,14 @@ type fixIssue struct {
 	runningFix int
 }
 
-func (i *fixIssue) holds(_ context.Context, _ string, queuedFor phase.Phase, generation uint64, fix int) (bool, error) {
-	if generation != 0 && generation != i.generation {
+func (i *fixIssue) holds(_ context.Context, _ Claim, d Delivery) (bool, error) {
+	if d.Generation != 0 && d.Generation != i.generation {
 		return false, nil
 	}
-	if fix > 0 {
-		return fix == i.runningFix, nil
+	if d.Fix > 0 {
+		return d.Fix == i.runningFix, nil
 	}
-	return i.phase == queuedFor, nil
+	return i.phase == d.Phase, nil
 }
 
 // heldShut is a ready claim of an issue in reviewing on run 5 whose fix 1 runs, with its connection

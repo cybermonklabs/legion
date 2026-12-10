@@ -291,7 +291,7 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	engine.cfg.Project = req.Project
 	engine.cfg.Steps = config.Gates{}.Steps()
 	engine.cfg.Repositories = fixedRepositories{served: map[string]string{req.Repository: req.DefaultBranch}}
-	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository) string { return req.Workspace }
+	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository, claim.Role) string { return req.Workspace }
 
 	for i, issue := range req.Issues {
 		at := phase.Admitted
@@ -474,9 +474,13 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 			w.t.Fatalf("record the reviewer's session: %v", err)
 		}
 	}
-	w.apply(fmt.Sprintf("rig-step-%d", position), intake.HandoffComplete{Issue: subject.Key, Role: role, Claim: w.token(subject.Key, role),
+	completion := intake.HandoffComplete{Issue: subject.Key, Role: role, Claim: w.token(subject.Key, role),
 		Generation: subject.Generation, Summary: fmt.Sprintf("Step %d (%s) is done: see its handoff record.", position, role),
-		Commit: step.Commit, HandoffRecord: step.HandoffRecord, HandoffVersion: step.HandoffVersion})
+		Commit: step.Commit, HandoffRecord: step.HandoffRecord, HandoffVersion: step.HandoffVersion}
+	if role == claim.RoleTester {
+		completion.StatesSerial = new(int64(0))
+	}
+	w.apply(fmt.Sprintf("rig-step-%d", position), completion)
 	if reviewed {
 		pr := w.req.PullRequest
 		w.apply(fmt.Sprintf("rig-review-%d", position), intake.PullRequestReview{Repo: w.req.Repository, Number: pr.Number, ID: int64(position),

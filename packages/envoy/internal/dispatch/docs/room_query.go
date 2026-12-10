@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Room queries are how one envoy-dispatch process asks every other one about a document room and
@@ -44,7 +45,7 @@ import (
 // the asker reads the store knowing it holds them. A "share" is answered at once, appending
 // nothing, with "updates": the merge of the member's unstored updates, the one whose append is
 // under way included, since an update stays listed until its append has returned
-// (StoreUpdateContext). One over roomShareLimit answers "too_large" and no updates. A share's
+// (StoreUpdateStored). One over roomShareLimit answers "too_large" and no updates. A share's
 // answer carries "actors" as well, the distinct actors connected to the member's room, which is
 // what names a lost write's participants (lostedit.go); a holds or a flush answer carries none,
 // since no asker of those reads them. An answer whose notification would pass
@@ -67,8 +68,6 @@ const (
 )
 
 const (
-	// roomQueryWait is the longest an asker waits for the other members' answers, and a member's
-	// flush for its room's appends to answer one (roomQueries.answerWait).
 	roomQueryWait = 500 * time.Millisecond
 	// roomShareLimit bounds the updates one member shares (bytes of the merged Yjs update, before
 	// base64): more is answered too_large, and the asker judges without them. It is about twelve
@@ -80,7 +79,6 @@ const (
 	roomFlushPoll = 2 * time.Millisecond
 )
 
-// roomQuery is one documentQueryChannel notification (see the wire format above).
 type roomQuery struct {
 	ID     string `json:"id"`
 	Sender string `json:"s"`
@@ -88,8 +86,6 @@ type roomQuery struct {
 	Kind   string `json:"kind"`
 }
 
-// roomAnswerPart is one documentAnswerChannel notification: a member's answer, or one part of it
-// (see the wire format above).
 type roomAnswerPart struct {
 	ID       string        `json:"id"`
 	Process  string        `json:"p"`
@@ -101,7 +97,6 @@ type roomAnswerPart struct {
 	Last     bool          `json:"last"`
 }
 
-// roomAnswer is one member's whole answer, its parts put back together.
 type roomAnswer struct {
 	process  string
 	holds    bool
@@ -110,9 +105,6 @@ type roomAnswer struct {
 	tooLarge bool
 }
 
-// roomQueries is a process's side of the room queries: the queries it is waiting on answers to,
-// and what answers the other processes' queries (query, answer: room sync's query and answer
-// lanes call them, roomSync.handlers).
 type roomQueries struct {
 	service *Service
 	// wait is answerWait's bound, roomQueryWait where it is zero, as it is in production. A test
@@ -127,8 +119,6 @@ type roomQueries struct {
 	pending  map[string]*pendingRoomQuery
 }
 
-// answerWait is how long this process's queries wait for the other members' answers, and how
-// long a flush it answers waits for its room's appends.
 func (r *roomQueries) answerWait() time.Duration {
 	if r.waitEach != nil {
 		return r.waitEach()
@@ -136,17 +126,12 @@ func (r *roomQueries) answerWait() time.Duration {
 	return cmp.Or(r.wait, roomQueryWait)
 }
 
-// pendingRoomQuery is one query of this process's waiting on answers: the parts of each member's
-// answer received so far, keyed by member, until that answer is whole and moves to answers. done
-// is closed once no member is waited on.
 type pendingRoomQuery struct {
 	waiting map[string]*roomAnswerParts
 	answers []roomAnswer
 	done    chan struct{}
 }
 
-// roomAnswerParts is one member's answer as its parts arrive; last is the number of its last
-// part, -1 until that part has arrived.
 type roomAnswerParts struct {
 	parts map[int]roomAnswerPart
 	last  int
@@ -173,9 +158,7 @@ const roomQueryMembersStatement = `
 	             and objid = (hashtext($1)::bigint & 4294967295)::oid)
 	` + roomSyncMembership
 
-// readRoomQueryMembers is the members, by process id, through q, and whether q's connection holds
-// room's advisory lock, which it reads only when checkLock is set.
-func readRoomQueryMembers(ctx context.Context, q Queryer, room string, checkLock bool) (members []string, locked bool, err error) {
+func readRoomQueryMembers(ctx context.Context, q store.Queryer, room string, checkLock bool) (members []string, locked bool, err error) {
 	var names []string
 	if err := q.QueryRow(ctx, roomQueryMembersStatement, room, checkLock).Scan(&names, &locked); err != nil {
 		return nil, false, fmt.Errorf("read the room-sync members: %w", err)
@@ -187,7 +170,7 @@ func readRoomQueryMembers(ctx context.Context, q Queryer, room string, checkLock
 // answers that arrive within answerWait on the service's clock. asked says whether any other
 // member was there to ask. It is askMembers without the members it read and those that did not
 // answer.
-func (r *roomQueries) ask(ctx context.Context, q Queryer, room, kind string) (answers []roomAnswer, asked bool, err error) {
+func (r *roomQueries) ask(ctx context.Context, q store.Queryer, room, kind string) (answers []roomAnswer, asked bool, err error) {
 	answers, members, _, err := r.askMembers(ctx, q, room, kind)
 	self := r.service.processID
 	return answers, slices.ContainsFunc(members, func(member string) bool { return member != self }), err
@@ -205,7 +188,7 @@ func (r *roomQueries) ask(ctx context.Context, q Queryer, room, kind string) (an
 // waits for that lock, so no member could answer before the wait ran out. A caller that asks for a
 // flush holding it is a mistake in this package's lock order (see joinLiveWrite), logged at ERROR,
 // and the flush is skipped.
-func (r *roomQueries) askMembers(ctx context.Context, q Queryer, room, kind string) (answers []roomAnswer, members, unanswered []string, err error) {
+func (r *roomQueries) askMembers(ctx context.Context, q store.Queryer, room, kind string) (answers []roomAnswer, members, unanswered []string, err error) {
 	self := r.service.processID
 	members, locked, err := readRoomQueryMembers(ctx, q, room, kind == roomQueryFlush)
 	if err != nil {
@@ -316,8 +299,6 @@ func (r *roomQueries) answer(_ context.Context, payload string) {
 	}
 }
 
-// assemble puts a member's answer back together from parts 0 through last, every one of which has
-// arrived.
 func (p *roomAnswerParts) assemble() (roomAnswer, error) {
 	answer := roomAnswer{}
 	var updates strings.Builder
@@ -495,7 +476,6 @@ func roomAnswerPayloads(logger *slog.Logger, answer roomAnswerPart, actors []mod
 	return payloads, nil
 }
 
-// connectedActors is the distinct actors connected to room on this process.
 func (s *Service) connectedActors(room string) []model.Actor {
 	state := s.lockExistingState(room)
 	if state == nil {
@@ -536,7 +516,7 @@ func (s *Service) unstoredShare(room string, live *crdt.Doc) ([]byte, error) {
 }
 
 // awaitStored returns once none of classes is among instance's unstored updates any more: each
-// was appended, or dropped with a room that failed (StoreUpdateContext). It looks every
+// was appended, or dropped with a room that failed (StoreUpdateStored). It looks every
 // roomFlushPoll until ctx ends.
 func awaitStored(ctx context.Context, instance *roomInstance, classes []*queuedClass) error {
 	if instance == nil || len(classes) == 0 {

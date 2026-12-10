@@ -33,18 +33,13 @@ import { NAMED_BEFORE_GUARD_MS, untilTheGuard } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 export interface WaitSite {
-  /** Its file, relative to the repository's root. */
   readonly file: string
   readonly line: number
   readonly kind: string
-  /** The site's first line, trimmed. */
   readonly text: string
-  /** The bound its call's own option carries, or undefined where it carries none traced. */
   readonly boundedBy: "timeout" | "signal" | undefined
 }
 
-/** The modules `entry` reaches through its non-type imports, inside `root` and outside every
- *  `node_modules` directory, `entry` first. */
 export function reachedModules(entry: string, root: string): string[] {
   const transpiler = new Bun.Transpiler({ loader: "ts" })
   const realRoot = realpathSync(root)
@@ -68,11 +63,9 @@ export function reachedModules(entry: string, root: string): string[] {
   return seen
 }
 
-/** The modules whose functions are waits: a `require` or `import()` of one is a site. */
 const WAIT_MODULES =
   /^(node:)?(child_process|http|https|net|tls|dgram|dns|dns\/promises|worker_threads)$/
 
-/** The kind of wait a declaration's qualified name is, or undefined where it is none. */
 function waitKind(qualified: string, inLibrary: boolean): string | undefined {
   const name = qualified.replaceAll('"', "")
   if (/^bun\.(spawn|spawnSync)$/.test(name)) return name.replace(/^bun/, "Bun")
@@ -137,7 +130,6 @@ function scanWaitSites(
   }
   const declarationOf = (call: ts.CallLikeExpression): ts.Declaration | undefined =>
     checker.getResolvedSignature(call)?.getDeclaration() ?? undefined
-  /** The qualified name of `declaration`, or of the nearest named node above it. */
   const qualifiedName = (declaration: ts.Node): string => {
     for (let node: ts.Node | undefined = declaration; node !== undefined; node = node.parent) {
       // getNameOfDeclaration reads any node: one that declares no name answers undefined.
@@ -160,8 +152,6 @@ function scanWaitSites(
     }
     visit(source)
   }
-  /** The calls of `owner`, a function of this repository, or undefined where it is also used as a
-   *  value (`[…].map(fn)`, a callback), whose callers the scan cannot list. */
   const callsOfCache = new Map<ts.Node, ts.CallExpression[] | undefined>()
   const callsOf = (owner: ts.SignatureDeclaration): ts.CallExpression[] | undefined => {
     if (callsOfCache.has(owner)) return callsOfCache.get(owner)
@@ -227,7 +217,6 @@ function scanWaitSites(
     return declaration.initializer
   }
 
-  /** The positive number `expression` is, through literals, constants and arithmetic. */
   const traceNumber = (expression: ts.Expression, depth = 0): number | undefined => {
     const node = unwrap(expression)
     if (depth > 12) return undefined
@@ -246,7 +235,6 @@ function scanWaitSites(
     return undefined
   }
 
-  /** Arguments a parameter is bound to while a function's return values are traced for one call. */
   type Bindings = ReadonlyMap<
     ts.Symbol,
     { readonly argument: ts.Expression; readonly bindings: Bindings }
@@ -260,7 +248,6 @@ function scanWaitSites(
     return (symbol?.declarations ?? []).length > 0 && (symbol?.declarations ?? []).every(inLibrary)
   }
   const onPath = new Set<ts.Node>()
-  /** Whether `expression` is a signal that aborts at an `AbortSignal.timeout`. */
   const traceSignal = (expression: ts.Expression, bindings: Bindings, depth = 0): boolean => {
     const node = unwrap(expression)
     if (depth > 16 || onPath.has(node)) return false
@@ -288,7 +275,6 @@ function scanWaitSites(
           return node.arguments[0] !== undefined && (ms === undefined || ms <= maxBoundMs)
         }
         if (callee.name.text !== "any") return false
-        // The list `any` is given: an array literal, or a constant holding one or a `.filter` of one.
         let list = node.arguments[0] === undefined ? undefined : unwrap(node.arguments[0])
         if (list !== undefined && ts.isIdentifier(list)) {
           const initializer = constInitializer(resolvedSymbol(list))
@@ -495,9 +481,6 @@ function scanWaitSites(
     return signal !== undefined && traceSignal(signal, none) ? "signal" : undefined
   }
 
-  /** The declaration a call reaches when its type was cast away (`(Bun as any).spawnSync`), or
-   *  held in a variable first (`const run = (Bun as any)["spawnSync"]`): the property, read on the
-   *  type of the object before the cast. */
   const throughCasts = (callee: ts.Expression, depth: number): ts.Declaration | undefined => {
     const node = unwrap(callee)
     if (depth > 8) return undefined
@@ -534,8 +517,6 @@ function scanWaitSites(
     const property = checker.getTypeAtLocation(object).getProperty(name)
     return property?.valueDeclaration ?? property?.declarations?.[0]
   }
-  /** A call no declaration explains, through an `any` the scan cannot see behind, whose name is a
-   *  wait's: a site, unbounded. */
   const WAIT_NAMES =
     /^(spawn|spawnSync|exec|execSync|execFile|execFileSync|fork|fetch|request|connect|createConnection|\$)$/
   const unresolvedWait = (callee: ts.Expression): string | undefined => {
@@ -550,7 +531,6 @@ function scanWaitSites(
     return name !== undefined && WAIT_NAMES.test(name) ? `unresolved ${name}` : undefined
   }
 
-  /** Whether `node` is in a type, or names what an import, export or declaration binds. */
   const inTypeOrDeclaration = (node: ts.Node): boolean => {
     for (let at: ts.Node | undefined = node.parent; at !== undefined; at = at.parent) {
       if (ts.isTypeNode(at) || ts.isImportDeclaration(at) || ts.isExportDeclaration(at)) return true
@@ -574,8 +554,6 @@ function scanWaitSites(
     const file = relative(realRoot, realpathSync(source.fileName))
     const site = (node: ts.Node, kind: string, boundedBy: WaitSite["boundedBy"]): void => {
       const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1
-      // The whole call with its line breaks folded, so a call laid out over lines reads as it
-      // would on one: no break after an opening bracket or before a closing one, one space else.
       const text = node
         .getText(source)
         .replace(/([([])\s*\n\s*/g, "$1")
@@ -735,7 +713,6 @@ export async function waitSites(
   return JSON.parse(stdout)
 }
 
-// Run as a program by `waitSites`: the scan of what stdin names, written to stdout as JSON.
 if (import.meta.main) {
   const { modules, root, tsconfig, maxBoundMs } = JSON.parse(await Bun.stdin.text())
   await Bun.write(Bun.stdout, JSON.stringify(scanWaitSites(modules, root, tsconfig, maxBoundMs)))

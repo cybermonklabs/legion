@@ -3,12 +3,10 @@ package api
 // v2_projects.go is the projects, architecture, repositories, priorities and deployment settings
 // of /api/v2 (R1 of dispatch://INFRA-4071/spec): the projects and the patch of one, which takes
 // the default assignee, the gated steps, the default repository and the proven-sessions setting
-// that PUTs and a DELETE of /api/v1 wrote (the route map's J16, and #4725's setting); a
-// project's architecture, its sources and the sync route the syncs of /api/v1 become
-// (J15); the finished issues with their plans and ratings, a row #4488 added; the related-item
-// search; the near-copy gate's records, in the envelope (rows #4103 added); the read-only
-// repository mappings the last release left and the App's
-// installation on one repository; the priorities and the acts of one (J29); the deployment
+// that PUTs and a DELETE of /api/v1 wrote (the route map's J16); a project's architecture, its
+// sources and the sync route the syncs of /api/v1 become (J15); the finished issues with their
+// plans and ratings; the related-item search; the near-copy gate's records, in the envelope; the
+// App's installation on one repository; the priorities and the acts of one (J29); the deployment
 // settings (J19); and the counts of the related-item checks (J30). The app-installation
 // read's {owner}/{repo} keeps the answer /api/v1 gives it (R7).
 
@@ -27,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -53,9 +52,9 @@ var (
 
 // projectDefaultAssigneeText is what the routes that read or write a project's default assignee
 // say of it.
-const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created with no " +
-	"assignee, by nobody, under no parent or under a parent with nobody on it, goes to, and who a question on an issue " +
-	"nobody holds reaches"
+const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created without " +
+	"unassigned=true or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to, " +
+	"and who a question without an explicit recipient on an unassigned issue reaches"
 
 // architectureSourceText is what the routes answering architecture sources say of the row.
 const architectureSourceText = "components how many components the project holds from it"
@@ -96,18 +95,21 @@ type projectV2 struct {
 	DefaultRepository *string `json:"default_repository,omitempty"`
 	// ProvenSessions is model.Project's ProvenSessions: the project's proven-sessions setting,
 	// which PATCH /api/v2/projects/{key} writes.
-	ProvenSessions  bool      `json:"proven_sessions"`
+	ProvenSessions bool `json:"proven_sessions"`
+	// RankOrder is model.Project's read-only delivery-rank setting.
+	RankOrder       string    `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
 	CreatedAt       time.Time `json:"created_at"`
 	DefaultAssignee *string   `json:"default_assignee,omitempty"`
 }
 
 // projectV2Query reads the projects GET /api/v2/projects pages through, by key, each with its open
 // asks counted as GET /api/v1/projects counts them (projectOpenAsksJoin), its default repository,
-// its proven-sessions setting and its default assignee: every project, or the one $1 names, $2 of
-// them from $3.
+// its proven-sessions and delivery-rank settings and its default assignee: every project, or
+// the one $1 names, $2 of them from $3.
 const projectV2Query = `
-		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee
-		from projects p` + projectOpenAsksJoin + `
+		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
+			p.created_at, p.default_assignee, ` + deliveryrank.SettingColumn + `
+		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + `
 		where $1::text is null or p.key = $1
 		order by p.key
 		limit $2 offset $3`
@@ -122,9 +124,14 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
 		var project projectV2
 		var assignee string
-		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee); err != nil {
+		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps,
+			&project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee, &project.RankOrder); err != nil {
 			return projectV2{}, err
 		}
+		// A stored list may hold the retired `decisions` step until the decisions step rewrites
+		// it, as GET /api/v1/projects reads it (scanListedProject).
+		// kept for one release: check-narrowings
+		project.GatedSteps = gatedStepsWithout(project.GatedSteps)
 		if withDefault {
 			project.DefaultAssignee = &assignee
 		}
@@ -165,7 +172,7 @@ func (s *server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, projectV2{
 		Key: created.Key, Name: created.Name, OpenAsks: created.OpenAsks, GatedSteps: created.GatedSteps,
 		DefaultRepository: created.DefaultRepo, ProvenSessions: created.ProvenSessions, CreatedAt: created.CreatedAt,
-		DefaultAssignee: &created.DefaultAssignee,
+		RankOrder: created.RankOrder, DefaultAssignee: &created.DefaultAssignee,
 	})
 }
 
@@ -179,6 +186,7 @@ type patchProjectV2Input struct {
 	DefaultAssignee *string `json:"default_assignee"`
 	// GatedSteps is the design-gate steps the deployment that serves the project gates, in the
 	// order it gates them, [] for none.
+	// kept for one release: steps-write-admits
 	GatedSteps *[]string `json:"gated_steps" enum:"decisions,criteria,spec"`
 	// DefaultRepository is the repository an issue of the project resolves to when neither the
 	// issue nor an issue above it names one: "owner/name" sets it and null clears it. It is held as
@@ -341,16 +349,22 @@ func (s *server) getArchitectureTreeV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // projectPlansV2Query is GET /api/v2/projects/{key}/plans's query: one page of the finished
-// issues, their close within [from, to), each bound optional.
+// issues, their close within [from, to), each bound optional, and with planned_or_rated=true only
+// those with a plan or at least one rating, as /api/v1's ?planned_or_rated=true keeps them.
 type projectPlansV2Query struct {
 	pageQuery
 	From *time.Time `query:"from"`
 	To   *time.Time `query:"to"`
+	// PlannedOrRated, true, lists only an issue with a plan or at least one rating, which the
+	// page's total then counts.
+	PlannedOrRated bool `query:"planned_or_rated"`
 }
 
 // listProjectPlansV2 answers GET /api/v2/projects/{key}/plans: one page of the finished issues GET
 // /api/v1/projects/{key}/plans lists (projectFinishedIssues), newest close first, the project held
-// to exist first and its close within from and to, which /api/v1 names since and until.
+// to exist first, its close within from and to, which /api/v1 names since and until, and only
+// those with a plan or a rating with planned_or_rated=true. The page is its limit and offset, so
+// the read takes no limit of /api/v1's and answers none of its counts but the page's total.
 func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -364,12 +378,12 @@ func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	finished, err := projectFinishedIssues(r.Context(), s.deps.Store.Pool, key, workflowstore.Window{Since: query.From, Until: query.To})
+	finished, err := projectFinishedIssues(r.Context(), s.deps.Store.Pool, key, workflowstore.Window{Since: query.From, Until: query.To}, workflowstore.PlansFilter{PlannedOrRated: query.PlannedOrRated})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(finished, query.pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(finished.Issues, query.pageQuery))
 }
 
 // architectureSourcesV2Query is GET /api/v2/projects/{key}/architecture-sources's query: one page.
@@ -626,57 +640,6 @@ func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, check)
-}
-
-// repositoriesV2Query is GET /api/v2/repositories's query.
-type repositoriesV2Query struct {
-	pageQuery
-	// Project keeps the mappings of these projects; none is every project.
-	Project []string `query:"project"`
-}
-
-// The reads of GET /api/v2/repositories: one page of the mappings of the projects $1 names, or
-// of every project where it is null, by repository, $2 of them from $3, and how many there are.
-const (
-	repositoriesV2PageQuery = `
-		select ` + repoProjectColumns + `
-		from repo_projects
-		where $1::text[] is null or project = any($1)
-		order by repo
-		limit $2 offset $3`
-	repositoriesV2CountQuery = `
-		select count(*) from repo_projects where $1::text[] is null or project = any($1)`
-)
-
-// listRepositoriesV2 answers GET /api/v2/repositories: one page of the mappings GET
-// /api/v1/settings/repo-projects lists, of the projects project= names (the route map's J18).
-func (s *server) listRepositoriesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	query := v2Query[repositoriesV2Query](r)
-	var projects []string
-	for _, project := range query.Project {
-		if named := strings.TrimSpace(project); named != "" {
-			projects = append(projects, named)
-		}
-	}
-	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), repositoriesV2CountQuery, projects).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), repositoriesV2PageQuery, projects, query.Limit, query.Offset)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	mappings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.RepoProject, error) { return scanRepoProject(row) })
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, newPage(mappings, total, query.pageQuery))
 }
 
 // prioritiesV2Query is GET /api/v2/priorities's query.

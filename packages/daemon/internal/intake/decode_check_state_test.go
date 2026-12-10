@@ -4,6 +4,7 @@ package intake
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -79,10 +80,14 @@ func withPayloadField(t *testing.T, payload json.RawMessage, field string, value
 // A check.state_changed event decodes to one DispatchCheckState, from the live consumer's decoder
 // and from DecodeDispatchEvent alike: each field of the payload the workflow reads, and the event's
 // place in the issue's event log. Both forms of the shared fixture decode, the set form with no
-// check and no state. An event of another project's issue is no fact. A payload the workflow
-// cannot read is an error, so the consumer terminates it as poison rather than passing it over in
-// silence: a payload with no serial, or a serial below 1, is one, since the tester's move counts
-// each serial toward its fence. The payload's pull requests and check version are not read.
+// check and no state. An event of another project's issue is no fact. A CI case outside contracts'
+// closed list that is a word of the list's form is one a later contract added, kept as Dispatch
+// wrote it and named unread. If the payload names another issue or has no serial from 1 up, the
+// consumer terminates it as poison. When only the rest is unreadable, both decoders return the
+// identity and its unread reason, with no set or state, so the serial can count toward the
+// tester's fence. A state word of the contract's form outside the three is
+// ErrUnknownCheckStateWord only when the rest reads, so the boot's catch-up reads it again at
+// each boot. The payload's pull requests and check version are not read.
 func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	t.Parallel()
 	fixture := readCheckStateChangedFixture(t)
@@ -113,7 +118,7 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		t.Run(tc.form, func(t *testing.T) {
 			event := checkStateEvent(t, fixture, tc.key, tc.seq, tc.payload)
 			subject := "notifications.dispatch.issue.ACME." + tc.key + "." + fixture.Type
-			live, err := decodeMessage(subject, "ACME", nil, envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)))
+			live, err := decodeMessage(subject, "ACME", nil, nil, envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
 			if err != nil || !reflect.DeepEqual(live.Fact, tc.want) || len(live.Unread) != 0 {
 				t.Fatalf("the live consumer decoded %s to %#v, unread %q, %v; want %#v and nothing unread", tc.form, live.Fact, live.Unread, err, tc.want)
 			}
@@ -121,7 +126,7 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(caught, tc.want) || len(unread) != 0 {
 				t.Fatalf("DecodeDispatchEvent decoded %s to %#v, unread %q, %v; want %#v and nothing unread", tc.form, caught, unread, err, tc.want)
 			}
-			other, err := decodeMessage(subject, "LEGION", nil, envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)))
+			other, err := decodeMessage(subject, "LEGION", nil, nil, envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
 			if err != nil || other.Fact != nil {
 				t.Fatalf("a LEGION daemon's consumer decoded ACME's %s to %#v, %v; want no fact", tc.form, other.Fact, err)
 			}
@@ -131,7 +136,26 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		})
 	}
 
-	for _, poison := range []struct {
+	t.Run("a CI case a later contract adds", func(t *testing.T) {
+		const laterCase = "a_case_no_dispatch_writes"
+		payload := withPayloadField(t, withPayloadField(t, fixture.CheckForm, "ci_case", laterCase), "reason", "no_result")
+		want := DispatchCheckState{Key: "ACME-1", Mark: record.EventMark{Seq: 45, At: checkStateEventAt}, Repo: "acme/widgets",
+			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1", "k2"},
+			Check: "k1", State: "no", Reason: "no_result", Roles: []string{}, CICase: laterCase, Serial: 1}
+		event := checkStateEvent(t, fixture, "ACME-1", 45, payload)
+		named := func(unread []string) bool { return len(unread) == 1 && strings.Contains(unread[0], laterCase) }
+		live, err := decodeMessage("notifications.dispatch.issue.ACME.ACME-1."+fixture.Type, "ACME", nil, nil,
+			envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
+		if err != nil || !reflect.DeepEqual(live.Fact, want) || !named(live.Unread) {
+			t.Fatalf("the live consumer decoded the later case to %#v, unread %q, %v; want %#v with the case named unread", live.Fact, live.Unread, err, want)
+		}
+		caught, unread, err := DecodeDispatchEvent("ACME", "ACME-1", event)
+		if err != nil || !reflect.DeepEqual(caught, want) || !named(unread) {
+			t.Fatalf("DecodeDispatchEvent decoded the later case to %#v, unread %q, %v; want %#v with the case named unread", caught, unread, err, want)
+		}
+	})
+
+	for _, tc := range []struct {
 		shape   string
 		payload json.RawMessage
 		names   string
@@ -140,26 +164,64 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		{"a head in capitals", withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("A", 40)), "head"},
 		{"no repo", withPayloadField(t, fixture.CheckForm, "repo", nil), "repo"},
 		{"an empty repo", withPayloadField(t, fixture.CheckForm, "repo", ""), "repo"},
-		{"a state outside the three words", withPayloadField(t, fixture.CheckForm, "state", "pass"), `state "pass"`},
+		{"a repo that is no string", withPayloadField(t, fixture.CheckForm, "repo", 3), "repo"},
+		{"a state that is no word", withPayloadField(t, fixture.CheckForm, "state", "Pass!"), `state "Pass!"`},
+		{"a state that is no string", withPayloadField(t, fixture.CheckForm, "state", true), "state"},
 		{"a check with no state", withPayloadField(t, fixture.CheckForm, "state", nil), "state"},
 		{"a state of no check", withPayloadField(t, fixture.SetForm, "state", "yes"), "state"},
-		{"another issue's payload", withPayloadField(t, fixture.CheckForm, "issue", "ACME-9"), "ACME-9"},
-		{"no serial", withPayloadField(t, fixture.CheckForm, "serial", nil), "serial"},
-		{"serial 0", withPayloadField(t, fixture.CheckForm, "serial", 0), "serial 0"},
-		{"a negative serial", withPayloadField(t, fixture.CheckForm, "serial", -3), "serial -3"},
-		// The case is one of contracts' closed list (github.com/sjawhar/envoy/cicase), the list the
-		// event's schema accepts; a case outside it says nothing the workflow can keep.
-		{"a CI case outside the list", withPayloadField(t, fixture.CheckForm, "ci_case", "a_case_no_dispatch_writes"), "ci_case"},
+		{"a CI case that is no word", withPayloadField(t, fixture.CheckForm, "ci_case", "Not a case"), "ci_case"},
+		{"a later state word with no repo", withPayloadField(t, withPayloadField(t, fixture.CheckForm, "state", "pass"), "repo", nil), "repo"},
+	} {
+		t.Run(tc.shape, func(t *testing.T) {
+			// The unreadable fact must carry the serial from the payload, not a default.
+			payload := withPayloadField(t, withPayloadField(t, tc.payload, "issue", "ACME-1"), "serial", 7)
+			event := checkStateEvent(t, fixture, "ACME-1", 46, payload)
+			check := func(decoder string, fact Fact, unread []string, err error) {
+				t.Helper()
+				got, ok := fact.(DispatchCheckState)
+				want := DispatchCheckState{Key: "ACME-1", Mark: record.EventMark{Seq: 46, At: checkStateEventAt}, Serial: 7, Unreadable: got.Unreadable}
+				if err != nil || !ok || !reflect.DeepEqual(got, want) || !strings.Contains(got.Unreadable, tc.names) ||
+					len(unread) != 1 || unread[0] != got.Unreadable {
+					t.Fatalf("%s decoded %s to %#v, unread %q, %v; want only the identity and a reason naming %s in both the fact and unread",
+						decoder, tc.shape, fact, unread, err, tc.names)
+				}
+			}
+			live, err := decodeMessage("notifications.dispatch.issue.ACME.ACME-1."+fixture.Type, "ACME", nil, nil,
+				envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
+			check("the live consumer", live.Fact, live.Unread, err)
+			fact, unread, err := DecodeDispatchEvent("ACME", "ACME-1", event)
+			check("DecodeDispatchEvent", fact, unread, err)
+		})
+	}
+
+	for _, poison := range []struct {
+		shape   string
+		payload json.RawMessage
+		names   string
+		// later is whether the error is ErrUnknownCheckStateWord: a state a later contract added.
+		later bool
+	}{
+		{"a state word outside the three", withPayloadField(t, fixture.CheckForm, "state", "pass"), `state "pass"`, true},
+		{"another issue's payload", withPayloadField(t, fixture.CheckForm, "issue", "ACME-9"), "ACME-9", false},
+		{"no serial", withPayloadField(t, fixture.CheckForm, "serial", nil), "serial", false},
+		{"serial 0", withPayloadField(t, fixture.CheckForm, "serial", 0), "serial 0", false},
+		{"a negative serial", withPayloadField(t, fixture.CheckForm, "serial", -3), "serial -3", false},
+		{"a serial that is no integer", withPayloadField(t, fixture.CheckForm, "serial", "1"), "serial", false},
+		{"a repo and a serial of the wrong types", withPayloadField(t, withPayloadField(t, fixture.CheckForm, "repo", 3), "serial", "1"), "serial", false},
+		// The state's identity reads first: a later state word of another issue is that issue's
+		// error, never one the catch-up reads again.
+		{"a later state word of another issue", withPayloadField(t, withPayloadField(t, fixture.CheckForm, "state", "pass"), "issue", "ACME-9"), "ACME-9", false},
 	} {
 		t.Run(poison.shape, func(t *testing.T) {
 			event := checkStateEvent(t, fixture, "ACME-1", 43, poison.payload)
-			live, err := decodeMessage("notifications.dispatch.issue.ACME.ACME-1."+fixture.Type, "ACME", nil,
-				envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)))
-			if err == nil || live.Fact != nil || !strings.Contains(err.Error(), poison.names) {
-				t.Fatalf("the live consumer decoded %s to %#v, %v; want an error naming %s", poison.shape, live.Fact, err, poison.names)
+			live, err := decodeMessage("notifications.dispatch.issue.ACME.ACME-1."+fixture.Type, "ACME", nil, nil,
+				envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
+			if err == nil || live.Fact != nil || !strings.Contains(err.Error(), poison.names) || errors.Is(err, ErrUnknownCheckStateWord) != poison.later {
+				t.Fatalf("the live consumer decoded %s to %#v, %v; want an error naming %s, a later state word %t", poison.shape, live.Fact, err, poison.names, poison.later)
 			}
-			if fact, _, err := DecodeDispatchEvent("ACME", "ACME-1", event); err == nil || fact != nil || !strings.Contains(err.Error(), poison.names) {
-				t.Fatalf("DecodeDispatchEvent decoded %s to %#v, %v; want an error naming %s", poison.shape, fact, err, poison.names)
+			if fact, _, err := DecodeDispatchEvent("ACME", "ACME-1", event); err == nil || fact != nil || !strings.Contains(err.Error(), poison.names) ||
+				errors.Is(err, ErrUnknownCheckStateWord) != poison.later {
+				t.Fatalf("DecodeDispatchEvent decoded %s to %#v, %v; want an error naming %s, a later state word %t", poison.shape, fact, err, poison.names, poison.later)
 			}
 		})
 	}

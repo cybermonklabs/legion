@@ -374,10 +374,10 @@ func seedRelease(t *testing.T, pool *pgxpool.Pool, roles string, at time.Time) i
 // the difference the cases below turn on.
 func seedOpenResume(t *testing.T, pool *pgxpool.Pool, release int64, role claim.Role, kind string, at time.Time) {
 	t.Helper()
-	if _, err := pool.Exec(context.Background(), `insert into pod_resumes (release_id, project, issue, role, kind, at, seen_release)
-		values ($1, $2, 'LEGION-208', $3, $4, $5,
+	if _, err := pool.Exec(context.Background(), `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, seen_release)
+		values ($1, $2, 'LEGION-208', $3, $6, $4, $5,
 			coalesce((select max(id) from pod_releases where project = $2 and issue = 'LEGION-208'), 0))`,
-		release, wakeProjectToken(t), string(role), kind, at); err != nil {
+		release, wakeProjectToken(t), string(role), kind, at, string(wakeToken(t, role))); err != nil {
 		t.Fatalf("seed the open resume of the %s: %v", role, err)
 	}
 }
@@ -572,6 +572,19 @@ func TestAnAgentMessageForAnotherDaemonsSessionWakesNothing(t *testing.T) {
 	}
 }
 
+// A followed-topic wake stores the topic, not the session used to find the claim, and names
+// the topic in the woken role's task.
+func TestAFollowedTopicWakeNamesTheTopic(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	const topic = "notifications.team.review"
+	rig.apply("followed-topic", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-implementer", Topic: topic, At: wakeAt, Report: "report-followed"})
+	start := oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleImplementer, pods.WakeFollowedTopic, "a topic your session follows (`"+topic+"`)")
+	if start.WakeDetail != topic {
+		t.Fatalf("wake detail = %q, want the topic %q", start.WakeDetail, topic)
+	}
+}
+
 // R7: the listener's liveness report is recorded and wakes nothing.
 func TestAListenerReadyReportIsRecordedAndWakesNothing(t *testing.T) {
 	t.Parallel()
@@ -722,15 +735,15 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 	})
 }
 
-// R5: an architect gets no backstop. OpenRolesOf is the one statement of "the workers of the open
-// phase" — which roles a release arms a backstop for, which workers a CI settlement wakes, and
-// which live claims have a phase reminder armed in them — and it answers no architect for a phase
-// the architect works and no role for a phase no role works. Admitted and accepting are the two
-// the architect works (phase.RoleFor); a settlement of an issue in accepting wakes the architect
-// that owns its acceptance (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt). A
-// fix running beside the step adds the implementer, once, after the role of the phase, in a phase
-// no role works as well (a held issue's fix runs on); and a fix beside a phase the implementer
-// works names it once.
+// R5: an architect gets no backstop. OpenStepsOf is each running step of an issue that takes work,
+// read here of an issue at a phase with no plan rows, as the idle view reads it
+// (record.IssueStanding), and at step with the one plan row of its running step. Its roles
+// (OpenWorkers) are the one statement of "the workers of the open steps" — which roles a release
+// arms a backstop for, which workers a CI settlement wakes, and which live claim has a phase
+// reminder armed in it — and it answers none for a phase the architect works, none for a phase no
+// role works, and at step the role the plan names for the running step. Admitted and accepting
+// are the two the architect works (phase.RoleFor); a settlement of an issue in accepting wakes the
+// architect that owns its acceptance (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
 func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -738,6 +751,7 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 		p          phase.Phase
 		fixRunning bool
 		want       []claim.Role
+		step       claim.Role
 	}{
 		{name: "implementing", p: phase.Implementing, want: []claim.Role{claim.RoleImplementer}},
 		{name: "testing", p: phase.Testing, want: []claim.Role{claim.RoleTester}},
@@ -750,10 +764,20 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 		{name: "a fix beside a held issue", p: phase.Held, fixRunning: true, want: []claim.Role{claim.RoleImplementer}},
 		{name: "a fix beside the architect's accepting", p: phase.Accepting, fixRunning: true, want: []claim.Role{claim.RoleImplementer}},
 		{name: "a fix beside implementing names the implementer once", p: phase.Implementing, fixRunning: true, want: []claim.Role{claim.RoleImplementer}},
+		{name: "step is its running step's role", p: phase.Step, step: "checker", want: []claim.Role{"checker"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := OpenRolesOf(tc.p, tc.fixRunning); !slices.Equal(got, tc.want) {
-				t.Fatalf("OpenRolesOf(%s, %t) = %q, want %q", tc.p, tc.fixRunning, got, tc.want)
+			standing := pods.StepStanding{Phase: tc.p}
+			if tc.step != "" {
+				standing.Planned = true
+				standing.Running = []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 1, Role: string(tc.step), At: 1}}
+			}
+			if tc.fixRunning {
+				standing.RunningFix = 1
+			}
+			got := OpenWorkers(record.IssueStanding("LEGION-208", standing))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("the workers at %s, step role %q, fix %t = %q, want %q", tc.p, tc.step, tc.fixRunning, got, tc.want)
 			}
 		})
 	}
@@ -1087,6 +1111,56 @@ func TestAWakeOfARoleWhoseStartIsQueuedTakesNothing(t *testing.T) {
 				return strings.HasSuffix(token, implementer)
 			}); told != tc.told {
 				t.Fatalf("a role message to the implementer was queued = %t, want %t (role messages to %v)", told, tc.told, roleMessageTokens(t, rig.pool))
+			}
+		})
+	}
+}
+
+// A tree root's architect starts at the tree's run, which a next change of the root leaves behind
+// the root's own generation (record.Issue.GenerationOf). A cancelled release queued the
+// architect's start at that run, as the daemon's builder writes it (outbox.releaseResume), so a
+// role message for the architect takes nothing: the wake looks for the start at the run it serves
+// (wakeReleased, Pods.StartQueued), records no resume and queues no second start. The control is
+// the implementer, whose start serves the root's own generation.
+func TestAWakeOfARootsArchitectWhoseStartIsQueuedAtTheTreesRunTakesNothing(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			ctx := context.Background()
+			if _, err := rig.pool.Exec(ctx, `update issues set generation = $2 where key = $1`, "LEGION-208", wakeIssueGeneration+1); err != nil {
+				t.Fatalf("move the root's generation on: %v", err)
+			}
+			root := record.Issue{Key: "LEGION-208"}
+			var generation, treeGeneration int64
+			if err := rig.pool.QueryRow(ctx, `select tree, generation, tree_generation from issues where key = 'LEGION-208'`).Scan(
+				&root.Tree, &generation, &treeGeneration); err != nil {
+				t.Fatalf("read the root: %v", err)
+			}
+			root.Generation, root.TreeGeneration = uint64(generation), uint64(treeGeneration)
+			if root.Tree != "LEGION-208" || root.Generation != wakeIssueGeneration+1 || root.TreeGeneration != wakeIssueGeneration {
+				t.Fatalf("the root after its next change = %+v, want its own generation %d and its tree's run %d: the case's premise",
+					root, wakeIssueGeneration+1, wakeIssueGeneration)
+			}
+			resume, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
+				Role: role, Generation: root.GenerationOf("start", role)}, wakeAt)
+			if err != nil {
+				t.Fatalf("encode the cancel's resume: %v", err)
+			}
+			if _, err := rig.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+				values ($1, 'LEGION-208', $2, 0, now(), '', '')`, string(resume.Kind), string(resume.Payload)); err != nil {
+				t.Fatalf("queue the cancel's resume: %v", err)
+			}
+
+			token := wakeToken(t, role)
+			rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
+
+			if starts := wakeStarts(t, rig.pool); len(starts) != 1 || starts[0] != (wakeStart{Role: role}) {
+				t.Errorf("supervise start rows = %+v, want the cancel's one start of the %s: the wake queues no second one", starts, role)
+			}
+			if resumes := wakeResumes(t, rig.pool); len(resumes) != 0 {
+				t.Errorf("pod resumes = %v, want none: the pod never went away", resumes)
 			}
 		})
 	}

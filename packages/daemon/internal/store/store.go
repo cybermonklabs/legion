@@ -72,6 +72,8 @@ type Store struct {
 	// roleHoldersQueued is PublishRoleHolders' wake, read at each claim write. It is nil until the
 	// daemon turns the publication on, and while it is nil no claim write queues one.
 	roleHoldersQueued atomic.Pointer[func(issue string)]
+	// controllerPublish is nil unless the daemon can publish to Dispatch with its broker credential.
+	controllerPublish atomic.Pointer[controllerPublication]
 	// idleRecords is the record's half of the idle view (IdleRecords), which ReadIdleRecordsWith
 	// sets. It is nil until the daemon wires the idle release, and while it is nil the view reads
 	// none of it.
@@ -82,6 +84,11 @@ type Store struct {
 	// stateQueued is PublishState's switch, read at each claim write. It is nil until the daemon
 	// turns the state events on, and while it is nil no claim write queues one.
 	stateQueued atomic.Pointer[statePublication]
+	// workerClaim reads the claim that works a role's step, the one rule the cancel and the arm of
+	// a role's backstop read to act on the step's worker alone (WorkerClaimReader). It is nil until
+	// the daemon hands it in (ReadWorkerClaimWith), and while it is nil a role's worker reads as its
+	// own claim.
+	workerClaim atomic.Pointer[WorkerClaimReader]
 }
 
 // Open connects to dsn and waits for the server to answer, so a daemon that
@@ -101,10 +108,18 @@ type Store struct {
 // startup parameter is what the server ends up running with (measured on PostgreSQL 18.6,
 // 2026-11-12). A deployment that wants another value writes it as its own DSN key.
 func Open(ctx context.Context, dsn string) (*Store, error) {
+	return OpenTraced(ctx, dsn, nil)
+}
+
+// OpenTraced is Open with tracer on every connection of the store's pool (pgx's
+// ConnConfig.Tracer), nil for none: the store a test opens to see each statement its callers send,
+// and the daemon's own store, which opens with none.
+func OpenTraced(ctx context.Context, dsn string, tracer pgx.QueryTracer) (*Store, error) {
 	config, err := PoolConfig(dsn)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
 	}
+	config.ConnConfig.Tracer = tracer
 	if _, named := config.ConnConfig.RuntimeParams[idleBoundParam]; !named {
 		// Milliseconds with no unit, which is the unit this setting counts in: the one spelling
 		// the server reads the same whatever its own unit display is.
@@ -267,13 +282,32 @@ func (s *Store) Migrate(ctx context.Context) (int, error) {
 	return s.migrate(ctx, all)
 }
 
-// migrate is Migrate over a given set of migrations, so a test can take a
-// database through the same transactions, lock and version rows with a set it
-// crafts — a migration merged out of order, say — rather than only the set the
-// binary embeds.
+// migrate is Migrate over a given set of migrations, so a test can take a database through the
+// same read, transactions, lock and version rows with a set it crafts — a migration merged out of
+// order, say — rather than only the set the binary embeds.
+//
+// It reads every version schema_version records once, in one read-only transaction
+// (recordedVersions), and calls apply only for a migration that read does not show. A boot of a
+// database that records every migration therefore opens that one transaction and none for any
+// migration. An apply for each migration would spend a connection, a transaction, the lock and a
+// session reset on each of them, and under load that spends the boot's 30 s budget
+// (internal/daemon's bootTimeout) before the boot answers. The read is part of the boot, so a row
+// that an operator deleted by hand before the boot, as a migration's way back does to re-arm it
+// (20261111225552_phase_entry.up.sql), reads as missing, and its migration is applied.
+// A migration the read shows missing still goes through apply, which takes the lock and checks
+// the version inside its own transaction: when two daemons boot beside each other and both read a
+// migration as missing, the one that takes the lock second finds the version recorded, so no
+// migration is applied twice.
 func (s *Store) migrate(ctx context.Context, all []migrations.Migration) (int, error) {
+	recorded, err := ReadOnly(ctx, s.pool, "read schema_version", recordedVersions)
+	if err != nil {
+		return 0, err
+	}
 	applied := 0
 	for _, migration := range all {
+		if recorded[migration.Version] {
+			continue
+		}
 		ran, err := s.apply(ctx, migration)
 		if err != nil {
 			return applied, fmt.Errorf("apply migration %s: %w", migration.Name, err)
@@ -283,6 +317,31 @@ func (s *Store) migrate(ctx context.Context, all []migrations.Migration) (int, e
 		}
 	}
 	return applied, nil
+}
+
+// recordedVersions is every version schema_version records: the set migrate reads once, before
+// it applies anything. A database without the schema_version table records none: migration 1 is
+// what creates it. The cast holds the result at bigint whichever type the column has, as
+// schemaVersion's does, so a connection that read the versions before a timestamped migration
+// widened the column is not left with a cached plan whose result type changed.
+func recordedVersions(ctx context.Context, tx pgx.Tx) (map[int]bool, error) {
+	exists, err := schemaVersionExists(ctx, tx)
+	if err != nil || !exists {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, "select version::bigint from schema_version")
+	if err != nil {
+		return nil, fmt.Errorf("read schema_version: %w", err)
+	}
+	recorded := map[int]bool{}
+	var version int
+	if _, err := pgx.ForEachRow(rows, []any{&version}, func() error {
+		recorded[version] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read schema_version: %w", err)
+	}
+	return recorded, nil
 }
 
 // SchemaVersion is the highest migration version this database has recorded —
@@ -525,8 +584,15 @@ func releaseMigrationConn(ctx context.Context, conn *pgxpool.Conn, migration str
 	}
 	slog.Warn("legion: the session reset of a migration's connection failed, so the connection is closed and not returned to the pool",
 		"migration", migration, "error", err)
-	closeCtx, cancelClose := context.WithTimeout(context.WithoutCancel(ctx), sessionResetBound)
-	defer cancelClose()
+	closeHijacked(ctx, conn)
+}
+
+// closeHijacked removes conn from the pool (Hijack) and closes it, on a context that a cancelled
+// ctx does not cancel, bounded by sessionResetBound: the server ends the session the connection
+// held, and the connection never returns to the pool.
+func closeHijacked(ctx context.Context, conn *pgxpool.Conn) {
+	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionResetBound)
+	defer cancel()
 	_ = conn.Hijack().Close(closeCtx)
 }
 

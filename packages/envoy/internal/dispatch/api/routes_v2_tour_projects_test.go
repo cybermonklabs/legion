@@ -124,6 +124,14 @@ func projectsTourSteps() []tourStep {
 			Missing: projectMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/controller", Status: http.StatusOK,
+			Setup: onProject(nil, nil), Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear by a person", Status: http.StatusOK,
+			Setup: onProject(nil, map[string]any{"session": nil}), Missing: projectMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/architecture", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				project, _ := tour.architectureSource(t)
@@ -170,6 +178,25 @@ func projectsTourSteps() []tourStep {
 			Missing: projectMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.project(t)
+				returned := seedLegionIssue(t, tour.database, project, 1, "Returned issue holding a slot", "b", nil, "")
+				starting := seedLegionIssue(t, tour.database, project, 2, "Starting issue waiting for a slot", "a", nil, "")
+				return tourRequest{
+					Path: map[string]string{"key": project},
+					Body: deliveryRankRequest{
+						Returned: []string{returned},
+						Starting: []string{starting},
+						Holding:  []string{returned},
+						Waiting:  []string{starting},
+					},
+					As: alice,
+				}
+			},
+			Missing: projectMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Status: http.StatusOK,
 			Setup:   onProject(nil, map[string]any{"title": "Astrolabe calibration", "text": "The tour searches for its words."}),
 			Missing: projectMissing,
@@ -198,13 +225,6 @@ func projectsTourSteps() []tourStep {
 				return tourRequest{Path: map[string]string{"id": id}, As: alice}
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NearCopyCheckNotFound}},
-		},
-		{
-			Method: http.MethodGet, Pattern: "/repositories", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				project, _ := tour.repository(t)
-				return tourRequest{Query: url.Values{"project": {project, tour.project(t)}}, As: alice}
-			},
 		},
 		{
 			// GitHub answers 404 for a repository it does not show the App, which is {installed:
@@ -279,7 +299,7 @@ const tourInstallation = 77
 
 // architectureRepo tells the tour's GitHub to answer a repository of its own as one the App reads
 // with Contents: read and whose main branch exists, which is what a save of an architecture source
-// proves (checkArchitectureSource), answering it as owner/name. Its commits and its tree GitHub
+// proves (checkSourceAccess), answering it as owner/name. Its commits and its tree GitHub
 // does not answer, so a sync of it fails, and records the failure on its row.
 func (tour *routeTour) architectureRepo(t *testing.T) string {
 	t.Helper()

@@ -6,8 +6,10 @@
 # fragment of one, overlapping terms and a traced run included; several files a mask prints alike
 # counted one by one; the allowed hosts of the committed rules never excusing a term; an unset
 # list warning on a pull request's event and a review's and failing on the merge queue's, a
-# push's and a dispatched run's; and a pull request's text through check-pr-text.sh, a
-# stranger's login never printed.
+# push's and a dispatched run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the
+# committed rules on every event and refusing a list it was handed; a scan of another tree
+# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; and a pull request's text through
+# check-pr-text.sh, a stranger's login never printed.
 #
 # The terms are placeholders this file and check-private-names-test-lib.sh set, never a real
 # term, and every case is named by a neutral label, since this script's own output is the CI log;
@@ -231,8 +233,6 @@ else
 fi
 
 echo "case: a traced run prints no term"
-# A committed rule's hit and a term in a path, so the trace would pass through the matching and the
-# masking of both.
 root=$(fixture term-traced)
 printf 'https://listener.%s.%s\n' "$internal" "$private_host_suffix" > "$root/docs/notes.md"
 mkdir -p "$root/docs/${planted^^}"
@@ -271,9 +271,9 @@ check "the reserved example host is named" "$(contains "$out" "docs/notes.md:1: 
 check "the example tailnet host is named" "$(contains "$out" "docs/notes.md:2: names a term of the deployment's own list")"
 check "the vendored property is named" "$(contains "$out" "$vendored_nats:1: names a term of the deployment's own list")"
 
-echo "case: the built docs site, scanned as docs-site.yaml's private-names job scans it"
-# That job downloads the built site to docs/site/dist and runs the check over that path from the
-# checkout's root, on a pull request, a merge group or (docs-pages.yaml) a push.
+echo "case: the built docs site, scanned as docs-pages.yaml's site_names job scans it"
+# That job downloads the site docs-site.yaml's build job built to docs/site/dist and runs the
+# check over that path from the checkout's root with the list, on a push, as this case does.
 root=$(fixture term-site)
 mkdir -p "$root/docs/site/dist/reference"
 printf '<p>clean</p>\n' > "$root/docs/site/dist/index.html"
@@ -287,16 +287,40 @@ check "names the page and its line" \
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: the packed plugin's dist/ and legion/, scanned as the private-names-packed-plugin action scans them"
-# The action lays the tarball's two directories out at packages/claude-envoy and runs the check
-# over them from the checkout's root.
-root=$(fixture term-plugin)
-mkdir -p "$root/packages/claude-envoy/dist" "$root/packages/claude-envoy/legion/skills"
-printf 'export {};\n' > "$root/packages/claude-envoy/dist/envoy-channel.js"
-printf 'Nothing private here.\n' > "$root/packages/claude-envoy/legion/skills/notes.md"
-run_check_as merge_group "$planted_terms" "$root" packages/claude-envoy/dist packages/claude-envoy/legion
+# The action lays the tarball's two directories out at packages/claude-envoy below a directory of
+# its own, which is no git repository, and runs the checkout's script from that directory with
+# PRIVATE_NAME_SCAN_ROOT naming it, over the two paths: so the vendored NATS client's exception,
+# a path, holds for that client's bundle there as in the repository, and for no other file.
+plugin_tree="$work/term-plugin-tree"
+plugin_paths=(packages/claude-envoy/dist packages/claude-envoy/legion)
+# run_plugin_tree: this checkout's script, run from plugin_tree with PRIVATE_NAME_SCAN_ROOT naming
+# it, over plugin_paths, on a merge group with the planted terms.
+run_plugin_tree() {
+  set +e
+  out=$(
+    export GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS=$planted_terms PRIVATE_NAME_SCAN_ROOT=$plugin_tree
+    cd "$plugin_tree" && "$check_script" "${plugin_paths[@]}" 2>&1
+  )
+  status=$?
+  set -e
+}
+mkdir -p "$plugin_tree/$(dirname "$vendored_nats")" "$plugin_tree/packages/claude-envoy/legion/skills"
+printf 'export {};\n' > "$plugin_tree/$vendored_nats"
+printf 'Nothing private here.\n' > "$plugin_tree/packages/claude-envoy/legion/skills/notes.md"
+run_plugin_tree
 check "a clean packed plugin passes on a merge group" "$(is "$status" 0)"
-printf 'Ask the %s team.\n' "${planted^}" > "$root/packages/claude-envoy/legion/skills/notes.md"
-run_check_as merge_group "$planted_terms" "$root" packages/claude-envoy/dist packages/claude-envoy/legion
+printf '        this.%s.push(sv);\n' "$internal" > "$plugin_tree/$vendored_nats"
+run_plugin_tree
+check "the vendored NATS client's property passes in that client's bundle" "$(is "$status" 0)"
+cp "$plugin_tree/$vendored_nats" "$plugin_tree/packages/claude-envoy/dist/other.js"
+run_plugin_tree
+check "the same line in another file of the tree fails" "$(is "$status" 1)"
+check "names that file and its line" \
+  "$(contains "$out" 'packages/claude-envoy/dist/other\.js:1: names a private internal host')"
+check "and not the client's bundle" "$(is "$(contains "$out" "$vendored_nats")" false)"
+rm "$plugin_tree/packages/claude-envoy/dist/other.js"
+printf 'Ask the %s team.\n' "${planted^}" > "$plugin_tree/packages/claude-envoy/legion/skills/notes.md"
+run_plugin_tree
 check "a packed file naming a term fails" "$(is "$status" 1)"
 check "names the file and its line" \
   "$(contains "$out" 'packages/claude-envoy/legion/skills/notes.md:1: names a term')"
@@ -379,6 +403,92 @@ run_check_as merge_group - "$root"
 check "merge_group, unset, over a tree with a hit: still exits 2" "$(is "$status" 2)"
 check "and reports no finding, having scanned nothing" "$(is "$(contains "$out" 'finding(s)')" false)"
 
+# run_public_only <event> <terms> <root> [path...]: run_check_as with PRIVATE_NAME_PUBLIC_ONLY=yes,
+# as CI's jobs that run a pull request's own workflow files run the check.
+run_public_only() {
+  export PRIVATE_NAME_PUBLIC_ONLY=yes
+  run_check_as "$@"
+  unset PRIVATE_NAME_PUBLIC_ONLY
+}
+public_notice='^::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only the rules this script spells'
+
+echo "case: a public-only run checks the rules this script spells on every event, with no list"
+# ci-job-lint.yaml's private-names job, docs-site.yaml's build job, the packed plugin's check in
+# ci-job-claude-envoy.yaml's claude-envoy job, and both pr-title jobs run a pull request's own
+# workflow files, on its events and on the merge queue's group, so they hold no secret and say so;
+# private-names.yaml's job reads the list, with the base branch's scripts.
+root=$(fixture terms-public-only)
+for event in pull_request merge_group push workflow_dispatch; do
+  run_public_only "$event" - "$root"
+  check "$event, public-only: exits 0" "$(is "$status" 0)"
+  check "$event, public-only: says only the rules this script spells ran" "$(contains "$out" "$public_notice")"
+  check "$event, public-only: no warning or error about the missing list" \
+    "$(is "$(contains "$out" 'PRIVATE_NAME_TERMS is unset or empty')" false)"
+done
+run_public_only merge_group "" "$root"
+check "merge_group, public-only, an empty list: exits 0" "$(is "$status" 0)"
+printf '%s\n' "$key-7" > "$root/docs/notes.md"
+run_public_only merge_group - "$root"
+check "merge_group, public-only, a hit of the rules the script spells: fails" "$(is "$status" 1)"
+check "names the hit" "$(contains "$out" 'docs/notes.md:1: names the private deployment repository')"
+
+echo "case: a public-only run that holds the list fails before it scans, and prints no term"
+root=$(fixture terms-public-only-mapped)
+printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
+run_public_only merge_group "$planted_terms" "$root"
+check "a term list on a public-only run: exits 2" "$(is "$status" 2)"
+check "says a public-only run holds no list" \
+  "$(contains "$out" '^::error::check-private-names: PRIVATE_NAME_PUBLIC_ONLY=yes, but PRIVATE_NAME_TERMS holds')"
+check "reports no finding, having scanned nothing" "$(is "$(contains "$out" 'names a term')" false)"
+check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+run_public_only pull_request "key:WIDGET" "$root"
+check "a list of key: lines alone: exits 2 too" "$(is "$status" 2)"
+export PRIVATE_NAME_PUBLIC_ONLY=maybe
+run_check_as pull_request - "$root"
+unset PRIVATE_NAME_PUBLIC_ONLY
+check "PRIVATE_NAME_PUBLIC_ONLY other than yes or no: exits 2" "$(is "$status" 2)"
+check "says which values it takes" "$(contains "$out" 'PRIVATE_NAME_PUBLIC_ONLY must be yes or no')"
+export PRIVATE_NAME_PUBLIC_ONLY=no
+run_check_as merge_group - "$root"
+unset PRIVATE_NAME_PUBLIC_ONLY
+check "PRIVATE_NAME_PUBLIC_ONLY=no on the merge queue with no list: exits 2, as unset does" "$(is "$status" 2)"
+
+echo "case: PRIVATE_NAME_SCAN_ROOT scans another tree with this checkout's script"
+# private-names.yaml's job checks the base branch out at trusted/ and the pull request's head at
+# candidate/, and runs trusted/'s script with PRIVATE_NAME_SCAN_ROOT naming candidate/: the head's
+# files are read as data, and its own copy of the script, here one that passes everything, never
+# runs.
+# run_scan_root <terms> <script root> <scan root>: the script of <script root> over <scan root>.
+run_scan_root() {
+  set +e
+  out=$(
+    export GITHUB_EVENT_NAME=pull_request_target PRIVATE_NAME_TERMS=$1 PRIVATE_NAME_SCAN_ROOT=$3
+    cd "$work" && "$2/.github/scripts/check-private-names.sh" 2>&1
+  )
+  status=$?
+  set -e
+}
+trusted=$(fixture terms-scan-trusted)
+candidate=$(fixture terms-scan-candidate)
+rm "$candidate/.github/scripts/check-private-names.sh"
+printf '#!/bin/sh\nexit 0\n' > "$candidate/.github/scripts/check-private-names.sh"
+chmod +x "$candidate/.github/scripts/check-private-names.sh"
+printf 'Also clean.\n' > "$candidate/docs/extra.md"
+git -C "$candidate" add .github/scripts/check-private-names.sh docs/extra.md
+printf 'Ask the %s team.\n' "${planted^}" > "$candidate/docs/notes.md"
+run_scan_root "$planted_terms" "$trusted" "$candidate"
+check "a term in the scanned tree fails, under the trusted script" "$(is "$status" 1)"
+check "names the file by its path from the scanned tree's root" "$(contains "$out" 'docs/notes.md:1: names a term')"
+check "counts the scanned tree's files" "$(contains "$out" '3 files in the repository')"
+check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+printf 'Nothing private here.\n' > "$candidate/docs/notes.md"
+printf 'Ask the %s team.\n' "${planted^}" > "$trusted/docs/notes.md"
+run_scan_root "$planted_terms" "$trusted" "$candidate"
+check "a term in the script's own tree is not read: exits 0" "$(is "$status" 0)"
+run_scan_root "$planted_terms" "$trusted" "$work/no-such-tree"
+check "a scan root that is no directory: exits 2" "$(is "$status" 2)"
+check "says the scan root is no directory" "$(contains "$out" 'PRIVATE_NAME_SCAN_ROOT is no directory')"
+
 echo "case: a pull request's clean text passes with the list set"
 run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a clean title, body, branch, commit and no comment pass" "$(is "$status" 0)"
@@ -435,6 +545,12 @@ GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
 check "a merge group's run fails with exit 2, the pr-title job's failure" "$(is "$status" 2)"
 check "says the list is missing" \
   "$(contains "$out" '::error::check-private-names: PRIVATE_NAME_TERMS is unset or empty on a merge_group run')"
+clean_pr
+export PRIVATE_NAME_PUBLIC_ONLY=yes
+GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
+unset PRIVATE_NAME_PUBLIC_ONLY
+check "a public-only merge group's run passes clean text" "$(is "$status" 0)"
+check "and says only the rules this script spells ran" "$(contains "$out" "$public_notice")"
 
 echo "case: a term the list holds beside a byte-order mark or a no-break space still matches"
 # [[:space:]] holds neither, so a term kept with one matched nothing while the count line said it

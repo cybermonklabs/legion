@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -35,10 +34,7 @@ func applyStates(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue, repo, 
 // engine.
 func testedAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue, head string, passes bool) {
 	t.Helper()
-	fact, id := testedFact(t, pool, issue, head, passes)
-	if result, err := intake.ApplyFact(context.Background(), pool, "dispatch", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
-		t.Fatalf("apply the state event %s: %+v, %v", id, result.Refusal, err)
-	}
+	checkstatetest.ApplyTested(t, pool, issue, statesRepo, head, passes, engine, admissionStub{})
 }
 
 // testedFact is the state event that decides a tester's completion of issue's testing, decoded,
@@ -204,11 +200,19 @@ func (r *statesRig) complete(head string, serial int64) {
 	r.t.Helper()
 	result, err := intake.ApplyFact(context.Background(), r.pool, "api", fmt.Sprintf("test-%s-%d", head, serial), intake.HandoffComplete{
 		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "Every check passes.",
-		Commit: head, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: serial,
+		Commit: head, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(serial),
 	}, r.engine, admissionStub{})
 	if err != nil || result.Refusal != nil {
 		r.t.Fatalf("apply the tester's completion: %+v, %v", result.Refusal, err)
 	}
+}
+
+// serialText is serial as a failure names it: its value, or none.
+func serialText(serial *int64) string {
+	if serial == nil {
+		return "none"
+	}
+	return fmt.Sprint(*serial)
 }
 
 // held is what the store holds of LEGION-208's checks at head.
@@ -223,64 +227,9 @@ func (r *statesRig) held(head string) record.HeadStates {
 	return held
 }
 
-// finished is every phase-finished notice of LEGION-208, in the order written, each as its
-// stored payload.
-func (r *statesRig) finished() []map[string]any {
-	r.t.Helper()
-	var notices []map[string]any
-	for _, row := range issueOutboxOf(r.t, r.pool, "LEGION-208", "notice") {
-		var notice map[string]any
-		if err := json.Unmarshal(row.payload, &notice); err != nil {
-			r.t.Fatalf("decode notice %s: %v", row.payload, err)
-		}
-		if notice["kind"] == "phase-finished" {
-			notices = append(notices, notice)
-		}
-	}
-	return notices
-}
-
-// finishedNotices is every phase-finished notice of LEGION-208, in the order written, each as the
-// architect receives it: its stored payload decoded as a notice.
-func (r *statesRig) finishedNotices() []record.Notice {
-	r.t.Helper()
-	var notices []record.Notice
-	for _, row := range issueOutboxOf(r.t, r.pool, "LEGION-208", "notice") {
-		var notice record.Notice
-		if err := json.Unmarshal(row.payload, &notice); err != nil {
-			r.t.Fatalf("decode notice %s: %v", row.payload, err)
-		}
-		if notice.Kind == "phase-finished" {
-			notices = append(notices, notice)
-		}
-	}
-	return notices
-}
-
 // failingOf is check not passing at the tested head, in state for reason, as the move judges it.
 func failingOf(check, state, reason string) record.FailingCheck {
 	return record.FailingCheck{Check: check, State: state, Reason: reason}
-}
-
-// starts is the number of worker starts LEGION-208's outbox holds.
-func (r *statesRig) starts() int {
-	r.t.Helper()
-	var starts int
-	if err := r.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'supervise' and payload->>'op' = 'start'`).Scan(&starts); err != nil {
-		r.t.Fatalf("count the starts: %v", err)
-	}
-	return starts
-}
-
-// roleStarts is the number of starts of role the outbox holds.
-func roleStarts(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
-	t.Helper()
-	var starts int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'supervise' and payload->>'op' = 'start'
-		and payload->>'role' = $1`, string(role)).Scan(&starts); err != nil {
-		t.Fatalf("count the starts of the %s: %v", role, err)
-	}
-	return starts
 }
 
 // waitsFor fails unless LEGION-208 is still in testing, with no worker started and one
@@ -292,10 +241,10 @@ func roleStarts(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
 func (r *statesRig) waitsFor(head, waitsFor string, checks ...string) {
 	r.t.Helper()
 	assertPhase(r.t, r.pool, phase.Testing)
-	if starts := r.starts(); starts != 0 {
+	if starts := len(superviseRowsOf(r.t, r.pool, "LEGION-208", "start")); starts != 0 {
 		r.t.Fatalf("the waiting move started %d workers, want none", starts)
 	}
-	notices := r.finishedNotices()
+	notices := noticesOf(r.t, r.pool, "LEGION-208", "phase-finished")
 	if len(notices) != 1 || notices[0].Role != claim.RoleTester || notices[0].Phase != phase.Testing || notices[0].Summary != "Every check passes." ||
 		notices[0].Head != head || notices[0].WaitsFor != waitsFor || !slices.Equal(notices[0].Waiting, checks) || len(notices[0].Failing) != 0 {
 		r.t.Fatalf("phase-finished notices = %+v, want one of the tester's testing, with its summary, the head %q, waits_for %q and waiting %v", notices, head, waitsFor, checks)
@@ -322,10 +271,10 @@ func (r *statesRig) waitsFor(head, waitsFor string, checks ...string) {
 func (r *statesRig) movedBackFailing(head string, failing ...record.FailingCheck) {
 	r.t.Helper()
 	assertPhase(r.t, r.pool, phase.Implementing)
-	if starts := roleStarts(r.t, r.pool, claim.RoleImplementer); starts != 1 {
+	if starts := len(roleStartsOf(r.t, r.pool, "LEGION-208", claim.RoleImplementer)); starts != 1 {
 		r.t.Fatalf("the move back started the implementer %d times, want once", starts)
 	}
-	notices := r.finishedNotices()
+	notices := noticesOf(r.t, r.pool, "LEGION-208", "phase-finished")
 	var back []record.Notice
 	for _, notice := range notices {
 		if notice.WaitsFor == "" {
@@ -359,14 +308,13 @@ func (r *statesRig) movedBackFailing(head string, failing ...record.FailingCheck
 func (r *statesRig) taskNames(named []string, unnamed ...string) {
 	r.t.Helper()
 	task := startTask(r.t, r.pool, claim.RoleImplementer)
-	words := strings.FieldsFunc(task, func(c rune) bool { return !unicode.IsLetter(c) && !unicode.IsDigit(c) })
 	for _, check := range named {
-		if !slices.Contains(words, check) {
+		if !carriesWord(task, check) {
 			r.t.Fatalf("the implementer's task %q does not name %s", task, check)
 		}
 	}
 	for _, check := range unnamed {
-		if slices.Contains(words, check) {
+		if carriesWord(task, check) {
 			r.t.Fatalf("the implementer's task %q names %s, want it not named", task, check)
 		}
 	}
@@ -380,7 +328,7 @@ func (r *statesRig) waitsForItsFix(check string) {
 	r.t.Helper()
 	issue := issueOf(r.t, r.pool, r.engine, "LEGION-208")
 	want := record.Hold{From: phase.Testing, Reason: record.HoldForFix}
-	if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != want {
+	if issue.Phase != phase.Held || !holdIs(issue.Hold, want.From, want.Reason, r.engine.now()) {
 		r.t.Fatalf("LEGION-208 stands in %s with hold %+v, want held from testing for its fix", issue.Phase, issue.Hold)
 	}
 	var fixes []string
@@ -402,10 +350,10 @@ func (r *statesRig) waitsForItsFix(check string) {
 	if want := []string{"1 reading " + check + "@" + headOne}; !slices.Equal(fixes, want) {
 		r.t.Fatalf("the task's fixes = %q, want %q", fixes, want)
 	}
-	if starts := roleStarts(r.t, r.pool, claim.RoleImplementer); starts != 0 {
+	if starts := len(roleStartsOf(r.t, r.pool, "LEGION-208", claim.RoleImplementer)); starts != 0 {
 		r.t.Fatalf("the move the fix took started the implementer %d times, want none", starts)
 	}
-	if notices := r.finishedNotices(); len(notices) != 0 {
+	if notices := noticesOf(r.t, r.pool, "LEGION-208", "phase-finished"); len(notices) != 0 {
 		r.t.Fatalf("the move the fix took wrote the phase-finished notices %+v, want none", notices)
 	}
 }

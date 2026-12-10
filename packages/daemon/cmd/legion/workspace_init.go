@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
@@ -146,9 +147,11 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 	// commands that carry one being the exceptions workspace.CommandTimeout names, the issue's
 	// checkout among them (workspace.Provision, Request.CheckoutBound).
 	run := ws.runner(programbound.Of(&commandBudget), inputs.tools)
+	// The fill's downloads from the cache's bucket start the curl of their record of a TLS
+	// handshake timeout through procgroup.NoReaper: workspace-init reaps no child it did not start.
 	provisioned, err := workspace.Provision(ctx, run, workspace.Request{
 		StateDir: root, Repo: inputs.repository, Issue: issue, DefaultBranch: defaultBranch, CredentialHelper: credentialHelper,
-		Source: workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, ws.clock, ws.fetchBound, log), Log: log,
+		Source: workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, ws.clock, ws.fetchBound, procgroup.NoReaper, log), Log: log,
 		Steps: steps,
 	})
 	if err != nil {

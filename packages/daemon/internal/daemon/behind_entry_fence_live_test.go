@@ -3,7 +3,7 @@
 // The live proof's driver for the completion route's entry fence on a completion behind its phase
 // entry: a completion of an entry the issue has moved past is taken when the commit it names is the
 // head the daemon's record holds, because a verdict is a fact about a head and the phase was
-// entered again at that same head (api/handoff.go's behindEntryClause), and is refused when it
+// entered again at that same head (intake.BehindEntryClause), and is refused when it
 // names any other commit or none, or when the move that entered the phase again moved the issue
 // back. Such a move sends the work back at the head that is already there, so the two heads read
 // alike and the heads alone would take a verdict over an entry that exists to have the work done
@@ -198,7 +198,7 @@ func (r *behindEntryFenceLive) testerWorksItsEntry() {
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
 	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
 	r.imp.startTurn("")
-	if status, failure := r.imp.complete("implemented it", behindFenceFirstHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+	if status, failure := r.imp.complete("implemented it", behindFenceFirstHead, r.imp.handoff("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.imp.endTurn()
@@ -241,7 +241,7 @@ func (r *behindEntryFenceLive) testingIsEnteredAgain() {
 	r.note("the tester began a turn of its own while the implementer works")
 	r.push(behindFenceFirstHead, behindFenceSecondHead, "fix the fault the tests showed")
 	r.note("drove the implementer's push of %s onto %s and GitHub's synchronize of #%d to it", behindFenceSecondHead, behindFenceFirstHead, r.number)
-	if status, failure := r.imp.complete("fixed the fault the tests showed", behindFenceSecondHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+	if status, failure := r.imp.complete("fixed the fault the tests showed", behindFenceSecondHead, r.imp.handoff("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's second completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.imp.endTurn()
@@ -283,7 +283,7 @@ func (r *behindEntryFenceLive) behindWithNoHead() {
 // Step 5. A behind completion at the head the record holds is taken. The same completion from the
 // same turn names the head the record holds. Nothing moved the issue back into testing, so the work
 // the standing entry's task asks for is the work this turn did: the daemon takes the completion
-// (behindEntryClause), and the check of that head, which the store holds as passing before the
+// (intake.BehindEntryClause). The check of that head, which the store holds as passing before the
 // completion, as Dispatch's event of the tester's result puts it there (testedAs), moves the issue
 // to reviewing. Steps 3 and 4 are this same completion with another commit; step 6 sends it again
 // once it is taken; step 8 is this same completion at this same head with one thing changed, the
@@ -292,7 +292,7 @@ func (r *behindEntryFenceLive) behindAtTheHead() {
 	t := r.t
 	r.taken = r.test.handoff("test")
 	testedAs(t, r.st.Pool(), r.key, behindFenceSecondHead, true)
-	if status, failure := r.test.complete(behindFenceTakenSummary, behindFenceSecondHead, "pass", r.taken); status != http.StatusOK {
+	if status, failure := r.test.complete(behindFenceTakenSummary, behindFenceSecondHead, r.taken); status != http.StatusOK {
 		t.Fatalf("the behind completion at the head the record holds = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	moved := r.waitFor("the issue in reviewing", func(got api.Issue) bool { return got.Phase == phase.Reviewing })
@@ -387,7 +387,7 @@ func (r *behindEntryFenceLive) behindAfterABackwardMove() {
 func (r *behindEntryFenceLive) refused(commit string, says ...string) {
 	t := r.t
 	t.Helper()
-	status, failure := r.test.complete("tested it", commit, "pass", r.test.handoff("test"))
+	status, failure := r.test.complete("tested it", commit, r.test.handoff("test"))
 	if status != http.StatusConflict || failure.Code != "HANDOFF_STALE_ENTRY" {
 		t.Fatalf("the behind completion at commit %q = %d %s %s, want 409 HANDOFF_STALE_ENTRY", commit, status, failure.Code, failure.Error)
 	}
@@ -424,7 +424,7 @@ func (r *behindEntryFenceLive) notCurrentPhase(taken record.PhaseRow, what, summ
 	t := r.t
 	t.Helper()
 	processed := r.testerCompletionsProcessed()
-	status, failure := r.test.complete(summary, behindFenceSecondHead, "pass", handoffID)
+	status, failure := r.test.complete(summary, behindFenceSecondHead, handoffID)
 	if status != http.StatusConflict || failure.Code != "HANDOFF_NOT_CURRENT_PHASE" {
 		t.Fatalf("%s, naming record %s = %d %s %s, want 409 HANDOFF_NOT_CURRENT_PHASE: step 5's completion moved %s to reviewing, a phase the tester does not work",
 			what, handoffID, status, failure.Code, failure.Error, r.key)

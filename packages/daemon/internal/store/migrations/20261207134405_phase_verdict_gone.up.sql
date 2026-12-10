@@ -1,0 +1,73 @@
+-- 20261207134405_phase_verdict_gone.up.sql — the record keeps no verdict of the tester's: the
+-- states Dispatch publishes of the issue's before_merge checks at the tested head decide the
+-- testing phase (workflow's decideTesting), and the tester's row keeps the check states serial of
+-- the test record its completion named.
+--
+-- phases.verdict stays for deployment roles and the earlier release. Its default is now '',
+-- which a phase-row insert without a verdict takes. The earlier daemon can still read and
+-- write the column during a rolling release, and this daemon does not read a tester's value.
+--
+-- phases.states_serial is new: on the tester's row, the check states serial of the test record its
+-- completion named (record.PhaseRow.StatesSerial), through which the move waits until the daemon
+-- holds every state event of the issue (record.Store.StatesFenceReached). Every row the table holds
+-- takes 0, and so does each row the release before inserts, since it names the column in no
+-- statement; 0 passes that fence at once, as a test record written while its issue had no state
+-- event does. The column is nullable, with 0 for its default and its check kept: a migration that
+-- a rolling release runs adds only tables, nullable columns and non-unique indexes. This release
+-- writes a null on each row that holds no serial, and its read of a phase row takes a null as no
+-- serial (record.Postgres.Phases), on which the testing move decides nothing (workflow's
+-- decideTesting); the completion route refuses a tester's completion whose test record carries
+-- none (api's handoffRecord, CHECK_STATES_SERIAL_REQUIRED).
+--
+-- The migration removes the old verdict key from every queued notice. The strict notice
+-- decoder also drops that key from notices written during a roll or replayed after a failure.
+-- A deployment role's phase-finished notice uses the distinct step_verdict key. The strip loses
+-- no step's result: no release before this one takes a verdict from a role other than the tester
+-- (VERDICT_ROLE_FORBIDDEN on POST /legion/v1/handoff/complete), so no queued notice of a step
+-- holds the key verdict.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists. The release before runs on this release's schema as it stands, so the way
+-- back is owed to the roll-forward rather than to the release before. It is the one transaction
+-- below, run with this release's daemon stopped and before the release before starts, through
+-- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. It empties phases.verdict on testers' rows,
+-- so an old verdict cannot stand for a tester's completion taken by this release. It reopens
+-- each tester's row whose completion stands
+-- (a handoff commit or a handoff record, record.PhaseRow.Completed in the release before) while
+-- its issue is still in testing: this release kept such an issue there for its check states, and
+-- the release before moves a tested issue only at the tester's completion and owes a completed row
+-- nothing (record.PhaseOwed), so with the completion kept nothing would move the issue or prompt
+-- the tester under that release. The statement empties the handoff that completion recorded (its
+-- commit, its record and that record's version, its summary, its review decision and its
+-- completion time), the columns the release before's own clear at a phase's start empties
+-- (workflow's clearHandoff there), so that release owes the tester its phase again and the tester
+-- tests and completes again under it. Every other row keeps its handoff. It drops states_serial,
+-- so that the roll-forward adds it again at 0 on every row and no row the release before completed
+-- carries a serial of this release's, and it deletes this migration's row, so the roll-forward's
+-- Migrate runs this file again. It deletes the keys head, waits_for, waiting and failing from each
+-- queued notice: this release's tester's phase-finished notice of the testing move carries under
+-- them what its reason names, the tested head, what a wait waits for and the checks it names
+-- (record.Notice's Head, WaitsFor, Waiting and Failing), and the release before decodes a notice
+-- strictly and has no field for any of them, so a queued notice that kept one would retry for ever
+-- under that release. No notice of the release before carries any of the four keys, and the notice
+-- keeps its reason, which names the same head and checks. Translate step_verdict to the earlier
+-- notice's verdict key, which the earlier release already knows. It drops the default '' of
+-- phases.verdict, since the release before's schema has verdict text not null with no default, so
+-- the way back returns the column to that form.
+--
+-- begin;
+-- update phases set verdict = '' where role = 'tester' and verdict <> '';
+-- update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, summary = '', decision = null,
+--   completed_at = '0001-01-01 00:00:00+00'
+--   where role = 'tester' and (handoff_commit <> '' or handoff_record <> '')
+--   and issue in (select key from issues where phase = 'testing');
+-- alter table phases drop column if exists states_serial;
+-- update outbox set payload = payload - 'head' - 'waits_for' - 'waiting' - 'failing' where kind = 'notice';
+-- update outbox set payload = (payload - 'step_verdict') || jsonb_build_object('verdict', payload->'step_verdict')
+--   where kind = 'notice' and payload ? 'step_verdict';
+-- alter table phases alter column verdict drop default;
+-- delete from schema_version where version = 20261207134405;
+-- commit;
+alter table phases alter column verdict set default '';
+alter table phases add column states_serial bigint default 0 check (states_serial >= 0);
+update outbox set payload = payload - 'verdict' where kind = 'notice' and payload ? 'verdict';

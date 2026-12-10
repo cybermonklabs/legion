@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    A tester can name a return step without setting a verdict. A production check report cannot name a return step.
+    A tester's completion of testing must give the commit named in its `test` handoff (`TESTED_HEAD_REQUIRED`).
+    The `HANDOFF_STALE_ENTRY` instruction now says to complete the new entry with a new handoff record, never the refused one; a commit the worker pushed that already does the new task's work stands.
+time: 2026-12-01T01:09:03Z
+custom:
+    Issue: testing-completion

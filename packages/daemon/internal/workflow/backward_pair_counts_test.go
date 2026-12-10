@@ -70,7 +70,7 @@ func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string)
 	testedAs(t, pool, engine, "LEGION-208", head, false)
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 		Role: claim.RoleTester, Claim: "test-claim", Summary: "the fix is not in", Commit: head,
-		HandoffRecord: "test-" + round, HandoffVersion: 1})
+		HandoffRecord: "test-" + round, HandoffVersion: 1, StatesSerial: new(int64(0))})
 }
 
 // reviewerRequestsChanges is the review App's request for changes at head on a review round the
@@ -147,14 +147,14 @@ func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Eng
 	}
 	standsIn(t, pool, phase.Reviewing, "needs_review")
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim"})
-	var reads []string
+	var reads []PullRequestKey
 	reading := engine.cfg
-	reading.ReadMergeState = func(key string, _ bool) { reads = append(reads, key) }
+	reading.ReadMergeState = func(pr PullRequestKey, _ bool) { reads = append(reads, pr) }
 	applyRefusingNothing(t, pool, New(engine.store, reading, engine.log), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 		Role: claim.RoleReviewer, Claim: "review-claim", Summary: "technical review finished; the required ci cannot run on the conflicting head",
 		Commit: head, HandoffRecord: "review-" + round, HandoffVersion: 1})
-	if !slices.Equal(reads, []string{"LEGION-208"}) {
-		t.Fatalf("the technical review at %s asked for reads of %v, want one read of LEGION-208", head, reads)
+	if !slices.Equal(reads, []PullRequestKey{{Repo: "sjawhar/legion", Number: 42}}) {
+		t.Fatalf("the technical review at %s asked for reads of %v, want one read of sjawhar/legion#42", head, reads)
 	}
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: head,
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, HeadChecks: record.HeadChecksConcluded,
@@ -332,9 +332,9 @@ func TestAReturnInAnyOrderCountsItsPair(t *testing.T) {
 	engine := stepEngine(nil)
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "tester")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	if counts := taskCounts(t, pool, engine, root.Key, root.Generation); counts.Pass != 0 || len(counts.BackwardMoves) != 0 {
 		t.Fatalf("after the approval of reviewing into testing the task counts %+v, want nothing: the approval moves it on", counts)
 	}
@@ -342,8 +342,8 @@ func TestAReturnInAnyOrderCountsItsPair(t *testing.T) {
 	if counts := taskCounts(t, pool, engine, root.Key, root.Generation); counts.Pass != 1 || !maps.Equal(counts.BackwardMoves, map[string]int{"testing-reviewing": 1}) {
 		t.Fatalf("after the tester's move back to reviewing the task counts %+v, want pass 1 and testing-reviewing 1", counts)
 	}
-	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerTesterFailed, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{})
 	if counts := taskCounts(t, pool, engine, root.Key, root.Generation); counts.Pass != 2 ||
 		!maps.Equal(counts.BackwardMoves, map[string]int{"testing-reviewing": 1, "testing-implementing": 1}) {
 		t.Fatalf("after the tester's fail the task counts %+v, want pass 2, testing-reviewing 1 and testing-implementing 1", counts)
@@ -352,8 +352,8 @@ func TestAReturnInAnyOrderCountsItsPair(t *testing.T) {
 	// The twin: an issue with no plan rows counts by today's line.
 	todays := migratedPool(t)
 	seedWorkBackIssue(t, todays, headOne)
-	move(t, todays, engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
-	move(t, todays, engine, "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{})
+	move(t, todays, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, todays, engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 	if moves := backwardMoves(t, todays); len(moves) != 0 {
 		t.Fatalf("with no plan rows the tester's pass into reviewing counted %v, want nothing", moves)
 	}
@@ -373,15 +373,15 @@ func TestAHookNamesAMoveOfAnyOrderAtItsFifthReturn(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "tester")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	testerMovesBack(t, pool, engine, root.Key, phase.Reviewing)
-	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerTesterFailed, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	for range 3 {
-		move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 		if prompts := hookPrompts(t, pool); len(prompts) != 0 {
 			t.Fatalf("the hook fired %+v before the fifth move back", prompts)
 		}

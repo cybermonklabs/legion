@@ -1,21 +1,22 @@
 //go:build multiprocess
 
-// Two envoy-dispatch processes serving one Postgres and one NATS, which is what production runs
-// and what INFRA-66 made correct. Every row here starts real binaries and drives the real surface
-// - HTTP, the processes' own logs, NATS's own ConsumerInfo and stream reads - because each
-// mechanism the issue added is a property of two processes together and of nothing one process
-// can show on its own.
+// Two envoy-dispatch processes serving one Postgres and one NATS, which is what production runs.
+// Every row here starts real binaries and drives the real surface
+// - HTTP, the processes' own logs, NATS's own ConsumerInfo and stream reads - because these
+// mechanisms must work across processes, which one process cannot show on its own.
 //
 // Its own build tag, and its own CI job (dispatch-multiprocess), for the reason the memory tests
 // have theirs: a row here waits for a durable hand-over or for a maintenance loop's tick, tens of
 // seconds each, and go test's default ten-minute deadline is one package's whole run.
 //
-// Every row runs beside the others: it calls t.Parallel first and reserves the Dispatch processes
-// it runs at once (dispatchSlots.reserve) before its first start. Each row already has a database
+// Rows normally run beside the others: they call t.Parallel first and reserve the Dispatch processes
+// they run at once (dispatchSlots.reserve) before their first start. Each row already has a database
 // cloned for it (storetest.Open) and a NATS server of its own (multiprocessNATS), and spends its
 // run waiting rather than computing: run one after another, the rows kept 0.13 of one core of CI's
-// four busy over 13 minutes (2026-11-27). A row that runs one process at a time reserves nothing,
-// since its next start waits for a slot only once its last process has exited.
+// four busy over 13 minutes. A row that runs one process at a time reserves nothing,
+// since its next start waits for a slot only once its last process has exited. A row with a
+// documented wall-clock bound may instead run alone (no t.Parallel in it or above it).
+// It can take free slots directly without a reservation.
 
 package main
 
@@ -62,7 +63,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/crafted"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -70,6 +71,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -360,7 +362,7 @@ const (
 	// holderMachineID is the machine every session a row registers is on.
 	holderMachineID = "multiprocess-sessions"
 	// sessionHeartbeat is how often a registered session's entry is written again, as a session
-	// plugin's heartbeat writes it: well inside session.ClaimStaleAfter and the session bucket's
+	// plugin's heartbeat writes it: well inside session.LiveWindow and the session bucket's
 	// TTL, so a role's holder stays fresh however long its row runs.
 	sessionHeartbeat = 30 * time.Second
 )
@@ -800,7 +802,7 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 			fmt.Sprintf(`{"body":"comment %d"}`, i), http.StatusCreated)
 	}
 
-	waitForEveryEventPublished(t, pair.database, 60*time.Second)
+	waitForEveryEventPublished(t, pair.database)
 
 	// The holder's forwards are read after every event is marked published, plus a settling read:
 	// a second publish of an already published event would arrive after the mark, and this is
@@ -980,9 +982,6 @@ type outboxLine struct {
 	text      string
 }
 
-// logAttribute is one key=value of a slog text line, its value quoted or bare.
-var logAttribute = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S*)`)
-
 // outboxLines is every line the process's outbox has logged, in order.
 func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
 	t.Helper()
@@ -1006,16 +1005,7 @@ func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
 		if !whole || !strings.Contains(text, `msg="`+outboxLogPrefix) {
 			continue
 		}
-		attributes := map[string]string{}
-		for _, match := range logAttribute.FindAllStringSubmatch(text, -1) {
-			value := match[2]
-			if unquoted, err := strconv.Unquote(value); err == nil {
-				value = unquoted
-			}
-			if _, ok := attributes[match[1]]; !ok {
-				attributes[match[1]] = value
-			}
-		}
+		attributes := logAttributes(text)
 		at, err := time.Parse(time.RFC3339Nano, attributes["time"])
 		if err != nil {
 			t.Fatalf("read the time of the line %q: %v", text, err)
@@ -1257,7 +1247,7 @@ func newOutboxScene(t *testing.T, pair *dispatchPair, issues, roleIssues, replyI
 			scene.roots[key] = root.commentID
 		}
 	}
-	waitForEveryEventPublished(t, pair.database, outboxDeliveryWithin)
+	waitForEveryEventPublished(t, pair.database)
 	return scene
 }
 
@@ -1504,7 +1494,7 @@ func (p *dispatchPair) requireRunning(t *testing.T) {
 // readBracket is when one read of /healthz was issued and when it was answered. The field
 // outbox_publisher describes an instant somewhere in there and nowhere narrower: healthzHandler
 // evaluates Publishing() in the response's encode, after a probe of the database bounded at
-// store.healthProbeTimeout (2 s), and the body still has to reach the reader. So a read is
+// store.HealthProbeTimeout (2 s), and the body still has to reach the reader. So a read is
 // compared with the publishing periods as a span, and one that straddles an edge of them decides
 // nothing. A fixed tolerance in its place would be twenty times too small under the load this row
 // is soaked at, and would fail at random, which is the kind of assertion this row was rid of.
@@ -1949,7 +1939,7 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 	family := "notifications.dispatch.issue." + key + "."
 	watcher := newTestSession(t, rig, "ses_"+strings.ToLower(project)+"_watcher", family+">")
 	// The process publishes, and has nothing left to publish, when its NATS freezes.
-	waitForEveryEventPublished(t, pair.database, outboxDeliveryWithin)
+	waitForEveryEventPublished(t, pair.database)
 
 	proxy.Freeze()
 	first := rig.postComment(killed, key, "Comment 1.")
@@ -2267,7 +2257,7 @@ func TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder(t *testing.T)
 		t.Helper()
 		key, _ := pair.a.createIssueIn(t, project, "Routed to "+role, "Routed.")
 		pair.a.call(t, http.MethodPatch, "/api/v1/issues/"+key, fmt.Sprintf(`{"route":"role:%s"}`, role), http.StatusOK)
-		waitForEveryEventPublished(t, pair.database, outboxDeliveryWithin)
+		waitForEveryEventPublished(t, pair.database)
 		return key
 	}
 	writeComment := func(t *testing.T, key, body string) string {
@@ -4050,18 +4040,11 @@ func requireLeasedOncePerPeriod(t *testing.T, pair *dispatchPair, lease string) 
 // pass served (duty.Exclusive).
 func leasePeriodOf(t *testing.T, line string) string {
 	t.Helper()
-	for _, match := range logAttribute.FindAllStringSubmatch(line, -1) {
-		if match[1] != "period" {
-			continue
-		}
-		value := match[2]
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			value = unquoted
-		}
-		return value
+	period, ok := logAttributes(line)["period"]
+	if !ok {
+		t.Fatalf("a leased pass line carries no period=: %s", line)
 	}
-	t.Fatalf("a leased pass line carries no period=: %s", line)
-	return ""
+	return period
 }
 
 // lockTables holds every table named in mode (`exclusive`, or `access exclusive`) in a transaction
@@ -4129,11 +4112,14 @@ func waitForPassBehind(
 }
 
 // The first statement of each pass this test waits for, as pg_stat_activity shows it: the
-// reference-excerpt pass's write (refs.MarkStaleExcerpts) and the block-index pass's read of the
+// reference-excerpt pass's read of documents whose freshness is behind their latest version
+// (refs.MarkStaleExcerpts, staleExcerptDocumentsQuery), named by its probe of each document's
+// mention, which stands on one line of that query, so a re-indent of the query leaves it whole, and
+// which no other statement either process sends carries; and the block-index pass's read of the
 // documents owed an index (docs' owedDocuments), which reads each of its two partial indexes in a
 // branch of its own and holds this text in both.
 const (
-	referenceExcerptPassStatement = "update refs r set excerpt_version = null"
+	referenceExcerptPassStatement = "cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention"
 	blockIndexPassStatement       = "select artifact_id from document_block_versions"
 )
 
@@ -4156,8 +4142,9 @@ const (
 // two seconds, its MinGap) until it runs a pass of its own, because the other's pass may have
 // read before whatever woke it, so after the release each process runs at least one pass and no
 // count is held to one. The other ten are not observable, and this row says so rather than
-// pretending: refs-forms is a timer loop whose passes, on a database owing nothing, are one read
-// of refs_forms_owed and one count, so whether the two processes' passes meet is luck;
+// pretending: refs-forms-store is a timer loop whose passes, on a database owing nothing, are
+// a read of each of its three live queues and a count of each, and one pass of its bootstrap queue,
+// which it then stops reading, so whether the two processes' passes meet is luck;
 // issue-ask-repair's first leased pass is one IssueAskRepairInterval (10 min) in, the
 // boot's repair taking no lease; suggestion-outcomes is held only by the keyed writes'
 // maintenance sweep now (api.RunMaintenanceSweep, the suggestion outcome sweep taking no lease),
@@ -4184,6 +4171,13 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
+	// Four passes are held inside their leases at once, each on a lease connection of whichever
+	// process took it, and the other process's tries for the same leases, and both processes'
+	// intakes, need lease connections beside them: production's lease pool has one per caller
+	// (store.LeasePoolSize), and one scaled below that can leave a try waiting for a connection
+	// rather than finding the lease held.
+	requireProductionPools(t, serverPoolBudget(t, pair.databaseURL(t)),
+		"this row holds four leased passes inside their leases at once while the other process tries for each lease")
 	waitOutABucketBoundary(t, time.Hour)
 	fake := startGitHubFake(t)
 	// The term-statistics refresh writes nothing for a database with no project, so one exists
@@ -4191,11 +4185,15 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	if _, err := pair.database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('LEASE', 'Lease', 'alice')`); err != nil {
 		t.Fatalf("create the project the term-statistics refresh rebuilds: %v", err)
 	}
-	// refs is where the reference-excerpt reconciliation's first statement writes
-	// (refs.MarkStaleExcerpts), and search_term_totals where the term-statistics refresh's first
-	// write for a project goes (its first statement only reads projects, which an exclusive lock
-	// does not hold).
-	gate := lockTables(t, pair.database, "exclusive", "refs", "search_term_totals")
+	// search_term_totals is where the term-statistics refresh's first write for a project goes
+	// (its first statement only reads projects, which an exclusive lock does not hold).
+	gate := lockTables(t, pair.database, "exclusive", "search_term_totals")
+	// The reference-excerpt reconciliation's first statement (refs.MarkStaleExcerpts,
+	// staleExcerptDocumentsQuery) is a select that reads reference_excerpt_freshness, which takes
+	// access share and so only access exclusive holds back. Only excerpt writers read or write
+	// reference_excerpt_freshness, so holding it holds that pass without holding the block-index
+	// pass or the term-statistics refresh.
+	excerptGate := lockTables(t, pair.database, "access exclusive", "reference_excerpt_freshness")
 	// The block-index reconciliation's first statements read document_block_versions and
 	// block_grammar_owed, which only access exclusive mode holds back. They are held in a gate of
 	// their own, released as soon as the other process has found the lease held: that pass's
@@ -4205,13 +4203,13 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	blockGate := lockTables(t, pair.database, "access exclusive", "document_block_versions", "block_grammar_owed")
 	pair.start(t, githubAppEnv(t, fake.URL()))
 
-	if !waitForPassBehind(t, pair.database, gate, referenceExcerptPassStatement, 60*time.Second) {
-		t.Fatalf("no reference-excerpt pass reached the refs lock, so neither process took the lease:\nA:\n%s\nB:\n%s",
+	if !waitForPassBehind(t, pair.database, excerptGate, referenceExcerptPassStatement, 60*time.Second) {
+		t.Fatalf("no reference-excerpt pass reached the reference_excerpt_freshness lock, so neither process took the lease:\nA:\n%s\nB:\n%s",
 			pair.a.Output.String(), pair.b.Output.String())
 	}
 	waitForLease(t, pair, leaseSkipped, "reference-excerpts", 60*time.Second)
 	if ran := countLease(pair.a, leaseRan, "reference-excerpts") + countLease(pair.b, leaseRan, "reference-excerpts"); ran != 0 {
-		t.Errorf("a reference-excerpt pass reported running %d times while the one holding the lease is still inside the refs lock", ran)
+		t.Errorf("a reference-excerpt pass reported running %d times while the one holding the lease is still inside the reference_excerpt_freshness lock", ran)
 	}
 	waitForLease(t, pair, leaseSkipped, "search-term-stats", 60*time.Second)
 	if ran := countLease(pair.a, leaseRan, "search-term-stats") + countLease(pair.b, leaseRan, "search-term-stats"); ran != 0 {
@@ -4236,7 +4234,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	// lists the App webhook's failed deliveries before it writes anything. What the release below
 	// needs is that pass to be inside that call, and the proof of that is the fake's own count:
 	// the fake counts the listing and only then holds it, so a counted listing means a pass is in
-	// the call or about to block in it. The pass's own log line is not that proof - main.go writes
+	// the call or about to block in it. The pass's own log line is not that proof - startup_github_loops.go writes
 	// it at boot, before the sweeper goroutine starts, so it is there before any GitHub call is
 	// made. The other process's skip is no proof either, since a tick that lands in the next
 	// period passes rather than skipping, and waiting for a skip here failed for exactly that
@@ -4251,8 +4249,11 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	waitForLease(t, pair, leaseRan, "webhook-redelivery", 60*time.Second)
 	requireLeasedOncePerPeriod(t, pair, "webhook-redelivery")
 
+	if err := excerptGate.Rollback(context.Background()); err != nil {
+		t.Fatalf("release reference_excerpt_freshness that the reference-excerpt pass is waiting on: %v", err)
+	}
 	if err := gate.Rollback(context.Background()); err != nil {
-		t.Fatalf("release the table the passes are waiting on: %v", err)
+		t.Fatalf("release search_term_totals that the term-statistics pass is waiting on: %v", err)
 	}
 	// The process that skipped retries a little over two seconds after each skip; a minute is
 	// room for the held pass to finish and for that retry to run a pass of its own.
@@ -4264,7 +4265,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "document-compaction")
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
-		{"refs-forms", "a timer loop whose passes, on a database owing nothing, are one read of refs_forms_owed and one count, so whether the two processes' passes meet is luck"},
+		{"refs-forms-store", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed, refs_decisions_forms_owed and refs_store_forms_owed and one count of each, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the duty then stops reading, so whether the two processes' passes meet is luck"},
 		{"issue-ask-repair", "its first leased pass is one IssueAskRepairInterval (10 min) after each process started"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},
@@ -5524,8 +5525,10 @@ func placeMark(t *testing.T, editor *docstest.Peer, login, quote, id string) {
 			return
 		}
 		markErr = pmdoc.MarkRange(txn, fragment, quoted, pmdoc.Mark{
-			Type:  string(docs.MarkComment),
-			Attrs: pmdoc.Attrs{"id": id, "by": "user:" + login},
+			Type: string(docs.MarkComment),
+			Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{
+				ID: pmdoc.Some(id), By: pmdoc.Some("user:" + login),
+			}},
 		})
 	}); err != nil || markErr != nil {
 		t.Fatalf("mark %q in the editor: %v %v", quote, err, markErr)
@@ -5533,8 +5536,11 @@ func placeMark(t *testing.T, editor *docstest.Peer, login, quote, id string) {
 }
 
 // roomRendering asks the room for its whole document over the editor's socket and renders the
-// answer on its own: what the room holds, not what the editor's copy holds. The room answers a
-// sync step 1 after every message the editor sent before it, so this is also a barrier.
+// answer on its own: what the room holds, not what the editor's copy holds. The answer is a run
+// of frames - the room cuts its state into updates that each integrate on their own and ends the
+// run with a sync step 2 - and the whole run is applied, as a browser applies it, since no one
+// frame of it holds the document. The room answers a sync step 1 after every message the editor
+// sent before it, so this is also a barrier.
 func roomRendering(editor *docstest.Peer, within time.Duration) (string, error) {
 	for drained := false; !drained; {
 		select {
@@ -5547,9 +5553,9 @@ func roomRendering(editor *docstest.Peer, within time.Duration) (string, error) 
 		return "", fmt.Errorf("ask the room for its document: %w", err)
 	}
 	select {
-	case state := <-editor.Answers:
-		doc := crdt.New()
-		if err := crdt.ApplyUpdateV1(doc, state, nil); err != nil {
+	case answer := <-editor.Answers:
+		doc, err := docspeer.AnswerDoc(answer)
+		if err != nil {
 			return "", fmt.Errorf("apply the room's document: %w", err)
 		}
 		return renderDocument(doc), nil
@@ -6109,11 +6115,12 @@ func (p *dispatchProcess) readVersionMarkdown(t *testing.T, artifactID string, n
 // closingAskSpec is the spec of the issues below: a paragraph to type into and an open decision.
 const closingAskSpec = "Context\n\n:::ask{#ship-it urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-// closingAskResolved is the decision block of closingAskSpec as the close of its issue writes it.
+// closingAskResolved is the ask block of closingAskSpec as the close of its issue writes it
+// while another build serves.
 const closingAskResolved = `#ship-it urgency="med" multiple="false" state="resolved"`
 
 // closedSettlementWithin is how long a closed issue's owed document is given to settle on the
-// running servers. The close's own write of the decision block arms the settlement a settle delay
+// running servers. The close's own write of the ask block arms the settlement a settle delay
 // later on the process that made it (docs' publishLiveWrite), unless that process's close of the
 // document's room stops the timer first (closeRecordLocked). Then nothing need open the document:
 // the resumption arms a pending row once it is a minute old, a pass runs once a
@@ -6123,23 +6130,31 @@ const closingAskResolved = `#ship-it urgency="med" multiple="false" state="resol
 const closedSettlementWithin = 4 * time.Minute
 
 // closingAskIssue is an issue whose spec is closingAskSpec, as the rows below have it before the
-// issue closes: A's settlement made the ask of its decision block and left nothing owed, and
+// issue closes: A's settlement made the ask of its ask block and left nothing owed, and
 // bob's writable tab on B holds the spec with his keystroke " late" stored.
 type closingAskIssue struct {
 	key, artifactID, askID string
 	bob                    *docstest.Peer
 }
 
-// openClosingAskIssue creates a closingAskIssue titled title in project through A.
+// openClosingAskIssue creates a closingAskIssue titled title in project through A, with a process
+// of another build registered beside the pair's for the rest of the test (registerOtherBuild). The
+// rows below are about the close's write of the ask block and the settlement of it, and an
+// ask's state is written into its block only while another build serves, whose pages read it
+// there: A's settlement writes the block open (docs' rollWindowAskAttributes), the close writes it
+// resolved and the reopen open again (WriteIssueAskStates). On a fleet of one build none of them
+// changes a byte of the document, which api's
+// TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem proves.
 func openClosingAskIssue(t *testing.T, pair *dispatchPair, project, title string) closingAskIssue {
 	t.Helper()
+	registerOtherBuild(t, context.Background(), pair.databaseURL(t), earlierBuildStamp, "")
 	issueKey, artifactID := pair.a.createIssueIn(t, project, title, closingAskSpec)
 	var askID string
 	for deadline := time.Now().Add(10 * time.Second); askID == ""; time.Sleep(50 * time.Millisecond) {
 		if ask, found := pair.a.askOfBlock(t, issueKey, "ship-it"); found {
 			askID = ask.ID
 		} else if time.Now().After(deadline) {
-			t.Fatalf("A's settlement never made an ask of the spec's decision block:\nA:\n%s", pair.a.Output.String())
+			t.Fatalf("A's settlement never made an ask of the spec's ask block:\nA:\n%s", pair.a.Output.String())
 		}
 	}
 	waitForSettlementOwed(t, pair.database, artifactID, false)
@@ -6147,7 +6162,13 @@ func openClosingAskIssue(t *testing.T, pair *dispatchPair, project, title string
 		t.Fatalf("the decision's ask reads %s before the close, want open", ask.State)
 	}
 
-	bob := pair.openSyncedEditor(t, pair.b, "bob", artifactID, pair.b.documentText(t, artifactID))
+	// A's settlement wrote the ask's state into its block (docs' rollWindowAskAttributes), so the
+	// live document bob's tab syncs holds it. The text routes serve that document with none of an
+	// ask block's server-owned attributes, whatever its live tree holds (docs' TextWithAsks), so
+	// the copy the tab is held to is the stored document, which every room loads.
+	pair.waitStoredHolds(t, artifactID, `#ship-it urgency="med" multiple="false" state="open"`, 5*time.Second,
+		"A's settlement's write of the ask block open")
+	bob := pair.openSyncedEditor(t, pair.b, "bob", artifactID, storedText(t, pair, artifactID))
 	if scope := authenticateEditor(t, bob); scope != "read-write" {
 		t.Fatalf("bob's tab on B on an open issue was granted %q, want read-write", scope)
 	}
@@ -6189,7 +6210,9 @@ func decodeAuthors(t *testing.T, version int, authors string) []model.Actor {
 // The issue's close withdraws its open ask and freezes every process's room of its spec, and
 // neither undoes the other; its reopen brings both back.
 //
-// Bob's tab on B holds the spec, whose decision block is an open ask, and his keystroke there is
+// A process of another build is registered beside the pair (openClosingAskIssue), so the ask's
+// state is kept in its block as the release before keeps it. Bob's
+// tab on B holds the spec, whose ask block is an open ask, and his keystroke there is
 // stored, which arms B's settlement of it. The issue closes through A, which settles the issue's
 // documents before it closes the issue (settleIssueBeforeClose, in the api package), so the
 // keystroke is saved before the close, by that settlement or by B's own, in a version that
@@ -6226,7 +6249,7 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 	requireClosedText := func(what, text string) {
 		t.Helper()
 		if !strings.Contains(text, "Context late") || !strings.Contains(text, closingAskResolved) {
-			t.Fatalf("%s of the closed issue does not hold bob's keystroke and the decision block resolved:\n%s", what, text)
+			t.Fatalf("%s of the closed issue does not hold bob's keystroke and the ask block resolved:\n%s", what, text)
 		}
 	}
 	room, err := roomRendering(bob, 5*time.Second)
@@ -6245,7 +6268,8 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 	}
 	requireAskWithdrawn(t, pair.a, issueKey, askID, "once the closed issue's spec settled")
 	requireAskWithdrawn(t, pair.b, issueKey, askID, "once the closed issue's spec settled")
-	requireClosedText("the stored document", pair.a.documentText(t, artifactID))
+	// The stored document, which the text routes serve with no ask block's state (docs' TextWithAsks).
+	requireClosedText("the stored document", storedText(t, pair, artifactID))
 
 	pair.b.patchIssueStatus(t, issueKey, "todo")
 	if ask := pair.a.readAsk(t, askID); ask.State != "open" || ask.Resolution != nil {
@@ -6254,7 +6278,7 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 	requireEndsWithin(t, bob, liveWithin, "reopening the issue through B left bob's read-only tab on B connected", pair.b)
 	bob = reconnectWithScope(t, pair.b, "bob", artifactID, "read-write", "bob's tab on B, reconnected after the reopen")
 	if reopened, err := roomRendering(bob, 5*time.Second); err != nil || !strings.Contains(reopened, `#ship-it urgency="med" multiple="false" state="open"`) {
-		t.Fatalf("B's room of the reopened issue does not hold the decision block open (%v):\n%s", err, reopened)
+		t.Fatalf("B's room of the reopened issue does not hold the ask block open (%v):\n%s", err, reopened)
 	}
 	if err := typeAtEnd(bob, " again"); err != nil {
 		t.Fatalf("bob's keystroke on the reopened issue: %v", err)
@@ -6269,18 +6293,22 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 // A closed issue's document settles on the running servers as an open issue's does, with nobody
 // opening it again.
 //
-// Bob's keystroke in his tab on B is stored, and the issue closes through A. The close settles the
-// spec first, so the keystroke is in the version the close leaves; the close's withdrawal of the
-// decision's ask then writes the block resolved, which leaves the spec owing a settlement, and the
-// close closes B's room. Nothing opens the spec after that. The close's own write arms the
-// settlement on A a settle delay later, unless A's close of its room stops that timer first; then
-// a resumption pass arms it, on whichever process holds that period's lease. Which of the two
-// arms it is a race this test does not decide, so it does not prove the resumption on its own:
-// the docs package's tests drive that path (TestAClosedIssuesOwedSettlementCompletes and the
-// bound's tests). Within closedSettlementWithin the pending row in the database is gone. The
-// settlement that deletes it writes its version in the same transaction, so the newest version,
-// read once through A's own API, is past the one the close left and holds bob's keystroke and the
-// block resolved, and the ask still reads withdrawn on both processes.
+// A process of another build is registered beside the pair (openClosingAskIssue), whose pages the
+// close writes the withdrawn ask's attributes into the spec for; on a fleet of one build the close
+// writes the ones a version keeps, one version that changes only the server-owned attributes of the
+// ask's block (R3). Bob's keystroke in his tab on
+// B is stored, and the issue closes through A. The close settles the spec first, so the keystroke
+// is in the version the close leaves; the close's withdrawal of the decision's ask then writes the
+// block resolved, which leaves the spec owing a settlement, and the close closes B's room. Nothing
+// opens the spec after that. The close's own write arms the settlement on A a settle delay later,
+// unless A's close of its room stops that timer first; then a resumption pass arms it, on
+// whichever process holds that period's lease. Which of the two arms it is a race this test does
+// not decide, so it does not prove the resumption on its own: the docs package's tests drive that
+// path (TestAClosedIssuesOwedSettlementCompletes and the bound's tests). Within
+// closedSettlementWithin the pending row in the database is gone. The settlement that deletes it
+// writes its version in the same transaction, so the newest version, read once through A's own
+// API, is past the one the close left and holds bob's keystroke and the block resolved, and the
+// ask still reads withdrawn on both processes.
 func TestTheRunningServersSettleAClosedIssuesDocument(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -6308,7 +6336,7 @@ func TestTheRunningServersSettleAClosedIssuesDocument(t *testing.T) {
 		t.Fatalf("the closed issue's spec owes no settlement, yet A reads version %d as its newest, the close having left %d", newest, before)
 	}
 	if markdown := pair.a.readVersionMarkdown(t, issue.artifactID, newest); !strings.Contains(markdown, "Context late") || !strings.Contains(markdown, closingAskResolved) {
-		t.Fatalf("version %d of the closed issue's spec, as A reads it, does not hold bob's keystroke and the decision block resolved:\n%s",
+		t.Fatalf("version %d of the closed issue's spec, as A reads it, does not hold bob's keystroke and the ask block resolved:\n%s",
 			newest, markdown)
 	}
 	requireAskWithdrawn(t, pair.a, issue.key, issue.askID, "once the closed issue's spec settled")
@@ -7053,9 +7081,12 @@ func startFakeListener(t *testing.T, sessions ...listenerSession) *fakeListener 
 }
 
 // processEnv is what a Dispatch process delivering through this listener is started with: the
-// listener's URL. Nothing here shortens the delivery sweep's period: it is a pass of the
-// maintenance loop and runs at production's api.MaintenanceSweepInterval (a minute). A row that
-// waits for that pass takes quickSweepEnv instead.
+// listener's URL. Its identity of Dispatch's own there, without which Dispatch refuses every send
+// (envoy.ErrNoListenerIdentity), is startDispatchProcessWith's default: a process naming ENVOY_URL
+// and no identity is given an ENVOY_ACCOUNT_TOKEN_FILE. Nothing here shortens the delivery sweep's
+// period: it is a pass of the maintenance loop and runs at production's
+// api.MaintenanceSweepInterval (a minute). A row that waits for that pass takes quickSweepEnv
+// instead.
 func (f *fakeListener) processEnv() map[string]string {
 	return map[string]string{"ENVOY_URL": f.server.URL}
 }
@@ -7420,23 +7451,6 @@ func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListen
 // expects never to answer: the process is killed while it is held.
 func (p *dispatchProcess) sendInBackground(method, path, body string) {
 	go func() { _, _ = p.trySend(method, path, body, asUser(dispatchTestLogin)) }()
-}
-
-// backDatePendingAttempts moves every pending attempt's claim and creation two minutes back, past
-// both ages the delivery sweep judges an attempt owed by (api/delivery_sweep.go,
-// owedMessageAttempt): the one-minute claim lease, and the minute a row must have been open for,
-// so a row does not wait real minutes for its attempts to be owed.
-func backDatePendingAttempts(t *testing.T, database *store.Store) {
-	t.Helper()
-	for _, table := range []string{"message_deliveries", "comment_deliveries"} {
-		if _, err := database.Pool.Exec(context.Background(), `
-			update `+table+`
-			set claimed_at = claimed_at - interval '2 minutes', created_at = created_at - interval '2 minutes'
-			where state = 'pending'
-		`); err != nil {
-			t.Fatalf("back-date the pending attempts of %s: %v", table, err)
-		}
-	}
 }
 
 // sweepWait is the hang guard on the surviving process's delivery sweep sending what a killed
@@ -8487,7 +8501,7 @@ const hookViewerSession = "01a0e090-4848-7473-acc5-fc96e6a646d3"
 
 // startHookPair starts both processes as the browser harness starts its server: with the test
 // hooks, as every process here runs, and without NATS, so the agent conversation relay each
-// serves is the in-process source the publish hook feeds (main.go), one per process.
+// serves is the in-process source the publish hook feeds (startup_message_bus.go), one per process.
 func startHookPair(t *testing.T) *dispatchPair {
 	t.Helper()
 	pair := &dispatchPair{database: storetest.Open(t)}
@@ -8834,12 +8848,16 @@ func TestDashboardBuildsAnswersTheBuildsTheLiveProcessesServe(t *testing.T) {
 	}
 
 	// A process on B's build that is beating, and then one whose last heartbeat left the window. It
-	// runs this build's binary, so its row names this build's owner lock protocol, as
-	// processes.Register writes it.
+	// serves this tree's binary, so its row carries this build's schema numbers and owner lock
+	// protocol, as processes.Register writes them: a row without the schema numbers reads as a
+	// build that predates the fleet columns, which every document socket's admission and the ask
+	// attributes' fleet guard read as another build, and one at owner lock protocol 0 as a build
+	// before that protocol, which holds every owner lock in the legacy mode.
 	var instance string
 	if err := pair.database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, dashboard_build, signing_keys, owner_lock_protocol) values (gen_random_uuid(), $1, '{fingerprint}', $2)
-		returning instance::text`, routes.DashboardBuild(buildB.dir), store.OwnerLockProtocol).Scan(&instance); err != nil {
+		insert into server_processes (instance, dashboard_build, signing_keys, schema_version, schema_creatable, owner_lock_protocol)
+		values (gen_random_uuid(), $1, '{fingerprint}', $2, $3, $4)
+		returning instance::text`, routes.DashboardBuild(buildB.dir), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
 		t.Fatal(err)
 	}
 	if _, live := dashboardBuildsOf(t, a); !slices.Equal(live, []string{entryA, entryB}) {

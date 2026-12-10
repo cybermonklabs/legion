@@ -459,7 +459,12 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 		return nil, err
 	}
 	defer rows.Close()
+	// The loop only copies each row out, and the actors are decoded once the rows are read: pgx
+	// holds the statement, and the pooled connection under it, until the last row is read, so
+	// work done inside the loop keeps the connection from the pool and counts as database time
+	// (store.requestTimer). A replay reads up to maxLiveReplay rows here.
 	events := []model.Event{}
+	actors := [][]byte{}
 	for rows.Next() {
 		var event model.Event
 		var actor, payload []byte
@@ -477,14 +482,17 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 		); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(actor, &event.Actor); err != nil {
-			return nil, fmt.Errorf("decode event actor: %w", err)
-		}
 		event.Payload = json.RawMessage(payload)
 		events = append(events, event)
+		actors = append(actors, actor)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	for index, actor := range actors {
+		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
+			return nil, fmt.Errorf("decode event actor: %w", err)
+		}
 	}
 	if err := s.attachAskEventFields(ctx, who, events); err != nil {
 		return nil, err
@@ -507,9 +515,9 @@ var askEventKinds = func() map[string]bool {
 
 // postBodyEventKinds is the kind of post each event kind's payload is about: the kind whose
 // table the payload's `id` names, and whose own body the payload carries under `body`. They are
-// what attachPostMarks marks: every other kind of either post carries no body of its own. The
-// receipts carry no text of the post at all (comment.delivery, message.delivery, message.accepted,
-// whose payload names the message under message_id and holds no text of it), and a delete event
+// what attachPostMarks marks: every other kind of either post carries no body of its own.
+// Receipts carry no text of the post (comment.delivery, message.delivery, message.accepted and
+// message.withdrawn). The message receipts name the message under message_id. A delete event
 // (comment.deleted, message.deleted) is built from the post with its body cleared and carries no
 // text of the post a reply answers either (deleteEventReplyBlock). The other events of a reply
 // also carry the text of the post it answers, which the event log keeps (reply_body and

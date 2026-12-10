@@ -28,10 +28,8 @@ import (
 // (api/issue_repo.go, server.checkIssueRepository); the three writers of a
 // pull_request_heads row key the row by it (delivery/pull_request_heads.go:
 // Attributor.RefreshPullRequestHead, Attributor.ReadThroughCommitPulls and
-// Intake.recordPullRequestHead); GET /api/v1/issues/resolve finds a link under either name
-// (api/issue_refs.go, resolveIssueRef); and the CI reconcile reads every repository it covers
-// under the name it has now, so no pass asks GitHub about a name it cannot read
-// (cireconcile/repositories.go, Reconciler.covered).
+// Intake.recordPullRequestHead); and GET /api/v1/issues/resolve finds a link under either name
+// (api/issue_refs.go, resolveIssueRef).
 //
 // Every write of a stored repository name or GitHub URL puts it through the same rule first
 // (Canonical, CanonicalURL), so no write stores an old name: an issue's own repository and its
@@ -88,6 +86,25 @@ func (r Renames) Canonical(repo string) string {
 		}
 	}
 	return repo
+}
+
+// RepoAliases is every other name of owner/repo under the pairs, compared without case: the old
+// name of each pair whose new name it is, and the new name of the pair whose old name it is, as
+// the pairs hold them (lower case). A name of no pair has none. A reader keyed by a repository's
+// name reads each alias beside the name it was asked, since a record stored before a rename
+// stays under the old name (cistore.WithSettlerLookup).
+func (r Renames) RepoAliases(owner, repo string) []string {
+	full := owner + "/" + repo
+	var aliases []string
+	for _, pair := range r.pairs {
+		switch {
+		case strings.EqualFold(pair.To, full):
+			aliases = append(aliases, pair.From)
+		case strings.EqualFold(pair.From, full):
+			aliases = append(aliases, pair.To)
+		}
+	}
+	return aliases
 }
 
 // CanonicalURL is url under the canonical name of the repository it names: url rewritten to the

@@ -53,9 +53,17 @@ func (e *Engine) dropFixWay(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return e.fixStopped(ctx, tx, issue, *fix, said)
 	}
 	ran := fix.State == record.FixRunning
-	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
+	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, w.Task)
 	if err != nil {
 		return err
+	}
+	if pr == nil && w.Branch != "" {
+		// A new generation's rows are classified by that generation's plan (record's classify), so
+		// the pull request of a task of the generation before is no longer found by its task: the
+		// stopped task's own is the one on that task's branch, in the issue's own repository.
+		if pr, err = e.store.PullRequestOnBranch(ctx, tx, issue.Key, w.Branch); err != nil {
+			return err
+		}
 	}
 	_, head := taskHead(pr)
 	if err := e.endFix(ctx, tx, issue, w, fix, StepEnd{Result: ResultStopped}, head); err != nil {
@@ -83,11 +91,16 @@ func (e *Engine) fixStopped(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		Reason: fmt.Sprintf("Fix %d of task %s ended with the stop.", fix.Fix, fix.Task) + besideWorkSentence(issue.Key, issue.Generation, fix.Task, fix.Fix)})
 }
 
-// dropRunFix is dropFixWay on the walk of issue's run as the store holds it.
+// dropRunFix drops the fix of every task of issue's run, preserving each task's own branch.
 func (e *Engine) dropRunFix(ctx context.Context, tx pgx.Tx, issue record.Issue, said string) error {
-	w, err := e.walk(ctx, tx, issue)
+	scopes, err := e.scopes(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	return e.dropFixWay(ctx, tx, issue, w, said)
+	for _, s := range scopes {
+		if err := e.dropFixWay(ctx, tx, s.issue, s.walk, said); err != nil {
+			return err
+		}
+	}
+	return nil
 }

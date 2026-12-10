@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The issue detail carries the open asks themselves, not a count: agents read them from here
@@ -525,7 +526,9 @@ func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 
 	updatedByEvent := createIssue("Updated by message")
 	atWatermark := createIssue("At watermark")
-	watermark := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Minute)
+	// The message's write stamps updated_at with the database's now(), so the watermark is a
+	// minute behind that clock, not the test process's.
+	watermark := databaseNow(t, database.Pool).UTC().Truncate(time.Microsecond).Add(-time.Minute)
 	for key, updatedAt := range map[string]time.Time{
 		updatedByEvent.Key: watermark.Add(-time.Minute),
 		atWatermark.Key:    watermark,
@@ -589,7 +592,10 @@ func TestEventDoesNotMoveIssueUpdatedAtBackward(t *testing.T) {
 		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
 	}
 	issue := decodeBody[model.Issue](t, created)
-	future := time.Now().UTC().Truncate(time.Microsecond).Add(time.Hour)
+	// Past the run on the database's clock, whose now() the message's write stamps: that stamp
+	// stays earlier than this however late the write comes, so a write that moved updated_at back
+	// to it would show.
+	future := databaseNow(t, database.Pool).UTC().Truncate(time.Microsecond).Add(pastTheRun)
 	if _, err := database.Pool.Exec(context.Background(), "update issues set updated_at = $2 where key = $1", issue.Key, future); err != nil {
 		t.Fatalf("set future updated_at: %v", err)
 	}
@@ -746,7 +752,7 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 	}
 
 	var planJSON []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+listIssuesQuery, "", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "").Scan(&planJSON); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) "+listingTextsV1.walk.unpaged, "", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "").Scan(&planJSON); err != nil {
 		t.Fatalf("explain list query: %v", err)
 	}
 
@@ -764,16 +770,17 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 	}
 }
 
-// GET /issues/{key}/asks?state=open must also stay on the asks_open partial index even
-// after Postgres switches the underlying prepared statement from a per-execution custom
-// plan (built for that call's actual bound values) to a cached generic plan, which it
-// automatically considers starting on a statement's 6th execution. queryOwnerAsks bakes the
-// open case's state predicate into the query text as a literal instead of a bound
-// parameter specifically so that no plan kind can lose the fact that it always matches
-// state = 'open'; a $-parameterized predicate keeps the index for a custom plan (built
-// knowing the actual bound value) but loses it for a generic one, which cannot assume the
-// parameter is always 'open' and so cannot prove the partial index applies at all -
-// forcing a sequential scan of asks.
+// GET /issues/{key}/asks?state=open must also stay on an index of asks even after Postgres
+// switches the underlying prepared statement from a per-execution custom plan (built for that
+// call's actual bound values) to a cached generic plan, which it automatically considers
+// starting on a statement's 6th execution. The open list picks the issue's asks by their node's
+// state (asks.NodeStateOf, R3), which no index of asks holds, so it reaches them through the
+// issue's own index, asks_issue_key (20261101182426), keyed on the issue the statement binds,
+// and filters each by its node: the partial index asks_open (0001) is keyed on the row's state,
+// which this read no longer tests. The test's name is from when it read asks_open; what it holds
+// is that no plan kind reads asks whole. queryOwnerAsks still writes the state into the query text
+// as a literal rather than a bound parameter, so the statement's text, and with it every plan
+// pgx caches for it, is one for each state.
 //
 // plan_cache_mode = force_generic_plan pins every execution (including the first) to a
 // generic plan instead of relying on Postgres's cost-based custom/generic switch, which
@@ -821,7 +828,7 @@ func TestListIssueAsksOpenQueryUsesAsksOpenIndex(t *testing.T) {
 		t.Fatalf("explain plans = %#v, want one plan", plans)
 	}
 	if explaintest.SeqScansRelation(t, plans[0].Plan, "asks") {
-		t.Fatalf("open asks generic query plan sequentially scans asks; want an index scan via asks_open:\n%s", planJSON)
+		t.Fatalf("open asks generic query plan sequentially scans asks; want an index scan via asks_issue_key:\n%s", planJSON)
 	}
 }
 
@@ -1057,7 +1064,7 @@ func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 	}
 	plain := create(body())
 	extended := body()
-	extended["due_date"] = "2026-11-01"
+	extended["deadline"] = "2026-11-01"
 	extended["reviewers"] = map[string]any{"required": 2}
 	withExtra := create(extended)
 	if !reflect.DeepEqual(withExtra, plain) {
@@ -1080,7 +1087,7 @@ func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
 	logtest.SetDefault(t, slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "CORE", "Title": "Ship the widgets", "reviewers": 2, "due_date": "2026-11-01",
+		"project": "CORE", "Title": "Ship the widgets", "reviewers": 2, "deadline": "2026-11-01",
 	}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create: status=%d body=%s", response.Code, response.Body.String())
@@ -1101,8 +1108,8 @@ func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
 		}
 		found = append(found, record.Members...)
 	}
-	if !reflect.DeepEqual(found, []string{"due_date", "reviewers"}) {
-		t.Fatalf("ignored members logged = %v, want [due_date reviewers]; logs:\n%s", found, logs.String())
+	if !reflect.DeepEqual(found, []string{"deadline", "reviewers"}) {
+		t.Fatalf("ignored members logged = %v, want [deadline reviewers]; logs:\n%s", found, logs.String())
 	}
 }
 
@@ -1294,7 +1301,7 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the other issue's link: %v", err)
 	}
-	t.Cleanup(func() { _ = other.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
 	if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, raced); err != nil {
 		t.Fatalf("link %s to %s uncommitted: %v", raced, first.Key, err)
 	}
@@ -1305,7 +1312,7 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 			"actor":          sessionActor(),
 		})
 	}()
-	waitForLockWait(t, database, "%insert into issue_external_links%")
+	waitForLockWait(t, database, "%insert into issue_external_links%", answered)
 	if err := other.Commit(ctx); err != nil {
 		t.Fatalf("commit the other issue's link: %v", err)
 	}

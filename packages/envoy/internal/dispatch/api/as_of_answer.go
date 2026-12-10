@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
@@ -62,10 +63,12 @@ type pastAnswer struct {
 	answeredInternal bool
 }
 
-// serveAtCut runs next under cut as the answer of the route named route ("<method> <pattern>"):
-// the store binds every statement next sends to the cut (asof.WithCut), and every answer next
-// writes carries the headers of a past-time answer with the members it left out taken out.
-func serveAtCut(w http.ResponseWriter, r *http.Request, route string, cut asof.Cut, next http.HandlerFunc) {
+// serveAtCut runs next under cut as the answer of the route named route ("<method> <pattern>").
+// It records where the cut came from on the request's line (accesslog.NoteCut). The store binds
+// every statement next sends to the cut (asof.WithCut), and every answer next writes carries the
+// headers of a past-time answer with the members it left out taken out.
+func serveAtCut(w http.ResponseWriter, r *http.Request, route string, cut asof.Cut, source accesslog.CutSource, next http.HandlerFunc) {
+	accesslog.NoteCut(r.Context(), source)
 	(&pastAnswer{ResponseWriter: w, route: route, cut: cut, misnamed: misnamedAbsent}).serve(r, next)
 }
 
@@ -124,11 +127,12 @@ func misnamedAbsent(route, problem string) {
 		"route", route, "problem", problem)
 }
 
-// refusedAnswerHeaders are the headers of the answer that refuse replaces with its 500: the cut
-// and the members left out, which only an answer names, and the headers that the handler sets to
-// describe its body, which the 500 does not carry.
+// refusedAnswerHeaders describe the answer that refuse replaces with its 500, not the 500.
+// They name the cut, omitted members, and other properties of that answer.
+// Dispatch-Document-Retired names the document's retirement state at the cut (getArtifact).
 var refusedAnswerHeaders = []string{
 	contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader,
+	contracts.DispatchDocumentRetiredHeader,
 	"Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Length", "ETag",
 }
 
@@ -136,7 +140,7 @@ var refusedAnswerHeaders = []string{
 // of the answer, whose status has not gone out. The writer then drops every byte the handler
 // writes (refused). It calls the server's own writer, so that the 500 does not pass through this
 // writer's own decision, under /api/v1's name: only a /api/v1 route answers at a cut, since no
-// /api/v2 row answers as_of (v2ReadClasses).
+// /api/v2 row answers as_of (v2AsOf for a row that takes a route file's class, readNoHistory for the others).
 func (a *pastAnswer) refuse() {
 	a.mu.Lock()
 	a.refused = true

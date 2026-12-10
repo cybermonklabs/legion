@@ -15,22 +15,14 @@ import (
 // words cannot read where the sentence ends.
 const ruleStopNoSpace Rule = "stop-no-space"
 
-// closingMarks close a quote or a bracket: a run of them after a stop belongs to the sentence
-// that the stop ends.
 const closingMarks = "\"'\u201d\u2019)]"
 
-// openingMarks open a quote or a bracket.
 const openingMarks = "\"'\u201c\u2018(["
 
-// initialism is a word of single letters, each with its stop, such as "U.S." or "e.g.".
 var initialism = wordRegexp(`^(?:\pL\.){2,}$`)
 
-// addressStart is the start of an address that the words show: a scheme and "//", or "www.", as
-// in "https://example.com/Web.Config" or "www.example.com/Web.Config".
 var addressStart = wordRegexp(`(?i)^(?:[a-z][a-z0-9+.-]*://|www\.)`)
 
-// sentence is one sentence of a line as the rules of the form read it (sentencesOf): its words,
-// and the bytes of the line that it takes (start, end).
 type sentence struct {
 	words      []string
 	start, end int
@@ -99,33 +91,24 @@ func (s sentence) stopsWithNoSpace() []string {
 	return found
 }
 
-// isAddress reports whether word, without the marks that open it, is an address (addressStart).
 func isAddress(word string) bool {
 	return addressStart.MatchString(strings.TrimLeft(word, openingMarks))
 }
 
-// stopNoSpaceBreak is the break of the rule stop-no-space for word.
 func stopNoSpaceBreak(word string) broken {
 	return broken{rule: ruleStopNoSpace,
 		detail: fmt.Sprintf("a stop in %q has no space after it, so Dispatch cannot find the end of the sentence", word)}
 }
 
-// endsSentence reports whether word ends in a stop and then any closing marks, and is no
-// initialism.
 func endsSentence(word string) bool {
 	last, _ := utf8.DecodeLastRuneInString(strings.TrimRight(word, closingMarks))
 	return isStop(last) && !isInitialism(word)
 }
 
-// joinedStop reports whether word, which is no initialism, holds a stop that joins two sentences
-// (joinedStops).
 func joinedStop(word string) bool {
 	return !isInitialism(word) && len(joinedStops(word)) > 0
 }
 
-// joinedStops is the place of word after each stop that follows a letter or a digit and that an
-// upper-case letter follows directly, after any closing marks: the offset of that letter. It is
-// the one scan that reads such a stop (joinedStop).
 func joinedStops(word string) []int {
 	var places []int
 	afterLetter := false
@@ -143,8 +126,6 @@ func joinedStops(word string) []int {
 	return places
 }
 
-// isInitialism reports whether word is an initialism, without the marks that open or close it
-// and a comma, a colon or a semicolon after it.
 func isInitialism(word string) bool {
 	return initialism.MatchString(strings.TrimRight(strings.TrimLeft(word, openingMarks), closingMarks+",:;"))
 }

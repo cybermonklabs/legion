@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -227,7 +229,8 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 }
 
 // editCommentInput is the body of PATCH /api/v1/comments/{id} and of PATCH /api/v2/comments/{id}
-// (editCommentV2).
+// (editCommentV2), and the edit PUT /api/v2/comments/{id}/body makes of its own
+// (putCommentBodyV2).
 //
 // actor is who makes the edit, for a bearer caller that names its own session: the route is the
 // author's, and an agent's comment has an author of kind session, so a session that reads its
@@ -257,14 +260,23 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, input)
+	s.editCommentAs(w, r, actor, input, nil)
 }
 
 // editCommentAs rewrites the body of the comment the path's {id} names as input asks, by actor,
 // once the route has read its body and resolved who acts (correctionActor): the work of PATCH
-// /api/v1/comments/{id} and PATCH /api/v2/comments/{id}. It answers the comment itself, or the
-// refusal.
-func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput) {
+// /api/v1/comments/{id}, PATCH /api/v2/comments/{id} and PUT /api/v2/comments/{id}/body. It
+// answers the comment itself, or the refusal.
+//
+// match is the ETags a PUT of the body names in If-Match, and nil for both PATCH routes, which
+// write over whatever the comment holds and read base_revision only as the revision their carried
+// blocks were read at. With match the edit is held to it under the owner lock
+// (commentBodyPrecondition), which reads the body as GET /api/v2/comments/{id}/body answers it and
+// compares its ETag; its carried blocks take the revision of that read, the one the matching ETag
+// names, as their base, a body that changes nothing answers that read and writes nothing
+// (commentBodyUnchanged), and it answers the body it wrote under its new ETag, read in its own
+// transaction once its writes have run.
+func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
 	// An edit stores line feeds alone, as a comment's creation does (writeComment): the
 	// display read ends a line at a carriage return too, but a body that holds one draws
 	// differently in every other reader of the stored text. The carried offsets below are the
@@ -279,13 +291,9 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var carried *refs.CarriedEdit
-	if input.Blocks != nil {
-		if input.BaseRevision == nil {
-			writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
-			return
-		}
-		carried = &refs.CarriedEdit{BaseRevision: *input.BaseRevision, Blocks: input.Blocks}
+	if input.Blocks != nil && input.BaseRevision == nil && match == nil {
+		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
+		return
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -300,6 +308,22 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "edit")
 	if !ok {
 		return
+	}
+	if match != nil {
+		present, err := commentBodyPrecondition(r.Context(), tx, comment, *match)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		input.BaseRevision = &present.revision
+		if commentBodyUnchanged(actor, comment, input, present) {
+			writeCommentBody(w, present)
+			return
+		}
+	}
+	var carried *refs.CarriedEdit
+	if input.Blocks != nil {
+		carried = &refs.CarriedEdit{BaseRevision: *input.BaseRevision, Blocks: input.Blocks}
 	}
 	// The owner lock above decided this comment is edited, a closed issue's included, so its
 	// anchor's document writes are comment marks (docs.WithCommentMarks): the margin projection
@@ -351,6 +375,27 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// An edit of a comment's words made for a run (store.WithRun, which withinGoingRun puts on a
+	// request naming its run) names the comment as changed by that run where it changed them
+	// (spec requirement r-interaction). Nothing else this route writes reaches the comment's node,
+	// so it writes that node for the run (planCommentChangedForRun). The node write is queued after
+	// the row's update, its references and its mark, and what it states right after comment.edited
+	// (graphstore.QueueCaused over graphstore.LatestEvent), as an issue's own field write does
+	// (writeIssue).
+	var commentNode graphstore.Uncaused
+	if previousBody != comment.Body {
+		if commentNode, err = planCommentChangedForRun(r.Context(), tx, comment, editedAt, actor); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			graphstore.QueueNodes(b, commentNode)
+			return nil
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, &comment, artifactName, referenceChanges)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -365,8 +410,32 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if match != nil {
+		var written commentBodyV2
+		if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			written, err = readCommentBody(ctx, tx, comment.ID)
+			return err
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.publish(r.Context(), *event)
+		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+		writeCommentBody(w, written)
+		return
+	}
 	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The stamp queueLoggedEvent queues with the event appends no event, so the id sequence still
+	// names comment.edited here.
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
+		return nil
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -375,8 +444,38 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	s.publish(r.Context(), *event)
-	s.storeDisplayTrees(r.Context(), comment.ID, input.Body)
+	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+}
+
+// planCommentChangedForRun plans the write of comment's node that names it changed at at by by,
+// for the run ctx carries (graphstore.PlanChangedForRun), for a write of the comment's row that
+// reaches no node of the store: an edit of its words (editComment) and its delete
+// (deleteComment), each made for a run (store.WithRun, which withinGoingRun puts on a request
+// naming its run). The comment is a node of the store where its row names its node
+// (comments.node_kind), which a comment left out of the store (commentStored's unprojected), or
+// one a process of the release before wrote and the backfill has not stated yet, does not, and has
+// none for a run to name. That column is read here, in the caller's read phase and for a run
+// alone, under the owner lock every writer of the comment holds, in the one statement that reads
+// the scope of what the comment belongs to (graphstore.CommentScopeOf). The node is the one the
+// create and the backfill write (graphstore.CommentFacts' node): in that project, or between those
+// parties, made by its author at its created_at. Its relations stand as they were stated and are
+// stated again by nobody. It answers the zero Uncaused, for which QueueNodes and QueueCaused queue
+// nothing, for no run and for a comment the store holds no node of. The caller queues the node
+// write (graphstore.QueueNodes) after its row's write and every document write it makes, and what
+// it states right after its own event (graphstore.QueueCaused over graphstore.LatestEvent).
+func planCommentChangedForRun(ctx context.Context, tx pgx.Tx, comment model.Comment, at time.Time, by model.Actor) (graphstore.Uncaused, error) {
+	if store.RunOf(ctx) == "" {
+		return graphstore.Uncaused{}, nil
+	}
+	stored, project, parties, err := graphstore.CommentScopeOf(ctx, tx, comment.ID, comment.IssueKey, comment.ArtifactID)
+	if err != nil || !stored {
+		return graphstore.Uncaused{}, err
+	}
+	return graphstore.PlanChangedForRun(ctx, at, by, func() (graphstore.Node, error) {
+		node, _ := graphstore.CommentFacts(nil, comment.ID, comment.Author, comment.CreatedAt, graphstore.NoEvent, "", "", project, parties)
+		return node, nil
+	})
 }
 
 // recordOrphanedCommentAnchor records on the comment's row what a document write just found:

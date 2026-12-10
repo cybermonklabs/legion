@@ -38,7 +38,7 @@ func (e *Engine) fixMovedBack(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return refused("BACKWARD_REFUSED", fmt.Sprintf("a fix's move back is its report of a failure, which returns task %s of %s to a step before the fix's own, step %d; %s is no such step, so the implementer's move of fix %d changed nothing",
 			w.Task, issue.Key, fix.Place, fact.To, fix.Fix)), nil
 	}
-	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
+	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, w.Task)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -83,8 +83,9 @@ func (e *Engine) fixMovedBack(ctx context.Context, tx pgx.Tx, issue record.Issue
 // transition counts it: any other move back, a reviewer's request_backward_move among them,
 // counts none. Its return is counted by the way after the fix, which is the one return. A move the
 // way after a fix makes itself is the row's (wayMove).
-func (e *Engine) besideFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, target phase.Phase, row Row,
+func (e *Engine) besideFix(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, row Row,
 	handoff record.PhaseRow, pr *record.PullRequest, why moveWhy) (bool, error) {
+	issue, w := s.issue, s.walk
 	if _, way := ctx.Value(wayMoveKey{}).(wayMove); way || !w.Stored {
 		return false, nil
 	}
@@ -99,11 +100,11 @@ func (e *Engine) besideFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		return false, nil
 	}
 	if trigger == TriggerReviewRejected {
-		if err := e.recordRound(ctx, tx, issue, w.Task, pr, nil); err != nil {
+		if err := e.recordRound(ctx, tx, issue, w, pr, nil); err != nil {
 			return false, err
 		}
 	}
-	end := endOfTransition(w, trigger, step.at, row.To, handoff)
+	end := endOfTransition(w, trigger, step.at, placeNamed(row.ToPlace, row.To), handoff)
 	// The failed step's branch beside the fix is the one its start was bound to, read before its
 	// run ends.
 	stepStart, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
@@ -144,9 +145,18 @@ func (e *Engine) besideFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		}
 	}
 	from := issue.Phase
-	issue.Phase, issue.Hold = phase.Held, &record.Hold{From: from, Reason: record.HoldForFix}
-	if err := e.WriteIssue(ctx, tx, issue); err != nil {
+	if err := e.holdTask(ctx, tx, &s, record.HoldForFix); err != nil {
 		return false, err
+	}
+	s.issue.Phase, s.issue.Hold = phase.Held, &record.Hold{From: from, Reason: record.HoldForFix}
+	written, err := e.putScope(ctx, tx, &s)
+	if err != nil {
+		return false, err
+	}
+	if standsHeld(written) {
+		if err := e.holdBegan(ctx, tx, issue.Key, from); err != nil {
+			return false, err
+		}
 	}
 	e.logOnCommit(ctx, "workflow: a failed step beside a fix waits for the fix", "issue", issue.Key, "task", w.Task, "fix", fix.Fix,
 		"from", from, "trigger", trigger, "gotReport", gotReport, "returnTo", fix.ReturnTo)
@@ -158,7 +168,7 @@ func (e *Engine) besideFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // and finishes the row undelivered once the fix ended.
 func (e *Engine) reportToFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, fix record.TaskFix, step standing, handoff record.PhaseRow,
 	pr *record.PullRequest, branch string) error {
-	addressed, err := e.addressRoles(issue.Project, []roleRecipient{{issue: issue.Key, role: claim.RoleImplementer, row: issue.Key}}, nil)
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: claim.RoleImplementer, row: issue.Key}}, nil, nil)
 	if err != nil {
 		return err
 	}

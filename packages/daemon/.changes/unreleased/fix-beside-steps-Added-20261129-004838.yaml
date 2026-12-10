@@ -9,18 +9,20 @@ body: |-
   task's branch, at its end. Legion deletes those branches once no step of the task can run again;
   a stop and a failed claim of the fix delete none. A step that fails beside a running fix holds
   its issue for `fix`, and the fix's end decides what runs next. A task that takes a fix, once its
-  last step passed, is held before its retro while a fix of it runs (`fix`), and until each check a
-  CI job runs passes at its head (`ci`); a task whose run started before this release takes no fix
-  and is held for neither. `retry_or_escalate` and `legion claims retry` answer either hold
+  last step passed, is held before its merge and its retro while a fix of it runs (`fix`), and
+  until each check a CI job runs passes at its head (`ci`); a task whose run started before this
+  release takes no fix and is held for neither.
+  `retry_or_escalate` and `legion claims retry` answer either hold
   `409 FIX_RUNNING` or `409 CI_PENDING` and change nothing. On a task that takes a fix and has an
   implementation step, a check that fails at the task's end starts a fix where none ran for it at
   that head; where a fix already ran for that check at that head, or none can open because Legion
   cannot name its branch, the owner gets one `ci-failed` notice, whose reason says which. On a
   task that takes a fix and has no implementation step, such as one whose only step is a tester's,
   no fix can start: Legion stops the task, as it stops a task whose failed step has no
-  step to return to, holds its issue `task-stopped` from the retro, and tells the owner once, by a
-  `task-stopped` notice that names the check, the head and the stop. A later version of the plan
-  that changes the task starts it again at its first step. During the retro and the merge, a
+  step to return to, holds its issue `task-stopped` before its merge and its retro, and tells the
+  owner once, by a `task-stopped` notice that names the check, the head and the stop. A later
+  version of the plan that changes the task starts it again at its first step.
+  During the retro and the merge, a
   failure starts no fix and stops nothing: the merger decides, and its move back of such a task
   (`request_backward_move`, naming `implementing` or a step) stops it the same way.
   On a task that takes a fix, the testing step no longer reads every check: it leaves each check a
@@ -29,10 +31,13 @@ body: |-
   On a task that takes a fix, a CI settlement sends each reader a report of the runs that newly
   ended at the head, and a change of a check's state there sends the worker of the step that
   runs, the fix's implementer and the owner in `accepting` a prompt to read Dispatch (outbox kind
-  `ci_news`). The daemon writes the commits each run of a step started and ended at, and the check
-  a fix fixes, with Dispatch's `PUT /api/v1/issues/{key}/steps/{id}/commit-set`.
-  Migration `20261130205630_fix_beside_steps` adds what records a fix, and `docs/kubernetes.md`
-  gives its way back. Contract entry `20261127102132` (`fix-beside-review`) serves an issue's
+  `ci_news`). On every task, a settlement that comes while Legion itself acts next, such as a
+  testing step that waits for Dispatch's states, names that act in such a report and asks nothing.
+  The commits the daemon writes for each run of a step with Dispatch's
+  `PUT /api/v1/issues/{key}/steps/{id}/commit-set` also name the check a fix fixes (`fixCheck`).
+  Migration `20261210194455_fix_beside_steps` adds what records a fix, and
+  `docs/rollbacks/20261210194455_fix_beside_steps.md` gives its way back.
+  Contract entry `20261127102132` (`fix-beside-review`) serves an issue's
   `fix`, the hold reasons `fix` and `ci`, the held words `fix_running` and `ci_at_head`, and the
   shim adoption's `fixFrom`, `moveTo` and `fixBranch`. The implementer's, the tester's, the
   reviewer's and the architect's prompts say what each does beside a fix: a review beside a fix

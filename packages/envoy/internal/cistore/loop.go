@@ -31,7 +31,10 @@ type Publisher interface {
 // SummaryScheduled names the record each decision was made on by its revision, the record the
 // store's copy held a row of (cachedRecord), and precedes any resulting publication; only
 // SummaryPassEnded witnesses that the whole pass, including verification and publication,
-// finished. Callbacks must not block. WithSummaryObserver opts a store in.
+// finished, and with it the loop's work after the pass: the held gauge is set and the loop's
+// timer armed for its next pass, if it has one. So a test that moves the loop's clock once
+// SummaryPassEnded has come moves it past a timer already armed, never beside a loop still
+// arming it. Callbacks must not block. WithSummaryObserver opts a store in.
 type SummaryObserver interface {
 	SummaryScheduled(key string, revision uint64, reason string)
 	SummaryPassEnded()
@@ -40,7 +43,7 @@ type SummaryObserver interface {
 // StartSummaryLoop runs the summary loop in a background goroutine until ctx is
 // cancelled. Each pass emits one `pr.<n>.checks` envelope, carrying its SHA, for
 // each commit of a pull request that has been quiet, none of whose recorded
-// suites holds it (settlementReady) and all of whose check runs are terminal - the pull
+// suites holds it (SettlementReady) and all of whose check runs are terminal - the pull
 // request's current head or not: a head whose push carried GitHub's skip-checks
 // trailer runs no CI, so the settlement that stands for it is the earlier
 // head's, which can settle after the new head arrives. Consumers decide which
@@ -62,26 +65,30 @@ type SummaryObserver interface {
 // attempted at the first instant at or after it falls due, and looked at again
 // at the next instant after each attempt, so an attempt that did not settle it
 // is retried there. A store feeds one loop at a time (attachSummary): the loop
-// detaches from it once its context ends, and a loop started on the store after
-// that starts afresh.
-func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce, tick time.Duration, held *metrics.Gauge, logger *logging.Logger) {
+// detaches from it once its context ends and its pass in flight returns, and
+// then closes the channel StartSummaryLoop returns; a loop started on the store
+// after that starts afresh.
+func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce, tick time.Duration, held *metrics.Gauge, logger *logging.Logger) <-chan struct{} {
 	if tick <= 0 {
 		// A non-positive tick has no grid; it panics in the caller, as time.NewTicker does.
 		panic("cistore: non-positive tick for StartSummaryLoop")
 	}
 	wake := store.attachSummary()
 	go store.keepExpiry(ctx)
-	start := time.Now()
+	clk := store.clock
+	start := clk.Now()
 	z := newSummarizer(store, debounce)
 	z.observer = store.summaryObserver
 	backlog := &backlogHeld{gauge: held}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		// armed is the k of the instant start + k*tick the timer is set for, 0 while it is stopped.
 		armed := int64(1)
-		timer := time.NewTimer(tick)
+		timer := clk.NewTimer(tick)
 		arm := func(k int64) {
 			armed = k
-			timer.Reset(time.Until(start.Add(time.Duration(k) * tick)))
+			timer.ResetAt(start.Add(time.Duration(k) * tick))
 		}
 		for {
 			select {
@@ -90,20 +97,29 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 				store.detachSummary()
 				return
 			case <-wake:
-				if k := int64(time.Since(start)/tick) + 1; armed == 0 || k < armed {
+				if k := int64(clk.Now().Sub(start)/tick) + 1; armed == 0 || k < armed {
 					arm(k)
 				}
-			case <-timer.C:
-				passed := armed
+			case <-timer.C():
+				// passed is the k of the instant the pass stands at: the one the timer was set
+				// for, or the last one the clock has reached when the timer fired past it, as an
+				// arm for an instant the clock had already reached fires, so the instant the pass
+				// arms next is after the one it ran at.
+				now := clk.Now()
+				passed := max(armed, int64(now.Sub(start)/tick))
 				armed = 0
-				count, next, ok := z.pass(pub, logger, time.Now().UnixMilli())
+				count, next, ok := z.pass(pub, logger, now.UnixMilli())
 				backlog.observe(count, logger)
 				if ok {
-					arm(max(passed+1, gridIndexAtOrAfter(start, tick, next)))
+					arm(max(passed+1, gridIndexAtOrAfter(clk.Now(), start, tick, next)))
+				}
+				if z.observer != nil {
+					z.observer.SummaryPassEnded()
 				}
 			}
 		}
 	}()
+	return done
 }
 
 // expiryRetry is how long the expiry sweep waits before it asks the bucket's MaxAge again after a
@@ -146,10 +162,9 @@ func (s *Store) keepExpiry(ctx context.Context) {
 	}
 }
 
-// gridIndexAtOrAfter returns the least k for which start + k*tick is at or after the wall-clock
+// gridIndexAtOrAfter returns the least k for which start + k*tick is at or after the clock
 // millisecond at, which it places on the monotonic clock by its distance from now.
-func gridIndexAtOrAfter(start time.Time, tick time.Duration, at int64) int64 {
-	now := time.Now()
+func gridIndexAtOrAfter(now, start time.Time, tick time.Duration, at int64) int64 {
 	since := now.Add(time.Duration(at-now.UnixMilli()) * time.Millisecond).Sub(start)
 	k := int64(since / tick)
 	if time.Duration(k)*tick < since {
@@ -208,7 +223,7 @@ const (
 	// verdictHeld: the record is unsettled, ready and a head-gated listener's leftover
 	// (legacyBacklog), which only a change makes otherwise.
 	verdictHeld
-	// verdictStuck: the record is unsettled, not ready (settlementReady) and has been quiet for
+	// verdictStuck: the record is unsettled, not ready (SettlementReady) and has been quiet for
 	// heldAfter, which only a change makes otherwise: the pass names what holds it and files it
 	// idle.
 	verdictStuck
@@ -400,15 +415,20 @@ type summarizer struct {
 	// pass logs them once it has let mu go (logOwed), since each reads its record from the bucket.
 	owed []owedLine
 	// verifying holds the settlements this loop has claimed and asked Dispatch to verify, by key
-	// (verify.go): each waits for the record's VerifiedRev to reach its request. A wait is looked
-	// at when its record changes and when it falls due (verifyWait.due), and is dropped once it
-	// publishes or its claim is gone. Every wait goes when the cache is emptied for a recreated
-	// bucket, whose records hold none of the claims.
+	// (verify.go): each holds its claim while the record's VerifiedRev has not reached the claim's
+	// one request. A wait is looked at when its record changes and when it falls due
+	// (verifyWait.due), and is dropped once it publishes, its claim is gone or its episode is
+	// given up (giveUp). Every wait goes when the cache is emptied for a recreated bucket, whose
+	// records hold none of the claims.
 	verifying map[string]verifyWait
-	// verifyTimeout and verifyMaxAsks are verify.go's verifyTimeout and verifyMaxAsks, which a
-	// test shortens.
-	verifyTimeout time.Duration
-	verifyMaxAsks int
+	// reads holds, for each held record this loop asked Dispatch to read (oweReadLocked), the
+	// snapshot it asked for, how often, and when it asks again (read_requests.go). A key's entry
+	// is dropped when its record settles, leaves the cache or stops waiting on an end, and every
+	// entry when the cache is emptied for a recreated bucket.
+	reads map[string]readAsk
+	// owedReads holds the read requests filing owed (oweReadLocked) and the pass has not written
+	// yet: the pass writes them once it has let mu go (askOwedReads).
+	owedReads []owedRead
 }
 
 // heldMark is what a held line was owed for (oweHeldLocked): the record's snapshot (State.Hash)
@@ -428,14 +448,13 @@ type owedLine struct {
 
 func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 	return &summarizer{
-		store:         store,
-		debounce:      debounce,
-		queue:         deadlineQueue{index: map[string]int{}},
-		held:          map[string]struct{}{},
-		heldLogged:    map[string]heldMark{},
-		verifying:     map[string]verifyWait{},
-		verifyTimeout: verifyTimeout,
-		verifyMaxAsks: verifyMaxAsks,
+		store:      store,
+		debounce:   debounce,
+		queue:      deadlineQueue{index: map[string]int{}},
+		held:       map[string]struct{}{},
+		heldLogged: map[string]heldMark{},
+		verifying:  map[string]verifyWait{},
+		reads:      map[string]readAsk{},
 	}
 }
 
@@ -449,9 +468,6 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 // back (verdictHeld) and, when the queue or a verify wait is not empty, the earliest millisecond it
 // has to run again.
 func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (held int, next int64, ok bool) {
-	if z.observer != nil {
-		defer z.observer.SummaryPassEnded()
-	}
 	z.mu.Lock()
 	keys, reset := z.store.takeChanges()
 	if reset {
@@ -459,10 +475,11 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 		z.held = map[string]struct{}{}
 		z.heldLogged = map[string]heldMark{}
 		z.verifying = map[string]verifyWait{}
+		z.reads = map[string]readAsk{}
 	}
 	var waits []string
 	for key, wait := range z.verifying {
-		if _, changed := keys[key]; changed || wait.due(now, z.verifyTimeout) {
+		if _, changed := keys[key]; changed || wait.due(now) {
 			waits = append(waits, key)
 		}
 	}
@@ -503,13 +520,14 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 	}
 
 	z.logOwed(logger)
+	z.askOwedReads(logger, now)
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	if z.queue.Len() > 0 {
 		next, ok = z.queue.entries[0].at, true
 	}
 	for _, wait := range z.verifying {
-		if at := wait.dueAt(z.verifyTimeout); !ok || at < next {
+		if at := wait.dueAt(); !ok || at < next {
 			next, ok = at, true
 		}
 	}
@@ -529,6 +547,7 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 	st, cached := z.store.cached(key)
 	if !cached {
 		delete(z.heldLogged, key)
+		delete(z.reads, key)
 		return cachedRecord{}, false
 	}
 	reason, at := schedule(st, now, z.debounce)
@@ -538,10 +557,12 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 	switch reason.verdict() {
 	case verdictIdle:
 		delete(z.heldLogged, key)
+		delete(z.reads, key)
 	case verdictWait:
 		z.queue.set(key, at)
 	case verdictStuck:
 		z.oweHeldLocked(key, st)
+		z.oweReadLocked(key, st, now)
 	case verdictHeld:
 		z.held[key] = struct{}{}
 		if at := heldLineAt(st); now < at {
@@ -623,10 +644,12 @@ func (line owedLine) headFields() []slog.Attr {
 // the record line's row was made from: the head and its holds (headFields: overflowed, no schema --
 // a head-gated listener's leftover, legacy -- and a claim held, the holds Hash does not take); the
 // check count; each check that is not terminal as name:status (sorted, the first heldRunningNamed,
-// and running_count); each suite that holds it (suiteHolds) as `<id> app=<app id> status=<status>`
-// (sorted by id); and whether no check has a run id (no_run_id). It is WARN where the record holds a
-// check and every one is terminal (every_check_finished, as terminal reads it), and INFO otherwise,
-// which a long job and a lost completion both give.
+// and running_count); each suite that holds it (suiteHolds), sorted by id, as `<id> app=<app id>
+// status=<status>`, with ` conclusion=<conclusion>` after every one that has a conclusion, whatever
+// its status, so a workflow run waiting for approval reads `status=waiting
+// conclusion=action_required` (approvalWaitStatus); and whether no check has a run id (no_run_id).
+// It is WARN where the record holds a check and every one is terminal (every_check_finished, as
+// terminal reads it), and INFO otherwise, which a long job and a lost completion both give.
 func logHeld(logger *logging.Logger, line owedLine, st State) {
 	running := make([]string, 0)
 	for name, check := range st.Checks {
@@ -654,6 +677,9 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 	for i, id := range suiteIDs {
 		suite := st.Suites[id]
 		suites[i] = fmt.Sprintf("%s app=%s status=%s", id, suite.AppID, suite.Status)
+		if suite.Conclusion != "" {
+			suites[i] += " conclusion=" + suite.Conclusion
+		}
 	}
 	everyCheckFinished := len(st.Checks) > 0 && runningCount == 0
 	level := slog.LevelInfo
@@ -718,16 +744,18 @@ const (
 
 // publish publishes the settlement of key's record under the claim this loop holds, of generation
 // and the snapshot hash, and marks it, releasing the claim when the publication fails, and answers
-// how it ended. requested is the revision of the claim's verify request, zero where verify is off.
-// The settlement is built from the record the authorization point (ClaimStillHeld) read fresh from
-// the stream's leader and authorized, which refuses unless that record still holds the claim and,
-// for a request, its answer; sha names the head in the line a failed read logs. A publication that
-// succeeded logs `checks settlement published`, one INFO line naming the head, the generation and
-// snapshot it settled, whether it superseded an earlier settlement of the record, and the verify
-// request it was published on, so a settlement that never became a role message is shown to have
-// left the listener; a publication refused or failed logs no such line. A mark that did not apply
-// (MarkSettled, whose decline the stream leader's read confirmed) logs `checks settlement not
-// marked` at WARN: the claim it marks is gone, so another pass may publish the head again.
+// how it ended. requested is the revision of the claim's one verify request
+// (verifyWait.requested), which an answer must reach however late it comes, and zero where verify
+// is off. The settlement is built from the record the authorization point (ClaimStillHeld) read
+// fresh from the stream's leader and authorized, which refuses unless that record still holds the
+// claim and, for a request, an answer at or past it; sha names the head in the line a failed read
+// logs. A publication that succeeded logs `checks settlement published`, one INFO line naming the
+// head, the generation and snapshot it settled, whether it superseded an earlier settlement of the
+// record, and requested as `verify_request`, the revision of the claim's verify request,
+// so a settlement that never became a role message is shown to have left the listener; a
+// publication refused or failed logs no such line. A mark that did not apply (MarkSettled, whose
+// decline the stream leader's read confirmed) logs `checks settlement not marked` at WARN: the
+// claim it marks is gone, so another pass may publish the head again.
 func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, requested uint64, now int64) publishOutcome {
 	store := z.store
 	state, held, err := store.ClaimStillHeld(key, generation, snapshot, requested, now, z.debounce)
@@ -803,7 +831,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 
 // settlementEnvelope is the checks envelope that settles state, issued at issuedAt.
 func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
-	sum := renderSummary(state)
+	sum := SummaryOf(state)
 	payload, err := json.Marshal(sum)
 	if err != nil {
 		return contracts.Envelope{}, err

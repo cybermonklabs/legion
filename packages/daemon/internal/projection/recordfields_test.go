@@ -202,12 +202,14 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	// The issue record with every field set. It stands in another project than the pass's, so
 	// the admission line — which is no part of the issue record — puts nothing of its own on the
 	// view, and under a root of its own tree, so the hold's reason is served: the reason is
-	// suppressed by its tree's linger, not by its own.
+	// suppressed by its tree's linger, not by its own. It stands in awaiting_person, so its view
+	// serves no `stepRole`: the role of a running step is served only where the issue stands at step
+	// (record.StandsAt, record.ObservationOf), and that key is read off the issue at step below.
 	issue := record.Issue{
 		Key: held, Tree: root, Project: "OTHER", Title: "the held child", Parent: &parent,
 		Phase: phase.AwaitingPerson, Generation: 3, Status: "in_progress", Rank: "00042", Priority: record.P1,
 		Resolved:    record.Resolved{Priority: record.P0, From: "OTHER-1", Known: true},
-		LingerUntil: &lingerUntil, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated},
+		LingerUntil: &lingerUntil, Hold: &record.Hold{From: phase.Step, Reason: record.HoldEscalated},
 		LastDispatchSeq: 91,
 		HandedOver:      true, TakenBack: true, DispatchStatus: "needs_review",
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -219,6 +221,8 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk,
 		},
 		HandoutSeq: 88, DeclaredSeq: 89, DeclaredAt: declaredAt,
+		Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
+			Phase: phase.Step, Agent: "checker"}},
 		// A person's claim a release left. Its instant is in a zone other than UTC, so the view's
 		// `at` is held to the UTC the projection writes it in.
 		ClaimLeft: &record.ClaimLeft{Holder: "user:alice", Reason: record.ClaimLeftPerson,
@@ -263,12 +267,14 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		Handshake:        supervise.EntryHandshake{Entry: 7, Generation: 3, QueuedAt: queuedAt, ConfirmedAt: openedAt},
 		ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: openedAt},
 		LastStartRow:     811, DeliveredRows: []int64{809, 811},
-		Locator:           locator,
-		WorkingRepository: &working,
-		Enrollment:        &supervise.Enrollment{ID: "enr_42", Incarnation: podUID + "/5"},
-		State:             supervise.StateFailed,
-		Budgets:           supervise.Budgets{LaunchFailures: 4, Deaths: 1, PromptFailures: 2, PromptRetires: 3},
-		Failure:           "launch failures ran out", FailureCause: supervise.CauseDied, FailedAt: failedAt,
+		Locator:            locator,
+		WorkingRepository:  &working,
+		Enrollment:         &supervise.Enrollment{ID: "enr_42", Incarnation: podUID + "/5"},
+		State:              supervise.StateFailed,
+		Budgets:            supervise.Budgets{LaunchFailures: 4, Deaths: 1, PromptFailures: 2, PromptRetires: 3},
+		LaunchFailureTimes: []time.Time{projectedAt.Add(-40 * time.Minute), projectedAt.Add(-20 * time.Minute)},
+		Readmissions:       supervise.Readmissions{"LEGION-208": 7},
+		Failure:            "launch failures ran out", FailureCause: supervise.CauseDied, FailedAt: failedAt,
 		PendingCause:   supervise.CauseDied,
 		LeakCheckCause: "the shared public leak check could not be installed: the tarball of example-org/deployment at leak-check-v3 holds no leak-check directory",
 		Pending: &supervise.Delivery{
@@ -281,7 +287,8 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		UncertainStreak: 1,
 		SuspendedBy:     supervise.SuspendedByOperator, SuspensionHeld: true,
 		SuspensionHeldBy: supervise.SuspendedByDaemon, Compacting: true, ProcessGone: true, DeathCharged: true,
-		PluginContract: api.DaemonAPIVersion(), PluginRelaunchFor: api.DaemonAPIVersion() - 1, AgentResumeGeneration: 3,
+		PluginContract: api.DaemonAPIVersion(), PluginRelaunchFor: api.DaemonAPIVersion() - 1, AgentResumeGeneration: 3, SessionAgent: "key:a",
+		ReviewLaunchHead: "7d3f9a1c2b4e6d8f0a1b3c5d7e9f1a2b4c6d8e0f", ReviewLaunchGeneration: 3,
 		UpdateRound: "pod:" + podUID, UpdateReasons: "the pod template changed: the image moved",
 		UpdateRepository: ghrepo.MustParse("acme/widgets"),
 		UpdateOpenedAt:   &openedAt, UpdateTaskedAt: &openedAt, UpdateSignalledAt: &answeredAt,
@@ -312,8 +319,43 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		},
 	}
 
+	// An issue waiting in verifying, whose view carries the three fields of its close's wait
+	// (`closeWait`): the held child above stands in awaiting_person, where no close waits, so the
+	// wait's keys are read off this one (servedKeys' elsewhere).
+	mergedAt := projectedAt.Add(-3 * time.Hour)
+	nextLook := projectedAt.Add(time.Hour)
+	// The singular term is a copy of the list's first check; only the list serves the opening.
+	opened := mergedAt.Add(time.Minute)
+	productionHold := record.WaitProduction{State: "open", Generation: 3, MergeSHA: "c0ffee", OpenedAt: &opened, NextLookAt: &nextLook, Since: mergedAt}
+	const waiting = "LEGION-502"
+	waitingIssue := withStoredWait(t, record.Issue{
+		Key: waiting, Tree: waiting, Project: "OTHER", Phase: phase.Verifying, Generation: 3, Status: "testing",
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		CloseWaitSince: &mergedAt, NextChanges: 2,
+	}, record.StoredWait{
+		Entered:          mergedAt,
+		Checks:           []record.WaitCheck{{ID: "c-after", When: "after_merge", Answer: "no", Reason: "fail", Since: mergedAt}},
+		Production:       &productionHold,
+		ProductionChecks: []record.WaitProduction{productionHold},
+		Beneath:          []record.WaitIssue{{Key: "LEGION-503", Status: "in_progress", Since: mergedAt}},
+		OpenChildren:     []record.WaitIssue{{Key: "LEGION-504", Status: "backlog", Since: mergedAt}},
+		PullRequests:     []record.WaitPullRequest{{Repo: "acme/gadgets", Number: 7, Hold: record.PullRequestHoldOpen, Since: mergedAt}},
+		Defects:          []record.WaitReason{{ID: 7, Kind: record.DefectKindDefect, Text: "the retry never stops", Role: claim.RoleMerger, Since: mergedAt}},
+		Unread:           &record.WaitUnread{Cause: "no read of the checks since the merge", Since: mergedAt},
+		Unapproved:       &record.WaitUnapproved{Checks: []string{"c-old"}, Since: mergedAt},
+	})
+
+	// An issue at step, the step of checker, a role the deployment defines, whose view carries the
+	// role of its running step (`stepRole`): the held child above stands in awaiting_person, where
+	// no step runs, so that key is read off this one (servedKeys' elsewhere).
+	const atStep = "LEGION-505"
+	stepIssue := record.Issue{
+		Key: atStep, Tree: atStep, Project: "OTHER", Phase: phase.Step, Generation: 3, Status: "in_progress",
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", ObservedStepRole: "checker",
+	}
+
 	store := projectionStore{
-		issues:      []record.Issue{tree, issue},
+		issues:      []record.Issue{tree, issue, waitingIssue, stepIssue},
 		assignments: map[string][]record.Assignment{root: {drawn}},
 		planTasks:   []record.PlanTask{{Issue: held, Generation: 3, Task: "a"}},
 		fixes:       map[string]record.TaskFix{held: running},
@@ -405,7 +447,8 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		// memory fields are built from the assignment record, which has a table of its own
 		// (api.AssignmentRecordFields, the subtest below).
 		servedKeys(t, "record.Issue", document, api.IssueRecordFields,
-			[]string{"workers", "assignments", "memoryGroup", "memoryDrawMode", "memoryDrawnAt"})
+			[]string{"workers", "assignments", "memoryGroup", "memoryDrawMode", "memoryDrawnAt"},
+			wire(t, state.Issues[waiting]), wire(t, state.Issues[atStep]))
 
 		want := wire(t, map[string]any{
 			"key": issue.Key, "tree": issue.Tree, "phase": issue.Phase,

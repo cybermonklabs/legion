@@ -144,7 +144,7 @@ func TestTheControllersClaimIsOnNoIssue(t *testing.T) {
 // its incarnation `<pod uid>/<generation>`.
 func sandboxLocator(token claim.Token, sandbox, podUID string, generation uint64) *runtime.Locator {
 	container := runtime.IssuePodContainer
-	if role, _ := token.Role(); role == claim.RoleController {
+	if token.IsController() {
 		container = runtime.ControllerPodContainer
 	}
 	return &runtime.Locator{
@@ -198,7 +198,7 @@ func controllerClaimStore(architect claim.Token, admitted time.Time) projectionS
 			Branch: "legion/LEGION-213", HeadSHA: fixHead, Generation: 1, State: record.PullRequestOpen}},
 		headStates: map[string]map[string]record.HeadStates{"LEGION-213": {fixHead: {
 			Checks: []string{"ci / build", "ci / lint", "ci / test (ubuntu-24.04)"},
-			States: map[string]record.CheckState{
+			States: map[string]record.HeldCheckState{
 				"ci / build":               {Check: "ci / build", State: "no", Reason: "no_result", CICase: record.CINotCompleted},
 				"ci / lint":                {Check: "ci / lint", State: "yes", CICase: "success"},
 				"ci / test (ubuntu-24.04)": {Check: "ci / test (ubuntu-24.04)", State: "no", Reason: "fail", CICase: "failure"},

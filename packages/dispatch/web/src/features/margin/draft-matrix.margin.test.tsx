@@ -1,17 +1,15 @@
 /**
- * The draft matrix, margin thread row (INFRA-1503).
+ * The draft matrix, margin thread row.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): the reader's own move with the composer's own control takes the draft with
- * it, and a move of the host's carries nothing: the text stays with the address it was written
- * for, and is there when the reader comes back to it. A refused or stopped send's note
- * stays at its own address. A margin thread's reply has no other composer for its own controls to
- * carry the draft to, so its Cancel reply and Escape end the reply and keep the draft for the
- * thread, which the closed card says (`keptReply`); an anchored composer's Close asks `Discard
- * draft?` first, and only Discard drops what the reader wrote. Each cell writes a draft in one
- * state, typed and never sent, refused by Dispatch, or stopped by the reader, makes one move, and
- * asserts where the text ends.
+ * Every composer host is held to one rule (`useKeptDrafts`): the reader's own move with the
+ * composer's own control takes the draft with it, and a move of the host's carries nothing: the
+ * text stays with the address it was written for, and is there when the reader comes back to it. A
+ * refused or stopped send's note stays at its own address. A margin thread's reply has no other
+ * composer for its own controls to carry the draft to, so its Cancel reply and Escape end the reply
+ * and keep the draft for the thread, which the closed card says (`keptReply`); an anchored
+ * composer's Close asks `Discard draft?` first, and only Discard drops what the reader wrote. Each
+ * cell writes a draft in one state, typed and never sent, refused by Dispatch, or stopped by the
+ * reader, makes one move, and asserts where the text ends.
  *
  * Host: the issue's margin (`Margin`, `useMarginSheet`, `CommentsTab`): a thread's reply in the
  * desktop list, where opening one thread closes the other, and in the phone's full-screen thread
@@ -40,6 +38,7 @@
  * | A newer compose's offer, lapse and sign-in   | cell   | cell    | cell    |
  * | A typed suggestion, its issue closed         | cell   | -       | -       |
  * | A typed ask, its issue closed                | cell   | -       | -       |
+ * | A newer compose, same quote, closed empty    | cell   | -       | -       |
  * | Agents pick                                  | no (3) | no (3)  | no (3)  |
  * | Typed while elsewhere, then unmounted        | -      | no (1)  | -       |
  * | Hidden by the host, mounted                  | no (4) | no (4)  | no (4)  |
@@ -75,6 +74,16 @@
  * it is kept for its words, with its text (`MarginKeptDrafts`). So is what the reader typed in a
  * suggestion or ask compose that offered nothing when its issue closed and ended it; a refused or
  * stopped one is a send its compose still holds, which keeps that compose drawn.
+ *
+ * A newer compose at the very words of the one before it offers nothing beside its empty field,
+ * since the draft is kept for the words it shows. Only a closed issue's document allows it: a
+ * selection there names its words by quote and which reading of it the reader selected
+ * (`quoteAnchor`), where on an open issue the selection bar writes each compose a new mark. The
+ * earlier compose keeps what the reader wrote in it for those words as it goes, after the newer
+ * one has opened, so that draft is the earlier compose's: the newer one's Close, with nothing in
+ * its field and nothing offered, asks nothing and drops none of it (`keepAway` in
+ * `useKeptDrafts`). The next compose at those words opens on it, and only that compose's Discard
+ * drops it.
  *
  * The reload rows end the whole page, as any reload does (`endAsAReload`), and load it again over
  * the same tab: a new query client and write store over the tab's `sessionStorage`, with the
@@ -128,7 +137,7 @@ import {
   RegisterDocument,
   RegisterRouteDocument,
   replyField,
-  STOPPED_NOTE,
+  STOPPED_NOTES,
   signedInAsReader,
   threadA,
   threadB,
@@ -136,10 +145,10 @@ import {
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
-import type { ComposerKind } from "../conversation/composer-model";
+import type { ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import type { SentRequest } from "../conversation/send-request";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import { marginComposeSendKey, marginReplySendKey, useMargin } from "./margin-context";
 import {
   DESKTOP_WIDTH,
@@ -217,18 +226,22 @@ const ROUTE_DOCUMENTS = {
   second: stubDocumentBridge("artifact-2"),
 };
 
-/** The selection bar's Comment on `MARK_ANCHOR`, on a press, and on the other words the cells
- *  compose on: CORE-2's, and others of CORE-1's; its Suggest and Ask open a suggestion and an ask
- *  on `MARK_ANCHOR`, and its Suggest on the other words of CORE-1's a suggestion there. */
+/** The selection bar's Comment on `MARK_ANCHOR`, on a press, on its words by quote once CORE-1 is
+ *  closed (`QUOTE_ANCHOR`), and on the other words the cells compose on: CORE-2's, and others of
+ *  CORE-1's; its Suggest and Ask open a suggestion and an ask on `MARK_ANCHOR`, and its Suggest on
+ *  the other words of CORE-1's a suggestion there. */
 function ComposeOnMark(): ReactNode {
   const { composeForMark } = useMargin();
-  const composeOn = (anchor: typeof MARK_ANCHOR, kind: ComposerKind = "comment") => {
+  const composeOn = (anchor: ComposerAnchor, kind: ComposerKind = "comment") => {
     void composeForMark({ anchor, kind }).catch(() => {});
   };
   return (
     <>
       <button onClick={() => composeOn(MARK_ANCHOR)} type="button">
         Compose on the selection
+      </button>
+      <button onClick={() => composeOn(QUOTE_ANCHOR)} type="button">
+        Compose on the quote
       </button>
       <button onClick={() => composeOn(MARK_ANCHOR, "suggestion")} type="button">
         Suggest on the selection
@@ -692,7 +705,7 @@ for (const held of HELD) {
       const after = {
         compose: screen.queryAllByRole("textbox", { name: "Comment" }).length,
         refused: screen.queryAllByText(REFUSED_NOTE).length,
-        stopped: screen.queryAllByText(STOPPED_NOTE).length,
+        stopped: screen.queryAllByText(STOPPED_NOTES.comment).length,
       };
       expect({ after, asked }).toEqual({
         after: { compose: 0, refused: 0, stopped: 0 },
@@ -987,6 +1000,64 @@ test(`${HOST} · the page reloaded, then back (the margin's compose, its issue c
     await page.reload();
     await screen.findByTestId(`margin-comment-${threadA.id}`);
     expect(await foundBack()).toEqual(foundAs("stopped"));
+  } finally {
+    page.restore();
+  }
+});
+
+// On a closed issue's document the selection bar's Comment on the same words opens a newer
+// compose at the very address of the one before it (`QUOTE_ANCHOR`): the host's move, which
+// carries nothing, so the newer compose opens empty and offers nothing, and the earlier compose
+// keeps its text for those words as it goes. Closing that empty compose asks nothing and is no
+// Discard of the earlier text: the next compose at those words opens on it, exactly as written,
+// and only that compose's own Discard drops it, so the compose after that starts empty.
+test(`unsent work: ${HOST} · a newer compose at the same words closed empty, then a compose there again (the margin's compose, its issue closed) · typed`, async () => {
+  const page = await openMargin(false, undefined, "spec", false, closedIssue);
+  /** Presses the selection bar's Comment on `QUOTE_ANCHOR` and answers the compose's field. */
+  const composeOnQuote = async (): Promise<HTMLTextAreaElement> => {
+    await page.user.click(screen.getByRole("button", { name: "Compose on the quote" }));
+    return await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+  };
+  const formOf = (field: HTMLElement): HTMLElement => {
+    const form = field.closest("form");
+    if (form === null) throw new Error("expected the compose form");
+    return form;
+  };
+  try {
+    const first = await composeOnQuote();
+    await page.user.click(first);
+    await page.user.paste(BODY);
+    const written = composeShown();
+    // The newer compose is a composer of its own (`MarginSheet` keys it by its compose), whose
+    // field is another element than the earlier compose's.
+    await page.user.click(screen.getByRole("button", { name: "Compose on the quote" }));
+    const newerField = await waitFor(() => {
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+      if (field === first) throw new Error("expected the newer compose's field");
+      return field;
+    });
+    const newer = { ...composeShown(), offered: offeredOnScreen() };
+    await page.user.click(within(formOf(newerField)).getByRole("button", { name: "Close" }));
+    const newerClosed = {
+      composes: screen.queryAllByRole("textbox", { name: "Comment" }).length,
+      prompt: screen.queryByText("Discard draft?") !== null,
+    };
+    const backForm = formOf(await composeOnQuote());
+    const back = composeShown();
+    // The compose that opened on the earlier text drops it only by the reader's Discard.
+    await page.user.click(within(backForm).getByRole("button", { name: "Close" }));
+    const prompt = within(backForm).queryByText("Discard draft?") !== null;
+    const discard = within(backForm).queryByRole("button", { name: "Discard" });
+    if (discard !== null) await page.user.click(discard);
+    const afterDiscard = (await composeOnQuote()).value;
+    expect({ afterDiscard, back, newer, newerClosed, prompt, written }).toEqual({
+      afterDiscard: "",
+      back: backAtItsWords("typed"),
+      newer: { note: "none", offered: false, quote: MARK_ANCHOR.quote, text: "" },
+      newerClosed: { composes: 0, prompt: false },
+      prompt: true,
+      written: backAtItsWords("typed"),
+    });
   } finally {
     page.restore();
   }

@@ -66,25 +66,31 @@ func (w *workflowRuntime) unapplied(ctx context.Context, eventID string) bool {
 }
 
 // githubPullRequest is one pull request as GitHub answers GET /pulls/{number} and lists it in
-// GET /pulls: its number, state (open or closed), page, body, base branch, head branch and commit,
-// when it last changed, its nullable, lazily computed `mergeable`, which the list leaves out, and
-// `mergeable_state`, GitHub's own merge state for the head, which the list leaves out too. Merged
+// GET /pulls: its number, state (open or closed), page, body, base branch and the base commit the
+// answer names (`base.sha`, which the mergeability fact carries for the log of the read,
+// intake.PullRequestMergeability.BaseSHA), the base repository as GitHub names it now
+// (baseRepository), head branch and commit, when it last changed, its
+// nullable, lazily computed `mergeable`, which the list leaves out, and `mergeable_state`,
+// GitHub's own merge state for the head, which the list leaves out too. Merged
 // and MergeCommitSHA are whether GitHub merged it and the commit the merge made, which the
 // merge-queue read applies as the merge (outbox's mergeQueueRead): GitHub answers a merged pull
-// request `closed`, so State alone cannot tell a merge from a close. The list leaves Merged out,
-// and only the read of one pull request names it. RequestedReviewers and RequestedTeams are the
-// review requests GitHub holds open on the pull request, each one person, App or team asked for a
-// review not given yet (reviewsRequested); a list GitHub left out or answered null decodes to nil.
-// batch is set only on a pull request a base's GraphQL batch answered (graphQLPull), which counts
-// the requests and reads the head's rollup in its own query, so neither is rebuilt into the REST
-// lists.
+// request `closed`, so State alone cannot tell a merge from a close. MergedAt is when it merged
+// (zero where GitHub sends null), which the merge read reads (outbox_merge_read's mergeAnswerOf).
+// The list leaves Merged out, and only the read of one pull request names it. RequestedReviewers
+// and RequestedTeams are the review requests GitHub holds open on the pull request, each one
+// person, App or team asked for a review not given yet (reviewsRequested); a list GitHub left out
+// or answered null decodes to nil. batch is set only on a pull request a base's GraphQL batch
+// answered (graphQLPull), which counts the requests and reads the head's rollup in its own query,
+// so neither is rebuilt into the REST lists.
 type githubPullRequest struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
 	HTMLURL string `json:"html_url"`
 	Body    string `json:"body"`
 	Base    struct {
-		Ref string `json:"ref"`
+		Ref  string           `json:"ref"`
+		SHA  string           `json:"sha"`
+		Repo *githubrest.Repo `json:"repo"`
 	} `json:"base"`
 	Head struct {
 		Ref string `json:"ref"`
@@ -95,6 +101,7 @@ type githubPullRequest struct {
 	MergeableState     string     `json:"mergeable_state"`
 	Merged             bool       `json:"merged"`
 	MergeCommitSHA     string     `json:"merge_commit_sha"`
+	MergedAt           time.Time  `json:"merged_at"`
 	RequestedReviewers []struct{} `json:"requested_reviewers"`
 	RequestedTeams     []struct{} `json:"requested_teams"`
 	batch              *batchRead
@@ -120,6 +127,17 @@ func (p githubPullRequest) reviewsRequested() *int {
 	}
 	count := len(p.RequestedReviewers) + len(p.RequestedTeams)
 	return &count
+}
+
+// baseRepository is the repository the pull request merges into as GitHub names it now
+// (base.repo.full_name), whatever name the read asked under: GitHub answers a read made under a
+// repository's earlier name with the repository it renamed it to. "" where the answer names none,
+// as a base's GraphQL batch does (graphQLPull).
+func (p githubPullRequest) baseRepository() string {
+	if p.Base.Repo == nil {
+		return ""
+	}
+	return p.Base.Repo.FullName
 }
 
 // mergeability is the pull request's `mergeable` as the mergeability fact reads it: null
@@ -181,10 +199,9 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 	if err != nil {
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
-	repository := w.repositories.serving(recorded)
-	github, err := implementClient(ctx, w.tokens, w.githubAPI, repository)
+	github, _, err := w.servedClient(ctx, recorded)
 	if err != nil {
-		return githubrest.Client{}, githubPullRequest{}, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	var pull githubPullRequest
 	if err := github.WithETags(w.etags).Get(ctx, fmt.Sprintf("/pulls/%d", pr.Number), &pull); err != nil {
@@ -210,6 +227,24 @@ func implementClient(ctx context.Context, tokens appauth.Tokens, githubAPI strin
 		return githubrest.Client{}, err
 	}
 	return githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(githubAPI, repository), Scope: implementScope(repository)}, nil
+}
+
+// servedClient is the implement App's client (implementClient) of the repository GitHub serves
+// recorded under (repositories.serving), and that repository, which every GitHub call the daemon
+// makes of a recorded or a linked repository addresses. A failed mint names the owner it was for.
+func (w *workflowRuntime) servedClient(ctx context.Context, recorded ghrepo.Repository) (githubrest.Client, ghrepo.Repository, error) {
+	repository := w.repositories.serving(recorded)
+	github, err := implementClient(ctx, w.tokens, w.githubAPI, repository)
+	if err != nil {
+		return githubrest.Client{}, repository, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+	}
+	return github, repository, nil
+}
+
+// githubAnswered says whether err carries GitHub's answer of status (a *githubrest.Answer).
+func githubAnswered(err error, status int) bool {
+	var answer *githubrest.Answer
+	return errors.As(err, &answer) && answer.Status == status
 }
 
 // implementScope is the Scope of the implement App's client of repository (implementClient): the

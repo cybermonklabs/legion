@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/envoy/internal/dispatch/routes/*.go !**/*_test.go TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters globs and parses ../routes/*.go beside this package's own source
-
 import (
 	"bufio"
 	"encoding/json"
@@ -24,14 +22,26 @@ import (
 // v1CodeExceptions are the pairs a constant renders under /api/v1 that testdata/v1-codes.txt does
 // not hold, with why.
 var v1CodeExceptions = map[string]string{
-	"API_V1_ENDED 410":      "R3.4's end code, new",
-	"ORIGIN_REFUSED 403":    "R3.2's code for the cookie-origin guard, new",
-	"HOST_MISMATCH 421":     "a routes code of c8a44f97, which answers every path in dev sign-in mode, unchanged",
-	"QUERY_KEY_UNKNOWN 400": bothVersionRowCode,
-	"STATE_INVALID 400":     bothVersionRowCode,
+	"AGENT_HISTORY_NO_ANSWER 409": bothVersionRowCode,
+	"AGENT_NO_ANSWER 409":         bothVersionRowCode,
+	"API_V1_ENDED 410":            "R3.4's end code, new",
+	"ORIGIN_REFUSED 403":          "R3.2's code for the cookie-origin guard, new",
+	"HOST_MISMATCH 421":           "a routes code of c8a44f97, which answers every path in dev sign-in mode, unchanged",
+	"INTERRUPT_INPUT 400":         bothVersionRowCode,
+	"QUERY_KEY_UNKNOWN 400":       bothVersionRowCode,
+	"STATE_INVALID 400":           bothVersionRowCode,
+	"STEP_NOT_FOUND 404":          bothVersionRowCode,
+
+	// The marked status write's refusal of a body without status, expected_sequence or a UUID
+	// write_id (POST /api/v2/issues/{key}/status-writes).
+	"STATUS_WRITE_INPUT 400": bothVersionRowCode,
+	// The marked status write's refusal of a write_id an event already carries (POST
+	// /api/v2/issues/{key}/status-writes).
+	"WRITE_ID_TAKEN 409": bothVersionRowCode,
 }
 
-// bothVersionRowCode is why /api/v1 answers the decoder's codes no route of c8a44f97 answered.
+// bothVersionRowCode is why /api/v1 answers a code no route of c8a44f97 answered: the decoder's,
+// and the commits row's STEP_NOT_FOUND (PUT /issues/{key}/steps/{id}/commit-set).
 const bothVersionRowCode = "only a both-version routeRow's /api/v1 mount answers it, which none of c8a44f97's routes is " +
 	"(R2 of dispatch://INFRA-4071/spec: a new row is served in both versions by one declaration)"
 
@@ -151,10 +161,10 @@ func refusalLiteralProblems(fset *token.FileSet, file *ast.File, writers map[str
 			if !ok {
 				return true
 			}
-			at := fset.Position(literal.Pos())
 			switch kind := literal.Type.(type) {
 			case *ast.SelectorExpr:
 				if pkg, ok := kind.X.(*ast.Ident); ok && pkg.Name == "apicode" && (kind.Sel.Name == "Code" || kind.Sel.Name == "Condition") {
+					at := fset.Position(literal.Pos())
 					problems = append(problems, fmt.Sprintf("%s:%d: an apicode.%s literal outside package apicode", filepath.Base(at.Filename), at.Line, kind.Sel.Name))
 				}
 			case *ast.Ident:
@@ -165,6 +175,7 @@ func refusalLiteralProblems(fset *token.FileSet, file *ast.File, writers map[str
 					writers[function]++
 					break
 				}
+				at := fset.Position(literal.Pos())
 				problems = append(problems, fmt.Sprintf("%s:%d: an errorBody literal outside writeVersionedError", filepath.Base(at.Filename), at.Line))
 			}
 			return true
@@ -193,7 +204,7 @@ func TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters(t *testing.T) {
 				continue
 			}
 			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, path, nil, 0)
+			file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -212,7 +223,7 @@ func TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters(t *testing.T) {
 func refuse(w http.ResponseWriter) {
 	code := apicode.Code{}
 	WriteJSON(w, 400, errorBody{Code: "MADE_UP", Error: code.Name()})
-}`, 0)
+}`, parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatal(err)
 		}

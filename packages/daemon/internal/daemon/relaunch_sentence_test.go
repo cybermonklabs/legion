@@ -232,7 +232,11 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingATask(t *testing
 	wantCatchUpOpensWith(t, rig.pool, supervise.RelaunchSentence(ended))
 
 	rig.handle(supervise.StreamTurnStart{Claim: rig.token})
-	if stored, err := rig.st.Claims(context.Background()); err != nil || !storedOf(t, stored, rig.token).EndedWork.Told {
+	stored, found, err := rig.st.ReadClaim(context.Background(), rig.token)
+	if err == nil && !found {
+		t.Fatalf("the store holds no claim %s", rig.token)
+	}
+	if err != nil || !stored.EndedWork.Told {
 		t.Fatalf("after the task's turn began the store holds the record untold (%v), want it told", err)
 	}
 }
@@ -272,7 +276,7 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingNothing(t *testi
 // A root architect whose relaunch also lost its session — the resume found the session in no
 // store, so a fresh agent runs in its place (supervise's startFresh) — is not told the old
 // session's record of what the relaunch ended: the forget of that session ends the record, told by
-// no delivery (supervise's forgetSession), since the abandoned session's sentence says that
+// no delivery (supervise's forgetStored), since the abandoned session's sentence says that
 // everything of the old session is gone and the fresh session has no transcript of the work the
 // record describes. So the catch-up its ready queues states the tree with no relaunch sentence in
 // front of it, and the claim is given no delivery of the daemon's own.
@@ -294,11 +298,14 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp(t *testing.T
 	if c.EndedWork.Cause == "" || !c.EndedWork.Told || c.EndedWork.ToldBy != "" || !c.Abandoned.Tells() {
 		t.Fatalf("the relaunch left the record %+v and the abandoned session %+v, want the record ended by the forget, told by no delivery, and the abandoned session still to tell", c.EndedWork, c.Abandoned)
 	}
-	stored, err := rig.st.Claims(context.Background())
+	stored, found, err := rig.st.ReadClaim(context.Background(), rig.token)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
-	if ended := storedOf(t, stored, rig.token).EndedWork; !ended.Told || ended.ToldBy != "" {
+	if !found {
+		t.Fatalf("the store holds no claim %s", rig.token)
+	}
+	if ended := stored.EndedWork; !ended.Told || ended.ToldBy != "" {
 		t.Fatalf("the store holds the record %+v, want it ended by the forget, told by no delivery", ended)
 	}
 	if c.Pending != nil {
@@ -528,7 +535,7 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 	operatorAPI := api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: rig.sup, BootTokens: api.NewBootTokens(rig.st), Project: "legion", DispatchProject: "LEGION",
 		OperatorToken: freshSessionOperatorToken, Controller: rig.st, Trees: rig.st, Releaser: rig.rt, Pool: rig.pool,
-		Record: rig.runner.records, Handlers: rig.runner.handlers, RoleFor: workflow.RoleFor, Log: quietLogger(),
+		Record: rig.runner.records, Handlers: rig.runner.handlers, Log: quietLogger(),
 	}).Handler
 	operator := func(request string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -558,11 +565,13 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 	if recorder := operator("stop"); recorder.Code != http.StatusOK {
 		t.Fatalf("the operator's stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	stored, err := rig.st.Claims(ctx)
+	retired, found, err := rig.st.ReadClaim(ctx, rig.token)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
-	retired := storedOf(t, stored, rig.token)
+	if !found {
+		t.Fatalf("the store holds no claim %s", rig.token)
+	}
 	if retired.State != supervise.StateRetired || retired.Pending != nil {
 		t.Fatalf("after the stop the store holds the tester %s holding %+v, want it retired with the task its turn confirmed retired",
 			retired.State, retired.Pending)

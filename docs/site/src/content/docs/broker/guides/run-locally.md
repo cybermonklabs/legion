@@ -6,12 +6,11 @@ sidebar:
 ---
 
 `packages/envoy/scripts/dev-broker.sh` creates a Postgres database of its own, builds the broker,
-its clients, `dev-oidc-issuer` and `dev-airlock-stands`, writes a memory secrets file, which the
-memory store reads, and a profiles file, which names the profile each `github-app` secret is
-served as, starts `dev-airlock-stands`, whose GitHub stand is the GitHub the `github-app`
-secrets mint at, starts `dev-oidc-issuer`, which stands in both for a cluster's
-ServiceAccount token issuer and for the identity provider a person signs in to the broker at, and
-starts the broker on a free port, trusting that issuer for both, with its proxy behind one TCP
+its clients, `dev-oidc-issuer` and `dev-airlock-stands`, and writes a memory secrets file and a
+profiles file with the `github` kind, the `demo` namespace and the stack's declared profiles.
+It starts `dev-airlock-stands` to serve GitHub locally for installation-token mints and proxied calls.
+It starts `dev-oidc-issuer` as the cluster's ServiceAccount token issuer and the broker's sign-in provider.
+The broker runs on a free port, trusts that issuer for both uses, and serves its proxy behind a TCP
 front the script binds first. It needs Go, `jq`, `curl` and a
 Postgres server: by default it
 starts one in Docker through `packages/envoy/scripts/dev-postgres.sh` (a container named
@@ -128,8 +127,7 @@ metrics port from its `broker metrics listening` line, and the address of its pr
 `broker: profiles applied` says how many of the profiles file's entries the broker serves and
 refuses, and the SHA-256 of the file it read.
 
-With Docker, the script says `dispatch-pg is already running, reusing it` (or starts it) before it
-creates the database.
+With Docker, the script prints `dev-broker: Postgres via dev-postgres.sh...` before it creates the database.
 
 Leave it running, and paste the exports into a second shell. They point the clients at this broker
 and name the caller token, the ServiceAccount token with which Dispatch's server, and here
@@ -181,15 +179,14 @@ asking, and `DEMO_API_KEY` and `DEMO_GITHUB_APP_HUMAN`, tagged `tier=human`, whi
 The last of those is a `github-app` secret whose `github-owners` tag names `acme-org`, and it is
 the one GitHub App secret of this stack a request for reaches a person: a secret the registered
 service owns is granted to that service's own sessions and denied to every other, and put to
-nobody. Three more are the registered service's own, each tagged
-`owner=legion-daemon tier=agent`: a pod session enrolled under that service gets each without
-asking, and no person's session sees any of them at all.
-They are `DEMO_SERVICE_TOKEN`, a stored value, and two `github-app` secrets minted at the GitHub
-stand this stack starts: `DEMO_GITHUB_APP`, whose `github-owners` tag names `acme-org`, and
-`DEMO_GITHUB_APP_CASE_PAIR`, whose tag names `ada`, on which that stand's App is installed twice
-under logins that differ only in case (`ada` and `Ada`), so a release of its profile holds two
-installations, which is no one token to hand over. The exports name all three
-`github-app` secrets, the stand's address, the route that reads back every call it was sent, and
+nobody. The registered service also owns `DEMO_SERVICE_TOKEN`, a stored value, and four
+`github-app` secrets. A pod session enrolled under `legion-daemon` gets their profiles or access
+words without asking. `DEMO_GITHUB_APP` and its tagged copy `DEMO_GITHUB_APP_PROXIED` name
+`acme-org` in `github-owners`, as does the dotted App `github.demo`.
+`DEMO_GITHUB_APP_CASE_PAIR` names `ada`, on which the stand's App is installed twice under
+logins that differ only in case (`ada` and `Ada`). A release of its profile holds two
+installation tokens. The exports name the three Apps that have profiles of their own name,
+the stand's address, the route that reads back every call it was sent, and
 the route that sets what it answers each token request from then on: `ordinary`, `refuse`,
 `refuse-repository`, `refuse-permissions`, `widen`, or `fail-once`, which answers the next one
 `503` and the rest as `ordinary`, so the broker's minter retries that one; `repository` names the
@@ -201,20 +198,28 @@ for the `--ttl` its request names; with none, 15 minutes when any secret it name
 and 12 hours otherwise
 (until its session ends for a secret tagged `default-grant=session`), and never past its session. Every command below runs in that second shell.
 
-Every GitHub App token the broker mints is a profile's, so the profiles file the script writes,
-`$DEV_BROKER_PROFILES_FILE` (`BROKER_PROFILES_FILE`), names each of the three `github-app`
-secrets as a profile of its own name, whose release is the JSON of its installations.
-`DEMO_GITHUB_APP` is also the source of two profiles of other names, `DEMO_GITHUB_READ` and
+The profiles file (`$DEV_BROKER_PROFILES_FILE`, from `BROKER_PROFILES_FILE`) names three Apps
+as profiles of their own names, which release JSON objects of installations.
+The tagged copy `DEMO_GITHUB_APP_PROXIED` supplies two profiles, `DEMO_GITHUB_READ` and
 `DEMO_GITHUB_ADMIN_READ`: each is `acme-org`'s bare token behind the broker's proxy, bound to
 `api.github.test` for `GET` and `HEAD` alone, the first with GitHub's eight reads and the second
 with those and `administration`, `members` and `organization_administration`.
 The broker asks GitHub for each profile's permissions cut to what the App's installation holds,
-names what the cut left out in the release's `github_left_out` and in one log line for each
-entry, `broker: a profile's permission was left out, since the installation does not hold it`,
-and refuses a release whose cut leaves nothing but `metadata` of a profile that asks for more,
-`PROFILE_MINT_REFUSED`.
+and names what the cut left out in each release's `github_left_out`. Its log names each entry
+once, when a release starts leaving it out, `broker: a profile's permission was left out, since
+the installation does not hold it`, and once more when a release stops leaving it out,
+`broker: a profile's permission is no longer left out`. The broker refuses a release whose cut
+leaves nothing but `metadata` of a profile that asks for more, `PROFILE_MINT_REFUSED`.
 The stand's own map of what each installation holds leaves out `issues`, `workflows` and
 `statuses` at write, so a release of `DEMO_GITHUB_APP` here names those three.
+
+The file declares the `demo` namespace, because the service owns `github.demo` and an undeclared
+namespace takes only a person's secret. `github.demo` serves its five access words, such as
+`github.demo.read`, each cut to what the stand's installation holds, and the profile
+`github.demo.app` (`"value": "app"`): the proxy replaces its placeholder with the App's JSON Web
+Token on a `GET` or a `HEAD` under `/app` of `api.github.test`, the host
+`BROKER_AIRLOCK_TEST_GITHUB_API_HOST` names in this stack, and refuses any other call that carries
+it. The stand-in answers that call `200` only to a token signed with the stack's App key.
 
 A command reaches the proxied profiles' host only where the GitHub stand can be served there: set
 `DEV_BROKER_PROXIED_GITHUB_IP` to a loopback address (`127.0.0.9`, say), and the stand serves
@@ -222,10 +227,10 @@ A command reaches the proxied profiles' host only where the GitHub stand can be 
 The machine must then let this user bind port 443.
 Without it, the proxy refuses a call to `api.github.test`, since the name resolves nowhere.
 `DEV_BROKER_GITHUB_PERMISSIONS` (`<owner>=<permission>:<level>,...`, several separated by spaces)
-sets what each installation holds in place of the stand's own map, and `DEV_BROKER_BROKER_BIN`
+sets what each installation holds in place of the stand's own map. `DEV_BROKER_BROKER_BIN`
 names a broker binary the script starts in place of the one it builds.
-`packages/envoy/scripts/github-profile-check.sh` sets the first two and drives every profile end to
-end on a stack of its own.
+`packages/envoy/scripts/github-profile-check.sh` sets the address and permissions and checks the
+installation-token profiles, dotted access words and App token on a stack of its own.
 
 ## Run a helper and log it in
 
@@ -440,16 +445,15 @@ $ reread DEMO_BROKEN_APP
 {"name":"DEMO_BROKEN_APP","served":false,"reason":"value-malformed"}
 ```
 
-The first reread wrote two lines, each `agent secret policy refused`. The copy is also a
-`github-app` secret no profile names, so the reread's load refused it `github-app-no-profile` first,
-and its value read then refused it `value-malformed`, the reason it is refused by from then on, with
-the reason it had before in `was` and the decoder's words of what is wrong in `detail`. The second
-reread wrote none, since the secret's state did not change
-([the value read](/legion/broker/operate/#the-value-read)):
+The first reread wrote two `agent secret policy refused` lines. No profile names the uppercase
+copy, so the load first refused it with `github-app-by-name`. The value read then found it
+malformed and changed the reason to `value-malformed`. The line names the earlier reason in
+`was` and the value error in `detail`. The second reread wrote no line because the reason did
+not change ([the value read](/legion/broker/operate/#the-value-read)):
 
 ```json
-{"time":"2026-11-20T12:19:01.593649576Z","severity":"ERROR","message":"agent secret policy refused","name":"example/agent-secrets/demo-broken-app","reason":"github-app-no-profile","owner":"legion-daemon","first_load":false,"detail":"no profile names it, and every GitHub token the broker hands over is a profile's"}
-{"time":"2026-11-20T12:19:01.593772119Z","severity":"ERROR","message":"agent secret policy refused","name":"example/agent-secrets/demo-broken-app","reason":"value-malformed","owner":"legion-daemon","first_load":false,"was":"github-app-no-profile","detail":"the stored value cannot be minted from: GitHub App secret needs an app_id and private_key"}
+{"time":"2026-11-20T12:19:01.593649576Z","severity":"ERROR","message":"agent secret policy refused","name":"example/agent-secrets/demo-broken-app","reason":"github-app-by-name","owner":"legion-daemon","first_load":false,"detail":"no profile names it, and an uppercase name has no access words"}
+{"time":"2026-11-20T12:19:01.593772119Z","severity":"ERROR","message":"agent secret policy refused","name":"example/agent-secrets/demo-broken-app","reason":"value-malformed","owner":"legion-daemon","first_load":false,"was":"github-app-by-name","detail":"the stored value cannot be minted from: GitHub App secret needs an app_id and private_key"}
 ```
 
 ## Exchange a pod's token
@@ -547,13 +551,14 @@ and its token keeps the person, the session and the project `EXAMPLE`, carries t
 `read-named` and holds `read`. It may add a cut, `as_of=<an RFC 3339 time>`, no later than the
 trade. Such a token writes nothing.
 
-Dispatch serves a read-only token on the GET routes it classes as reads, and answers it
-`403 READ_ONLY_TOKEN` on every other route of its route table and on `GET /ws/live`. A read-only
-token that carries a cut reads as of its cut on each `/api/v1` route that answers `as_of`, and
-`GET /api/v1/whoami` and `GET /api/v2/me` name the cut. Every other read, each other `/api/v2`
-read among them, and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED`: no `/api/v2` route
-answers `as_of`. `packages/dispatch/e2e/read-token-live.ts` shows some of these against this
-stack. Leave the stack running.
+Dispatch serves a read-only token on the GET routes it classes as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
+Other routes and `GET /ws/live` refuse it with `403 READ_ONLY_TOKEN`.
+A read-only token that carries a cut reads as of its cut on each `/api/v1` route that answers `as_of`.
+`GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.
+Other reads and `GET /ws/live` refuse the cut token with `403 AS_OF_TOKEN_NOT_SERVED`.
+No `/api/v2` route answers `as_of`.
+`packages/dispatch/e2e/read-token-live.ts` shows some of these against this stack.
+Leave the stack running.
 `bun run dispatch:local` runs until Ctrl-C, so it takes a shell of its own: open a new one and
 paste the dev broker's exports into it too, as you pasted them into the second shell. A shell
 without them expands `$AGENT_SECRETS_URL` and
@@ -681,9 +686,9 @@ HTTP/1.1 400 Bad Request
 Content-Type: application/json
 X-Broker-Answer-Id: 1ec6d8793f9e78c8dab14204e2da8e69
 Date: Fri, 20 Nov 2026 12:19:01 GMT
-Content-Length: 187
+Content-Length: 275
 
-{"code":"SECRET_NAME_INVALID","error":"not an agent secret name: uppercase letters, digits and single underscores, starting with a letter","answer_id":"1ec6d8793f9e78c8dab14204e2da8e69"}
+{"code":"SECRET_NAME_INVALID","error":"not an agent secret name: it is neither an uppercase name (uppercase letters, digits and single underscores, starting with a letter) nor a dotted name (two or more labels joined by dots)","answer_id":"1ec6d8793f9e78c8dab14204e2da8e69"}
 $ jq -c 'select(.answer_id == "1ec6d8793f9e78c8dab14204e2da8e69")' "$DEV_BROKER_DIR/broker.log"
 {"time":"2026-11-20T12:19:01.16210693Z","severity":"WARNING","message":"broker: answer refused","answer_id":"1ec6d8793f9e78c8dab14204e2da8e69","status":400,"code":"SECRET_NAME_INVALID","method":"POST","route":"POST /v1/secrets/{name}/reread","caller_class":"public","caller":"","secrets":["bad name"],"secrets_count":1}
 ```
@@ -730,16 +735,22 @@ the decoder refuses that value too. After an edit of the memory secrets file, th
 reread of the name (`reread <NAME>`, or a `curl -s -X POST "$AGENT_SECRETS_URL/v1/secrets/<NAME>/reread"`
 with no proof, which the broker rereads after its answer) or the five-minute reload.
 
-The same release wrote one line for each permission the cut of `DEMO_GITHUB_APP`'s permissions to
-what the stand's installation holds left out: `issues`, which the installation holds none of,
-`statuses` at `write`, which it holds at `read` alone and the release asked for at that level, and
-`workflows`:
+The same release, the first of `DEMO_GITHUB_APP` since the broker started, wrote one line for each
+permission the cut of its permissions to what the stand's installation holds left out: `issues`,
+which the installation holds none of, `statuses` at `write`, which it holds at `read` alone and the
+release asked for at that level, and `workflows`:
 
 ```json
 {"time":"2026-11-20T12:19:02.141142511Z","severity":"WARNING","message":"broker: a profile's permission was left out, since the installation does not hold it","name":"DEMO_GITHUB_APP","account":"acme-org","permission":"issues"}
 {"time":"2026-11-20T12:19:02.141235956Z","severity":"WARNING","message":"broker: a profile's permission was left out, since the installation does not hold it","name":"DEMO_GITHUB_APP","account":"acme-org","permission":"statuses:write"}
 {"time":"2026-11-20T12:19:02.141247275Z","severity":"WARNING","message":"broker: a profile's permission was left out, since the installation does not hold it","name":"DEMO_GITHUB_APP","account":"acme-org","permission":"workflows"}
 ```
+
+A second release of `DEMO_GITHUB_APP` leaves out the same three and writes none of these lines
+again, since the installation has not changed; its answer names them in `github_left_out` all the
+same, and `agent-secrets` prints its line about them again. The broker writes them again only after
+a restart, or after a release that no longer leaves one out has written `broker: a profile's
+permission is no longer left out` for it.
 
 ## Reach a secret behind the airlock
 

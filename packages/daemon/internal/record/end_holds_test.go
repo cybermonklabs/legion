@@ -69,7 +69,7 @@ func TestWhatHoldsATasksEndIsReadFromTheStore(t *testing.T) {
 		for _, key := range []string{"LEGION-81", "LEGION-84"} {
 			_, err := records.PutCheckSet(ctx, tx, key, repo, head, []string{"k-failed", "k-passed", "k-unit", "k-running"}, 1)
 			must(t, err)
-			for i, state := range []CheckState{
+			for i, state := range []HeldCheckState{
 				{Check: "k-failed", State: "no", Reason: "fail", CICase: "failure"},
 				{Check: "k-passed", State: "yes", CICase: "success"},
 				{Check: "k-unit", State: "no", Reason: "fail"},
@@ -96,6 +96,58 @@ func TestWhatHoldsATasksEndIsReadFromTheStore(t *testing.T) {
 		must(t, err)
 		if none == nil || len(none) != 0 {
 			t.Fatalf("EndHoldsOf of an issue held for no end = %#v, want an empty map", none)
+		}
+	})
+}
+
+func TestEndHoldsReadTheNamedTasksFixAndPullRequest(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	issue := issueFixture("LEGION-88")
+	issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Retro, Reason: HoldForCI}
+	v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
+		Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build a.", State: TaskRunning},
+			{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Build b.", Needs: []string{"a"}, Merges: true, State: TaskWaiting},
+		}, nil)
+		for i, task := range []string{"b", "a"} {
+			branch, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task)
+			must(t, err)
+			pr := taskPullRequest(issue.Key, task, branch, 88+i)
+			pr.Generation = int64(issue.Generation)
+			must(t, records.PutPullRequest(ctx, tx, pr))
+			_, err = records.PutCheckSet(ctx, tx, issue.Key, pr.Repo, pr.HeadSHA, []string{"k-" + task}, 1)
+			must(t, err)
+			state := HeldCheckState{Issue: issue.Key, Repo: pr.Repo, Head: pr.HeadSHA, Check: "k-" + task,
+				State: StateYes, CICase: "success", Seq: 2}
+			if task == "a" {
+				state.State, state.Reason, state.CICase = "no", "fail", "failure"
+			}
+			_, err = records.PutCheckState(ctx, tx, state)
+			must(t, err)
+		}
+		must(t, records.PutFix(ctx, tx, TaskFix{Issue: issue.Key, Generation: issue.Generation, Task: "a",
+			Fix: 1, State: FixReading, Check: "k-a", Head: fixHeadX, Place: 1}))
+	})
+	issue.ViewTask = "a"
+	inTx(t, st, func(tx pgx.Tx) {
+		got, err := EndHoldsOf(ctx, tx, records, []Issue{issue})
+		must(t, err)
+		if !reflect.DeepEqual(got[issue.Key], []string{"k-a"}) {
+			t.Fatalf("the CI hold of task a = %v, want its own failed check, not task b's passing head", got)
+		}
+		fix, err := TaskFixOf(ctx, tx, records, issue)
+		must(t, err)
+		if fix == nil || fix.Task != "a" || fix.Check != "k-a" {
+			t.Fatalf("the named task's fix = %+v, want task a's fix on a plan of two tasks", fix)
+		}
+		issue.ViewTask = "b"
+		if fix, err := TaskFixOf(ctx, tx, records, issue); err != nil || fix != nil {
+			t.Fatalf("task b's fix = %+v, %v, want none, not task a's fix", fix, err)
 		}
 	})
 }

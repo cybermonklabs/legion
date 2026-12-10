@@ -351,7 +351,6 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 			Releaser:      r.rt,
 			Trees:         r.st,
 			Handlers:      r.handlers,
-			RoleFor:       workflow.RoleFor,
 		})
 		// Mint a controller grant and invoke POST /legion/v1/claims/fresh-session.
 		grantReq := httptest.NewRequest(http.MethodPost, "/legion/v1/grants", bytes.NewBufferString("{}"))
@@ -450,11 +449,14 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		}
 		r.drain()
 
-		// Advance to look 2's wake and drain the outbox so look 2 retries the failed claim.
+		// Advance to look 2's wake and drain the outbox so look 2 retries the failed claim. The death
+		// and the refused relaunch filled the claim's hour of failed launches, and look 2's start is
+		// the workflow's, which does not clear it, so it comes after the hour.
 		afterFail := readProductionCheck(t, r.pool, r.records, lookEndsChild)
 		if afterFail.LookOpen || afterFail.WakeAt == nil {
 			t.Fatalf("check after failed claim = %+v, want look 1 ended with WakeAt named for look 2", afterFail)
 		}
+		r.sup.deps.Clock.(*hourClock).pass(time.Hour)
 		r.clock.set(afterFail.WakeAt.Add(time.Second))
 		r.drain()
 
@@ -601,16 +603,20 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 			}
 			return r.records.PutPullRequest(ctx, tx, record.PullRequest{
 				State: record.PullRequestOpen, Issue: lookEndsChild, Repo: "acme/widgets",
-				Number: 44, Branch: "legion/" + lookEndsChild, HeadSHA: "head-44", Failing: []string{},
+				Number: 44, Branch: "legion/" + lookEndsChild, Base: "main", HeadSHA: "head-44", Failing: []string{},
 			})
 		}); err != nil {
 			t.Fatalf("seed merging child PR: %v", err)
 		}
 
-		// Merging PR #44 replaces the earlier check and starts look 1 of the new check.
+		// Merging PR #44 stands the child in verifying, and the first read of its checks that counts
+		// after the merge opens the check of that merge, which replaces the earlier check and starts
+		// look 1 of the new check (workflow's openCheckAtRead).
 		r.apply("later-merge", intake.PullRequestMerged{
 			Repo: "acme/widgets", Number: 44, MergeSHA: "merge-44",
 		})
+		r.apply("read-after-the-merge", intake.CloseChecksRead{Issue: lookEndsChild, Generation: 2, ReadAt: r.clock.now().Add(time.Second),
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: lookEndsChild}}})
 		r.drain()
 		assertOldTaskGone(t, "a check replaced by a later merge", machine, lookEndsOldTask, conn.Prompts()[before:])
 	})

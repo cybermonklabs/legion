@@ -1,0 +1,94 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "metrics",
+    srcs = [
+        "breakdown.go",
+        "closed.go",
+        "compute.go",
+        "folds.go",
+        "grow.go",
+        "population.go",
+        "segments.go",
+        "timeline.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/metrics",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/measures",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "metrics_test",
+    srcs = [
+        "ask_scope_test.go",
+        "breakdown_test.go",
+        "closed_test.go",
+        "closing_property_test.go",
+        "compute_test.go",
+        "fixtures_test.go",
+        "folds_test.go",
+        "golden_folds_test.go",
+        "grow_test.go",
+        "issue_sessions_test.go",
+        "main_reads_oracle_test.go",
+        "observed_partition_test.go",
+        "out_of_workflow_test.go",
+        "population_test.go",
+        "precision_test.go",
+        "read_bounds_test.go",
+        "rework_fallback_test.go",
+        "rework_test.go",
+        "segments_test.go",
+        "slot_wait_idle_test.go",
+        "splitting_test.go",
+        "statement_timing_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],
+    embed = [":metrics"],
+    deps = [
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/delivery/measures",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/legion/legiontest",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/golden_issue_parts.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/legionfacts:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_testdata_main_6fe28d84_any_sql",
+    srcs = glob(["testdata/main-6fe28d84/*.sql"]),
+    visibility = [
+        "//packages/envoy/internal/dispatch/legionfacts:__pkg__",
+    ],
+)

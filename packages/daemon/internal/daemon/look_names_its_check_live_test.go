@@ -2,7 +2,7 @@
 
 // The production look's report goes through executePhaseOp and its real daemon client under
 // bun, against a whole booted daemon and a real Dispatch of this checkout. The check identity
-// comes from the task the fake runtime took, never from the store. Both outcomes are read
+// comes from the task the fake runtime took, never from the store. Each outcome is read
 // through the operator's own `legion state --json` command.
 package daemon
 
@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,16 +63,41 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	l.walkSteps([]string{"implementer", "tester"})
 	tester := l.worker(claim.RoleTester)
 	opened, lookID := l.lookOpens(tester)
+	l.check("state-lists-the-open-check", func() {
+		got := state()
+		if len(got.ProductionChecks) != 1 || !got.ProductionChecks[0].OpenedAt.Equal(opened) || !got.ProductionChecks[0].LookOpen {
+			t.Fatalf("legion state --json productionChecks = %+v, want the open look of the check opened at %s", got.ProductionChecks, opened)
+		}
+		l.note("legion state --json lists the open production check at %s", opened.Format(time.RFC3339Nano))
+	})
 	l.check("control-client-look-unnamed", func() {
-		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass"}, nil)
+		// Without check_opened_at the plugin prepares the tester's phase completion.
+		report := l.report(tester)
+		report["commit"] = stepRecordsHead
+		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked"}, report)
 		if err := refused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
 			t.Fatal(err)
 		}
 		got := state()
-		if got.Phase != phase.Done || got.Check == nil || got.Check.Looks != 1 || !got.Check.LookOpen || !got.Check.OpenedAt.Equal(opened) {
+		if got.Phase != phase.Verifying || got.Check == nil || got.Check.Looks != 1 || !got.Check.LookOpen || !got.Check.OpenedAt.Equal(opened) {
 			t.Fatalf("after unnamed report: phase %s, check %+v; want the named issue's first look still open", got.Phase, got.Check)
 		}
 		l.note("unnamed report: %s; legion state --json: look 1 still open at %s", outcome, got.Check.OpenedAt.Format(time.RFC3339Nano))
+	})
+	l.check("client-look-unnamed-verdict-not-taken", func() {
+		// The same report with the verdict pass is a phase completion that carries a verdict. The
+		// tool refuses it with VERDICT_NOT_TAKEN, and look 1 stays open.
+		report := l.report(tester)
+		report["commit"] = stepRecordsHead
+		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass"}, report)
+		if outcome.OK || !strings.HasPrefix(outcome.Message, "VERDICT_NOT_TAKEN") {
+			t.Fatalf("unnamed report with the verdict pass: the client %s, want VERDICT_NOT_TAKEN", outcome)
+		}
+		got := state()
+		if got.Phase != phase.Verifying || got.Check == nil || got.Check.Looks != 1 || !got.Check.LookOpen || !got.Check.OpenedAt.Equal(opened) {
+			t.Fatalf("after unnamed report with the verdict pass: phase %s, check %+v; want the named issue's first look still open", got.Phase, got.Check)
+		}
+		l.note("unnamed report with the verdict pass: %s; legion state --json: look 1 still open at %s", outcome, got.Check.OpenedAt.Format(time.RFC3339Nano))
 	})
 	l.check("client-look-named", func() {
 		wake := time.Now().UTC().Add(10 * time.Minute).Truncate(time.Microsecond)
@@ -81,7 +107,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 			t.Fatalf("named look's report: %v", err)
 		}
 		got := state()
-		if got.Phase != phase.Done || got.Check == nil || got.Check.Looks != 1 || got.Check.LookOpen || !got.Check.OpenedAt.Equal(opened) || !got.Check.NextWakeAt.Equal(wake) {
+		if got.Phase != phase.Verifying || got.Check == nil || got.Check.Looks != 1 || got.Check.LookOpen || !got.Check.OpenedAt.Equal(opened) || !got.Check.NextWakeAt.Equal(wake) {
 			t.Fatalf("after named report: phase %s, check %+v; want look 1 retired on its open check with next wake %s", got.Phase, got.Check, wake)
 		}
 		l.note("named report: %s; legion state --json: check open, lookOpen false, nextWakeAt %s", outcome, got.Check.NextWakeAt.Format(time.RFC3339Nano))

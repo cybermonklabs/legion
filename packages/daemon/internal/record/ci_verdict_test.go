@@ -11,7 +11,7 @@ import (
 // ciVerdictRow is one state of a check and what the rule of a CI check reads of it.
 type ciVerdictRow struct {
 	name  string
-	state CheckState
+	state HeldCheckState
 	held  bool
 	want  CIState
 }
@@ -21,8 +21,8 @@ type ciVerdictRow struct {
 // ended with any other answer fails. A check that no CI job runs has no CI verdict, and a check
 // with no state held is not known to be one.
 func ciVerdictRows() []ciVerdictRow {
-	state := func(answer, reason, ciCase string) CheckState {
-		return CheckState{Check: "k1", State: answer, Reason: reason, CICase: ciCase, Roles: []string{"ci"}}
+	state := func(answer, reason, ciCase string) HeldCheckState {
+		return HeldCheckState{Check: "k1", State: answer, Reason: reason, CICase: ciCase, Roles: []string{"ci"}}
 	}
 	rows := []ciVerdictRow{}
 	for _, ciCase := range []string{"absent", "not_completed", "not_started", "no_head", "github_unreadable", "read_failed"} {
@@ -43,7 +43,7 @@ func ciVerdictRows() []ciVerdictRow {
 		ciVerdictRow{"job_recorded with no", state("no", "fail", "job_recorded"), true, CIFailed},
 		ciVerdictRow{"startup_failure, a conclusion GitHub wrote, with unknown", state("unknown", "pass_and_fail", "startup_failure"), true, CIFailed},
 		ciVerdictRow{"no ci_case: no CI job runs the check", state("no", "fail", ""), true, CINotCI},
-		ciVerdictRow{"no state held", CheckState{}, false, CIUnknownKind},
+		ciVerdictRow{"no state held", HeldCheckState{}, false, CIUnknownKind},
 	)
 }
 
@@ -83,12 +83,12 @@ func TestCIVerdictOfEachCase(t *testing.T) {
 // state of a check outside the set name nothing. A set held empty and a set not held name nothing
 // either.
 func TestCIWaitsNamesEachCheckThatHasNotPassedAtTheHead(t *testing.T) {
-	state := func(check, answer, ciCase string) CheckState {
-		return CheckState{Check: check, State: answer, CICase: ciCase}
+	state := func(check, answer, ciCase string) HeldCheckState {
+		return HeldCheckState{Check: check, State: answer, CICase: ciCase}
 	}
 	head := HeadStates{
 		Checks: []string{"k-failed", "k-passed", "k-unit", "k-unstated", "k-running"},
-		States: map[string]CheckState{
+		States: map[string]HeldCheckState{
 			"k-failed":  state("k-failed", "no", "failure"),
 			"k-passed":  state("k-passed", "yes", "success"),
 			"k-unit":    state("k-unit", "no", ""),
@@ -100,8 +100,8 @@ func TestCIWaitsNamesEachCheckThatHasNotPassedAtTheHead(t *testing.T) {
 		t.Fatalf("CIWaits = %v, want %v", got, want)
 	}
 	for name, held := range map[string]HeadStates{
-		"a set held empty": {Checks: []string{}, States: map[string]CheckState{}},
-		"no set held":      {States: map[string]CheckState{"k-failed": state("k-failed", "no", "failure")}},
+		"a set held empty": {Checks: []string{}, States: map[string]HeldCheckState{}},
+		"no set held":      {States: map[string]HeldCheckState{"k-failed": state("k-failed", "no", "failure")}},
 	} {
 		if got := CIWaits(held); got != nil {
 			t.Errorf("CIWaits of %s = %v, want nothing", name, got)

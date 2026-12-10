@@ -92,6 +92,23 @@ const server = Bun.serve({
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
       });
     }
+    // The ask `dispatch answer` reads first, and its answer, recorded as the route records it.
+    if (request.method === "GET" && pathname === ASK) {
+      return Response.json({
+        ask: askRow(null),
+        replies: [],
+        edits: [],
+        answers: [],
+        followers: [],
+      });
+    }
+    if (request.method === "POST" && pathname === `${ASK}/answer`) {
+      const sent: { selected: string[]; text: string | null } = await request.json();
+      record(sent);
+      return Response.json(
+        askRow({ user: "alice@example.com", selected: sent.selected, text: sent.text, at: AT })
+      );
+    }
     // A refusal, so a write this stub has no route for is answered once and never asked again.
     record();
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 400 });
@@ -102,6 +119,22 @@ afterAll(() => server.stop(true));
 const MESSAGES = "/api/v1/issues/DSP-1/messages";
 const COMMENTS = "/api/v1/issues/DSP-1/comments";
 const ARTIFACTS = "/api/v1/issues/DSP-1/artifacts";
+const ASK_ID = "eeeeeeee-0000-4000-8000-000000000050";
+const ASK = `/api/v1/asks/${ASK_ID}`;
+const AT = "2026-12-03T00:00:00Z";
+/** An open question on DSP-1 nobody edited, or the same one answered with `answer`. */
+const askRow = (answer: unknown) => ({
+  id: ASK_ID,
+  issue_key: "DSP-1",
+  artifact_id: null,
+  kind: "question",
+  question: "Ship now?",
+  options: [{ label: "Ship" }, { label: "Hold" }],
+  multiple: false,
+  state: answer === null ? "open" : "answered",
+  answer,
+  edited_at: null,
+});
 const postsTo = (route: string) => posts.filter((p) => p.method === "POST" && p.path === route);
 const messagePosts = () => postsTo(MESSAGES);
 
@@ -697,6 +730,29 @@ describe("AskGate at the dispatch CLI", () => {
     expect(posts).toHaveLength(0);
   });
 
+  // An answer records a person's answer in their name, so the CLI asks for a marker for it, as it
+  // does for a comment: a call with none is refused before any request, the ask's read included.
+  test("an answer is gated: refused before any request with no marker, and posted once with one", async () => {
+    writeRecord();
+    const argv = ["answer", "--ask", ASK_ID, "--option", "Ship", "--edited-at", "null"];
+    const refused = await run(argv);
+    expect(refused.code).toBe(1);
+    expect(refused.stdout).toStartWith("dispatch answer was not called: AskGate is on");
+    expect(posts).toHaveLength(0);
+    const marker = mint(argv, await dryArgs(argv));
+    const { code, stdout } = await run(argv);
+    expect(code, stdout).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+    expect(postsTo(`${ASK}/answer`).map((p) => p.sent)).toEqual([
+      {
+        selected: ["Ship"],
+        text: null,
+        expected_edited_at: null,
+        actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+      },
+    ]);
+  });
+
   test("a record that cannot be read, or that names a missing store, is a refusal naming the cause", async () => {
     const self = { pid: process.pid, start: startOf(process.pid) };
     const file = ownerFile("ses-1", self);
@@ -839,20 +895,15 @@ describe("AskGate at the dispatch entry, across processes", () => {
   /**
    * Each child's environment: the session's, `path` as its PATH, and no transpiler cache. Its HOME
    * is the row's folder (`makeDirectory`), where Bun keeps that cache, about 156 files, and the
-   * folder is removed by an afterEach hook under Bun's 5 s hook limit, which no row's own limit
-   * covers. With the cache off the hook removes what the children themselves wrote.
+   * fixture's afterEach removes the folder. With the cache off the removal reads only what the
+   * children themselves wrote.
    */
   const childEnvironment = (path = process.env.PATH ?? ""): Record<string, string> => ({
     ...(environment(omp) as Record<string, string>),
     PATH: path,
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
   });
-  // The row spawns two child processes that each start the dispatch entry, and bun's unwritten
-  // 5,000 ms per-test default is a limit on that work rather than on a hang: under 16 busy loops
-  // (8 x nproc) in a 2-CPU pod it timed out, 3 runs of 3, at 5,104 to 5,202 ms with this file
-  // alone. Measured there: 0.71 s idle in a whole-suite run and 3.00 s with this file alone; under
-  // those loops, 8.78 s at most in a whole-suite run and 5.20 s with this file alone. A child that
-  // never exits fails the wait for the two exits by name.
+  // A child that never exits fails the wait for the two exits by name.
   test("one marker and two concurrent calls of its argv: exactly one posts", async () => {
     writeRecord();
     mint(MESSAGE, null);
@@ -878,8 +929,8 @@ describe("AskGate at the dispatch entry, across processes", () => {
     expect(readdirSync(markers())).toEqual([]);
   });
 
-  // The row's folder is each child's HOME, and the file's afterEach removes it under Bun's 5 s hook
-  // limit, which no row's own limit covers: what the children leave there is all that removal reads.
+  // The row's folder is each child's HOME, and the fixture's afterEach removes it: what the
+  // children leave there is all that removal reads.
   test("a child leaves no Bun cache in the row's folder, which is its HOME", async () => {
     const child = Bun.spawn([process.execPath, ENTRY, ...MESSAGE], {
       env: childEnvironment(),

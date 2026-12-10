@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,7 +37,8 @@ func seedAccepting(t *testing.T, pool *pgxpool.Pool) {
 // the architect for. The board already reads needs_review, so no status is written; the
 // architect that owns the issue is already live, so no worker is started, no architect phases row
 // is written and no entry is raised (a start is what raises one); the reviewer's phase-finished
-// is the architect's cue to accept.
+// goes to the architect as before, and beside it the one owner-step that tells the owner its
+// acceptance (TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep).
 func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -53,9 +55,12 @@ func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != "needs_review" {
 		t.Fatalf("status = %q, %v; want needs_review kept", status, err)
 	}
-	assertOutboxKinds(t, pool, []string{"notice"})
+	assertOutboxKinds(t, pool, []string{"notice", "notice"})
+	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}) {
+		t.Fatalf("the move into accepting told %v, want the owner-step and the reviewer's phase-finished", got)
+	}
 	var kind, role, from, summary string
-	if err := pool.QueryRow(context.Background(), "select payload->>'kind', payload->>'role', payload->>'phase', payload->>'summary' from outbox where kind = 'notice'").Scan(&kind, &role, &from, &summary); err != nil {
+	if err := pool.QueryRow(context.Background(), "select payload->>'kind', payload->>'role', payload->>'phase', payload->>'summary' from outbox where kind = 'notice' and payload->>'kind' = 'phase-finished'").Scan(&kind, &role, &from, &summary); err != nil {
 		t.Fatalf("read the notice: %v", err)
 	}
 	if kind != "phase-finished" || role != string(claim.RoleReviewer) || from != string(phase.Reviewing) || summary != "looks right" {
@@ -115,7 +120,7 @@ func TestSignOffInAcceptingStartsRetro(t *testing.T) {
 		t.Fatalf("status write = %q, %v; want retro", written, err)
 	}
 	task := startTask(t, pool, claim.RoleImplementer)
-	for _, want := range []string{"Phase: retro.", "Pull request: #42."} {
+	for _, want := range []string{"Phase: retro.", "Pull request: sjawhar/legion#42."} {
 		if !strings.Contains(task, want) {
 			t.Fatalf("the implementer's retro task %q does not carry %q", task, want)
 		}
@@ -185,7 +190,7 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 				t.Fatalf("the status write posts %q on the issue, want %q", posted, want)
 			}
 			task := startTask(t, pool, tc.role)
-			for _, want := range []string{"Phase: " + string(tc.to) + ".", "Reason: the evidence does not cover the migration.", "Pull request: #42."} {
+			for _, want := range []string{"Phase: " + string(tc.to) + ".", "Reason: the evidence does not cover the migration.", "Pull request: sjawhar/legion#42."} {
 				if !strings.Contains(task, want) {
 					t.Fatalf("the %s's task %q does not carry %q", tc.role, task, want)
 				}
@@ -294,10 +299,10 @@ func seedAcceptingChild(t *testing.T, pool *pgxpool.Pool, key, parent string, at
 // A sign-off of an issue with nothing beneath it is taken whatever the rest of the tree does: a
 // child done, a child parked, a sibling elsewhere. The rule that nothing beneath an issue held
 // its acceptance is gone (dispatch://INFRA-980, "A parent is accepted after its children"): an
-// issue beneath that is still in the workflow now refuses the sign-off
-// (TestSignOffIsRefusedWhileAnIssueBeneathIsInTheWorkflow), since a parent is accepted only once
-// no issue beneath it is still in the workflow, and once its checks pass on a base commit that
-// carries its children's merges.
+// issue beneath whose work has still to happen now refuses the sign-off
+// (TestSignOffIsRefusedWhileAnIssueBeneathIsInTheWorkflow, record.WorkBeneath), since a parent is
+// accepted only once the work of every issue beneath it has happened, and once its checks pass on
+// a base commit that carries its children's merges.
 func TestSignOffIsAcceptedWhenNothingBeneathIsInTheWorkflow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

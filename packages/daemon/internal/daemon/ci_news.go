@@ -45,14 +45,13 @@ func (r *outbox) ciNews(ctx context.Context, row record.OutboxRow, payload recor
 		return errors.New("CI news executor has no Envoy publisher")
 	}
 	token := claim.Token(payload.Role)
-	role, ok := token.Role()
-	if !ok {
+	if _, _, ok := token.Cut(); !ok {
 		return fmt.Errorf("outbox row %d: the CI news role %q is no claim token", row.ID, payload.Role)
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "purpose", payload.Purpose, "role", payload.Role, "task", payload.Task,
 		"generation", payload.Generation, "head", payload.Head, "readerPhase", payload.Reader.Phase, "readerFix", payload.Reader.Fix,
 		"readerEntry", payload.Reader.Entry}
-	stale, err := r.ciNewsStale(ctx, row.Issue, role, payload)
+	stale, err := r.ciNewsStale(ctx, row.Issue, token, payload)
 	if err != nil {
 		return err
 	}
@@ -66,7 +65,7 @@ func (r *outbox) ciNews(ctx context.Context, row record.OutboxRow, payload recor
 			return nil
 		}
 	}
-	what := fmt.Sprintf("the CI news (%s) of %s for its %s", payload.Purpose, row.Issue, role)
+	what := fmt.Sprintf("the CI news (%s) of %s for claim %s", payload.Purpose, row.Issue, token)
 	if waits, turn, err := r.wakeForDelivery(ctx, token, what, row.HeldByPause); err != nil {
 		return err
 	} else if !turn.IsZero() {
@@ -99,8 +98,8 @@ func (r *outbox) ciNews(ctx context.Context, row record.OutboxRow, payload recor
 // row's phase with the phases-row entry the row names, the owner in accepting with none; a fix's
 // reader runs the row's fix at the row's entry; and a report or a prompt is of the head and the
 // repository of the issue's open pull request. These are the members EnqueueReadPrompt joins a
-// prompt by. role is the role of the row's claim.
-func (r *outbox) ciNewsStale(ctx context.Context, key string, role claim.Role, payload record.CINews) (string, error) {
+// prompt by. token is the actual claim, whose role can differ from its agent name.
+func (r *outbox) ciNewsStale(ctx context.Context, key string, token claim.Token, payload record.CINews) (string, error) {
 	var why string
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := r.records.Issue(ctx, tx, key)
@@ -150,15 +149,29 @@ func (r *outbox) ciNewsStale(ctx context.Context, key string, role claim.Role, p
 			if err != nil {
 				return err
 			}
-			if entry := record.PhaseRowOf(rows, role).Entry; entry != reader.Entry {
-				why = fmt.Sprintf("the %s's entry is %d, not %d", role, entry, reader.Entry)
+			current := false
+			for _, row := range rows {
+				if row.StepTask != "" && row.StepTask != task {
+					continue
+				}
+				worker, err := record.WorkerClaim(r.project, key, row.Role, []record.PhaseRow{row})
+				if err != nil {
+					return err
+				}
+				if worker == token && row.Entry == reader.Entry {
+					current = true
+					break
+				}
+			}
+			if !current {
+				why = fmt.Sprintf("claim %s no longer works the task's entry %d", token, reader.Entry)
 				return nil
 			}
 		}
 		if payload.Purpose != record.CINewsRuns && payload.Purpose != record.CINewsState {
 			return nil
 		}
-		pr, err := r.records.PullRequest(ctx, tx, key)
+		pr, err := r.records.PullRequestOfTask(ctx, tx, key, task)
 		if err != nil {
 			return err
 		}

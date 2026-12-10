@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,12 +46,12 @@ func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte 
 	return envelopeJSON(t, "github-inventory-"+id, "github", string(payload))
 }
 
-// No fact type keeps redelivery without a bound: one message of each of the 18 fact types
+// No fact type keeps redelivery without a bound: one message of each of the 21 fact types
 // decodeMessage returns, on the Dispatch, GitHub and wake subjects, and one message that does not
 // decode, each failing where its handling can fail, is terminated at the bound once a given-up
 // record of it has committed. Each fails in the handler; a review and a checks settlement name a
 // pull request the daemon records, since one of any other is acknowledged with no transaction.
-// The count at the end holds the table to the 18 distinct fact types decode.go returns today; it
+// The count at the end holds the table to the 21 distinct fact types decode.go returns today; it
 // counts the table, not decode.go, so a fact type decode.go returns later is added to the table,
 // and to the count, by hand.
 func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
@@ -61,7 +62,8 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	const issue = "notifications.dispatch.issue.CAPTURE-3."
 	const repo = "notifications.github.sjawhar.legion."
 	pr := func(action string, extra map[string]any) map[string]any {
-		fields := map[string]any{"kind": "pr", "action": action, "number": "42", "head_ref": "legion/LEGION-208", "head_sha": "head-2", "base_ref": "main"}
+		fields := map[string]any{"kind": "pr", "action": action, "number": "42", "head_ref": "legion/LEGION-208", "head_repo": "sjawhar/legion",
+			"head_sha": "head-2", "base_ref": "main"}
 		for key, value := range extra {
 			fields[key] = value
 		}
@@ -89,6 +91,11 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			"approval": map[string]any{"artifact_id": "plan-md", "version": 3, "requested_version": 2}}), "intake.DispatchApprovalMoved"},
 		{dispatch, issue + "issue.claimed", dispatchEventEnvelope(t, 8, "issue.claimed", map[string]any{
 			"claim": map[string]any{"actor": map[string]string{"kind": "session", "id": "ses-1"}}}), "intake.DispatchClaim"},
+		{dispatch, issue + "check.state_changed", dispatchEventEnvelope(t, 10, "check.state_changed", map[string]any{"issue": "CAPTURE-3",
+			"repo": "sjawhar/legion", "head": "1111111111111111111111111111111111111111", "checks": []string{"k1"}, "check": "k1",
+			"state": "no", "reason": "fail", "roles": []string{}, "ci_case": "", "serial": 1}), "intake.DispatchCheckState"},
+		{dispatch, issue + "result.recorded", dispatchEventEnvelope(t, 9, "result.recorded", map[string]any{"result_id": "result-1",
+			"issue": "CAPTURE-3", "check_issue": "CAPTURE-3", "check_block_id": "c-close", "verdict": "fail"}), "intake.DispatchResultChanged"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "opened", pr("opened", nil)), "intake.PullRequestOpened"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "synchronize", pr("synchronize", map[string]any{"before": "head-1"})), "intake.PullRequestSynchronized"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "merged", pr("closed", map[string]any{"merged": "true", "merge_commit_sha": "merge-1"})), "intake.PullRequestMerged"},
@@ -131,7 +138,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			name = "a message that does not decode"
 		}
 		t.Run(name, func(t *testing.T) {
-			decoded, decodeErr := decodeMessage(envelope.subject, spec.Project, spec.Repositories, envelope.data)
+			decoded, decodeErr := decodeMessage(envelope.subject, spec.Project, spec.Repositories, nil, envelope.data, nil)
 			switch {
 			case envelope.fact == "" && decodeErr == nil:
 				t.Fatalf("decoded %#v, want a message that does not decode", decoded.Fact)
@@ -158,7 +165,15 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 		})
 	}
-	if len(types) != 19 {
-		t.Fatalf("the inventory holds %d fact types, want the 19 decodeMessage returns", len(types))
+	if len(types) != 21 {
+		t.Fatalf("the inventory holds %d fact types, want the 21 decodeMessage returns", len(types))
+	}
+	// The table's check.state_changed carries a serial because the decoder takes none without one:
+	// an event with no serial from 1 up counts toward no tester's fence, so it decodes to no fact.
+	unserialed := dispatchEventEnvelope(t, 11, "check.state_changed", map[string]any{"issue": "CAPTURE-3",
+		"repo": "sjawhar/legion", "head": "1111111111111111111111111111111111111111", "checks": []string{"k1"}, "check": "k1",
+		"state": "no", "reason": "fail", "roles": []string{}, "ci_case": ""})
+	if decoded, err := decodeMessage(issue+"check.state_changed", spec.Project, spec.Repositories, nil, unserialed, nil); err == nil || decoded.Fact != nil || !strings.Contains(err.Error(), "serial") {
+		t.Fatalf("a check.state_changed with no serial decoded to %#v (%v), want no fact and an error naming its serial", decoded.Fact, err)
 	}
 }

@@ -60,6 +60,7 @@ export type DispatchReadingSurface =
   | "resolved-ask"
   | "ask-option-text"
   | "ask-thread-reply"
+  | "define-agent-answer"
   | "inbox-ask-row"
   | "inbox-control-name"
   | "approval-ask-question"
@@ -72,7 +73,6 @@ export type DispatchReadingSurface =
   | "decision-statement-line"
   | "issue-open-question"
   | "item-match-first-line"
-  | "spec-requirement-words"
   | "spec-version-summary"
   | "artifact-version-summary"
   | "change-view-diff"
@@ -85,6 +85,7 @@ export type DispatchReadingSurface =
   | "margin-thread-preview"
   | "anchor-quote"
   | "kept-draft"
+  | "compose-earlier-send"
   | "document-body"
   | "document-version-body"
   | "document-open-decision"
@@ -247,7 +248,7 @@ const NOT_ARCHITECTURAL_REASON =
   "An issue's reason for touching no component is no record of the reference graph: it is none of the four kinds a `TextSource` names (an artifact, an ask, a comment, a message), and the components write stores it as an attribute of the issue's attachment and indexes nothing from it - so a `#id` in it declares nothing and names nothing.";
 
 const PLAIN_WORDS_REASON =
-  "The place holds no markup, so it draws the text's plain-text projection (`PlainText`, `usePlainHeadline`): its words with the formatting gone and each reference read as its target's name, never the text's source.";
+  "The place holds no markup, so it draws the text's plain-text projection (`PlainText`, `usePlainHeadline`): its words with the formatting gone and each reference read as its target's name - an issue's as its key alone - never the text's source.";
 
 /** What a place that draws the projection shows before the reader's engine has answered, where
  *  a blank there would leave a link with no words or a control with no name. */
@@ -441,21 +442,21 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "not-architectural-reason",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a reply turn's body",
     record: true,
     rendered: true,
     surface: "conversation-reply",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a message turn's body",
     record: true,
     rendered: true,
     surface: "conversation-message",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a targeted message turn's body",
     record: true,
     rendered: true,
@@ -463,7 +464,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/HandoffTurn.tsx"],
     reach: "/issues/<ISSUE>/conversation, a handoff card opened on its body",
     reason:
       "A handoff is no record of the reference graph (`textSourceKind`): the renderer draws the words its session wrote - each string field, each proof entry, a body that is no JSON object - from the reading the server sends for each (`field_trees`), and is given no `source`, so a `#id` in them names nothing.",
@@ -472,7 +473,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "conversation-handoff-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/HandoffTurn.tsx"],
     reach: "/issues/<ISSUE>/conversation, a handoff card's field of JSON",
     reason:
       "A handoff field that holds an array, an object, a number, a boolean or null is the data its session wrote, not words: it is shown as the JSON it is.",
@@ -634,7 +635,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     files: ["packages/dispatch/web/src/features/issue-page/IssuePins.tsx"],
     proof: {
       file: "packages/dispatch/web/src/features/issue-page/IssueMargin.test.tsx",
-      test: "a pin's line reads a reference as its target's name",
+      test: "a pin's line reads an issue reference as its key alone",
     },
     reach: "/issues/<ISSUE> with the new issue page on, Details' Pinned section",
     reason: `A pin names its record on one line, its first line cut by R1's rule. ${PLAIN_WORDS_REASON}`,
@@ -675,7 +676,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     files: ["packages/dispatch/web/src/features/issue-page/history-entries.tsx"],
     proof: {
       file: "packages/dispatch/web/src/features/issue-page/IssueHistory.test.tsx",
-      test: "a block's line in the history reads a reference as its target's name",
+      test: "a block's line in the history reads a reference to an issue as its key",
     },
     reach:
       "/issues/<ISSUE>/activity with the new issue page on, the line of a repaired or refused block in Details' History",
@@ -788,6 +789,17 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "ask-thread-reply",
   },
+  // Define's popover, beside the words a reader selected on an ask card: what the asking session
+  // answered to Dispatch's side question about them.
+  {
+    files: ["packages/dispatch/web/src/features/inbox/DefinePopover.tsx"],
+    reach: '/, an ask card\'s question, Define on words of it, `[data-define-agent="answered"]`',
+    reason:
+      "The asking session's answer to Define's side question is no record of the reference graph: a definition is none of the four kinds a `TextSource` names (an artifact, an ask, a comment, a message), it is its reader's alone, and Dispatch keeps the answer on the definition's own row and indexes nothing from it - so a `#id` in it declares nothing and names nothing. The popover draws the meaning the model gave and this answer as plain paragraphs of its one muted text, so the answer goes in as the characters the session gave.",
+    record: false,
+    rendered: false,
+    surface: "define-agent-answer",
+  },
   {
     files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
     reach: "/, an ask row's one-line question",
@@ -848,10 +860,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "inbox-thread-title",
   },
-  // The issue's Decisions panel, which names the decisions document by its artifact id: a
-  // decision's heading and paragraphs, and the open questions. A link to a spec block a decision
-  // shaped is the decision card's statement line (`decision-statement-line`), which reads the
-  // block's own text and no stored text of the decisions read.
+  // The issue's Decisions panel reads each decision's heading and paragraphs in that decision's
+  // document, and the open questions. A link to a spec block a decision shaped is the decision
+  // card's statement line (`decision-statement-line`), which reads the block's own text and no
+  // stored text of the decisions read.
   {
     files: ["packages/dispatch/web/src/features/issue/DecisionsPanel.tsx"],
     reach: "/issues/<ISSUE>/decisions, a decision's heading and paragraphs",
@@ -935,20 +947,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "decision-statement-line",
   },
-  // A requirement's line in the spec's Requirements list.
-  {
-    files: ["packages/dispatch/web/src/features/issue/SpecRequirements.tsx"],
-    reach: "/issues/<ISSUE>/spec, a requirement's line under Requirements",
-    reason:
-      "A requirement's line is the server's flattened words of a block of the stored spec (`blockWords`, `api/results.go`): its links' addresses are dropped and their words kept, and a bare key or a bare `dispatch://` address is left as the characters it is, so the line holds no markdown to render, and a reference it names reads as its characters, unlinked. The spec block itself is drawn by the document's editor (`document-body`).",
-    record: false,
-    rendered: false,
-    surface: "spec-requirement-words",
-  },
   // A document version's summary, in the spec's version picker and on an artifact's page.
   {
     files: ["packages/dispatch/web/src/features/issue/SpecToolbar.tsx"],
-    reach: "/issues/<ISSUE>/spec, the version picker's options",
+    reach: "/issues/<ISSUE>/spec, the options of the version pick (`components/MultiSelect.tsx`)",
     reason: `A version's summary names the version it was given to. ${ONE_LINE_FIELD_REASON}`,
     record: false,
     rendered: false,
@@ -1001,8 +1003,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   // A document's margin: the decision card and the pinned conversations, which an issue's page
   // shows beside its spec, a suggestion's two sides and a thread's comments. The decision card's
-  // text is a passage of the issue's `decisions.md`, named by that document's artifact id as the
-  // Decisions panel names it (`issue-decision`).
+  // text is a passage of the decision's document, which the Decisions read names by artifact id.
   {
     files: ["packages/dispatch/web/src/features/margin/DecisionCard.tsx"],
     reach: "/issues/<ISSUE>/spec, a margin decision card's heading and passage",
@@ -1077,6 +1078,19 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: false,
     surface: "kept-draft",
+  },
+  {
+    files: ["packages/dispatch/web/src/features/inbox/ComposeDialog.tsx"],
+    proof: {
+      file: "packages/dispatch/web/src/features/inbox/ComposeDialog.test.tsx",
+      test: "two stopped issue comments at one address show their own text beside the current refusal",
+    },
+    reach: "/inbox, New message, an earlier unconfirmed send below the editor",
+    reason:
+      "The dialog shows the text it kept from the editor, not a record read from Dispatch. It preserves the exact characters, including Markdown and delivery commands, so the reader can send the same text again.",
+    record: false,
+    rendered: false,
+    surface: "compose-earlier-send",
   },
   {
     files: [
@@ -1174,7 +1188,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     files: ["packages/dispatch/web/src/features/artifacts/ArtifactsTab.tsx"],
     proof: {
       file: "packages/dispatch/web/src/features/artifacts/ArtifactsTab.test.tsx",
-      test: "a references row reads a reference in its name as its target's name",
+      test: "a references row reads an issue reference in its name as its key alone",
     },
     reach: "/issues/<ISSUE>/artifacts, a References or Referenced by row",
     reason: `A row of the issue's references read is a link to the node at its far end, worded with the name the read gives that node, as the server cut it. Where that name is the head of a comment's, an ask's or a message's text, whose \`#id\` is read against that record, it is drawn through this projection; a document's name, an issue's title and a component's are drawn as the characters they are. ${PLAIN_WORDS_REASON}`,
@@ -1183,13 +1197,19 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "artifacts-reference-name",
   },
   // A person's page: each node they wrote or that reached them, by the first line of its text,
-  // which the person nodes read cuts and sends with no tree of it.
+  // which the person nodes read cuts and sends with its tree (`title_tree`).
   {
     files: ["packages/dispatch/web/src/features/people/PersonPage.tsx"],
-    proof: {
-      file: "packages/dispatch/web/src/features/people/PersonPage.test.tsx",
-      test: "a node's line is drawn through the renderer, its marks drawn and a reference read as its target",
-    },
+    proof: [
+      {
+        file: "packages/dispatch/web/src/features/people/PersonPage.test.tsx",
+        test: "a node's line is drawn through the renderer, its marks drawn and a reference read as its target",
+      },
+      {
+        file: "packages/dispatch/web/src/features/people/PersonPage.test.tsx",
+        test: "a node's line is drawn from the tree the person nodes read sends of it",
+      },
+    ],
     reach: "/people/<LOGIN>, a node's line",
     record: true,
     rendered: true,
@@ -1204,7 +1224,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     proof: [
       {
         file: "packages/dispatch/web/src/features/priorities/PrioritiesPage.test.tsx",
-        test: "a closed row runs a description's paragraphs together, a reference read as its target's name",
+        test: "a closed row runs a description's paragraphs together, a reference read as its key",
       },
       {
         file: "packages/dispatch/web/src/features/priorities/PrioritiesPage.test.tsx",
@@ -1217,16 +1237,16 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "priority-description",
   },
-  // The cards under a body: the renderer draws them itself, so no surface pairs a card with a
-  // body by hand.
+  // The card under a body: the renderer draws it itself, so no surface pairs a card with a body
+  // by hand.
   {
     cannotCarry: {
       forms: ["worded-link"],
-      why: "A body draws cards only when it is nothing but references (`Unfurl.tsx`'s `referencesOnly`), and a worded link's words are words of the body's own, so a body that holds one draws no card. The worded link is held on every other rendered surface.",
+      why: "A body draws a card only when it is one reference and nothing else (`Unfurl.tsx`'s `soleReference`), and a worded link's words are words of the body's own, so a body that holds one draws no card. The worded link is held on every other rendered surface.",
     },
     files: ["packages/dispatch/web/src/features/refs/MarkdownBody.tsx"],
     reach:
-      "Any rendered body whose text is nothing but references, `.dispatch-markdown` + the cards after it",
+      "Any rendered body whose text is nothing but references, `.dispatch-markdown` + the card after a body of one reference",
     record: true,
     rendered: true,
     surface: "body-reference-cards",
@@ -1247,7 +1267,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     reach:
       "A Dispatch reference card under a body, its first line while the target's title loads and for a target that has none",
     reason:
-      "A card names its target by its title, and by the reference as the body wrote it while the title loads and where the target has none (a session Dispatch knows with no title of its own). A card is drawn only under a body that is nothing but references (`referenceCards`), so what the body wrote is one address, issue key or `#id`, never a link's words: a name, which holds no markdown, so it is shown as the characters it is - the words written, as R8 reads an unresolved reference.",
+      "A card names its target by its title, and by the reference as the body wrote it while the title loads and where the target has none (a session Dispatch knows with no title of its own). A card is drawn only under a body that is one reference and nothing else (`referenceCard`), so what the body wrote is one address, issue key or `#id`, never a link's words: a name, which holds no markdown, so it is shown as the characters it is - the words written, as R8 reads an unresolved reference.",
     record: true,
     rendered: false,
     surface: "reference-card-words",
@@ -1329,11 +1349,13 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "ref-picker-row-label",
   },
-  // The five places a record's text is still written into an element that can hold no markup.
+  // The places a record's text is still written as the characters it is: four into an element that
+  // can hold no markup, and the shared pick's own option, which takes its label as a string.
   {
     files: ["packages/dispatch/web/src/features/agents/AgentMessageComposer.tsx"],
-    reach: "/agents, a row composer's issue `<option>`",
-    reason: `${NO_MARKUP_REASON} An \`<option>\` can hold no markup, and an issue's key and title are that one line; the plain-text projection (\`PlainText\`) is for a record's own markdown, which a title is not.`,
+    reach: "/agents, the options of a row composer's issue pick (`components/MultiSelect.tsx`)",
+    reason:
+      "The shared pick takes each option's label as a string (`optionLabel`) and draws it as the characters it is, so an issue's key and title are that one line; the plain-text projection (`PlainText`) is for a record's own markdown, which a title is not.",
     record: false,
     rendered: false,
     surface: "agent-message-issue-option",

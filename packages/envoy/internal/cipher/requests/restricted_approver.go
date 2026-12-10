@@ -34,15 +34,15 @@
 // person as its operator, asking Dispatch nothing; a grant on a session that acts for no person (a
 // service's pod, a person's pod BROKER_POD_OPERATORS no longer maps, or a machine's own session) is
 // ended through the broker by nobody but its named approver until Dispatch answers. A machine with
-// no client of Dispatch asks nothing, and every approver stands as before. The broker's client
-// keeps each answer (projectaccess.Client.Keep), so while Dispatch does not answer a person it last
-// answered a full member reads as one, and stands as an approver on every route above as while
-// Dispatch answers; only a person kept restricted, or of whom no kind is kept, meets the failure.
+// no client of Dispatch asks nothing, and every approver stands as the record names it. The
+// broker's client keeps each answer (projectaccess.Client.Keep), so while Dispatch does not answer
+// a person it last answered a full member reads as one, and stands as an approver on every route
+// above as while Dispatch answers; only a person kept restricted, or of whom no kind is kept, meets
+// the failure.
 package requests
 
 import (
 	"context"
-	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -63,9 +63,10 @@ func (m *Machine) restrictedPerson(ctx context.Context, person string) (bool, er
 // approvesSecrets reports whether login, the person a route Dispatch relays acts for, may stand as
 // a secret's approver: false for a person Dispatch calls a restricted member, and the
 // *projectaccess.MemberKindUncheckable restrictedPerson returns when that cannot be asked. The read
-// runs within projectaccess.RelayedReadBound, and one it cuts short is one Dispatch did not answer.
+// runs within projectaccess.RelayedReadBound on the machine's clock (Machine.Clock), and one it
+// cuts short is one Dispatch did not answer.
 func (m *Machine) approvesSecrets(ctx context.Context, login string) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, projectaccess.RelayedReadBound)
+	ctx, cancel := m.clock().WithTimeout(ctx, projectaccess.RelayedReadBound)
 	defer cancel()
 	restricted, err := m.restrictedPerson(ctx, record.CanonicalLogin(login))
 	if err != nil {
@@ -135,7 +136,7 @@ var errRestrictedRevoker = projectaccess.NoApprover(ErrNotApprover, "a secret, s
 // returns when that cannot be asked. It reads as the page's decision does (ApplyDecision): not
 // asked afresh, from the client's cache while its answer is young, so the page and the decision
 // it offers read one answer; the page bounds the read (projectaccess.RelayedReadBound). A machine
-// with no client of Dispatch asks nothing, and everyone decides as before.
+// with no client of Dispatch asks nothing, and answers true for everyone.
 func (m *Machine) DecidesSecrets(ctx context.Context, login string) (bool, error) {
 	restricted, err := m.restrictedPerson(ctx, record.CanonicalLogin(login))
 	return err == nil && !restricted, err
@@ -158,7 +159,7 @@ func (m *Machine) listApprovesSecrets(ctx context.Context, login, list string) b
 		return approves
 	}
 	if ctx.Err() == nil && m.rowsUnansweredLogged.due("member kind "+login) {
-		slog.Warn(approverKindUnreadMessage, "list", list, "person", login, "error", err)
+		m.logger().Warn(approverKindUnreadMessage, "list", list, "person", login, "error", err)
 	}
 	return false
 }

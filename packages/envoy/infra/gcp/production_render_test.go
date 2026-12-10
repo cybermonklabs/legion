@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/infra/provider"
@@ -706,15 +707,16 @@ func prodRenderURN(stack tokens.QName, project tokens.PackageName, parent, typ, 
 	return string(resource.NewURN(stack, project, parentType, tokens.Type(typ), name))
 }
 
-// prodRenderRegistration renders one registration's whole request, with four fields cleared, each
-// shown to vary while the render does not, and none diffed by the engine:
+// prodRenderRegistration renders one registration without metadata or inputs that vary by run:
 //   - stackTrace, the Go call stack of the registration: its frames hold this test's own call
 //     lines, which differ between two renders in one process, and the build machine's paths;
 //   - sourcePosition, the plugin source file and line that registered the resource: it names the
 //     checkout's path, and moves whenever a line is added above the call;
 //   - each transform callback's target and token, the address of the callback server a run
 //     starts and the random id it gives the callback, both new on every run. The callback itself
-//     stays, so the document still shows how many transforms a registration carries.
+//     stays, so the document still shows how many transforms a registration carries;
+//   - the temporary directory for the bundled Helm chart, which varies between runs.
+//     The archive's file name stays.
 //
 // The request's dependencies and each property's are sorted, since the engine reads them as sets.
 func prodRenderRegistration(t *testing.T, stack tokens.QName, project tokens.PackageName,
@@ -727,6 +729,12 @@ func prodRenderRegistration(t *testing.T, stack tokens.QName, project tokens.Pac
 		request.SourcePosition, request.StackTrace = nil, nil
 		for _, callback := range request.GetTransforms() {
 			callback.Target, callback.Token = "", ""
+		}
+		if request.GetType() == chartType {
+			fields := request.GetObject().GetFields()
+			if archive := fields["chart"].GetStringValue(); archive != "" {
+				fields["chart"] = structpb.NewStringValue(filepath.Base(archive))
+			}
 		}
 		slices.Sort(request.Dependencies)
 		for _, deps := range request.GetPropertyDependencies() {
@@ -854,6 +862,7 @@ func prodRenderKey(t *testing.T, v any) string {
 // documents to be the same bytes, and then writes the document to PRODUCTION_RENDER_OUT or, with
 // that unset, requires it to be testdata/production-render.golden byte for byte.
 func TestProductionRender(t *testing.T) {
+	t.Parallel()
 	got := prodRenderDocument(t, prodRenderShapes())
 	require.Equal(t, string(got), string(prodRenderDocument(t, prodRenderShapes())), "two renders in one process differ, so the render is not deterministic")
 	if out := os.Getenv(prodRenderOutEnv); out != "" {
@@ -890,6 +899,7 @@ func (r *prodRenderReport) Errorf(format string, args ...any) {
 // the comparison TestProductionRender runs (prodRenderCompare) must fail, report the replica
 // count's lines, and name the command that regenerates the golden.
 func TestProductionRenderSeesAOneInputChange(t *testing.T) {
+	t.Parallel()
 	base := prodRenderDocument(t, prodRenderShapes())
 	shapes := prodRenderShapes()
 	require.Equal(t, "dispatch", shapes[0].shape)
@@ -910,6 +920,7 @@ func TestProductionRenderSeesAOneInputChange(t *testing.T) {
 // every shape, with its priorityClassName taken away so that it reads nothing, renders the same
 // bytes through both, so the one thing prodRenderConstruct adds is the read.
 func TestProductionRenderHarnessMatchesPulumitest(t *testing.T) {
+	t.Parallel()
 	shapes := prodRenderShapes()
 	for _, shape := range shapes {
 		delete(shape.inputs, "priorityClassName")

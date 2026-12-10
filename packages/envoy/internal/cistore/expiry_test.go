@@ -6,9 +6,10 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,8 +29,8 @@ func expiredHead(t *testing.T, h head, status, conclusion string) *Store {
 	}
 	waitCacheChecks(t, s, h.owner, h.repo, h.number, h.sha, 1)
 	testwait.Until(t, "the server to expire the record by the bucket's MaxAge", func() (string, bool) {
-		_, err := s.kv().Get(h.key())
-		return fmt.Sprint(err), errors.Is(err, natsgo.ErrKeyNotFound)
+		_, err := s.kv().WatchHandle().Get(testnats.Context(t), h.key())
+		return fmt.Sprint(err), errors.Is(err, jetstream.ErrKeyNotFound)
 	})
 	if rows, fenced := copyHolds(s, h.key()); !rows || !fenced {
 		t.Fatalf("the copy holds a row %t and a fence entry %t of the expired record before the store read the MaxAge, want both: the expiry delivered something", rows, fenced)

@@ -31,9 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-// WriterAPI is the Secrets Manager calls the writer makes: ListSecrets and DescribeSecret to
-// read, GetSecretValue for the value a retag decodes (Read), and writes for values, tags and
-// deletion. *secretsmanager.Client and awstest.Local satisfy it.
 type WriterAPI interface {
 	secretsmanager.ListSecretsAPIClient
 	DescribeSecret(ctx context.Context, in *secretsmanager.DescribeSecretInput, o ...func(*secretsmanager.Options)) (*secretsmanager.DescribeSecretOutput, error)
@@ -51,15 +48,11 @@ var (
 	_ STSAPI    = (*sts.Client)(nil)
 )
 
-// writerSettings are the broker's settings the writer reads: the prefix, this store's fields of
-// GET /v1/settings (SettingsFields), and how a field prints in a message (answer,
-// secretstore.Settings.Words).
 type writerSettings struct {
 	SecretsPrefix, KMSKeyARN, AWSAccountID, AWSRegion string
 	answer                                            func(string) string
 }
 
-// settingsOf is s as the writer reads it, each field by its SettingsFields JSON name.
 func settingsOf(s secretstore.Settings) writerSettings {
 	return writerSettings{
 		SecretsPrefix: s.Prefix, KMSKeyARN: s.Fields["kms_key_arn"], AWSAccountID: s.Fields["aws_account_id"],
@@ -67,8 +60,6 @@ func settingsOf(s secretstore.Settings) writerSettings {
 	}
 }
 
-// words is text, a field the broker's settings named, as a message prints it
-// (secretstore.Settings.Print).
 func (s writerSettings) words(text string) string { return s.answer(text) }
 
 // checkSettingsKeyARN refuses, before any AWS call, settings whose aws_account_id or aws_region does
@@ -98,10 +89,6 @@ func isAccessDenied(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "AccessDeniedException"
 }
 
-// writer is the secretstore.Writer for store "" or Name: AWS Secrets Manager under the AWS
-// sign-in the command's environment gives it, pinned to the key ARN's account and region. Its
-// list, describe and value reads are the broker's own Store's over the same client, whose
-// failures that client words (awsStore, secretstore.ClientWords).
 type writer struct {
 	Store
 	settings writerSettings
@@ -133,7 +120,6 @@ func (b *writer) agentSecrets(words ...string) string {
 	return shellword.Command(b.RerunPrefix(), words...)
 }
 
-// displayName is the NAME a session asks for the secret named id (policy.DisplayName).
 func (b *writer) displayName(id string) string {
 	return policy.DisplayName(b.settings.SecretsPrefix, id)
 }
@@ -192,7 +178,6 @@ type awsAttempts struct {
 	errs []error
 }
 
-// record is the per-call option that logs each attempt's error.
 func (a *awsAttempts) record(o *secretsmanager.Options) {
 	o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
 		return stack.Finalize.Insert(middleware.FinalizeMiddlewareFunc("agentSecretsAttempts", func(ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler) (middleware.FinalizeOutput, middleware.Metadata, error) {
@@ -250,9 +235,6 @@ func (*newSecret) Discard(context.Context) (secretstore.DiscardOutcome, error) {
 // MadeBeforeValue is false: AWS makes the secret only with its value, so nothing waits for it.
 func (*newSecret) MadeBeforeValue() bool { return false }
 
-// Unsettled says what the store may hold should the form end now: nothing before the CreateSecret,
-// and from then the secret with its value or nothing, which `secret show` tells apart; never an
-// empty secret, which Secrets Manager does not make.
 func (n *newSecret) Unsettled() string {
 	if !n.begun.Load() {
 		return "nothing stays in the store, since Secrets Manager makes a secret only with its value"
@@ -262,10 +244,11 @@ func (n *newSecret) Unsettled() string {
 }
 
 func (b *writer) Set(ctx context.Context, id, value string) error {
+	var attempts awsAttempts
 	_, err := b.sm.PutSecretValue(ctx, &secretsmanager.PutSecretValueInput{
 		SecretId: aws.String(id), SecretString: aws.String(value),
-	})
-	return err
+	}, attempts.record)
+	return awsOutcome(err, &attempts)
 }
 
 // CurrentTags reads the secret's tags with DescribeSecret, and its ARN, the source Read takes.
@@ -303,12 +286,6 @@ const (
 	awsTagValuePunctuation = "_.:/=+-@"
 )
 
-// CheckTagValues refuses, before any write, a tag value AWS would refuse: one longer than
-// awsTagValueMax characters, or holding a character that is no Unicode letter, number or space
-// separator (a tab or a newline is none) and none of awsTagValuePunctuation. The refusal names the
-// tag, the store's limit and, for a character, the first that fails and where, as a flag's
-// refusal does, and prints no other part of the value. tags is every tag the write sends. The CLI
-// reads each refusal as a usage error: a flag's value is what it refuses.
 func (*writer) CheckTagValues(tags map[string]string) error {
 	for _, key := range slices.Sorted(maps.Keys(tags)) {
 		value := tags[key]
@@ -344,17 +321,17 @@ func (b *writer) RemoveTags(ctx context.Context, id string, _ secretstore.HeldTa
 	return b.readBack(ctx, id, check)
 }
 
-// tag and untag answer an error that is no definite refusal (awsAttempts.definiteRefusal: every
-// attempt ending in a code awsDefiniteRefusals lists) as secretstore.TagsUnknown: a service fault,
-// an attempt that ended any other way before a retry, or a lost connection may follow a call the
-// store carried out.
+// tag and untag, like every write here outside create, answer an error that is no definite refusal
+// (awsAttempts.definiteRefusal: every attempt ending in a code awsDefiniteRefusals lists) as
+// secretstore.OutcomeUnknown (awsOutcome): a service fault, an attempt that ended any other way
+// before a retry, or a lost connection may follow a call the store carried out.
 func (b *writer) tag(ctx context.Context, id string, tags map[string]string) error {
 	var attempts awsAttempts
 	_, err := b.sm.TagResource(ctx, &secretsmanager.TagResourceInput{
 		SecretId: aws.String(id),
 		Tags:     TagList(tags),
 	}, attempts.record)
-	return tagOutcome(err, &attempts)
+	return awsOutcome(err, &attempts)
 }
 
 func (b *writer) untag(ctx context.Context, id string, keys []string) error {
@@ -363,16 +340,14 @@ func (b *writer) untag(ctx context.Context, id string, keys []string) error {
 		SecretId: aws.String(id),
 		TagKeys:  keys,
 	}, attempts.record)
-	return tagOutcome(err, &attempts)
+	return awsOutcome(err, &attempts)
 }
 
-// tagOutcome is a tag call's error as tag and untag answer it: nil, a definite refusal as it
-// is, and any other error as secretstore.TagsUnknown.
-func tagOutcome(err error, attempts *awsAttempts) error {
+func awsOutcome(err error, attempts *awsAttempts) error {
 	if err == nil || attempts.definiteRefusal(err) {
 		return err
 	}
-	return secretstore.TagsUnknown{Err: err}
+	return secretstore.OutcomeUnknown{Err: err}
 }
 
 // readBack is how a tag write on AWS, whose tag calls take no condition, answers for a race with
@@ -396,24 +371,23 @@ func (b *writer) readBack(ctx context.Context, id string, check secretstore.TagC
 	return nil
 }
 
-// Delete schedules the secret's deletion with Secrets Manager's recovery window and answers the
-// moment that window ends, DeleteSecret's own DeletionDate.
 func (b *writer) Delete(ctx context.Context, id string) (time.Time, error) {
+	var attempts awsAttempts
 	out, err := b.sm.DeleteSecret(ctx, &secretsmanager.DeleteSecretInput{
 		SecretId: aws.String(id), RecoveryWindowInDays: aws.Int64(secretstore.RecoveryWindowDays),
-	})
+	}, attempts.record)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, awsOutcome(err, &attempts)
 	}
 	return aws.ToTime(out.DeletionDate), nil
 }
 
 func (b *writer) Restore(ctx context.Context, id string) error {
-	_, err := b.sm.RestoreSecret(ctx, &secretsmanager.RestoreSecretInput{SecretId: aws.String(id)})
-	return err
+	var attempts awsAttempts
+	_, err := b.sm.RestoreSecret(ctx, &secretsmanager.RestoreSecretInput{SecretId: aws.String(id)}, attempts.record)
+	return awsOutcome(err, &attempts)
 }
 
-// AccessDenied is AWS's AccessDeniedException (isAccessDenied).
 func (b *writer) AccessDenied(err error) bool { return isAccessDenied(err) }
 
 // DefiniteRefusal is an answer Secrets Manager gives before it acts (awsDefiniteRefusal).

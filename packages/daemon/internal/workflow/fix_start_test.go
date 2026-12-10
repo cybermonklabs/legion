@@ -149,8 +149,8 @@ func (r *fixRig) besideMarks(place int) string {
 // state event after every one applied so far, so the testing move waits for that event.
 func (r *fixRig) testerCompletesBeforeItsStates() {
 	r.t.Helper()
-	if result := r.apply("test-done", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim",
-		Summary: "tested", Commit: fixHead, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: r.serial + 1}); result.Refusal != nil {
+	if result := r.apply("test-done", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(r.t, "LEGION-208", claim.RoleTester)),
+		Summary: "tested", Commit: fixHead, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(r.serial + 1)}); result.Refusal != nil {
 		r.t.Fatalf("the tester's completion was refused: %+v", result.Refusal)
 	}
 }

@@ -12,7 +12,7 @@ import (
 // DecisionCard is where the browser reader draws a decision card in a body: Position is the place,
 // counted from 1, of the top-level block that holds the first `ask` the reader draws a card for,
 // and Type is that block's type, named as the conversion names the Proof node it makes of such a
-// block (blockType). The decision block's own type is that block's type only where the decision
+// block (blockType). The ask block's own type is that block's type only where the ask
 // block stands at the top of the body. A card nowhere is the zero DecisionCard.
 type DecisionCard struct {
 	Position int
@@ -49,8 +49,6 @@ func FindDecisionCard(markdown string) (DecisionCard, bool) {
 	return card, card.Position > 0
 }
 
-// findDecisionCard is FindDecisionCard with a panic in the read answered as an error, as every
-// other entry point of this package answers one (recoverPanic).
 func findDecisionCard(markdown string) (card DecisionCard, err error) {
 	defer recoverPanic(&card, &err, "finding a decision card")
 	source := []byte(nulAsReplacement(markdown))
@@ -67,8 +65,6 @@ func findDecisionCard(markdown string) (card DecisionCard, err error) {
 	return DecisionCard{}, nil
 }
 
-// cardInSource is one reading of source: the place of the first top-level block whose tree holds
-// an `ask`, and the zero DecisionCard where it holds none.
 func cardInSource(source []byte) DecisionCard {
 	front, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	source = source[rest:]
@@ -86,7 +82,7 @@ func cardInSource(source []byte) DecisionCard {
 		// would be padded with (ErrTablePadding) - are refusals of what the tree holds, raised
 		// once it is built, and none of them changes a block of it. So the tree a refused body
 		// leaves is the tree the reader reads, and the refusals are simply not asked for here.
-		pc, count := readContext(unclosedFrontmatter, NewWriteBudget(), 0, false)
+		pc, count := blockReader.readContext(unclosedFrontmatter, NewWriteBudget(), 0)
 		root := readSource(blockReader.md.Parser(), source, pc)
 		blocks := 0
 		for block := root.FirstChild(); block != nil; block = block.NextSibling() {
@@ -117,17 +113,16 @@ func cardInSource(source []byte) DecisionCard {
 	}
 }
 
-// holdsAnAsk reports whether block is a decision block or holds one wherever it stands: in a
-// quote, in a list item, in another typed block. The decision block is an `ask` typed directive,
-// which the parser makes for `:::ask{…}` alone; an opener the reader opens an `ask` on and this
-// parser does not is written in that spelling before the body is read again (askOpener).
+// holdsAnAsk reports whether block is or holds a directive of a type that waits on a person,
+// wherever it stands: in a quote, in a list item, in another typed block. The parser needs
+// braces after the directive name, so askOpener adds them if the browser read an opener without them.
 //
 // It is the goldmark tree's twin of WalkAskBlocks, which walks the Proof tree of a parse that
 // stood. It descends into blocks alone, as that walk descends into everything but text, since a
 // text's inline nodes hold no block, so it recurses no deeper than the nesting guard lets blocks
 // nest (maxNesting).
 func holdsAnAsk(block ast.Node) bool {
-	if directive, ok := block.(*typedDirective); ok && directive.Name == askBlockType {
+	if directive, ok := block.(*typedDirective); ok && TypeWaitsOnPerson(directive.Name) {
 		return true
 	}
 	for child := block.FirstChild(); child != nil; child = child.NextSibling() {
@@ -138,12 +133,9 @@ func holdsAnAsk(block ast.Node) bool {
 	return false
 }
 
-// askOpenersRespelled is source with every line the browser reader opens an `ask` container on
-// (askOpener) written as this parser's grammar reads it, and whether any line changed. It keeps
-// the lines and their order, and rewrites nothing else: the line endings, every other line and
-// every other directive name stand as written, so the block the card is finally found in stands
-// where it stands in the body, and a `:::note` the reader opens no `ask` on stays the unknown
-// container it is.
+// askOpenersRespelled writes each waiting type's opener (askOpener) as this parser reads it,
+// and reports whether any line changed. It keeps the lines and their order and rewrites
+// nothing else, so the block the card is found in stays where it stood in the body.
 func askOpenersRespelled(source []byte) ([]byte, bool) {
 	var respelled []byte
 	kept := 0
@@ -168,15 +160,15 @@ func askOpenersRespelled(source []byte) ([]byte, bool) {
 	return append(respelled, source[kept:]...), true
 }
 
-// askOpener is line written as the opening line of an `ask` this parser reads, and whether the
-// browser reader opens an `ask` container on line at all.
+// askOpener reports whether the browser opens a block of a waiting type on line and, if so,
+// writes it as an opening line this parser reads.
 //
 // The reader's opener is micromark's container directive (micromark-extension-directive's
 // directive-container.js): a run of three or more colons, a name, an optional label (`[…]`,
 // factory-label.js), optional attributes (`{…}`, factory-attributes.js, which a container reads
 // on one line alone), and then spaces or tabs to the line's end. This parser reads the run, the
 // name and attributes ending the line (ParseTypedDirectiveOpen), so the line is written back
-// with its own colon run, `ask` and the attributes it carried - or `{}` where it carried none,
+// with its own colon run, its type name and the attributes it carried - or `{}` where it carried none,
 // and where this parser's narrower attribute grammar refuses the ones it carried, since the
 // refusal reads the opener and never what it carries. The line keeps the indentation and the
 // quote and list item markers it was written inside, which both parsers read off a line before
@@ -191,13 +183,16 @@ func askOpener(line []byte) ([]byte, bool) {
 		return nil, false
 	}
 	tail := line[prefix+colons:]
-	if len(tail) < len(askBlockType) || string(tail[:len(askBlockType)]) != askBlockType {
+	nameEnd := 0
+	for nameEnd < len(tail) && directiveNameByte(tail[nameEnd]) {
+		nameEnd++
+	}
+	name := tail[:nameEnd]
+	if !TypeWaitsOnPerson(string(name)) {
 		return nil, false
 	}
-	tail = tail[len(askBlockType):]
-	// The name ends where a label, attributes or the line's trailing spaces begin; anywhere else
-	// it runs on into another name (`asks`, `ask-me`) or ends on a character no opener may carry
-	// there, and the reader opens no `ask` either way.
+	tail = tail[nameEnd:]
+	// The name ends where a label, attributes or the line's trailing spaces begin.
 	if len(tail) > 0 && tail[0] != '[' && tail[0] != '{' && tail[0] != ' ' && tail[0] != '\t' {
 		return nil, false
 	}
@@ -220,9 +215,9 @@ func askOpener(line []byte) ([]byte, bool) {
 	if len(bytes.TrimRight(tail, " \t")) > 0 {
 		return nil, false
 	}
-	opener := make([]byte, 0, prefix+colons+len(askBlockType)+max(len(attributes), len("{}")))
+	opener := make([]byte, 0, prefix+colons+len(name)+max(len(attributes), len("{}")))
 	opener = append(opener, line[:prefix+colons]...)
-	opener = append(opener, askBlockType...)
+	opener = append(opener, name...)
 	named := len(opener)
 	opener = append(opener, attributes...)
 	if _, _, ok := ParseTypedDirectiveOpen(string(opener[prefix:])); !ok {
@@ -252,9 +247,6 @@ func containerPrefixWidth(line []byte) int {
 	return width
 }
 
-// listMarkerWidth is the width of the list item marker line opens with, the space or tab that
-// ends it counted in, and 0 where line opens none: a bullet (`-`, `+`, `*`), or up to nine digits
-// and `.` or `)`.
 func listMarkerWidth(line []byte) int {
 	digits := 0
 	for digits < len(line) && digits < 9 && line[digits] >= '0' && line[digits] <= '9' {
@@ -334,9 +326,6 @@ func directiveAttributesWidth(text []byte) (int, bool) {
 	}
 }
 
-// directiveShortcutWidth is the width of the id or class standing after an attribute shortcut's
-// marker, and whether one stands there at all: at least one character, ending at the next
-// marker, a space, a tab or `}`, and holding no character that voids the shortcut.
 func directiveShortcutWidth(text []byte) (int, bool) {
 	if len(text) == 0 || strings.IndexByte("\"#'.<=>`} \t", text[0]) >= 0 {
 		return 0, false
@@ -352,8 +341,6 @@ func directiveShortcutWidth(text []byte) (int, bool) {
 	return 0, false
 }
 
-// directiveAttributeWidth is the width of the named attribute text opens with, and whether it
-// opens one at all: a name, and, after `=`, a value.
 func directiveAttributeWidth(text []byte) (int, bool) {
 	width := 0
 	for width < len(text) {
@@ -373,7 +360,6 @@ func directiveAttributeWidth(text []byte) (int, bool) {
 		after++
 	}
 	if after == len(text) || text[after] != '=' {
-		// A name alone is an attribute of its own, and what follows it is read as the next one.
 		return width, true
 	}
 	value, ok := directiveValueWidth(text[after+1:])
@@ -383,9 +369,6 @@ func directiveAttributeWidth(text []byte) (int, bool) {
 	return after + len("=") + value, true
 }
 
-// directiveValueWidth is the width of the attribute value text opens with, and whether it opens
-// one at all: a `"` or `'` quoted value runs to its own quote, which `}`, a space or a tab must
-// follow; a bare one runs to a space, a tab or `}` and holds no quote, `<`, `=`, `>` or backtick.
 func directiveValueWidth(text []byte) (int, bool) {
 	width := 0
 	for width < len(text) && (text[width] == ' ' || text[width] == '\t') {

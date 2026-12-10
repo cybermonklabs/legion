@@ -22,8 +22,8 @@
 # implementing, which moves the issue to testing. The driver then commits the tester's notes in the
 # workspace, pushed nowhere, and the operator's own task (`legion claims deliver`) gives the
 # finished implementer a second turn, which calls `handoff_complete` again. The tester that
-# completion started takes its task, the driver writes its test record as its session, and its turn
-# completes testing with verdict pass, which moves the issue to reviewing; the operator's task then
+# completion started takes its task. The driver writes its test record and supplies the check state.
+# The tester completes without a verdict and the issue moves to reviewing. The operator then
 # gives the finished tester a second turn, which calls `handoff_complete` again. The reviewer the
 # pass started takes its reviewing task, and its turn is held while the driver writes its review
 # record as its own session and publishes the review App's approval of the head, its Legion footer
@@ -70,13 +70,40 @@
 # and its TMPDIR names the issue's volume. The driver builds `legion` and Dispatch and packs the
 # two plugins from this checkout itself, so it needs bun and the repository's node_modules, and
 # the panes' working directory is a jj repository it makes with jj, with an origin it makes with
-# git. It needs no kube context, no Claude Code, no GitHub and no tmux — the panes are child
-# process groups of the driver — so it runs in a Legion pod and on a devbox alike. The run around
-# the driver is lib/live-daemon-proof.sh's, which role-prompt-rule.sh and handoff-records.sh make
-# too.
+# git. It needs no kube context, no GitHub and no tmux, and with no argument no Claude Code — the
+# panes are child process groups of the driver — so it runs in a Legion pod and on a devbox alike.
+# The run around the driver is lib/live-daemon-proof.sh's, which role-prompt-rule.sh and
+# handoff-records.sh make too.
+#
+# Opt in to the same six steps on real Claude Code implementer, tester and reviewer panes:
+#   LEGION_OMP_PATH=/opt/omp/bin/omp LEGION_TEST_CLAUDE=/opt/claude/bin/claude \
+#     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+#     bash scripts/e2e/late-completion.sh --claude
+# This mode builds this checkout's claude-envoy MCP plugin and uses `legion claude-bridge`
+# under the real worker shim. The Claude binary is LEGION_TEST_CLAUDE; LEGION_TEST_OMP may
+# supply Oh My Pi when LEGION_OMP_PATH is unset. Spare roles still use Oh My Pi. Neither mode
+# calls a real model endpoint. With no argument it runs the Oh My Pi proof.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+test_name=TestLateCompletionsThroughTheRealLegionToolLive
+if [ "${1:-}" = --claude ]; then
+  test_name=TestLateCompletionsThroughTheRealClaudeLegionToolLive
+  shift
+fi
+if [ "$#" -ne 0 ]; then
+  echo "usage: bash scripts/e2e/late-completion.sh [--claude]" >&2
+  exit 2
+fi
+if [ "$test_name" = TestLateCompletionsThroughTheRealClaudeLegionToolLive ]; then
+  if [ -z "${LEGION_OMP_PATH:-}" ]; then
+    export LEGION_OMP_PATH="${LEGION_TEST_OMP:-}"
+  fi
+  if [ -z "${LEGION_TEST_CLAUDE:-}" ] || [ ! -x "$LEGION_TEST_CLAUDE" ]; then
+    echo "FAIL setup: --claude requires LEGION_TEST_CLAUDE to name an executable Claude Code binary" >&2
+    exit 1
+  fi
+fi
 if [ -z "${LEGION_OMP_PATH:-}" ]; then
   echo "FAIL setup: LEGION_OMP_PATH is required: it names the Oh My Pi every pane of this proof runs (an absolute executable path). This proof launches real agents and guesses no build." >&2
   exit 1
@@ -101,5 +128,5 @@ export LEGION_E2E_REPO_ROOT="$root"
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 live_daemon_proof 'late completion' late-completion \
-  TestLateCompletionsThroughTheRealLegionToolLive \
+  "$test_name" \
   "${LATE_COMPLETION_EVIDENCE_DIR:-}"

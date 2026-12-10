@@ -14,14 +14,18 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -30,12 +34,14 @@ import (
 // latest closer, restored by its reopener, and, on a closed issue whose document another
 // process's room wrote, the close's final sweep.
 
-// repairFixture is a server the repair runs against, with the dependencies it is handed.
+// repairFixture is a server the repair runs against, with the dependencies it is handed and the
+// server register mounted, whose background work a test may run on.
 type repairFixture struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
 	deps      Deps
+	served    *server
 }
 
 func newRepairFixture(t *testing.T) repairFixture {
@@ -64,7 +70,9 @@ const repairRoomsNeverIdleOut = time.Duration(1<<63 - 1)
 // newRepairFixtureOn is newRepairFixtureSettlingAfter on a pool tracer traces (storetest.Traced),
 // so the repair's xid window can be measured on it (issue_ask_repair_xid_window_test.go); a nil
 // tracer leaves the pool untraced. Its rooms never idle out (repairRoomsNeverIdleOut), so a room
-// of the fixture leaves residency only through a close.
+// of the fixture leaves residency only through a close. Its server is registered for the quiet
+// wait (registerQuietServer), which that measurement waits on first, and its background work is
+// waited out once the test ends, as Register's Wait waits it out.
 func newRepairFixtureOn(t *testing.T, settle time.Duration, tracer pgx.QueryTracer) repairFixture {
 	t.Helper()
 	return newRepairFixtureWith(t, settle, tracer, "")
@@ -79,7 +87,7 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	}
 	documents := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	// A close or reopen reaches the document rooms from its commit (migration 20261101181500's
 	// trigger), whoever wrote it, an older release's SQL below included.
 	runDocumentRoomSync(t, database, documents)
@@ -96,8 +104,10 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
-	return repairFixture{handler: mux, database: database, documents: documents, deps: deps}
+	served := register(mux, t.Context(), deps)
+	registerQuietServer(t, database, served, documents)
+	testcleanup.Add(t, served.waitBackground)
+	return repairFixture{handler: mux, database: database, documents: documents, deps: deps, served: served}
 }
 
 // repairActor is a session actor with every field an actor carries, so a record naming it proves
@@ -259,7 +269,7 @@ func captureLogs(t *testing.T) *storetest.LockedLog {
 	return logs
 }
 
-// A closed issue still holding a plain ask, a decision block and an approval request has each
+// A closed issue still holding a plain ask, an ask block and an approval request has each
 // withdrawn by the repair, naming the issue's latest closer with every field the close event
 // stores, dated when the repair ran. A second repair changes nothing, and a later reopen restores
 // them.
@@ -286,7 +296,7 @@ func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.
 			t.Fatalf("seeded ask %s = %s, want open on the closed issue", ask, got.State)
 		}
 	}
-	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision urgency="med" multiple="false" state="open"`)
+	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision state="open"`)
 
 	started := time.Now()
 	repair := repairNow(t, f)
@@ -313,7 +323,7 @@ func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.
 	if approval := readApproval(t, f.handler, issue.PrimaryArtifactID).Approval; approval != nil && approval.State == "awaiting" {
 		t.Fatalf("the spec's approval = %#v, want no request awaiting", approval)
 	}
-	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision urgency="med" multiple="false" state="resolved"`)
+	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`)
 
 	// The repair's write of the blocks left the document owing a settlement, which runs on the
 	// closed issue; it is done before the second repair's snapshot, which counts that repair's
@@ -347,7 +357,7 @@ func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.
 			t.Fatalf("restoration of %s credited to %#v, want the reopener", ask, actor)
 		}
 	}
-	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision urgency="med" multiple="false" state="open"`)
+	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision state="open"`)
 }
 
 // Two repairs started together serialise on the issue's row: each ask is withdrawn once.
@@ -478,10 +488,15 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 	if got, want := openAskIDs(readIssueDetail(t, f.handler, issue.Key)), sorted(asks); !reflect.DeepEqual(got, want) {
 		t.Fatalf("open asks after the repair = %v, want %v", got, want)
 	}
-	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision urgency="med" multiple="false" state="open"`)
+	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision state="open"`)
 
-	// The restoration's write of the blocks left the document owing a settlement; it is done
-	// before the second repair's snapshot, which counts that repair's events alone.
+	// The restoration writes no block on a fleet of one build and marks
+	// the document owing the settlement that reconciles the restored ask's block, which it arms
+	// nothing to run (docs.MarkReopenOwedAskDocuments): the resumption runs it, before the second
+	// repair's snapshot, which counts that repair's events alone.
+	if err := f.documents.ResumeOwedSettlementsForTest(context.Background(), 0); err != nil {
+		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
+	}
 	awaitSettled(t, f.database, issue.PrimaryArtifactID)
 	events := eventCount(t, f.database, issue.Key)
 	if again := repairNow(t, f); again.Changed() {
@@ -500,10 +515,12 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 // which runs on the closed issue as on an open one and saves what the sweep wrote: the block still
 // has no ask, the latest version shows it resolved, and the one event the issue gains is that
 // version's artifact.version, which notifies nobody. A closed issue whose document owes no
-// settlement is not touched.
+// settlement is not touched. The sweep writes the state only while another build serves, for that
+// build's pages (docs.WriteIssueAskStates), so the test registers a process of each of two builds.
 func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
+	registerTwoBuilds(t, f.database)
 	swept := createInteractionIssue(t, f.handler, "TEST", "Written after its close", "Context\n")
 	untouched := createInteractionIssue(t, f.handler, "OTHER", "Settled after its close", "Context\n")
 	awaitSettled(t, f.database, swept.PrimaryArtifactID, untouched.PrimaryArtifactID)
@@ -513,7 +530,7 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 	// long over the closes' answers and the writes had the gate refuse a write, which was then never
 	// stored and never owed, and the row failed for nothing the repair did.
 	other := docs.New(docs.Deps{Store: f.database, Identity: headerIdentity(f.database), Settle: time.Hour, CloseMargin: pastTheRun})
-	t.Cleanup(func() { _ = other.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = other.Shutdown(context.Background()) })
 	peers := map[string]*syncedPeer{
 		swept.PrimaryArtifactID:     connectBrowserPeer(t, other, swept.PrimaryArtifactID),
 		untouched.PrimaryArtifactID: connectBrowserPeer(t, other, untouched.PrimaryArtifactID),
@@ -548,7 +565,7 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 	if repair.Swept != 1 || repair.Withdrawn != 0 || repair.Restored != 0 {
 		t.Fatalf("repair = %+v, want one block swept", repair)
 	}
-	requireLiveText(t, f.handler, swept.PrimaryArtifactID, `#other-room urgency="low" multiple="false" state="resolved"`)
+	requireLiveText(t, f.handler, swept.PrimaryArtifactID, `#other-room state="resolved"`)
 	awaitSettled(t, f.database, swept.PrimaryArtifactID)
 	if id := findBlockAsk(t, f.handler, swept.Key, swept.PrimaryArtifactID, "other-room"); id != "" {
 		t.Fatalf("the other room's block is ask %s on a closed issue", id)
@@ -571,17 +588,19 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 // TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass proves the interval pass
 // does not read every closed issue's documents again each interval: a document whose owed
 // settlement was marked before the pass's bound is left for a full pass, while one marked after
-// it is swept.
+// it is swept. The sweep writes only while another build serves (docs.WriteIssueAskStates), so
+// the test registers a process of each of two builds.
 func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
+	registerTwoBuilds(t, f.database)
 	stale := createInteractionIssue(t, f.handler, "TEST", "Marked before the bound", "Context\n")
 	fresh := createInteractionIssue(t, f.handler, "OTHER", "Marked after the bound", "Context\n")
 	awaitSettled(t, f.database, stale.PrimaryArtifactID, fresh.PrimaryArtifactID)
 	// The other process's close margin is pastTheRun, as in
 	// TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess.
 	other := docs.New(docs.Deps{Store: f.database, Identity: headerIdentity(f.database), Settle: time.Hour, CloseMargin: pastTheRun})
-	t.Cleanup(func() { _ = other.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = other.Shutdown(context.Background()) })
 	peers := map[string]*syncedPeer{
 		stale.PrimaryArtifactID: connectBrowserPeer(t, other, stale.PrimaryArtifactID),
 		fresh.PrimaryArtifactID: connectBrowserPeer(t, other, fresh.PrimaryArtifactID),
@@ -616,32 +635,40 @@ func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing
 	if repair.Swept != 1 {
 		t.Fatalf("bounded repair = %+v, want the fresh document's block alone swept", repair)
 	}
-	requireLiveText(t, f.handler, fresh.PrimaryArtifactID, `#other-room urgency="low" multiple="false" state="resolved"`)
-	requireLiveText(t, f.handler, stale.PrimaryArtifactID, `#other-room urgency="low" multiple="false" state="open"`)
+	requireLiveTree(t, f.documents, fresh.PrimaryArtifactID, `#other-room urgency="low" multiple="false" state="resolved"`)
+	// The stale document's block is left as the browser wrote it, with no state: the bounded pass
+	// did not sweep it, and no settlement indexed it. The asks member of the text an agent reads
+	// holds it resolved all the same, from its issue's close (docs.TextWithAsks), so its live tree
+	// is read.
+	requireLiveTree(t, f.documents, stale.PrimaryArtifactID, `#other-room urgency="low" multiple="false"}`)
+	requireLiveText(t, f.handler, stale.PrimaryArtifactID, `#other-room state="resolved"`)
 
 	if repair := repairNow(t, f); repair.Swept != 1 {
 		t.Fatalf("full repair = %+v, want the stale document's block swept", repair)
 	}
-	requireLiveText(t, f.handler, stale.PrimaryArtifactID, `#other-room urgency="low" multiple="false" state="resolved"`)
+	requireLiveTree(t, f.documents, stale.PrimaryArtifactID, `#other-room urgency="low" multiple="false" state="resolved"`)
 }
 
 // A repair pass that finds nothing to change writes nothing, so the interval passes' bound keeps
 // what it swept out of the next sweep. One issue is closed by this release, its document owing
-// the settlement its close's own block-state write left and its decision block reading resolved;
-// another is closed by an older release, holding a plain ask and a decision block a browser wrote
+// the settlement its close's own block-state write left and its ask block reading resolved;
+// another is closed by an older release, holding a plain ask and an ask block a browser wrote
 // that no settlement indexed, which the first pass withdraws and sweeps. A second full pass, and
 // then an interval pass bounded one interval back, each change nothing, append no update to
-// either document, and leave each document's owed settlement marked when it was.
+// either document, and leave each document's owed settlement marked when it was. The close and
+// the sweep write block states only while another build serves (docs.WriteIssueAskStates), so the
+// test registers a process of each of two builds.
 func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T) {
 	t.Parallel()
 	// An hour, so the only settlement is the one the close through PATCH runs.
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
+	registerTwoBuilds(t, f.database)
 	closed := createInteractionIssue(t, f.handler, "TEST", "Closed by this release", closeDecision)
 	older := createInteractionIssue(t, f.handler, "OTHER", "Closed by an older release", "Context\n")
 	if response := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+closed.Key, map[string]string{"status": "done"}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("close %s: status=%d body=%s", closed.Key, response.Code, response.Body.String())
 	}
-	requireLiveText(t, f.handler, closed.PrimaryArtifactID, `#close-decision urgency="med" multiple="false" state="resolved"`)
+	requireLiveText(t, f.handler, closed.PrimaryArtifactID, `#close-decision state="resolved"`)
 	plainAsk := createSessionAsk(t, f.handler, older.Key, "Which region?")
 	peer := connectBrowserPeer(t, f.documents, older.PrimaryArtifactID)
 	stored := storedUpdateCount(t, f.database, older.PrimaryArtifactID)
@@ -665,7 +692,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 		t.Fatalf("first repair = %+v, want the plain ask withdrawn and the unindexed block swept", first)
 	}
 	requireWithdrawn(t, f.handler, older.Key, plainAsk, closer)
-	requireLiveText(t, f.handler, older.PrimaryArtifactID, `#browser-decision urgency="low" multiple="false" state="resolved"`)
+	requireLiveText(t, f.handler, older.PrimaryArtifactID, `#browser-decision state="resolved"`)
 	documents := []string{closed.PrimaryArtifactID, older.PrimaryArtifactID}
 	for _, document := range documents {
 		awaitOwedSettlement(t, f.database, document)
@@ -732,11 +759,14 @@ func (d *issueAskFailingDocs) takeWrites() map[string]int {
 // again. Three closed issues' documents owe a settlement marked a day ago: one issue's repair
 // fails, one document is marked again after the first pass, and one is left as it is. The first
 // pass, bounded by nothing, reaches all three issues; the second reaches the failed issue and the
-// one marked again, never the third.
+// one marked again, never the third. A close leaves its documents owing a settlement by writing
+// its block states, which it does only while another build serves (docs.WriteIssueAskStates), so
+// the test registers a process of each of two builds.
 func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.T) {
 	t.Parallel()
 	// An hour, so the only settlement is the one each close through PATCH runs.
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
+	registerTwoBuilds(t, f.database)
 	failing := createInteractionIssue(t, f.handler, "FAIL", "Fails every pass", closeDecision)
 	remarked := createInteractionIssue(t, f.handler, "MARK", "Marked again", closeDecision)
 	untouched := createInteractionIssue(t, f.handler, "LEFT", "Left as it is", closeDecision)
@@ -786,27 +816,169 @@ func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.
 	}
 }
 
+// unreadableRepairFixture leaves a closed issue with an open ask and an unreadable stored enum.
+func unreadableRepairFixture(t *testing.T, address string) (repairFixture, string, string) {
+	t.Helper()
+	f := newRepairFixtureSettlingAfter(t, time.Hour)
+	registerTwoBuilds(t, f.database)
+	issue := createInteractionIssue(t, f.handler, "PRIV", "Repair an unreadable document", "Before.\n")
+	askID := createSessionAsk(t, f.handler, issue.Key, "Which region?")
+	corruptDocument(t, f.database, f.deps, issue.PrimaryArtifactID, func(ctx context.Context, database *store.Store, artifactID string) error {
+		return docs.AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+			callout := crdt.NewYXmlElement("callout")
+			fragment.InsertElement(transaction, len(fragment.Children()), callout)
+			callout.SetAttributeValue(transaction, pmdoc.BlockIDAttr, "repair-private-value")
+			callout.SetAttributeValue(transaction, "kind", address)
+			callout.InsertElement(transaction, 0, crdt.NewYXmlElement("paragraph"))
+			return nil
+		})
+	})
+	closer := model.Actor{Kind: "user", ID: "alice"}
+	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+	return f, issue.Key, askID
+}
+
+// A real closed-issue sweep preserves its document refusal for the caller, but neither the
+// per-issue log nor the interval's joined-error log may contain the refused enum value.
+func TestAnAskRepairRefusalIsLoggedWithoutDocumentText(t *testing.T) {
+	// Not parallel: captureLogs replaces the default logger through logtest.SetDefault.
+	const address = "person-7@example.com"
+	ctx := context.Background()
+	f, issueKey, askID := unreadableRepairFixture(t, address)
+
+	if _, err := RepairIssueAsks(ctx, f.deps, nil); !errors.Is(err, docs.ErrDocNewerContent) || !strings.Contains(err.Error(), address) {
+		t.Fatalf("repair returned %v, want the full newer-content refusal quoting the stored value", err)
+	}
+	logs := captureLogs(t)
+	since, retry := f.served.repairIssueAsksOnTick(ctx, nil, nil)
+	if since == nil || !slices.Equal(retry, []string{issueKey}) {
+		t.Fatalf("the failed interval returned since=%v retry=%v, want its window and the unreadable issue", since, retry)
+	}
+	for _, line := range []struct{ message, attribute string }{
+		{"dispatch: repair the asks of an issue", "error"},
+		{"dispatch: repair the asks of closed and reopened issues", "error.refusal"},
+	} {
+		message := line.message
+		lines := logs.Lines(message)
+		if strings.Count(lines, "\n") != 1 {
+			t.Fatalf("repair log for %q = %q, want one record; all logs:\n%s", message, lines, logs.String())
+		}
+		if strings.Contains(lines, address) {
+			t.Errorf("repair log for %q contains document text:\n%s", message, lines)
+		}
+		if want := fmt.Sprintf("%s=%q", line.attribute, pmdoc.ErrUnknownElement.Error()); !strings.Contains(lines, want) {
+			t.Errorf("repair log for %q = %q, want the refusal class %s", message, lines, want)
+		}
+	}
+	if ask := readBlockAsk(t, f.handler, askID); ask.State != "open" {
+		t.Fatalf("the refused repair left the ask %s, want its original open state", ask.State)
+	}
+}
+
+// expireRepairOnFailure advances only the repair's clock, synchronously after its first refusal.
+// The next issue is therefore still unvisited when the pass's deadline is reached.
+type expireRepairOnFailure struct {
+	*logtest.Recorder
+	clock *clocktest.Fake
+	issue string
+}
+
+func (h *expireRepairOnFailure) Handle(ctx context.Context, record slog.Record) error {
+	if err := h.Recorder.Handle(ctx, record); err != nil {
+		return err
+	}
+	if record.Message == "dispatch: repair the asks of an issue" {
+		record.Attrs(func(attribute slog.Attr) bool {
+			if attribute.Key == "issue" && attribute.Value.String() == h.issue {
+				h.clock.Advance(issueAskRepairTimeout)
+			}
+			return true
+		})
+	}
+	return nil
+}
+
+func TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog(t *testing.T) {
+	// Not parallel: it replaces the default logger with logtest.SetDefault.
+	const address = "person-7@example.com"
+	f, unreadable, _ := unreadableRepairFixture(t, address)
+	// Both issues have open asks, so the repair visits them in key order: PRIV before ZZZZ.
+	next := createInteractionIssue(t, f.handler, "ZZZZ", "Not reached before the deadline", "Before.\n")
+	nextAsk := createSessionAsk(t, f.handler, next.Key, "Should this remain open?")
+	closer := model.Actor{Kind: "user", ID: "alice"}
+	closeWithoutWithdrawing(t, f, next.Key, &closer, time.Now().Add(-time.Hour))
+	fake := clocktest.New(time.Now())
+	recorded := &logtest.Recorder{}
+	logtest.SetDefault(t, &expireRepairOnFailure{Recorder: recorded, clock: fake, issue: unreadable})
+	deps := f.deps
+	deps.Clock = fake
+	served := &server{deps: deps}
+	since, retry := served.repairIssueAsksOnTick(context.Background(), nil, nil)
+	if since == nil || !slices.Equal(retry, []string{unreadable, next.Key}) {
+		t.Fatalf("the expired pass returned since=%v retry=%v, want the refused and unvisited issues", since, retry)
+	}
+	var joined slog.Value
+	count := 0
+	for _, record := range recorded.Records() {
+		if strings.Contains(record.Message, address) {
+			t.Errorf("repair message contains document text: %q", record.Message)
+		}
+		record.Attrs(func(attribute slog.Attr) bool {
+			if strings.Contains(attribute.Value.String(), address) {
+				t.Errorf("repair field %s contains document text: %s", attribute.Key, attribute.Value)
+			}
+			if record.Message == "dispatch: repair the asks of closed and reopened issues" && attribute.Key == "error" {
+				joined = attribute.Value
+				count++
+			}
+			return true
+		})
+	}
+	if count != 1 {
+		t.Fatalf("logged %d joined repair errors, want one", count)
+	}
+	fields := map[string]string{}
+	if joined.Kind() == slog.KindGroup {
+		for _, attribute := range joined.Group() {
+			fields[attribute.Key] = attribute.Value.String()
+		}
+	} else {
+		fields["refusal"] = joined.String()
+	}
+	if got := fields["refusal"]; got != pmdoc.ErrUnknownElement.Error() {
+		t.Errorf("joined repair log omits document refusal: %s", joined)
+	}
+	if !strings.Contains(fields["sentinel"], context.DeadlineExceeded.Error()) {
+		t.Errorf("joined repair log omits pass deadline: %s", joined)
+	}
+	if ask := readBlockAsk(t, f.handler, nextAsk); ask.State != "open" {
+		t.Fatalf("the unvisited ask is %s, want open", ask.State)
+	}
+}
+
 // The deploy of the block index: migration 0121 marks every document owed a block index, with no
 // block indexed, and the boot repairs the asks (RepairIssueAsks, bounded as the boot bounds it)
 // before the block-index loop starts (RunBlockIndexReconciliation), as cmd/dispatch's main runs
-// them. An issue an older release closed without withdrawing still holds an open decision block,
-// which the repair withdraws, writing its state into the live document and no version. That write
-// leaves the document owing a settlement, which runs on the closed issue as on an open one: it
-// writes the version after the latest, showing the block resolved, and changes no ask. The loop
-// leaves the document to that settlement while its live text is ahead of its version, as it
-// leaves an open issue's, so the document ends indexed at the new version with nothing owed, the
-// ask is still withdrawn with its one ask.resolved, and every block of the document resolves by
-// its dispatch://KEY/spec#b- reference.
+// them. An issue an older release closed without withdrawing still holds an open ask block,
+// which the repair withdraws, writing its state into the live document and no version - while
+// another build serves, for that build's pages (docs.WriteIssueAskStates), so the test registers
+// a process of each of two builds. That write leaves the document owing a settlement, which runs
+// on the closed issue as on an open one: it writes the version after the latest, showing the block
+// resolved, and changes no ask. The loop leaves the document to that settlement while its live
+// text is ahead of its version, as it leaves an open issue's, so the document ends indexed at the
+// new version with nothing owed, the ask is still withdrawn with its one ask.resolved, and every
+// block of the document resolves by its dispatch://KEY/spec#b- reference.
 func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
+	registerTwoBuilds(t, f.database)
 	issue := createInteractionIssue(t, f.handler, "TEST", "Closed by an older release", closeDecision)
 	awaitIndexedAskBlock(t, f.handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
 	ask := requireBlockAsk(t, f.handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
 	awaitSettled(t, f.database, issue.PrimaryArtifactID)
 	closer := repairActor("session-older-closer")
 	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
-	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision urgency="med" multiple="false" state="open"`)
+	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision state="open"`)
 
 	ctx := context.Background()
 	// Migration 0121: no block is indexed, and every document is owed its block index.
@@ -828,10 +1000,10 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 		t.Fatalf("boot repair: %v", err)
 	}
 	if repair.Withdrawn != 1 {
-		t.Fatalf("boot repair = %+v, want the decision block's ask withdrawn", repair)
+		t.Fatalf("boot repair = %+v, want the ask block's ask withdrawn", repair)
 	}
 	requireWithdrawn(t, f.handler, issue.Key, ask, closer)
-	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision urgency="med" multiple="false" state="resolved"`)
+	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`)
 
 	leases := storetest.Leases(t, f.database.Pool)
 	loopCtx, stopLoop := context.WithCancel(ctx)

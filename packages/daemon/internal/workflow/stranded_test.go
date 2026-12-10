@@ -18,21 +18,60 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// strandedStore is the issue record, the admission slots and the queued supervise rows Stranded
-// reads; every claim's stored row is the one its role run reads back.
+// strandedStore is the issue record, the admission slots, the phases rows and the queued
+// supervise rows Stranded reads; every claim's stored row is the one its role run reads back.
 type strandedStore struct {
 	record.Store
 	issues        []record.Issue
 	slots         []record.Slot
+	entries       map[record.PhaseRole]record.PhaseEntry
 	queued        map[claim.Token][]record.QueuedSupervise
 	claims        map[claim.Token]supervise.Claim
+	phases        map[string][]record.PhaseRow
 	roleRunCalls  int
 	roleRunsCalls int
+	phasesCalls   int
 }
 
-func (s *strandedStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) { return s.issues, nil }
+// Issues is the fixture's issues as the store reads them: each has no plan rows, so one that names
+// no running steps reads the one step of its phase (record.RunningOf), at the phase and the hold
+// the test left it with.
+func (s *strandedStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) {
+	issues := make([]record.Issue, len(s.issues))
+	for i, issue := range s.issues {
+		if issue.Running == nil {
+			issue.Running = record.RunningOf(issue, false, nil)
+		}
+		issues[i] = issue
+	}
+	return issues, nil
+}
+
+// StoppedStep is the store's answer for the fixture's issues, none of which a stop of its task
+// holds: no step a stop ended.
+func (s *strandedStore) StoppedStep(context.Context, pgx.Tx, record.Issue) (record.RunningStep, bool, error) {
+	return record.RunningStep{}, false, nil
+}
+
+// PhaseEntries is the fixture's phases rows; a fixture that gives none has issues with no plan
+// rows, whose worker of each role is the role's own claim.
+func (s *strandedStore) PhaseEntries(context.Context, pgx.Tx, []string) (map[record.PhaseRole]record.PhaseEntry, error) {
+	return s.entries, nil
+}
 
 func (s *strandedStore) Slots(context.Context, pgx.Tx) ([]record.Slot, error) { return s.slots, nil }
+
+// Phases is the phases rows the fixture gave issue, none where it gave none, and counts the read.
+func (s *strandedStore) Phases(_ context.Context, _ pgx.Tx, issue string) ([]record.PhaseRow, error) {
+	s.phasesCalls++
+	return s.phases[issue], nil
+}
+
+// Plan is the store's answer for the fixture's issues, none of which has plan rows: no plan, so the
+// tester's row a report reads is its row now (strandedTestedHead).
+func (s *strandedStore) Plan(context.Context, pgx.Tx, string, uint64) (*record.StoredPlan, error) {
+	return nil, nil
+}
 
 // TreeLifecycles reports a lifecycle open under the workflow for each tree the fixture gave a
 // slot: a slot now counts one issue at work, and it is the lifecycle that says a tree runs
@@ -66,7 +105,7 @@ func slotsOf(keys ...string) []record.Slot {
 	return slots
 }
 
-func (s *strandedStore) RoleRun(_ context.Context, _ pgx.Tx, token claim.Token, _ string, _ claim.Role, _ uint64) (record.RoleRun, error) {
+func (s *strandedStore) RoleRun(_ context.Context, _ pgx.Tx, token claim.Token, _ record.Issue, _ claim.Role) (record.RoleRun, error) {
 	s.roleRunCalls++
 	return s.roleRun(token), nil
 }
@@ -75,7 +114,7 @@ func (s *strandedStore) RoleRuns(_ context.Context, _ pgx.Tx, keys []record.Role
 	s.roleRunsCalls++
 	runs := make(map[claim.Token]record.RoleRun, len(keys))
 	for _, key := range keys {
-		runs[key.Token] = s.roleRun(key.Token)
+		runs[key.Token()] = s.roleRun(key.Token())
 	}
 	return runs, nil
 }
@@ -172,6 +211,41 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 	}
 	if len(got) != 0 {
 		t.Fatalf("stranded at the bound = %v, want none", names(got))
+	}
+}
+
+// Two claims of the tester's role on an issue at testing, both failed: the claim the tester's
+// phases row names while it runs the plan's step, an agent that started as the implementer, and
+// the tester's own claim. Only the step's worker is a worker a start of the phase brings back, so
+// only it is stranded; the other works nothing.
+func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
+	t.Parallel()
+	issue := strandedIssue("LEGION-1", "LEGION-1", phase.Testing)
+	keyedToken, err := claim.NewToken("legion", "LEGION-1", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := strandedClaim(t, "LEGION-1", "LEGION-1", claim.RoleTester, supervise.StateFailed)
+	keyed := own
+	keyed.Token = keyedToken
+	s := &strandedStore{
+		issues: []record.Issue{issue},
+		slots:  slotsOf("LEGION-1"),
+		entries: map[record.PhaseRole]record.PhaseEntry{
+			{Issue: "LEGION-1", Role: claim.RoleTester}: {Entry: 1, Claim: keyedToken, StepTask: "task-1"},
+		},
+		claims: map[claim.Token]supervise.Claim{own.Token: own, keyed.Token: keyed},
+	}
+	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, []supervise.Claim{own, keyed}, nil, strandedNow)
+	if err != nil {
+		t.Fatalf("Stranded: %v", err)
+	}
+	var tokens []claim.Token
+	for _, c := range got {
+		tokens = append(tokens, c.Token)
+	}
+	if !reflect.DeepEqual(tokens, []claim.Token{keyedToken}) {
+		t.Fatalf("stranded = %v, want the step's worker %s alone", tokens, keyedToken)
 	}
 }
 
@@ -392,6 +466,66 @@ func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 	if move := views[index].Move(suspenders.Of(views[index])); move != api.StrandedWorkflowStart {
 		t.Fatalf("the move of %+v, released and then retired, = %q, want %q and never %q",
 			views[index], move, api.StrandedWorkflowStart, api.StrandedReleasedNoResume)
+	}
+}
+
+// A tester whose completion named the head it tested, while its issue waits in testing for the
+// check states there, is owed nothing until its phase comes again: its failure held nothing
+// (claimFailed), and the retry the report would offer clears the completion the states decide on.
+// So the report leaves it out, failed, retired or suspended by the operator alike. A tester that
+// still owes its phase is named as before, and these are the controls: one with no completion, one
+// whose completion named no head and so must complete again, and one whose issue a hold took from
+// testing, which its retry brings back. The tester's row is read only for a tester in testing that
+// the queued starts leave stranded, never for another role or a held issue.
+func TestStrandedLeavesOutATesterWhoseCompletionTheStatesDecide(t *testing.T) {
+	t.Parallel()
+	heldFromTesting := strandedIssue("LEGION-4", "LEGION-4", phase.Held)
+	heldFromTesting.Hold = &record.Hold{From: phase.Testing}
+	issues := []record.Issue{
+		strandedIssue("LEGION-1", "LEGION-1", phase.Testing),
+		strandedIssue("LEGION-2", "LEGION-2", phase.Testing),
+		strandedIssue("LEGION-3", "LEGION-3", phase.Testing),
+		heldFromTesting,
+		strandedIssue("LEGION-5", "LEGION-5", phase.Testing),
+		strandedIssue("LEGION-6", "LEGION-6", phase.Testing),
+		strandedIssue("LEGION-7", "LEGION-7", phase.Implementing),
+	}
+	decided := strandedClaim(t, "LEGION-1", "LEGION-1", claim.RoleTester, supervise.StateFailed)
+	unfinished := strandedClaim(t, "LEGION-2", "LEGION-2", claim.RoleTester, supervise.StateFailed)
+	noHead := strandedClaim(t, "LEGION-3", "LEGION-3", claim.RoleTester, supervise.StateFailed)
+	held := strandedClaim(t, "LEGION-4", "LEGION-4", claim.RoleTester, supervise.StateFailed)
+	retired := strandedClaim(t, "LEGION-5", "LEGION-5", claim.RoleTester, supervise.StateRetired)
+	operator := strandedClaim(t, "LEGION-6", "LEGION-6", claim.RoleTester, supervise.StateSuspended)
+	operator.SuspendedBy = supervise.SuspendedByOperator
+	implementer := strandedClaim(t, "LEGION-7", "LEGION-7", claim.RoleImplementer, supervise.StateFailed)
+	claims := []supervise.Claim{decided, unfinished, noHead, held, retired, operator, implementer}
+	stored := map[claim.Token]supervise.Claim{}
+	for _, c := range claims {
+		stored[c.Token] = c
+	}
+	// completedAt is issue's tester row once its completion named headOne, the head it tested.
+	completedAt := func(issue string) []record.PhaseRow {
+		return []record.PhaseRow{{Issue: issue, Role: claim.RoleTester, HandoffCommit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(4))}}
+	}
+	s := &strandedStore{issues: issues, claims: stored,
+		slots: slotsOf("LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5", "LEGION-6", "LEGION-7"),
+		phases: map[string][]record.PhaseRow{
+			"LEGION-1": completedAt("LEGION-1"),
+			"LEGION-3": {{Issue: "LEGION-3", Role: claim.RoleTester, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(4))}},
+			"LEGION-4": completedAt("LEGION-4"),
+			"LEGION-5": completedAt("LEGION-5"),
+			"LEGION-6": completedAt("LEGION-6"),
+		}}
+
+	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, claims, nil, strandedNow)
+	if err != nil {
+		t.Fatalf("Stranded: %v", err)
+	}
+	if want := []supervise.Claim{unfinished, noHead, held, implementer}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stranded = %v, want %v", names(got), names(want))
+	}
+	if s.phasesCalls != 5 {
+		t.Fatalf("Stranded read phases rows %d times, want 5: once for each tester in testing the queued starts leave stranded", s.phasesCalls)
 	}
 }
 

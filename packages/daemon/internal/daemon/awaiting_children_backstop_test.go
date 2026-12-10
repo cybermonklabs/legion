@@ -16,10 +16,9 @@ import (
 
 // The release of a waiting parent's quiet pod arms no backstop for any role of it
 // (dispatch://INFRA-3320 R11): the phase no role works has no worker whose wake is due
-// (workflow.OpenRoles answers none for awaiting_children where no fix runs), so the release's
-// arming (outbox.armBackstops) cancels the backstops an earlier release armed, as every arming
-// does, and arms none. The control is the same release of the same issue in implementing, which
-// arms the released implementer's.
+// (workflow.OpenStepsOf answers none for awaiting_children, and no fix runs), so the release
+// cancels the backstops an earlier release armed and arms none. The implementing control
+// arms the released implementer's backstop.
 func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -64,7 +63,13 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 			runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
 				log: quietLogger(), backstop: time.Hour, now: time.Now}
 
-			if err := runner.armBackstops(ctx, issue); err != nil {
+			// The issue as the release's teardown reads it, with its running steps: the
+			// implementer's in implementing, none in awaiting_children.
+			released, err := runner.issue(ctx, issue.Key)
+			if err != nil {
+				t.Fatalf("read %s as the teardown does: %v", issue.Key, err)
+			}
+			if err := runner.armBackstops(ctx, released); err != nil {
 				t.Fatalf("arm the release's backstops: %v", err)
 			}
 
@@ -93,7 +98,7 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 // the role stop and the teardown — and the drain leaves its implementer suspended by `released`
 // and its Sandbox torn down by the release's own teardown. That teardown arms no backstop for
 // the waiting parent, since no role works awaiting_children (outbox.armBackstops,
-// workflow.OpenRoles), where the same release in implementing, the control, arms the released
+// workflow.OpenWorkers), where the implementing control arms the released
 // implementer's.
 func TestAWaitingParentsQuietPodIsReleasedAsAnyQuietPodAndArmsNoBackstop(t *testing.T) {
 	t.Parallel()

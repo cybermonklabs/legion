@@ -142,6 +142,73 @@ func TestACheckOfNoCIJobDoesNotHoldTheEnd(t *testing.T) {
 	r.assertRetroStarted()
 }
 
+// A new run holds both its merge and its retro for CI or a running fix. The same release that
+// ends the hold starts both, and a pass at an old head cannot release it.
+func TestTheCIEndHoldReleasesTheMergerAndRetroTogether(t *testing.T) {
+	t.Parallel()
+	for _, withFix := range []bool{false, true} {
+		name := "pending CI"
+		if withFix {
+			name = "a running fix"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFixRig(t, returnEngine(), []string{"implementer", "reviewer"}, TriggerImplementationReady)
+			tag, err := r.pool.Exec(t.Context(), `update run_retros set retro_beside_merge = true where issue = $1 and generation = 1`, "LEGION-208")
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("select the new run's line: %d rows, %v", tag.RowsAffected(), err)
+			}
+			want := record.HoldForCI
+			r.ciRunsAtTheEnd()
+			if withFix {
+				r.fails(fixHead, "k-ci")
+				r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
+				want = record.HoldForFix
+			}
+			r.approves()
+			requireHeld := func() {
+				t.Helper()
+				issue := issueOf(t, r.pool, r.engine, "LEGION-208")
+				if !record.HeldFor(issue, want) || issue.Hold.From != phase.Merging {
+					t.Fatalf("the task stands in %s with hold %+v, want %s from merging", issue.Phase, issue.Hold, want)
+				}
+				if starts := r.startsOf(claim.RoleMerger); len(starts) != 0 {
+					t.Fatalf("the held task has merger starts %+v", starts)
+				}
+				for _, start := range superviseRowsOf(t, r.pool, "LEGION-208", "start") {
+					if start.RetroRun != 0 {
+						t.Fatalf("the held task started its retro: %+v", start)
+					}
+				}
+			}
+			requireHeld()
+			r.at(formerHead, ciPassing("k-ci"))
+			requireHeld()
+			r.at(fixHead, ciPassing("k-ci"))
+			if withFix {
+				requireHeld()
+				r.fixEnds(fixHead)
+			}
+			issue := issueOf(t, r.pool, r.engine, "LEGION-208")
+			if issue.Phase != phase.Merging || issue.Hold != nil {
+				t.Fatalf("after release the task stands in %s with hold %+v, want merging", issue.Phase, issue.Hold)
+			}
+			if starts := r.startsOf(claim.RoleMerger); len(starts) != 1 {
+				t.Fatalf("after release the merger starts are %+v, want one", starts)
+			}
+			retros := 0
+			for _, start := range superviseRowsOf(t, r.pool, "LEGION-208", "start") {
+				if start.RetroRun == 1 {
+					retros++
+				}
+			}
+			if retros != 1 {
+				t.Fatalf("after release %d retro tasks started, want one", retros)
+			}
+		})
+	}
+}
+
 // noPlanRows is LEGION-208 with no plan rows in accepting, today's line, its pull request #42 open
 // at fixHead and the review's report on the reviewer's row, through engine.
 func noPlanRows(t *testing.T, engine *Engine) *fixRig {
@@ -296,7 +363,7 @@ func TestTheOwnersMoveBackEndsACIHold(t *testing.T) {
 
 		result := r.apply("owner-back", move)
 
-		if refusalCode(result) != "BACKWARD_REFUSED" || result.Refusal.Message != backwardRefusal(held, move, false) {
+		if refusalCode(result) != "BACKWARD_REFUSED" || result.Refusal.Message != backwardRefusal(held, todaysWalk(), move, false, nil) {
 			t.Fatalf("the owner's move from an escalated hold = %+v, want BACKWARD_REFUSED as a move from held is refused", result.Refusal)
 		}
 		if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); issue.Hold == nil || *issue.Hold != *held.Hold {
@@ -490,7 +557,7 @@ func TestAnEscalationOfTheFixHoldIsRefused(t *testing.T) {
 
 				assertRefused(t, r.releaseOf(decision), "FIX_RUNNING", "LEGION-208", "k-ci", fixHead)
 
-				if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != want {
+				if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); issue.Phase != phase.Held || !holdIs(issue.Hold, want.From, want.Reason, r.holdSince()) {
 					t.Fatalf("LEGION-208 after the refused %s stands in %s with hold %+v, want %+v", decision, issue.Phase, issue.Hold, want)
 				}
 			})
@@ -513,8 +580,11 @@ func TestATodoOnARootHeldForCIKeepsTheTaskWhereItStands(t *testing.T) {
 		statuses, starts := len(statusWrites(t, r.pool, "LEGION-208")), len(superviseRowsOf(t, r.pool, "LEGION-208", "start"))
 		var refusal *intake.Refusal
 		onStored(t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			var err error
-			refusal, err = r.engine.planHoldRefusal(ctx, tx, issue)
+			s, err := r.engine.scopeOf(ctx, tx, issue, task.Task)
+			if err != nil {
+				return err
+			}
+			refusal, err = r.engine.planHoldRefusal(ctx, tx, s)
 			return err
 		})
 		if refusal == nil {

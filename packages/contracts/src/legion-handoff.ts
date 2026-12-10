@@ -6,10 +6,9 @@ import { LEGION_NOTICE_TOPIC_PREFIX } from "./subject";
  * The subject the Envoy listener hands a stopped Legion agent's message off to its daemon on:
  * `notifications.legion.<project>.agents.<session>`, `project` the Legion project token role
  * tokens carry (not the Dispatch project key) and `session` the agent session the message is for.
- * The notification stream retains `notifications.legion.>`, so the daemon's durable consumer on
- * `notifications.legion.<project>.agents.>` reads every hand-off, one published while it was down
- * included. Mirrored in Go as `listenerwire.LegionHandoffSubject` (packages/envoy/listenerwire),
- * which the listener publishes on and the daemon's consumer reads.
+ * The notification stream retains `notifications.legion.>` for a prospective durable consumer on
+ * `notifications.legion.<project>.agents.>`; no daemon opens that reader yet. Mirrored in Go as
+ * `listenerwire.LegionHandoffSubject` (packages/envoy/listenerwire), which the listener publishes on.
  */
 export function legionAgentHandoffSubject(project: string, session: string): string {
   return `${LEGION_NOTICE_TOPIC_PREFIX}${project}.agents.${session}`;
@@ -32,7 +31,8 @@ export function legionAgentHandoffSubject(project: string, session: string): str
  *   send's `{event, delivery}` frame, or a bare event on a follower or author route), whose event
  *   carries its `type`, `actor`, the message, comment or ask id, the issue key and `reply_to`.
  *
- * The Go daemon decodes it as `intake.Handoff` (packages/daemon/internal/intake/handoff.go).
+ * A daemon's hand-off reader is to decode it; none is built yet, and the daemon's own notices opt
+ * out of the hand-off (`MessageBody.Handoff` in packages/envoy/listenerwire/listenerwire.go).
  */
 export const LegionAgentHandoffSchema = z
   .object({

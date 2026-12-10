@@ -145,6 +145,62 @@ func TestDiscoverSpacesFailedAttemptsFiveSecondsApart(t *testing.T) {
 	}
 }
 
+// WithDiscoveryRetrySpacing ignores zero and negative values, keeping the 5 s spacing between
+// failed discovery attempts.
+func TestDiscoverKeepsDefaultSpacingWhenOptionIsNotPositive(t *testing.T) {
+	for _, spacing := range []time.Duration{0, -time.Second} {
+		t.Run(spacing.String(), func(t *testing.T) {
+			issuer := oidctest.New(t)
+			issuer.FailDiscovery(http.StatusServiceUnavailable)
+			verifier := NewLazyVerifier(issuer.URL(), "test-audience", WithDiscoveryRetrySpacing(spacing))
+			clock := newTestClock()
+			verifier.discovery.now = clock.Now
+			ctx := context.Background()
+
+			for _, step := range []struct {
+				advance time.Duration
+				reads   int
+			}{
+				{0, 1},
+				{time.Second, 1},
+				{discoveryRetrySpacing - time.Second - time.Millisecond, 1},
+				{time.Millisecond, 2},
+			} {
+				clock.advance(step.advance)
+				if err := verifier.Discover(ctx); !errors.Is(err, ErrIssuerUnavailable) {
+					t.Fatalf("Discover against a failing issuer: err = %v, want ErrIssuerUnavailable", err)
+				}
+				if got := issuer.DiscoveryRequests(); got != step.reads {
+					t.Fatalf("after advancing %v: %d discovery reads, want %d", step.advance, got, step.reads)
+				}
+			}
+		})
+	}
+}
+
+// WithDiscoveryRetryFirst ignores zero and negative values, keeping the background loop's 1 s
+// first wait after a failed attempt. The listener hands every verifier it builds
+// WithDiscoveryRetryFirst(0) where its build set no discovery timing (listenerDiscoveryOptions),
+// which every production build is: a verifier that took the zero would run Run's loop with no wait
+// at all, a wait that doubles to zero, round after round against an issuer that is down. A positive
+// value is taken, the control that the option reaches the loop.
+func TestRunKeepsDefaultFirstWaitWhenOptionIsNotPositive(t *testing.T) {
+	for _, c := range []struct {
+		first, want time.Duration
+	}{
+		{0, discoveryRetryFirst},
+		{-time.Second, discoveryRetryFirst},
+		{20 * time.Millisecond, 20 * time.Millisecond},
+	} {
+		t.Run(c.first.String(), func(t *testing.T) {
+			verifier := NewLazyVerifier("https://issuer.example", "test-audience", WithDiscoveryRetryFirst(c.first))
+			if got := verifier.discovery.retryFirst; got != c.want {
+				t.Fatalf("WithDiscoveryRetryFirst(%s): Run's first wait after a failed attempt is %s, want %s", c.first, got, c.want)
+			}
+		})
+	}
+}
+
 // Concurrent calls share one discovery read.
 func TestDiscoverIsOneReadForConcurrentCallers(t *testing.T) {
 	issuer := oidctest.New(t)
@@ -185,6 +241,58 @@ func TestDiscoverOutlivesACallerThatGoesAway(t *testing.T) {
 	}
 	if got := issuer.DiscoveryRequests(); got != 1 {
 		t.Fatalf("the discovery document was read %d times, want once: the read the impatient caller started", got)
+	}
+}
+
+// A caller whose keys deadline (WithKeysDeadline) ends while its issuer's discovery read hangs,
+// the issuer taking the connection and answering nothing, stops waiting at that deadline with
+// ErrIssuerUnavailable, its own context still live, as a wait for a key set past that deadline
+// does (TestAKeysDeadlineEndsTheWaitAsUnavailable): never ErrCancelled, the answer to a context
+// that ended while it waited, which a server answers as a refused token. So it is for a verifier
+// over an issuer of a set (NewWithKeys over IssuerSet.Key), as the broker checks a cluster's
+// tokens, and for the set's Key, as the token exchange reads a key. Each
+// caller's context ends 2 seconds after it begins, standing in for its route's bound, and its keys
+// deadline 100 ms after it begins. The read goes on and is shared: once the issuer answers it, a
+// token verifies, and the discovery document was read once.
+func TestAKeysDeadlineEndsTheDiscoveryWaitAsUnavailable(t *testing.T) {
+	set, hung, _, hungKey, _ := twoIssuers(t)
+	release := hung.HoldDiscovery(t)
+	verifier := NewWithKeys(hung.URL(), testAudience, setKeys{set: set, url: hung.URL()})
+	token := hung.Mint(t, hungKey, hung.Claims(testSubject, testAudience))
+	for _, caller := range []struct {
+		name  string
+		check func(context.Context) error
+	}{
+		{"a verifier over the set's issuer", func(ctx context.Context) error {
+			_, err := verifier.Verify(ctx, token)
+			return err
+		}},
+		{"the set's Key", func(ctx context.Context) error {
+			_, err := set.Key(ctx, hung.URL(), "signing-key", testAlgorithm)
+			return err
+		}},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			bound, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			deadline, disarm := context.WithTimeout(bound, 100*time.Millisecond)
+			defer disarm()
+			start := time.Now()
+			err := caller.check(WithKeysDeadline(bound, deadline))
+			if !errors.Is(err, ErrIssuerUnavailable) || errors.Is(err, ErrCancelled) || errors.Is(err, ErrSignature) {
+				t.Fatalf("past its keys deadline while the discovery read hangs = %v, want ErrIssuerUnavailable and neither ErrCancelled nor ErrSignature", err)
+			}
+			if bound.Err() != nil {
+				t.Fatalf("answered after %s, once its own context had ended (%v), want at its 100 ms keys deadline", time.Since(start).Round(time.Millisecond), bound.Err())
+			}
+		})
+	}
+	release()
+	if _, err := verifier.Verify(context.Background(), token); err != nil {
+		t.Fatalf("Verify once the issuer answers the held read: %v", err)
+	}
+	if got := hung.DiscoveryRequests(); got != 1 {
+		t.Fatalf("the discovery document was read %d times, want once: each caller joined the read the first one started, which went on after each left", got)
 	}
 }
 

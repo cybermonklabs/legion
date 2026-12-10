@@ -24,6 +24,7 @@ import (
 	"cloud.google.com/go/auth/credentials"
 
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // TestAnExternalAccountIdentityPrintsItsAudienceAndAccountOnlyWhereTheyAreWhatTheyName: an
@@ -31,6 +32,7 @@ import (
 // account's, names neither in Describe, nor in the error of a mint the security token service or
 // IAM Credentials refuses. Control: a plain audience and a service account's email print whole.
 func TestAnExternalAccountIdentityPrintsItsAudienceAndAccountOnlyWhereTheyAreWhatTheyName(t *testing.T) {
+	t.Parallel()
 	const secret = "hunter2pw-externalaccount-3f81a0"
 	refusing := func(t *testing.T) string {
 		return newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -62,7 +64,7 @@ func TestAnExternalAccountIdentityPrintsItsAudienceAndAccountOnlyWhereTheyAreWha
 		if err != nil {
 			t.Fatal(err)
 		}
-		return &ExternalAccountIdentity{CredentialsJSON: data, ServiceAccount: account, Audience: audience, HTTP: HTTPClient(), IAMCredentialsURL: refusing(t)}
+		return &ExternalAccountIdentity{CredentialsJSON: data, ServiceAccount: account, Audience: audience, HTTP: ownHTTPClient(t), IAMCredentialsURL: refusing(t)}
 	}
 	for _, row := range []struct {
 		name, audience, account string
@@ -109,6 +111,7 @@ func TestAnExternalAccountIdentityPrintsItsAudienceAndAccountOnlyWhereTheyAreWha
 // refusal of the token service names that service and the registered code its answer carried,
 // never the rest of the body. Control: the registered code prints, so the check sees the answer.
 func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
+	t.Parallel()
 	const secret = "hunter2pw-externalmint-62c0"
 	sts := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -259,7 +262,7 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			identity := &ExternalAccountIdentity{CredentialsJSON: externalAccountJSON(t, sts, row.source(t)), ServiceAccount: "deploy-bot@example-project.iam.gserviceaccount.com",
-				Audience: "https://aud.example", HTTP: HTTPClient()}
+				Audience: "https://aud.example", HTTP: ownHTTPClient(t)}
 			_, _, err := identity.Token(context.Background())
 			if err == nil {
 				t.Fatal("the exchange minted a token")
@@ -279,6 +282,7 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 // generateAccessToken, and a refusal there names IAM Credentials, its status and its registered
 // code, and never the rest of its body, as it did before Google's library read the file.
 func TestARefusalAtIAMCredentialsImpersonationNamesIt(t *testing.T) {
+	// Not parallel: t.Setenv through externalAccountFile
 	const secret = "hunter2pw-impersonation-4be7"
 	sts, _ := federatedExchange(t)
 	impersonation := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -311,6 +315,7 @@ func TestARefusalAtIAMCredentialsImpersonationNamesIt(t *testing.T) {
 // never as an answer nobody recorded. A credential that names no token_url is exchanged at the
 // library's default, Google's security token service, and its refusal names that service.
 func TestOnlyTheLibrarysOwnQuoteIsReadAsAnAnswer(t *testing.T) {
+	t.Parallel()
 	const mtls = "https://sts.mtls.googleapis.com/v1/token"
 	for _, row := range []struct{ name, tokenURL, text, want string }{
 		{"the library's quote of a refusal", mtls, `credentials: status code 403: {"error":"access_denied","error_description":"echo"}`,
@@ -372,6 +377,7 @@ func subjectTokenFile(t *testing.T, token string) string {
 // the library reads as no workload: it repeats a key. Control: for each, the library alone, given
 // the same credential, starts the signer.
 func TestAnEnterpriseCertificateProxyConfigurationRunsNothing(t *testing.T) {
+	t.Parallel()
 	const repeats = "the certificate configuration its credential_source names repeats a key"
 	for _, row := range []struct{ name, workload, want string }{
 		{"an enterprise certificate proxy's configuration", ``, "the certificate configuration its credential_source names holds no workload certificate and private key"},
@@ -382,7 +388,7 @@ func TestAnEnterpriseCertificateProxyConfigurationRunsNothing(t *testing.T) {
 			dir := t.TempDir()
 			ran := filepath.Join(dir, "ran")
 			signer := filepath.Join(dir, "signer")
-			if err := os.WriteFile(signer, []byte("#!/bin/sh\ntouch '"+ran+"'\n"), 0o700); err != nil {
+			if err := testexec.WriteFile(signer, []byte("#!/bin/sh\ntouch '"+ran+"'\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			files := writeX509Credential(t, dir, "http://127.0.0.1:9", "https://iamcredentials.invalid")
@@ -447,6 +453,7 @@ func captureStderr(t *testing.T, fn func()) string {
 // the library's own mint of the same credential, with its default logger, prints each, so the
 // probe sees the library's log at this variable.
 func TestAnExternalAccountMintPrintsNothingWhenGoogleLibrariesLog(t *testing.T) {
+	// Not parallel: t.Setenv of GOOGLE_SDK_GO_LOGGING_LEVEL, and captureStderr swaps os.Stderr
 	const subjectToken = "subject-token-externallog-5d1e"
 	const federated = "federated-token-externallog-a07c"
 	const account = "account-token-externallog-91b2"

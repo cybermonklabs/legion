@@ -35,10 +35,10 @@ import (
 )
 
 // stopBound is how long run may take to return once its context is cancelled, given the stop's
-// budget: the budget, then the NATS close's, the stamp's and the store close's own bounds
-// (stopBudget).
+// budget: the budget, then the NATS close's, the stamp's, the store close's and the hold's
+// release's own bounds (stopBudget).
 func stopBound(budget time.Duration) time.Duration {
-	return budget + natsCloseTimeout + stampTimeout + storeCloseTimeout
+	return budget + natsCloseTimeout + stampTimeout + storeCloseTimeout + lockReleaseTimeout
 }
 
 // stopHangGuard is the bound for a row whose claim is that the stop needed none of its budget,
@@ -546,23 +546,14 @@ func storedClaim(t *testing.T, cfg config.Config, token claim.Token) supervise.C
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	claims, err := st.Claims(ctx)
+	c, found, err := st.ReadClaim(ctx, token)
 	if err != nil {
-		t.Fatalf("read the claims: %v", err)
+		t.Fatalf("read claim %s: %v", token, err)
 	}
-	return storedOf(t, claims, token)
-}
-
-// storedOf is token's claim among the stored claims.
-func storedOf(t *testing.T, claims []supervise.Claim, token claim.Token) supervise.Claim {
-	t.Helper()
-	for _, c := range claims {
-		if c.Token == token {
-			return c
-		}
+	if !found {
+		t.Fatalf("the store holds no claim %s", token)
 	}
-	t.Fatalf("the store holds no claim %s", token)
-	return supervise.Claim{}
+	return c
 }
 
 // operatorRequest sends one operator request from a goroutine of its own and answers its status on

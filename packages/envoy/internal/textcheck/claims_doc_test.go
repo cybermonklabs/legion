@@ -1,8 +1,5 @@
 package textcheck
 
-//ci:reads docs/kubernetes.md TestTheClaimExtractIsTheGuidesClaimList reads it under ../../../..
-//ci:reads packages/envoy/internal/cipher/oauth/claims_doc_extract.txt extractLines reads the committed copy it holds the guide's list to (extractLines, called with it in TestTheClaimExtractIsTheGuidesClaimList)
-
 import (
 	"errors"
 	"fmt"
@@ -16,8 +13,8 @@ import (
 // The claim list under "The Dispatch identity the broker can issue" in docs/kubernetes.md is what
 // a resource server writes its authorization against, and internal/cipher/oauth holds the claims
 // an exchanged token carries to it. That comparison is in two halves, because a test that reads
-// the guide puts the guide in its job's filter — a declared read applies to every compiled source
-// file of a run — and a documentation-only edit would then start the whole envoy Go lane. The
+// the guide holds the guide in its target's data, and a documentation-only edit would then rerun
+// every test of internal/cipher/oauth's target. The
 // product half compares the exchange with internal/cipher/oauth/claims_doc_extract.txt, a copy of
 // the list committed beside it; this half holds that copy to the guide's own bullets. Neither
 // half alone is the guarantee: together they are the one the single test used to give.

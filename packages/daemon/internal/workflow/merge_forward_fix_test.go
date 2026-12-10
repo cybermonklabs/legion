@@ -68,7 +68,7 @@ func (r *fixRig) undelivered() []string {
 			continue
 		}
 		applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
-			_, _, why, err := MergeForwardAt(ctx, r.engine.store, tx, "LEGION-208", message.Role, message.Step, message.Head)
+			_, _, why, err := MergeForwardAt(ctx, r.engine.store, tx, r.engine.cfg.Deployment, "LEGION-208", message)
 			whys = append(whys, why)
 			return err
 		})
@@ -170,8 +170,8 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 	t.Parallel()
 	t.Run("the takeover, of an ask made in implementing", func(t *testing.T) {
 		r := askedOfImplementer(t, returnEngine())
-		move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
-		move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{})
+		move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 		queued := len(mergeForwardMessages(t, r.pool))
 		if queued != 2 {
 			t.Fatalf("merge-forward messages %+v, want the ask made in implementing and its withdrawal on the move out of it", mergeForwardMessages(t, r.pool))
@@ -249,7 +249,7 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := returnEngine()
 			r := askedOfImplementer(t, engine)
-			move(t, r.pool, engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
+			move(t, r.pool, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			r.fails(fixHead, "k-ci")
 			assertPhase(t, r.pool, phase.Testing)
 			for i, why := range r.undelivered() {
@@ -334,7 +334,7 @@ func TestAConflictBesideAFixIsAskedAtItsWay(t *testing.T) {
 	beside := func(t *testing.T, engine *Engine, green bool, end string) (*fixRig, *[]string) {
 		t.Helper()
 		var reads []string
-		engine.cfg.ReadMergeState = func(issue string, _ bool) { reads = append(reads, issue) }
+		engine.cfg.ReadMergeState = func(pr PullRequestKey, _ bool) { reads = append(reads, prName(pr.Repo, pr.Number)) }
 		r := newFixRig(t, engine, []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady, TriggerTesterPassed)
 		r.fails(fixHead, "k-ci")
 		r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
@@ -365,8 +365,8 @@ func TestAConflictBesideAFixIsAskedAtItsWay(t *testing.T) {
 		if messages := asks(r); len(messages) != 0 {
 			t.Fatalf("merge-forward messages %+v in the way's transaction, want none", messages)
 		}
-		if len(*reads) != 1 || (*reads)[0] != "LEGION-208" {
-			t.Fatalf("merge-state reads asked %v, want one of LEGION-208", *reads)
+		if len(*reads) != 1 || (*reads)[0] != prName(statesRepo, 42) {
+			t.Fatalf("merge-state reads asked %v, want one of %s", *reads, prName(statesRepo, 42))
 		}
 		r.conflictRead("answer-1", fixHead, ciRequired)
 		if messages := asks(r); len(messages) != 0 {
@@ -386,7 +386,8 @@ func TestAConflictBesideAFixIsAskedAtItsWay(t *testing.T) {
 		assertPhase(t, r.pool, phase.Implementing)
 		r.conflictRead("answer-1", fixHead, ciRequired)
 		want := []record.MergeForwardMessage{
-			{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: fixHead, Base: "main", Phase: phase.Implementing, PullRequest: 42, Why: record.ConflictCheckNotGreen},
+			{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: fixHead, Base: "main", Phase: phase.Implementing, Repo: statesRepo, PullRequest: 42,
+				Why: record.ConflictCheckNotGreen, Checks: ciRequired.Required},
 		}
 		if got := asks(r); fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Fatalf("merge-forward messages %+v, want %+v", got, want)

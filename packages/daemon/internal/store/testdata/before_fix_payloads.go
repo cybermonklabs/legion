@@ -6,9 +6,9 @@
 // f98546a6a247e0fab8cdcc291947d7d07d432541, the last commit of that release: SuperviseRequest,
 // StepRecord with the PlanRating it embeds, Notice with each type it nests, UpdateAsk, the notice
 // kinds of validNoticeKinds and of controllerOnlyNoticeKind, and the supervise ops of
-// validSuperviseOp. The copy keeps each member's JSON name and Go type and drops the comments. It
-// never follows record: a member record gains is a member this copy refuses, which is the release
-// before's refusal.
+// validSuperviseOp. StepRecord also includes the two commit fields from the incoming
+// 48e9bf017c31dd4ddef48d8c766c01f7df1e1edb release, which shipped those before fixes. Each type
+// keeps its members' JSON names and Go types and refuses the fix-only additions.
 package testdata
 
 import (
@@ -171,21 +171,23 @@ type keptApproval struct {
 }
 
 type stepRecord struct {
-	ID         string     `json:"id"`
-	Task       string     `json:"task"`
-	Step       int        `json:"step"`
-	Kind       string     `json:"kind"`
-	Role       string     `json:"role"`
-	Type       string     `json:"type"`
-	Agent      string     `json:"agent"`
-	Generation uint64     `json:"generation"`
-	Session    *string    `json:"session,omitempty"`
-	Model      *string    `json:"model,omitempty"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	EndedAt    *time.Time `json:"ended_at,omitempty"`
-	Result     *string    `json:"result,omitempty"`
-	ReturnedTo *int       `json:"returned_to,omitempty"`
-	Report     *string    `json:"report,omitempty"`
+	ID          string     `json:"id"`
+	Task        string     `json:"task"`
+	Step        int        `json:"step"`
+	Kind        string     `json:"kind"`
+	Role        string     `json:"role"`
+	Type        string     `json:"type"`
+	Agent       string     `json:"agent"`
+	Generation  uint64     `json:"generation"`
+	Session     *string    `json:"session,omitempty"`
+	Model       *string    `json:"model,omitempty"`
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	EndedAt     *time.Time `json:"ended_at,omitempty"`
+	Result      *string    `json:"result,omitempty"`
+	ReturnedTo  *int       `json:"returned_to,omitempty"`
+	Report      *string    `json:"report,omitempty"`
+	StartCommit *string    `json:"startCommit,omitempty"`
+	EndCommit   *string    `json:"endCommit,omitempty"`
 	*planRating
 }
 

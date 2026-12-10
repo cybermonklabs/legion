@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -129,17 +130,26 @@ func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	}
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	// The loop runs at the production interval on a fake, which the test moves to the loop's
+	// first tick, one interval after it starts, once the loop has armed it.
+	fake := clocktest.New(time.Now())
+	first := fake.Now().Add(MaintenanceSweepInterval)
+	// The lease pool is opened here, on the test goroutine, where a failure to open it may stop
+	// the test.
+	leases := sweepLeases(t, rig.database)
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		RunMaintenanceSweep(ctx, rig.database.Pool, 50*time.Millisecond, sweepLeases(t, rig.database), nil)
+		runMaintenanceSweepOn(ctx, fake, rig.database.Pool, MaintenanceSweepInterval, leases, nil)
 	}()
-	testwait.UntilPolling(t, 20*time.Millisecond, "the maintenance loop's first leased pass (the lease lines it logged)", func() (string, bool) {
+	fake.AwaitArmedAt(t, "the maintenance loop's first tick", first)
+	fake.Set(first)
+	testwait.Until(t, "the maintenance loop's first leased pass (the lease lines it logged)", func() (string, bool) {
 		return logs.Lines("lease="), countLeaseLines(logs, "dispatch duty: leased pass ran", maintenanceLease) > 0
 	})
 	stop()
-	<-done
+	testwait.Receive(t, "the maintenance loop to return once stopped", done)
 	var keys []string
 	rows, err := rig.database.Pool.Query(context.Background(), `select idempotency_key from request_keys order by 1`)
 	if err != nil {

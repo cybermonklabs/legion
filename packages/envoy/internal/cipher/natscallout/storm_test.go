@@ -5,9 +5,12 @@ package natscallout
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,18 +64,22 @@ func sessionOption(key *ecdsa.PrivateKey, current func() string, signed func(non
 // !nc.Opts.IgnoreAuthErrorAbort { nc.ar = true }`), and a hub whose connections this service
 // admits refuses every one of them while the service is away, which a restart of the hub itself
 // causes. natscred sets the option on exactly the connections the auth service decides (Session,
-// Service), as a session here is; giveUpOnRefusal leaves it off, which is the control. It answers
-// the connect's error rather than failing the test itself, so a caller may run it on a goroutine
-// of its own. signed is sessionOption's.
-func reconnectingSession(t *testing.T, url string, s *session, giveUpOnRefusal bool, signed func(nonce string), options ...nats.Option) (*nats.Conn, error) {
+// Service), as a session here is. It answers the connect's error rather than failing the test
+// itself, so a caller may run it on a goroutine of its own. signed is sessionOption's. Its
+// connect waits until the moment every wait of the test gives up (testwait.GiveUpAt), and with no
+// end under -timeout 0, where the binary has no deadline; its reconnect wait and jitter are the
+// bus client's own pace.
+func reconnectingSession(t *testing.T, url string, s *session, signed func(nonce string), options ...nats.Option) (*nats.Conn, error) {
 	t.Helper()
+	connect := time.Duration(math.MaxInt64)
+	if end, ok := testwait.GiveUpAt(t); ok {
+		connect = time.Until(end)
+	}
 	settings := []nats.Option{
 		sessionOption(s.key, func() string { return s.token }, signed),
-		nats.Timeout(10 * time.Second), nats.MaxReconnects(-1),
+		nats.Timeout(connect), nats.MaxReconnects(-1),
 		nats.ReconnectWait(100 * time.Millisecond), nats.ReconnectJitter(200*time.Millisecond, 0),
-	}
-	if !giveUpOnRefusal {
-		settings = append(settings, nats.IgnoreAuthErrorAbort())
+		nats.IgnoreAuthErrorAbort(),
 	}
 	nc, err := nats.Connect(url, append(settings, options...)...)
 	if err != nil {
@@ -82,17 +89,10 @@ func reconnectingSession(t *testing.T, url string, s *session, giveUpOnRefusal b
 	return nc, nil
 }
 
-// After the server restarts with the service held off the bus for three seconds, every one of
-// five hundred open session connections is admitted again, each presenting a proof over its new
-// connection's nonce, every decision the service makes is inside its budget, and the server gives
-// up on none of the requests it sends the service: the service answers every one, and each
-// connection it admits is the one its client holds (decidedNonces.unheld).
-//
-// Three seconds is not arbitrary: the service is a client of the same server, so a restart drops
-// its own connection too, and every client that comes back before it is refused. A client that is
-// refused twice in a row by the same server closes for good unless it was told otherwise, so
-// without that option a hub restart would leave the fleet with dead clients and no bus. The
-// control below is exactly that client, and it closes.
+// A hub restart drops the auth service as well as its clients. The hub refuses each client that
+// returns before the service does, and two refusals in a row close a client for good unless it
+// was configured to keep trying. A second new nonce proves the first reconnect attempt ended
+// without admission; keep the service stopped until every client has signed two.
 //
 // Five hundred is the size the auth service verification's check c-callout-available names, and
 // more than the service's decision slots, so the reconnects that reach it together queue for a
@@ -114,20 +114,11 @@ func reconnectingSession(t *testing.T, url string, s *session, giveUpOnRefusal b
 // that service: one it never decided is one it dropped without a word, which neither its log nor
 // its decided nonces could show.
 func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
+	// Not parallel: the hub must receive an answer to every request back within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	connections := 500
 	if raceEnabled {
 		connections = 200
 	}
-	const (
-		// How long the service is held off the bus. Each refused attempt costs the client the
-		// server's whole authorization timeout, two seconds, because nobody answers
-		// (nats-server server/auth_callout.go waits it out when no service is subscribed), so a
-		// window of three seconds refuses every client at least once. The control below needs two
-		// refusals in a row, which is what makes a client that does not set the option give up, so
-		// it holds the service off for controlHeldOff instead.
-		heldOff        = 3 * time.Second
-		controlHeldOff = 9 * time.Second
-	)
 	keys := testnats.NewCalloutKeys(t)
 	server, url := testnats.StartWithCalloutServer(t, keys)
 	sessions := make([]*session, connections)
@@ -139,10 +130,11 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 	timed := func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		began := time.Now()
 		decision, err := Decide(ctx, deps, services, req)
-		for took := int64(time.Since(began)); took > slowest.Load(); {
-			if slowest.CompareAndSwap(slowest.Load(), took) {
-				break
-			}
+		// The swap compares with the one value this decision read, so a longer decision recorded
+		// between that read and the swap fails it, and the loop reads again: two reads, one for the
+		// comparison and one for the swap, would let this shorter one replace that longer one.
+		took := int64(time.Since(began))
+		for current := slowest.Load(); took > current && !slowest.CompareAndSwap(current, took); current = slowest.Load() {
 		}
 		return decision, err
 	}
@@ -157,37 +149,41 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 	conns := make([]*nats.Conn, connections)
 	errs := make([]error, connections)
 	connecting := make(chan struct{}, 20)
+	for range cap(connecting) {
+		connecting <- struct{}{}
+	}
 	var wait sync.WaitGroup
 	for index, s := range sessions {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
-			connecting <- struct{}{}
-			defer func() { <-connecting }()
-			conns[index], errs[index] = reconnectingSession(t, url, s, false, clients.signer(s.id),
+		testwait.Receive(t, "a slot for a first connection attempt", connecting)
+		wait.Go(func() {
+			defer func() { connecting <- struct{}{} }()
+			conns[index], errs[index] = reconnectingSession(t, url, s, clients.signer(s.id),
 				nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
-		}()
+		})
 	}
-	wait.Wait()
+	testwait.Returns(t, "every first connection attempt to end", wait.Wait)
 	require.NoError(t, errors.Join(errs...), "a first connection was not admitted")
 	require.EqualValues(t, connections, decided.Load(), "every first connection was decided")
 
-	// The service is off the bus for heldOff, so every client is refused for that long and must
-	// still be there when it returns. back keeps the nonce of every request it decides, and its
-	// reporter, which logs every request it drops, refuses or cannot answer, writes to backLog.
-	// backUp is taken once back's subscription has reached the server (startService), so the
-	// server sends back every request on a nonce signed after it.
+	// back keeps the nonce of every request it decides, and its reporter, which logs every
+	// request it drops, refuses or cannot answer, writes to backLog. backUp is taken once back's
+	// subscription has reached the hub (startService), so the hub sends back every request on a
+	// nonce signed after it.
 	service.Close()
 	restarted := len(server.Log())
+	clients.mark()
 	server.Restart(t, testnats.CalloutConfig(keys))
-	time.Sleep(heldOff)
+	testwait.Until(t, "every client to sign two nonces after restart", func() (string, bool) {
+		redialled := clients.signedAtLeast(2)
+		return fmt.Sprintf("%d of %d clients signed twice", redialled, connections), redialled == connections
+	})
 	backDecided := newDecidedNonces()
 	backLog := &logtest.Buffer{}
 	backDeps := deps
 	backDeps.Log = slog.New(slog.NewTextHandler(backLog, nil))
 	back := startService(t, url, keys, backDeps, backDecided.wrap(timed))
 	backUp := time.Now()
-	testwait.WithinPolling(t, 60*time.Second, 50*time.Millisecond, "every connection admitted again", allConnected(conns))
+	testwait.Until(t, "every connection admitted again", allConnected(conns))
 	closed := 0
 	for _, nc := range conns {
 		if nc.IsClosed() {
@@ -212,76 +208,6 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 	require.Empty(t, unheld, "the server gave up on %d requests back admitted: no client is connected on their nonces", len(unheld))
 	undecided := backDecided.undecidedSince(clients, backUp)
 	require.Empty(t, undecided, "back did not decide %d requests the server sent it after it subscribed: it dropped them without answering, refusing or counting them", len(undecided))
-
-	t.Run("control: admissions the server stopped waiting for", func(t *testing.T) {
-		// Each client's first request is decided half a second past the server's authorization
-		// timeout, inside a budget raised past it, so it is admitted after the server has refused
-		// that client; each request after it is decided at once.
-		hubTimeout := testnats.CalloutAuthTimeout * time.Second
-		was := decideBudget
-		decideBudget = 2 * hubTimeout
-		t.Cleanup(func() { decideBudget = was })
-		keys := testnats.NewCalloutKeys(t)
-		_, url := testnats.StartWithCalloutServer(t, keys)
-		const control = 5
-		controls := sessionsNamed(t, "ses_late", control)
-		var seen sync.Map
-		lateFirst := func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
-			if _, again := seen.LoadOrStore(req.Token, true); !again {
-				time.Sleep(hubTimeout + 500*time.Millisecond)
-			}
-			return Decide(ctx, deps, services, req)
-		}
-		decidedHere, clientsHere := newDecidedNonces(), newLastNonces()
-		late := startService(t, url, keys, Deps{Introspect: introspector(controls...)}, decidedHere.wrap(lateFirst))
-		conns := make([]*nats.Conn, control)
-		errs := make([]error, control)
-		var wait sync.WaitGroup
-		for index, s := range controls {
-			wait.Go(func() {
-				conns[index], errs[index] = reconnectingSession(t, url, s, false, clientsHere.signer(s.id), nats.RetryOnFailedConnect(true))
-			})
-		}
-		wait.Wait()
-		require.NoError(t, errors.Join(errs...))
-		testwait.WithinPolling(t, 30*time.Second, 50*time.Millisecond, "every control client admitted on its second request", allConnected(conns))
-		late.Close()
-		unheld, held := decidedHere.unheld(clientsHere)
-		require.Equal(t, control, held, "the control clients are not connected on requests the service decided")
-		require.Len(t, unheld, control, "the check above cannot see an admission the server stopped waiting for")
-	})
-
-	t.Run("control: clients that give up on a refused credential", func(t *testing.T) {
-		keys := testnats.NewCalloutKeys(t)
-		server, url := testnats.StartWithCalloutServer(t, keys)
-		const control = 20
-		controls := make([]*session, control)
-		for index := range controls {
-			controls[index] = newSession(t, fmt.Sprintf("ses_control_%02d", index), 15*time.Minute)
-		}
-		deps := Deps{Introspect: introspector(controls...)}
-		first := startService(t, url, keys, deps, Decide)
-		conns := make([]*nats.Conn, control)
-		for index, s := range controls {
-			nc, err := reconnectingSession(t, url, s, true, nil)
-			require.NoError(t, err)
-			conns[index] = nc
-		}
-		first.Close()
-		server.Restart(t, testnats.CalloutConfig(keys))
-		time.Sleep(controlHeldOff)
-		back := startService(t, url, keys, deps, Decide)
-		t.Cleanup(back.Close)
-
-		testwait.WithinPolling(t, 30*time.Second, 50*time.Millisecond, "the clients that give up to close", func() bool {
-			for _, nc := range conns {
-				if !nc.IsClosed() {
-					return false
-				}
-			}
-			return true
-		})
-	})
 }
 
 // A connection already open stays open while the auth service is stopped, and receives on its
@@ -289,10 +215,12 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 // service answers again it reconnects with the live token its client holds by then, and receives
 // again.
 func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testing.T) {
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	static, staticSeed := publisher(t)
 	url := testnats.StartWithCallout(t, keys, static)
-	a := newSession(t, "ses_a", 4*time.Second)
+	// ses_a's life starts here, not at the connect, and its user expires in whole seconds.
+	a := newSession(t, "ses_a", 2*time.Second)
 	renewed := *a
 	renewed.token = "renewed-access-token-of-ses_a"
 	renewed.answer.ExpiresAt = time.Now().Add(15 * time.Minute).Unix()
@@ -323,7 +251,7 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 		require.NoError(t, nc.Flush())
 		require.NoError(t, pub.Publish(bus.DeliverSubject(a.id), []byte(payload)))
 		require.NoError(t, pub.Flush())
-		msg, err := own.NextMsg(5 * time.Second)
+		msg, err := own.NextMsgWithContext(testwait.Context(t))
 		require.NoError(t, err, "ses_a received nothing on its own channel")
 		require.Equal(t, payload, string(msg.Data))
 	}
@@ -333,39 +261,42 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	require.True(t, nc.IsConnected())
 	require.Zero(t, disconnected.Load(), "the open connection was dropped when the service stopped")
 
-	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "the server closing the connection when its user expires", func() bool {
+	testwait.Eventually(t, "the server closing the connection when its user expires", func() bool {
 		return disconnected.Load() > 0
 	})
 	require.False(t, nc.IsConnected(), "the connection outlived its user")
 
 	current.Store(renewed.token)
 	startService(t, url, keys, deps, Decide)
-	testwait.WithinPolling(t, 30*time.Second, 50*time.Millisecond, "the reconnect once the service answers again", func() bool {
+	testwait.Eventually(t, "the reconnect once the service answers again", func() bool {
 		return reconnected.Load() > 0 && nc.IsConnected()
 	})
 	receives("after the service is back")
 }
 
-// allConnected answers whether every one of conns is connected, for testwait to poll.
-func allConnected(conns []*nats.Conn) func() bool {
-	return func() bool {
+// allConnected reads how many of conns are connected, for testwait.Until: it holds once every one
+// of them is.
+func allConnected(conns []*nats.Conn) func() (string, bool) {
+	return func() (string, bool) {
+		connected := 0
 		for _, nc := range conns {
-			if !nc.IsConnected() {
-				return false
+			if nc.IsConnected() {
+				connected++
 			}
 		}
-		return true
+		return fmt.Sprintf("%d of %d connected", connected, len(conns)), connected == len(conns)
 	}
 }
 
-// lastNonces keeps the nonce each client signed last, and when each nonce was signed. A client
-// signs the nonce of every connection the server opens for it (sessionOption), and one the server
-// refuses is followed by another, so once a client is connected its last nonce is the one its
-// connection was admitted on.
+// lastNonces keeps the nonce each client signed last, when each nonce was signed, and how many
+// new nonces each client signed after the mark. A client signs the nonce of every connection the
+// hub opens for it (sessionOption), and one the hub refuses is followed by another, so once a
+// client is connected its last nonce is the one its connection was admitted on.
 type lastNonces struct {
-	mu     sync.Mutex
-	last   map[string]string
-	signed map[string]time.Time
+	mu        sync.Mutex
+	last      map[string]string
+	signed    map[string]time.Time
+	sinceMark map[string]int
 }
 
 func newLastNonces() *lastNonces {
@@ -377,9 +308,30 @@ func (l *lastNonces) signer(id string) func(nonce string) {
 	return func(nonce string) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
+		if l.sinceMark != nil && l.last[id] != nonce {
+			l.sinceMark[id]++
+		}
 		l.last[id] = nonce
 		l.signed[nonce] = time.Now()
 	}
+}
+
+func (l *lastNonces) mark() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sinceMark = make(map[string]int, len(l.last))
+}
+
+func (l *lastNonces) signedAtLeast(minimum int) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	clients := 0
+	for _, count := range l.sinceMark {
+		if count >= minimum {
+			clients++
+		}
+	}
+	return clients
 }
 
 // decidedNonces keeps the nonce of every request a service decided with no error.
@@ -453,11 +405,50 @@ func (d *decidedNonces) undecidedSince(clients *lastNonces, since time.Time) (un
 // refuses that client itself, and an answer arriving after it is read by no one.
 const hubGaveUp = "not received in time"
 
+// hubReadLine is how nats-server writes the refusal it read from the auth service, at every log
+// level, with no client id (server/auth_callout.go, v2.15.1): the hub read the service's answer
+// inside its authorization timeout, so its timer for that request ended.
+const hubReadLine = "[WRN] Auth callout service returned an error: "
+
+// hubReadRefusals is how many refusals whose reason begins with reason server's log says it read
+// from the auth service. The line can reach the log after the client has heard its refusal, so a
+// test waits for the count to rise (testwait.Until) rather than reading it once.
+func hubReadRefusals(server *testnats.Server, reason string) int {
+	return hubReadRefusalsIn(server.Log(), reason)
+}
+
+func hubReadRefusalsIn(log, reason string) int {
+	return linesWithPrefix(log, hubReadLine+reason)
+}
+
+// hubGaveUps is how many requests server's log says it gave up on (hubGaveUp), which a debug hub
+// alone writes.
+func hubGaveUps(server *testnats.Server) int { return hubGaveUpsIn(server.Log()) }
+
+func hubGaveUpsIn(log string) int {
+	const prefix = "[DBG] Authorization callout response " + hubGaveUp + " on account "
+	return linesWithPrefix(log, prefix)
+}
+
+func linesWithPrefix(log, prefix string) int {
+	count := 0
+	for line := range strings.Lines(log) {
+		if strings.HasPrefix(line, prefix) {
+			count++
+		}
+	}
+	return count
+}
+
 // debugCalloutConfig is testnats.CalloutConfig with nats-server's debug log on, so that hubGaveUp
 // reaches Server.Log: without it a test that reads the server's log for one reads nothing,
 // whatever the service does.
 func debugCalloutConfig(keys testnats.CalloutKeys) string {
-	return testnats.CalloutConfig(keys) + "\ndebug: true\n"
+	return withDebug(testnats.CalloutConfig(keys))
+}
+
+func withDebug(config string) string {
+	return config + "\ndebug: true\n"
 }
 
 // startDebugCalloutServer is testnats.StartWithCalloutServer with the server's debug log on: the
@@ -469,21 +460,90 @@ func startDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats
 	return server, url
 }
 
-// refusalCost is what each refusal's work takes here (withRefusalWork): a stand-in, scaled up, for
+// startQuickCalloutServer is testnats.StartWithCalloutServer with the server's authorization
+// timeout at controlHubTimeout: the fixture names the deployed hub's, so the server is restarted at
+// once with quickCalloutConfig (restartQuickCalloutServer).
+func startQuickCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats.Server, string) {
+	t.Helper()
+	server, url := testnats.StartWithCalloutServer(t, keys)
+	restartQuickCalloutServer(t, server, keys)
+	return server, url
+}
+
+// startQuickDebugCalloutServer also enables debug so the hub logs when it gives up on a request.
+func startQuickDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats.Server, string) {
+	t.Helper()
+	server, url := testnats.StartWithCalloutServer(t, keys)
+	server.Restart(t, withDebug(quickCalloutConfig(t, keys)))
+	requireQuickCalloutTimeout(t, server)
+	return server, url
+}
+
+// restartQuickCalloutServer restarts server with quickCalloutConfig, and fails the test unless its
+// /varz then reports controlHubTimeout as its authorization timeout (hubAuthTimeout).
+func restartQuickCalloutServer(t *testing.T, server *testnats.Server, keys testnats.CalloutKeys) {
+	t.Helper()
+	server.Restart(t, quickCalloutConfig(t, keys))
+	requireQuickCalloutTimeout(t, server)
+}
+
+func requireQuickCalloutTimeout(t *testing.T, server *testnats.Server) {
+	t.Helper()
+	require.Equal(t, controlHubTimeout.Seconds(), hubAuthTimeout(t, server), "the hub's /varz auth_timeout")
+}
+
+// controlHubTimeout is the authorization timeout of a test hub whose requests go unanswered by
+// design (quickCalloutConfig), a quarter of the deployed hub's two seconds. These tests need the
+// hub to refuse the client when the timeout passes, not to wait the deployed two seconds.
+const controlHubTimeout = 500 * time.Millisecond
+
+// quickCalloutConfig is testnats.CalloutConfig with the server's authorization timeout at
+// controlHubTimeout: its one line "timeout: 2" (testnats.CalloutAuthTimeout) put as "timeout: 0.5".
+// It fails the test if that line does not appear exactly once, since then the hub would not use
+// the shorter timeout.
+func quickCalloutConfig(t *testing.T, keys testnats.CalloutKeys) string {
+	t.Helper()
+	config := testnats.CalloutConfig(keys)
+	line := fmt.Sprintf("\n  timeout: %d\n", testnats.CalloutAuthTimeout)
+	if count := strings.Count(config, line); count != 1 {
+		t.Fatalf("testnats.CalloutConfig holds the line %q %d times, want once:\n%s", strings.TrimSpace(line), count, config)
+	}
+	return strings.Replace(config, line, fmt.Sprintf("\n  timeout: %g\n", controlHubTimeout.Seconds()), 1)
+}
+
+// hubVarz is what the tests here read of the hub's /varz: total_connections (hubConnects) and
+// auth_timeout (hubAuthTimeout), each nil where /varz does not name it.
+type hubVarz struct {
+	TotalConnections *int64   `json:"total_connections"`
+	AuthTimeout      *float64 `json:"auth_timeout"`
+}
+
+// readHubVarz reads server's /varz, which must answer 200 with a JSON body.
+func readHubVarz(t *testing.T, server *testnats.Server) hubVarz {
+	t.Helper()
+	resp, err := http.Get(server.MonitorURL() + "/varz")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode, "the hub's /varz")
+	var varz hubVarz
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&varz))
+	return varz
+}
+
+// hubAuthTimeout is how long server waits for the auth service's answer before it refuses the
+// client, as its /varz reports it: auth_timeout, a JSON number of seconds (2 at
+// testnats.CalloutConfig, 0.5 at quickCalloutConfig).
+func hubAuthTimeout(t *testing.T, server *testnats.Server) float64 {
+	t.Helper()
+	varz := readHubVarz(t, server)
+	require.NotNil(t, varz.AuthTimeout, "the hub's /varz names no auth_timeout")
+	return *varz.AuthTimeout
+}
+
+// refusalCost is what each refusal's work takes here (replicaRefusalWork): a stand-in, scaled up, for
 // the work of answering one request, which for a refusal is about 0.3 ms of CPU to open, read, sign
 // and seal it (3.6 ms under -race, measured with the service's own keys).
 const refusalCost = 50 * time.Millisecond
-
-// withRefusalWork runs the rest of the test with every refusal taking cost before it is answered
-// (refusalWork): made one after another, as the delivery goroutine once made them, the hundred or
-// so refusals of a storm take about five seconds, past the hub's two-second authorization timeout
-// in either build, and made side by side they take about one refusal's time. Set before any
-// replica starts; its cleanup, registered first, runs after every replica's Close.
-func withRefusalWork(t *testing.T, cost time.Duration) {
-	t.Helper()
-	refusalWork = func() { time.Sleep(cost) }
-	t.Cleanup(func() { refusalWork = nil })
-}
 
 // refusedFor is how many connections registry counts refused under label, of every kind.
 func refusedFor(t *testing.T, registry *metrics.Registry, label string) int {
@@ -493,12 +553,40 @@ func refusedFor(t *testing.T, registry *metrics.Registry, label string) int {
 	})
 }
 
+// droppedFor is how many requests registry counts dropped under the given drop reason.
+func droppedFor(t *testing.T, registry *metrics.Registry, reason int) int {
+	t.Helper()
+	prefix := `broker_nats_callout_dropped_total{reason="` + dropLabels[reason] + `"} `
+	return countedFor(t, registry, func(line string) bool {
+		return strings.HasPrefix(line, prefix)
+	})
+}
+
 // recordedFor is how many requests registry counts, answered or dropped, of every kind and reason.
 func recordedFor(t *testing.T, registry *metrics.Registry) int {
 	t.Helper()
 	return countedFor(t, registry, func(line string) bool {
 		return strings.HasPrefix(line, "broker_nats_callout_decisions_total{") || strings.HasPrefix(line, "broker_nats_callout_dropped_total{")
 	})
+}
+
+// decisionCounts is every line of registry's decision and drop counters, joined on one line, for a
+// failure that says why a client was refused. A client refused under load was refused because the
+// decision or the hub ran out of a budget, and these counts say which: a hold read past the
+// decision's budget is refused hold_unknown, a decision past its own budget is refused budget, a
+// request the replica dropped unanswered, which the hub refuses at its own timeout, is counted
+// dropped, and an answer the hub got past that timeout is counted admitted although its client
+// was refused. The replica counts each request after it acts on it, so the counts are read at
+// once and can miss the request the failure is about.
+func decisionCounts(t *testing.T, registry *metrics.Registry) string {
+	t.Helper()
+	var lines []string
+	for _, line := range strings.Split(scrape(t, registry), "\n") {
+		if strings.HasPrefix(line, "broker_nats_callout_decisions_total{") || strings.HasPrefix(line, "broker_nats_callout_dropped_total{") {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "; ")
 }
 
 // countedFor is the sum of registry's counter lines that counts says to count.
@@ -551,10 +639,11 @@ func readStorm(t *testing.T, server *testnats.Server, registry *metrics.Registry
 		}
 		storm.slowest = max(storm.slowest, took[index])
 	}
-	testwait.WithinPolling(t, 30*time.Second, 20*time.Millisecond, "the service to count every request of the storm", func() bool {
-		return recordedFor(t, registry) >= len(errs)-storm.failed
+	testwait.Until(t, "the service to count every request of the storm", func() (int, bool) {
+		recorded := recordedFor(t, registry)
+		return recorded, recorded >= len(errs)-storm.failed
 	})
-	storm.pastBound, storm.gaveUp = refusedFor(t, registry, labelWaitingBound), strings.Count(server.Log(), hubGaveUp)
+	storm.pastBound, storm.gaveUp = refusedFor(t, registry, labelWaitingBound), hubGaveUps(server)
 	t.Logf("%d requests: %d admitted, %d past the waiting bound, %d failed otherwise (%v), the slowest client back after %s; the hub gave up on %d",
 		len(errs), storm.admitted, storm.pastBound, storm.failed, storm.other, storm.slowest, storm.gaveUp)
 	return storm
@@ -580,67 +669,36 @@ func requireEveryClientHeardInsideTheHubsTimeout(t *testing.T, server *testnats.
 	return storm.admitted
 }
 
-// A storm of connections far past what one replica holds waiting is answered inside the hub's
-// authorization timeout, every connection admitted or refused, and the hub gives up on none of
-// them. Past the waiting bound a request is refused off the goroutine nats.go delivers every
-// request on (deliver); refused on it, as each once was, every refusal held back the delivery of
-// every request behind it, and the last of a storm were delivered after the hub had refused their
-// clients, given a fresh budget, and answered to no one. The bounds here are two slots and sixteen
-// waiting, so the storm is the regime a storm past the deployed bounds is, and each refusal's work
-// is scaled up (withRefusalWork).
+// A storm past the replica's waiting bound must be answered within the deployed hub's timeout.
+// The replica refuses excess requests off the goroutine nats.go delivers on; doing the refusal
+// work there would hold later requests back until the hub had already refused their clients.
+// Two decision slots and sixteen waiting put this storm past the bound even at its smaller size.
+// The verdict must show the waiting bound was crossed and the hub gave up on no request.
 func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
-	withRefusalWork(t, refusalCost)
-	withDecisionSlots(t, 2)
-	withWaitingBound(t, 16)
+	// Not parallel: the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	sessions := sessionsNamed(t, "ses_storm", stormRequests)
 	deps := slowIntrospect(100*time.Millisecond, sessions...)
 	registry := metrics.New()
 	deps.Metrics = NewMetrics(registry)
-	startService(t, url, keys, deps, Decide)
+	startTuned(t, url, keys, deps, Decide, replicaSlots(2), replicaWaitingBound(16), replicaRefusalWork(refusalCost))
 
 	errs, took := connectAll(t, url, sessions)
 	admitted := requireEveryClientHeardInsideTheHubsTimeout(t, server, registry, errs, took)
 	require.Positive(t, admitted, "no connection of the storm was admitted")
 }
 
-// The hub's count that the storms here read sees a storm answered too late: with each refusal's
-// work half a second past the hub's authorization timeout, the hub gives up on every request the
-// storm sends past the waiting bound and refuses those clients itself, and its count holds every one
-// of them.
-func TestTheHubCountsAStormAnsweredPastItsTimeout(t *testing.T) {
-	withRefusalWork(t, testnats.CalloutAuthTimeout*time.Second+500*time.Millisecond)
-	withDecisionSlots(t, 2)
-	withWaitingBound(t, 16)
-	keys := testnats.NewCalloutKeys(t)
-	server, url := startDebugCalloutServer(t, keys)
-	sessions := sessionsNamed(t, "ses_late_storm", stormRequests)
-	deps := slowIntrospect(100*time.Millisecond, sessions...)
-	registry := metrics.New()
-	deps.Metrics = NewMetrics(registry)
-	startService(t, url, keys, deps, Decide)
-
-	errs, took := connectAll(t, url, sessions)
-	storm := readStorm(t, server, registry, errs, took)
-	require.GreaterOrEqual(t, storm.pastBound, len(errs)/2, "the storm did not go past the waiting bound, which is the regime it is for")
-	require.GreaterOrEqual(t, storm.gaveUp, storm.pastBound, "the hub's count missed refusals answered past its timeout: the storms' check cannot see them")
-}
-
-// A flood of connections that hold no credential at all, which any client that reaches the hub can
-// send one of per TCP connect, is answered the same way: every connection refused inside the hub's
-// timeout, and the hub gives up on none of them. Such a request is refused without a broker call,
-// so its decision costs what a refusal does, but the flood still outruns one slot and sixteen
-// waiting, as a flood outruns the cores of a replica, and what goes past them is refused off the
-// delivery goroutine.
+// A client can connect without a credential, so the replica must refuse a flood of these
+// connections before the hub gives up. Each decision needs no broker call, but the flood still
+// outruns one slot and sixteen waiting. Refusals past the bound run off the delivery goroutine
+// so they do not delay later requests.
 func TestAFloodOfConnectionsHoldingNoCredentialIsAnsweredInsideTheHubsTimeout(t *testing.T) {
-	withRefusalWork(t, refusalCost)
-	withDecisionSlots(t, 1)
-	withWaitingBound(t, 16)
+	// Not parallel: the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	registry := metrics.New()
-	startService(t, url, keys, Deps{Metrics: NewMetrics(registry)}, Decide)
+	startTuned(t, url, keys, Deps{Metrics: NewMetrics(registry)}, Decide, replicaSlots(1), replicaWaitingBound(16), replicaRefusalWork(refusalCost))
 
 	errs := make([]error, stormRequests)
 	took := make([]time.Duration, stormRequests)
@@ -657,7 +715,7 @@ func TestAFloodOfConnectionsHoldingNoCredentialIsAnsweredInsideTheHubsTimeout(t 
 			}
 		}()
 	}
-	wait.Wait()
+	testwait.Returns(t, "every client without a credential to return", wait.Wait)
 	admitted := requireEveryClientHeardInsideTheHubsTimeout(t, server, registry, errs, took)
 	require.Zero(t, admitted, "a connection holding no credential was admitted")
 }

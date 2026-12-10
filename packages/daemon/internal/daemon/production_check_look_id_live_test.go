@@ -310,14 +310,14 @@ func (r *lookIDLive) note(format string, args ...any) {
 // body of a route a role reads (read), with the moment it was read.
 type lookIDSeen struct {
 	mu    sync.Mutex
-	ids   []lookIDOf
+	ids   []seenLookID
 	texts []string
 	reads []lookIDRead
 }
 
-// lookIDOf is one look id the run saw, and where: the step, the part and the look whose task gave
-// it.
-type lookIDOf struct {
+// seenLookID is one look id the run saw, and where: the step, the part and the look whose task
+// gave it.
+type seenLookID struct {
 	id, where string
 }
 
@@ -340,11 +340,11 @@ func (s *lookIDSeen) task(where, text string, base bool) string {
 	if found == nil {
 		return ""
 	}
-	if !slices.ContainsFunc(s.ids, func(seen lookIDOf) bool { return seen.id == found[1] }) {
+	if !slices.ContainsFunc(s.ids, func(seen seenLookID) bool { return seen.id == found[1] }) {
 		if number := lookIDNumber.FindStringSubmatch(text); number != nil {
 			where += ", look " + number[1]
 		}
-		s.ids = append(s.ids, lookIDOf{id: found[1], where: where})
+		s.ids = append(s.ids, seenLookID{id: found[1], where: where})
 	}
 	return found[1]
 }
@@ -368,8 +368,9 @@ type lookIDFixture struct {
 	r *lookIDLive
 	// where names the fixture in the record of the step `id hidden` and in its notes: the step
 	// and the part.
-	where string
-	root  string
+	where    string
+	root     string
+	rootGate record.DesignGate
 	// issues is each issue of the fixture as Dispatch's board holds it, by key.
 	issues map[string]*lookIDIssue
 	// logged is the running daemon's own log, kept in memory as it is written.
@@ -433,7 +434,8 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 	g.t, g.key, g.number, g.base = f.t, f.key, f.number, f.base
 	g.url = githubtest.Server(f.t, githubtest.Spec{Handle: lookIDGitHub{g}.ServeHTTP})
 	f.github = g
-	board := httptest.NewServer(lookIDDispatch{f.board})
+	f.rootGate = openSpecGate(f.root, 1)
+	board := httptest.NewServer(lookIDDispatch{liveDispatch: f.board, gate: f.rootGate})
 	r.t.Cleanup(board.Close)
 	f.cfg.DispatchURL = board.URL
 	// Registered before the boot, so it runs after the daemon's stop.
@@ -441,16 +443,21 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 	return f
 }
 
-// lookIDDispatch is the fixture's Dispatch: liveDispatch, which also answers the read of a
-// document's reviews as it answers the read of its changes, as Dispatch answers for a document it
-// does not hold (404 ARTIFACT_NOT_FOUND): the board keeps no document. The design news of the
-// root's spec gate, approved (seedRoot), reads the reviews of that document at the minute's tick,
-// which the daemon then records unreadable at once.
+// lookIDDispatch serves the root's approved spec and returns not found for artifact reviews.
+// The design gate reads the approval, and design news records the reviews as unreadable.
+// The embedded board serves the other routes.
 type lookIDDispatch struct {
 	*liveDispatch
+	gate record.DesignGate
 }
 
 func (b lookIDDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.Method == http.MethodGet && req.URL.Path == "/api/v1/artifacts/"+b.gate.ArtifactID {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"approval":{"state":"approved","version":%d,"latest_version":%d}}`,
+			*b.gate.ApprovedVersion, b.gate.LatestVersion)
+		return
+	}
 	if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/api/v1/artifacts/") && strings.HasSuffix(req.URL.Path, "/reviews") {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -533,7 +540,7 @@ func (f *lookIDFixture) seedRoot(ctx context.Context, tx pgx.Tx) error {
 	}); err != nil {
 		return err
 	}
-	if err := f.records.PutGate(ctx, tx, openSpecGate(f.root, 1)); err != nil {
+	if err := f.records.PutGate(ctx, tx, f.rootGate); err != nil {
 		return err
 	}
 	return f.admit(ctx, tx, f.root)
@@ -1160,11 +1167,30 @@ func (a *lookIDAgent) begin(prompt string) {
 	a.startTurn(prompt)
 }
 
-// finish is the agent ending its turn: the agent_end, and behind it the result of the prompt the
-// turn was, where it was one's. It waits for nothing, since what the claim stands in after a
-// report's turn is what the step reads.
+// finish attempts the agent's activity report and logs any failure to post it. It sends
+// agent_end and any prompt result without waiting for the daemon to record the end.
 func (a *lookIDAgent) finish() {
 	a.f.t.Helper()
+	d := a.f.d
+	encoded, err := json.Marshal(claim.ActivityRequest{
+		ClaimToken: a.token,
+		SessionID:  a.session,
+		Secret:     a.secret,
+		Activity:   claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: claim.BackgroundWork{}},
+	})
+	if err != nil {
+		a.f.t.Fatalf("encode the turn's report of %s: %v", a.token, err)
+	}
+	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
+	if err != nil {
+		a.f.t.Logf("the turn's report of %s was not sent: %v", a.token, err)
+	} else {
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusNoContent {
+			body, _ := io.ReadAll(response.Body)
+			a.f.t.Logf("the turn's report of %s was not sent: %d %s", a.token, response.StatusCode, body)
+		}
+	}
 	a.mu.Lock()
 	a.inTurn = false
 	a.mu.Unlock()
@@ -1988,7 +2014,7 @@ func (f *lookIDFixture) storedLookID(n int, opened time.Time) string {
 	var look int
 	var at *time.Time
 	if err := f.st.Pool().QueryRow(context.Background(),
-		`select coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at from production_checks where issue = $1`, f.key).Scan(&id, &look, &at); err != nil {
+		`select coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at from production_checks where issue = $1 and opened_at = $2`, f.key, opened).Scan(&id, &look, &at); err != nil {
 		f.t.Fatalf("read the look id the store holds for %s: %v", f.key, err)
 	}
 	if look != n || at == nil || !at.Equal(opened) {
@@ -2970,8 +2996,8 @@ const lookIDMigration = 20261127171352
 // wayBackKept). Else they are null. A check holds no look id in two cases only: the
 // release before opened it on a row of production_checks that it inserted, or it was open at the
 // first deploy of this release, whose migration leaves the look-id columns null on every row. The
-// table has one row for each issue, and the release before names no look-id column, so it leaves
-// the look id in place on a row that this release wrote (parts 4 and 7). With the columns null,
+// table has one row for each check instance. The release before names no look-id column, so it
+// leaves the look id in place on a row that this release wrote (parts 4 and 7). With the columns null,
 // the boot finds an open look of the check with no look id of its own
 // (record.ProductionCheck.CurrentLookID is ""). Last, the tester's pending task holds seed's text,
 // a task of seed's look of the check, in a delivery that holds no look id
@@ -2981,6 +3007,7 @@ const lookIDMigration = 20261127171352
 // contract are written.
 func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
 	f.t.Helper()
+	target := f.check().OpenedAt
 	ctx := context.Background()
 	token := string(f.token(claim.RoleTester))
 	if !f.r.base {
@@ -2988,16 +3015,16 @@ func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
 		switch {
 		case seed.stored != "":
 			f.exec("leave the check with the look id the release before leaves",
-				"update production_checks set look_id = $2, look_id_look = $3, look_id_opened_at = $4 where issue = $1",
-				f.key, seed.stored, seed.storedLook, seed.storedOpened)
+				"update production_checks set look_id = $2, look_id_look = $3, look_id_opened_at = $4 where issue = $1 and opened_at = $5",
+				f.key, seed.stored, seed.storedLook, seed.storedOpened, target)
 		case !seed.keepsID:
 			f.exec("leave the check with no look id, as on a row the release before inserted or at the first deploy of this release",
-				"update production_checks set look_id = null, look_id_look = null, look_id_opened_at = null where issue = $1", f.key)
+				"update production_checks set look_id = null, look_id_look = null, look_id_opened_at = null where issue = $1 and opened_at = $2", f.key, target)
 		}
 	}
 	tag, err := f.st.Pool().Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, check_look, check_opened_at)
-		select $1, $2, $3, now(), i.generation, $5, c.opened_at from issues i join production_checks c on c.issue = i.key where i.key = $4
-		on conflict (claim_token) do update set task = excluded.task`, token, outboxDeliveryPrefix+"older-"+randomSuffix(f.t), seed.task, f.key, seed.look)
+		select $1, $2, $3, now(), i.generation, $5, c.opened_at from issues i join production_checks c on c.issue = i.key where i.key = $4 and c.opened_at = $6
+		on conflict (claim_token) do update set task = excluded.task`, token, outboxDeliveryPrefix+"older-"+randomSuffix(f.t), seed.task, f.key, seed.look, target)
 	if err != nil || tag.RowsAffected() != 1 {
 		f.t.Fatalf("leave the text of look %d the release before wrote pending on the tester's claim: %d rows, %v", seed.look, tag.RowsAffected(), err)
 	}
@@ -3057,7 +3084,7 @@ func (f *lookIDFixture) olderLookStarts(check record.ProductionCheck, n int, rea
 	f.t.Helper()
 	f.exec("spend the check's wake row, which started the look", "delete from outbox where issue = $1 and kind = $2", f.key, string(record.OutboxKindCheckWake))
 	f.exec(fmt.Sprintf("count look %d of the check open from now", n), `update production_checks set looks = $2, look_open = true, look_wake_at = now(),
-		last_wake_kind = 'check wake', last_wake_detail = $3, last_wake_at = now(), wake_at = null, last = false where issue = $1`, f.key, n, reason)
+		last_wake_kind = 'check wake', last_wake_detail = $3, last_wake_at = now(), wake_at = null, last = false where issue = $1 and opened_at = $4`, f.key, n, reason, check.OpenedAt)
 	f.write(fmt.Sprintf("the bound row of look %d", n), func(tx pgx.Tx) error {
 		return f.records.Enqueue(context.Background(), tx, mustOutboxRow(f.t, f.key, record.CheckLook{Look: n, OpenedAt: check.OpenedAt}, time.Now().Add(workflow.CheckLookBound)))
 	})
@@ -3303,7 +3330,7 @@ func (r *lookIDLive) upgradeOpenLook(where string, last, namesCheck bool) {
 	older := f.olderTask(check, 1, "the merge", last, namesCheck)
 	stopped, launched := r.bootOver(f, tester, lookIDSeed{task: older, look: 1}, func() {
 		if last {
-			f.exec("mark look 1 the last look of its check", "update production_checks set last = true where issue = $1", f.key)
+			f.exec("mark look 1 the last look of its check", "update production_checks set last = true where issue = $1 and opened_at = $2", f.key, check.OpenedAt)
 		}
 	})
 	r.lookGivenAnID(f, 1, check.OpenedAt, "")

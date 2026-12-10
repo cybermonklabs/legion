@@ -40,7 +40,12 @@ var errHandoffTooLarge = errorf(apicode.CapExceededTooLarge,
 	"request body exceeds %d bytes: a handoff body is at most %d bytes", handoffRequestLimit, contracts.DispatchHandoffBodyMax)
 
 // handoffColumns is the handoffs select list scanHandoff reads, in scan order.
-const handoffColumns = `id::text, issue_key, phase, version, author, created_at`
+const handoffColumns = `id::text, issue_key, phase, version, author, created_at, check_states_serial`
+
+// testHandoffPhase is the phase of the tester's handoff: the one handoff that waits for the check
+// states its issue's results changed (awaitCheckStatesSettled) and stores the issue's check states
+// serial (check_states_serial).
+const testHandoffPhase = "test"
 
 type createHandoffInput struct {
 	Actor *model.Actor `json:"actor"`
@@ -112,11 +117,28 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 }
 
 // recordHandoff writes the handoff as the next version of the issue's phase and appends its
-// handoff.recorded, in one transaction that first locks the open issue.
+// handoff.recorded, in one transaction that first locks the open issue. A test handoff first waits,
+// before its transaction opens, until the check states the tester's results changed are published
+// (awaitCheckStatesSettled), and refuses with 503 CHECK_STATES_UNSETTLED, recording nothing, where
+// they are not within the wait. Its transaction then reads the issue's check states serial after
+// it has taken the issue's owner lock, by the settler's own statement (checkStatesSerial), and
+// stores it as check_states_serial. The settler takes that lock before it reads and advances the
+// serial (publish), so no state event commits between this read and handoff.recorded: a settle
+// that committed before the lock is counted, and one that comes after waits for this commit and
+// appends after handoff.recorded. Every other phase waits for nothing and stores no serial.
 func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor) (model.HandoffSummary, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
 		return model.HandoffSummary{}, err
+	}
+	test := phase == testHandoffPhase
+	if test {
+		if err := s.awaitCheckStatesSettled(ctx, issueKey); err != nil {
+			return model.HandoffSummary{}, err
+		}
+		if hook := s.checkStatesHooks.afterFence; hook != nil {
+			hook(issueKey)
+		}
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -126,11 +148,22 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	if err := s.requireOpenOwner(ctx, tx, issueOwner(issueKey)); err != nil {
 		return model.HandoffSummary{}, err
 	}
+	var serial *int64
+	if test {
+		if hook := s.checkStatesHooks.afterOwnerLock; hook != nil {
+			hook(issueKey)
+		}
+		read, err := checkStatesSerial(ctx, tx, issueKey)
+		if err != nil {
+			return model.HandoffSummary{}, err
+		}
+		serial = &read
+	}
 	handoff, err := scanHandoff(tx.QueryRow(ctx, `
-		insert into handoffs (issue_key, phase, version, body, author)
-		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb
+		insert into handoffs (issue_key, phase, version, body, author, check_states_serial)
+		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb, $5::bigint
 		from handoffs where issue_key = $1::text and phase = $2::text
-		returning `+handoffColumns, issueKey, phase, body, author))
+		returning `+handoffColumns, issueKey, phase, body, author, serial))
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
@@ -238,12 +271,14 @@ func writeHandoffPhaseError(w http.ResponseWriter, r *http.Request, phase string
 		fmt.Sprintf("%q is not a handoff phase: %s", phase, contracts.HandoffPhaseRule))
 }
 
-// scanHandoff decodes one handoffColumns row; extra receives any columns selected after them.
+// scanHandoff decodes one handoffColumns row; extra receives any columns selected after them. A
+// null check_states_serial, every handoff but a test handoff's and each one written before the
+// column, leaves CheckStatesSerial nil, which a read leaves out.
 func scanHandoff(row pgx.Row, extra ...any) (model.HandoffSummary, error) {
 	var handoff model.HandoffSummary
 	var author []byte
 	dest := append([]any{
-		&handoff.ID, &handoff.IssueKey, &handoff.Phase, &handoff.Version, &author, &handoff.CreatedAt,
+		&handoff.ID, &handoff.IssueKey, &handoff.Phase, &handoff.Version, &author, &handoff.CreatedAt, &handoff.CheckStatesSerial,
 	}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return model.HandoffSummary{}, err

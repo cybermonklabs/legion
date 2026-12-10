@@ -49,8 +49,6 @@ done
 record="$RUNNER_TEMP/dispatch-e2e-record"
 mkdir -p "$record/workers"
 [ ! -f "$RUNNER_TEMP/weed.log" ] || cp "$RUNNER_TEMP/weed.log" "$record/"
-# Each stack's server logs (`worker-<n>/log/*.log`) and its Postgres log (`worker-<n>/postgres.log`)
-# go into one directory of the record, named after the stack.
 for stack in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/; do
   [ -d "$stack" ] || continue
   worker=$(basename "$stack")

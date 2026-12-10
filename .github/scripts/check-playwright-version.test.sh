@@ -82,8 +82,6 @@ YAML
   echo "$root"
 }
 
-# run_check <root>: runs the script under test, setting `out` to its combined output and
-# `status` to its exit code. Not a subshell, so both survive the call.
 run_check() {
   local root=$1
   set +e
@@ -159,8 +157,6 @@ check "and what to write instead" "$(contains "$out" 'write ghcr.io/cybermonklab
 
 echo "case: a bun.lock resolving no playwright"
 root=$(fixture lock-without-playwright)
-# The client's own entry, not @playwright/test's and not playwright-core's: those two resolve
-# alongside it, and neither is the package this gate reads the release out of.
 sed -i '/^    "playwright": \["playwright@/d' "$root/bun.lock"
 run_check "$root"
 check "fails" "$(is "$status" 1)"

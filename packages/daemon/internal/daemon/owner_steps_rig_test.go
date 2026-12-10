@@ -252,7 +252,8 @@ func stepPhase(t *testing.T, step string) phase.Phase {
 
 // walkSteps walks the task of the walk's issue through steps from its first, the issue standing in
 // the first already, each step's agent answering as answers says in the order the steps run
-// (answerPass where answers names nothing), then its retro and its merge to done. A failed step
+// (answerPass where answers names nothing), then its retro and its merge (merge): the pass of the
+// last step moves the issue into the phase after it on its run's line (lastStepInto). A failed step
 // returns the task to its implementer, as the walk returns it.
 func (r *ownerStepsRig) walkSteps(steps []string, answers ...stepAnswer) {
 	r.t.Helper()
@@ -262,7 +263,7 @@ func (r *ownerStepsRig) walkSteps(steps []string, answers ...stepAnswer) {
 			answer = answers[run]
 		}
 		step := steps[place]
-		next := phase.Retro
+		next := r.lastStepInto()
 		if answer == answerFail {
 			place = slices.Index(steps, "implementer")
 			next = phase.Implementing
@@ -290,17 +291,15 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 		}
 		r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, next)
 	case step == "tester":
-		// A tester's completion names the verdict the route holds it to, which moves nothing: the
-		// check state of the head it tested decides its step, a pass for answerPass and a fail for
-		// answerFail, which the store holds before the completion names that head, as Dispatch's
-		// event of the tester's result puts it there (testedAs). finish holds the pass of a round
-		// that moves into reviewing itself.
+		// The tester completes without a verdict. The check state at the tested head decides its
+		// step, a pass for answerPass and a fail for answerFail. The store holds the state before
+		// the completion (testedAs); finish sets the passing state for a move into reviewing.
 		c := r.worker(claim.RoleTester)
 		c.take()
 		if answer != answerPass || next != phase.Reviewing {
 			testedAs(t, r.st.Pool(), r.key, stepRecordsHead, answer == answerPass)
 		}
-		r.finish(c, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Verdict: string(answer), Commit: stepRecordsHead}, next)
+		r.finish(c, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Commit: stepRecordsHead}, next)
 	case step == "reviewer":
 		state := "APPROVED"
 		if answer == answerFail {
@@ -308,7 +307,9 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 		}
 		r.review(state, next)
 	case step == "acceptance:owner" && answer == answerPass:
-		r.signOff(r.key)
+		if into := r.signOff(r.key); into != next {
+			t.Fatalf("the architect's sign-off of %s moved it into %s, want %s", r.key, into, next)
+		}
 	default:
 		t.Fatalf("the walk has no answer %s for the step %s", answer, step)
 	}

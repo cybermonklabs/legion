@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -16,7 +16,7 @@ import type { ComposerAnchor } from "../features/conversation/composer-model";
 import { type DocumentToolbar, ProofDocument } from "../features/doc/ProofDocument";
 import { DocumentRuntime } from "../features/doc/runtime";
 import { MarginProvider, useMargin } from "../features/margin/margin-context";
-import type { MarkPlacement } from "../features/margin/useMarginItems";
+import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
 import { RefPreviewHost } from "../features/refs/RefPreview";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
 
@@ -58,6 +58,7 @@ export function decisionsAndReadMarkHandlers(): RequestHandler[] {
       Response.json({
         decisions: [],
         document: null,
+        entries: [],
         open_questions: [],
       } satisfies IssueDecisions)
     ),
@@ -123,16 +124,16 @@ export function documentSurfaceHandlers({
   ];
 }
 
-let defaultText = "";
+let defaultText: Pick<ArtifactText, "markdown" | "asks"> = { markdown: "" };
 
 /** Each test of the calling file starts with the server's text read answering the text its render
- * seeded. A test's own `spyOn(api, "getArtifactText")` returns this same mock and replaces what it
- * answers. */
+ * seeded, its asks among it. A test's own `spyOn(api, "getArtifactText")` returns this same mock
+ * and replaces what it answers. */
 export function answerTextReadsWithTheSeededText(): void {
   let restore: (() => void) | undefined;
   beforeEach(() => {
     const getArtifactText = spyOn(api, "getArtifactText").mockImplementation(async () => ({
-      markdown: defaultText,
+      ...defaultText,
       token: "sha256:spec-text",
       version: null,
       unsettled: true,
@@ -147,6 +148,53 @@ function CurrentRoute() {
   return <div data-testid="current-route">{location.pathname}</div>;
 }
 
+/** The margin as the probe beside the document last read it (`useMargin`). */
+interface ProbedMargin {
+  blockFilterId: string | undefined;
+  focusBlock(blockId: string): void;
+  documentBridge:
+    | {
+        focusMark(markId: string): void;
+        setActiveMarks(markIds: string[]): void;
+        whenSent(timeoutMs: number): Promise<void>;
+      }
+    | undefined;
+  focusRequest: { markId: string; seq: number } | undefined;
+  hoveredMarkId: string | undefined;
+  markPlacements: ReadonlyMap<string, MarkPlacement>;
+  composes: ReadonlyMap<
+    string,
+    {
+      open: { anchor: ComposerAnchor; kind: "ask" | "comment" | "suggestion" } | undefined;
+      seq: number;
+    }
+  >;
+  cancelCompose(artifact: string, seq: number): void;
+}
+
+/** The page `renderProofDocument` drew, as a suite drives it: the fake runtime it runs on, the
+ *  margin, the toolbar the document reports upward, and the render. Written out, since the type
+ *  the returned object infers names `@testing-library/dom`, which this package does not depend
+ *  on, and the fake's connection, which `document-runtime` does not export, so the declaration
+ *  could not be written (TS2742, TS4058). */
+interface RenderedProofDocument extends FakeDocumentRuntime {
+  margin: { current: ProbedMargin | undefined };
+  /** Draws the document again, with `next` in place of the props it was drawn with. */
+  rerender(next: {
+    highlightTerm?: string;
+    isClosed?: boolean;
+    showDiff?: boolean;
+    version?: number;
+  }): void;
+  /** Syncs the server's document into the page's connection, once the lazy transport has
+   *  resolved and opened it. */
+  sync(): Promise<void>;
+  toolbar: { current: DocumentToolbar | undefined };
+  /** Every value the document reported upward, so a suite can assert it reported none at all. */
+  toolbarChanges: (DocumentToolbar | undefined)[];
+  view: RenderResult;
+}
+
 export function renderProofDocument({
   document = artifact,
   fake = fakeDocumentRuntime({ text: "The live document" }),
@@ -154,6 +202,7 @@ export function renderProofDocument({
   isClosed = false,
   onAskAnswered,
   onUnavailable,
+  owner = { key: "CORE-1", kind: "issue" },
   queryClient = createQueryClient(),
   showDiff = false,
   surface,
@@ -165,39 +214,15 @@ export function renderProofDocument({
   isClosed?: boolean;
   onAskAnswered?(askId: string): void;
   onUnavailable?(reason: string): void;
+  /** The document's owner: the issue CORE-1 unless given, or a project for a project document. */
+  owner?: MarginOwner;
   queryClient?: QueryClient;
   showDiff?: boolean;
   surface?: "page" | "pane";
   version?: number;
-} = {}) {
-  const margin = {
-    current: undefined as
-      | {
-          blockFilterId: string | undefined;
-          focusBlock(blockId: string): void;
-          documentBridge:
-            | {
-                focusMark(markId: string): void;
-                setActiveMarks(markIds: string[]): void;
-                whenSent(timeoutMs: number): Promise<void>;
-              }
-            | undefined;
-          focusRequest: { markId: string; seq: number } | undefined;
-          hoveredMarkId: string | undefined;
-          markPlacements: ReadonlyMap<string, MarkPlacement>;
-          composes: ReadonlyMap<
-            string,
-            {
-              open: { anchor: ComposerAnchor; kind: "ask" | "comment" | "suggestion" } | undefined;
-              seq: number;
-            }
-          >;
-          cancelCompose(artifact: string, seq: number): void;
-        }
-      | undefined,
-  };
+} = {}): RenderedProofDocument {
+  const margin: { current: ProbedMargin | undefined } = { current: undefined };
   const toolbar: { current: DocumentToolbar | undefined } = { current: undefined };
-  /** Every value the document reported upward, so a suite can assert it reported none at all. */
   const toolbarChanges: (DocumentToolbar | undefined)[] = [];
   const onToolbarChange = (next: DocumentToolbar | undefined) => {
     toolbarChanges.push(next);
@@ -225,7 +250,7 @@ export function renderProofDocument({
               onAskAnswered={onAskAnswered}
               onToolbarChange={onToolbarChange}
               onUnavailable={onUnavailable}
-              owner={{ key: "CORE-1", kind: "issue" }}
+              owner={owner}
               onVersionChange={onVersionChange}
               showDiff={next.showDiff ?? showDiff}
               surface={surface}
@@ -243,7 +268,13 @@ export function renderProofDocument({
     document.id,
     "text",
   ]);
-  defaultText = cachedText?.markdown ?? fake.text;
+  defaultText =
+    cachedText?.markdown === undefined
+      ? { markdown: fake.text }
+      : {
+          markdown: cachedText.markdown,
+          ...(cachedText.asks === undefined ? {} : { asks: cachedText.asks }),
+        };
   const view = render(renderDocument());
   return {
     ...fake,

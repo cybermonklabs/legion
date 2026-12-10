@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,10 +16,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -91,41 +96,79 @@ func (r *personHandoverRig) registerBasis(grant string, root scratchIssue, versi
 	}
 }
 
-// gateAnswer is what one register_gate call sent off the test's goroutine came to.
-type gateAnswer struct {
+// routeAnswer is the daemon's answer to a request sendHeld sent.
+type routeAnswer struct {
 	status int
 	body   []byte
 	err    error
 }
 
-// gateCallAsync sends body to register_gate on a goroutine of its own, with a bound long enough
-// for a proof to hold the call between its reads and its commit (registrationPause), and answers
-// what the call comes to.
-func (r *personHandoverRig) gateCallAsync(body map[string]any) <-chan gateAnswer {
-	r.t.Helper()
+// refused requires the answer to be the daemon's refusal of what with status and code, and answers
+// its text.
+func (a routeAnswer) refused(t *testing.T, what string, status int, code string) string {
+	t.Helper()
+	if a.err != nil {
+		t.Fatalf("%s: %v", what, a.err)
+	}
+	return refusedAs(t, what, a.status, a.body, status, code)
+}
+
+// sendHeld posts body to the daemon's path, as a plugin does, from a goroutine of its own and
+// answers on the channel it returns once the daemon answers, so the test acts on Dispatch while
+// the route waits at a held call (callHold). The request ends with testwait.Context rather than
+// the harness client's ten seconds, since a held call outlasts those, and a stop of the Dispatch
+// process can happen inside it.
+func sendHeld(t *testing.T, d *daemon, path string, body any) <-chan routeAnswer {
+	t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
-		r.t.Fatalf("encode the registration: %v", err)
+		t.Fatalf("encode the request to %s: %v", path, err)
 	}
-	client := &http.Client{Transport: r.d.transport, Timeout: 2 * time.Minute}
-	answered := make(chan gateAnswer, 1)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, d.base+path, bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatalf("build the request to %s: %v", path, err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	answered := make(chan routeAnswer, 1)
 	go func() {
-		request, err := http.NewRequest(http.MethodPost, r.d.base+"/legion/v1/gates/register", bytes.NewReader(encoded))
+		response, err := (&http.Client{Transport: d.transport}).Do(request)
 		if err != nil {
-			answered <- gateAnswer{err: err}
-			return
-		}
-		request.Header.Set("Content-Type", "application/json")
-		response, err := client.Do(request)
-		if err != nil {
-			answered <- gateAnswer{err: err}
+			answered <- routeAnswer{err: err}
 			return
 		}
 		defer response.Body.Close()
 		read, err := io.ReadAll(response.Body)
-		answered <- gateAnswer{status: response.StatusCode, body: read, err: err}
+		answered <- routeAnswer{status: response.StatusCode, body: read, err: err}
 	}()
 	return answered
+}
+
+// heldAfterReads waits until the registration sendHeld sent is held after its Dispatch reads
+// (reached), and fails t if it answered first. Its one bound is the request's own
+// (testwait.Context, 30 s before the test binary's deadline): a registration never held answers
+// that context's end, so the wait never races a second bound that ends at the same moment.
+func heldAfterReads(t *testing.T, reached <-chan struct{}, answered <-chan routeAnswer) {
+	t.Helper()
+	select {
+	case <-reached:
+	case answer := <-answered:
+		if errors.Is(answer.err, context.DeadlineExceeded) {
+			t.Fatalf("the registration was never held after its Dispatch reads before its request's bound (testwait.Context, 30 s before the test binary's deadline) ended: %v", answer.err)
+		}
+		t.Fatalf("the registration answered %d %s before it was held: %v", answer.status, answer.body, answer.err)
+	}
+}
+
+// releasedAnswer waits for the answer of the registration sendHeld sent once the test released
+// it, and returns it. Its one bound is the request's own (testwait.Context, 30 s before the test
+// binary's deadline), so the wait never races a second bound that ends at the same moment.
+func releasedAnswer(t *testing.T, answered <-chan routeAnswer) routeAnswer {
+	t.Helper()
+	answer := <-answered
+	if errors.Is(answer.err, context.DeadlineExceeded) {
+		t.Fatalf("the released registration never answered before its request's bound (testwait.Context, 30 s before the test binary's deadline) ended: %v", answer.err)
+	}
+	return answer
 }
 
 // registerApprovedGate registers artifactID, key's primary document a person approved at version,
@@ -562,40 +605,57 @@ func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownAppro
 		root.Key, parent.Key, root.Key, root.Key, root.Key, ownApproval)
 }
 
-// registrationPause holds the register_gate call of one issue between its Dispatch reads and its
-// fact (overrides.gateRegistrationRead) until the proof releases it.
-type registrationPause struct {
+// callHold holds one call of the daemon's at a seam of its own until the test, which acts on
+// Dispatch meanwhile, releases it: a register_gate call between its Dispatch reads and its fact
+// (overrides.gateRegistrationRead, through hook, keyed by the issue), or a status write of
+// set_status, release_children or rerun_child between the route's reading and its write
+// (overrides.statusWriteRead, through statusWriteHook, keyed by statusWriteKey). It holds the next
+// call of the key armed, and every other call passes at once.
+type callHold struct {
 	mu      sync.Mutex
-	issue   string
+	key     string
 	reached chan struct{}
 	release chan struct{}
 }
 
-// arm holds the next registration of issue: reached closes when it is held, and release lets it go.
-func (p *registrationPause) arm(issue string) (<-chan struct{}, func()) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.issue, p.reached, p.release = issue, make(chan struct{}), make(chan struct{})
-	release := p.release
+// arm holds the next call of key: reached closes once the call is held, and release lets it go.
+// The test's end releases it too, before the daemon stops, so a test that fails while it holds a
+// call leaves no route waiting.
+func (h *callHold) arm(t *testing.T, key string) (<-chan struct{}, func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.key, h.reached, h.release = key, make(chan struct{}), make(chan struct{})
+	release := h.release
 	var once sync.Once
-	return p.reached, func() { once.Do(func() { close(release) }) }
+	let := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(let)
+	return h.reached, let
 }
 
-func (p *registrationPause) hook(ctx context.Context, issue string) {
-	p.mu.Lock()
-	if p.issue == "" || p.issue != issue {
-		p.mu.Unlock()
+// hook holds the call of key when key is armed, until the test releases it or ctx ends.
+func (h *callHold) hook(ctx context.Context, key string) {
+	h.mu.Lock()
+	if h.key == "" || h.key != key {
+		h.mu.Unlock()
 		return
 	}
-	reached, release := p.reached, p.release
-	p.issue = ""
-	p.mu.Unlock()
+	reached, release := h.reached, h.release
+	h.key = ""
+	h.mu.Unlock()
 	close(reached)
 	select {
 	case <-release:
 	case <-ctx.Done():
 	}
 }
+
+// statusWriteHook is hook for the status write of route on issue, keyed by statusWriteKey.
+func (h *callHold) statusWriteHook(ctx context.Context, route, issue string) {
+	h.hook(ctx, statusWriteKey(route, issue))
+}
+
+// statusWriteKey is the key callHold holds the status write of route on issue by.
+func statusWriteKey(route, issue string) string { return route + " " + issue }
 
 // outboxHold holds the outbox rows of one kind of an issue (overrides.holdOutbox) until the proof
 // releases them.
@@ -683,7 +743,7 @@ func insertAtEnd(markdown string) map[string]string {
 //     holds no new message. The person approves that version.
 //  5. P's architect registers P's own gate, open on the person's approval.
 //  6. R's architect registers on P's approved version with a reason. The call is held after its
-//     Dispatch reads (registrationPause): R's step is still unregistered and no fact applied. Its
+//     Dispatch reads (callHold): R's step is still unregistered and no fact applied. Its
 //     gate seed is held as well (outboxHold).
 //  7. Released, the call answers 200 and the step opens before its seed runs: R plans, nobody is
 //     asked, the design-approved notice names P's document and version, one message on R records
@@ -712,8 +772,8 @@ func insertAtEnd(markdown string) map[string]string {
 // (internal/api): the rig runs no pod and no caller of it states a contract below this daemon's
 // own, so no caller here is narrowed.
 func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
-	pause, held := &registrationPause{}, &outboxHold{}
+	t.Parallel()
+	pause, held := &callHold{}, &outboxHold{}
 	r := newPersonHandoverRig(t, 8)
 	r.tune = func(o *overrides) {
 		o.gateRegistrationRead = pause.hook
@@ -768,27 +828,16 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 
 	// 6. R's registration on P's approved version, held after its reads, its gate seed held.
 	held.hold(root.Key, record.OutboxKindGateSeed)
-	reached, release := pause.arm(root.Key)
-	answered := r.gateCallAsync(basisCall(rootGrant(), root, 1, parent.PrimaryArtifactID, approval.Version, reason))
-	select {
-	case <-reached:
-	case answer := <-answered:
-		t.Fatalf("the registration answered %d %s before it was held: %v", answer.status, answer.body, answer.err)
-	case <-time.After(time.Minute):
-		t.Fatal("the registration was never held after its Dispatch reads")
-	}
+	reached, release := pause.arm(t, root.Key)
+	answered := sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(rootGrant(), root, 1, parent.PrimaryArtifactID, approval.Version, reason))
+	heldAfterReads(t, reached, answered)
 	state, body = settled(t, r.d, "answer its state while the registration is held", func(api.State) bool { return true })
 	if step := stepOf(state, root.Key); step.Status != api.GatedStepUnregistered || r.gateFacts(root.Key) != 0 {
 		t.Fatalf("while the registration is held after its reads, %s's spec step = %+v with %d gate facts, want unregistered and none\nstate %s",
 			root.Key, step, r.gateFacts(root.Key), body)
 	}
 	release()
-	var answer gateAnswer
-	select {
-	case answer = <-answered:
-	case <-time.After(time.Minute):
-		t.Fatal("the released registration never answered")
-	}
+	answer := releasedAnswer(t, answered)
 	if answer.err != nil || answer.status != http.StatusOK {
 		t.Fatalf("R's registration on P's approved version %d = %d %s (%v), want 200", approval.Version, answer.status, answer.body, answer.err)
 	}
@@ -941,6 +990,7 @@ func (c basisCases) refused(name string, call map[string]any, status int, code s
 func (c basisCases) opens(name string, call map[string]any, check func(record.DesignGate) bool) record.DesignGate {
 	t := c.r.t
 	t.Helper()
+	startsFirstPhase := c.r.record(c.root.Key).Phase == phase.Admitted
 	if got, failure := c.r.gateCall(call); got != http.StatusOK {
 		t.Fatalf("%s: the registration of %s = %d %+v, want 200", name, c.root.Key, got, failure)
 	}
@@ -949,6 +999,13 @@ func (c basisCases) opens(name string, call map[string]any, check func(record.De
 		t.Fatalf("%s: the spec step of %s = %+v (basis %+v), want it open as the case says", name, c.root.Key, gate, gate.Basis)
 	}
 	t.Logf("%s: opened at version %d (basis %+v)", name, gate.LatestVersion, gate.Basis)
+	if startsFirstPhase {
+		// Registration commits the gate before the rank reader can start the first phase.
+		// A later refusal must be compared with the settled result of this successful call.
+		testwait.Eventually(t, c.root.Key+" to start planning on its basis", func() bool {
+			return c.r.record(c.root.Key).Phase == phase.Planning
+		})
+	}
 	return gate
 }
 
@@ -994,7 +1051,7 @@ func onBasis(issue string, version int, served ...string) func(record.DesignGate
 // version reaches the daemon as an event it drops, and the registration's own read carries that
 // approval, opening the step on it and recording no basis.
 func TestBasisGateRefusals(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
+	t.Parallel()
 	drop := &consumerDrop{}
 	r := newPersonHandoverRig(t, 3)
 	r.tune = func(o *overrides) { o.dropConsumedEvent = drop.drops }
@@ -1010,11 +1067,11 @@ func TestBasisGateRefusals(t *testing.T) {
 
 	// P: labelled by a session and in progress, so the daemon records nothing of it; its primary
 	// document at version 2 marks P1 to P3, P:4, PN and PGONE, and the person approved it. Its
-	// Verification document serves its own P1, and its decisions document marks D1.
+	// Verification document serves its own P1, and its notes document, of no role, marks D1.
 	parent := r.create(asSession, "Coastal navigation program", map[string]any{"labels": []string{"legion"},
 		"spec": requirementsMarkdown("Navigation", "p1", "p2", "p3", "p:4", "pn", "pgone")})
 	r.setStatus(parent.Key, "in_progress")
-	r.writeDocument(parent.Key, "decisions.md", requirementsMarkdown("Decisions", "d1"))
+	r.writeDocument(parent.Key, "notes.md", requirementsMarkdown("Notes", "d1"))
 	parentVerification := r.writeDocument(parent.Key, "verification.md", checksMarkdown(verificationCheck{id: "pk1", serves: []string{specBlock(parent.Key, "p1")}}))
 	r.editDocument(parent.PrimaryArtifactID, insertParagraph("The program keeps its old charts."))
 	pv := r.approve(parent.PrimaryArtifactID).Version
@@ -1072,10 +1129,6 @@ func TestBasisGateRefusals(t *testing.T) {
 	cases.refused("a check block in R's primary document that serves P2", call(), http.StatusConflict, "VIEW_CHECK_OUTSIDE_VERIFICATION",
 		root.Key+"'s primary document", "holds check block ks")
 	rv = r.editDocument(root.PrimaryArtifactID, map[string]string{"op": "delete", "block": "ks"})
-	r.writeDocument(root.Key, "decisions.md", requirementsMarkdown("Decisions", "rd1"))
-	cases.refused("a requirement block in R's decisions document", call(), http.StatusConflict, "VIEW_HOLDS_REQUIREMENT",
-		root.Key+"'s decisions document", "holds requirement block rd1")
-	r.writeDocument(root.Key, "decisions.md", "# Decisions\n\nNone yet.\n")
 	r.writeDocument(root.Key, "verification.md", onlyP2+":::requirement{#rv1}\n**RV1.** The beacon's own requirement.\n:::\n")
 	cases.refused("a requirement block in R's Verification document", call(), http.StatusConflict, "VIEW_HOLDS_REQUIREMENT",
 		root.Key+"'s Verification document", "holds requirement block rv1")
@@ -1105,14 +1158,14 @@ func TestBasisGateRefusals(t *testing.T) {
 	r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{p2}}, verificationCheck{id: "kg", serves: []string{pgone}}))
 	cases.refused("a check that serves a block id P's document does not hold", call(), http.StatusConflict, "VIEW_SERVES_OUTSIDE_BASIS",
 		"check kg", "serves "+pgone)
-	decided := "dispatch://" + parent.Key + "/artifact/decisions-md#b-d1"
-	r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{decided}}))
-	cases.refused("a check that serves a requirement block of P's decisions document", call(), http.StatusConflict, "VIEW_SERVES_OUTSIDE_BASIS",
-		"serves "+decided)
+	noted := "dispatch://" + parent.Key + "/artifact/notes-md#b-d1"
+	r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{noted}}))
+	cases.refused("a check that serves a requirement block of another document of P", call(), http.StatusConflict, "VIEW_SERVES_OUTSIDE_BASIS",
+		"serves "+noted)
 
 	// The checks that open.
 	r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{p2 + "@v1"}}))
-	mark := r.markOpening(root.Key, root.Key, record.AudienceArchitect)
+	mark := r.markOpening(root.Key, root.Key, record.AudienceArchitect, "")
 	cases.opens("a check whose serves names P2 pinned to another version", call(), onBasis(parent.Key, pv, pinned("p2")))
 	// The step closed at R's later versions and this registration opened it again, which moves the
 	// tree's standing gate: R's architect, the one holder of R's tree, is told the opening, by a
@@ -1120,7 +1173,7 @@ func TestBasisGateRefusals(t *testing.T) {
 	// told is written from R's spec row (gateOpenedMessage), which stands open at R's version rv on
 	// version pv of P's document, which the person's approval stands for, with no person's approval
 	// of rv (openOnBasisRow).
-	if row := r.toldRow(root.Key, root.Key, record.AudienceArchitect); !r.openingTold(mark) {
+	if row := r.toldRow(root.Key, root.Key, record.AudienceArchitect, ""); !r.openingTold(mark) {
 		t.Fatalf("the architect of %s was told no opening since the registration: told row %+v, mark %+v, role messages written %d",
 			root.Key, row, mark, outboxWrites(t, r.pool, root.Key, record.OutboxKindRoleMessage))
 	}
@@ -1229,4 +1282,673 @@ func TestBasisGateRefusals(t *testing.T) {
 		GitHubRepo: "acme/widgets", Tree: parent.Key, Project: r.cfg.Project, Title: parent.Key, Phase: phase.Merging, Generation: 1,
 		Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"})
 	cases.refused("P recorded by the daemon in merging", call(), http.StatusConflict, "BASIS_ACCEPTED", "the daemon records "+parent.Key+" in merging")
+}
+
+// crossProjectRigs are two projects' daemons on one scratch Dispatch and one NATS server, each
+// with a database of its own on the test server, as a deployment runs one daemon for each of its
+// projects: legion of LEGION, the root's own project, and other of OTHR, another project. Neither
+// is booted.
+func crossProjectRigs(t *testing.T, admissionCap int) (legion, other *personHandoverRig) {
+	t.Helper()
+	natsURL := testnats.URL(t)
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
+	return newProjectRigOn(t, scratch, natsURL, "LEGION", "acme/widgets", admissionCap),
+		newProjectRigOn(t, scratch, natsURL, "OTHR", "acme/gadgets", admissionCap)
+}
+
+// linkAcross writes child's Dispatch parent as parent, "" for none, straight into the scratch
+// Dispatch's database, as a link across projects stands in a Dispatch that refuses one on every
+// route: so the proof holds the daemon's part on such a Dispatch too. It makes no event, so the
+// daemon of neither project hears of the link. It
+// answers an error rather than failing the test, so a seam the daemon runs on a goroutine of its
+// own can call it.
+func (r *personHandoverRig) linkAcross(ctx context.Context, child, parent string) error {
+	conn, err := pgx.Connect(ctx, r.scratch.database)
+	if err != nil {
+		return fmt.Errorf("open the scratch Dispatch's database: %w", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	var link *string
+	if parent != "" {
+		link = &parent
+	}
+	tag, err := conn.Exec(ctx, `update issues set parent_key = $2 where key = $1`, child, link)
+	if err != nil {
+		return fmt.Errorf("set the parent of %s to %q: %w", child, parent, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("set the parent of %s to %q: %d rows changed, want 1", child, parent, tag.RowsAffected())
+	}
+	return nil
+}
+
+// mustLinkAcross is linkAcross on the test's own goroutine, failing the test on an error.
+func (r *personHandoverRig) mustLinkAcross(child, parent string) {
+	r.t.Helper()
+	if err := r.linkAcross(r.t.Context(), child, parent); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// controllerTick has the daemon apply one controller tick now, through the moments the rig hands
+// its runtime (overrides.controllerTicks), and waits until the daemon has applied it.
+func (r *personHandoverRig) controllerTick(ticks chan<- time.Time) {
+	r.t.Helper()
+	before := controllerTicks(r.t, r.pool)
+	ticks <- time.Now()
+	testwait.Eventually(r.t, "the daemon to apply the controller tick", func() bool {
+		return controllerTicks(r.t, r.pool) > before
+	})
+}
+
+// architectCall sends body to path as an architect's plugin does and answers its status and, for
+// a refusal, the code and the message it names.
+func (r *personHandoverRig) architectCall(path string, body map[string]any) (int, api.Failure) {
+	r.t.Helper()
+	status, answer := r.d.request(http.MethodPost, path, body, false)
+	var failure api.Failure
+	if status != http.StatusOK {
+		if err := json.Unmarshal(answer, &failure); err != nil {
+			r.t.Fatalf("decode the refusal %d %s: %v", status, answer, err)
+		}
+	}
+	return status, failure
+}
+
+// seamAnswer is what a proof's act inside a seam of the daemon came to: the registration it made,
+// or why it could not make it.
+type seamAnswer struct {
+	gate routeAnswer
+	err  error
+}
+
+// seamAct is a proof's act that a seam of the daemon runs once, for the issue it is armed for,
+// on whatever goroutine the seam runs on: a route's or an outbox lane's.
+type seamAct struct {
+	mu     sync.Mutex
+	issue  string
+	act    func() seamAnswer
+	ran    bool
+	answer seamAnswer
+}
+
+// arm sets act to run at the next seam that names issue.
+func (s *seamAct) arm(issue string, act func() seamAnswer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.issue, s.act = issue, act
+}
+
+// run is the seam's call: it runs the armed act once, for its issue, and holds the seam until the
+// act is done.
+func (s *seamAct) run(issue string) {
+	s.mu.Lock()
+	if s.act == nil || s.issue != issue {
+		s.mu.Unlock()
+		return
+	}
+	act := s.act
+	s.act = nil
+	s.mu.Unlock()
+	answer := act()
+	s.mu.Lock()
+	s.ran, s.answer = true, answer
+	s.mu.Unlock()
+}
+
+// result is whether the act has run, and what it came to.
+func (s *seamAct) result() (bool, seamAnswer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ran, s.answer
+}
+
+// statusWriteOf is the Dispatch status write row carries, and false for a row of another kind.
+func statusWriteOf(row record.OutboxRow) (record.StatusWrite, bool) {
+	if row.Kind != record.OutboxKindDispatchStatus {
+		return record.StatusWrite{}, false
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return record.StatusWrite{}, false
+	}
+	write, ok := payload.(record.StatusWrite)
+	return write, ok
+}
+
+// c5's first half (R1 across projects): a registration is refused once another project's daemon
+// accepts the ancestor, at both moments that follow the ancestor's sign_off. OTHR-1 carries legion,
+// marks two requirement blocks, holds the person's approval of its latest spec and stands in
+// accepting in OTHR's daemon, with no child. LEGION-1, labelled and admitted in LEGION's daemon,
+// has a spec that is a view on OTHR-1 and a Verification document whose one check serves OTHR-1's
+// first block, written while LEGION-1 stood under OTHR-1, since Dispatch takes a check's pointer
+// only at a block of an issue above it; LEGION-1 then has no parent, so OTHR-1's retro write meets
+// no open child. OTHR's architect signs OTHR-1 off, and at the subtest's seam of OTHR's daemon the
+// proof puts LEGION-1 under OTHR-1 and LEGION's architect registers LEGION-1's spec step on OTHR-1's
+// approved version: (a) after the sign-off's Dispatch status write and before its fact
+// (afterSignOffStatusWrite), and (b) after the fact and before the outbox's retro row
+// (beforeOutboxStatusWrite). Each asserts that its seam ran, that the registration answers 409
+// BASIS_ACCEPTED, and that LEGION-1's gate records nothing.
+//
+// In (b) OTHR's daemon drops the event of OTHR-1's own retro write: applied before the fact, that
+// event would record the retro Dispatch shows, and the fact would then queue no retro row at all,
+// which is no window but no seam either. Dropped, the fact always queues the row the seam holds.
+func TestRegistrationIsRefusedOnceAnotherProjectsDaemonAcceptsTheAncestor(t *testing.T) {
+	t.Parallel()
+	for _, seam := range []string{"afterSignOffStatusWrite", "beforeOutboxStatusWrite"} {
+		t.Run(seam, func(t *testing.T) {
+			legion, other := crossProjectRigs(t, 2)
+			act, drop := &seamAct{}, &consumerDrop{}
+			switch seam {
+			case "afterSignOffStatusWrite":
+				other.tune = func(o *overrides) {
+					o.afterSignOffStatusWrite = func(_ context.Context, issue string) { act.run(issue) }
+				}
+			case "beforeOutboxStatusWrite":
+				other.tune = func(o *overrides) {
+					o.dropConsumedEvent = drop.drops
+					o.beforeOutboxStatusWrite = func(row record.OutboxRow) {
+						if write, ok := statusWriteOf(row); ok && write.Status == "retro" {
+							act.run(row.Issue)
+						}
+					}
+				}
+			}
+			legion.boot()
+			other.boot()
+
+			// OTHR-1, approved by the person at its latest version, admitted in OTHR's daemon and
+			// standing in accepting there.
+			parent := other.create(asSession, "Quarterly billing overhaul",
+				map[string]any{"labels": []string{"legion"}, "spec": requirementsMarkdown("Billing", "o1", "o2")})
+			approval := other.approve(parent.PrimaryArtifactID)
+			parentGrant := other.admit(parent.Key)
+			other.moveRecord(parent.Key, phase.Accepting)
+
+			// LEGION-1, a view on OTHR-1 whose one check serves OTHR-1's first block, with no
+			// parent.
+			root := legion.create(asSession, "Ledger export rewrite", map[string]any{"labels": []string{"legion"}})
+			rootGrant := legion.admit(root.Key)
+			legion.mustLinkAcross(root.Key, parent.Key)
+			legion.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(parent.Key, "o1")}}))
+			legion.mustLinkAcross(root.Key, "")
+			if shown := legion.issue(root.Key); shown.Parent != nil {
+				t.Fatalf("%s stands under %s in Dispatch, want no parent before the sign-off", root.Key, *shown.Parent)
+			}
+
+			grant := rootGrant()
+			act.arm(parent.Key, func() seamAnswer {
+				ctx, cancel := replyContext(t)
+				defer cancel()
+				if err := legion.linkAcross(ctx, root.Key, parent.Key); err != nil {
+					return seamAnswer{err: err}
+				}
+				return seamAnswer{gate: <-sendHeld(t, legion.d, "/legion/v1/gates/register", basisCall(grant, root, 1, parent.PrimaryArtifactID, approval.Version, basisReasonOf(400)))}
+			})
+			drop.arm(func(fact intake.Fact) bool {
+				issue, ok := fact.(intake.DispatchIssue)
+				return ok && issue.Key == parent.Key && issue.Status == "retro"
+			})
+			status, refusal := other.architectCall("/legion/v1/signoff", map[string]any{"grantId": parentGrant(), "issue": parent.Key})
+			if seam == "afterSignOffStatusWrite" {
+				if ran, _ := act.result(); !ran {
+					t.Fatalf("the sign-off of %s answered %d %+v and the seam %s never ran", parent.Key, status, refusal, seam)
+				}
+			} else {
+				testwait.Eventually(t, "the seam "+seam+" to run for "+parent.Key+"'s retro row", func() bool {
+					ran, _ := act.result()
+					return ran
+				})
+			}
+			_, answer := act.result()
+			if answer.err != nil || answer.gate.err != nil {
+				t.Fatalf("the act in the seam %s failed: %v, %v", seam, answer.err, answer.gate.err)
+			}
+			var failure api.Failure
+			if answer.gate.status != http.StatusOK {
+				if err := json.Unmarshal(answer.gate.body, &failure); err != nil {
+					t.Fatalf("decode the refusal %d %s: %v", answer.gate.status, answer.gate.body, err)
+				}
+			}
+			if answer.gate.status != http.StatusConflict || failure.Code != "BASIS_ACCEPTED" || !strings.Contains(failure.Error, parent.Key) {
+				t.Fatalf("%s's registration on %s at the seam %s = %d %s, want 409 BASIS_ACCEPTED naming %s",
+					root.Key, parent.Key, seam, answer.gate.status, answer.gate.body, parent.Key)
+			}
+			if status != http.StatusOK {
+				t.Fatalf("the sign-off of %s = %d %+v, want 200", parent.Key, status, refusal)
+			}
+			if facts, gates := legion.gateFacts(root.Key), legion.gates(root.Key); facts != 0 || len(gates) != 0 {
+				t.Fatalf("the refused registration left %d gate facts and the gate rows %+v on %s, want none", facts, gates, root.Key)
+			}
+			testwait.Eventually(t, "OTHR's daemon to record "+parent.Key+" in retro", func() bool {
+				return other.record(parent.Key).Phase == phase.Retro
+			})
+			t.Logf("at the seam %s, %s's registration on %s was refused %s: %s", seam, root.Key, parent.Key, failure.Code, failure.Error)
+		})
+	}
+}
+
+// R1 across projects against the daemon's own status repair: a controller tick that runs while a
+// sign-off stands between its Dispatch write and its fact writes nothing over that write. OTHR-1
+// stands in accepting in OTHR's daemon, and LEGION-1 is a view on it, set up as in the test above.
+// OTHR's architect signs OTHR-1 off, and at the seam after the sign-off's retro write and before
+// its fact (afterSignOffStatusWrite) the proof waits for OTHR's record to hold the event of that
+// write, in accepting with Dispatch at retro, which the repair reads as a status to correct to
+// needs_review, and then runs one real controller tick. The tick must queue no status write of
+// OTHR-1 off retro, and Dispatch must keep retro. That is read as a fact, not timed: the tick's
+// writes are rows its own transaction queues, which has committed once the daemon counts the tick
+// applied, and each status row takes the issue's lock, which the sign-off holds here, before it
+// reads or writes Dispatch. Once the sign-off has answered and OTHR's daemon records OTHR-1 in
+// retro, Dispatch must still show retro and LEGION's architect's registration on OTHR-1's approved
+// version must be refused 409 BASIS_ACCEPTED. A retro row of OTHR's outbox is held at its seam
+// (beforeOutboxStatusWrite) until then, so the proof reads Dispatch as the acceptance left it, and
+// not as a later row repaired it.
+func TestARepairTickDuringASignOffWritesNothingOverItsAcceptance(t *testing.T) {
+	t.Parallel()
+	legion, other := crossProjectRigs(t, 2)
+	ticks := make(chan time.Time)
+	written := &seamAct{}
+	retroRows := make(chan struct{})
+	defer close(retroRows)
+	other.tune = func(o *overrides) {
+		o.controllerTicks = ticks
+		o.afterSignOffStatusWrite = func(_ context.Context, issue string) { written.run(issue) }
+		o.beforeOutboxStatusWrite = func(row record.OutboxRow) {
+			if write, ok := statusWriteOf(row); ok && write.Status == "retro" {
+				<-retroRows
+			}
+		}
+	}
+	legion.boot()
+	other.boot()
+
+	parent := other.create(asSession, "Quarterly billing overhaul",
+		map[string]any{"labels": []string{"legion"}, "spec": requirementsMarkdown("Billing", "o1", "o2")})
+	approval := other.approve(parent.PrimaryArtifactID)
+	parentGrant := other.admit(parent.Key)
+	other.moveRecord(parent.Key, phase.Accepting)
+
+	root := legion.create(asSession, "Ledger export rewrite", map[string]any{"labels": []string{"legion"}})
+	rootGrant := legion.admit(root.Key)
+	legion.mustLinkAcross(root.Key, parent.Key)
+	legion.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(parent.Key, "o1")}}))
+	legion.mustLinkAcross(root.Key, "")
+
+	// The act's waits give up where a wait of the test's own does; it reads that moment here, since
+	// testwait.Remaining fails t and so runs on the test's goroutine.
+	giveUp := time.Now().Add(testwait.Remaining(t))
+	// The act runs on the sign-off route's goroutine (afterSignOffStatusWrite), where t.Fatalf
+	// would end that goroutine and not the test (the file's linkAcross rule), so it fails nothing
+	// itself: it answers what went wrong, which the test reports on its own goroutine.
+	written.arm(parent.Key, func() seamAnswer {
+		return seamAnswer{err: repairTickInsideSignOff(other, ticks, parent.Key, giveUp)}
+	})
+	if status, refusal := other.architectCall("/legion/v1/signoff", map[string]any{"grantId": parentGrant(), "issue": parent.Key}); status != http.StatusOK {
+		t.Fatalf("the sign-off of %s = %d %+v, want 200", parent.Key, status, refusal)
+	}
+	ran, inside := written.result()
+	if !ran {
+		t.Fatalf("the seam after %s's retro write never ran", parent.Key)
+	}
+	if inside.err != nil {
+		t.Fatal(inside.err)
+	}
+	testwait.Eventually(t, "OTHR's daemon to record "+parent.Key+" in retro", func() bool {
+		return other.record(parent.Key).Phase == phase.Retro
+	})
+	// Each status row OTHR's outbox runs without a hold has settled: the issue's rows are run in
+	// order on its lane, and the held retro row, if any, is the newest of them.
+	testwait.Eventually(t, "OTHR's outbox to settle every status row of "+parent.Key+" ahead of a held retro row", func() bool {
+		var ahead int
+		if err := other.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'status' <> 'retro'`,
+			parent.Key, string(record.OutboxKindDispatchStatus)).Scan(&ahead); err != nil {
+			t.Fatalf("count the status rows of %s: %v", parent.Key, err)
+		}
+		return ahead == 0
+	})
+	if shown := other.issue(parent.Key).Status; shown != "retro" {
+		t.Errorf("Dispatch shows %s %s while OTHR's daemon records it accepted, in retro", parent.Key, shown)
+	}
+	legion.mustLinkAcross(root.Key, parent.Key)
+	answer := <-sendHeld(t, legion.d, "/legion/v1/gates/register", basisCall(rootGrant(), root, 1, parent.PrimaryArtifactID, approval.Version, basisReasonOf(400)))
+	if answer.err != nil {
+		t.Fatalf("the registration of %s on %s failed: %v", root.Key, parent.Key, answer.err)
+	}
+	var failure api.Failure
+	if answer.status != http.StatusOK {
+		if err := json.Unmarshal(answer.body, &failure); err != nil {
+			t.Fatalf("decode the refusal %d %s: %v", answer.status, answer.body, err)
+		}
+	}
+	if answer.status != http.StatusConflict || failure.Code != "BASIS_ACCEPTED" || !strings.Contains(failure.Error, parent.Key) {
+		t.Fatalf("%s's registration on %s once OTHR's daemon recorded its acceptance = %d %s, want 409 BASIS_ACCEPTED naming %s",
+			root.Key, parent.Key, answer.status, answer.body, parent.Key)
+	}
+	if facts, gates := legion.gateFacts(root.Key), legion.gates(root.Key); facts != 0 || len(gates) != 0 {
+		t.Fatalf("the refused registration left %d gate facts and the gate rows %+v on %s, want none", facts, gates, root.Key)
+	}
+	t.Logf("after a controller tick inside %s's sign-off, %s's registration was refused %s: %s", parent.Key, root.Key, failure.Code, failure.Error)
+}
+
+// repairTickInsideSignOff is TestARepairTickDuringASignOffWritesNothingOverItsAcceptance's act at
+// the seam after key's sign-off wrote retro and before its fact: it waits for r's record of key to
+// hold that write's event while key stands in accepting, runs one controller tick through ticks
+// and waits until the daemon applied it, and answers an error naming what failed where the tick
+// queued a status write of key off retro or Dispatch no longer shows retro. It runs on the route's
+// goroutine, so it fails nothing itself: each of its two waits gives up at giveUp, the moment a
+// wait of the test's own gives up, which the test read on its own goroutine. Its reads run under
+// replyContext, which ends after giveUp, so the question each wait asks once more as it gives up
+// is still answered, and the wait answers its own error.
+func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key string, giveUp time.Time) error {
+	ctx, cancel := replyContext(r.t)
+	defer cancel()
+	var readErr error
+	held := testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
+		var shown *record.Issue
+		readErr = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			shown, err = record.NewStore().Issue(ctx, tx, key)
+			return err
+		})
+		return readErr == nil && shown != nil && shown.Phase == phase.Accepting && shown.DispatchStatus == "retro"
+	})
+	if !held {
+		return fmt.Errorf("OTHR's record of %s never held its sign-off's retro write while it stood in accepting (last read error: %v)", key, readErr)
+	}
+	var before int64
+	if err := r.pool.QueryRow(ctx, `select coalesce(max(id), 0) from outbox`).Scan(&before); err != nil {
+		return fmt.Errorf("read OTHR's last outbox row before the tick: %w", err)
+	}
+	ticked := func() (int, error) {
+		var n int
+		err := r.pool.QueryRow(ctx, `select count(*) from processed_events where source = 'controller'`).Scan(&n)
+		return n, err
+	}
+	applied, err := ticked()
+	if err != nil {
+		return fmt.Errorf("count the controller ticks before the tick: %w", err)
+	}
+	select {
+	case ticks <- time.Now():
+	case <-ctx.Done():
+		return fmt.Errorf("hand OTHR's daemon the controller tick: %w", ctx.Err())
+	}
+	if !testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
+		now, err := ticked()
+		readErr = err
+		return err == nil && now > applied
+	}) {
+		return fmt.Errorf("OTHR's daemon never applied the controller tick (last read error: %v)", readErr)
+	}
+	var over int
+	if err := r.pool.QueryRow(ctx, `select count(*) from outbox where id > $1 and issue = $2 and kind = $3 and payload->>'status' <> 'retro'`,
+		before, key, string(record.OutboxKindDispatchStatus)).Scan(&over); err != nil {
+		return fmt.Errorf("count the status rows of %s the tick queued: %w", key, err)
+	}
+	if over != 0 {
+		return fmt.Errorf("the controller tick queued %d status writes of %s off its sign-off's retro before the sign-off's fact", over, key)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.baseURL+"/api/v1/issues/"+key, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("X-Dispatch-User", "smoke")
+	response, err := scratchDispatchClient.Do(request)
+	if err != nil {
+		return fmt.Errorf("read %s from Dispatch after the tick: %w", key, err)
+	}
+	defer response.Body.Close()
+	var shown scratchIssue
+	if err := json.NewDecoder(response.Body).Decode(&shown); err != nil || response.StatusCode != http.StatusOK {
+		return fmt.Errorf("read %s from Dispatch after the tick = %s: %v", key, response.Status, err)
+	}
+	if shown.Status != "retro" {
+		return fmt.Errorf("Dispatch shows %s %s after the controller tick and before the sign-off's fact, want its sign-off's retro", key, shown.Status)
+	}
+	return nil
+}
+
+// c5's second half (R1 across projects): sign_off and close_root refuse an open child of another
+// project filed after the last controller tick, naming it, and each takes the issue once that
+// child is in icebox: the sign-off moves it to retro, and the close writes it done and lingers
+// its tree. LEGION-1 stands in accepting after a tick, Dispatch showing needs_review; OTHR-1, in
+// triage, is then put under it and no tick runs. LEGION-2 stands at admitted, and OTHR-2, in
+// triage, is put under it after the tick. Only LEGION's daemon runs: OTHR is a project of the same
+// Dispatch whose daemon this proof needs no part of. The close is taken over the iceboxed child
+// with Dispatch's parent status rule off (DISPATCH_PARENT_STATUS_RULE), as the scratch Dispatch
+// runs it. With that rule on, Dispatch refuses a done over any child that is not done, an
+// iceboxed one included (PARENT_STATUS_CONFLICT), and close_root answers SIGNOFF_CHILD_OPEN
+// naming that child, which TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt
+// (internal/api) holds.
+func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *testing.T) {
+	t.Parallel()
+	ticks := make(chan time.Time)
+	natsURL := testnats.URL(t)
+	r := newProjectRigOn(t, startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), natsURL, "LEGION", "acme/widgets", 2)
+	r.tune = func(o *overrides) { o.controllerTicks = ticks }
+	r.boot()
+	scratchProject(t, r.baseURL, "OTHR", "acme/gadgets")
+	labelled := map[string]any{"labels": []string{"legion"}}
+	inOther := func(title string) scratchIssue {
+		return r.create(asSession, title, map[string]any{"project": "OTHR"})
+	}
+
+	accepting := r.create(asSession, "Ledger export rewrite", labelled)
+	acceptingGrant := r.admit(accepting.Key)
+	r.setStatus(accepting.Key, "needs_review")
+	r.moveRecord(accepting.Key, phase.Accepting)
+	admitted := r.create(asSession, "Harbor crane scheduler", labelled)
+	admittedGrant := r.admit(admitted.Key)
+	r.controllerTick(ticks)
+	if standing := r.record(accepting.Key).Phase; standing != phase.Accepting {
+		t.Fatalf("%s stands at %s after the tick, want accepting", accepting.Key, standing)
+	}
+
+	// OTHR-1 filed under the issue in accepting after the tick; no tick runs.
+	filed := inOther("Tidal gauge calibration")
+	r.mustLinkAcross(filed.Key, accepting.Key)
+	status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key})
+	if status != http.StatusConflict || refusal.Code != "SIGNOFF_CHILD_OPEN" || !strings.Contains(refusal.Error, filed.Key) {
+		t.Fatalf("the sign-off of %s with %s open under it = %d %+v, want 409 SIGNOFF_CHILD_OPEN naming %s", accepting.Key, filed.Key, status, refusal, filed.Key)
+	}
+	if standing := r.record(accepting.Key).Phase; standing != phase.Accepting {
+		t.Fatalf("%s stands at %s after its refused sign-off, want accepting", accepting.Key, standing)
+	}
+	if shown := r.issue(accepting.Key).Status; shown != "needs_review" {
+		t.Fatalf("Dispatch shows %s %s after its refused sign-off, want needs_review", accepting.Key, shown)
+	}
+	t.Logf("the sign-off of %s was refused: %s", accepting.Key, refusal.Error)
+
+	// OTHR-1 in icebox: the sign-off takes the issue.
+	r.setStatus(filed.Key, "icebox")
+	if status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key}); status != http.StatusOK {
+		t.Fatalf("the sign-off of %s with %s in icebox = %d %+v, want 200", accepting.Key, filed.Key, status, refusal)
+	}
+	testwait.Eventually(t, "the daemon to record "+accepting.Key+" in retro", func() bool {
+		return r.record(accepting.Key).Phase == phase.Retro
+	})
+	if shown := r.issue(accepting.Key).Status; shown != "retro" {
+		t.Fatalf("Dispatch shows %s %s after its sign-off, want retro", accepting.Key, shown)
+	}
+
+	// OTHR-2 filed under the admitted root after the tick.
+	under := inOther("Buoy maintenance roster")
+	r.mustLinkAcross(under.Key, admitted.Key)
+	status, refusal = r.architectCall("/legion/v1/roots/close", map[string]any{"grantId": admittedGrant(), "issue": admitted.Key,
+		"reason": "The human decided no change is needed."})
+	if status != http.StatusConflict || refusal.Code != "SIGNOFF_CHILD_OPEN" || !strings.Contains(refusal.Error, under.Key) {
+		t.Fatalf("the close of %s with %s open under it = %d %+v, want 409 SIGNOFF_CHILD_OPEN naming %s", admitted.Key, under.Key, status, refusal, under.Key)
+	}
+	if standing := r.record(admitted.Key).Phase; standing != phase.Admitted {
+		t.Fatalf("%s stands at %s after its refused close, want admitted", admitted.Key, standing)
+	}
+	if shown := r.issue(admitted.Key).Status; shown != "in_progress" {
+		t.Fatalf("Dispatch shows %s %s after its refused close, want in_progress", admitted.Key, shown)
+	}
+	t.Logf("the close of %s was refused: %s", admitted.Key, refusal.Error)
+
+	// OTHR-2 in icebox: the close takes the issue, and the daemon parks it in done and lingers its
+	// tree.
+	r.setStatus(under.Key, "icebox")
+	if status, refusal := r.architectCall("/legion/v1/roots/close", map[string]any{"grantId": admittedGrant(), "issue": admitted.Key,
+		"reason": "The human decided no change is needed."}); status != http.StatusOK {
+		t.Fatalf("the close of %s with %s in icebox = %d %+v, want 200", admitted.Key, under.Key, status, refusal)
+	}
+	testwait.Eventually(t, "the daemon to record "+admitted.Key+" done, parked in done and lingering", func() bool {
+		closed := r.record(admitted.Key)
+		return closed.Status == record.DoneStatus && closed.Phase == phase.Done && closed.Lingers()
+	})
+	if shown := r.issue(admitted.Key).Status; shown != "done" {
+		t.Fatalf("Dispatch shows %s %s after its close, want done", admitted.Key, shown)
+	}
+	t.Logf("the close of %s was taken with %s in icebox", admitted.Key, under.Key)
+}
+
+// The real daemon over a real Dispatch: a person closes an issue in accepting, and parks an
+// admitted root in icebox, and the daemon's consumer has not applied either event (it drops each,
+// so the record still holds what it held). The architect's sign_off and close_root then find, in
+// Dispatch, a status past the newest event the record took, which is no status the daemon holds
+// or last saw: each answers 409 ISSUE_CHANGED naming it and writes nothing. Written over, the
+// person's done would be reopened as retro, and the close's event, once applied, would take the
+// record out of the workflow while Dispatch kept the retro.
+func TestAnAcceptanceWritesNothingOverAPersonsMoveTheConsumerHasNotApplied(t *testing.T) {
+	t.Parallel()
+	drop := &consumerDrop{}
+	natsURL := testnats.URL(t)
+	r := newProjectRigOn(t, startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), natsURL, "LEGION", "acme/widgets", 2)
+	r.tune = func(o *overrides) { o.dropConsumedEvent = drop.drops }
+	r.boot()
+	labelled := map[string]any{"labels": []string{"legion"}}
+	moved := func(key, status string) {
+		t.Helper()
+		before := drop.count()
+		drop.arm(func(fact intake.Fact) bool {
+			issue, ok := fact.(intake.DispatchIssue)
+			return ok && issue.Key == key && issue.Status == status
+		})
+		r.setStatus(key, status)
+		testwait.Eventually(t, "the consumer to drop the person's "+status+" of "+key, func() bool { return drop.count() > before })
+	}
+
+	accepting := r.create(asSession, "Ledger export rewrite", labelled)
+	acceptingGrant := r.admit(accepting.Key)
+	r.setStatus(accepting.Key, "needs_review")
+	r.moveRecord(accepting.Key, phase.Accepting)
+	moved(accepting.Key, "done")
+	status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key})
+	if status != http.StatusConflict || refusal.Code != "ISSUE_CHANGED" || !strings.Contains(refusal.Error, accepting.Key+" done") {
+		t.Fatalf("the sign-off of %s over the person's close = %d %+v, want 409 ISSUE_CHANGED naming the done", accepting.Key, status, refusal)
+	}
+	if shown := r.issue(accepting.Key).Status; shown != "done" {
+		t.Fatalf("Dispatch shows %s %s after the sign-off, want the person's done", accepting.Key, shown)
+	}
+	if standing := r.record(accepting.Key).Phase; standing != phase.Accepting {
+		t.Fatalf("%s stands at %s after its refused sign-off, want accepting", accepting.Key, standing)
+	}
+	t.Logf("the sign-off of %s was refused: %s", accepting.Key, refusal.Error)
+
+	admitted := r.create(asSession, "Harbor crane scheduler", labelled)
+	admittedGrant := r.admit(admitted.Key)
+	r.dispatchRowsDone(admitted.Key)
+	r.quiet(admitted.Key)
+	moved(admitted.Key, "icebox")
+	status, refusal = r.architectCall("/legion/v1/roots/close", map[string]any{"grantId": admittedGrant(), "issue": admitted.Key,
+		"reason": "The human decided no change is needed."})
+	if status != http.StatusConflict || refusal.Code != "ISSUE_CHANGED" || !strings.Contains(refusal.Error, admitted.Key+" icebox") {
+		t.Fatalf("the close of %s over the person's icebox = %d %+v, want 409 ISSUE_CHANGED naming the icebox", admitted.Key, status, refusal)
+	}
+	if shown := r.issue(admitted.Key).Status; shown != "icebox" {
+		t.Fatalf("Dispatch shows %s %s after the close, want the person's icebox", admitted.Key, shown)
+	}
+	t.Logf("the close of %s was refused: %s", admitted.Key, refusal.Error)
+}
+
+// c4's basis half (R1 across projects): a step waiting on the open approval request of an
+// ancestor of another project opens at the controller tick after the person approves, and a
+// changes request on that version reaches the root's own architect at the next tick while the
+// step stays open. OTHR-1 carries legion, marks two requirement blocks, and its approval request
+// is open on the person; LEGION-1, labelled, admitted and a view under OTHR-1, registers its spec
+// step on OTHR-1's requested version, and the step is pending. LEGION's daemon drops every event of
+// OTHR-1, so neither the person's approval nor their changes request moves anything until a tick
+// reads OTHR-1 again. Nothing of it is keyed by OTHR-1 in LEGION's outbox: OTHR's daemon runs
+// OTHR-1's tree. That half can fail only where the daemon records OTHR-1, which this rig's daemon
+// never does; TestAGateSeedTellsNoArchitectOfAnotherProject holds the case where it does.
+func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {
+	t.Parallel()
+	ticks := make(chan time.Time)
+	natsURL := testnats.URL(t)
+	r := newProjectRigOn(t, startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), natsURL, "LEGION", "acme/widgets", 2)
+	r.tune = func(o *overrides) { o.controllerTicks = ticks }
+	r.boot()
+	scratchProject(t, r.baseURL, "OTHR", "acme/gadgets")
+
+	// OTHR-1, its approval request open on the person, and LEGION-1 a view under it, pending on
+	// that request.
+	ancestor := r.create(asSession, "Quarterly billing overhaul",
+		map[string]any{"project": "OTHR", "labels": []string{"legion"}, "spec": requirementsMarkdown("Billing", "o1", "o2")})
+	ask := r.requestApproval(ancestor.PrimaryArtifactID, "The billing overhaul is ready for review.")
+	root := r.create(asSession, "Ledger export rewrite", map[string]any{"labels": []string{"legion"}})
+	grant := r.admit(root.Key)
+	r.mustLinkAcross(root.Key, ancestor.Key)
+	r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(ancestor.Key, "o1")}}))
+	r.registerBasis(grant(), root, 1, ancestor, 1, basisReasonOf(400))
+	settled(t, r.d, root.Key+" to wait on "+ask, func(s api.State) bool {
+		step := stepOf(s, root.Key)
+		return step.Status == api.GatedStepPendingOnBasis && step.Basis != nil && step.Basis.Issue == ancestor.Key && step.Basis.AskID == ask
+	})
+
+	// The person approves OTHR-1. A later event of LEGION-1, applied, follows the approval's own
+	// events, which the daemon dropped; no tick has run, and the step still waits.
+	ticked := controllerTicks(t, r.pool)
+	approval := r.approve(ancestor.PrimaryArtifactID)
+	r.patch(root.Key, asSession, map[string]any{"title": "Ledger export rewrite, phase one"})
+	r.quiet(root.Key)
+	if step := stepOf(r.d.state(), root.Key); step.Status != api.GatedStepPendingOnBasis || controllerTicks(t, r.pool) != ticked {
+		t.Fatalf("after the person's approval of %s and before a tick, the spec step of %s = %+v (ticks %d, were %d), want it pending",
+			ancestor.Key, root.Key, step, controllerTicks(t, r.pool), ticked)
+	}
+
+	// One tick: the step opens on the approval, and the message on LEGION-1 names OTHR-1.
+	r.controllerTick(ticks)
+	settled(t, r.d, "open the spec step of "+root.Key+" on "+ancestor.Key+"'s approval at the tick", func(s api.State) bool {
+		step := stepOf(s, root.Key)
+		return step.Status == api.GatedStepOpenOnBasis && step.Basis != nil && step.Basis.Issue == ancestor.Key && step.Basis.Version == approval.Version
+	})
+	if message := r.oneBasisMessage(root.Key); !strings.Contains(message, "- The ancestor is "+ancestor.Key+".") {
+		t.Fatalf("the gate-opened message on %s does not name %s:\n%s", root.Key, ancestor.Key, message)
+	}
+	t.Logf("%s's step opened at the tick on %s's approval of version %d", root.Key, ancestor.Key, approval.Version)
+
+	// A changes request on that version reaches LEGION-1's architect at the next tick, and the step
+	// stays open.
+	r.dispatchRowsDone(root.Key)
+	r.requestChanges(ancestor.PrimaryArtifactID, "Name the rollback path.")
+	r.patch(root.Key, asSession, map[string]any{"title": "Ledger export rewrite, phase two"})
+	r.quiet(root.Key)
+	if told := r.notices(root.Key, "basis-changes-requested"); len(told) != 0 {
+		t.Fatalf("%s's architect was told %+v before a tick read the changes request, want nothing", root.Key, told)
+	}
+	r.controllerTick(ticks)
+	testwait.Eventually(t, "the changes request on "+ancestor.Key+" to reach the architect of "+root.Key, func() bool {
+		return len(r.notices(root.Key, "basis-changes-requested")) > 0
+	})
+	told := r.notices(root.Key, "basis-changes-requested")
+	if len(told) != 1 || told[0].Ref != "dispatch://"+ancestor.Key+"/spec" || told[0].Version != approval.Version ||
+		!strings.Contains(told[0].Reason, `"Name the rollback path."`) || !strings.Contains(told[0].Reason, "The step stays open.") {
+		t.Fatalf("the basis-changes-requested notices to %s's architect = %+v, want one naming %s's version %d and the reason", root.Key, told, ancestor.Key, approval.Version)
+	}
+	r.dispatchRowsDone(root.Key)
+	if step := stepOf(r.d.state(), root.Key); step.Status != api.GatedStepOpenOnBasis {
+		t.Fatalf("the spec step of %s after the changes request = %+v, want it still open on %s's approval", root.Key, step, ancestor.Key)
+	}
+	var keyed int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1`, ancestor.Key).Scan(&keyed); err != nil || keyed != 0 {
+		t.Fatalf("outbox rows keyed by %s = %d, %v; want none", ancestor.Key, keyed, err)
+	}
+	for _, line := range loggedLines(t, r.logs.String(), `"issue":"`+ancestor.Key+`"`) {
+		if _, outboxRow := line["row"]; outboxRow {
+			t.Fatalf("the outbox ran a row keyed by %s: %v", ancestor.Key, line)
+		}
+	}
+	t.Logf("the changes request on %s reached %s's architect at the next tick and nothing was keyed by %s: %s", ancestor.Key, root.Key, ancestor.Key, told[0].Reason)
 }

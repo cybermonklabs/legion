@@ -106,7 +106,8 @@ func newScratchCIRig(t *testing.T, withApp bool) *scratchCIRig {
 	r := &scratchCIRig{t: t, natsURL: testnats.URL(t), github: githubtest.ServeChecks(t), logs: &syncBuffer{}}
 	options := scratchDispatchOptions{natsURL: r.natsURL}
 	if withApp {
-		options.github = r.github
+		options.github = r.github.URL
+		options.env = []string{"DISPATCH_APP_CLIENT_ID=" + r.github.App.ClientID, "DISPATCH_APP_PEM_B64=" + r.github.App.Key}
 	}
 	r.dispatch = startScratchDispatchOn(t, options)
 	var err error

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // versionReadStatements are the statements a text read of a document takes its version from, the
@@ -73,12 +74,14 @@ func (h *splitReadHook) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuery
 
 // documentTextRead is one of the reads of a document's text that answer its version: the
 // /api/v1 text reads and the /api/v2 document reads with include=text, each with and without
-// the blocks.
+// the blocks, and the two without the blocks as a reader of asks reads them, under
+// `Dispatch-Asks: 1` (asks), which serves no server-owned attribute on any ask block.
 type documentTextRead struct {
 	name   string
 	path   string
 	v2     bool
 	blocks bool
+	asks   bool
 }
 
 var documentTextReads = []documentTextRead{
@@ -86,6 +89,8 @@ var documentTextReads = []documentTextRead{
 	{name: "v1_text", path: "/api/v1/artifacts/%s/text"},
 	{name: "v2_include_text_and_blocks", path: "/api/v2/artifacts/%s?include=text,blocks", v2: true, blocks: true},
 	{name: "v2_include_text", path: "/api/v2/artifacts/%s?include=text", v2: true},
+	{name: "v1_text_reading_asks", path: "/api/v1/artifacts/%s/text", asks: true},
+	{name: "v2_include_text_reading_asks", path: "/api/v2/artifacts/%s?include=text", v2: true, asks: true},
 }
 
 // documentTextAnswer is what every documentTextRead answers of the text. Unsettled is a pointer
@@ -116,7 +121,7 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 	documents := docs.New(docs.Deps{
 		Store: database, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
 	})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
@@ -130,7 +135,7 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 	if response := dispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "READ", "name": "Read project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -190,7 +195,7 @@ func (f *oneVersionReadFixture) document(t *testing.T, spec readDocumentSpec) te
 	}
 	if spec.inItsRoom {
 		peer := connectBrowserPeer(t, f.documents, document.artifactID)
-		t.Cleanup(peer.close)
+		testcleanup.Add(t, peer.close)
 		if !slices.Contains(f.documents.ResidentRooms(), document.artifactID) {
 			t.Fatal("the browser is connected and this process holds no room of the document")
 		}
@@ -255,9 +260,9 @@ func (f *oneVersionReadFixture) answerBetweenTheReads(t *testing.T, document tex
 
 func (f *oneVersionReadFixture) read(t *testing.T, read documentTextRead, artifactID string) documentTextAnswer {
 	t.Helper()
-	response := dispatchRequest(t, f.handler, http.MethodGet, fmt.Sprintf(read.path, artifactID), nil, "alice")
+	response := textRead(t, f.handler, fmt.Sprintf(read.path, artifactID), read.asks)
 	if response.Code != http.StatusOK {
-		t.Fatalf("read the document's text: status=%d body=%s", response.Code, response.Body.String())
+		t.Fatalf("read the document's text (Dispatch-Asks %t): status=%d body=%s", read.asks, response.Code, response.Body.String())
 	}
 	answer := decodeBody[documentTextAnswer](t, response)
 	if read.blocks != (answer.Blocks != nil) {
@@ -454,6 +459,11 @@ func (f *oneVersionReadFixture) requireTheReviewRecordsTheTextRead(t *testing.T,
 // document's token and not its markdown, and is answered with that version and unsettled false.
 // A room read held between a write's commit and its publish reads a tree that lacks the write
 // while the store already holds the write's version, and names the version of the text it read.
+// A read of a document whose ask was answered before it names the version the answer wrote,
+// settled; a reader of asks (Dispatch-Asks: 1) is served that document's markdown with none of
+// the server-owned attributes, which no version stores, and names the same version as the read
+// without the header, since a version stores the kept form, by which the read names it
+// (documentText's versionOfText of docs.AskedText.Kept).
 func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 	t.Parallel()
 	f := newOneVersionReadFixture(t)
@@ -487,6 +497,35 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 						answer := f.readWithAWriteBetween(t, read, document.artifactID, f.answerBetweenTheReads(t, document))
 						f.requireTheVersionOfItsText(t, read, document.artifactID, answer, readWant{})
 					})
+					t.Run("an_ask_answered_before_the_read", func(t *testing.T) {
+						document := f.document(t, readDocumentSpec{inItsRoom: place.inItsRoom, ask: true})
+						answered := f.newestVersion(t, document.artifactID) + 1
+						if response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+document.askID+"/answer", map[string]any{
+							"selected": []string{"REST"},
+						}, "bob"); response.Code != http.StatusOK {
+							t.Fatalf("bob's answer: status=%d body=%s", response.Code, response.Body.String())
+						}
+						settledVersion(t, f.handler, f.documents, document.artifactID, answered)
+						kept := read
+						kept.asks = false
+						plain := f.read(t, kept, document.artifactID)
+						answer := plain
+						if read.asks {
+							answer = f.read(t, read, document.artifactID)
+							if answer.Markdown == plain.Markdown {
+								t.Fatalf("the read answers the same markdown with Dispatch-Asks: 1 and without it, so the version it names proves nothing: %q", answer.Markdown)
+							}
+						}
+						said := "absent"
+						if answer.Unsettled != nil {
+							said = strconv.FormatBool(*answer.Unsettled)
+						}
+						if answer.Unsettled == nil || *answer.Unsettled || *answer.Version != *plain.Version || *answer.Version != answered {
+							t.Errorf("(Dispatch-Asks %t) the read names version %d, unsettled %s, and without Dispatch-Asks version %d; want both version %d, the version the answer wrote, settled",
+								read.asks, *answer.Version, said, *plain.Version, answered)
+						}
+						f.requireTheVersionOfItsText(t, kept, document.artifactID, plain, readWant{taken: true})
+					})
 					t.Run("a_comment_anchored_after_the_version", func(t *testing.T) {
 						document := f.document(t, readDocumentSpec{inItsRoom: place.inItsRoom})
 						version := f.newestVersion(t, document.artifactID)
@@ -516,7 +555,7 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 			t.Run("room/edits_no_version_holds", func(t *testing.T) {
 				document := f.document(t, readDocumentSpec{})
 				peer := connectBrowserPeer(t, f.documents, document.artifactID)
-				t.Cleanup(peer.close)
+				testcleanup.Add(t, peer.close)
 				peer.appendParagraph(t, "typed line\n")
 				peer.barrier(t)
 				answer := f.read(t, read, document.artifactID)
@@ -531,7 +570,7 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 				if err := f.documents.ArmLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil {
 					t.Fatalf("arm the pause after the commit: %v", err)
 				}
-				t.Cleanup(func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
+				testcleanup.Add(t, func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
 				edited := make(chan *httptest.ResponseRecorder, 1)
 				go func() { edited <- f.edit(artifactID) }()
 				parked, cancel := context.WithTimeout(context.Background(), 10*time.Second)

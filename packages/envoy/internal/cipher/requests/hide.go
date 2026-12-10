@@ -103,8 +103,8 @@ type rowFactsRead struct {
 
 func (r *rowFactsRead) dest() []any {
 	f := &r.facts
-	return []any{&f.kind, &f.approver, &f.holder.ID, &f.reason, &f.names, &r.asked.Kind, &r.asked.Operator, &r.asked.Subject, &r.asked.Projects,
-		&f.holder.Kind, &f.holder.Operator, &f.holder.Subject, &f.holder.Projects, &f.holder.Service}
+	return slices.Concat([]any{&f.kind, &f.approver, &f.holder.ID, &f.reason, &f.names},
+		r.asked.credentialDest(), f.holder.credentialDest(), []any{&f.holder.Service})
 }
 
 func (r *rowFactsRead) done(m *Machine) rowFacts {
@@ -222,7 +222,9 @@ func (m *Machine) hideUnseenRow(ctx context.Context, login string, facts rowFact
 // person of such a pod ends its grants only as anyone else may. It reads the grant as
 // GrantsForApprover lists it (grantKey), so such a person revokes exactly the grants their own
 // list may show them. It answers the grant as it judged it (grantJudged), which RevokeByApprover's
-// transaction compares with its own read.
+// transaction compares with its own read. The rule's reads of Dispatch end revokeReadReserve
+// before the request's deadline (projectaccess.ReadContext), so a read Dispatch does not answer is
+// decided by the answer the broker kept and leaves the revoke its time.
 func (m *Machine) hideUnseenGrant(ctx context.Context, grantID, login string) (grantJudged, error) {
 	facts, err := m.readRowFacts(ctx, grantKey, grantID)
 	if err != nil {
@@ -233,7 +235,9 @@ func (m *Machine) hideUnseenGrant(ctx context.Context, grantID, login string) (g
 	if named, _ := namedOnGrant(login, facts.approver, operator); named {
 		return judged, nil
 	}
-	_, err = m.hideUnseenRow(ctx, login, facts)
+	read, cancel := projectaccess.ReadContext(ctx, 0, revokeReadReserve)
+	_, err = m.hideUnseenRow(read, login, facts)
+	cancel()
 	return judged, err
 }
 
@@ -291,6 +295,21 @@ func (m *Machine) hideGrantFromSession(ctx context.Context, grantID, enrollmentI
 	return m.hideFromSession(ctx, enrollmentID, facts)
 }
 
+// sessionRuleReserve is what the session rule (hideFromSession) keeps of its request's bound after
+// its reads of Dispatch: they end that long before the request's deadline
+// (projectaccess.ReadContext), with no limit of their own, so a session whose context has no
+// deadline gets no limit here, only the client's own. A read it ends is one Dispatch did not
+// answer, decided by the answer the broker kept for the person and the project, as during an outage
+// (maySee's projectaccess.OrKept). Under a release's bound, wire.ReleaseDeadline (25 seconds), the
+// reads end by 22 seconds, so while Dispatch takes the calls and answers none the rule's question
+// for the session's person reads its kept answers by 23 seconds (projectaccess's keptReadTimeout, 1
+// second); its question for nobody, whose context has then ended, answers at once and reads its
+// kept answers by 24; and the route has the last second for its own reads, first the release's
+// owner check (checkRelease), which answers a session that does not hold the grant ErrNotYours (403
+// NOT_YOURS) where a read on an ended context would fail. The kept reads take milliseconds while
+// the database answers, which leaves the route nearly all of the reserve.
+const sessionRuleReserve = 3 * time.Second
+
 // hideFromSession is pgx.ErrNoRows when the row facts describe touches a private project the
 // session enrollmentID cannot see, ErrProjectAccessUnavailable when Dispatch could not say, and nil
 // otherwise. A row touches the project each of its names is tagged with, each project its
@@ -301,15 +320,18 @@ func (m *Machine) hideGrantFromSession(ctx context.Context, grantID, enrollmentI
 // credential acts for, asked as a release asks it (projectFacts): a private project's secret goes
 // only to a credential that names it, and a row of one only to such a credential's session. A
 // session whose credential names no private project sees none. The answers it rests on are held to
-// atDecision's bound together.
+// atDecision's bound together, and its reads of Dispatch end sessionRuleReserve before the
+// request's deadline (projectaccess.ReadContext).
 func (m *Machine) hideFromSession(ctx context.Context, enrollmentID string, facts rowFacts) error {
 	var caller enrollmentRow
-	if err := m.Store.Pool.QueryRow(ctx, `select kind, operator, subject, coalesce(projects, '{}') from enrollments where id=$1`, enrollmentID).
-		Scan(&caller.Kind, &caller.Operator, &caller.Subject, &caller.Projects); err != nil {
+	if err := m.Store.Pool.QueryRow(ctx, `select kind, operator, subject, issuer, coalesce(projects, '{}') from enrollments where id=$1`, enrollmentID).
+		Scan(caller.credentialDest()...); err != nil {
 		return err
 	}
 	person, named := m.credentialProjects(caller)
-	may, err := atDecision(ctx, m.Projects, func(ctx context.Context, _ bool) (bool, time.Time, error) {
+	read, cancel := projectaccess.ReadContext(ctx, 0, sessionRuleReserve)
+	defer cancel()
+	may, err := atDecision(read, m.Projects, func(ctx context.Context, _ bool) (bool, time.Time, error) {
 		tagged, asked, err := m.secretProjects(ctx, facts.names)
 		if err != nil {
 			return false, time.Time{}, err

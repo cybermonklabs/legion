@@ -16,11 +16,9 @@ import (
 // troubleshootingExtract is the copy of the troubleshooting page's refusal table committed beside
 // this package: the heading of docs/site/src/content/docs/legion/troubleshooting.md's section on a
 // daemon that will not start, and the table under it, in the page's own bytes. The rows are read
-// there and never in the page itself: a test that reads the page puts the page in this job's
-// filter - a declared read applies to every compiled source file of a run - and a documentation
-// edit would then start the whole daemon Go lane. What holds the copy to the page is
-// internal/textcheck's TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable, in the job
-// whose subject is a file's words (INFRA-1413); the copy's header says the rest.
+// there and never in the page itself. internal/textcheck's
+// TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable holds the copy to the page;
+// the copy's header says the rest.
 const troubleshootingExtract = "troubleshooting_refusals_extract.txt"
 
 // daemonWillNotStart is the heading of the refusal table every row below is taken from.
@@ -94,7 +92,7 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	"omp_invocation is not used when runtime is kubernetes: …": func(t *testing.T) string {
 		return refusalFile{kubernetes: true, top: "omp_invocation: omp\n"}.refuse(t)
 	},
-	"worker_backends.architect is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: …": func(t *testing.T) string {
+	"worker_backends.architect is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger and each role of the deployment: …": func(t *testing.T) string {
 		return refusalFile{top: "worker_backends: {architect: claude}\n"}.refuse(t)
 	},
 	"worker_backends runs a role on claude, and boot is missing …": func(t *testing.T) string {
@@ -244,11 +242,13 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	},
 }
 
-// refusalsNoFixtureDrives is every row of that table no fixture can drive, and why. Neither is a
+// refusalsNoFixtureDrives is every row of that table no fixture can drive, and why. None is a
 // refusal the configuration's own read makes, which is all `legion config check` runs.
 var refusalsNoFixtureDrives = map[string]string{
 	"<PROJECT> is already running (pid <n>)": "`legion start` itself prints it, from this machine's registry of running daemons, " +
 		"after the configuration is read: a fixture would have to register a daemon, and `legion config check`, which claims no team, never reads the registry",
+	"project <PROJECT> is held by another live daemon on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>": "`legion start` prints it " +
+		"once its boot opened the store and another live daemon holds the project on that database: `legion config check` opens no store",
 	`capability <name> is open: <detail>; to record a decision, add to legion.yaml: capabilities.decided.<name>: "<reason>"`: "the row marks it a report rather than a refusal: " +
 		"the check prints it after the Config OK line and exits 0, so no fixture makes it the message a refusal carries",
 }
@@ -393,7 +393,7 @@ func troubleshootingRows(t *testing.T) []string {
 		}
 		says := strings.TrimSpace(cells[1])
 		if says == "It says" || strings.Trim(says, "- ") == "" {
-			continue // the header row and the one under it
+			continue
 		}
 		rows = append(rows, says)
 	}
@@ -410,11 +410,11 @@ func troubleshootingRows(t *testing.T) []string {
 // from (tmuxCheckKeys, kubernetesCheckKeys, kubernetesCheckRuntime, checkConfigKubeconfig), so a
 // key a passing file needs is written once for both.
 type refusalFile struct {
-	kubernetes bool     // the kubernetes base rather than the tmux one
-	drop       []string // base lines whose text starts with one of these are left out
-	top        string   // extra top-level lines
-	pod        string   // extra lines of the runtime.kubernetes block, four spaces in
-	project    string   // extra lines of projects.DEMO, four spaces in
+	kubernetes bool
+	drop       []string
+	top        string
+	pod        string
+	project    string
 }
 
 // refuse runs the real `legion config check` over the file and answers the one refusal it

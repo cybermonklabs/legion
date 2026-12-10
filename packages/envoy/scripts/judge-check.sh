@@ -826,7 +826,7 @@ k10_control_tree() { # <directory>
 	mkdir -p "$dir"
 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
 	[ "$(grep -c 'Tags\[TagJudge\]' "$load" 2>/dev/null)" = 1 ] || return 1
-	perl -0777 -pi -e 's/\n\tif raw, tagged := ls\.Tags\[TagJudge\]; tagged \{\n\t\tif s\.Judge, err = ParseJudge\(raw\); err != nil \{\n\t\t\treturn Secret\{\}, ReasonJudgeOutOfRange, nil\n\t\t\}\n\t\}\n/\n/' "$load"
+	perl -0777 -pi -e 's/\n\tif raw, tagged := ls\.Tags\[TagJudge\]; tagged \{\n\t\tif s\.Judge, err = ParseJudge\(raw\); err != nil \{\n\t\t\treturn Secret\{\}, ReasonJudgeOutOfRange, "", nil\n\t\t\}\n\t\}\n/\n/' "$load"
 	[ "$(grep -c 'Tags\[TagJudge\]' "$load")" = 0 ]
 }
 
@@ -1155,13 +1155,66 @@ check_k10() {
 # k10b
 ###############################################################################################
 
+# Go's startup name is the raw version only when FromToolchain accepts its lexical form.
+# Development and opaque builds instead use the compiled language version from ReleaseTags.
+k10b_startup_name() { # <raw GOVERSION> <last release tag>
+	local LC_ALL=C
+	local raw="$1" version grammar='^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)|[a-z]+(0|[1-9][0-9]*)?)?)?$'
+	if [[ "$raw" == *"/"* || "$raw" == *'\'* || "$raw" != go* ]]; then
+		printf '%s' "$2"
+		return
+	fi
+	version="${raw#go}"
+	version="${version%%[ $'\t'-]*}"
+	if [[ "$version" =~ $grammar ]]; then
+		printf '%s' "$raw"
+	else
+		printf '%s' "$2"
+	fi
+}
+
+# Strip every package's marker, including under -deps, before an import reader sees the output.
+# Only a nonempty, consistent language tag is returned; invalid framing still strips the markers.
+k10b_strip_markers() { # <marked listing file> <imports file>
+	local LC_ALL=C
+	local line tag="" next_tag invalid=0
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+		'#k10b-toolchain-language='*)
+			next_tag="${line#\#k10b-toolchain-language=}"
+			if [[ ! "$next_tag" =~ ^go1\.(0|[1-9][0-9]*)$ ]] || { [ -n "$tag" ] && [ "$tag" != "$next_tag" ]; }; then
+				invalid=1
+			fi
+			tag="$next_tag"
+			;;
+		*) printf '%s\n' "$line" ;;
+		esac
+	done <"$1" >"$2"
+	[ "$invalid" -eq 0 ] && [ -n "$tag" ] || return 1
+	printf '%s' "$tag"
+}
+
+# A NUL-framed decoder preserves trailing newlines in JSON strings without evaluating their bytes.
+k10b_json_field() { # <JSON file> <field> <destination variable> [allow-empty]
+	local decoded
+	IFS= read -r -d '' decoded < <(jq -j --arg field "$2" '.[$field] | select(type == "string") | ., "\u0000"' "$1") || return 1
+	printf -v "$3" '%s' "$decoded"
+	[ -n "$decoded" ] || [ "${4:-}" = allow-empty ]
+}
+
 check_k10b() {
 	expect "the judge package imports agentloop and no provider SDK directly, and makes no HTTP call to a model provider of its own"
 	expect "the negative control, a scratch copy of the package that also imports github.com/anthropics/anthropic-sdk-go, lists it among its direct imports, which the check reports as a failure"
 
-	local imports
-	imports="$(cd "$ENVOY_DIR" && go list -f '{{join .Imports "\n"}}' ./internal/cipher/judge)"
-	printf '%s\n' "$imports" >"$WORK_DIR/imports.txt"
+	local template='{{$last := ""}}{{range context.ReleaseTags}}{{$last = .}}{{end}}{{printf "#k10b-toolchain-language=%s\n" $last}}{{if .Imports}}{{join .Imports "\n"}}{{"\n"}}{{end}}'
+	local imports imports_status selected_tag marker_status
+	imports="$(cd "$ENVOY_DIR" && go list -f "$template" ./internal/cipher/judge 2>"$WORK_DIR/imports.err")"
+	imports_status=$?
+	cat "$WORK_DIR/imports.err" >&2
+	# This template always ends each package with one newline, which the assignment removes.
+	printf '%s\n' "$imports" >"$WORK_DIR/imports-marked.txt"
+	selected_tag="$(k10b_strip_markers "$WORK_DIR/imports-marked.txt" "$WORK_DIR/imports.txt")"
+	marker_status=$?
 	# Every provider SDK a model call could be made with directly, so "no provider SDK" is a
 	# list and not one name: a package that swapped anthropic-sdk-go for one of the others
 	# would still be making its own model calls.
@@ -1179,30 +1232,169 @@ check_k10b() {
 	http_files="$(cd "$ENVOY_DIR/internal/cipher/judge" && grep -l '"net/http"' ./*.go | grep -v '_test\.go$' | tr '\n' ' ')"
 	contains "model.go" "$http_files" && model_http="model.go"
 
-	observe "go list -f '{{join .Imports \"\\n\"}}' ./internal/cipher/judge: $(tr '\n' ' ' <"$WORK_DIR/imports.txt")"
+	observe "go list with toolchain markers, ./internal/cipher/judge: exit $imports_status; imports: $(tr '\n' ' ' <"$WORK_DIR/imports.txt")"
+	observe "first listing stderr: $(cat "$WORK_DIR/imports.err")"
 	observe "its net/http is in [$http_files] alone, the judge's Dispatch read; model.go, the file that calls the model, imports $(cd "$ENVOY_DIR/internal/cipher/judge" && sed -n '/^import (/,/^)/p' model.go | tr -d '\t"' | tr '\n' ' ')"
-	assert "$([ "$has_agentloop" = 0 ] && [ -z "$found" ] && [ -z "$model_http" ] && echo 0 || echo 1)" \
+	local import_observation="go list exited $imports_status; its direct imports hold github.com/sjawhar/envoy/agentloop and none of [$sdks]${found:+ (found:$found)}; the file that asks the model, model.go, imports no net/http, so the one HTTP client in the package is the Dispatch read in [$http_files]"
+	if [ "$imports_status" -ne 0 ]; then
+		import_observation="go list exited $imports_status; no SDK detection was established; diagnostic: $(cat "$WORK_DIR/imports.err")"
+	fi
+	assert "$([ "$imports_status" -eq 0 ] && [ "$has_agentloop" = 0 ] && [ -z "$found" ] && [ -z "$model_http" ] && echo 0 || echo 1)" \
 		"the judge package imports agentloop and no provider SDK directly, and makes no HTTP call to a model provider of its own" \
-		"its direct imports hold github.com/sjawhar/envoy/agentloop and none of [$sdks]${found:+ (found:$found)}; the file that asks the model, model.go, imports no net/http, so the one HTTP client in the package is the Dispatch read in [$http_files]"
+		"$import_observation"
 
 	# --- The negative control: the same package with one import added. ---
+	local control_property="negative control: the scratch copy's direct imports list anthropic-sdk-go, which the check reports as a failure"
+	if [ "$imports_status" -ne 0 ]; then
+		control "UNKNOWN: first go list exited $imports_status; no later Go command was started; diagnostic: $(cat "$WORK_DIR/imports.err")"
+		fail "$control_property — UNKNOWN: first go list exited $imports_status; $(cat "$WORK_DIR/imports.err")"
+		return
+	fi
+	if [ "$marker_status" -ne 0 ]; then
+		control "UNKNOWN: first listing's toolchain marker is missing, malformed or conflicting; no later Go command was started"
+		fail "$control_property — UNKNOWN: first listing has no consistent toolchain language tag"
+		return
+	fi
+
+	# Repeat the first listing's selection with its directory and environment unchanged.
+	local selected_status selected_root selected_version selected_goenv selected_hostos="" selected_hostarch=""
+	(cd "$ENVOY_DIR" && go env -json GOROOT GOVERSION GOENV GOHOSTOS GOHOSTARCH) >"$WORK_DIR/selected-env.json" 2>"$WORK_DIR/selected-env.err"
+	selected_status=$?
+	cat "$WORK_DIR/selected-env.err" >&2
+	observe "selected toolchain metadata: exit $selected_status; stderr: $(cat "$WORK_DIR/selected-env.err")"
+	if [ "$selected_status" -ne 0 ] ||
+		! k10b_json_field "$WORK_DIR/selected-env.json" GOROOT selected_root ||
+		! k10b_json_field "$WORK_DIR/selected-env.json" GOVERSION selected_version ||
+		! k10b_json_field "$WORK_DIR/selected-env.json" GOENV selected_goenv allow-empty; then
+		control "UNKNOWN: selected metadata failed or has no root/version/env-file identity (exit $selected_status)"
+		fail "$control_property — UNKNOWN: selected toolchain identity was not read"
+		return
+	fi
+	case "$selected_root" in /*) ;; *) selected_root="$ENVOY_DIR/$selected_root" ;; esac
+	if [ "${GOENV:-}" = off ]; then
+		selected_goenv=off
+	else
+		case "$selected_goenv" in "" | /*) ;; *) selected_goenv="$ENVOY_DIR/$selected_goenv" ;; esac
+	fi
+	k10b_json_field "$WORK_DIR/selected-env.json" GOHOSTOS selected_hostos
+	k10b_json_field "$WORK_DIR/selected-env.json" GOHOSTARCH selected_hostarch
+
+	local identity="$WORK_DIR/identity"
+	mkdir -p "$identity"
+	printf 'module github.com/sjawhar/envoy\n' >"$identity/go.mod"
+	printf 'package identity\n' >"$identity/identity.go"
+	local local_status local_root="" local_version="" local_goenv="" local_tag="" local_tag_status="not run" local_read_failure=""
+	(cd "$ENVOY_DIR" && GOTOOLCHAIN=local go env -json GOROOT GOVERSION GOENV GOHOSTOS GOHOSTARCH) >"$WORK_DIR/local-env.json" 2>"$WORK_DIR/local-env.err"
+	local_status=$?
+	cat "$WORK_DIR/local-env.err" >&2
+	observe "local toolchain metadata: exit $local_status; stderr: $(cat "$WORK_DIR/local-env.err")"
+	if [ "$local_status" -eq 0 ] &&
+		k10b_json_field "$WORK_DIR/local-env.json" GOROOT local_root &&
+		k10b_json_field "$WORK_DIR/local-env.json" GOVERSION local_version &&
+		k10b_json_field "$WORK_DIR/local-env.json" GOENV local_goenv allow-empty; then
+		case "$local_root" in /*) ;; *) local_root="$ENVOY_DIR/$local_root" ;; esac
+		if [ "${GOENV:-}" = off ]; then
+			local_goenv=off
+		else
+			case "$local_goenv" in "" | /*) ;; *) local_goenv="$ENVOY_DIR/$local_goenv" ;; esac
+		fi
+		(cd "$ENVOY_DIR" && GOROOT="$local_root" GOENV="$local_goenv" GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly go -C "$identity" list -f "$template" .) >"$WORK_DIR/local-tags.txt" 2>"$WORK_DIR/local-tags.err"
+		local_tag_status=$?
+		cat "$WORK_DIR/local-tags.err" >&2
+		if [ "$local_tag_status" -eq 0 ]; then
+			local_tag="$(k10b_strip_markers "$WORK_DIR/local-tags.txt" "$WORK_DIR/local-identity-imports.txt")"
+			local_tag_status=$?
+		fi
+		observe "local toolchain language: status $local_tag_status; tag '$local_tag'; stderr: $(cat "$WORK_DIR/local-tags.err")"
+		if [ "$local_tag_status" -ne 0 ]; then
+			local_read_failure="local tag read failed (status $local_tag_status)"
+		fi
+	else
+		local_read_failure="local identity read failed or has no root/version/env-file identity (exit $local_status)"
+	fi
+
+	local control_go="" candidate candidate_status candidate_version candidate_tag candidate_tag_status startup_name
+	if [ -z "$local_read_failure" ] && [ "$selected_root" = "$local_root" ] &&
+		[ "$selected_version" = "$local_version" ] && [ "$selected_tag" = "$local_tag" ]; then
+		# Keep the original PATH lookup, including an inherited root with a different bin/go.
+		control_go=go
+	else
+		local candidates=("$selected_root/bin/go")
+		if [ -n "$selected_hostos" ] && [ -n "$selected_hostarch" ]; then
+			candidates+=("$selected_root/bin/${selected_hostos}_${selected_hostarch}/go")
+		fi
+		IFS= read -r -d '' startup_name < <(k10b_startup_name "$selected_version" "$selected_tag"; printf '\0')
+		# Walk the original PATH, including empty and relative entries, without expanding the name.
+		local path_rest="${PATH:-}" path_entry
+		while :; do
+			path_entry="${path_rest%%:*}"
+			case "$path_entry" in
+			"") path_entry="$ENVOY_DIR" ;;
+			/*) ;;
+			*) path_entry="$ENVOY_DIR/$path_entry" ;;
+			esac
+			if [ -f "$path_entry/$startup_name" ] && [ -x "$path_entry/$startup_name" ]; then
+				candidates+=("$path_entry/$startup_name")
+				break
+			fi
+			[[ "$path_rest" == *:* ]] || break
+			path_rest="${path_rest#*:}"
+		done
+		for candidate in "${candidates[@]}"; do
+			[ -f "$candidate" ] && [ -x "$candidate" ] || continue
+			(cd "$ENVOY_DIR" && GOROOT="$selected_root" GOENV="$selected_goenv" GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly "$candidate" env -json GOVERSION) >"$WORK_DIR/candidate-env.json" 2>"$WORK_DIR/candidate-env.err"
+			candidate_status=$?
+			cat "$WORK_DIR/candidate-env.err" >&2
+			candidate_version=""
+			observe "candidate $candidate raw guard: exit $candidate_status; stderr: $(cat "$WORK_DIR/candidate-env.err")"
+			if [ "$candidate_status" -ne 0 ] ||
+				! k10b_json_field "$WORK_DIR/candidate-env.json" GOVERSION candidate_version ||
+				[ "$candidate_version" != "$selected_version" ]; then
+				continue
+			fi
+			(cd "$ENVOY_DIR" && GOROOT="$selected_root" GOENV="$selected_goenv" GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly "$candidate" -C "$identity" list -f "$template" .) >"$WORK_DIR/candidate-tags.txt" 2>"$WORK_DIR/candidate-tags.err"
+			candidate_tag_status=$?
+			cat "$WORK_DIR/candidate-tags.err" >&2
+			candidate_tag=""
+			if [ "$candidate_tag_status" -eq 0 ]; then
+				candidate_tag="$(k10b_strip_markers "$WORK_DIR/candidate-tags.txt" "$WORK_DIR/candidate-identity-imports.txt")"
+				candidate_tag_status=$?
+			fi
+			observe "candidate $candidate tag guard: status $candidate_tag_status; tag '$candidate_tag'; raw GOVERSION '$candidate_version'; stderr: $(cat "$WORK_DIR/candidate-tags.err")"
+			if [ "$candidate_tag_status" -eq 0 ] && [ "$candidate_tag" = "$selected_tag" ]; then
+				control_go="$candidate"
+				break
+			fi
+		done
+	fi
+	observe "selected identity: raw GOVERSION '$selected_version', last release tag '$selected_tag', resolved GOROOT '$selected_root', GOENV '$selected_goenv'; local metadata exit $local_status; local tag status $local_tag_status; local read failure '$local_read_failure'; control executable '$control_go'"
+	if [ -z "$control_go" ]; then
+		control "UNKNOWN: no executable passed both selected raw-version and release-tag guards"
+		fail "$control_property — UNKNOWN: no executable matches the selected toolchain identity"
+		return
+	fi
+
 	local scratch="$WORK_DIR/scratch"
 	mkdir -p "$scratch/judge"
 	cp "$ENVOY_DIR"/internal/cipher/judge/*.go "$scratch/judge/"
 	rm -f "$scratch/judge"/*_test.go
-	printf 'module github.com/sjawhar/envoy\n\ngo 1.25.0\n' >"$scratch/go.mod"
+	printf 'module github.com/sjawhar/envoy\n' >"$scratch/go.mod"
 	printf 'package judge\n\nimport _ "github.com/anthropics/anthropic-sdk-go"\n' >"$scratch/judge/scratch_provider.go"
-	local control_imports control_found=""
-	control_imports="$(cd "$scratch" && GOWORK=off GOFLAGS=-mod=mod GOPROXY=off go list -e -f '{{join .Imports "\n"}}' ./judge 2>"$WORK_DIR/scratch.err")"
+	local control_imports control_status control_found=""
+	# -mod=readonly has go list look up no module for the SDK import, which -e still lists.
+	control_imports="$(cd "$ENVOY_DIR" && GOROOT="$selected_root" GOENV="$selected_goenv" GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly "$control_go" -C "$scratch" list -e -f '{{join .Imports "\n"}}' ./judge 2>"$WORK_DIR/scratch.err")"
+	control_status=$?
+	cat "$WORK_DIR/scratch.err" >&2
+	control "scratch go list: exit $control_status; stderr: $(cat "$WORK_DIR/scratch.err")"
 	printf '%s\n' "$control_imports" >"$WORK_DIR/control-imports.txt"
 	for sdk in $sdks; do
 		grep -qF "$sdk" "$WORK_DIR/control-imports.txt" && control_found="$control_found $sdk"
 	done
 	control "a scratch copy of the package under \$TMPDIR with one file added, 'import _ \"github.com/anthropics/anthropic-sdk-go\"', lists these direct imports: $(tr '\n' ' ' <"$WORK_DIR/control-imports.txt")"
 	control "the same reading of that list finds the provider SDK[$control_found], which is the failure this check reports"
-	assert "$([ -n "$control_found" ] && echo 0 || echo 1)" \
-		"negative control: the scratch copy's direct imports list anthropic-sdk-go, which the check reports as a failure" \
-		"the scratch copy's list holds[$control_found], where the package's own holds none"
+	assert "$([ "$control_status" -eq 0 ] && [ -n "$control_found" ] && echo 0 || echo 1)" \
+		"$control_property" \
+		"the scratch copy's list exited $control_status and holds[$control_found], where the package's own holds none"
 }
 
 ###############################################################################################

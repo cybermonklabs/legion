@@ -233,7 +233,7 @@ func holdLooks(h *harness) {
 			if issue, err = record.NewStore().Issue(ctx, tx, key); err != nil {
 				return err
 			}
-			check, err = record.NewStore().ProductionCheck(ctx, tx, key)
+			check, err = record.NewStore().NewestProductionCheck(ctx, tx, key)
 			return err
 		}); err != nil {
 			return false, err
@@ -547,8 +547,9 @@ func TestAPhaseCompletionCarryingALookIDIsRefused(t *testing.T) {
 			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
 			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 
-			req := HandoffCompleteRequest{Summary: "tests pass", Verdict: "pass"}
+			req := HandoffCompleteRequest{Summary: "tests pass"}
 			if at == phase.Testing {
+				req.Commit = headSHA
 				req.HandoffID, req.HandoffVersion = tester.writeHandoff("test", 1), 1
 			}
 			withID := req

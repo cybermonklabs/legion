@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/references", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/issues/{key}/references"),
 		Description: "An issue's references, one hop in each direction, one list at a time. The issue's own content " +
 			"is its documents and their blocks, its asks and their parts, and its comments and messages and their " +
 			"blocks; a link is a mention, or a typed pointer while GET /api/v2/references lists it. relation names " +
@@ -28,11 +29,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"ISSUE_NOT_FOUND.",
 		Handler:  s.listIssueReferencesV2,
 		Resource: "references", Kind: kindCollection,
-		Query: issueReferencesV2Query{},
-		Shape: routeShape{
-			Status: http.StatusOK, Response: page[referenceRowV2]{},
-			Also: []routeAnswer{{Status: http.StatusNotModified}},
-		},
+		Query:    issueReferencesV2Query{},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[referenceRowV2]{}},
 		Refusals: listRefusals(issueMissingRefusal, apicode.Refusal{Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout}),
 	}
 })

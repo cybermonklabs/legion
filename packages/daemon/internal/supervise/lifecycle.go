@@ -3,9 +3,14 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -19,18 +24,92 @@ import (
 // whose process a retirement already stopped (relaunchRefused); the start that met it retries once
 // the cleanup confirmed and a fresh admission opened the next epoch.
 
+// StartWork is the work a workflow start brings its claim back for: the phase and the run its
+// outbox row was queued for (record.SuperviseRequest's Phase and Generation), which the spawn, the
+// rule's resume and the retry it asks for carry (RequestSpawn, RequestRuleResume, RequestRetry).
+// The start's runner judges it on its own read of the issue, which the workflow's move of the
+// issue does not wait on: a move that commits after that read and before the claim is brought back
+// would leave a process started for work the issue has left, which nothing then stops, since no
+// move stops a worker. So the machine judges it again under its own lock, with the one answer a
+// queued task is judged by (Deps.PhaseHolds): where the request brings the claim back (startHolds),
+// and where each wait of the launch it raised ends (startLeftWhileParked), for which the claim
+// keeps it, written with its launching write (Claim.Start). The zero StartWork — an operator's
+// request, a start of no phase — is judged by nothing.
+//
+// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
+// plan.Agent.ID), "" for a start of no step's agent. The admission that brings the claim back
+// leaves the claim's session behind first where it is another agent's, and records Agent as the
+// agent of the session it begins or takes (Claim.SessionAgent, revive). The claim keeps the
+// start's phase and run (Claim.Start) and not its agent, which that record holds: a launch's wait
+// judges the work, and the session's agent is decided at the admission alone.
+type StartWork struct {
+	Phase      phase.Phase
+	Generation uint64
+	Agent      plan.AgentID
+}
+
+// kept is start as the claim keeps it (Claim.Start): its phase and run, with no agent.
+func (start StartWork) kept() StartWork {
+	start.Agent = ""
+	return start
+}
+
+// ErrStartLeft is a start the machine judged no longer the work of its claim's issue
+// (startHolds): the issue has left the phase or the run the start was queued for. The decision
+// changes nothing of the claim and starts no process; the start's runner starts no process
+// either, and finishes its row once the claim has taken any re-admission the row carries
+// (Machine.TakeReadmission), which can end a hold of its failed launches (internal/daemon's
+// outbox).
+var ErrStartLeft = errors.New("the issue has left the phase or the run this start was queued for")
+
+// startHolds is ErrStartLeft where start's work is not the work of the claim's issue now, nil where
+// it is or names none, and the read's error where the record could not be read. It runs under the
+// machine's lock, before anything of the claim changes.
+func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
+	holds, err := m.phaseHolds(ctx, Delivery{Phase: start.Phase, Generation: start.Generation})
+	if err != nil {
+		return err
+	}
+	if !holds {
+		return fmt.Errorf("start of %s for phase %s of run %d: %w", m.claim.Token, start.Phase, start.Generation, ErrStartLeft)
+	}
+	return nil
+}
+
 // revive binds an explicitly spawned, resumed or retried claim to the open tree epoch before
 // launching. In-lifetime recovery only rechecks the bound epoch (checkLaunch), so an old launch
-// cannot cross a cleanup confirmation into a later admission. exempt is whether the request that
-// asked for it is one the wake pacing never makes wait (exemptWake); every caller reads it from
-// its own event, so a request that carries no such field is paced. place is the place the
-// request's caller already took for this launch in the pacing (RequestSpawn.Place), nil for every
-// request that took none (launchAfter).
+// cannot cross a cleanup confirmation into a later admission. request names the decision that
+// brings the claim back, for a refusal and the line. exempt is whether the request that asked for
+// it is one the wake pacing never makes wait (exemptWake); every caller reads it from its own
+// event, so a request that carries no such field is paced. place is the place the request's
+// caller already took for this launch in the pacing (RequestSpawn.Place), nil for every request
+// that took none (launchAfter). start is the work a workflow start brings the claim back for,
+// which its caller has judged already (startHolds), and the zero StartWork for an operator's
+// request: the admission writes its phase and run as the claim's (Claim.Start), so each wait of
+// the launch is judged where it ends (startLeftWhileParked), and an admission the lifecycle
+// refuses leaves the claim's own as it was.
 //
 // admitted, where a caller gives one, runs once the admission has bound the claim and before
 // anything else of the start: it is where a caller puts what it may change only for a claim
 // that is being run again, since an admission the lifecycle refuses leaves the claim exactly as
-// it was (retry, whose failure record and budgets go there).
+// it was (retry, whose failure record, budgets and new session go there).
+//
+// A decision that brings the claim back leaves its session behind here, for both causes: a session
+// that is another agent's than start's (SessionOfAnotherAgent), and a session a caller asks to
+// leave for a new one (newSession, retry's fresh session), another agent's reason winning where
+// both hold. The forget is written on the claim the admission writes (forgetStored), so a relaunch
+// from the row before the launch's first write spawns start's agent in a session of its own and
+// never resumes the one left behind. A start that names an agent for a claim holding no session
+// leaves no session but has the admission record that agent the same way, so a never-launched
+// claim's row names its first agent. A caller that asks to resume a session the claim does not hold
+// refuses nothing the admission will leave (resumeRefusal). A session the claim does not hold is
+// left only once nothing of its role still leads to the process under it (mayForget), which is
+// judged before the admission; until then the
+// decision is refused and the claim left as it was. A refused admission leaves the session and the
+// record of its agent as they were, as it leaves the rest of the claim, so the agent that session
+// is of still resumes it at its own next start. It runs only on a claim that runs nothing —
+// queued, suspended, failed or retired — so the forget writes no record of a process that still
+// runs.
 //
 // The claims it starts — spawned, resumed, retried, a suspended claim given a task — record no
 // process, so its launch lets none go and records nothing of one (noEnd). Each was raised by a
@@ -44,13 +123,21 @@ import (
 // answers, which keep their handling: a reserved cleanup, a lifecycle that is absent, its row
 // missing among them, or one whose cleanup is confirmed is returned as it is, the claim left
 // exactly as it was. A failure the rule owes owes nothing: nothing of this decision has reached
-// memory before the admission lands (admitted runs after it), so memory is what the row holds.
+// memory before the admission lands — the forget, the record of
+// start's agent and admitted all run after it — so memory is what the row holds.
 //
 // A revive in the window after a refused claim write's read makes no write and is made again at the
 // window's end (reviveAfterWindow).
-func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place, admitted func()) error {
+func (m *Machine) revive(ctx context.Context, request string, exempt bool, place *wakepace.Place, start StartWork, newSession string, admitted func()) error {
+	another := m.claim.SessionOfAnotherAgent(start.Agent)
+	leave := another || newSession != ""
+	if leave {
+		if err := m.mayForget(ctx, request); err != nil {
+			return err
+		}
+	}
 	if until, waits := m.writesWait(); waits {
-		m.reviveAfterWindow(until, exempt, admitted)
+		m.reviveAfterWindow(until, request, exempt, start, newSession, admitted)
 		return nil
 	}
 	// The admission writes the claim row alone, so a take-back the claim must carry goes first
@@ -59,6 +146,27 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 		return err
 	}
 	c := m.stored()
+	c.Start = start.kept()
+	// The decision that brings the claim back clears the step-suspension mark: this start readies it
+	// for its step's own agent, which holds the session from here or begins a new one, so no start
+	// that names no agent is to leave it suspended for a step again (Claim.StepSuspended).
+	c.StepSuspended = false
+	held := m.claim.SessionAgent
+	var abandoned AbandonedSession
+	if leave {
+		why := newSession
+		if another {
+			why = fmt.Sprintf("the step it was started for is another agent's (%s) than the one whose session it held (%s)",
+				start.Agent, held)
+		}
+		abandoned = m.abandonedSession(why)
+	}
+	if start.Agent != "" {
+		c.SessionAgent = start.Agent
+	}
+	if leave {
+		forgetStored(&c, abandoned)
+	}
 	// A refusal this decision met stands for the admission too, which reaches no store.
 	bound, err := Claim{}, m.withheld()
 	if err == nil {
@@ -77,25 +185,61 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 		m.settleOwedWrite(ctx, "AdmitClaim")
 	}
 	m.recorded(ctx, nil)
-	m.claim.TreeEpoch = bound.TreeEpoch
+	m.claim.TreeEpoch, m.claim.Start, m.claim.StepSuspended = bound.TreeEpoch, start.kept(), false
+	if another {
+		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
+			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
+		// The cause of a forget the machine keeps is the earlier agent's too, where its fresh session
+		// never registered (Machine.lostCause): the new agent's launch is built with none, even where
+		// no session was dropped.
+		m.lostCause = ""
+	}
+	if leave {
+		// The forget the admission wrote on the row now reaches memory (forget).
+		m.forget(abandoned)
+	}
+	if start.Agent != "" {
+		m.claim.SessionAgent = start.Agent
+	}
 	if admitted != nil {
 		admitted()
 	}
 	return m.launchAfter(ctx, false, exempt, true, place, noEnd)
 }
 
+// SessionOfAnotherAgent is whether the claim's session is the session of another agent than agent,
+// the agent of the step a start is a run of (StartWork.Agent): both are recorded and they differ.
+// A start that names no agent, and a claim that records none, take the session the claim holds.
+func (c Claim) SessionOfAnotherAgent(agent plan.AgentID) bool {
+	return otherAgent(c.SessionAgent, agent)
+}
+
+// otherAgent is whether held, an agent a claim recorded, and agent are two agents: both are
+// recorded, since "" names none (plan.AgentID), and they differ.
+func otherAgent(held, agent plan.AgentID) bool {
+	return agent != "" && held != "" && held != agent
+}
+
 // reviveAfterWindow is a revive that met the window after a refused claim write's read. Its
 // admission reaches no store before until, the window's end, and a launch with no admission starts
-// nothing, so the revive is made again then, as the request asked it (exempt, admitted), over the
-// claim as the request found it: the state is put back first, so the admission writes what the
-// request's own would have written, and one the tree lifecycle refuses leaves the claim exactly as
-// it was (revive). Until then the claim waits launching with no process (relaunchLater), as a
-// launch whose launching write the window held waits (writeTry): a second request finds a launch
-// under way, as it would with no window, a stop ends the wait (letGo), a suspension is held and
-// ends it at its turn (holdSuspendUntilReady, relaunchAgain), and a restart, which loses the wait
-// with the rest of memory, takes the claim up from its row. The place in the pacing a request
-// carried is given up as its decision ends (leaveUntaken), and the launch takes a place of its own
-// at its turn.
+// nothing, so the revive is made again then, as the request asked it (request, exempt, admitted),
+// over the claim as the request found it: the state is put back first, so the admission writes what
+// the request's own would have written, and one the tree lifecycle refuses leaves the claim exactly
+// as it was (revive). Whether the session is another agent's is judged again then, over the claim
+// the window's end finds, as the request's own revive judges it. Until then the claim waits
+// launching with no process (relaunchLater), as a launch whose launching write the window held
+// waits (writeTry): a second request finds a launch under way, as it would with no window, a stop
+// ends the wait (letGo), a suspension is held and ends it at its turn (holdSuspendUntilReady,
+// relaunchAgain), and a restart, which loses the wait with the rest of memory, takes the claim up
+// from its row. The place in the pacing a request carried is given up as its decision ends
+// (leaveUntaken), and the launch takes a place of its own at its turn.
+//
+// The window, the probe interval long, holds the revive itself, before the admission writes the
+// request's start as the claim's (Claim.Start), so its end judges the start the request carried,
+// kept with the retry, as the request's own decision judges it (startHolds), not as the end of the
+// launch's other waits judges the claim's start (startLeftWhileParked): a start whose work the
+// issue left meanwhile leaves the claim as the request found it, with no process started, whatever
+// task the claim holds, and a read that fails is tried again at the probe interval.
 //
 // The request is answered with no error, since its launch is the machine's to make now. A wait
 // would leave the launch to the requester, and a request the daemon posts to the machine has none
@@ -103,13 +247,24 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 // decisionFailed), which is what the boot's spawn of a released launch met. A launching write the
 // window holds back needs nothing of this: its launch is tried again at the probe interval from
 // that try (writeTry, relaunchAtProbe), which is past the window's end already.
-func (m *Machine) reviveAfterWindow(until time.Time, exempt bool, admitted func()) {
+func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool, start StartWork, newSession string, admitted func()) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
-		"state", found, "writesWaitUntil", until)
+		"request", request, "state", found, "writesWaitUntil", until)
 	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
 		m.claim.State = found
-		return m.revive(ctx, exempt, nil, admitted)
+		switch err := m.startHolds(ctx, start); {
+		case errors.Is(err, ErrStartLeft):
+			m.log.Info("supervise: the start whose launch waited out the window is of work its issue has left; the claim stays as the request found it, with no process started",
+				"state", found, "error", err)
+			return nil
+		case err != nil:
+			m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
+				"state", found, "error", err)
+			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted)
+			return nil
+		}
+		return m.revive(ctx, request, exempt, nil, start, newSession, admitted)
 	})
 }
 
@@ -193,7 +348,7 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // failed, waiting (relaunchLater). A claim left there would have nothing watching or relaunching
 // it. A reserved cleanup suspends it for the daemon, its session kept, for the tree's close to
 // retire. Any other failure is not the tree's — a store that did not answer — and ends nothing:
-// the relaunch waits (relaunchLater), as a stop that fails does.
+// the relaunch waits (retryLaunchAtProbe), as a stop that fails does.
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
 		return err
@@ -203,6 +358,17 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 		return errors.Join(err, m.suspended(ctx, SuspendedByDaemon, nil, stopOwed))
 	}
 	m.log.Warn("supervise: the lifecycle check of the retired process's relaunch failed; trying it again at the probe interval", "error", err)
+	return m.retryLaunchAtProbe(ctx, kind, relaunch, err)
+}
+
+// retryLaunchAtProbe is the end of a launch a check before its start could not make — the
+// lifecycle recheck (relaunchRefused), a read of the start's work or of the task the claim holds
+// (startReadFailed) — over a claim with no process whose launch is the machine's to make, once its
+// caller has written its own line: the launch is tried again at the probe interval with relaunch,
+// recorded under kind, holding the intent the launch carried (retryHolding), and the claim is
+// written launching (relaunchLater). It answers the decision that raised the launch err, with
+// whatever that write answered.
+func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	m.relaunchLater(m.deps.Timeouts.Probe, kind, m.retryHolding(m.pluginRelaunch, relaunch))
 	return errors.Join(err, m.persist(ctx))
 }
@@ -210,12 +376,14 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 // watchAgain arms again what watches the process the claim records, where that is not armed: the
 // timers the claim's state calls for, which are the ones a restart reading this claim back from
 // the store would arm for it (NewMachine), and the bound an outstanding prompt waits for its turn
-// on. Its one caller is the refusal a parked launch's turn meets (runWake), over a claim that
-// keeps its process with the launch that was to replace it gone: the park disarmed the boot
-// interval, the registration deadline, the probe interval and the turn bound of that process
-// (waitOnMachine), the claim keeps it and the wake is spent, so a booting process whose agent
-// never registers would meet no deadline and an outstanding prompt would wait for its turn on
-// nothing. The next paragraph gives the rule for each of an outstanding prompt's two states.
+// on. Its callers are a parked launch's turn that launches nothing — the lifecycle refusal it
+// meets and a plugin refresh whose fact is gone (runWake) — and a report that finds the process
+// running while a death's relaunch waits (dropOutlivedRelaunch), each over a claim that keeps its
+// process with the launch that was to replace it gone: the park disarmed the boot interval, the
+// registration deadline, the probe interval and the turn bound of that process (waitOnMachine),
+// the claim keeps it and the wake is spent, so a booting process whose agent never registers
+// would meet no deadline and an outstanding prompt would wait for its turn on nothing. The next
+// paragraph gives the rule for each of an outstanding prompt's two states.
 //
 // A claim still coming up is watched by its boot interval and its registration deadline, a
 // registered one by the deadline alone, and a claim whose agent is ready by neither: a live
@@ -226,7 +394,9 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 // (acked), or one held, whose frame the daemon wrote and whose reply did not come
 // (keepHeldPrompt). It is armed for the same RPC wait that prompt was given, so one the agent never
 // turned on still ends rather than waiting for ever: an acknowledged one is charged, and a held one
-// is sent again under its id, charged nothing (noTurn).
+// is sent again under its id, charged nothing (noTurn). A process the daemon already found gone
+// cannot start a turn (Machine.processGone), so the bound is not armed again over it: doing so
+// would charge a prompt failure for a process that no longer exists.
 //
 // A timer already armed keeps the moment it already holds: the park takes only the four timers
 // above, so whatever the claim still holds is a watch nothing of this launch disturbed, and
@@ -253,7 +423,7 @@ func (m *Machine) watchAgain() {
 			m.armRegistration()
 		}
 	}
-	if p := m.claim.Pending; p != nil && m.outstandingPrompt(p.ID) && p.ConfirmedAt.IsZero() && !armed(TimerTurn) {
+	if p := m.claim.Pending; p != nil && !m.processGone && m.outstandingPrompt(p.ID) && p.ConfirmedAt.IsZero() && !armed(TimerTurn) {
 		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 	}
 }
@@ -262,12 +432,16 @@ func (m *Machine) watchAgain() {
 // call TimerRelaunch makes again, and kind the wake kind relaunchLater's caller recorded for the
 // launch it retries, which is the stale-plugin lane's own for a retry of that lane's launch and
 // WakeLaunch for every other. The two are one value so that one assignment sets both and one
-// clears both, and neither is left standing without the other. That is all the one value holds:
-// kind is the caller's argument, not read off the intent retry restores, so the two agree only
-// because each caller of relaunchLater passes that intent's kind (relaunchLater).
+// clears both, and neither is left standing without the other. kind is the caller's argument, not
+// read off the intent retry restores, so the two agree only because each caller of relaunchLater
+// passes that intent's kind (relaunchLater).
 type waitingRelaunch struct {
 	retry func(context.Context) error
 	kind  WakeKind
+	// until is the moment a launch held for its claim's failed launches may run
+	// (waitOutLaunchFailures), which a retry a person or the controller asks puts the hold back
+	// at where it launched nothing (retryHeldLaunch); the zero time for every other retry.
+	until time.Time
 }
 
 // relaunchLater leaves a claim whose process is already let go waiting launching with no process,
@@ -277,9 +451,10 @@ type waitingRelaunch struct {
 // interval, a start the session store could not answer or that waits for its pod's update
 // round, each at its own minute (startWaitsForStore, startWaitsForPodRound), a row the rebuild
 // after a refused claim write found naming a launch no process carries, at the probe interval
-// (rebuild), and a request's revive the window after a refused claim write held back, at the
-// window's end (reviveAfterWindow). Nothing else would relaunch such a claim before a restart,
-// which takes it up from what the store last holds.
+// (rebuild), a request's revive the window after a refused claim write held back, at the
+// window's end (reviveAfterWindow), and a launch held for its claim's failed launches, at the
+// moment the oldest of them is an hour old (waitOutLaunchFailures). Nothing else would relaunch
+// such a claim before a restart, which takes it up from what the store last holds.
 //
 // kind is the wake kind of the launch relaunch retries, recorded with it. A retry of a launch of
 // the stale-plugin lane is that lane's launch still owed, so the machine keeps the credit of the
@@ -295,11 +470,20 @@ type waitingRelaunch struct {
 //     relaunchAfterFailure read it off the machine's intent, which the retry relaunchRefused arms
 //     restores, and runWake passes its wake's kind, read where that wake was made off the intent
 //     the wake's retry restores (reserveWake, heldTryWake, retryHolding).
+//   - startReadFailed, a judge of a start's work whose read failed (startLeftWhileParked), records
+//     the kind its caller hands it: launchAfter's, read off the machine's intent
+//     (pluginIntent.waitsUnder); runWake's and podStartDue's, their wake's kind, read where that
+//     wake was made as above (podStartDue's wake is always heldTryWake's, whose retry,
+//     launchFromTop, restores the intent); and launchTries', the intent of the try's launch, which
+//     its retry (launchFromTop) restores.
+//   - reviveAfterWindow, whose read of the start's work at the window's end failed, arms itself
+//     again under WakeLaunch, as below.
 //   - relaunchAtProbe reads it off the intent of the try's launch, the one its retry restores
 //     (launchFromTop).
-//   - startWaitsForStore and startWaitsForPodRound pass WakeLaunch whatever launch they retry,
-//     and their retries restore no intent: each waits on a fault outside the daemon or on a pod's
-//     round, which can take hours, and a credit held that long would stop the lane.
+//   - startWaitsForStore, startWaitsForPodRound and waitOutLaunchFailures pass WakeLaunch whatever
+//     launch they retry, and their retries restore no intent: each waits on a fault outside the
+//     daemon, on a pod's round or on the hour of a claim's failed launches, which can take hours or
+//     takes one, and a credit held that long would stop the lane.
 //   - rebuild and reviveAfterWindow pass WakeLaunch: the rebuild has given back the plugin intent
 //     with everything else the refused decision held (giveBackHeld), and a request's revive
 //     restores none.
@@ -346,6 +530,7 @@ func (c Claim) Gone() bool { return IsGone(c.State) }
 func (m *Machine) Retree(ctx context.Context, tree string) error {
 	m.mu.Lock()
 	defer m.unlock()
+	m.section = "Retree"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
@@ -358,4 +543,65 @@ func (m *Machine) Retree(ctx context.Context, tree string) error {
 	m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", tree)
 	m.claim.Tree, m.claim.TreeEpoch = tree, 0
 	return m.persist(ctx)
+}
+
+// ErrStepLeft is a machine's refusal of a request whose reading of the record no longer holds
+// under the machine's lock, or at the cancel of a start in flight (Standing). The claim no
+// longer works the step the request was made for. Nothing of the claim changed.
+var ErrStepLeft = errors.New("the record no longer asks this claim for the step the request was made for")
+
+// standingKey is the context key Standing puts a request's standing under.
+type standingKey struct{}
+
+// standing is a request's reading of the record (Standing), and whether its first act passed it.
+type standing struct {
+	stands func(context.Context) (bool, error)
+	mu     sync.Mutex
+	passed bool
+}
+
+// Standing is ctx carrying stands, the check that a claim still works the role's step.
+// The route reads the worker before taking any lock. The machine checks that reading again
+// before acting and returns ErrStepLeft if it no longer holds. It normally checks under its lock.
+//
+// The first act that passes commits the request. Later acts of that request do not check again,
+// so a move after that act cannot leave the request half done. For a suspension that cancels a
+// start in flight, the check at the cancel commits the request before it takes the lock (Handle,
+// startCancelled). If the suspension cancels no start, it checks again under the lock.
+func Standing(ctx context.Context, stands func(context.Context) (bool, error)) context.Context {
+	return context.WithValue(ctx, standingKey{}, &standing{stands: stands})
+}
+
+// judgeStanding judges the standing ctx carries for an act on the claim token (Standing), and
+// answers nil for a ctx that carries none. pass is whether this judgment is one under a machine's
+// lock, which commits the request once it holds.
+func judgeStanding(ctx context.Context, token claim.Token, pass bool) error {
+	s, ok := ctx.Value(standingKey{}).(*standing)
+	if !ok {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.passed {
+		return nil
+	}
+	holds, err := s.stands(ctx)
+	if err != nil {
+		return fmt.Errorf("supervise: read again what the request on %s was made on: %w", token, err)
+	}
+	if !holds {
+		return fmt.Errorf("supervise: claim %s: %w", token, ErrStepLeft)
+	}
+	s.passed = pass
+	return nil
+}
+
+// startCancelled passes the standing ctx carries (Standing): its request's suspension cancelled a
+// start in flight on a judgment that held, so later acts do not check the standing again.
+func startCancelled(ctx context.Context) {
+	if s, ok := ctx.Value(standingKey{}).(*standing); ok {
+		s.mu.Lock()
+		s.passed = true
+		s.mu.Unlock()
+	}
 }

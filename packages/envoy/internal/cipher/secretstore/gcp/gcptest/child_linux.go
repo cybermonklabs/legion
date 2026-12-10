@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// gcloudChildFile is the variable that names the file the stub gcloud's child writes its pid to
-// (GcloudStubIn). The child inherits it, so it also marks the child's environment as this test's
-// (ours).
 const gcloudChildFile = "AGENT_SECRETS_TEST_GCLOUD_CHILD"
 
 // GcloudChild is the child of the stub gcloud GcloudStubIn writes, by the file it writes its pid
@@ -50,10 +47,19 @@ type GcloudChild struct {
 // whether it still runs.
 func GcloudStubIn(t *testing.T, dir, last string) (string, GcloudChild) {
 	t.Helper()
+	return GcloudStubWatchingIn(t, dir, last, os.Getpid())
+}
+
+// GcloudStubWatchingIn is GcloudStubIn whose child waits for as long as the process watch runs,
+// not the process that wrote the stub: a row that kills that process itself, as the CLI's rows
+// SIGKILL the sign-in helper that wrote it, names the test binary, so the child ends while the row
+// watches only where a kill of gcloud's group, which the child is in, reaches it.
+func GcloudStubWatchingIn(t *testing.T, dir, last string, watch int) (string, GcloudChild) {
+	t.Helper()
 	child := GcloudChild{PidFile: filepath.Join(dir, "child.pid")}
 	t.Setenv(gcloudChildFile, child.PidFile)
 	script := "#!/bin/sh\n" +
-		`/bin/sh -c 'echo $$ >"$` + gcloudChildFile + `"; while kill -0 ` + strconv.Itoa(os.Getpid()) + ` 2>/dev/null; do sleep 1; done' &` + "\n" +
+		`/bin/sh -c 'echo $$ >"$` + gcloudChildFile + `"; while kill -0 ` + strconv.Itoa(watch) + ` 2>/dev/null; do sleep 1; done' &` + "\n" +
 		last + "\n"
 	path := filepath.Join(dir, "gcloud")
 	if err := testexec.WriteFile(path, []byte(script), 0o755); err != nil {
@@ -76,7 +82,6 @@ func (c GcloudChild) CleanUp(t *testing.T) {
 	c.Kill(t, pid)
 }
 
-// Pid is the pid the child wrote, 0 while it has written none.
 func (c GcloudChild) Pid() int {
 	data, err := os.ReadFile(c.PidFile)
 	if err != nil {

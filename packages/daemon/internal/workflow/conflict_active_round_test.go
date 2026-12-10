@@ -31,8 +31,8 @@ func TestConflictDoesNotInterruptActiveRound(t *testing.T) {
 					entry := entryRow(t, pool, worker)
 					var reads []string
 					applyRefusingNothing(t, pool, readingEngine(&reads), basePushOntoMain)
-					if !reflect.DeepEqual(reads, []string{"LEGION-208"}) {
-						t.Fatalf("base push queued reads for %v, want [LEGION-208]", reads)
+					if !reflect.DeepEqual(reads, []string{"sjawhar/legion#42"}) {
+						t.Fatalf("base push queued reads for %v, want [sjawhar/legion#42]", reads)
 					}
 					confirmsConflict(t, pool, tc.rules)
 					pr := recordedPR(t, pool, "LEGION-208")
@@ -56,7 +56,7 @@ func TestReviewStartsWithARecordedConflict(t *testing.T) {
 	testedAs(t, pool, readsAfter(time.Minute), "LEGION-208", conflictHead, true)
 	applyRefusingNothing(t, pool, readsAfter(time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 		Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Commit: conflictHead,
-		HandoffRecord: "test-1", HandoffVersion: 1})
+		HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("phase after the tester passes = %s, want reviewing", got)
 	}
@@ -79,14 +79,14 @@ func TestReviewFinishesBeforeAConflictBlocksApproval(t *testing.T) {
 		t.Fatalf("active technical review got %+v, want no merge request or hold", got)
 	}
 
-	var reads []string
+	var reads []PullRequestKey
 	engine := readsAfter(2 * time.Minute)
-	engine.cfg.ReadMergeState = func(key string, _ bool) { reads = append(reads, key) }
+	engine.cfg.ReadMergeState = func(pr PullRequestKey, _ bool) { reads = append(reads, pr) }
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 		Role: claim.RoleReviewer, Claim: "reviewer-claim", Summary: "technical review finished, required CI cannot run",
 		Commit: conflictHead, HandoffRecord: "review-1", HandoffVersion: 1})
-	if !reflect.DeepEqual(reads, []string{"LEGION-208"}) {
-		t.Errorf("recording the technical review asked for reads of %v, want one read of LEGION-208", reads)
+	if !reflect.DeepEqual(reads, []PullRequestKey{{Repo: "sjawhar/legion", Number: 42}}) {
+		t.Errorf("recording the technical review asked for reads of %v, want one read of sjawhar/legion#42", reads)
 	}
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), conflictingRead(rules))
 	pr := recordedPR(t, pool, "LEGION-208")
@@ -175,12 +175,12 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 			pr.ConflictingHead = conflictHead
 			pool := seedConflictIssue(t, phase.Reviewing, "needs_review", pr)
 			engine := readsAfter(time.Minute)
-			var reads []string
-			engine.cfg.ReadMergeState = func(key string, _ bool) { reads = append(reads, key) }
+			var reads []PullRequestKey
+			engine.cfg.ReadMergeState = func(pr PullRequestKey, _ bool) { reads = append(reads, pr) }
 			applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
 				Claim: "reviewer-claim", Summary: "technical review finished", Commit: conflictHead,
 				HandoffRecord: "review-1", HandoffVersion: 1})
-			if !slices.Equal(reads, []string{key}) || capNotices(t, pool, "review-stuck") != 0 {
+			if !slices.Equal(reads, []PullRequestKey{{Repo: "sjawhar/legion", Number: 42}}) || capNotices(t, pool, "review-stuck") != 0 {
 				t.Fatalf("the technical handoff must ask for one read before telling the architect; reads = %v", reads)
 			}
 			for _, elapsed := range []time.Duration{2 * time.Minute, 3 * time.Minute} {
@@ -229,7 +229,7 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	const key = "LEGION-208"
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{ConflictingHead: conflictHead})
 	engine := readsAfter(time.Minute)
-	engine.cfg.ReadMergeState = func(string, bool) {}
+	engine.cfg.ReadMergeState = func(PullRequestKey, bool) {}
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
 		Claim: "reviewer-claim", Summary: "technical review finished", Commit: conflictHead,
 		HandoffRecord: "review-1", HandoffVersion: 1})

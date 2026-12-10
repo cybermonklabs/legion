@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -55,7 +57,7 @@ func pwAdmission(t *testing.T, cap int) *Admission {
 // the handlers answered, a refusal included.
 func pwApply(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, source, id, fact,
+	result, err := applyRankedFact(t, context.Background(), pool, source, id, fact,
 		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission)
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
@@ -89,7 +91,7 @@ func pwStatesFirst(t *testing.T, pool *pgxpool.Pool, admission *Admission, fact 
 	}
 	state, id := checkstatetest.Tested(t, pool, completion.Issue, "acme/widgets", completion.Commit, tested == "pass")
 	pwApplied(t, pool, admission, "dispatch", id, state)
-	completion.StatesSerial = state.Serial
+	completion.StatesSerial = new(state.Serial)
 	return completion
 }
 
@@ -114,8 +116,15 @@ const pwHeadBefore = "4141414141414141414141414141414141414141"
 // GitHub's last answer for that head mergeable and clean, so an approval of it ends its round.
 func pwPullRequest(t *testing.T, pool *pgxpool.Pool, key string, state record.PullRequestState) {
 	t.Helper()
+	pwPullRequestNumbered(t, pool, key, 42, state)
+}
+
+// pwPullRequestNumbered records the same reviewable head as pwPullRequest at a distinct pull
+// request number, so several issues can have pull requests in the same repository.
+func pwPullRequestNumbered(t *testing.T, pool *pgxpool.Pool, key string, number int, state record.PullRequestState) {
+	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, HeadSHA: pwHead,
+		pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: number, Branch: "legion/" + key, HeadSHA: pwHead,
 			Generation: 1, State: state, Base: "main", Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
 		if err := record.NewStore().PutPullRequest(context.Background(), tx, pr); err != nil {
 			t.Fatalf("record the pull request of %s: %v", key, err)
@@ -174,10 +183,15 @@ func pwDeliver(t *testing.T, pool *pgxpool.Pool, key string, token claim.Token, 
 
 // pwLate is the completion role reports of the phase it was in, under its claim token, naming the
 // handoff record rec: for a phase the wait stopped, the late completion R10 refuses. A tester's
-// names no verdict, as no phase completion does: its commit is the head it tested.
+// names no verdict, as no phase completion does: its commit is the head it tested, and its record
+// carries the check states serial 0.
 func pwLate(key string, role claim.Role, token claim.Token, rec string) intake.HandoffComplete {
-	return intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: token, Summary: "the stopped phase's work",
+	late := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: token, Summary: "the stopped phase's work",
 		Commit: pwHead, HandoffRecord: rec, HandoffVersion: 1}
+	if role == claim.RoleTester {
+		late.StatesSerial = new(int64(0))
+	}
+	return late
 }
 
 // pwReviewed records the reviewer's completion of its round on the parent's head, whose decision
@@ -466,8 +480,8 @@ func pwStatuses(t *testing.T, pool *pgxpool.Pool, key string, want []record.Stat
 }
 
 // pwNotice fails unless one awaiting-children notice is queued for key, to its architect, out of
-// from, naming the parent, the start it holds and what that start was for, and each open child with
-// its Dispatch status, and answers it.
+// from, naming the parent, the start it holds and what that start was for (pwCauseIs), and each
+// open child with its Dispatch status, and answers it.
 func pwNotice(t *testing.T, pool *pgxpool.Pool, from, start phase.Phase, cause string, open ...string) record.Notice {
 	t.Helper()
 	told := spNotices(t, pool, spParent)
@@ -478,13 +492,12 @@ func pwNotice(t *testing.T, pool *pgxpool.Pool, from, start phase.Phase, cause s
 	if notice.Role != claim.RoleArchitect || notice.Phase != from {
 		t.Fatalf("the notice = %+v, want it to the architect, of %s", notice, from)
 	}
-	for _, want := range []string{
-		spParent + " is in awaiting_children, holding the start of " + string(start) + ": " + cause + ".",
-		"No phase of " + spParent + " starts while Dispatch shows an open child under it: " + strings.Join(open, ", ") + ".",
-	} {
-		if !strings.Contains(notice.Reason, want) {
-			t.Fatalf("the notice's reason %q does not say %q", notice.Reason, want)
-		}
+	opening := spParent + " is in awaiting_children, holding the start of " + string(start) + ": "
+	children := ". No phase of " + spParent + " starts while Dispatch shows an open child under it: " + strings.Join(open, ", ") + "."
+	_, rest, opened := strings.Cut(notice.Reason, opening)
+	said, _, closed := strings.Cut(rest, children)
+	if !opened || !closed || !pwCauseIs(said, cause) {
+		t.Fatalf("the notice's reason %q does not say %q, then %s, then %q", notice.Reason, opening, pwCauseWant(cause), children)
 	}
 	return notice
 }
@@ -500,8 +513,9 @@ func pwHeld(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, cau
 		t.Fatalf("%s = phase %s, held start %+v, worker starts %+v; want awaiting_children holding the start of %s, since %v is open",
 			key, got.Phase, wait, pwWorkerStarts(t, pool, key), start, open)
 	}
-	if want := cause + ", while these Dispatch children of " + key + " were open: " + strings.Join(open, ", "); wait.Reason != want {
-		t.Fatalf("the held start's reason = %q, want %q", wait.Reason, want)
+	children := ", while these Dispatch children of " + key + " were open: " + strings.Join(open, ", ")
+	if said, held := strings.CutSuffix(wait.Reason, children); !held || !pwCauseIs(said, cause) {
+		t.Fatalf("the held start's reason = %q, want %s followed by %q", wait.Reason, pwCauseWant(cause), children)
 	}
 	if !wait.Since.Equal(fixedNow) || !strings.Contains(wait.Task, "Phase: "+string(start)+".") {
 		t.Fatalf("the held start = %+v, want the task of %s, held since %s", wait, start, fixedNow)
@@ -537,9 +551,29 @@ type pwMove struct {
 	pairs   map[string]int
 }
 
-// pwFailedCause is the cause the held start of a testing move back names: the testing move's own
-// sentence, each check that does not pass at the tested head (workflow's testingMove).
-const pwFailedCause = "these checks do not pass at " + pwHead + ": k1: no (fail)"
+// pwFailedCause stands for what the held start of a testing move back was for: the testing move's
+// own sentence, whose words are workflow's (testingMove) and are held by workflow's own tests.
+// pwCauseIs reads of such a cause only that it names the tested head pwHead and the check k1 that
+// does not pass there, so a rewording in workflow fails nothing here.
+const pwFailedCause = ""
+
+// pwCauseIs says whether said, what a held start says it was for, is cause: the same words, or,
+// for pwFailedCause, words that name pwHead and k1, each as a word of its own.
+func pwCauseIs(said, cause string) bool {
+	if cause != pwFailedCause {
+		return said == cause
+	}
+	words := strings.FieldsFunc(said, func(c rune) bool { return !unicode.IsLetter(c) && !unicode.IsDigit(c) })
+	return slices.Contains(words, pwHead) && slices.Contains(words, "k1")
+}
+
+// pwCauseWant is cause as a failure message names what pwCauseIs wants.
+func pwCauseWant(cause string) string {
+	if cause != pwFailedCause {
+		return fmt.Sprintf("%q", cause)
+	}
+	return "a cause naming " + pwHead + " and k1"
+}
 
 // pwMoves is the nine moves of the ten k12 names that a start follows, the planner's completion
 // first: it is the case the negative control fails at. The tenth, a conflicting head from
@@ -549,8 +583,12 @@ const pwFailedCause = "these checks do not pass at " + pwHead + ": k1: no (fail)
 func pwMoves(t *testing.T) []pwMove {
 	t.Helper()
 	complete := func(role claim.Role, summary, rec string) intake.HandoffComplete {
-		return intake.HandoffComplete{Generation: 1, Issue: spParent, Role: role, Claim: claim.Token(string(role)), Summary: summary,
+		completion := intake.HandoffComplete{Generation: 1, Issue: spParent, Role: role, Claim: claim.Token(string(role)), Summary: summary,
 			Commit: pwHead, HandoffRecord: rec, HandoffVersion: 1}
+		if role == claim.RoleTester {
+			completion.StatesSerial = new(int64(0))
+		}
+		return completion
 	}
 	// The architect's own move names the claim that asked for it, which the request's refusals
 	// read (intake's BackwardMove.Request): a worker's move is judged by its role alone.
@@ -613,7 +651,7 @@ func pwMoves(t *testing.T) []pwMove {
 func pwHoldsMove(t *testing.T, move pwMove) {
 	pool := migratedPool(t)
 	admission := pwAdmission(t, 2)
-	spSeedParent(t, pool, spParent, move.from, record.PhaseKeepsSlot(move.from), nil)
+	spSeedParent(t, pool, spParent, move.from, record.MainRule.PhaseKeepsSlot(move.from), nil)
 	pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 	seedMirrorChild(t, pool, spChild, "todo", spParent)
 	if move.seed != nil {
@@ -710,7 +748,7 @@ func pwPaths(t *testing.T) []pwPath {
 		paths = append(paths, pwPath{name: move.name, at: move.from,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
 				admission := pwAdmission(t, 2)
-				spSeedParent(t, pool, spParent, move.from, record.PhaseKeepsSlot(move.from), nil)
+				spSeedParent(t, pool, spParent, move.from, record.MainRule.PhaseKeepsSlot(move.from), nil)
 				pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 				if move.seed != nil {
 					move.seed(t, pool)
@@ -819,7 +857,9 @@ func pwDropsForward(t *testing.T, path pwPath, forward pwForward) {
 	pool := migratedPool(t)
 	admission := path.seed(t, pool)
 	asked := path.at
-	if !classify.MergeForwardStands(record.Issue{Phase: asked}, phase.Order) {
+	// The parent's place on today's line, which no plan rows change: the step of path.at.
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: slices.Index(phase.Order, asked) + 1}
+	if !classify.MergeForwardStands(phase.Order, place) {
 		asked = phase.Implementing
 	}
 	pwSeedForward(t, pool, forward.asked(asked))
@@ -850,6 +890,7 @@ func pwDropsForward(t *testing.T, path pwPath, forward pwForward) {
 // one live tree whose root, the parent, holds the slot its phase keeps, run through the workflow
 // engine and the admission pass as the daemon runs them.
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
+	t.Parallel()
 	for _, move := range pwMoves(t) {
 		t.Run(move.name, func(t *testing.T) { pwHoldsMove(t, move) })
 	}
@@ -858,12 +899,12 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// phase pair or hook (workflow's recordPass). A child holding the next phase does not
 	// change the count. Seed a request a released daemon could have written during testing,
 	// then fail the testing step by its check's state with a hook configured for every backward move.
-	t.Run("the tester's fail at a head conflicting with its base, its merge forward open, counts the pass, no pair and no hook", func(t *testing.T) {
+	t.Run("the testing step's fail at a head conflicting with its base, its merge forward open, counts the pass, no pair and no hook", func(t *testing.T) {
 		conflictAsked := func(t *testing.T, pool *pgxpool.Pool) {
 			pwConflicting(t, pool)
 			pwSeedForward(t, pool, pwAsked(phase.Testing, false))
 		}
-		pwHoldsMove(t, pwMove{name: "the tester's fail at a head conflicting with its base", from: phase.Testing, seed: conflictAsked,
+		pwHoldsMove(t, pwMove{name: "the testing step's fail at a head conflicting with its base", from: phase.Testing, seed: conflictAsked,
 			source: "api", fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: "tester",
 				Summary: "a check failed", Commit: pwHead, HandoffRecord: "test-1", HandoffVersion: 1}, tested: "fail",
 			start: phase.Implementing, cause: pwFailedCause, summary: "a check failed", pass: 1})
@@ -941,11 +982,11 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("worker starts = %+v, want none: the pass started no phase", starts)
 		}
 		queued := pwPayloads[record.MergeForwardMessage](t, pool, spParent)
-		if len(queued) != 1 || queued[0] != ask {
+		if len(queued) != 1 || !reflect.DeepEqual(queued[0], ask) {
 			t.Fatalf("merge-forward messages queued = %+v, want the implementer's ask alone: the tester's hold was delivered", queued)
 		}
 		inTx(t, pool, func(tx pgx.Tx) {
-			_, _, left, err := workflow.MergeForwardAt(context.Background(), record.NewStore(), tx, spParent, queued[0].Role, queued[0].Step, queued[0].Head)
+			_, _, left, err := workflow.MergeForwardAt(context.Background(), record.NewStore(), tx, admission.engine.Deployment(), spParent, queued[0])
 			if err != nil || left != "the record holds no merge forward" {
 				t.Fatalf("the queued ask to the implementer is left %q (%v), want it undelivered: the record holds no merge forward", left, err)
 			}
@@ -1022,7 +1063,11 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	})
 
 	// The request for changes that reaches the cap counts its round as today, and the cap's
-	// message and pr-blocked notice name the parent as waiting on its children.
+	// message and pr-blocked notice name the parent as waiting on its children; only the notice to
+	// the architect adds that a child of another project is not theirs to release or end. The same
+	// move prompts each agent of the task's implementation, testing and review steps on the role
+	// topic its claim names, as the cap does at a parent that waits on nothing (workflow's
+	// recordRound).
 	t.Run("a request for changes at review_round_cap tells the architect the parent waits on its children", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1038,18 +1083,35 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if rounds := spPhaseRow(t, pool, spParent, claim.RoleImplementer).Rounds; rounds != pwRoundCap {
 			t.Fatalf("rounds = %d, want %d: the request for changes counts its round", rounds, pwRoundCap)
 		}
-		want := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo).",
+		posted := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo)."+
+			" Legion prompted the implementer, the tester and the reviewer to agree on one list of every finding still open,"+
+			" which the implementer records on the issue and closes with one final patch.",
 			pwRoundCap, pwRoundCap, spParent, spChild)
-		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != want {
-			t.Fatalf("messages = %+v, want the cap's %q", posts, want)
+		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != posted {
+			t.Fatalf("messages = %+v, want the cap's %q", posts, posted)
 		}
+		toArchitect := posted + " A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+			"once it has the legion label, and its own architect or a person moves it."
 		capped := gateNotices(t, pool, spParent, "pr-blocked")
-		if len(capped) != 1 || capped[0].Reason != want {
-			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", capped, want)
+		if len(capped) != 1 || capped[0].Reason != toArchitect {
+			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", capped, toArchitect)
 		}
 		kinds := map[record.NoticeKind]int{workflow.AwaitingChildrenNoticeKind: 1, "pr-blocked": 1}
 		if got := pwNoticeKinds(t, pool, spParent); !maps.Equal(got, kinds) {
 			t.Fatalf("notices by kind = %v, want %v", got, kinds)
+		}
+		// The prompt's words are the workflow's to hold (TestAHeldMoveCountsAsTodayAndFiresNoHook);
+		// here each agent its claim names gets one, and all three the same.
+		told := pwPayloads[record.CapPrompt](t, pool, spParent)
+		var tokens, wantTokens []claim.Token
+		for _, prompt := range told {
+			tokens = append(tokens, prompt.Claim)
+		}
+		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
+			wantTokens = append(wantTokens, pwRoleToken(t, spParent, role))
+		}
+		if !reflect.DeepEqual(tokens, wantTokens) || told[0].Body == "" || told[1].Body != told[0].Body || told[2].Body != told[0].Body {
+			t.Fatalf("cap prompts = %+v, want one to each of %v, the same body to all three", told, wantTokens)
 		}
 	})
 
@@ -1691,14 +1753,14 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// waits (HANDOFF_NOT_CURRENT_PHASE, the engine's: the tester's entry was raised before the
 	// parent's move into awaiting_children, record.Issue.ChildrenWaitedAt). The return takes the
 	// held testing back as testing, where the engine reads the stopped tester's completion as one of
-	// the current phase, and the fact carries no entry. What refuses it after the return is the
-	// completion route's entry fence (api's entryFence, behindEntryClause): the return's start is on
-	// an entry of its own, raised as a move back out of awaiting_children
-	// (record.PhaseRow.EntryMovedBack), so the tester's claim, which still serves the stopped entry
-	// (supervise's RetireStoppedTask leaves its ServedEntry), reports a completion behind an entry a
-	// move back raised, which the fence refuses HANDOFF_STALE_ENTRY whatever head it names
-	// (internal/api's TestParentWaitsHoldsEveryPhaseStart drives it through the route). Here the
-	// return's entry is read as the mark the fence reads.
+	// the current phase. What refuses it after the return is the entry fence (intake.EntryFence,
+	// intake.BehindEntryClause), which the completion route judges first and the workflow's handoff
+	// again under the fact's lock: the return's start is on an entry of its own, raised as a move
+	// back out of awaiting_children (record.PhaseRow.EntryMovedBack), so the tester's claim, which
+	// still serves the stopped entry (supervise's RetireStoppedTask leaves its ServedEntry), reports
+	// a completion behind an entry a move back raised, which the fence refuses HANDOFF_STALE_ENTRY
+	// whatever head it names (internal/api's TestParentWaitsHoldsEveryPhaseStart drives it through
+	// the route). Here the return's entry is read as the mark the fence reads.
 	t.Run("a late completion of the stopped phase is refused during the wait, and the return raises the entry the route's fence refuses it behind", func(t *testing.T) {
 		pool, admission, token := pwStopTester(t)
 		stopped := spPhaseRow(t, pool, spParent, claim.RoleTester)

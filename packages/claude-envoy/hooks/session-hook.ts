@@ -1,4 +1,5 @@
-// Claude Code hook commands, one bundle for all three; hooks.json names the mode as the argument.
+// Claude Code and Codex hook commands, one bundle for all four; hooks.json names the mode as the
+// argument.
 // Each mode is a hook command of its own because Claude Code caps each hook's output at 10,000
 // characters, so a long open-asks summary or answers list sharing a command with the skill could
 // push it out.
@@ -20,8 +21,9 @@
 //    in the same file, so every jj commit a Bash command of the session makes carries an
 //    `Omp-Session: <id>` line, then a `Legion-Role: <role>` line for a pane whose `LEGION_ROLE`
 //    names a role, and a `Dispatch: <KEY>` line too for a pane whose environment names an issue
-//    key, scoped to that pane's own workspace — which of the pane's variables say so, and how, is
-//    `paneAttributionOptions` (`exportJjSessionAttribution`, `@legion/pi-shared/jj-attribution`).
+//    key, scoped to the jj repository of that pane's workspace — which of the pane's variables
+//    say so, and how, is `paneAttributionOptions` (`exportJjSessionAttribution`,
+//    `@legion/pi-shared/jj-attribution`).
 //    The hook writes it, not the claim boot: that boot is the MCP server Claude Code spawns as a
 //    child, and a child cannot change its parent's environment. This line replaces an earlier one
 //    rather than joining it: exactly one `export JJ_CONFIG=` stands however many times the hook
@@ -81,6 +83,24 @@
 // (`answers-refresh.lock`, holding its pid), so a burst of SubagentStart hooks runs the command
 // once; a refresher started while envoy.json named another Dispatch answers no hook.
 //
+// stop-open-asks (every `Stop` of the main conversation, in Claude Code and, with `--host codex`,
+// in Codex): the turn-end stale-ask check, the Claude Code and Codex host of the one Oh My Pi runs
+// (`packages/pi-envoy/src/stale-asks-stop.ts`). It reads the asks the session authored that are
+// still open (`GET /api/v1/asks/open?author_session=<session_id>`) and, where one is at least the
+// threshold old (24 hours, or `ENVOY_STALE_ASK_HOURS` in hours, `0` turning the check off) and no
+// reminder named it within that span, prints one `{"decision":"block","reason":<reminder>}`, which
+// both hosts read as "continue this turn with this text". Which asks are due and what the
+// reminder says are `@legion/envoy-client/stale-asks`'s; the time each ask was last named is in
+// `stale-asks.json` of the session's Dispatch state directory, written before the block is
+// printed. It resolves nothing, runs no `!` command and makes no request when the input's
+// `stop_hook_active` says the host already continued this turn once (a continuation is never
+// continued again), when the threshold is 0, and when that directory holds the marker a Legion
+// pane's `ready_for_update` left (`../src/update-answered-marker`), whose pod is about to be
+// replaced. Dispatch resolves as open-asks resolves it, so a `!` token command runs under
+// envoy-config's own 10 s, and the read is bounded at `OPEN_ASKS_TIMEOUT_MS`. Every failure is one
+// `envoy:` line on stderr and an empty stdout, and the hook always exits 0, through
+// `endOnceWritten`, so a broker trade still pending does not hold it past its 20 s timeout.
+//
 // The name a person gave the session is recorded by a bundle of its own,
 // `hooks/session-title-hook.ts`: it runs before every user prompt, with the prompt blocked on it,
 // so it must not pay for this bundle's zod and Dispatch client. `open-asks` records it too, from
@@ -88,9 +108,11 @@
 
 import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { deviceLoginFile, loginLockHeldBy } from "@legion/cipher-client/device-login-file"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
 import { urlForText } from "@legion/contracts/log-text"
+import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
 import { formatOpenAsksSummary, linkBaseOf } from "@legion/envoy-client/dispatch-execute"
 import {
   dispatchFirstSkillFile,
@@ -111,6 +133,12 @@ import {
   sessionDispatchUrl,
 } from "@legion/envoy-client/session-settings"
 import {
+  evaluateStaleAsks,
+  readStaleAskLedger,
+  staleAskThresholdSeconds,
+  writeStaleAskLedger,
+} from "@legion/envoy-client/stale-asks"
+import {
   exportJjSessionAttribution,
   paneAttributionOptions,
   userConfigChain,
@@ -118,9 +146,9 @@ import {
 import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue } from "../src/claude-session"
-import { procStarted } from "../src/codex/codex-session-record"
-import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
+import { updateAnsweredMarked } from "../src/update-answered-marker"
 import { endOnceWritten } from "./end-once-written"
 import { parseHookArguments } from "./hook-arguments"
 import { JJ_BASE_CHAIN_TIMEOUT_MS, OPEN_ASKS_TIMEOUT_MS } from "./open-asks-bounds"
@@ -155,8 +183,6 @@ const ANSWERS_BY_MS = SESSION_ANSWERS_DEADLINE_MS
  *  Dispatch answers at once. A read that answers in this time is carried; one that does not costs
  *  the session at most this much past the start-up. */
 const ANSWERS_LEAST_WAIT_MS = 150
-/** How long after the hook's print deadline a read that answered past it may still write
- *  `answers.json` for the next hook before the process exits. */
 const ANSWERS_SETTLE_MS = 50
 /**
  * The host whose envoy.json this hook reads, and its mode and the mode's own arguments, from
@@ -166,11 +192,8 @@ const ANSWERS_SETTLE_MS = 50
  */
 const { host: HOST, mode, modeArguments } = parseHookArguments(process.argv.slice(2))
 
-/** The refresher's lock, holding its pid, and what it read for the hooks, in the session's
- *  Dispatch state directory. */
 const REFRESH_LOCK = "answers-refresh.lock"
 const REFRESH_OUTCOME = "answers-refresh.json"
-/** How often a hook waiting on the refresher looks for what it read. */
 const REFRESH_POLL_MS = 20
 /** How long the refresher waits on its read: past the read's own 10 s timeout, which ends it. */
 const REFRESH_READ_MS = 12_000
@@ -184,7 +207,6 @@ const RefreshOutcome = z.object({
    *  hook compares with, whether or not the token command then failed; null when envoy.json names
    *  none. A hook carries only an outcome read for the URL envoy.json names to it. */
   dispatch_url: z.string().nullable(),
-  /** `readSessionAnswers`' message; null when there was nothing to show. */
   text: z.string().nullable(),
   /** `readSessionAnswers`' notice that the Dispatch has no answers route, which the hook writes to
    *  stderr; null or absent when the read gave none. */
@@ -228,7 +250,6 @@ function armedWait(
   return ms
 }
 
-/** Writes `timing`, `armedWaits` and `startedRefresher` to `ANSWERS_TIMING_FILE` when that is set. */
 function writeAnswersTiming(timing: Record<string, number | null>): void {
   const timingFile = process.env[ANSWERS_TIMING_FILE]
   if (timingFile === undefined) return
@@ -281,8 +302,6 @@ function envFileText(envFile: string): string {
   }
 }
 
-/** Appends `line` to the env file as a line of its own, `written` being what `envFileText` read:
- *  a file not ending in a newline gets one first, so the line never joins the last one. */
 function appendLine(envFile: string, written: string, line: string): void {
   const separator = written === "" || written.endsWith("\n") ? "" : "\n"
   appendFileSync(envFile, `${separator}${line}\n`)
@@ -320,8 +339,6 @@ function replaceOnce(envFile: string, prefix: string, line: string): void {
 async function openAsks(raw: unknown): Promise<void> {
   const input = OpenAsksInput.parse(raw)
   const envFile = process.env["CLAUDE_ENV_FILE"]
-  // A file location that cannot be worked out hands nothing on: the open-asks summary below says
-  // why Dispatch is unavailable.
   const chosen = sessionConfigFile(HOST, process.env)
   if (envFile) {
     appendOnce(envFile, DISPATCH_HOST_LINE)
@@ -331,8 +348,6 @@ async function openAsks(raw: unknown): Promise<void> {
     const stateDir = process.env["LEGION_STATE_DIR"]
     if (stateDir) {
       try {
-        // The pane's own key, workspace and role, by the rule both harnesses read those three
-        // variables by (`paneAttributionOptions`).
         const chain = await exportJjSessionAttribution(input.session_id, stateDir, {
           ...paneAttributionOptions(process.env),
           resolveBase: () => userConfigChain(JJ_BASE_CHAIN_TIMEOUT_MS),
@@ -387,10 +402,7 @@ async function openAsks(raw: unknown): Promise<void> {
       // `dispatch open-asks` does, not as `asked of nobody`, and prints no `Left out at <cut>:`
       // line.
       const cut = new AnswerCut()
-      const snapshot = await new DispatchClient(dispatch.url, dispatch.credential, fetch, {
-        deadlineMs: OPEN_ASKS_TIMEOUT_MS,
-        userAgent: HOOKS_USER_AGENT,
-      }).openAsks(input.session_id, undefined, cut)
+      const snapshot = await openAsksClient(dispatch).openAsks(input.session_id, undefined, cut)
       process.stdout.write(
         `Dispatch authored-ask summary:\n${formatOpenAsksSummary(snapshot, linkBaseOf(dispatch.publicUrl ?? dispatch.url), { asOf: cut.cut })}\n`,
       )
@@ -435,8 +447,81 @@ async function dispatchFirst(raw: unknown): Promise<void> {
   )
 }
 
-/** Whether a refresher holds `lock`: it exists, is younger than `REFRESH_LOCK_STALE_MS`, and the
- *  pid in it is alive or not yet written. A lock its refresher died holding is stale at once. */
+/** The client of the open-asks read, for both modes that make it: bounded at
+ *  `OPEN_ASKS_TIMEOUT_MS`, a broker's token trade inside that same bound (`./open-asks-bounds`),
+ *  and named as these hooks. The one place this bundle hands `fetch` on. */
+function openAsksClient(dispatch: ActiveDispatchConfig): DispatchClient {
+  return new DispatchClient(dispatch.url, dispatch.credential, fetch, {
+    deadlineMs: OPEN_ASKS_TIMEOUT_MS,
+    userAgent: HOOKS_USER_AGENT,
+  })
+}
+
+/** The `Stop` input of Claude Code and Codex, read loosely: the session, its directory, and
+ *  whether the host already continued this turn once. Both send more (`hook_event_name`,
+ *  `transcript_path`, `last_assistant_message`, and Codex's `turn_id` and `model`), which this
+ *  mode does not read, and a `cwd` that is no string reads as none. */
+const StopInput = z.object({
+  session_id: z.string().min(1),
+  cwd: z.string().optional().catch(undefined),
+  stop_hook_active: z.unknown(),
+})
+
+/** The stop-open-asks mode, the turn-end stale-ask check: prints the one block that continues the
+ *  turn with the reminder of the session's old open asks, or nothing. It never throws: a failure
+ *  is one `envoy:` line on stderr, with nothing on stdout. */
+async function stopOpenAsks(text: string): Promise<void> {
+  try {
+    const input = StopInput.parse(JSON.parse(text))
+    // The host already continued this turn once, for this hook or another: a continuation is
+    // never continued again, so a session cannot loop on its own reminders.
+    if (input.stop_hook_active === true) return
+    const thresholdSeconds = staleAskThresholdSeconds(process.env)
+    if (thresholdSeconds === 0) return
+    const stateDirectory = sessionDirectory(process.env, input.session_id)
+    // A Legion pane whose `ready_for_update` answered waits for its pod to be replaced: what a
+    // continued turn did would go with the pod, and the daemon would see no turn end.
+    if (updateAnsweredMarked(stateDirectory)) return
+    const directory = claudeProjectDirectory(
+      { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
+      input.cwd ?? process.cwd(),
+    )
+    const { dispatch } = await sessionDispatchSettings(
+      sessionConfigFile(HOST, process.env),
+      process.env,
+      { cwd: directory, session: input.session_id },
+    )
+    if (!dispatch.enabled) {
+      if (dispatch.error !== null) {
+        process.stderr.write(
+          `envoy: the turn-end stale-ask check has no Dispatch — ${dispatch.error}\n`,
+        )
+      }
+      return
+    }
+    const snapshot = await openAsksClient(dispatch).openAsks(input.session_id)
+    const ledger = readStaleAskLedger(stateDirectory)
+    const { prompt, nextLedger } = evaluateStaleAsks(snapshot, ledger, {
+      thresholdSeconds,
+      linkBase: linkBaseOf(dispatch.publicUrl ?? dispatch.url),
+      nowMs: Date.now(),
+      host: HOST,
+    })
+    // The stamps land before the reminder is printed, and a ledger that cannot be written
+    // continues no turn: with no stamp kept, the end of every turn would name the same asks again.
+    if (!isDeepStrictEqual(ledger.prompted, nextLedger.prompted)) {
+      writeStaleAskLedger(stateDirectory, nextLedger)
+    }
+    if (prompt !== null) {
+      process.stdout.write(JSON.stringify({ decision: "block", reason: prompt }))
+    }
+  } catch (error) {
+    process.stderr.write(
+      `envoy: the turn-end stale-ask check sent no reminder — ${messageFor(error)}\n`,
+    )
+  }
+}
+
 function refreshLockHeld(lock: string): boolean {
   let age: number
   let text: string
@@ -458,7 +543,6 @@ function refreshLockHeld(lock: string): boolean {
   }
 }
 
-/** Takes `lock` for this process, replacing a stale one; false when another refresher holds it. */
 function takeRefreshLock(lock: string): boolean {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -473,21 +557,17 @@ function takeRefreshLock(lock: string): boolean {
   return false
 }
 
-/** What the refresher read, when it finished after `since` (epoch ms), whichever Dispatch it read. */
 function refreshOutcome(file: string, since: number): z.infer<typeof RefreshOutcome> | undefined {
   let value: unknown
   try {
     value = JSON.parse(readFileSync(file, "utf8"))
   } catch {
-    // None written yet: nothing to carry from it now.
     return undefined
   }
   const outcome = RefreshOutcome.safeParse(value)
   return outcome.success && outcome.data.finished_at >= since ? outcome.data : undefined
 }
 
-/** What the refresher gave the hook: its message (undefined: nothing to show) and the notice the
- *  hook reports, or why none. */
 type Refreshed =
   | { readonly text: string | undefined; readonly notice: string | undefined }
   | { readonly reason: string }
@@ -549,11 +629,6 @@ async function refreshedAnswers(
   }
 }
 
-/** The answers hook's message for `session`, and the notice it reports on stderr when the Dispatch
- *  has no answers route. Dispatch is read first without running any `!` command; when that is off
- *  with an error, the refresher's message stands, or, when it has not landed by `by`, the last list
- *  read from the Dispatch URL envoy.json names now (resolved without the token), never another's,
- *  or the failure line naming why. */
 async function answersMessage(
   session: string,
   cwd: string,
@@ -590,10 +665,7 @@ async function answersMessage(
   })
 }
 
-/** The answers mode: never throws, and ends the process with status 0. */
 async function answers(text: string): Promise<never> {
-  // The print deadline: `ANSWERS_BY_MS` after the process started, or `ANSWERS_LEAST_WAIT_MS`
-  // from now when the start-up already spent that.
   const began = performance.now()
   const by = Math.max(ANSWERS_BY_MS, began + ANSWERS_LEAST_WAIT_MS)
   const startedAt = Date.now() - performance.now()
@@ -698,17 +770,26 @@ if (mode === "answers-refresh") {
   }
   await answersRefresh(session, cwd)
 }
-if (mode !== "open-asks" && mode !== "dispatch-first" && mode !== "answers") {
+if (
+  mode !== "open-asks" &&
+  mode !== "dispatch-first" &&
+  mode !== "answers" &&
+  mode !== "stop-open-asks"
+) {
   throw new Error(
-    `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers`,
+    `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, and stop-open-asks at a turn's end`,
   )
 }
 const text = await Bun.stdin.text()
 if (mode === "answers") await answers(text)
-const input: unknown = JSON.parse(text)
-if (mode === "open-asks") {
-  await openAsks(input)
+if (mode === "dispatch-first") {
+  await dispatchFirst(JSON.parse(text))
+} else {
+  if (mode === "stop-open-asks") await stopOpenAsks(text)
+  else await openAsks(JSON.parse(text))
+  // Both modes can leave a broker trade pending past the hook's timeout; a hook holding the
+  // device-login lock is left to finish its refresh.
   await endOnceWritten([process.stdout, process.stderr], holdsDeviceLoginLock, (code) =>
     process.exit(code),
   )
-} else await dispatchFirst(input)
+}

@@ -24,21 +24,23 @@ import {
   useAddressNavigate,
   usePageAddress,
 } from "../../lib/page-address";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
   focusVisibleRing,
-  textMutedOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { EpicNameDialog } from "./EpicNameDialog";
 import { useIssueFilters } from "./issue-filters";
+import { tableStorageKey } from "./issues-table-action-storage";
 import { ISSUES_NOT_LOADED, useIssueTableActions } from "./issues-table-actions";
 import {
+  AllInContext,
   type IssueTableColumnId,
   type IssueTableWidths,
   issueTableLayout,
@@ -50,6 +52,7 @@ import {
   answeredWhole,
   type IssueListing,
   listsQueued,
+  readsInPages,
   useIssueTableItems,
 } from "./issues-table-data";
 import {
@@ -61,6 +64,7 @@ import {
   ISSUE_GROUP_ATTRIBUTE,
   ISSUE_LINK_ATTRIBUTE,
   ISSUE_ROW_ATTRIBUTE,
+  ISSUE_ROWS_WAIT,
   type Item,
   isEpic,
   matchesFilters,
@@ -68,8 +72,10 @@ import {
   NOBODY_FACET,
   narrowsNothing,
   PAGE_SIZES,
-  tableStorageKey,
+  pageStartsIn,
+  SERVER_ORDER,
   UNCLAIMED_FACET,
+  viewAnsweredByRead,
 } from "./issues-table-model";
 import { IssueTableSelection, IssueTableStatus, IssueTableToolbar } from "./issues-table-page";
 import { GroupRow, IssueRow } from "./issues-table-rows";
@@ -80,6 +86,9 @@ import { issueIsUnread } from "./UnreadDot";
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
 /** Status offers Done before the closed issues it would count are read. */
 const DONE_UNLOADED: ReadonlyMap<string, readonly string[]> = new Map([["status", ["done"]]]);
+/** The rows a table read in pages draws while the view asks for more than its read answers: none,
+ *  since a sort or a filter over the first page alone would answer over part of the listing. */
+const NO_ITEMS: Item[] = [];
 /** The one layout key of every table scoped to a priority that names no layout of its own: the
  *  work advancing a priority is one table wherever it is drawn, so the columns a reader drags
  *  there are dragged once rather than once per priority. A priority's own page names its own
@@ -201,8 +210,14 @@ export function IssuesTable({
   // Whether the listing's one open read is every row it holds, so the table reads no closed
   // issue beside it (`answeredWhole`).
   const whole = answeredWhole(listing);
+  // Whether the table draws its listing's first page while the whole read is out
+  // (`readsInPages`): the work under one priority, or in flight under none, which opens in the
+  // server's own order, the one its first page is drawn in.
+  const paged = readsInPages(listing);
+  // The sort the table opens with, which its link leaves out (`useTableView`).
+  const defaultSorting = paged ? SERVER_ORDER : undefined;
   const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
-    useTableView(stateKey);
+    useTableView(stateKey, defaultSorting);
   const address = usePageAddress();
   const navigate = useAddressNavigate();
   const { sorting, grouping, filters, search } = view;
@@ -276,6 +291,21 @@ export function IssuesTable({
   const loading = issues.isPending || userState.isPending;
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
   const loaded = !loading && !failed;
+  // A listing read in pages draws its first page as soon as it is in, in the server's order,
+  // while its whole read is out (`useListingRead`). What waits for that read is `AllInContext`'s
+  // rule, which `loadingRest` and `waitingForRows` carry here: a view its read does not answer yet
+  // (`viewAnsweredByRead`) draws no row. Nothing counts the rows after the whole read failed
+  // either: it would count part of the listing as the whole.
+  const loadingRest = paged && loaded && !issues.allIn;
+  const rowsIn = issues.data?.length ?? 0;
+  const waitingForRows =
+    loadingRest &&
+    (flags.needsYou || flags.unread || !viewAnsweredByRead(view, doneLoaded, rowsIn));
+  // What the listing's alert says it could not load (`listingError`): closed issues where the
+  // read of every issue failed before it answered, while the open read's rows are drawn, and
+  // issues where the whole read of a listing read in pages failed, whose missing rows are open
+  // issues as well.
+  const closedMissing = wantsDone && listingError?.data === undefined;
   // The issues an address names with `only=`, which the table shows alone until its chip is
   // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
@@ -309,9 +339,10 @@ export function IssuesTable({
   // the narrowing back (`useAddressNavigate`'s `replace: false`). The toolbar is drawn in every
   // state, so the chip counts what it shows only once the rows the table waits on are in: not
   // beside the loading skeleton, not after a failed read, and not while the closed issues it
-  // asked for are still out, where it would count rows the table has not read. Until then it
-  // names its narrowing alone.
-  const counted = loaded && listingError === undefined && (!wantsDone || doneLoaded);
+  // asked for, or the whole read of a listing read in pages, are still out, where it would
+  // count rows the table has not read. Until then it names its narrowing alone.
+  const counted =
+    loaded && listingError === undefined && (!wantsDone || doneLoaded) && issues.allIn;
   const pickedChip: FilterChip | undefined =
     picked === null
       ? undefined
@@ -337,7 +368,7 @@ export function IssuesTable({
   );
 
   const model = useDataTable<Item>({
-    rows: items,
+    rows: waitingForRows ? NO_ITEMS : items,
     columns,
     getRowId: (item) => item.issue.key,
     layout,
@@ -358,6 +389,10 @@ export function IssuesTable({
   const leaves = () => model.displayRows.flatMap(({ row }) => (row.getIsGrouped() ? [] : [row.id]));
   // The List's own stop: its named table, which is drawn with no row as well.
   const tableStop = () => model.layout.scrollRef.current?.querySelector("table") ?? null;
+  // The bar's own element while it is drawn (`SelectionBar`'s `barRef`): the one bar that covers
+  // the table for a landing of the bar's hand-off (`MarkedList`'s `bar`, below), and where the
+  // press that answers a dialog the bar opened arms that hand-off (`armAtBar`, below).
+  const barRef = useRef<HTMLElement>(null);
   // The bar's hand-off (`useLastMarkedPlace`): the checkbox of the issue marked last while the
   // table lists it, drawing its row first where the window has not (`drawRow`, below), out of
   // sight or not. After a press that took that issue out of the view - off the list, or out of
@@ -377,6 +412,7 @@ export function IssuesTable({
   // row has gone.
   const leavingNow = useRef<((key: string) => boolean) | undefined>(undefined);
   const landAtPlace = useLastMarkedPlace({
+    bar: () => barRef.current,
     control: (key) =>
       model.layout.scrollRef.current
         ?.querySelector(`[${ISSUE_ROW_ATTRIBUTE}="${CSS.escape(key)}"]`)
@@ -408,9 +444,6 @@ export function IssuesTable({
     landAtPlace.land();
     return null;
   };
-  // The bar's own element while it is drawn (`SelectionBar`'s `barRef`): where the press that
-  // answers a dialog the bar opened arms the bar's hand-off (`armAtBar`, below).
-  const barRef = useRef<HTMLElement>(null);
   // A control of the table's head - a column filter, or the list it opened in a portal of its
   // own - goes with the table when a press in it sends the List back to its skeleton. Each notice
   // under the toolbar is a container of its own for this hand-off (`HAND_OFF_CONTAINER`): the
@@ -451,9 +484,10 @@ export function IssuesTable({
   // the Inbox's marks to, written against the table's own `rowSelection` rather than a second
   // selection beside it. Joined into a string, so the pruning runs when the keys change rather
   // than on every render that rebuilds the rows, and `undefined` while the listing is still out,
-  // which prunes nothing.
+  // or while a listing read in pages withholds its rows until its whole read is in, which prunes
+  // nothing.
   const listedKeys =
-    issues.data === undefined
+    issues.data === undefined || waitingForRows
       ? undefined
       : table
           .getFilteredRowModel()
@@ -533,8 +567,8 @@ export function IssuesTable({
   // (`askMerge`). A press in a dialog is a press outside the group's heading line too, so the
   // confirm of a question the merge asked (`origin` "merge") arms the hand-off at those actions
   // as well, as the bar's questions arm it at the bar: the line's going, once the merge has moved
-  // the epic's last issue out, is the reader's doing, and the table's hand-off walks the focus on
-  // from where the Epic actions stood (`issues-table-rows.tsx`'s `EpicActions`).
+  // the epic's last issue out, is the reader's doing, and the table's hand-off hands the focus to
+  // the heading line now at that line's place (`issues-table-rows.tsx`'s `EpicActions`).
   const mergeActions = useRef<Element | null>(null);
   const askMerge = (from: string, into: string, actions: Element | null) => {
     mergeActions.current = actions;
@@ -561,14 +595,16 @@ export function IssuesTable({
         ? missingParents.length
         : (ancestry.data?.unreadable.length ?? 0);
   const pageCount = table.getPageCount();
+  // Held until the whole read of a listing read in pages is in: a link to the table's tenth page
+  // of rows names rows the first page may not reach.
   useEffect(() => {
     if (
       (!wantsDone || everyIssue.data !== undefined) &&
-      issues.data &&
+      issues.allIn &&
       pagination.pageIndex >= Math.max(pageCount, 1)
     )
       table.setPageIndex(Math.max(pageCount - 1, 0));
-  }, [wantsDone, everyIssue.data, issues.data, pagination.pageIndex, pageCount, table]);
+  }, [wantsDone, everyIssue.data, issues.allIn, pagination.pageIndex, pageCount, table]);
   const openFacets = useMemo(
     () => (openFilter ? facetCounts(items, openFilter, filters, search) : EMPTY_FACETS),
     [items, openFilter, filters, search]
@@ -601,12 +637,14 @@ export function IssuesTable({
   // focus on it, stays where it was. Everything else here needs the listing and waits for it.
   // The section is the table's frame: its toolbar, box and pager, which another table's
   // page-wide keys leave to it (`TABLE_FRAME_ATTRIBUTE`). From `sm` up its bottom padding is the
-  // room the selection bar takes at the foot of the screen: the bar's whole height and the 1rem
-  // under it while it is drawn (`SELECTION_BAR_TOP_PROPERTY`, which the bar's foot inset writes),
-  // and never less than 6rem, which it keeps with no bar or a one-line one, so the box under the
-  // bar ends above it and its last rows scroll clear of it however many lines the bar wraps onto.
-  // Below `sm` the bar stands under the header, and the section keeps no room at its end. The box
-  // takes the window less that padding (`components/table-layout.ts`).
+  // room the List's own selection bar takes at the foot of the screen: the bar's whole height and
+  // the 1rem under it while it is drawn (`SELECTION_BAR_TOP_PROPERTY`, the property the bar
+  // publishes its band under by default, which its foot inset writes), and never less than 6rem,
+  // which it keeps with no bar or a one-line one, so the box under the bar ends above it and its
+  // last rows scroll clear of it however many lines the bar wraps onto. The Inbox's bar writes a
+  // property of its own, so the drawer's bar over the List gives the List no room. Below `sm` the
+  // bar stands under the header, and the section keeps no room at its end. The box takes the
+  // window less that padding (`components/table-layout.ts`).
   return (
     <section
       aria-label={name}
@@ -621,10 +659,12 @@ export function IssuesTable({
           <>
             {listingError ? (
               <p className={dangerText} role="alert">
-                Could not load {wantsDone ? "closed " : ""}issues.{" "}
+                Could not load {closedMissing ? "closed " : ""}issues.{" "}
                 <button
                   type="button"
-                  aria-label={wantsDone ? "Retry loading closed issues" : "Retry loading issues"}
+                  aria-label={
+                    closedMissing ? "Retry loading closed issues" : "Retry loading issues"
+                  }
                   onClick={() => void listingError.refetch()}
                 >
                   Retry
@@ -646,17 +686,27 @@ export function IssuesTable({
                 Loading closed issues…
               </p>
             ) : null}
+            {/* A whole read that failed ends the loading: the alert above says so, with Retry. */}
+            {loadingRest && !issues.isError ? (
+              <p aria-live="polite" className={textMutedOnCanvas}>
+                Loading the rest of the issues… {issues.data?.length ?? 0} of {issues.total ?? 0}{" "}
+                in. Filters and sorts wait for every issue.
+              </p>
+            ) : null}
             {/* Issues by status: a click shows only that status, a second click every status. */}
-            <IssueTableStatus
-              epics={epics}
-              items={allItems}
-              legend={ownLayout?.statusLegend}
-              table={table}
-            />
+            {loadingRest ? null : (
+              <IssueTableStatus
+                epics={epics}
+                items={allItems}
+                legend={ownLayout?.statusLegend}
+                table={table}
+              />
+            )}
           </>
         ) : null}
 
         <IssueTableToolbar
+          defaultSorting={defaultSorting}
           selection={pickedChip}
           stateKey={stateKey}
           table={table}
@@ -755,13 +805,17 @@ export function IssuesTable({
         </p>
       ) : null}
       {loaded ? (
-        <>
+        <AllInContext.Provider value={issues.allIn}>
           <OpenedLabelsContext.Provider value={openedLabels}>
             <DataTable
               empty={
-                empty !== undefined && narrowsNothing(view) && !flags.needsYou && !flags.unread
-                  ? empty
-                  : "No issues match these filters."
+                waitingForRows
+                  ? pageStartsIn(view, rowsIn)
+                    ? `Filters and sorts apply ${ISSUE_ROWS_WAIT}.`
+                    : `Page ${view.page + 1} shows ${ISSUE_ROWS_WAIT}.`
+                  : empty !== undefined && narrowsNothing(view) && !flags.needsYou && !flags.unread
+                    ? empty
+                    : "No issues match these filters."
               }
               filterCounted={filterCounted}
               filterCounts={openFacets}
@@ -808,11 +862,22 @@ export function IssuesTable({
               size="compact"
               stackColumn="title"
               trailingWidth={actions}
+              waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
             />
           </OpenedLabelsContext.Provider>
 
           <IssueTableSelection
             barRef={barRef}
+            // The selected issues' rows the table draws now, by TanStack's own row selection: a
+            // row its window has not drawn is in no page, so nothing in it can be pressed.
+            marked={() =>
+              table.getSelectedRowModel().flatRows.flatMap((row) => {
+                const drawn = model.layout.scrollRef.current?.querySelector(
+                  `[${ISSUE_ROW_ATTRIBUTE}="${CSS.escape(row.id)}"]`
+                );
+                return drawn === null || drawn === undefined ? [] : [drawn];
+              })
+            }
             returnFocus={returnFocus}
             table={table}
             epics={epics}
@@ -853,7 +918,7 @@ export function IssuesTable({
               title="Rename the epic"
             />
           )}
-        </>
+        </AllInContext.Provider>
       ) : null}
     </section>
   );

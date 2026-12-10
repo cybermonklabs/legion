@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testdata",
+    srcs = ["before_fix_payloads.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/store/testdata",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+# The fixtures read by the store tests, including the planted source the text walk reads.
+# keep
+filegroup(
+    name = "fixtures",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "BUILD.bazel",
+            "before_fix_payloads.go",
+        ],
+    ),
+    visibility = ["//packages/daemon/internal/store:__pkg__"],
+)
+
+# The frozen statement texts the claim walker compares.
+# keep
+exports_files(
+    ["claims-statements-at-main.txt"],
+    visibility = ["//packages/daemon/internal/textcheck/claimwalk:__pkg__"],
+)

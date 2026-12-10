@@ -1,6 +1,7 @@
 // Package sandbox runs each issue in one Agent Sandbox (agents.x-k8s.io/v1beta1 Sandbox,
 // kubernetes-sigs/agent-sandbox v1.0.3). Its pod's one container, `roles`, runs one launcher that
-// serves all six workflow roles, each role's generation in namespaces of its own (`legion launcher
+// serves every role of the issue (Legion's six workflow roles, then each role the deployment
+// defines), each role's generation in namespaces of its own (`legion launcher
 // role-init`), and the roles share the issue's workspace and network. The project controller
 // (`controller: daemon`) runs in a Sandbox of its own whose pod has the controller's launcher
 // alone. The two are the runtime's two kinds of pod (podKind): one supervision path runs both, and
@@ -89,14 +90,24 @@ type Runtime struct {
 	streamURL, daemonURL, envoyURL string
 	dispatchURL                    string
 	dispatch                       DispatchCredential
+	listenerBroker                 bool
 	natsURLs                       []string
 	tools                          Tools
 	pod                            Pod
-	roleConfigFiles                map[claim.Role][]string
+	// issueRoles are the runtime's issue roles: Legion's six (claim.Roles), then each role the
+	// deployment defines, sorted by name (issueRolesOf over Options.DeploymentApps).
+	// deploymentApps is that map, the App each role of the deployment acts as. Both are set once
+	// in configureProber and only read after, and no package variable holds either: two runtimes
+	// of one process keep their own.
+	issueRoles      []claim.Role
+	deploymentApps  appauth.DeploymentApps
+	roleConfigFiles map[claim.Role][]string
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
 	// same order: the union every reader that holds a pod or the deployment and no tree takes,
-	// since any unit may be drawn into any arm (movedRoleOverlays, heldRoleOverlays).
+	// since any unit may be drawn into any arm — the pod's overlay drift (movedRoleOverlays), the
+	// arms' files a pod's settings overlays record holds (settingsOverlaysRecord), and the image
+	// probe, which reads one value per role per arm (probeManifest).
 	experimentVariants      []runtime.Variant
 	variantFiles            []string
 	providerKeys            map[string]string
@@ -117,7 +128,7 @@ type Runtime struct {
 	probeInterval           time.Duration
 	slowCommandTimeout      time.Duration
 	tokens                  ProvisionTokens
-	gitHubCredential        runtime.GitHubCredential
+	newGitHubBundles        func() *appauth.Bundles
 	controllerCredential    runtime.ControllerCredential
 	gitHubDirs              func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	store                   Store
@@ -126,6 +137,13 @@ type Runtime struct {
 	launcherAuth            launcherCredentials
 	now                     func() time.Time
 	log                     *slog.Logger
+	// launchedMu guards slotFences and the state of each entry.
+	launchedMu sync.Mutex
+	slotFences map[slotKey]*slotFence
+	// testPostgresDisk is Options.TestPostgresDisk: the size of the disk of its own an issue pod
+	// that serves the test database keeps the cluster on, nil while the cluster stays in the
+	// testpg emptyDir.
+	testPostgresDisk *resource.Quantity
 	// controllerWatchedWorkflows is Options.ControllerWatchedWorkflows as the controller's address
 	// record holds it (watchedWorkflowsValue), computed once; no variable carries it.
 	controllerWatchedWorkflows string
@@ -149,10 +167,15 @@ type Runtime struct {
 	// gitHubRefresh is how often the gh refresher start runs ticks: Options.GitHubRefreshInterval,
 	// or gitHubRefreshInterval where that is zero.
 	gitHubRefresh time.Duration
-	// memoryGuard is Options.MemoryGuard: the memory guard settings an issue pod's launcher is
-	// handed on the answer to each hello (LauncherResolver), nil for a deployment that turned the
-	// issue pods' guard off.
+	// memoryGuard is Options.MemoryGuard: the memory guard settings an issue pod's launcher whose
+	// hello says that its guard acts again after a give-up is handed on the answer to each hello
+	// (LauncherResolver), nil for a deployment that turned the issue pods' guard off.
 	memoryGuard *shimwire.LauncherMemoryGuard
+	// earlierMemoryGuard is what an issue pod's launcher whose hello does not say so is handed,
+	// which configureProber builds from memoryGuard: nil where memoryGuard is, memoryGuard itself
+	// where the deployment sets the issue pods' act share (Options.IssuePodsActPercentSet), and
+	// else memoryGuard at shimwire.MemoryGuardIssueEarlierActDefault.
+	earlierMemoryGuard *shimwire.LauncherMemoryGuard
 	// controllerMemoryGuard is Options.ControllerMemoryGuard: the memory guard settings the
 	// launcher of the controller's pod is handed on the answer to each hello (LauncherResolver),
 	// nil for a deployment that turned that pod's guard off.
@@ -160,6 +183,8 @@ type Runtime struct {
 	// leakCheck is Options.LeakCheckSetting: the deployment's shared public leak check, whose
 	// install and checker every role is told where it is configured (mainEnvironment).
 	leakCheck leakguard.Setting
+	// gitHubSessionRESTBudget is Options.GitHubSessionRESTBudget, rendered by mainEnvironment.
+	gitHubSessionRESTBudget int
 	// contracts is Options.Contracts: the contract each pod this runtime makes records, and the
 	// floor and first floor a pod's record is read against (floorDrift).
 	contracts Contracts
@@ -262,6 +287,20 @@ type Runtime struct {
 	// its record would read the same before a strand and after its unstrand; a write for another
 	// issue's name costs a read of this one an Uncertain, answered again a tick later.
 	strandedGen uint64
+	// intendedEnds is, by pod uid, the act of the daemon's own that is about to end that pod
+	// (meanToEndPod), written before the Sandbox patch or delete that carries it out. endReadings
+	// is, by pod uid, what the daemon read about the cause of a pod's end (captureEndReading),
+	// captured where the informer delivers that end because neither fact it rests on can be read
+	// once the end is final. The first is consumed by the second (takeIntendedEnd) and expires
+	// endReadingRecordLife after the act it was written for, so it answers for no later end of a
+	// pod that kept running. The second stands while its pod is in the pods informer's store and
+	// for endReadingRecordLife after the pod leaves it, since a node's failure can hold a pod there
+	// under its deletion timestamp for longer than that before any claim of it is judged for its
+	// end. Both are pruned wherever either is written (pruneEndReadings), so neither grows without
+	// bound, and neither answers for an end it is not of. Every read and write of both runs under
+	// mu.
+	intendedEnds map[string]intendedEnd
+	endReadings  map[string]endReading
 	// taken is, by Sandbox name, what one of this runtime's own writes took from a Sandbox before
 	// the informer's store shows it (sandboxTaken): a delete (deleteSandbox, deleteFenced), or a
 	// release's record that it deleted the Secrets of a Sandbox it kept (secretsReleasedAnnotation,
@@ -326,8 +365,8 @@ func checkSupervision(opts Options) error {
 	switch {
 	case opts.Tokens == nil:
 		return refuse("no provisioning token source")
-	case opts.GitHubCredential == nil:
-		return refuse("no github credential function for the roles' gh files")
+	case opts.GitHubBundles == nil:
+		return refuse("no github bundle source for the roles' gh files")
 	case opts.ControllerCredential == nil:
 		return refuse("no github credential function for the controller's gh files")
 	case opts.GitHubDirs == nil:
@@ -386,6 +425,10 @@ func configureProber(opts Options) (*Runtime, error) {
 			opts.Sandbox.Type, opts.Sandbox.CanaryIssues)
 	case opts.Sandbox.AnyMicroVM() && opts.Sandbox.MicroVM.StorageClass == "":
 		return refuse("no storage class for the disks of the issue pods that run in a microVM (the cluster has no default class to fall back on)")
+	case opts.Sandbox.AnyMicroVM() && opts.Sandbox.MicroVM.RuntimeClass == "":
+		return refuse("no runtime class for the pods that run in a microVM: the RuntimeClass they run under")
+	case opts.Sandbox.AnyMicroVM() && opts.Sandbox.MicroVM.DefaultMemory <= 0:
+		return refuse("no guest memory for the pods that run in a microVM: %d MiB is not a positive amount", opts.Sandbox.MicroVM.DefaultMemory)
 	case opts.IssueVolume.Sign() <= 0:
 		return refuse("no issue volume size: %s is not a positive quantity", opts.IssueVolume.String())
 	// An issue pod's disk is the pod's own ephemeral volume, created with the pod and deleted with
@@ -413,6 +456,10 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("Dispatch.Transition is given without Dispatch.Broker: it is the shared token a launch into a pod built before the broker carries, which only Dispatch.Broker hands out")
 	case opts.Dispatch.Broker && (opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
 		return refuse("Dispatch.Broker is set but AgentSecrets names no exchange audience: under the broker a launch carries no Dispatch token and its role trades its pod's exchange identity, which no pod carries without one")
+	case opts.ListenerBroker && (opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
+		return refuse("ListenerBroker is set but AgentSecrets names no exchange audience: with no Envoy bearer a role reaches the listener only by trading its pod's exchange identity, which no pod carries without one")
+	case opts.ListenerBroker && slices.Contains(opts.LaunchSecrets, envoyTokenKey):
+		return refuse("ListenerBroker is set but LaunchSecrets names %s: a daemon that holds no Envoy bearer hands no launch one", envoyTokenKey)
 	case poolSet:
 		return refuse("scheduling node selector sets %s=%q: Legion's pods share the cluster's general nodes, and the retired Legion pool's label would set them apart on nodes of their own",
 			poolKey, pool)
@@ -463,7 +510,8 @@ func configureProber(opts Options) (*Runtime, error) {
 			return refuse("agent secrets: the exchange audience is the Workload Identity pool's, %q, which the metadata endpoint's token holds; the cluster projects one volume per audience", workloadPool)
 		}
 	}
-	if err := CheckPod(opts.Pod, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
+	issueRoles := issueRolesOf(opts.DeploymentApps)
+	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
 		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
 		return refuse("%v", err)
 	}
@@ -473,8 +521,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		}
 	}
 	for role, files := range opts.RoleConfigFiles {
-		if !slices.Contains(roleConfigRoles, role) {
-			return refuse("Oh My Pi overlays for %q, which is not a Legion role", role)
+		if role != claim.RoleController && !slices.Contains(issueRoles, role) {
+			return refuse("Oh My Pi overlays for %q, which is no role of an issue pod or the controller", role)
 		}
 		for _, file := range files {
 			if !filepath.IsAbs(file) || strings.Contains(file, ":") {
@@ -489,27 +537,41 @@ func configureProber(opts Options) (*Runtime, error) {
 			}
 		}
 	}
+	// An issue pod's launcher whose hello does not say that its guard acts again after a give-up
+	// is handed MemoryGuard's settings, at the earlier launchers' act share where the deployment
+	// sets none of its own: such a guard reads nothing after a give-up while the reading stays at
+	// or above the mark, where at the issue pods' default a busy pod rests.
+	earlierMemoryGuard := opts.MemoryGuard
+	if earlierMemoryGuard != nil && !opts.IssuePodsActPercentSet {
+		earlier := *earlierMemoryGuard
+		earlier.ActPercent = shimwire.MemoryGuardIssueEarlierActDefault
+		earlierMemoryGuard = &earlier
+	}
 	r := &Runtime{
 		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
-		dispatch: opts.Dispatch, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
-		pod: opts.Pod, roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
+		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
+		pod: opts.Pod, issueRoles: issueRoles, deploymentApps: opts.DeploymentApps,
+		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
 		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels), controllerWatchedWorkflows: watchedWorkflowsValue(opts.ControllerWatchedWorkflows),
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
-		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace),
+		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
-		testPostgres: opts.TestPostgres, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
-		memoryGuard: opts.MemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
-		tokens: opts.Tokens, gitHubCredential: opts.GitHubCredential, controllerCredential: opts.ControllerCredential,
+		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
+		gitHubSessionRESTBudget: opts.GitHubSessionRESTBudget,
+		launchTakes:             opts.LaunchTakes, launchTook: opts.LaunchTook,
+		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
+		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
+		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
+		slotFences:  map[slotKey]*slotFence{},
 		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories,
 		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
@@ -535,9 +597,13 @@ func configureProber(opts Options) (*Runtime, error) {
 	return r, nil
 }
 
-// roleConfigRoles are the roles Options.RoleConfigFiles may name, in the workflow's order: every
-// issue role, then the controller.
-var roleConfigRoles = append(slices.Clone(claim.Roles), claim.RoleController)
+// issueRolesOf are the roles of an issue pod under a deployment that defines the roles of
+// deployed: Legion's six, then each role of deployed, in the one order Legion lists an issue's
+// roles (claim.InRoleOrder), so every reader of the list and every pod built from it sees the same
+// order whatever order the map gives.
+func issueRolesOf(deployed appauth.DeploymentApps) []claim.Role {
+	return claim.InRoleOrder(slices.AppendSeq(slices.Clone(claim.Roles), maps.Keys(deployed)))
+}
 
 // checkRequirements is why requirements, what's (an issue pod's, the controller's pod's, or the
 // repository cache's), is not a reservation, or nil when it is one: cpu and memory each limited and
@@ -622,9 +688,9 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 		})
 	for _, informer := range []cache.SharedIndexInformer{r.sandboxes, r.pods, r.services} {
 		if _, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-			AddFunc:    func(obj any) { r.notify(obj) },
-			UpdateFunc: func(_, obj any) { r.notify(obj) },
-			DeleteFunc: func(obj any) { r.notify(obj) },
+			AddFunc:    func(obj any) { r.notify(obj, false) },
+			UpdateFunc: func(_, obj any) { r.notify(obj, false) },
+			DeleteFunc: func(obj any) { r.notify(obj, true) },
 		}); err != nil {
 			return fmt.Errorf("sandbox runtime: %w", err)
 		}
@@ -719,11 +785,10 @@ func (f *feed) check() error {
 		f.resource, f.since.UTC().Format(time.RFC3339), f.failed)
 }
 
-// call is ctx bounded for one call no client of the runtime bounds whole: a GitHub App token mint;
-// a pod log Stream, which client-go bounds by the client's timeout per attempt and not across its
-// Retry-After retries (rest/request.go, Request.Stream), so a log read fails fast rather than hold
-// its caller; and a failed launch's suspension of its Sandbox (suspendFailedLaunch), which waits an
-// overloaded server out for no longer than this.
+// call is ctx bounded (apiTimeout) for one operation no client of the runtime bounds whole:
+// client-go bounds a Stream by the client's timeout per attempt but not across its Retry-After
+// retries (rest/request.go, Request.Stream), so the operation fails fast rather than hold its
+// caller.
 func call(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, apiTimeout)
 }
@@ -733,19 +798,25 @@ func (r *Runtime) synced() bool {
 }
 
 // notify wakes every wait and marks every watched claim whose Sandbox or pod changed for the
-// running Observe. A pod is named after its Sandbox, so one name finds both. An event of a Sandbox
-// drops what is kept of this runtime's write to that name once the store shows it (dropCaughtUp):
-// the informer writes its store before it hands the event on, so the store read there is never
-// older than the event.
-func (r *Runtime) notify(obj any) {
+// running Observe, and reads what ended a pod the informer delivers ending (captureEndReading). A
+// pod is named after its Sandbox, so one name finds both. An event of a Sandbox drops what is kept
+// of this runtime's write to that name once the store shows it (dropCaughtUp): the informer writes
+// its store before it hands the event on, so the store read there is never older than the event.
+//
+// gone says the event is the informer's delete: the object has left the store, which for a pod is
+// its end whatever the copy the event carries says. That is why the pod's end is read here at all
+// — the mapping reads a pod being deleted as a live pod, and the object is out of the store by the
+// time its claims are judged — and why the delete is told from an add or an update.
+func (r *Runtime) notify(obj any, gone bool) {
 	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 		obj = tombstone.Obj
 	}
 	var name string
+	var pod *corev1.Pod
 	var event *unstructured.Unstructured
 	switch o := obj.(type) {
 	case *corev1.Pod:
-		name = o.Name
+		name, pod = o.Name, o
 	case *corev1.Service:
 		name = o.Name
 	case *unstructured.Unstructured:
@@ -760,6 +831,9 @@ func (r *Runtime) notify(obj any) {
 	}
 	close(r.changed)
 	r.changed = make(chan struct{})
+	if pod != nil {
+		r.captureEndReading(pod, gone)
+	}
 	if r.observer == nil {
 		return
 	}
@@ -841,12 +915,17 @@ func (r *Runtime) storedPod(name string) *corev1.Pod {
 	return obj.(*corev1.Pod)
 }
 
-// PodAt is the uid of the project's pod whose address is addr, as the synced store holds it, and
-// false for an address no running pod of the project holds: the operator's machine, the daemon
-// itself. A pod's traffic to the daemon's Service keeps the pod's own address, so this is the pod
-// a request from addr came from (api's Options.CallerPod). A pod that has run to its end is passed
-// over, since the address it last held may already be a new pod's.
-func (r *Runtime) PodAt(addr netip.Addr) (string, bool) {
+// PodAt is the project's pod whose address is addr, as the synced store holds it, and false for an
+// address no running pod of the project holds: the operator's machine, the daemon itself. A pod's
+// traffic to the daemon's Service keeps the pod's own address, so this is the pod a request from
+// addr came from (api's Options.CallerPod). A pod that has run to its end is passed over, since
+// the address it last held may already be a new pod's.
+//
+// The answer names whose claims can name the pod: an issue pod's exact issue key, read from its
+// workspace-init container (provisionedIssue), not from its issue label, which past 63 characters
+// is shortened and hashed; the controller's pod, by its labels (podKindOf); and neither for a
+// repository cache, which carries the project's label and provisions no issue.
+func (r *Runtime) PodAt(addr netip.Addr) (runtime.CallerPod, bool) {
 	for _, obj := range r.pods.GetStore().List() {
 		pod, ok := obj.(*corev1.Pod)
 		if !ok || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
@@ -855,11 +934,17 @@ func (r *Runtime) PodAt(addr netip.Addr) (string, bool) {
 		held := append([]corev1.PodIP{{IP: pod.Status.PodIP}}, pod.Status.PodIPs...)
 		for _, ip := range held {
 			if parsed, err := netip.ParseAddr(ip.IP); err == nil && parsed.Unmap() == addr.Unmap() {
-				return string(pod.UID), true
+				caller := runtime.CallerPod{UID: string(pod.UID)}
+				if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+					caller.Issue = issue
+				} else if kind, err := podKindOf(pod.Labels); err == nil {
+					_, caller.Controller = kind.(controllerPod)
+				}
+				return caller, true
 			}
 		}
 	}
-	return "", false
+	return runtime.CallerPod{}, false
 }
 
 // ownedBy reports whether p is controller-owned by the Sandbox with uid: the one relationship
@@ -985,6 +1070,12 @@ func (r *Runtime) locatorFor(token claim.Token, role claim.Role, uid types.UID, 
 	}
 }
 
+// launcherOf is the launcher that serves slot, named as a role in the pod template.
+func launcherOf(slot claim.Agent) claim.Role { return claim.Role(slot) }
+
+// slotOf is the slot a launcher of role serves, the inverse of launcherOf.
+func slotOf(role claim.Role) claim.Agent { return claim.Agent(role) }
+
 // podContainer is the one container of the pod role runs in: the controller's pod's, named for its
 // role, or an issue pod's, `roles`, which every workflow role shares.
 func podContainer(role claim.Role) string {
@@ -1071,19 +1162,68 @@ func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 	}
 }
 
-// setMode sets the Sandbox's operating mode, fenced to the Sandbox read (a JSON patch whose first
-// operation tests the uid): a Sandbox replaced in between is never written.
-func (r *Runtime) setMode(ctx context.Context, s *sandbox, mode string) error {
-	_, err := r.patch(ctx, s, jsonPatchOp{Op: "add", Path: "/spec/operatingMode", Value: mode})
-	return err
+// daemonSuspendedAct is the act the daemon's end of a pod is recorded under (meanToEndPodOf) where
+// that end is a suspension with no words of its own: a repository cache's own (reconcileCachePod),
+// which suspend sends, and each suspension that names nothing beside its mode (daemonEnd,
+// suspendOver) — an issue's close and release (endIssuePod), a launch's suspension of a pod whose
+// end carries no reason to record (suspendRecordingEnd), and a failed launch's
+// (suspendFailedLaunch), which records it from the pod store alone (meanToEndStoredPodOf).
+// suspendOver records it only where it suspends a Sandbox not yet Suspended: one already Suspended
+// takes no patch that ends its pod, so the launch that writes the reset mark on such a Sandbox
+// (relaunch) records nothing. It is given by what the suspension names, never read from the shape
+// of the patch, so it is recorded whichever patch suspends the Sandbox: the bare JSON patch of the
+// mode (sendSuspended), or the merge patch a reset mark makes of it (suspendOver).
+const daemonSuspendedAct = "the daemon suspended the pod's sandbox"
+
+// daemonDeletedAct is the act the daemon's end of a pod is recorded under (meanToEndPodOf) where
+// that end is a delete of the pod's Sandbox: deleteSandbox's and deleteFenced's.
+const daemonDeletedAct = "the daemon deleted the pod's sandbox"
+
+// suspend sets the Sandbox read as s Suspended, the daemon's own end of the pod s owns in no words
+// of its own: it records first that the daemon means to end that pod, under daemonSuspendedAct
+// (meanToEndPodOf), then sends the bare JSON patch of the mode (sendSuspended). An end with no
+// record reads as pod_end_not_ours, an end from outside the pod, which it is not. It takes no act,
+// so no patch it sends records the end in other words, or in none.
+// It returns the patched Sandbox, with the generation the controller must acknowledge.
+//
+// A repository cache's own suspension (reconcileCachePod) comes through here. Each suspension
+// that names nothing beside the mode and whose pod calls for no reset mark sends the same bare
+// patch, but from suspendOver, which records the end itself (daemonEnd) and so does not call
+// this. Every other suspension records its end beside its own patch. A merge patch that suspends
+// a Sandbox records it under the act of what the suspension names, a live pod's replacement, or
+// under daemonSuspendedAct where the reset mark alone makes it; a pod's own end names no act,
+// since that pod ended of its own (suspendOver). The relabel of a Sandbox its issue's old tree
+// left Running records it under an act of its own, then sends the mode's operation
+// (suspendedMode) among the relabel's operations, in the relabel's one patch (ensureSandbox). The
+// two deletes write theirs (deleteSandbox, deleteFenced).
+func (r *Runtime) suspend(ctx context.Context, s *sandbox) (*sandbox, error) {
+	r.meanToEndPodOf(ctx, s, daemonSuspendedAct)
+	return r.sendSuspended(ctx, s)
+}
+
+// suspendedMode is the JSON patch operation that sets a Sandbox Suspended. The bare JSON patch of
+// the mode sends it alone (sendSuspended), and the relabel of a Sandbox its issue's old tree left
+// Running sends it among the relabel's operations (ensureSandbox).
+var suspendedMode = jsonPatchOp{Op: "add", Path: "/spec/operatingMode", Value: modeSuspended}
+
+// sendSuspended sends the bare JSON patch of the mode, suspendedMode alone, fenced to the Sandbox
+// read as s (patch): a Sandbox replaced in between is never written. It records nothing: its two
+// callers, suspend and suspendOver, record the daemon's end of the pod before they call it. It
+// returns the Sandbox as patched, with the generation the controller must acknowledge.
+func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) (*sandbox, error) {
+	return r.patch(ctx, s, suspendedMode)
 }
 
 // Release is a claim-scoped operation: it ends at most the recorded role process and forgets the
 // claim from this runtime. It never suspends or deletes an issue Sandbox, even when this runtime
-// sees no sibling role: the issue's Sandbox and its Secrets — and with the Sandbox the pod and the
-// disk that pod owns — are the tree cleanup's alone (CleanupTree), which runs once every stored claim of the tree has retired. The project
-// controller's Sandbox belongs to the controller's claim and nothing else, so releasing that claim
-// deletes it (releaseControllerSandbox).
+// sees no sibling role: the issue's Sandbox, Secrets, pod and that pod's disk go by the tree cleanup
+// (CleanupTree, once every claim of the tree retired), the issue's close and release (SuspendIssue;
+// ReleaseIssue keeps a Sandbox owning a kept volume) and the orphan sweep. An update round's
+// replacement (ReplacePod, ReplaceIssuePod) takes the pod, and with it the disk the pod owns, and
+// keeps the Sandbox, Suspended, with its Secrets and a kept volume (replaceRoundPod). A launch that
+// replaces a pod does the same and then runs that Sandbox again, deleting it only to replace it
+// for another disk shape or a volume reset (replaceSupersededSandbox). The project controller's
+// Sandbox is its claim's alone, so releasing that claim deletes it (releaseControllerSandbox).
 func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	if err := k.Validate(); err != nil {
 		return fmt.Errorf("sandbox runtime: release: %w", err)
@@ -1159,13 +1299,8 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 	return s, nil
 }
 
-// AdoptWorkingCopy has the agent's shim set its working copy's author (the shared `jj metaedit
-// --update-author`, run in the pod's own workspace on the issue's volume) over the claim's
-// connection, making or moving the fix's working copy and moving the task's where adoption names
-// them, and answers the shim's echo. The recorded process must still be the claim's running pod:
-// the connection is its. That is the one rule for a request a role's shim answers in the issue's
-// workspace (runningProcessConn), and each of its refusals opens with "adopt <claim>'s working
-// copy".
+// AdoptWorkingCopy asks the recorded process to adopt the task's working copy, with any fix
+// and move, and returns the shim's echoes.
 func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, adoption runtime.Adoption) (runtime.Adopted, error) {
 	conn, err := r.runningProcessConn(loc)
 	if err != nil {
@@ -1178,53 +1313,81 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 	return adopted, nil
 }
 
+// StartAtBranch has the agent's shim start the working copy of the pod's own workspace, on the
+// issue's volume, at the issue's branch (workspace.StartAtBranch, which the shim runs) over the
+// claim's connection, bounded by runtime.StartAtBranchTimeout. The recorded process must still be
+// the claim's running pod, by the one rule for a request a role's shim answers in the issue's
+// workspace (runningProcessConn), and each of its refusals opens with "start <claim>'s working copy".
+func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
+	conn, err := r.runningProcessConn(loc)
+	if err != nil {
+		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
+	}
+	started, err := conn.StartAtBranch(ctx, at, runtime.StartAtBranchTimeout)
+	if err != nil {
+		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
+	}
+	return started, nil
+}
+
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
-// WorkspaceWork has role's shim read whether the issue workspace every role of the issue shares
-// holds work that no branch or tag on origin holds, over that claim's connection, within
-// Options.SlowCommandTimeout. The role named must be one whose process runs in the issue's own
-// running pod (runningRoleConn), since its shim reads the workspace it already works in, so a claim
-// with no locator, one whose pod is not the recorded one, and one with no connection are each a
-// refusal rather than an answer of no work.
-func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Role) (runtime.WorkspaceWork, error) {
-	conn, token, err := r.runningRoleConn(ctx, issue, role)
+// WorkspaceWork has the shim of the claim token names read whether the issue workspace every claim
+// of the issue shares holds work that no branch or tag on origin holds, over that claim's
+// connection, within Options.SlowCommandTimeout, leaving out mergedHeads, the final heads of the
+// issue's merged pull requests, and their ancestors (runtime.WorkspaceWorkReader), which the frame
+// carries (runtime.Conn.WorkspaceWork). The claim must be one whose process runs in the issue's own
+// running pod (runningClaimConn), since its shim reads the workspace it already works in, so a
+// claim with no locator, one whose pod is not the recorded one, and one with no connection are
+// each a refusal rather than an answer of no work. A role does not name a numbered
+// agent's claim on its step (record.WorkerClaim), so the caller names the claim (the outbox reads it from
+// record.IssueWorkspaceCheck.Claim).
+//
+// The reviewer is the one role whose shim does not work in the issue workspace: its
+// LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation), which holds none of
+// the other roles' working copy or local commits. A read through a claim that holds the reviewer's
+// role — the idle release's and a left pod's close in reviewing, whose phase worker it is, and a
+// pod round's through its process — is made by the launcher of the pod its process runs in, which
+// reads the issue workspace (launcherWorkspaceWork) with the same heads, and the answer names that
+// pod.
+func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	conn, held, err := r.runningClaimConn(ctx, issue, token)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
-	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout)
+	if held.Role == claim.RoleReviewer {
+		return r.launcherWorkspaceWork(ctx, issue, held.Locator.Sandbox.PodUID, false, mergedHeads)
+	}
+	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
 	if err != nil {
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}
 	return work, nil
 }
 
-// runningRoleConn finds role's process for the workspace read its shim answers in the issue's
-// workspace (WorkspaceWork), and makes the one rule for such a request (runningProcessConn) of it.
-// It answers the connection to that role's shim and the role's claim, read from the store. A claim
-// with no locator is a refusal, and so is each refusal of the rule. Every refusal opens with
-// "read <issue>'s workspace: ", and a claim with no locator holds "no role process to read it".
-func (r *Runtime) runningRoleConn(ctx context.Context, issue string, role claim.Role) (runtime.Conn, claim.Token, error) {
-	token, err := claim.NewToken(r.project, issue, role)
+// runningClaimConn finds the process of the claim token names for the workspace read its shim
+// answers in the issue's workspace (WorkspaceWork), and makes the one rule for such a request
+// (runningProcessConn) of it. It answers the connection to that claim's shim and the claim as the
+// store records it, its process's locator set. A claim with no locator is a refusal, and so is each
+// refusal of the rule. Every refusal opens with "read <issue>'s workspace: ", and a claim with no
+// locator holds "no role process to read it".
+func (r *Runtime) runningClaimConn(ctx context.Context, issue string, token claim.Token) (runtime.Conn, supervise.Claim, error) {
+	stored, found, err := r.store.ReadClaim(ctx, token)
 	if err != nil {
-		return nil, "", fmt.Errorf("read %s's workspace: %w", issue, err)
+		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
-	claims, err := r.store.Claims(ctx)
+	if !found || stored.Locator == nil {
+		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
+	}
+	conn, err := r.runningProcessConn(*stored.Locator)
 	if err != nil {
-		return nil, "", fmt.Errorf("read %s's workspace: %w", issue, err)
+		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
-	index := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token })
-	if index < 0 || claims[index].Locator == nil {
-		return nil, "", fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
-	}
-	conn, err := r.runningProcessConn(*claims[index].Locator)
-	if err != nil {
-		return nil, "", fmt.Errorf("read %s's workspace: %w", issue, err)
-	}
-	return conn, token, nil
+	return conn, stored, nil
 }
 
 // runningProcessConn is the one rule for a request a role's shim answers in the issue's workspace
-// (AdoptWorkingCopy, and WorkspaceWork through runningRoleConn): the process
+// (AdoptWorkingCopy, StartAtBranch, and WorkspaceWork through runningClaimConn): the process
 // loc records must run in the issue's own running pod, since the shim of loc's claim works in that
 // workspace. It answers the connection to that claim's shim. A locator this runtime did not mint,
 // a pod that is not the recorded one or not running, and a claim with no connection are each a
@@ -1251,8 +1414,9 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // ReconcileOrphans deletes the project's Sandboxes nothing owns, once older than grace. An issue
 // Sandbox is owned by its tree's lifecycle: it is an orphan once its tree's cleanup confirmed or
 // when it has no lifecycle, which a launch whose create reached the API after its tree's cleanup
-// listed it can leave. A Sandbox of a tree whose lifecycle is open or releasing is its cleanup's
-// alone (CleanupTree), whatever claims are known: a launch passes its claim's lifecycle check
+// listed it can leave. The orphan sweep deletes none of the Sandboxes of a tree whose lifecycle is
+// open or releasing (CleanupTree, the issue's close or release and a replacing launch,
+// replaceSupersededSandbox, do), whatever claims are known: a launch passes its claim's lifecycle check
 // before it creates a Sandbox, so what this runtime launches is never swept. The project
 // controller's Sandbox is owned by the controller's claim: it is an orphan once that claim is
 // retired or gone. known is every claim the daemon has not retired, a suspended one included
@@ -1273,12 +1437,19 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // otherwise (probe.go). A repository cache's Sandbox (labelled legion.dev/cache) is no claim's
 // either: the claim path passes over it, and sweepCaches keeps, repairs or retires it after the
 // claim path. known's located claims join the watch, unless it already holds a newer incarnation
-// of the claim, and are evaluated at once. Nothing here lists Secrets: each goes with its Sandbox.
+// of the claim, and are evaluated at once: all of them in one hold of r.mu, in which the line of
+// each pod end read while no claim of its pod was watched is written too (adopt, tellEndReadings).
+// A pod's event reads its end under r.mu as well (captureEndReading), so at a boot, whose
+// informers read every end that came while no daemon ran before that hold, an event before the
+// hold sees no claim of the pod and leaves the line to the hold, and an event after it sees every
+// claim: the line names every role of the pod the boot adopted. Nothing here lists Secrets: each
+// goes with its Sandbox.
 // Each Sandbox whose pod runs an image other than the runtime's (imageDrift), or as a
 // ServiceAccount other than the configured one (accountDrift), is warned of, named with both
 // images or both accounts, at the boot reconciliation and at every sweep until the pod is
-// replaced — its update round's replacement for the image, and for the account that same round's
-// where a round covers the pod, a relaunch of one of its roles where none does (warnPodDrift,
+// replaced — an issue pod for the image at its idle release or by a round another drift or the
+// floor opens (an image alone opens none), and for the account by its update round; the
+// controller's pod, which no round covers, by its next launch that installs no plugin (warnPodDrift,
 // roundCovers): a release whose daemon stops serving a route, or stops setting a variable, that
 // the previous image's agents call or read leaves such a pod's agents calling this daemon as the
 // older release, and a pod created under an account the configuration has since moved off leaves
@@ -1290,8 +1461,10 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	var errs []error
 	// controllers are the Sandboxes of the known controller claims, which the sweep keeps.
 	controllers := map[string]bool{}
+	// located are the locators of the known claims that name a process this runtime minted.
+	located := make([]runtime.Locator, 0, len(known))
 	for _, k := range known {
-		if role, ok := k.Claim.Role(); ok && role == claim.RoleController {
+		if k.Claim.IsController() {
 			controllers[SandboxName(k.Claim)] = true
 		}
 		if err := k.Validate(); err != nil {
@@ -1305,8 +1478,9 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 			errs = append(errs, fmt.Errorf("reconcile orphans: %w", err))
 			continue
 		}
-		r.adopt(*k.Locator)
+		located = append(located, *k.Locator)
 	}
+	r.adopt(located)
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
 		if u.GetLabels()[labelProbe] != "" || u.GetLabels()[labelCache] != "" || u.GetDeletionTimestamp() != nil {
@@ -1488,17 +1662,20 @@ func (r *Runtime) deleteFenced(ctx context.Context, s *sandbox, msg string, attr
 	if err := r.guardSessionVolumeReap(ctx, s); err != nil {
 		return err
 	}
+	// The pod this Sandbox owns goes with it — the orphan sweep's, a released controller claim's,
+	// a repository cache's — so that end is the daemon's own (meanToEndPod).
+	r.meanToEndPodOf(ctx, s, daemonDeletedAct)
 	name, uid, version := s.Name, s.UID, s.ResourceVersion
 	policy := metav1.DeletePropagationForeground
 	fence := metav1.Preconditions{UID: &uid, ResourceVersion: &version}
 	err := r.sandboxClient().Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &policy, Preconditions: &fence})
 	switch {
 	case err == nil:
-		r.forgetLauncherCredentials(name)
+		r.forgetLauncherCredentials(s)
 		r.noteTaken(name, sandboxTaken{uid: uid})
 		r.log.Info(msg, append([]any{"sandbox", name, "uid", uid}, attrs...)...)
 	case apierrors.IsNotFound(err):
-		r.forgetLauncherCredentials(name)
+		r.forgetLauncherCredentials(s)
 		r.noteTaken(name, sandboxTaken{uid: uid})
 	case apierrors.IsConflict(err):
 		r.log.Info("sandbox runtime: kept a sandbox written since its delete was decided; the orphan sweep decides it again",

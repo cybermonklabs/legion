@@ -8,18 +8,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// CheckState is the newest state of one check at one head of an issue that the daemon took from
-// Dispatch's check.state_changed (intake.DispatchCheckState): its state (`yes`, `no` or
+// HeldCheckState is the newest state of one check at one head of an issue that the daemon took
+// from Dispatch's check.state_changed (intake.DispatchCheckState): its state (`yes`, `no` or
 // `unknown`), why it is not yes, the roles whose pass counts there, the `ci.case` of a check CI
 // proves, and Seq, the sequence of the event in the issue's Dispatch event log, which is what makes
 // it the newest.
-type CheckState struct {
+type HeldCheckState struct {
 	Issue, Repo, Head, Check, State, Reason, CICase string
 	Roles                                           []string
 	Seq                                             int64 // the Dispatch event's sequence
 }
 
-// StateYes is the state of a check that passes at its head (CheckState.State), as Dispatch
+// StateYes is the state of a check that passes at its head (HeldCheckState.State), as Dispatch
 // publishes it: the one spelling the daemon reads a pass by.
 const StateYes = "yes"
 
@@ -27,11 +27,11 @@ const StateYes = "yes"
 // nil where no event has told it yet and empty where the head has no check, and the newest state of
 // each check it holds one of, by check id.
 type HeadStates struct {
-	Checks []string              // nil: no set held yet
-	States map[string]CheckState // by check id
+	Checks []string                  // nil: no set held yet
+	States map[string]HeldCheckState // by check id
 }
 
-func (s *Postgres) PutCheckState(ctx context.Context, tx pgx.Tx, state CheckState) (bool, error) {
+func (s *Postgres) PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheckState) (bool, error) {
 	roles := state.Roles
 	if roles == nil {
 		roles = []string{}
@@ -63,7 +63,7 @@ func (s *Postgres) PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head
 }
 
 func (s *Postgres) HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error) {
-	held := HeadStates{States: map[string]CheckState{}}
+	held := HeadStates{States: map[string]HeldCheckState{}}
 	err := tx.QueryRow(ctx, `select checks from check_state_sets where issue = $1 and repo = $2 and head = $3`,
 		issue, repo, head).Scan(&held.Checks)
 	switch {
@@ -79,7 +79,7 @@ func (s *Postgres) HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head 
 	if err != nil {
 		return HeadStates{}, fmt.Errorf("read the check states of %s at %s of %s: %w", issue, head, repo, err)
 	}
-	state := CheckState{Issue: issue, Repo: repo, Head: head}
+	state := HeldCheckState{Issue: issue, Repo: repo, Head: head}
 	if _, err := pgx.ForEachRow(rows, []any{&state.Check, &state.State, &state.Reason, &state.Roles, &state.CICase, &state.Seq}, func() error {
 		if state.Roles == nil {
 			state.Roles = []string{}
@@ -92,7 +92,8 @@ func (s *Postgres) HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head 
 	return held, nil
 }
 
-// PutCheckStateSerial records that the daemon applied the issue's state event of serial.
+// PutCheckStateSerial records that the daemon applied the issue's state event of serial, even if
+// the payload supplied no readable set or state.
 func (s *Postgres) PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue string, serial int64) error {
 	if serial < 1 {
 		return fmt.Errorf("put the check states serial %d of %s: a serial counts from 1", serial, issue)
@@ -104,25 +105,22 @@ func (s *Postgres) PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue str
 	return nil
 }
 
-// StatesFenceReached: true where serial is 0, or where the daemon holds serial and every serial
-// from the lowest it holds of the issue through serial. A serial below the lowest it holds is
-// reached too: its event came before the first the daemon applied.
+// StatesFenceReached: true where serial is 0, or where the daemon holds every serial of the issue
+// from 1 through serial. A serial counts from 1 and is held once (the table's check and key), so
+// the count of those held at or below serial is serial only then. A serial is held once the
+// daemon applied its event, from the live consumer or from the catch-up's read of the issue's
+// event log (PutCheckStateSerial), so an event the live consumer took before the workflow recorded
+// the issue, which it held nowhere, keeps the fence below it until that read applies it. An event
+// with a readable identity counts even if its set or state cannot be read. An otherwise readable
+// event with an unknown state word does not count until a release that reads the word applies it.
 func (s *Postgres) StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error) {
 	if serial <= 0 {
 		return true, nil
 	}
-	var lowest *int64
-	var through int64
-	if err := tx.QueryRow(ctx, `select min(serial), count(*) filter (where serial <= $2) from check_state_serials where issue = $1`,
-		issue, serial).Scan(&lowest, &through); err != nil {
+	var held int64
+	if err := tx.QueryRow(ctx, `select count(*) from check_state_serials where issue = $1 and serial <= $2`,
+		issue, serial).Scan(&held); err != nil {
 		return false, fmt.Errorf("read the check states serials of %s through %d: %w", issue, serial, err)
 	}
-	switch {
-	case lowest == nil:
-		return false, nil
-	case serial < *lowest:
-		return true, nil
-	default:
-		return through == serial-*lowest+1, nil
-	}
+	return held == serial, nil
 }

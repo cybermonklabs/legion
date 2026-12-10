@@ -84,7 +84,7 @@ func TestARegistrationWhoseEntryWriteFailsLeavesTheConsumerFilteredOnTheStoredRo
 	// stores the session's row in the window between that registration's row and its entry,
 	// which is the window the repair after the entry covers for a registration that is answered.
 	var once sync.Once
-	swapSessionBucket(t, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
+	swapSessionBucket(t, rig.deps.consumers, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return refusingEntryKV{KeyValue: kv, before: func() {
 			once.Do(func() {
 				if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
@@ -131,7 +131,7 @@ func TestARegistrationThisListenerDidNotAnswerSettlesOnTheRowStoredUnderItsWrite
 	// that write here: the row this settle is outrun by lands under the settle itself.
 	// The watcher stops before the swap, as in the row above.
 	rig.harness.sessions.StopWatch()
-	swapSessionBucket(t, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
+	swapSessionBucket(t, rig.deps.consumers, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return refusingEntryKV{KeyValue: kv, before: func() {}}
 	})
 	// The row of a write that sets no consumer filter - a role claim's - stored between the
@@ -187,7 +187,7 @@ func TestARegistrationThisListenerDidNotAnswerSettlesOnTheBucketsRowWhereTheFenc
 	// The session cache's watcher stops before the swap too, as in the first row of this file.
 	rig.harness.sessions.StopWatch()
 	var stored sync.Once
-	swapSessionBucket(t, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
+	swapSessionBucket(t, rig.deps.consumers, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return refusingEntryKV{KeyValue: kv, before: func() {
 			stored.Do(func() { other.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed, added)) })
 		}}
@@ -219,9 +219,9 @@ func TestARegistrationThisListenerDidNotAnswerSettlesOnTheBucketsRowWhereTheFenc
 }
 
 // refusingEntryKV is a session bucket whose writes all fail, after before has run: the write of
-// a registration's session entry, whichever call makes it (Put, or the Create and Update the
-// entry write sends conditionally, session.SessionRegistry.PutWithin), and the window before it
-// where another writer's interest row lands.
+// a registration's session entry, the Update at the revision it read that the registry's
+// compare-and-set sends (session.SessionRegistry.PutWithin), and the window before it where
+// another writer's interest row lands. Put and Create are refused too, so every write call is.
 type refusingEntryKV struct {
 	nats.KeyValue
 	before func()

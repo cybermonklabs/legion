@@ -1,15 +1,17 @@
-"""What a GitHub Actions workflow's path filters cover, read as GitHub and dorny/paths-filter read
-them: a walk of the repository's files, a path glob as a regex, an ordered pattern list where `!`
-negates, a dorny/paths-filter filter under its predicate quantifier, and a workflow's events; the
-YAML those filters are written in, read as strictly as those readers read it: a mapping's repeated
-keys, a loader that refuses a file holding one, and the composed-node readers (mapping_get,
-scalar) that rules 5, 6 and 7 of check-workflow-files.sh use. Rule 10 (bun_test_steps.py)
-imports those readers itself. And what a Docker build's context holds: a `.dockerignore` read
+"""What a GitHub Actions workflow's path filters cover, read as GitHub reads them: a walk of the
+repository's files, a path glob as a regex, an ordered pattern list where `!` negates, and a
+workflow's events; the YAML helpers those checks use: a mapping's repeated scalar keys
+(repeated_keys), a loader that records where each key is written and the alias it is written as
+(KeyMarkLoader, whose record rule 4 of check-workflow-files.sh reads), a loader that refuses
+scalar keys with repeated raw text and aliased merge keys (UniqueKeyLoader), and the composed-node
+readers (mapping_get, scalar) that rules 5 and 6 of check-workflow-files.sh use. Rule 7
+(postgres_service_steps.py) and rule 10 (bun_test_steps.py) import those readers themselves. And
+what a Docker build's context holds: a `.dockerignore` read
 as Docker reads it, the instructions of a Dockerfile, the sources and the destination of a COPY
 or ADD, and the bind mounts of a RUN, each read one way for each check that reads them.
 
-check-image-trigger-paths.sh, check-image-build-inputs.sh and check-ci-filters.sh (through
-ci_filter_coverage.py) import it from the repository they check, running
+check-image-trigger-paths.sh and check-image-build-inputs.sh import it from the repository they
+check, running
 `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3` from that repository's root.
 check-workflow-files.sh imports it from beside its own file, which a test fixture's link to that
 script leads back to.
@@ -24,12 +26,31 @@ from pathlib import Path
 
 import yaml
 
-# Directories a walk never enters: version control and installed dependencies.
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor"}
 # The checks main's ruleset requires, by check run name: the one list every checker reads them
 # from (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, the
-# sentence "Main's ruleset requires ci-ok and pr-title").
-REQUIRED_CHECKS = ("ci-ok", "pr-title")
+# sentence "Main's ruleset requires ci-ok and pr-title"). private-names joins the ruleset once its
+# pull_request_target workflow reports it.
+REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
+# The required checks ci.yaml posts on a merge group, each mapped to the workflow whose job of the
+# check's own id posts it on a pull request's head
+# (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). Each one's ci.yaml job runs where
+# MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF) and on a
+# scheduled run (SCHEDULE_IF), and carries the name merge_group_check_name gives it, which is the
+# check where MERGE_GROUP_CHECK_IF holds and `<check> (schedule)` on a scheduled run: GitHub
+# evaluates no name for a job it skips, so every other run posts the expression's text and never
+# the check's name, a skip hands no event a passing required check, and a run no merge group
+# started carries no check of the required name. Those two jobs are the only ones that may carry
+# the check's name (check-workflow-files.sh, rule 9).
+MERGE_GROUP_CHECKS = {"private-names": ".github/workflows/private-names.yaml"}
+MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
+SCHEDULE_IF = "github.event_name == 'schedule'"
+MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF}"
+
+
+def merge_group_check_name(check: str) -> str:
+    return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || {SCHEDULE_IF} && '{check} (schedule)' || "
+            f"'{check} (not run)' }}}}")
 
 
 def walk(root: Path = Path(".")) -> list[str]:
@@ -50,13 +71,12 @@ def walk(root: Path = Path(".")) -> list[str]:
 
 
 def glob_regex(pattern: str) -> re.Pattern:
-    """A path glob as a regex over a repository-relative path, with picomatch's meaning — the
-    matcher dorny/paths-filter runs (https://github.com/micromatch/picomatch#globbing-features):
-    `**` spans directories, `*` and `?` stay inside one. `{` and `}` read as literal characters,
-    where picomatch expands `{a,b}` and GitHub documents no meaning for them, so a check refuses
-    them in either (unread_patterns, unread_filter_patterns). GitHub's own `paths` agree except
-    for `?`, `+` and `\\`, which unread_patterns finds. A .dockerignore line and a COPY source read
-    the same: Docker matches them with Go's filepath.Match, where `{` is a literal character."""
+    """A path glob as a regex over a repository-relative path: `**` spans directories, `*` and `?`
+    stay inside one, and `[...]` is a class. `{` and `}` read as literal characters, where GitHub
+    documents no meaning for them, so a check refuses them in a `paths` list (unread_patterns),
+    as it does `?`, `+` and `\\`, which GitHub reads another way. A .dockerignore line and a COPY
+    source read the same: Docker matches them with Go's filepath.Match, where `{` is a literal
+    character."""
     out, index = "", 0
     while index < len(pattern):
         if pattern.startswith("**/", index):
@@ -82,8 +102,6 @@ def glob_regex(pattern: str) -> re.Pattern:
 
 
 def dockerignore_filter(path: str | None):
-    """True for a context path the .dockerignore drops: a pattern matches the path or a
-    directory above it, and a later `!` line takes it back."""
     if path is None:
         return lambda _: False
     rules = []
@@ -128,8 +146,7 @@ def docker_lines(text: str) -> list[str]:
 
 
 class DockerfileUnreadable(ValueError):
-    """An instruction of a Dockerfile whose operands a check cannot read; the message says how to
-    write it so a check can."""
+    pass
 
 
 # The white space that ends the word of a Dockerfile instruction: BuildKit's reWhitespace
@@ -139,8 +156,6 @@ INSTRUCTION_WORD_END = re.compile(r"[\t\v\f\r ]+")
 
 
 def _command(instruction: str) -> tuple[str, str]:
-    """(command in upper case, arguments) of one instruction, split as BuildKit's splitCommand
-    splits it (INSTRUCTION_WORD_END)."""
     command, *arguments = INSTRUCTION_WORD_END.split(instruction.strip(), maxsplit=1)
     return command.upper(), "".join(arguments).strip()
 
@@ -169,11 +184,6 @@ def dockerfile_instructions(text: str) -> Iterator[tuple[int, str, str]]:
 
 
 def copy_operands(arguments: str) -> tuple[list[str], str] | None:
-    """(context sources, destination) of a COPY or ADD from its arguments, in its JSON form or its
-    plain form; None for one that reads another stage or an image (`--from`). A URL or a git
-    address is no source of the context. Raises DockerfileUnreadable for malformed JSON, quotes a
-    shell could not read, no source and destination, and a heredoc source, whose content no file of
-    the context holds."""
     if arguments.startswith("["):
         try:
             entries = json.loads(arguments)
@@ -210,11 +220,6 @@ def copy_operands(arguments: str) -> tuple[list[str], str] | None:
 
 
 def bind_mounts(arguments: str) -> list[tuple[str, str | None]]:
-    """(source, target) of each bind mount of a RUN, from its arguments, that reads the context: a
-    `--mount=` of type bind, which is the type when it names none, and with no `from=`. Its source
-    is `source` or `src`, the whole context when it names neither; its target is `target`, `dst` or
-    `destination`, None when it names none. Raises DockerfileUnreadable for quotes a shell could not
-    read."""
     try:
         words = shlex.split(arguments)
     except ValueError as error:
@@ -255,32 +260,6 @@ class Filter:
         return not matched if self.ignore else matched
 
 
-class PathsFilter:
-    """One dorny/paths-filter filter, as v4.0.3 evaluates it (its `PredicateQuantifier`, the
-    `SOME_WITH_EXCLUDES` case of its predicate and `createRuleItem`, at
-    https://github.com/dorny/paths-filter/blob/ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d/src/filter.ts), under one of the two quantifiers this models.
-    Under `some`, the default, a file matches when any pattern matches it; picomatch reads a
-    leading `!` as "not this pattern", so there a `!` pattern matches every file outside it. Under
-    `some-with-excludes` a file matches when a pattern without `!` matches it and no `!` pattern
-    does, so a `!` pattern excludes."""
-
-    QUANTIFIERS = ("some", "some-with-excludes")
-
-    def __init__(self, patterns: list[str], quantifier: str):
-        if quantifier not in self.QUANTIFIERS:
-            raise ValueError(f"predicate-quantifier {quantifier} is not modelled")
-        self.excludes = quantifier == "some-with-excludes"
-        self.rules = [
-            (p.startswith("!"), glob_regex(p.removeprefix("!"))) for p in patterns
-        ]
-
-    def covers(self, path: str) -> bool:
-        if self.excludes:
-            matched = [negated for negated, regex in self.rules if regex.fullmatch(path)]
-            return False in matched and True not in matched
-        return any(bool(regex.fullmatch(path)) != negated for negated, regex in self.rules)
-
-
 def events(document: dict) -> dict:
     """The workflow's `on:` as a mapping; YAML 1.1 reads a bare `on` key as True."""
     triggers = document.get("on", document.get(True))
@@ -301,48 +280,60 @@ def unread_patterns(patterns: list) -> list:
     return [p for p in patterns if any(char in str(p) for char in "?+\\{}")]
 
 
-def unread_filter_patterns(patterns: list) -> list:
-    """The patterns glob_regex would misread as dorny/paths-filter reads them: picomatch expands a
-    brace (`{a,b}`, `{a..c}`), which glob_regex reads as literal characters. A check refuses these
-    rather than guess."""
-    return [p for p in patterns if any(char in str(p) for char in "{}")]
-
-
-# The tag a plain `<<` key resolves to: a YAML merge key, which hands its mapping's keys to the
-# mapping it is written in rather than being one of them.
+# The YAML tag of a plain `<<` merge key.
 MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
 def repeated_keys(
     node: yaml.MappingNode, normal: Callable[[yaml.ScalarNode], str | None]
-) -> Iterator[tuple[yaml.ScalarNode, yaml.ScalarNode]]:
-    """Each key of one composed mapping that repeats an earlier key of that same mapping, as the
-    node of its first copy and the node of the repeat, in the order they are written. Two keys are
-    one key when `normal` gives them the same text; a key it gives None is compared with none,
-    and so is a key that is not a scalar. The mapping alone is read, not the nodes below it:
-    whoever walks a tree calls this on each mapping of it. check-workflow-files.sh folds keys to
-    upper case, as GitHub's workflow parser compares them; UniqueKeyLoader compares them exactly,
-    as js-yaml does."""
-    first_seen: dict[str, yaml.ScalarNode] = {}
-    for name, _ in node.value:
+) -> Iterator[tuple[int, int]]:
+    """Yield a (first, repeat) position pair for each repeated scalar key, in written order.
+    The positions index this mapping's node.value.
+    Keys repeat when `normal` returns the same text for them; None and non-scalar keys are not
+    compared. Only this mapping is read, not its children. check-workflow-files.sh compares
+    upper-cased ScalarNode.value strings; UniqueKeyLoader uses written_key's raw key text and
+    merge-tag exclusion."""
+    first_seen: dict[str, int] = {}
+    for position, (name, _) in enumerate(node.value):
         if not isinstance(name, yaml.ScalarNode):
             continue
         key = normal(name)
         if key is None:
             continue
-        first = first_seen.setdefault(key, name)
-        if first is not name:
-            yield first, name
+        if key in first_seen:
+            yield first_seen[key], position
+        else:
+            first_seen[key] = position
+
+
+class KeyMarkLoader(yaml.SafeLoader):
+    """yaml.SafeLoader recording, on each mapping node it composes, where each of its keys is
+    written and the alias it is written as, if any (`key_marks`, in the order of node.value).
+    PyYAML composes an alias as the node its anchor composed, which carries only the anchor's line,
+    so the node alone cannot say on which line a key written as an alias stands."""
+
+    def compose_node(self, parent, index):
+        # A mapping's key is composed with no index; its value with the key as the index.
+        if isinstance(parent, yaml.MappingNode) and index is None:
+            event = self.peek_event()
+            alias = event.anchor if isinstance(event, yaml.AliasEvent) else None
+            parent.__dict__.setdefault("key_marks", []).append((event.start_mark, alias))
+        return super().compose_node(parent, index)
+
+
+def key_mark(node: yaml.MappingNode, position: int) -> tuple[yaml.Mark, str | None]:
+    """Where the key at `position` of a mapping is written, and the alias it is written as or None:
+    the record KeyMarkLoader kept while it composed the node. The node must be one that
+    KeyMarkLoader, or a loader built on it, composed: no other node holds the record."""
+    return node.__dict__["key_marks"][position]
 
 
 def written_key(name: yaml.ScalarNode) -> str | None:
-    """A key as js-yaml compares it: its text exactly, and a merge key not at all, since js-yaml
-    lets a mapping hold any number of `<<` keys (lib/loader.js, storeMappingPair)."""
+    """The raw ScalarNode.value for comparison, or None for a merge-tagged key."""
     return None if name.tag == MERGE_TAG else name.value
 
 
 def mapping_get(node: object, key: str) -> object:
-    """The value of `key` in a composed mapping, or None."""
     if not isinstance(node, yaml.MappingNode):
         return None
     for name, value in node.value:
@@ -352,37 +343,43 @@ def mapping_get(node: object, key: str) -> object:
 
 
 def scalar(node: object) -> str | None:
-    """A composed scalar's text, its blanks at either end taken off, or None for any other node."""
     return node.value.strip() if isinstance(node, yaml.ScalarNode) else None
 
 
 def one_line(text: object) -> str:
-    """A message on one line, for a workflow annotation."""
     return " ".join(str(text).split())
 
 
-class UniqueKeyLoader(yaml.SafeLoader):
-    """yaml.SafeLoader, refusing a mapping that holds one key twice. yaml.safe_load keeps the last
-    copy and reports nothing, so a second `ci_router:` holding only 'docs/**' would leave the
-    filter that and nothing else; js-yaml, which dorny/paths-filter reads its filters with, and
-    GitHub's workflow parser both refuse the file instead, and so does this loader, in a mapping
-    at any depth.
+class UniqueKeyLoader(KeyMarkLoader):
+    """Refuse repeated written scalar keys in each composed mapping at any depth.
 
-    Only the keys written in a mapping are compared: a key a merge key (`<<`) supplies may be
-    overridden by one written beside it, as js-yaml allows. So the test runs as each mapping node
-    is composed, when it holds exactly what was written, and not in the constructor, whose
-    flatten_mapping rewrites a mapping's node in place once another mapping merges it, which can
-    be before that mapping is itself constructed. Anchors and aliases read as yaml.safe_load reads
-    them: an alias is the node its anchor composed, tested once. The refusal names both lines
-    itself and carries no mark, whose snippet would only repeat the line, and whose stream name is
-    `<unicode string>` for the text every reader passes, where the reader names the file."""
+    Compare raw ScalarNode.value strings, excluding merge-tagged keys (written_key). Check during
+    composition, before PyYAML 6.0.2's flatten_mapping mutates mapping nodes during merge construction
+    (https://github.com/yaml/pyyaml/blob/6.0.2/lib/yaml/constructor.py).
+    This keeps keys supplied by a merge out of this written-key test. A written key may therefore
+    override a merged key. Refuse an alias targeting a merge-tagged scalar in key position before
+    composing that alias.
+
+    Repetition diagnostics use KeyMarkLoader's per-position marks and alias names. They carry no
+    stream mark or snippet; the caller chooses how to attribute the error to its input."""
+
+    def compose_node(self, parent, index):
+        if isinstance(parent, yaml.MappingNode) and index is None and self.check_event(yaml.AliasEvent):
+            event = self.peek_event()
+            merge = self.anchors.get(event.anchor)
+            if isinstance(merge, yaml.ScalarNode) and merge.tag == MERGE_TAG:
+                raise yaml.composer.ComposerError(
+                    problem=f"the mapping key '<<' of line {event.start_mark.line + 1} is the merge key of line "
+                            f"{merge.start_mark.line + 1} written as an alias (*{event.anchor}): "
+                            f"this loader does not support aliased merge keys")
+        return super().compose_node(parent, index)
 
     def compose_mapping_node(self, anchor):
         node = super().compose_mapping_node(anchor)
         for first, repeat in repeated_keys(node, written_key):
+            (mark, alias), (first_mark, _) = key_mark(node, repeat), key_mark(node, first)
+            written = f", written as the alias *{alias}," if alias is not None else ""
             raise yaml.composer.ComposerError(
-                problem=f"the mapping key '{repeat.value}' of line {repeat.start_mark.line + 1} is the key of "
-                        f"line {first.start_mark.line + 1} again: js-yaml (dorny/paths-filter's reader) and "
-                        f"GitHub's workflow parser refuse a repeated key, where yaml.safe_load keeps the last "
-                        f"copy and reports nothing")
+                problem=f"the mapping key '{node.value[repeat][0].value}' of line {mark.line + 1}{written} is the key "
+                        f"of line {first_mark.line + 1} again: this loader refuses repeated written scalar keys")
         return node

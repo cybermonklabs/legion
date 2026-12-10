@@ -116,9 +116,14 @@ type hourListener struct {
 
 func newHourRig(t *testing.T) *hourRig {
 	t.Helper()
-	rig := &hourRig{t: t, uri: testnats.URL(t), ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
+	return newHourRigOn(t, testnats.URL(t))
+}
+
+func newHourRigOn(t *testing.T, uri string) *hourRig {
+	t.Helper()
+	rig := &hourRig{t: t, uri: uri, ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
-		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(rig.sessionClock.Now))
+		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, uri), session.WithSessionClock(rig.sessionClock.Now))
 		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
 		l.route = harness.publishDeps(t)
@@ -357,7 +362,9 @@ func (r *hourRig) register(l *hourListener, sessionID, instance string) {
 
 // deregister deletes sessionID's record through l's DELETE /v1/sessions/<id> and waits until both
 // listeners read the session as not live, so neither forwards to it from a session cache that has
-// not seen the delete yet.
+// not seen the delete yet. It waits first for the consumer delete the route starts after its answer
+// (awaitConsumerDeletes): that delete reads l's session registry and runs on l's session-consumer
+// connection, which the rig closes at its end.
 func (r *hourRig) deregister(l *hourListener, sessionID string) {
 	r.t.Helper()
 	recorder := httptest.NewRecorder()
@@ -365,6 +372,7 @@ func (r *hourRig) deregister(l *hourListener, sessionID string) {
 	if recorder.Code != http.StatusOK {
 		r.t.Fatalf("DELETE /v1/sessions/%s: status %d, body %s", sessionID, recorder.Code, recorder.Body.String())
 	}
+	awaitConsumerDeletes(r.t, l.route.consumers, "the deregistration of "+sessionID+" returns")
 	testwait.Eventually(r.t, "both listeners read "+sessionID+" as not live", func() bool {
 		for _, l := range r.listeners {
 			if _, state := l.harness.sessions.Lookup(sessionID); state == session.Live {
@@ -1288,22 +1296,22 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		}
 	})
 
-	t.Run("o a route publish naming source dispatch and a source_session is kept and gets its dead letter when its hour ends", func(t *testing.T) {
+	t.Run("o a copy a listener kept from a publish naming source dispatch and a source_session gets its dead letter when its hour ends", func(t *testing.T) {
 		t.Parallel()
 		rig := newHourRig(t)
 		const (
 			role   = "hour-dispatch-source"
 			sender = "ses_hour_dispatch_sender"
 		)
-		message := roleMessage(role, sender, "a publish that names source dispatch")
-		message["source"] = "dispatch"
-		answer := rig.kept(rig.listeners[1], message)
-		if answer.Source != "dispatch" || !strings.HasPrefix(answer.DedupeKey, "publish.") {
-			t.Fatalf("the kept envelope names source %q and dedupe key %q, want dispatch and a key the route minted", answer.Source, answer.DedupeKey)
-		}
-		held := rig.copyOf(role, answer.EventID)
-		// The keep's own handover has ended, so each pass below walks the lane.
-		rig.settle(role)
+		// A copy of a publish under source dispatch that names a source session, as a listener
+		// before the publish route refused that source stored one: the route answers such a
+		// publish 400 naming source now (publisherSourceRefusal), unless it is Dispatch's role
+		// publish with a keep time (keep_for); Dispatch's delivery of a post names no source
+		// session (refuseDispatchPost). It is the listener's copy, under a key the route minted,
+		// and no copy of Dispatch's delivery of a post.
+		item := listenerCopy(role, sender, "a publish that names source dispatch")
+		item.Source = "dispatch"
+		held := rig.keep(role, item)
 		rig.sweep()
 		if dropped, letters := rig.count(hourExpired), rig.deadLetters(sender, held.item.EventID); dropped != 0 || len(letters) != 0 {
 			t.Fatalf("inside the copy's hour, the sweeps counted %d drops and stored %d dead letters, want none", dropped, len(letters))
@@ -1869,6 +1877,7 @@ func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
 		logger:            logging.NewWithWriter("test", &logs),
 		messagesDelivered: counts.NewCounter("test_messages_delivered", "test"),
 	}
+	cfg.roleKeptExpiredUnaccounted = counts.NewCounter(hourExpiredUnaccounted, "test")
 	verdict := judgeKeptRoleCopy(cfg, role, "", session.SessionEntry{}, stored,
 		keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(time.Minute) }, nil)
 	if verdict.step != keptCopyEnd || verdict.report == nil {
@@ -1883,6 +1892,9 @@ func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
 	}
 	if body := string(counts.Text("test_messages_delivered")); !strings.Contains(body, `test_messages_delivered{delivery_status="failed"} 1`+"\n") {
 		t.Fatalf("want one failed delivery: %s", body)
+	}
+	if body := string(counts.Text(hourExpiredUnaccounted)); !strings.Contains(body, hourExpiredUnaccounted+" 1\n") {
+		t.Fatalf("want one unaccounted kept copy ended by conflict: %s", body)
 	}
 }
 

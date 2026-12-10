@@ -23,16 +23,17 @@ type taskStanding struct {
 }
 
 // seedTaskPlan gives key, at generation 1, an owner's plan of one task, which runs the steps
-// implementer and tester, and stands it as s says, its pass on the task.
+// implementer and tester, each named for its agent as a plan's write names it (record.NameAgents),
+// and stands it as s says, its pass on the task.
 func seedTaskPlan(t *testing.T, h *harness, key string, s taskStanding) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
 	tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: s.task, PlanVersion: 1, BlockText: "Task " + s.task + ".", State: record.TaskWaiting}}
-	steps := []record.PlanStep{
+	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
 		{Issue: key, Generation: 1, Task: s.task, Position: 1, Role: "implementer", Type: "implementation"},
-		{Issue: key, Generation: 1, Task: s.task, Position: 2, Role: "tester", Type: "testing"}}
+		{Issue: key, Generation: 1, Task: s.task, Position: 2, Role: "tester", Type: "testing"}})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
@@ -106,7 +107,7 @@ func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 				seedImplementerPass(t, h, "LEGION-208", 5)
 				seedTaskPlan(t, h, "LEGION-208", taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 2})
 			},
-			want: func(record string) string { return "handoff:LEGION-208:1:1:1:tester:testing:a:2:" + record + ":pass" },
+			want: func(record string) string { return "handoff:LEGION-208:1:1:1:tester:testing:a:2:" + record + ":" },
 		},
 		{
 			name:  "the plan's one task, stopped by its owner, its issue held for the stop",
@@ -116,13 +117,13 @@ func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 				holdForTheStop(t, h, "LEGION-210")
 			},
 			// The issue is held for the stop, so the key names the phase it stands in, held.
-			want: func(record string) string { return "handoff:LEGION-210:1:1:1:tester:held:a:4:" + record + ":pass" },
+			want: func(record string) string { return "handoff:LEGION-210:1:1:1:tester:held:a:4:" + record + ":" },
 		},
 		{
 			name:  "control: no plan rows, today's key",
 			issue: "LEGION-209",
 			seed:  func(t *testing.T) { seedImplementerPass(t, h, "LEGION-209", 3) },
-			want:  func(record string) string { return "handoff:LEGION-209:1:1:1:tester:testing:3:" + record + ":pass" },
+			want:  func(record string) string { return "handoff:LEGION-209:1:1:1:tester:testing:3:" + record + ":" },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -130,7 +131,7 @@ func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 			tc.seed(t)
 			tester := newLiveClaim(t, h, tc.issue, claim.RoleTester)
 			written := tester.writeHandoff("test", 1)
-			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}))
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
 			if got, want := completionKeys(t, h, tc.issue), tc.want(written); len(got) != 1 || got[0] != want {
 				t.Fatalf("the completion keys of %s = %q, want [%q]", tc.issue, got, want)
 			}

@@ -35,7 +35,7 @@ func EndHoldsOf(ctx context.Context, tx pgx.Tx, store Store, issues []Issue) (ma
 		case HeldFor(issue, HoldForFix):
 			held, err = fixHolding(ctx, tx, store, issue)
 		case HeldFor(issue, HoldForCI):
-			held, err = ciHolding(ctx, tx, store, issue.Key)
+			held, err = ciHolding(ctx, tx, store, issue)
 		default:
 			continue
 		}
@@ -60,14 +60,19 @@ func fixHolding(ctx context.Context, tx pgx.Tx, store Store, issue Issue) ([]str
 }
 
 // TaskFixOf is the fix of issue's task that reads its job or runs (Store.RunningFix), at the
-// issue's generation, the task being the one the plan of that generation runs (Store.Plan,
-// StoredPlan.Task): nil where that generation has no plan rows, which run no fix, or no fix of its
-// task reads or runs any longer. It is the one read of a task's fix from its issue alone; a reader
-// that holds the task already reads the fix beside the step with RunningFixOf.
+// issue's generation. A task view reads its named task (Issue.ViewTask); an issue without a view
+// reads the plan's one task (StoredPlan.Task). A generation with no plan rows runs no fix.
+// A reader that already holds the task uses RunningFixOf.
 func TaskFixOf(ctx context.Context, tx pgx.Tx, store Store, issue Issue) (*TaskFix, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return nil, err
+	}
+	if issue.ViewTask != "" {
+		if _, held := stored.TaskOf(issue.ViewTask); !held {
+			return nil, nil
+		}
+		return store.RunningFix(ctx, tx, issue.Key, issue.Generation, issue.ViewTask)
 	}
 	task, err := stored.Task()
 	if err != nil {
@@ -100,16 +105,28 @@ func RunsBesideStep(issue *Issue, fix *TaskFix) bool {
 	return fix != nil && fix.Fix == issue.RunningFix && fix.State == FixRunning && fix.Entry != 0
 }
 
-// ciHolding is each check a CI job runs that has not passed at the head of key's open pull
-// request (CIWaits), and nothing where key has no open pull request. It writes no record back, so
-// it reads the pull request's row alone (Store.PullRequestRow), with none of what it remembers of
-// its settled heads.
-func ciHolding(ctx context.Context, tx pgx.Tx, store Store, key string) ([]string, error) {
-	pr, err := store.PullRequestRow(ctx, tx, key)
+// ciHolding is each check that has not passed at the task's own open pull request's head
+// (CIWaits). PullRequestRowOfTask reads no settled-head memory, since this writes nothing back.
+func ciHolding(ctx context.Context, tx pgx.Tx, store Store, issue Issue) ([]string, error) {
+	task := issue.ViewTask
+	if task == "" {
+		stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return nil, err
+		}
+		if stored != nil {
+			one, err := stored.Task()
+			if err != nil {
+				return nil, err
+			}
+			task = one.Task
+		}
+	}
+	pr, err := store.PullRequestRowOfTask(ctx, tx, issue.Key, task)
 	if err != nil || pr == nil || pr.State != PullRequestOpen {
 		return nil, err
 	}
-	head, err := store.HeadStates(ctx, tx, key, pr.Repo, pr.HeadSHA)
+	head, err := store.HeadStates(ctx, tx, issue.Key, pr.Repo, pr.HeadSHA)
 	if err != nil {
 		return nil, err
 	}

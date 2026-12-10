@@ -33,13 +33,26 @@ import (
 // gives it (readerOf), so a receiver that reads for no current work gets a row the outbox finishes
 // undelivered.
 func (e *Engine) ciReceivers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]roleRecipient, error) {
-	owner, err := e.owningArchitect(ctx, tx, issue)
+	owner := issue.Key
+	var err error
+	if issue.Phase != phase.Accepting {
+		owner, err = e.owningArchitect(ctx, tx, issue)
+	}
 	if err != nil {
 		return nil, err
 	}
 	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
-	if role := RoleFor(record.StandsAt(issue)); role != claim.RoleArchitect {
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: role, row: issue.Key})
+	for _, step := range ownSteps(issue.RunningAt(record.StandsAt(issue)), issue.ViewTask) {
+		if step.Role != claim.RoleArchitect {
+			recipients = append(recipients, roleRecipient{issue: issue.Key, role: step.Role, row: issue.Key, agent: step.RunsAsAgent})
+		}
+	}
+	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	if ok && (issue.ViewTask == "" || stopped.Task == issue.ViewTask) {
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: stopped.Role, row: issue.Key})
 	}
 	if !record.StandsIn(issue, phase.Merging) {
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: claim.RoleImplementer, row: issue.Key})
@@ -72,7 +85,7 @@ type ciNextOf struct {
 // no receiver beside a running fix, and not the fix's own agent, is told that its own act is
 // asked for, and none is told that nothing is asked of it while it runs the fix.
 func (e *Engine) ciNext(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, to claim.Role) (ciNextOf, error) {
-	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
+	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, issue.ViewTask)
 	if err != nil {
 		return ciNextOf{}, err
 	}
@@ -95,7 +108,7 @@ func (e *Engine) ciNext(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wa
 	case atTaskEnd(issue):
 		next.Next = record.CINextEndHoldFix
 	case issue.Phase == phase.Testing:
-		return e.testingNext(ctx, tx, issue, pr, next)
+		return e.testingNext(ctx, tx, issue, w, pr, next)
 	default:
 		return ciNextOf{}, nil
 	}
@@ -114,9 +127,9 @@ func (e *Engine) ciNext(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wa
 // testing-move once the tester's completion is written, naming the head that completion reported
 // where it is not the pull request's (testedHead), and whether the daemon holds a set of checks
 // there; nothing while the tester works.
-func (e *Engine) testingNext(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, next ciNextOf) (ciNextOf, error) {
-	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleTester)
-	if err != nil || !row.Completed() {
+func (e *Engine) testingNext(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest, next ciNextOf) (ciNextOf, error) {
+	row, err := e.phaseRowOn(ctx, tx, issue, w, claim.RoleTester)
+	if err != nil || !row.Completed() || row.StatesSerial == nil {
 		return ciNextOf{}, err
 	}
 	next.Next = record.CINextTestingMove
@@ -124,7 +137,7 @@ func (e *Engine) testingNext(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if tested == "" || tested == next.Head {
 		return next, nil
 	}
-	held, err := e.store.HeadStates(ctx, tx, issue.Key, repo, tested)
+	held, err := e.store.HeadStates(ctx, tx, issue.Key, e.cfg.RepositoryRenames.CanonicalKey(repo), tested)
 	if err != nil {
 		return ciNextOf{}, err
 	}
@@ -226,10 +239,10 @@ func runsBody(key string, number int, head string, runs []record.CIRun, statuses
 // eachRecipient calls tell for each of recipients the daemon can name, with its claim token, each
 // token once, in the order given (addressRoles). A holder it cannot name is an error, and with it
 // the fact's transaction.
-func (e *Engine) eachRecipient(project string, recipients []roleRecipient, tell func(to roleRecipient, token claim.Token) error) error {
+func (e *Engine) eachRecipient(ctx context.Context, tx pgx.Tx, project string, recipients []roleRecipient, tell func(to roleRecipient, token claim.Token) error) error {
 	told := make([]claim.Token, 0, len(recipients))
 	for _, to := range recipients {
-		addressed, err := e.addressRoles(project, []roleRecipient{to}, nil)
+		addressed, err := e.addressRoles(ctx, tx, project, []roleRecipient{to}, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -274,7 +287,7 @@ func (e *Engine) reportRuns(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	return e.eachRecipient(issue.Project, recipients, func(to roleRecipient, token claim.Token) error {
+	return e.eachRecipient(ctx, tx, issue.Project, recipients, func(to roleRecipient, token claim.Token) error {
 		next, err := e.ciNext(ctx, tx, issue, w, to.role)
 		if err != nil {
 			return err
@@ -304,34 +317,36 @@ func (e *Engine) promptReaders(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil || !fixesCI {
 		return err
 	}
-	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
+	scopes, err := e.scopes(ctx, tx, issue)
 	if err != nil {
 		return err
-	}
-	repo, head := taskHead(pr)
-	if head == "" || fact.Repo != repo || fact.Head != head {
-		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	readers, err := e.ciReaders(ctx, tx, issue, w)
-	if err != nil {
-		return err
-	}
-	for _, r := range readers {
-		reader := r.reader
-		if err := e.eachRecipient(issue.Project, []roleRecipient{{issue: r.issue, role: r.role, row: issue.Key}}, func(to roleRecipient, token claim.Token) error {
-			prompt := record.CINews{Purpose: record.CINewsState, Role: string(token), Generation: issue.Generation, Task: w.Task,
-				Repo: fact.Repo, PullRequest: pr.Number, Head: fact.Head, Reader: &reader, States: states, Checks: checks}
-			_, err := e.store.EnqueueReadPrompt(ctx, tx, to.row, prompt, e.now())
+	for _, s := range scopes {
+		pr, err := e.scopePullRequest(ctx, tx, s)
+		if err != nil {
 			return err
-		}); err != nil {
+		}
+		repo, head := taskHead(pr)
+		if head == "" || fact.Repo != e.cfg.RepositoryRenames.CanonicalKey(repo) || fact.Head != head {
+			continue
+		}
+		readers, err := e.ciReaders(ctx, tx, s.issue, s.walk)
+		if err != nil {
 			return err
+		}
+		for _, r := range readers {
+			reader := r.reader
+			if err := e.eachRecipient(ctx, tx, issue.Project, []roleRecipient{{issue: r.issue, role: r.role, row: issue.Key}}, func(to roleRecipient, token claim.Token) error {
+				prompt := record.CINews{Purpose: record.CINewsState, Role: string(token), Generation: issue.Generation, Task: s.walk.Task,
+					Repo: fact.Repo, PullRequest: pr.Number, Head: fact.Head, Reader: &reader, States: states, Checks: checks}
+				_, err := e.store.EnqueueReadPrompt(ctx, tx, to.row, prompt, e.now())
+				return err
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -339,7 +354,7 @@ func (e *Engine) promptReaders(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 // snapshotOf is the snapshot of state a prompt to read Dispatch carries (record.CIStateSnapshot),
 // for tests and logs.
-func snapshotOf(state record.CheckState) record.CIStateSnapshot {
+func snapshotOf(state record.HeldCheckState) record.CIStateSnapshot {
 	roles := slices.Clone(state.Roles)
 	if roles == nil {
 		roles = []string{}
@@ -353,7 +368,7 @@ func snapshotOf(state record.CheckState) record.CIStateSnapshot {
 // its reason, its CI case or its set of roles. A first state of the check at the head is a
 // change; the same content at a higher sequence is none, and so is a lower sequence the store
 // refused.
-func acceptedChange(written, held bool, before, after record.CheckState) bool {
+func acceptedChange(written, held bool, before, after record.HeldCheckState) bool {
 	if !written {
 		return false
 	}

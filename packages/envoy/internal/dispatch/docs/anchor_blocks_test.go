@@ -228,15 +228,15 @@ type backfillResult struct {
 // waitForHeldOwnerLock returns once a transaction is waiting on owner's lock, which is where a
 // writer that takes it parks while another transaction holds it (store.LockOwner). The lock's own
 // wait queue is that writer's observable position, read as waitForHeldAnchorRefresh reads the
-// test's own key, so nothing here waits a fixed length for a step to happen. A result on
-// returned means the backfill returned before it waited on the lock, so the test fails at once
-// with that result.
-func waitForHeldOwnerLock(t *testing.T, service *Service, owner store.Owner, returned <-chan backfillResult) {
+// test's own key, so nothing here waits a fixed length for a step to happen. A value on returned
+// means the call under test returned before it waited on the lock, so the test fails at once with
+// that value.
+func waitForHeldOwnerLock[T any](t *testing.T, service *Service, owner store.Owner, returned <-chan T) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("a transaction to wait on %s %s's owner lock", owner.Kind, owner.Key), func() (int, bool) {
 		select {
 		case result := <-returned:
-			t.Fatalf("the backfill returned (report %+v, error %v) before it waited on %s %s's owner lock", result.report, result.err, owner.Kind, owner.Key)
+			t.Fatalf("the call under test returned (%+v) before it waited on %s %s's owner lock", result, owner.Kind, owner.Key)
 		default:
 		}
 		var waiting int

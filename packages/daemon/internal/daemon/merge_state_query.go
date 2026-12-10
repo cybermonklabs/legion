@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// queryTimeoutNear is how long a GraphQL query that failed has run when it ran into the time
-// GitHub gives one query, 10 s: GitHub answers such a query 502, and on 2026-11-24 it did so 10.9 s
-// after the query was sent.
+// queryTimeoutNear is the nine-second threshold that classifies a failed GraphQL query near
+// GitHub's ten-second query limit. GitHub can answer 502 after the limit: a measured response
+// arrived 10.9 seconds after the query was sent.
 const queryTimeoutNear = 9 * time.Second
 
 // queryTimedOut says whether err, a query's failure after took, is the query running out of
@@ -33,13 +33,10 @@ func queryTimedOut(err error, took time.Duration) bool {
 }
 
 // baseReadChunk is how many pull requests one GraphQL query of a base's batch asks for, each by
-// number (chunkQuery). GitHub ends a query that runs 10 s, and its merge state costs GitHub time
-// for each pull request asked: on 2026-11-24, against cybermonklabs/legion's 408 open pull
-// requests, a query of every open pull request on main, a hundred to a page with its merge state,
-// answered 502 after about 11 s three times out of three; its twenty oldest asked for by number
-// answered in 7.5 and 8.1 s and once 502 after 10.9 s; ten in 3.6 to 4.9 s; and five in 1.4 to
-// 4.9 s over twelve queries. A query that runs out of GitHub's time all the same is asked again
-// one pull request at a time (readBase).
+// number (chunkQuery). GitHub ends a query that runs 10 s, and computing merge state costs time
+// per pull request: even twenty can exhaust that limit. Five leaves more room for the work than a
+// query of every open pull request on the base. A query that still runs out of GitHub's time is
+// asked again one pull request at a time (readBase).
 const baseReadChunk = 5
 
 // chunkSize is baseReadChunk, or the size a test sets (workflowRuntime.baseChunk).
@@ -51,18 +48,20 @@ func (w *workflowRuntime) chunkSize() int {
 }
 
 // pullRequestFields is what a read of a base's batch asks GitHub of each pull request: its
-// number, whether it is open, its head, the base it sits on now, GitHub's lazily computed
-// mergeability and merge state for that head, which a GET /pulls/{number} answers as `state`,
-// `head`, `base`, `mergeable` and `mergeable_state` (graphQLPull.githubPullRequest), and the rest
-// of the answer the round reads for a `blocked` head (classify.MergeOutcomeOf): how many review
-// requests it holds open, and the head commit's `statusCheckRollup`, its check runs and its commit
-// statuses counted by state, which say whether one of them still runs. The counts are asked with
-// `contexts(first: 0)`, so the answer carries no context itself and needs no page: GitHub counts
-// every context of the commit; the rollup's own state is not asked, since GitHub answers it
-// FAILURE while other contexts still run. The REST read asks the same query of the one pull request
-// it read when that read answers `blocked` and MERGEABLE (readWholeAnswer), and takes the verdict
-// and the count of review requests from this answer too, so all three are one response's.
-const pullRequestFields = "number state headRefOid headRefName baseRefName mergeable mergeStateStatus " +
+// number, whether it is open, its head, the base it sits on now and the base commit GitHub names
+// for it, GitHub's lazily computed mergeability and merge state for that head, which a GET
+// /pulls/{number} answers as `state`, `head`, `base`, `mergeable` and `mergeable_state`
+// (graphQLPull.githubPullRequest), and the rest of the answer the round reads for a `blocked` head
+// (classify.MergeOutcomeOf): how many review requests it holds open, and the head commit's
+// `statusCheckRollup`, its check runs and its commit statuses counted by state, which say whether
+// one of them still runs. The counts are asked with `contexts(first: 0)`, so the answer carries no
+// context itself and needs no page: GitHub counts every context of the commit; the rollup's own
+// state is not asked, since GitHub answers it FAILURE while other contexts still run. The REST
+// read asks the same query of the one pull request it read when that read answers `blocked` and
+// MERGEABLE, or CONFLICTING at the head of a conflict whose decision reads the head's checks
+// (readWholeAnswer, applyMergeability), and takes the verdict and the count of review requests
+// from this answer too, so all three are one response's.
+const pullRequestFields = "number state headRefOid headRefName baseRefName baseRefOid mergeable mergeStateStatus " +
 	"reviewRequests { totalCount } commits(last: 1) { nodes { commit { oid statusCheckRollup { " +
 	"contexts(first: 0) { checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }"
 
@@ -94,6 +93,7 @@ type graphQLPull struct {
 	HeadRefOid       string `json:"headRefOid"`
 	HeadRefName      string `json:"headRefName"`
 	BaseRefName      string `json:"baseRefName"`
+	BaseRefOid       string `json:"baseRefOid"`
 	Mergeable        string `json:"mergeable"`
 	MergeStateStatus string `json:"mergeStateStatus"`
 	ReviewRequests   *struct {
@@ -122,12 +122,13 @@ type stateCount struct {
 
 // githubPullRequest is p as GET /pulls/{number} answers the same pull request, the shape
 // applyMergeability reads: GitHub's GraphQL `state` OPEN is the REST `open`, and CLOSED and MERGED
-// are its `closed`; its `mergeable` MERGEABLE, CONFLICTING and UNKNOWN are the REST `mergeable`
-// true, false and null; and its `mergeStateStatus` is the REST `mergeable_state` in capitals
-// (CLEAN, BLOCKED, BEHIND, DIRTY, DRAFT, HAS_HOOKS, UNSTABLE, UNKNOWN). A state outside those reads
-// as unknown, as a REST one does (githubPullRequest.mergeState). The count of review requests and
-// the head's rollup, which no REST field of the pull request carries as such, ride beside it as
-// the batch's own read (batchRead).
+// are its `closed`; its `baseRefOid` is the REST `base.sha`; its `mergeable` MERGEABLE, CONFLICTING
+// and UNKNOWN are the REST `mergeable` true, false and null; and its `mergeStateStatus` is the REST
+// `mergeable_state` in capitals (CLEAN, BLOCKED, BEHIND, DIRTY, DRAFT, HAS_HOOKS, UNSTABLE,
+// UNKNOWN). A state outside those reads as unknown, as a REST one does
+// (githubPullRequest.mergeState). The count of review requests and the head's rollup, which no
+// REST field of the pull request carries as such, ride beside it as the batch's own read
+// (batchRead).
 func (p graphQLPull) githubPullRequest() githubPullRequest {
 	read := &batchRead{checks: p.headChecks()}
 	if p.ReviewRequests != nil {
@@ -139,7 +140,7 @@ func (p graphQLPull) githubPullRequest() githubPullRequest {
 	if p.State == "OPEN" {
 		pull.State = "open"
 	}
-	pull.Base.Ref, pull.Head.Ref, pull.Head.SHA = p.BaseRefName, p.HeadRefName, p.HeadRefOid
+	pull.Base.Ref, pull.Base.SHA, pull.Head.Ref, pull.Head.SHA = p.BaseRefName, p.BaseRefOid, p.HeadRefName, p.HeadRefOid
 	switch p.Mergeable {
 	case "MERGEABLE":
 		mergeable := true
@@ -190,9 +191,10 @@ func (p graphQLPull) headChecks() record.HeadChecks {
 // chunkAnswer is what one query of a base's batch read (queryChunk): github, the implement App's
 // client of the repository whose token the query was made with, which a CONFLICTING answer's base
 // rules are read with too (applyMergeability); answers, each pull request GitHub answered, by
-// number; unanswered, GitHub's word on each it did not; readAt, the moment the answer was in hand;
-// and, for a query that failed, whether it was never sent because the token could not be minted
-// (unminted) or ran out of GitHub's time (timedOut, queryTimedOut).
+// number; unanswered, GitHub's word on each it did not; readAt, the moment the answer was in hand,
+// on the ladders' clock (ladderClock); and, for a query that failed, whether it was never sent
+// because the token could not be minted (unminted) or ran out of GitHub's time (timedOut,
+// queryTimedOut).
 type chunkAnswer struct {
 	github     githubrest.Client
 	answers    map[int]graphQLPull
@@ -235,7 +237,7 @@ func (w *workflowRuntime) queryChunk(ctx context.Context, repo ghrepo.Repository
 		sent := time.Now()
 		err := query.GraphQL(bounded, chunkQuery(numbers), map[string]any{"owner": repo.Owner(), "name": repo.Name()}, &answer)
 		took = time.Since(sent)
-		got.readAt = time.Now().UTC()
+		got.readAt = w.ladderClock().Now().UTC()
 		return err
 	})
 	if minted != nil {

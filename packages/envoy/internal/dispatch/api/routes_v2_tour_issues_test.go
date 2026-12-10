@@ -122,6 +122,14 @@ func issuesTourSteps() []tourStep {
 			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/map", Status: http.StatusOK,
+			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "its own row alone, with exclude=artifacts", Status: http.StatusOK,
+			Setup: onIssue(url.Values{"exclude": {"artifacts"}}, nil), Missing: issueMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "with every include", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
@@ -342,11 +350,12 @@ func (tour *routeTour) claim(t *testing.T, issue tourIssue) {
 	}
 }
 
-// decision writes issue a decisions.md holding one decision, answering its heading block and its
-// text_sha256 as GET /api/v1/issues/{key}/decisions reads them.
+// decision writes issue a document holding one `decision` block, answering its block and its
+// text_sha256 as GET /api/v1/issues/{key}/decisions reads them. A decision is a node of a document
+// of the issue, and no decisions document is written (409 DECISIONS_ARE_NODES).
 func (tour *routeTour) decision(t *testing.T, issue tourIssue) (block, sum string) {
 	t.Helper()
-	tour.issueDocument(t, issue.Key, "decisions.md", "## Keep the tour short\n\nThe tour reads one decision and keeps it.\n")
+	tour.issueDocument(t, issue.Key, "choices.md", ":::decision{#keep-the-tour-short}\nThe tour reads one decision and keeps it.\n:::\n")
 	read := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the decisions of %s: %d %s", issue.Key, read.Code, read.Body.String())
@@ -572,7 +581,7 @@ func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 	body := resultBody("k1", "pass", headCommit, map[string]any{"observed": issue.Key + "'s guard held on every row."})
 	events := issueEventTypes(t, tour.handler, issue.Key)
 	// alice is a person, and a person's result is stored with no role (#6082), under both versions.
-	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. guard held on every row."
+	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. … guard held on every row."
 	for _, version := range []string{"v1", "v2"} {
 		dry := dispatchRequest(t, tour.handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/results/dry-run", body, "alice")
 		if dry.Code != http.StatusOK {

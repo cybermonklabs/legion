@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+    Daemon API contract entry `20261208004537` testing-completion removes the verdict from phase completions. Dispatch's check states at the tested commit decide the testing move.
+    A tester on an older contract can finish its current turn. The daemon ignores its verdict.
+    While the issue stands in testing, the daemon refuses a tester's completion that names no commit (`400 TESTED_HEAD_REQUIRED`). It records nothing, regardless of the plugin contract.
+    Production check reports still carry a verdict.
+    The `HANDOFF_STALE_ENTRY` instruction now says to complete the new entry with a new handoff record, never the refused one; a commit the worker pushed that already does the new task's work stands.
+    A queued phase task is retained for delivery when a later entry of the same phase and run is raised.
+    The later entry's task waits for the held delivery to retire.
+    New tasks still pass phase, run and entry checks before queuing; a held task is still dropped when its phase or run ends.
+    Completion fencing is unchanged and judges the entry the worker took.
+time: 2026-12-01T01:09:03Z
+custom:
+    Issue: testing-completion

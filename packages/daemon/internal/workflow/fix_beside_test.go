@@ -1,10 +1,13 @@
 package workflow
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -24,7 +27,22 @@ func reviewReport(summary string) record.PhaseRow {
 // table's would.
 func (r *fixRig) move(trigger TriggerKind, target phase.Phase, handoff record.PhaseRow) {
 	r.t.Helper()
-	move(r.t, r.pool, r.engine, "LEGION-208", trigger, target, handoff)
+	issue := issueOf(r.t, r.pool, r.engine, "LEGION-208")
+	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+		scope, err := firstScope(ctx, tx, r.engine, issue)
+		if err != nil {
+			return err
+		}
+		place := record.TaskPlace{}
+		if target != "" {
+			place, _ = scope.walk.PlaceOf(target)
+		}
+		pr, err := r.engine.scopePullRequest(ctx, tx, scope)
+		if err != nil {
+			return err
+		}
+		return r.engine.transition(ctx, tx, scope, trigger, place, handoff, pr, whyOf(trigger, "the step test's move"))
+	})
 }
 
 // pushed is a push that moved LEGION-208's pull request to head.
@@ -57,7 +75,7 @@ func (r *fixRig) counts() record.ReturnCounts {
 func (r *fixRig) assertHeldForTheFix(from phase.Phase) {
 	r.t.Helper()
 	issue := issueOf(r.t, r.pool, r.engine, "LEGION-208")
-	if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: from, Reason: record.HoldForFix}) {
+	if issue.Phase != phase.Held || !holdIs(issue.Hold, from, record.HoldForFix, r.holdSince()) {
 		r.t.Fatalf("LEGION-208 stands in %s with hold %+v, want held from %s for its fix", issue.Phase, issue.Hold, from)
 	}
 }

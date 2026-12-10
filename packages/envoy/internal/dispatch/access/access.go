@@ -24,10 +24,9 @@ package access
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,12 +38,6 @@ import (
 // session - so such an actor has nothing to resolve, and answering it as a credential that lists
 // nothing would quietly widen or narrow what it sees.
 var ErrUnresolvedActor = errors.New("access: the actor carries no credential to resolve; resolve the request's caller (optionalActor)")
-
-// Querier is what this package reads through: a pool or a transaction.
-type Querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
 
 // Marker opens every SQL fragment this package writes; the fragment's own name and ` */` follow.
 const Marker = "/* project access: "
@@ -104,7 +97,8 @@ func VisibleProjectsSQL() string {
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
 // in the shape of "the visibility argument": {"person", "session", "open", "all", "sees",
-// "private"}. "all" is the server's own viewer (model.ServerViewer), which passes every clause.
+// "private", "lists"}. "all" is the server's own viewer (model.ServerViewer), which passes every
+// clause.
 //
 // Each clause answers true or false, never NULL. A viewer that names no person or session, or a
 // row whose key is NULL, makes a comparison NULL; a NULL clause passes no row in a positive WHERE,
@@ -123,6 +117,41 @@ func ViewerFlag(viewerParam, flag string) string {
 // ViewerPerson is the person of the visibility argument viewerParam binds, as text: null for a
 // viewer that names no person, so an equality with it is null and passes no row.
 func ViewerPerson(viewerParam string) string { return viewerParam + "::jsonb->>'person'" }
+
+// visibilityArgument is the visibility argument's shape: an empty person or session is null, so
+// a comparison with it is null and passes no row, and sees and lists are never null.
+type visibilityArgument struct {
+	Person  *string  `json:"person"`
+	Session *string  `json:"session"`
+	Open    bool     `json:"open"`
+	All     bool     `json:"all"`
+	Sees    []string `json:"sees"`
+	Private bool     `json:"private"`
+	Lists   []string `json:"lists"`
+}
+
+// VisibilityArgument is viewer as the visibility argument a statement binds as jsonb for every
+// clause of this file: its person and session (null where it names none), whether it is open and
+// whether it is the server's own (all), the projects it sees, whether any project is private, and
+// the projects its credential's list names (Viewer.Lists, which ListsClause reads).
+func VisibilityArgument(viewer model.Viewer) []byte {
+	argument := visibilityArgument{Open: viewer.Open, All: viewer.All, Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists}
+	if viewer.Person != "" {
+		argument.Person = &viewer.Person
+	}
+	if viewer.Session != "" {
+		argument.Session = &viewer.Session
+	}
+	if argument.Sees == nil {
+		argument.Sees = []string{}
+	}
+	if argument.Lists == nil {
+		argument.Lists = []string{}
+	}
+	// Strings, booleans and lists of strings: json.Marshal has nothing here to fail on.
+	encoded, _ := json.Marshal(argument)
+	return encoded
+}
 
 // ListsClause passes a row of the project projectExpr names when the credential of the viewer
 // bound at viewerParam lists that project (Viewer.Lists); a credential that lists none passes no
@@ -485,7 +514,7 @@ func PartyClause(partiesExpr, viewerParam string) string {
 // objects that a credential naming no project may write, but for a private project that the token
 // does not name. Each write check of internal/dispatch/api asks it with the visibility of the
 // project that the write names.
-func Resolve(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, error) {
+func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Viewer, error) {
 	if actor.Credential == nil {
 		return model.Viewer{}, ErrUnresolvedActor
 	}
@@ -532,7 +561,7 @@ func Resolve(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, e
 // agent of a person on it, nor keep, at a rebuild, an edge resolved while the project was public.
 // A reader still sees a reference only through its own visibility. An author that records no
 // person sees what a credential naming nobody sees: the public projects.
-func RecordedViewer(ctx context.Context, q Querier, recorded model.Actor) (model.Viewer, error) {
+func RecordedViewer(ctx context.Context, q store.Queryer, recorded model.Actor) (model.Viewer, error) {
 	login := ""
 	switch {
 	case recorded.Kind == "user":

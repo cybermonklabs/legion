@@ -32,12 +32,12 @@ const CINotCompleted = "not_completed"
 // is CIRunning, whatever the state reads. Then yes is CIPassed, and every other state is CIFailed:
 // the job ended there without a pass, under a case of cicase.Ended. The intake refuses a case
 // Dispatch does not publish (cicase.Known), so no other case reaches the rule.
-func CIVerdict(state CheckState, held bool) CIState {
+func CIVerdict(state HeldCheckState, held bool) CIState {
 	return ciVerdictWaiting(state, held, cicase.NotEnded)
 }
 
 // ciVerdictWaiting is CIVerdict with waits saying which cases are of a job that has not ended.
-func ciVerdictWaiting(state CheckState, held bool, waits func(ciCase string) bool) CIState {
+func ciVerdictWaiting(state HeldCheckState, held bool, waits func(ciCase string) bool) CIState {
 	switch {
 	case !held:
 		return CIUnknownKind

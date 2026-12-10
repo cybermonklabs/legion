@@ -50,8 +50,6 @@ const releaseBeforePutGate = `insert into design_gates (issue, step, artifact_id
 				is distinct from (excluded.basis_issue, excluded.basis_artifact_id, excluded.basis_version, excluded.basis_pending_ask) then 1
 			else 0 end`
 
-// releaseBeforeMark is a review's mark as the release before writes it: its sequence and its
-// time, each null when unknown.
 func releaseBeforeMark(mark record.EventMark) (seq, at any) {
 	if mark.Seq > 0 {
 		seq = mark.Seq
@@ -62,10 +60,6 @@ func releaseBeforeMark(mark record.EventMark) (seq, at any) {
 	return seq, at
 }
 
-// writeAsTheReleaseBefore writes gate as the release before's PutGate writes it: its version rule
-// for ever_opened, its basis, open or pending, in the basis columns, and the person's approval a
-// step open on a basis keeps apart. It names none of the hash gate's columns, a basis's root
-// version among them.
 func writeAsTheReleaseBefore(t *testing.T, st *Store, gate record.DesignGate) {
 	t.Helper()
 	approvedSeq, approvedAt := releaseBeforeMark(gate.ApprovedMark)
@@ -104,7 +98,6 @@ func writeAsTheReleaseBefore(t *testing.T, st *Store, gate record.DesignGate) {
 	}
 }
 
-// gatesOf is every gate of issue as this release's record store reads it.
 func gatesOf(t *testing.T, st *Store, issue string) map[record.DesignStep]record.DesignGate {
 	t.Helper()
 	var gates map[record.DesignStep]record.DesignGate
@@ -118,7 +111,6 @@ func gatesOf(t *testing.T, st *Store, issue string) map[record.DesignStep]record
 	return gates
 }
 
-// putGate writes gate through this release's record store.
 func putGate(t *testing.T, st *Store, gate record.DesignGate) {
 	t.Helper()
 	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -128,9 +120,6 @@ func putGate(t *testing.T, st *Store, gate record.DesignGate) {
 	}
 }
 
-// addedColumnsSet is how many rows of the issues of project hold a value in a column the hash
-// gate added, carried aside: the verdict, its digests and its mark, digest_owed, the told standing
-// and a basis's root version.
 func addedColumnsSet(t *testing.T, st *Store, project string) int {
 	t.Helper()
 	var set int
@@ -143,7 +132,6 @@ func addedColumnsSet(t *testing.T, st *Store, project string) int {
 	return set
 }
 
-// markOf is the mark a row's sequence and time columns hold, each zero where null.
 func markOf(seq *int64, at *time.Time) record.EventMark {
 	var mark record.EventMark
 	if seq != nil {
@@ -155,10 +143,6 @@ func markOf(seq *int64, at *time.Time) record.EventMark {
 	return mark
 }
 
-// releaseBeforeGate is the spec step of issue as the release before reads it on the schema the way
-// back leaves: in version mode, with its versions, its approval, and its basis, open or pending,
-// with the person's approval a step open on a basis keeps apart. That release records no root
-// version of a basis.
 func releaseBeforeGate(t *testing.T, st *Store, issue string) record.DesignGate {
 	t.Helper()
 	gate := record.DesignGate{Issue: issue, Step: record.DesignStepSpec}
@@ -196,12 +180,6 @@ func releaseBeforeGate(t *testing.T, st *Store, issue string) record.DesignGate 
 	return gate
 }
 
-// bootOf is a boot of this release for project as the daemon's workflow records it
-// (workflowRuntime.recordBoot): RecordWorkflowBoot writes the boot's daemon_boot row and its
-// marker, and before them, in the same transaction, the reset after an earlier release's boot
-// (record.ResetGatesAfterEarlierRelease), which queues the gate seeds of a deployment that gates
-// the spec step, due at at. It answers the boot's id, what the reset did, and the error of a boot
-// whose transaction fails.
 func bootOf(t *testing.T, st *Store, project string, at time.Time) (int64, record.GateReset, error) {
 	t.Helper()
 	var reset record.GateReset
@@ -214,7 +192,6 @@ func bootOf(t *testing.T, st *Store, project string, at time.Time) (int64, recor
 	return id, reset, err
 }
 
-// bootAt is bootOf for a boot whose transaction commits.
 func bootAt(t *testing.T, st *Store, project string, at time.Time) (int64, record.GateReset) {
 	t.Helper()
 	id, reset, err := bootOf(t, st, project, at)
@@ -224,8 +201,6 @@ func bootAt(t *testing.T, st *Store, project string, at time.Time) (int64, recor
 	return id, reset
 }
 
-// earlierReleaseBoot writes the daemon_boot row a boot of a release before the hash gate writes for
-// project at at, which has no row of design_gate_verdict_boots, and answers its id.
 func earlierReleaseBoot(t *testing.T, st *Store, project string, at time.Time) int64 {
 	t.Helper()
 	var id int64
@@ -235,7 +210,6 @@ func earlierReleaseBoot(t *testing.T, st *Store, project string, at time.Time) i
 	return id
 }
 
-// outboxKinds is how many rows of each kind the outbox holds.
 func outboxKinds(t *testing.T, st *Store) map[string]int {
 	t.Helper()
 	rows, err := st.Pool().Query(t.Context(), `select kind, count(*) from outbox group by kind`)
@@ -258,9 +232,6 @@ func outboxKinds(t *testing.T, st *Store) map[string]int {
 	return kinds
 }
 
-// assertToldNothing holds the outbox to before, but for its gate seeds: a boot's reset queues a gate
-// seed of each registered step and tells nobody anything (no notice, role message, news reconcile
-// or other row).
 func assertToldNothing(t *testing.T, st *Store, before map[string]int, what string) {
 	t.Helper()
 	after := outboxKinds(t, st)
@@ -276,7 +247,6 @@ func assertToldNothing(t *testing.T, st *Store, before map[string]int, what stri
 	}
 }
 
-// gateColumns is each column of design_gates the hash gate adds that the table holds.
 func gateColumns(t *testing.T, st *Store) []string {
 	t.Helper()
 	var columns []string
@@ -289,8 +259,6 @@ func gateColumns(t *testing.T, st *Store) []string {
 	return columns
 }
 
-// rowsUnseeded is each design_gates row of the issues of project, as "issue/step", for which the
-// outbox holds no gate seed of its step at its latest version for its issue's generation.
 func rowsUnseeded(t *testing.T, st *Store, project string) []string {
 	t.Helper()
 	var rows []string
@@ -304,7 +272,6 @@ func rowsUnseeded(t *testing.T, st *Store, project string) []string {
 	return rows
 }
 
-// gateSeeds is how many gate_seed rows the outbox holds.
 func gateSeeds(t *testing.T, st *Store) int {
 	t.Helper()
 	var count int
@@ -366,10 +333,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 		issueOf(t, key, "LEGION", generation)
 	}
 
-	// The release before's rows: an open gate, a closed gate, a step open on a basis and a step
-	// pending on an ancestor's request; an old root and the copy a hand-over carried of its gate
-	// at the new root's current generation, with a document of the new root's own; a copy whose
-	// hand-over was of an earlier generation; and a root whose hand-over carried no gate.
 	for key, generation := range map[string]int{"LEGION-201": 1, "LEGION-202": 1, "LEGION-203": 1, "LEGION-204": 1,
 		"LEGION-205": 1, "LEGION-206": 2, "LEGION-207": 3, "LEGION-209": 1} {
 		issue(t, key, generation)
@@ -527,10 +490,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 		}
 	})
 
-	// The rows this release writes in hash mode below. A person approved version 2 of each root's
-	// own document (person), and the root's own verdict says that approval does not stand for the
-	// version it is for. A basis on LEGION-100's approval of its version 3 opens a step, and a
-	// pending one waits on that ancestor's request ask-100.
 	at := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	person := record.EventMark{Seq: 9, At: at.Add(9 * time.Minute)}
 	m30 := record.EventMark{Seq: 30, At: at.Add(30 * time.Minute)}
@@ -541,25 +500,17 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 		return record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "doc-" + key, LatestVersion: latest,
 			ApprovedVersion: new(2), ApprovedMark: person}
 	}
-	// owing is gate at latest version latest, with the root's own verdict false at version verdict,
-	// a digest owed where verdict is below latest, and told open as told.
 	owing := func(gate record.DesignGate, latest, verdict int, told bool) record.DesignGate {
 		gate.LatestVersion = latest
 		gate.Verdict, gate.ToldOpen = &record.GateVerdict{Version: verdict, Current: false, Mark: person}, new(told)
 		return gate
 	}
-	// onBasis is key's step open on the ancestor's approval, registered at root version root with
-	// the person's approval of 2 kept apart, told open as the basis opened it; pending is key's
-	// step waiting on ask-100, registered at root version root, told closed. Each stands at latest
-	// version latest with the verdict at verdict.
 	onBasis := func(key string, root, latest, verdict int) record.DesignGate {
 		return owing(record.OpenOnBasis(ownApproval(key, root), ancestor), latest, verdict, true)
 	}
 	pending := func(key string, root, latest, verdict int) record.DesignGate {
 		return owing(record.PendOnBasis(ownApproval(key, root), ancestor, "ask-100"), latest, verdict, false)
 	}
-	// hashOpen is key's step open on the person's approval of 5, which Dispatch reports current
-	// for 5, told open.
 	hashOpen := func(key string) record.DesignGate {
 		return record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "doc-" + key, LatestVersion: 5, ApprovedVersion: new(5),
 			ApprovedMark: m30, Verdict: &record.GateVerdict{Version: 5, Current: true, Mark: m30}, ToldOpen: new(true), EverOpened: true}
@@ -637,8 +588,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 			where daemon_boot.id = $1 and project = 'LEGION')`, boot).Scan(&recorded); err != nil || !recorded {
 			t.Fatalf("the boot %d of LEGION and its marker are recorded: %t (%v), want both written with the reset", boot, recorded, err)
 		}
-		// The changes request the release before applied closes the gate: in version mode no
-		// approval stands.
 		if gate := gatesOf(t, st, "LEGION-701")[record.DesignStepSpec]; gate.Verdict != nil || record.GateOpen(gate) {
 			t.Fatalf("the gate of LEGION-701, whose approval the release before cleared at a changes request, reads open %t (%#v, verdict %+v); "+
 				"want it closed, in version mode", record.GateOpen(gate), gate, gate.Verdict)
@@ -668,7 +617,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 					row.key, record.GateOpen(gate), approved, gate, gate.Verdict, gate.Basis, row.open, row.approved, row.onBasis, row.pending, row.why)
 			}
 		}
-		// The reset ends no basis: each basis stands on its row as the reset found it, with its moves.
 		for key, before := range moves {
 			var standing bool
 			var moved int
@@ -780,10 +728,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 		must(t, `drop function refuse_verdict_boot()`)
 	})
 
-	// A boot of this release without the workflow runs no reset, so it writes its daemon_boot row
-	// and no marker (RecordBoot), and the next boot with the workflow reads it as it reads an
-	// earlier release's boot. Here an earlier release boots on LEGION, then this release without
-	// the workflow, while LEGION-708 stands open in hash mode, then this release with it.
 	t.Run("a boot after a boot of this release without the workflow resets, as after an earlier release's boot", func(t *testing.T) {
 		issue(t, "LEGION-708", 1)
 		putGate(t, st, hashOpen("LEGION-708"))
@@ -838,9 +782,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 		// so the way back, which ends only what a version owing its digest held back, keeps both.
 		putGate(t, st, onBasis("LEGION-607", 3, 4, 4))
 		putGate(t, st, pending("LEGION-608", 3, 4, 4))
-		// ACME-802, of another project whose daemon of this release goes on, stands open on a basis
-		// registered at root version 3 while version 4 owes its digest: LEGION's way back leaves it,
-		// and ACME-801 in hash mode, as they were.
 		issueOf(t, "ACME-802", "ACME", 1)
 		putGate(t, st, onBasis("ACME-802", 3, 4, 3))
 		other := map[string]record.DesignGate{}
@@ -925,8 +866,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 				"want each to stand", check, table, recorded, err)
 		}
 
-		// The release before writes on the schema the way back leaves: a new row and a move of
-		// one this release wrote.
 		issue(t, "LEGION-501", 1)
 		writeAsTheReleaseBefore(t, st, record.DesignGate{Issue: "LEGION-501", ArtifactID: "doc-501", LatestVersion: 2, ApprovedVersion: new(2)})
 		writeAsTheReleaseBefore(t, st, record.DesignGate{Issue: "LEGION-705", ArtifactID: "doc-LEGION-705", LatestVersion: 8,
@@ -943,9 +882,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 			t.Fatalf("%d rows of LEGION hold a column the hash gate added after the roll forward, want none", set)
 		}
 
-		// The first boot of this release after the roll forward finds the earlier release's boot,
-		// which has no row of design_gate_verdict_boots, and resets: every row of LEGION is in
-		// version mode already, so it clears none, and it queues a seed of each registered step.
 		_, reset := bootAt(t, st, "LEGION", at.Add(10*time.Hour))
 		if reset.EarlierBoot != earlier || reset.Rows != 0 {
 			t.Fatalf("the first boot's reset after the roll forward answered %+v, want the boot %d found and no row cleared", reset, earlier)

@@ -19,11 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
-	testToken   claim.Token = "legion-LEGION-209-implementer"
-	rootToken   claim.Token = "legion-LEGION-208-architect"
+	testToken   claim.Token = "legion-legion-legion-209-implementer"
+	rootToken   claim.Token = "legion-legion-legion-208-architect"
 	testBoot                = 120 * time.Second
 	testRPC                 = 5 * time.Second
 	testProbe               = 30 * time.Second
@@ -284,7 +285,7 @@ type memStore struct {
 	claims     map[claim.Token]Claim
 	deliveries map[claim.Token]Delivery
 	puts       []Claim
-	// writes is each write and retirement of a pending delivery, in order (deliveryLog).
+	// writes is each write, mark and retirement of a pending delivery, in order (deliveryLog).
 	writes   []string
 	failures map[string]error
 	// onPut, when set, runs on every PutClaim before it is recorded.
@@ -522,6 +523,32 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	return nil
 }
 
+// MarkDeliveryRan is the store's fenced mark of a prompt's clean result (Store.MarkDeliveryRan):
+// it sets Ran on the delivery the claim's row holds under deliveryID and writes nothing else,
+// refused ErrNoSuchDelivery where the row holds no delivery and ErrOtherDelivery where it holds one
+// under another id, as the retirement is. A failure injected on the delivery's own write
+// (fail("PutDelivery")) fails it too, as the one table both write.
+func (s *memStore) MarkDeliveryRan(_ context.Context, token claim.Token, deliveryID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, method := range []string{"MarkDeliveryRan", "PutDelivery"} {
+		if err := s.failures[method]; err != nil {
+			return err
+		}
+	}
+	held, ok := s.deliveries[token]
+	switch {
+	case !ok:
+		return fmt.Errorf("mark delivery %s ran on %s: %w", deliveryID, token, ErrNoSuchDelivery)
+	case held.ID != deliveryID:
+		return fmt.Errorf("mark delivery %s ran on %s: the row holds delivery %s: %w", deliveryID, token, held.ID, ErrOtherDelivery)
+	}
+	held.Ran = true
+	s.deliveries[token] = held
+	s.writes = append(s.writes, "ran "+deliveryID)
+	return nil
+}
+
 // PutClaimStep is the store's narrow write of the step columns, with the rules the real one
 // holds to (store.Store.PutClaimStep): a zero At records the call without moving the claim's
 // last-step time, a zero TurnStartedAt leaves the stored turn start alone, an empty CallID
@@ -606,7 +633,7 @@ func (s *memStore) fail(method string, err error) {
 	s.failures[method] = err
 }
 
-// load is the claim as Claims would read it back after a restart: the row and its delivery.
+// load is the claim as a daemon start would read it back after a restart: the row and its delivery.
 func (s *memStore) load(token claim.Token) Claim {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -643,11 +670,11 @@ func (s *memStore) delivery(token claim.Token) (Delivery, bool) {
 	return d, ok
 }
 
-// deliveryLog is every write and retirement of a pending delivery, in order, as "put <id>" and
-// "retire <id>". A case reads it to see how a delivery ended: the real store releases what a
-// delivery holds of a person's decisions in the delete alone (its releaseKeptDecisions), so a
-// row overwritten in place by the next delivery leaves those rows held by an id that is gone,
-// and a write under an id after its retirement is that fault.
+// deliveryLog is every write, mark and retirement of a pending delivery, in order, as "put <id>",
+// "ran <id>" and "retire <id>". A case reads it to see how a delivery ended: the real store
+// releases what a delivery holds of a person's decisions in the delete alone (its
+// releaseKeptDecisions), so a row overwritten in place by the next delivery leaves those rows held
+// by an id that is gone, and a write under an id after its retirement is that fault.
 func (s *memStore) deliveryLog() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -661,19 +688,21 @@ func (s *memStore) history() []Claim {
 }
 
 // testSpecs answers every launch with the same environment, or with the error it was told to,
-// names the repository it was told every launch works (none, until names), and records the claim
+// names the repository it was told every launch works (none, until names), gives a reviewer the
+// head it was told (runtime.SpawnSpec.ReviewHead, none until setReviewHead), and records the claim
 // each launch was built for.
 type testSpecs struct {
 	err        error
 	mu         sync.Mutex
 	claims     []Claim
 	repository ghrepo.Repository
+	reviewHead string
 }
 
 func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, error) {
 	s.mu.Lock()
 	s.claims = append(s.claims, copyClaim(c))
-	repository := s.repository
+	repository, head := s.repository, s.reviewHead
 	s.mu.Unlock()
 	if s.err != nil {
 		return runtime.SpawnSpec{}, s.err
@@ -681,6 +710,7 @@ func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, er
 	return runtime.SpawnSpec{
 		Env:        map[string]string{"LEGION_ISSUE": c.Issue},
 		Repository: repository,
+		ReviewHead: head,
 	}, nil
 }
 
@@ -691,6 +721,14 @@ func (s *testSpecs) names(repository ghrepo.Repository) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.repository = repository
+}
+
+// setReviewHead is the head every launch built from here on gives a reviewer, as the daemon's own
+// spec builder gives it the head the record holds for the issue's pull request at that launch.
+func (s *testSpecs) setReviewHead(head string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reviewHead = head
 }
 
 // last is the claim the latest launch was built for.
@@ -972,7 +1010,7 @@ func (h *harness) start(c Claim) {
 // and no place a dropped machine held is ever let out to it.
 func (h *harness) restart() {
 	h.t.Helper()
-	h.m.Wait()
+	h.settle(h.m)
 	h.clock.dropAll()
 	if h.pace != nil {
 		h.pace(&h.deps)
@@ -999,13 +1037,49 @@ func (h *harness) post(ev Event, result bool) error {
 		ran = h.promptInTurn()
 	}
 	err := h.m.Handle(h.ctx, ev)
-	h.m.Wait()
+	h.settle(h.m)
 	if ran != "" {
 		// Oh My Pi writes the prompt's result right behind the agent_end of the turn that ran it.
 		err = errors.Join(err, h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true}))
-		h.m.Wait()
+		h.settle(h.m)
 	}
 	return err
+}
+
+// helperBound is the real time each wait of the harness's helpers is given: settle, claimOf, and
+// the pod gate's waits (wantWaitsForPod, wantGrantedStart, wantStartOrder, postsReturned,
+// podDoor.at, receive). Every decision a harness waits on runs over its fake clock and its fake
+// runtime and ends in milliseconds, so a wait that has not ended in this much real time never will:
+// the test fails there, naming what it waited for, rather than holding the test binary to its
+// deadline, where every later wait of the binary would fail for that one.
+const helperBound = 30 * time.Second
+
+// helperWait is helperBound, or what is left of the test binary's deadline less a second where
+// that is sooner (testwait.Bounded), so a short -timeout still reports the wait.
+func helperWait(t *testing.T) time.Duration {
+	return testwait.Bounded(t, helperBound, time.Second)
+}
+
+// settle waits within helperWait for every decision of m in flight to end (Machine.Wait).
+func (h *harness) settle(m *Machine) {
+	h.t.Helper()
+	done := make(chan struct{})
+	go func() {
+		m.Wait()
+		close(done)
+	}()
+	testwait.ReceiveWithin(h.t, helperWait(h.t), "the end of the decisions of "+string(m.View().Claim.Token),
+		"a decision of the machine has not ended", done)
+}
+
+// claimOf is m's claim as Machine.Claim reads it, which waits for the decision in flight, within
+// helperWait.
+func (h *harness) claimOf(m *Machine) Claim {
+	h.t.Helper()
+	read := make(chan Claim, 1)
+	go func() { read <- m.Claim() }()
+	return testwait.ReceiveWithin(h.t, helperWait(h.t), string(m.View().Claim.Token)+"'s claim, read through its machine's lock",
+		"a decision of the machine has not ended", read)
 }
 
 // promptInTurn is the delivery of the prompt the agent took and has not reported the end of: the
@@ -1074,13 +1148,20 @@ func (h *harness) handleWithoutPanic(ev Event) error {
 }
 
 func (h *harness) advance(d time.Duration) {
+	h.t.Helper()
 	h.clock.Advance(d)
-	h.m.Wait()
+	h.settle(h.m)
 }
 
-func (h *harness) claim() Claim { return h.m.Claim() }
+func (h *harness) claim() Claim {
+	h.t.Helper()
+	return h.claimOf(h.m)
+}
 
-func (h *harness) state() ClaimState { return h.m.Claim().State }
+func (h *harness) state() ClaimState {
+	h.t.Helper()
+	return h.claimOf(h.m).State
+}
 
 func (h *harness) wantState(want ClaimState) {
 	h.t.Helper()

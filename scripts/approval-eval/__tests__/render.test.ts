@@ -3,14 +3,8 @@ import type { CaseRow } from "../build-corpus";
 import { assertNoLeak, LeakError, renderCase, renderChecked, renderDocument } from "../render";
 import type { ReplayedDocument } from "../replay";
 
-/**
- * The four rules that keep the person's answer out of the evidence, over hand-written markdown:
- * nothing here reads a corpus from disk and nothing here reads Dispatch.
- */
-
 const ANSWERED_AT = "2026-11-06T12:00:00Z";
 
-/** One approval case, with only the fields the rendering reads named. */
 function caseRow(overrides: Partial<CaseRow> = {}): CaseRow {
   return {
     caseId: "case-1",
@@ -51,7 +45,6 @@ function caseRow(overrides: Partial<CaseRow> = {}): CaseRow {
   };
 }
 
-/** One replayed document, carrying the markdown a test hands it. */
 function document(markdown: string | null, refusal: string | null = null): ReplayedDocument {
   return {
     name: "spec.md",
@@ -68,7 +61,6 @@ function document(markdown: string | null, refusal: string | null = null): Repla
   };
 }
 
-/** One replayed document as a test names it: its name, its artifact, its version and its text. */
 function documentNamed(
   name: string,
   artifactId: string | null,
@@ -78,7 +70,6 @@ function documentNamed(
   return { ...document(markdown), name, artifactId, version: requestedVersion, requestedVersion };
 }
 
-/** One case asking about the documents named, as `replayCase` hands them to the rendering. */
 function caseOver(
   documents: readonly ReplayedDocument[],
   overrides: Partial<CaseRow> = {}
@@ -196,8 +187,6 @@ describe("renderCase", () => {
     const rendered = renderCase(row, [document("# A spec")], { issueTitle: "A title" });
     expect(rendered).not.toContain(row.words ?? "");
     expect(rendered).not.toMatch(/verdict/i);
-    // Two cases differing only in what the person answered render to the same bytes, which is
-    // what "the answer is not in the evidence" means.
     const answered = caseRow({
       selected: ["Request changes"],
       verdict: "request_changes",
@@ -423,11 +412,6 @@ describe("assertNoLeak", () => {
   });
 });
 
-/**
- * What a caller records of a rendering it was handed. The sentence is written by the branch
- * that did what it says, so these hold that the two branches say different things and that the
- * guarded one is reached only where `assertNoLeak` returned.
- */
 describe("renderChecked", () => {
   test("says the guard ran where it ran, and says it did not where it did not", () => {
     const row = caseRow();
@@ -439,13 +423,9 @@ describe("renderChecked", () => {
     expect(held.check).not.toBe(unheld.check);
     expect(held.check).toContain("was held to `assertNoLeak`");
     expect(unheld.check).toContain("was not held to `assertNoLeak`");
-    // The guarded sentence claims what the guard reads and no more: one machine-written form
-    // for each rule, and the date rule only where the case's own answer date could be read.
     expect(held.check).toContain("`answered_at` attribute");
     expect(held.check).toContain("`Approval: approved v<n>` line");
     expect(held.check).toContain("where that answer's own date could be read");
-    // Both rules of the guard are given their reason, since the text was held to neither: the
-    // version rule, and the rule over an answer dated at or after the case's own.
     expect(unheld.check).toContain("approval quoting a version answers none of that");
     expect(unheld.check).toContain("an answer dated at or after the case's own answer");
   });
@@ -455,13 +435,9 @@ describe("renderChecked", () => {
       documentNamed("spec.md", "artifact-1", 13, bodyQuoting("Approval: approved v13 by a person")),
     ];
     const row = caseOver(documents);
-    // What is new here, which the hold on `assertNoLeak` itself does not cover: the helper
-    // lets the throw out rather than recording a text the guard refused. The message that
-    // throw carries is pinned where that guard is held, over this same rendering.
     expect(() => {
       renderChecked(row, documents, "assert-no-leak");
     }).toThrow(LeakError);
-    // The same text, rendered for a caller that asks for no guard, is said to have had none.
     expect(renderChecked(row, documents, "none").check).toContain("was not held to `assertNoLeak`");
   });
 });

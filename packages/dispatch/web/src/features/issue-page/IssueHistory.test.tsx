@@ -45,13 +45,15 @@ import type {
   MessageRead,
   StepRecord,
 } from "../../api/types";
-import { linkText, pageInkText } from "../../theme/classes";
+import { linkText, pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
+import * as readersPlace from "../doc/readers-place";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
-import { buildDispatchReference, buildIssuePath } from "../refs/routes";
+import { buildDispatchReference } from "../refs/routes";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { measureNearWords } from "./clamp-fixtures";
@@ -2797,10 +2799,14 @@ test("the address of a short reply under a long root turn keeps the reply where 
   const { restore: restoreReads } = stubHistoryReads(log, {
     messages: [{ ...root, replies: [reply] }],
   });
-  // Details' own box, which the history scrolls in, at the top of the window.
+  // Details' own box, which the history scrolls in, at the top of the window: it shows
+  // `VIEW_HEIGHT` of what it holds, and holds far more.
   const box = document.body.appendChild(document.createElement("div"));
   box.style.overflowY = "auto";
-  Object.defineProperty(box, "clientHeight", { configurable: true, value: VIEW_HEIGHT });
+  Object.defineProperties(box, {
+    clientHeight: { configurable: true, value: VIEW_HEIGHT },
+    scrollHeight: { configurable: true, value: 100_000 },
+  });
   // The root turn is 2,000 px tall until the case changes its height; the reply is 100 px.
   const turnHeights = new Map([
     ["m-root", 2000],
@@ -2814,15 +2820,13 @@ test("the address of a short reply under a long root turn keeps the reply where 
   };
   // A thread's turns stack inside its entry.
   const restoreLayout = installDetailsLayout(box, heightOf, turnHeight);
-  // The landing scrolls Details as the browser does.
-  const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
-    this: Element,
-    how?: boolean | ScrollIntoViewOptions
-  ) {
-    const at = this.getBoundingClientRect();
-    const block = typeof how === "object" ? how.block : "start";
-    box.scrollTop += block === "center" ? at.top + at.height / 2 - VIEW_HEIGHT / 2 : at.top;
-  });
+  // The landing scrolls Details as the browser does. It goes through readers-place.ts's
+  // placeInView, which measures the browser's own `scrollIntoView` in each box that scrolls the
+  // turn - Details', then the page - and the page's placing port is a window as tall as Details'
+  // view (`document.documentElement.clientHeight`, which happy-dom lays out as 0).
+  const page = document.documentElement;
+  const port = Object.getOwnPropertyDescriptor(page, "clientHeight");
+  Object.defineProperty(page, "clientHeight", { configurable: true, get: () => VIEW_HEIGHT });
   // The anchor hears a change of height outside its commits from resize observers, which
   // happy-dom never calls back: the case calls them back as the frame after the change does.
   const sizes = installResizeObserver();
@@ -2862,7 +2866,8 @@ test("the address of a short reply under a long root turn keeps the reply where 
     unmount?.();
     sizes.restore();
     restoreLayout();
-    intoView.mockRestore();
+    if (port === undefined) Reflect.deleteProperty(page, "clientHeight");
+    else Object.defineProperty(page, "clientHeight", port);
     box.remove();
     restoreReads();
   }
@@ -2878,15 +2883,29 @@ test("a turn past the first 20 entries is drawn by its address, also when the ad
     Array.from({ length: 25 }, (_, index) => claimAgo(25 - index, index + 1)),
     { messages: [agentMessage("m-past", 60)] }
   );
-  // Each element the history brings into view.
-  const landed: Element[] = [];
-  const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+  // Each landing on the turn. The landing goes through readers-place.ts's placeInView, which
+  // measures the browser's own `scrollIntoView({ block: "center" })` and scrolls the page by
+  // (0, dy). happy-dom lays nothing out, so the turn is laid out 2,000 px down the page and
+  // 100 px tall, the page's placing port is the window (`document.documentElement.clientHeight`,
+  // which happy-dom lays out as 0), and the page's scroll is only noted: each landing scrolls it
+  // by the same distance, which takes the turn's middle to the window's.
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    landed.push(this);
+    return this.getAttribute("data-history-item") === "m-past"
+      ? new DOMRect(0, 2000, 100, 100)
+      : real.call(this);
   });
+  const root = document.documentElement;
+  const port = Object.getOwnPropertyDescriptor(root, "clientHeight");
+  Object.defineProperty(root, "clientHeight", {
+    configurable: true,
+    get: () => window.innerHeight,
+  });
+  const scrolls = spyOn(window, "scrollBy").mockImplementation(() => {});
   const landings = () =>
-    landed.filter((element) => element.getAttribute("data-history-item") === "m-past").length;
+    scrolls.mock.calls.filter(([x, y]) => x === 0 && y === 2050 - window.innerHeight / 2).length;
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -2928,7 +2947,10 @@ test("a turn past the first 20 entries is drawn by its address, also when the ad
     expect(drawnEntries()).toHaveLength(26);
   } finally {
     view?.unmount();
-    intoView.mockRestore();
+    scrolls.mockRestore();
+    rect.mockRestore();
+    if (port === undefined) Reflect.deleteProperty(root, "clientHeight");
+    else Object.defineProperty(root, "clientHeight", port);
     restoreReads();
   }
 });
@@ -4137,9 +4159,10 @@ test("a handoff's Retry keeps the focus through a second Enter while its read is
 });
 
 // A handoff's prose field draws through the shared renderer from the server's reading in the
-// bodies answer (`field_trees`), so a `dispatch://` reference in it reads as its target's name
-// and links to it, never as the raw address.
-test("a handoff's prose field draws a reference as its target's name, not its address", async () => {
+// bodies answer (`field_trees`), so a `dispatch://` reference in it reads as its target and links
+// to it, never as the raw address: an issue as its status mark and its key on one line, its title
+// in the link's accessible name alone.
+test("a handoff's prose field draws a reference as its target's status mark and key, not its address", async () => {
   await warmMarkdownRenderer();
   const reference = "dispatch://CORE-2";
   const summary = `Follows ${reference} and **keeps** the tests green.`;
@@ -4177,24 +4200,32 @@ test("a handoff's prose field draws a reference as its target's name, not its ad
         })
       )
     ).unmount;
+    const name = "CORE-2, In progress, Warm the cache";
     const link = await waitFor(() => {
       const found = summaryField()?.querySelector<HTMLAnchorElement>(
         `a[data-dispatch-ref="${reference}"]`
       );
-      if (found == null || found.textContent !== "CORE-2 Warm the cache") {
+      if (found == null || found.getAttribute("aria-label") !== name) {
         throw new Error(
-          `summary did not draw the reference's target name (text: ${summaryField()?.textContent})`
+          `summary did not draw the reference's target (text: ${summaryField()?.textContent})`
         );
       }
       return found;
     });
     expect(link).toHaveAttribute("href", "/issues/CORE-2");
     expect(summaryField()?.textContent).not.toContain(reference);
+    expect(summaryField()?.textContent).not.toContain("Warm the cache");
     expect(summaryField()?.querySelector("strong")?.textContent).toBe("keeps");
-    expect(
-      document.querySelector(`[data-handoff-field="proof"] a[data-dispatch-ref="${reference}"]`)
-        ?.textContent
-    ).toBe("CORE-2 Warm the cache");
+    const proof = document.querySelector(
+      `[data-handoff-field="proof"] a[data-dispatch-ref="${reference}"]`
+    );
+    expect(proof).toHaveAttribute("aria-label", name);
+    for (const drawn of [link, proof]) {
+      const mark = drawn?.querySelector("svg[data-status-glyph]");
+      expect(mark).toHaveAttribute("aria-label", "In progress");
+      expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
+      expect(drawn?.textContent?.trim()).toBe("CORE-2");
+    }
     // A list is one numbered entry for each item, its words plain text (the plan's D11).
     expect(
       [...document.querySelectorAll('[data-handoff-field="files"] ol > li')].map(
@@ -4210,8 +4241,9 @@ test("a handoff's prose field draws a reference as its target's name, not its ad
 
 // A line of the history that names a block by a UUID names it by the one line of the node that
 // carries it, as the outline draws a node's line: a `dispatch://` address in the question reads as
-// its target's name, from the names the page published, and never as the address its author typed.
-test("a block's line in the history reads a reference as its target's name", async () => {
+// its target, from the names the page published, and never as the address its author typed. The
+// line is plain text, so an issue reads as its key alone, with no status mark and no title.
+test("a block's line in the history reads a reference to an issue as its key", async () => {
   await warmMarkdownRenderer();
   const block = "01f349b4-2a84-4ebb-81be-91fa2f4e2300";
   const askId = "7a1c3e5f-9b2d-4e6a-8c0f-1d3b5a7c9e20";
@@ -4250,9 +4282,13 @@ test("a block's line in the history reads a reference as its target's name", asy
     await waitFor(() =>
       expect(
         line.querySelector(`a[href="${path}"]`)?.textContent,
-        "the block's line does not read its reference as its target's name"
-      ).toBe("Wait on CORE-2 Ship the release first.")
+        "the block's line does not read its reference as its target's key"
+      ).toBe("Wait on CORE-2 first.")
     );
+    expect(
+      line.querySelector(`a[href="${path}"] svg`),
+      "the block's line draws a status mark"
+    ).toBeNull();
     expect(line.textContent).toContain("repaired server-owned state on block “Wait on CORE-2");
     expect(line.textContent, "the block's line draws the address as typed").not.toContain(
       "dispatch://"
@@ -5466,10 +5502,16 @@ function drawAtAddress(path: string, events: readonly DispatchEvent[] = [claim(1
     headings += 1;
   });
   const landed: Element[] = [];
+  // A landing is the page placing an entry in view through the call that records it as the page's
+  // own move (`placeInView`, `readers-place.ts`), or a box of its own scrolling a row in; happy-dom
+  // lays nothing out, so each is only noted.
   const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
     this: Element
   ) {
     landed.push(this);
+  });
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation((element) => {
+    landed.push(element);
   });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -5497,6 +5539,7 @@ function drawAtAddress(path: string, events: readonly DispatchEvent[] = [claim(1
       sockets.restore();
       near.restore();
       intoView.mockRestore();
+      placed.mockRestore();
       bodies.mockRestore();
       box.remove();
       restoreReads();

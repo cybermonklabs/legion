@@ -123,8 +123,11 @@ func (a *Authority) Intermediates(ctx context.Context, pool Pool, renewBefore ti
 			if ctx.Err() != nil {
 				return
 			}
+			// Fix the retry's moment before logging so a check that moves the clock after
+			// reading the failure line can move it past that moment.
+			retryAt := a.clock.Now().Add(wait)
 			a.log.Warn("proxy intermediate request failed", "pool", pool.Name, "error", err.Error(), "retry_in", wait.String())
-			if !a.clock.SleepUntil(ctx, a.clock.Now().Add(wait)) {
+			if !a.clock.SleepUntil(ctx, retryAt) {
 				return
 			}
 			wait = min(2*wait, intermediateRetryMax)

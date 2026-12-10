@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -166,12 +167,12 @@ func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
 	}
 }
 
-// A spec's decisions live in a document of their own beside the spec. That document gets versions
-// of its own as the agents write decisions into it, and none of them is a change to the design a
-// person approved: the design gate is the spec's, and only the spec's own versions and reviews
-// move it. The decisions version here is above the gate's own, the one shape that would close an
-// open gate if the gate took another document's events, so the test holds the behaviour rather
-// than the arithmetic of a version too old to matter.
+// The design gate is the spec's: only the spec's own versions and reviews move it. Another
+// document of the issue gets versions of its own, and none of them is a change to the design a
+// person approved - here a decisions document an earlier release kept beside the spec, which can
+// still take a version until Dispatch's conversion retires it. Its version is above the gate's
+// own, the one shape that would close an open gate if the gate took another document's events, so
+// the test holds the behaviour rather than the arithmetic of a version too old to matter.
 func TestDecisionsDocumentLeavesDesignGateOpen(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -215,7 +216,7 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			handoff := func() {
-				if _, err := intake.ApplyFact(ctx, pool, "api", "handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "abc123", HandoffRecord: "implement-1", HandoffVersion: 1}, engine, admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(ctx, pool, "api", "handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1}, engine, admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact handoff: %v", err)
 				}
 			}
@@ -304,7 +305,8 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 		}
 		return gotPhase == string(phase.Accepting) && status == "needs_review"
 	})
-	assertOutboxKinds(t, pool, []string{"notice"})
+	// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
+	assertOutboxKinds(t, pool, []string{"notice", "notice"})
 	mu.Lock()
 	defer mu.Unlock()
 	if want := []string{"sjawhar/legion reviewer"}; !slices.Equal(asked, want) {
@@ -317,7 +319,9 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 // how many of the implementer's rounds were counted against it, and how many conflict rounds
 // were not, so an architect woken by it can tell a loop of rejected work from a base branch that
 // kept moving (dispatch://INFRA-1442). Here no round was a conflict round, so the second number
-// is none, and the third rejection reaches the cap on its own.
+// is none, and the third rejection reaches the cap on its own. The same round prompts the
+// implementer, the tester and the reviewer, one cap prompt each, and the message names them
+// (TestTheReviewRoundCapPromptsTheAgentsOfTheTask reads the prompts).
 func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -332,11 +336,11 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact review: %v", err)
 	}
-	assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "dispatch_status", "supervise", "notice"})
+	assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "supervise", "notice"})
 	if rounds := implementerRounds(t, pool); rounds != 3 {
 		t.Fatalf("implementer rounds = %d, want 3", rounds)
 	}
-	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted."
+	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." + capPromptedOnDefault
 	messages, blocked := capPosts(t, pool)
 	if len(messages) != 1 || messages[0] != want || blocked != 1 {
 		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message %q and one notice", messages, blocked, want)
@@ -362,20 +366,25 @@ func TestAReviewerIsToldTheTestersRecordAndNoVerdict(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	testedAs(t, pool, engine, "LEGION-208", headOne, true)
 	if _, err := intake.ApplyFact(context.Background(), pool, "api", "tester-passed", intake.HandoffComplete{
-		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "passed", Commit: headOne, HandoffRecord: "test-handoff", HandoffVersion: 3,
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "passed", Commit: headOne, HandoffRecord: "test-handoff", HandoffVersion: 3, StatesSerial: new(int64(0)),
 	}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact tester completion: %v", err)
 	}
 	assertPhase(t, pool, phase.Reviewing)
-	if starts := roleStarts(t, pool, claim.RoleReviewer); starts != 1 {
+	if starts := len(roleStartsOf(t, pool, "LEGION-208", claim.RoleReviewer)); starts != 1 {
 		t.Fatalf("the tester's pass started the reviewer %d times, want once", starts)
+	}
+	task := startTask(t, pool, claim.RoleReviewer)
+	if !strings.Contains(task, "Handoff: test version 3 (dispatch handoff-read --issue LEGION-208 --phase test --version 3)") ||
+		strings.Contains(task, "Tester's verdict:") {
+		t.Fatalf("the reviewer's task = %q, want the tester's version 3 handoff and no verdict", task)
 	}
 }
 
 // The architect learns what a phase produced from its phase-finished notice: the worker's own
 // summary, and, for the tester's move back, the tested head and each check that does not pass
-// there, as fields of the notice. No notice carries a verdict: the check states decided the move.
-func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndNoVerdict(t *testing.T) {
+// there, as fields of the notice.
+func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndFailingChecks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -395,7 +404,7 @@ func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndNoVerdict(t *testing.T) 
 			testedAs(t, pool, engine, "LEGION-208", headOne, tc.passes)
 			if _, err := intake.ApplyFact(ctx, pool, "api", "tester-completed", intake.HandoffComplete{
 				Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Generation: 1, Summary: "twelve scenarios pass against the head", Commit: headOne,
-				HandoffRecord: "test-handoff", HandoffVersion: 1,
+				HandoffRecord: "test-handoff", HandoffVersion: 1, StatesSerial: new(int64(0)),
 			}, engine, admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact tester completion: %v", err)
 			}
@@ -403,32 +412,27 @@ func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndNoVerdict(t *testing.T) 
 			if err := pool.QueryRow(ctx, "select payload from outbox where kind = 'notice' and payload->>'kind' = 'phase-finished'").Scan(&payload); err != nil {
 				t.Fatalf("read the phase-finished notice: %v", err)
 			}
-			var notice map[string]any
-			if err := json.Unmarshal(payload, &notice); err != nil {
-				t.Fatalf("decode notice %s: %v", payload, err)
-			}
-			_, verdict := notice["verdict"]
 			var sent record.Notice
 			if err := json.Unmarshal(payload, &sent); err != nil {
 				t.Fatalf("decode notice %s as the architect receives it: %v", payload, err)
 			}
-			if sent.Role != claim.RoleTester || sent.Phase != phase.Testing || sent.Summary != "twelve scenarios pass against the head" || verdict ||
+			if sent.Role != claim.RoleTester || sent.Phase != phase.Testing || sent.Summary != "twelve scenarios pass against the head" ||
 				sent.Head != tc.head || !slices.Equal(sent.Failing, tc.failing) {
-				t.Fatalf("phase-finished notice = %s, want the tester's summary, the head %q, failing %+v and no verdict", payload, tc.head, tc.failing)
+				t.Fatalf("phase-finished notice = %s, want the tester's summary, the head %q and failing %+v", payload, tc.head, tc.failing)
 			}
 		})
 	}
 }
 
-// A root's merge while a child runs records the merge and waits, so the close is the one its last
-// child's departure brings. That close lingers once: linger suspends, and its expiry stops, every
-// claim the tree holds — the root architect admission started and a worker that never reported a
-// handoff included, neither of which has a phase row. A redelivered merge changes nothing. Every
-// expiry row names the root generation whose linger it expires, a child's too, which keeps the
-// earlier generation of the run that admitted it. The close opens the root's production check,
-// whose first look the tester reports here before the linger ends, since the tree's close
-// waits for an open check (check_test.go). No child of such a tree is left mid-run, so the expiry
-// hands none over; the hand-over of a root a person closed is admit's cover (finished_root_test.go).
+// A root's merge while a child runs records the merge and waits in verifying, so the close is the
+// one the read after its last child's departure brings. That close lingers once: linger suspends,
+// and its expiry stops, every claim the tree holds — the root architect admission started and a
+// worker that never reported a handoff included, neither of which has a phase row. A redelivered
+// merge changes nothing. Every expiry row names the root generation whose linger it expires, a
+// child's too, which keeps the earlier generation of the run that admitted it. The project runs no
+// production check, so each close comes at the read after its merge. No child of such a tree is
+// left mid-run, so the expiry hands none over; the hand-over of a root a person closed is admit's
+// cover (finished_root_test.go).
 func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -441,7 +445,14 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: "child-implementer"})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
+	read := func(issue string, generation uint64) {
+		t.Helper()
+		if _, err := intake.ApplyFact(ctx, pool, "outbox", "read:"+issue, intake.CloseChecksRead{Issue: issue, Generation: generation, ReadAt: now.Add(time.Second),
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: issue}}}, engine, admissionStub{}); err != nil {
+			t.Fatalf("ApplyFact the read of %s's checks: %v", issue, err)
+		}
+	}
 
 	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}
 	if _, err := intake.ApplyFact(ctx, pool, "github", "merged", merged, engine, admissionStub{}); err != nil {
@@ -450,13 +461,16 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	if _, err := intake.ApplyFact(ctx, pool, "github", "merged-echo", merged, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact merged echo: %v", err)
 	}
-	assertPhase(t, pool, phase.Merging)
+	assertPhase(t, pool, phase.Verifying)
 	assertOutboxCount(t, pool, "linger_close", 0)
-	assertOutboxCount(t, pool, "dispatch_status", 0)
+	assertOutboxCount(t, pool, "dispatch_status", 1)
 
 	if _, err := intake.ApplyFact(ctx, pool, "github", "child-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the child's merge: %v", err)
 	}
+	read("LEGION-209", 3)
+	assertPhase(t, pool, phase.Verifying)
+	read("LEGION-208", 7)
 	assertPhase(t, pool, phase.Done)
 	var lingerUntil time.Time
 	if err := pool.QueryRow(ctx, "select linger_until from issues where key = $1", "LEGION-208").Scan(&lingerUntil); err != nil {
@@ -478,14 +492,8 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 		t.Fatalf("linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
 	assertOutboxCount(t, pool, "linger_close", 1)
-	assertOutboxCount(t, pool, "dispatch_status", 2)
-	// Both checks the two closes opened are reported before the linger ends: the tree's close waits
-	// for any member's open check (check_test.go).
-	for _, issue := range []string{"LEGION-208", "LEGION-209"} {
-		if result, err := intake.ApplyFact(ctx, pool, "api", "check:"+issue+":1:pass", intake.CheckReport{Issue: issue, Look: 1, Verdict: "pass", Summary: "driven"}, engine, admissionStub{}); err != nil || result.Refusal != nil {
-			t.Fatalf("ApplyFact %s's check pass = %+v, %v", issue, result.Refusal, err)
-		}
-	}
+	// Each issue wrote testing at its merge and done at its close.
+	assertOutboxCount(t, pool, "dispatch_status", 4)
 	if _, err := intake.ApplyFact(ctx, pool, "timer", "linger-current", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact current linger expiry: %v", err)
 	}
@@ -500,7 +508,7 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'dispatch_status' and payload->>'kind' = 'hand-over'`).Scan(&handedOver); err != nil || handedOver != 0 {
 		t.Fatalf("hand-over writes = %d, %v; want none: the close waited until no child was running", handedOver, err)
 	}
-	assertOutboxCount(t, pool, "dispatch_status", 2)
+	assertOutboxCount(t, pool, "dispatch_status", 4)
 	var other int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where (kind = 'workspace_remove' or (kind = 'supervise' and payload->>'op' = 'tree_close'))
 		and payload->>'linger' is distinct from '7'`).Scan(&other); err != nil || other != 0 {
@@ -591,7 +599,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 				testedAs(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-208", headOne, true)
 			},
 			fact: func() intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Commit: headOne, HandoffRecord: "test", HandoffVersion: 1}
+				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Commit: headOne, HandoffRecord: "test", HandoffVersion: 1, StatesSerial: new(int64(0))}
 			},
 			wantPhase: phase.Reviewing, wantStatus: "needs_review", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
 		},
@@ -601,7 +609,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 				testedAs(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-208", headOne, false)
 			},
 			fact: func() intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Commit: headOne, HandoffRecord: "test", HandoffVersion: 1}
+				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Commit: headOne, HandoffRecord: "test", HandoffVersion: 1, StatesSerial: new(int64(0))}
 			},
 			wantPhase: phase.Implementing, wantStatus: "in_progress", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
 		},
@@ -617,7 +625,8 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			fact: func() intake.Fact {
 				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
 			},
-			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice"},
+			// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
+			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice", "notice"},
 		},
 		{
 			name: "retro completion", current: phase.Retro, role: claim.RoleImplementer,
@@ -988,13 +997,13 @@ func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: phase.RoleFor(phase.Merging), Claim: "claim"})
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208"})
 	reason := "the head GitHub shows is not the head this merger read"
 	if _, err := intake.ApplyFact(context.Background(), pool, "api", "merging-reviewing", intake.BackwardMove{Issue: "LEGION-208", Requester: phase.RoleFor(phase.Merging), To: phase.Reviewing, Reason: reason}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact backward: %v", err)
 	}
 	task := startTask(t, pool, phase.RoleFor(phase.Reviewing))
-	for _, want := range []string{"Phase: reviewing.", "Pull request: #42.", "Reason: " + reason + "."} {
+	for _, want := range []string{"Phase: reviewing.", "Pull request: sjawhar/legion#42.", "Reason: " + reason + "."} {
 		if !strings.Contains(task, want) {
 			t.Fatalf("task = %q, want it to carry %q", task, want)
 		}
@@ -1003,12 +1012,15 @@ func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
 
 // A merged change never moves back: the backward move of an issue whose pull request has merged
 // is refused BACKWARD_REFUSED with that reason, in whichever phase the issue stands — a root in
-// merging, whose close can wait on the rest of its tree, an issue still in reviewing whose pull
-// request merged early, and an issue in accepting, where an approval of a merged pull request's
-// head ends the review round (TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound)
+// merging, which its merged pull request finished and which the merge leaves for verifying, an
+// issue still in reviewing whose pull request merged early, and an issue in accepting, where an
+// approval of a merged pull request's head ends the review round
+// (TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound)
 // — and nothing moves, is counted or is started. The controls are the same moves on an issue in
-// merging and in accepting whose pull request is still open: each goes back and starts the
-// phase's worker, so the merge alone is what refuses the others.
+// merging and in accepting whose pull request is still open, and on an issue in merging and in
+// reviewing whose pull request merged into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase), which is no merge of the issue: each goes back and
+// starts the phase's worker, so the issue's own merge alone is what refuses the others.
 func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 	t.Parallel()
 	const reason = "its pull request has merged; a merged change never moves back"
@@ -1017,13 +1029,16 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 		from    phase.Phase
 		to      phase.Phase
 		state   record.PullRequestState
+		stacked bool
 		refused bool
 	}{
-		{"the merger's on a root in merging whose pull request merged", phase.Merging, phase.Reviewing, record.PullRequestMerged, true},
-		{"the reviewer's on an issue in reviewing whose pull request merged early", phase.Reviewing, phase.Implementing, record.PullRequestMerged, true},
-		{"the architect's on an issue in accepting whose pull request merged", phase.Accepting, phase.Implementing, record.PullRequestMerged, true},
-		{"the merger's on an issue in merging whose pull request is open", phase.Merging, phase.Reviewing, record.PullRequestOpen, false},
-		{"the architect's on an issue in accepting whose pull request is open", phase.Accepting, phase.Implementing, record.PullRequestOpen, false},
+		{"the merger's on a root in merging whose pull request merged", phase.Merging, phase.Reviewing, record.PullRequestMerged, false, true},
+		{"the reviewer's on an issue in reviewing whose pull request merged early", phase.Reviewing, phase.Implementing, record.PullRequestMerged, false, true},
+		{"the architect's on an issue in accepting whose pull request merged", phase.Accepting, phase.Implementing, record.PullRequestMerged, false, true},
+		{"the merger's on an issue in merging whose pull request is open", phase.Merging, phase.Reviewing, record.PullRequestOpen, false, false},
+		{"the architect's on an issue in accepting whose pull request is open", phase.Accepting, phase.Implementing, record.PullRequestOpen, false, false},
+		{"the merger's on a root in merging whose pull request merged into another issue's branch", phase.Merging, phase.Reviewing, record.PullRequestMerged, true, false},
+		{"the reviewer's on an issue in reviewing whose pull request merged into another issue's branch", phase.Reviewing, phase.Implementing, record.PullRequestMerged, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -1034,6 +1049,9 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 			pr := record.PullRequest{State: tc.state, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}}
 			if tc.state == record.PullRequestMerged {
 				pr.MergeSHA = "merge-42"
+			}
+			if tc.stacked {
+				pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
 			}
 			seedPR(t, pool, pr)
 			engine := testEngine(config.DesignGateRootIssues, nil)
@@ -1049,7 +1067,7 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 			}
 			if !tc.refused {
 				if result.Refusal != nil {
-					t.Fatalf("the move = %+v, want it applied: the pull request is open", result.Refusal)
+					t.Fatalf("the move = %+v, want it applied: the pull request is open, or merged into another issue's branch", result.Refusal)
 				}
 				if got, pass := issuePhase(t, pool), implementerPass(t, pool); got != tc.to || pass != 1 {
 					t.Fatalf("phase = %q, pass %d; want %q and one pass", got, pass, tc.to)

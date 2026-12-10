@@ -46,6 +46,7 @@ const movedIssue = "LEGION-208"
 // and runs the change's own migration over the rows written without it, which is the same
 // before-and-after the helper builds.
 func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 
@@ -100,13 +101,12 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		Repo: "acme/widgets", Number: 7, Branch: claim.IssueBranch(movedIssue), HeadSHA: "a1", UpdatedAt: at(2)})
 	assertMoved("a GitHub event of its pull request", at(2))
 
-	// A recorded handoff: the tester records its phase's handoff, naming the head it tested, and
-	// the daemon holds no check state at that head yet, so the completion writes the phase row and
-	// moves the issue no further: the move waits for Dispatch's states. It comes before the phase
+	// A recorded handoff: the tester records its phase's handoff and reports no verdict, so the
+	// completion writes the phase row and moves the issue no further. It comes before the phase
 	// change below so that this one write is the only thing that could have marked the movement.
 	now = at(3)
 	applyMovement(t, pool, admission, engine, "api", "tester-handoff", intake.HandoffComplete{Issue: movedIssue,
-		Role: claim.RoleTester, Generation: 1, Commit: "a1", HandoffRecord: "handoff-test"})
+		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test", StatesSerial: new(int64(0))})
 	if got := issue(t, pool, movedIssue).Phase; got != phase.Testing {
 		t.Fatalf("%s stands in %s after the tester's handoff, want testing still: the fact must record a handoff and move nothing else", movedIssue, got)
 	}
@@ -665,7 +665,11 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		now = started
 		inTx(t, pool, func(tx pgx.Tx) {
 			fact := engine.OpenFact(ctx)
-			if _, err := engine.StartPromotedWorker(fact, tx, issue(t, pool, issueKey), claim.RoleImplementer, false); err != nil {
+			s, err := engine.PromotedScope(fact, tx, issue(t, pool, issueKey), claim.RoleImplementer)
+			if err != nil {
+				t.Fatalf("read the scope of %s's implementer: %v", issueKey, err)
+			}
+			if _, err := engine.StartPromotedWorker(fact, tx, s, claim.RoleImplementer, false, nil); err != nil {
 				t.Fatalf("start the implementer of %s again: %v", issueKey, err)
 			}
 			if err := engine.SettleFact(fact, tx); err != nil {
@@ -1006,7 +1010,7 @@ func movedAtMigration(t *testing.T) string {
 // sources alone.
 func applyMovement(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, source, eventID string, fact intake.Fact) {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, source, eventID, fact, engine, admission)
+	result, err := applyRankedFact(t, context.Background(), pool, source, eventID, fact, engine, admission)
 	if err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}

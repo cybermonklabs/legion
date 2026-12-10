@@ -1,6 +1,6 @@
 ---
 title: Documents
-description: Specs and other documents, versions, margin comments, suggestions, decision blocks, approvals, block links, and search.
+description: Specs and other documents, versions, margin comments, suggestions, ask blocks, approvals, block links, and search.
 sidebar:
   order: 3
 ---
@@ -22,6 +22,53 @@ or failed. Point at it to read which. A document left open stays connected while
 it: the page renews its presence every 15 to 18 seconds and Dispatch answers each renewal (a page
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
+
+## Tab and Shift+Tab
+
+If the reference picker shows a highlighted result, `Tab` and `Shift+Tab` insert that result.
+
+Put the caret in a list item's paragraph, or select text that includes list items.
+You can select items across nested lists or separate lists, including with `Ctrl+A` (`Command+A` on a Mac).
+Each selected item moves one level where it can, and its children move with it.
+An empty item is included if the selection starts or ends inside it.
+Text outside the list items stays unchanged.
+`Tab` moves the items under the item above them unless the move would exceed the document's nesting limit.
+`Shift+Tab` moves nested items out one level, just after their parent item.
+Later siblings stay at their original depth, now under the last item moved out, so the text stays in order.
+Other blocks that follow the nested list keep their indent and follow the moved items.
+
+Bullet and numbered items keep their text and formatting.
+Numbered lists count on without gaps.
+A numbered sublist created by `Tab` or `Shift+Tab` starts at 1.
+If the item above ends in a sublist of the same kind, `Tab` adds the moved items to that sublist.
+
+`Tab` leaves the first item of a list in place but can indent the items selected after it.
+`Shift+Tab` leaves top-level items in place but can outdent selected nested items.
+If no item can move, the text, caret and focus stay in place.
+Decision options stay flat.
+In a table, the keys move to the next or previous cell when there is one.
+In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
+
+In the document editor, Redo of a list key restores the caret to where the key left it.
+This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its start in bullet, numbered and task lists.
+An Undo after that Redo puts the caret where the first Undo put it.
+
+The same list keys work in a priority description, an issue's Conversation row, and every writing box.
+In a textarea, put the caret on a bullet, numbered or task item's marker line.
+The item and its descendants move together.
+`Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children.
+Other lines stay unchanged.
+Dispatch uses the parent item's marker and following whitespace to set the Markdown indentation.
+A standard `- ` marker adds two spaces.
+Tab stops are four columns apart.
+One undo restores the text before one indent or outdent.
+
+To leave a list with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
+Use the Control key on a Mac too, not Command.
+Another key or leaving the box cancels that exit.
+The keyboard shortcuts list (`?`) names these list keys under **Writing**.
+Outside a list, both keys move focus as before.
+The existing send and close keys do not change.
 
 ## Versions
 
@@ -49,15 +96,26 @@ sheet from the bottom.
 
 ![A comment thread in the margin, next to its highlighted text](/legion/media/dispatch/margin-thread.png)
 
-To comment, select some text. A bar appears with three actions:
+To comment, select some text.
+A bar appears with these actions:
 
 - **Comment** opens a comment on the selection. `Ctrl+Alt+M` (`⌘+⌥+M` on a Mac) does the same
   from the keyboard.
 - **Suggest** proposes replacement text for the selection.
 - **Ask** opens a question on the selection, with an urgency, options, and **Allow multiple**.
+- **Define** shows what the selected words mean in this document, beside them.
+  Dispatch reads the meaning from what it holds on the document's issue or project, and links to where it read it.
+  It changes nothing in the document, and nobody else sees it.
+  `Ctrl+Alt+Y` (`⌘+⌥+Y`) does the same while you edit, and `d` while you read.
 
-You can switch between the three in the composer before you send. The selection is highlighted in
-the document, and choosing a highlight opens its thread in the margin.
+You can switch between the first three in the composer before you send.
+The selection is highlighted in the document, and choosing a highlight opens its thread in the margin.
+
+Define is on every document of an issue or a project: in the editor, in a view you cannot edit, and in a past version.
+It answers only where the deployment gives it a model.
+Words in an ask block get the question's definition, with the asking agent's answer beside it when that answer comes within a minute ([Define](/legion/dispatch/inbox-and-asks/#define)).
+A view you cannot edit offers no Suggest and no Ask.
+A file, an image and an agent conversation's upload offer no Define.
 
 A thread is a card with its replies in order. In a thread you can:
 
@@ -79,17 +137,29 @@ A suggestion shows the text it would remove and the text it would add. A person 
 Anyone can propose a suggestion, with **Suggest** or through an agent's tools. Only a person can
 accept or reject one.
 
-## Decision blocks
+## Ask blocks
 
-A decision block is a question written into the document itself, at the end of the section it is
+An ask block is a question written into the document itself, at the end of the section it is
 about. It shows as a card with its urgency and the word **Decision**, and its options as rows you
 can pick. It is an ask like any other: it appears in your Inbox too, and an answer or **Ask back**
-made in either place shows in both.
+made in either place shows in both. Your answer is kept on the ask, not in the document's text:
+no version of the document holds your words or the options you chose. Answering, resolving or
+declining the ask, or closing or reopening its issue, writes one version of the document. When the
+answer, resolve, decline, close or reopen is that version's whole change, the version changes only
+the ask block's `state` and, where the ask is answered, `answered_by` and `answered_at`. The block
+of an open ask holds no `state`.
 
-To edit a decision's options, click into its question. The option list appears for that block,
+A person's **Rewrite** of an ask block ([Rewrite](/legion/dispatch/inbox-and-asks/#rewrite)) is a new version of the document.
+
+To edit an ask block's options, click into its question. The option list appears for that block,
 and folds away again when you click elsewhere.
 
-When a document has open decisions, a link under the tab row jumps to the next one.
+When a document has open ask blocks, a link under the tab row, such as **2 open decisions**, jumps
+to the next one.
+
+A decision an agent made is a `decision` block in the spec's `## Decisions` part. It asks nothing.
+The issue's Decisions tab lists it for your review
+([Issues and projects](/legion/dispatch/issues-and-projects/#the-tabs)).
 
 ## Approvals
 
@@ -101,7 +171,7 @@ with the approval state:
 | --- | --- |
 | `Awaiting approval` | Approval was requested and nobody has reviewed this version yet. |
 | `Approved v12` | Version 12 is approved, and it is the latest version. |
-| `Approved v12 · changed since` | Version 12 was approved, then the document changed, other than by your own answer to a decision block (below). |
+| `Approved v12 · changed since` | Version 12 was approved, then a later version changed the document, and Dispatch did not carry the approval to it (below). |
 | `Changes requested` | A reviewer asked for changes. |
 
 Choose the chip to see the review history. Beside it:
@@ -113,18 +183,41 @@ Choose the chip to see the review history. Beside it:
 The request also reaches your Inbox as an **Approval requested** card. Answering either one is the
 same review. When you approved an earlier version of the document, the card puts
 `Approved at version N on <date> by <who>.` under the question, with a **Show diff** control that
-shows what changed between that version and the one you are asked to approve, with every decision
-block left out of both, so you read what changed outside the decisions you already made; the
+shows what changed between that version and the one you are asked to approve, with every ask
+block left out of both, so you read what changed outside the questions you already answered; the
 agent's summary names it in a sentence.
 
-Your own answer to a decision block in a document you approved carries your approval forward when
-that answer is the whole change since the version you approved: Dispatch records an approval in
-your name at the version your answer writes, the chip reads `Approved` at that version, and the
-review history shows it, so nobody asks you to approve again what you just decided. A change
-outside the decision blocks, a block added or answered since your approval without your own answer
-(someone else's answer, or a block waived), a decided block whose question or options were
-changed, a removed block, or a request for changes newer than your approval leaves the document
-`changed since`, and the next request shows you the diff.
+An approval stands at the version it names. Dispatch carries it forward to a later version when
+that version's text is the text approved, such as an edit undone exactly, or when every change
+since that version is one of these, none of which changes a decision:
+
+- An answer to an ask block that version holds, or the block's resolve or decline, whoever gave it.
+  Such a change writes one version, which changes only the block's `state`, who answered and when,
+  never the answer's words.
+- A reading an agent wrote, changed or removed inside a decision or an answered ask.
+- An attribute of an ask block that the server owns, which holds no answer.
+- What Dispatch's decisions step wrote when it moved answered asks and decisions into the spec's
+  `## Decisions` part.
+- A check block that gains the mark `subject`, the mark `program`, or both, where its block at that
+  version held neither.
+
+Dispatch then records an approval in the approver's name at the new version, with a reason that
+begins `Carried forward from the approval of version`. The chip reads `Approved` at that version,
+and the review history shows it carried, so nobody asks anyone to approve again what was only
+decided or marked. An answer carries an approval that already stands; it never approves a document
+nobody approved. After a carry, the approval stands at the version it was carried to, and the next
+version is compared with that one: add both marks of a check in one edit, since a check that holds
+one mark there and gains the other leaves the document `changed since`. So does any other change,
+and the next request shows you the diff: other text, a change of a mark a block already held, a
+check's words or other attributes changed beside its marks, an ask block added or removed, a
+decided ask block whose question or options were changed, or a request for changes newer than the
+approval.
+
+When the architect adds an ask block to a document you approved, that version leaves the document
+`changed since`. Your own answer to that block, given in the browser or under a credential with the
+approve scope, carries your approval again when it is the whole change since the version you
+approved. If text that a person was editing in the browser is settled into the same version as an
+answer, the approval does not carry, and the request goes back to its agent.
 
 When Legion's design gate is on, Legion waits for this approval before it builds what a root
 issue's spec describes.

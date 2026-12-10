@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,7 +34,7 @@ type architectStall struct {
 
 // mark is the stall as the mark that keeps its arm to one wake keys it (record.ArchitectStall).
 func (s architectStall) mark() record.ArchitectStall {
-	return record.ArchitectStall{Issue: s.root.Key, Tree: s.root.Tree, Generation: s.root.Generation, Arm: s.arm, At: s.at}
+	return record.ArchitectStall{Issue: s.root.Key, Tree: s.root.Tree, Generation: s.root.TreeRun(), Arm: s.arm, At: s.at}
 }
 
 // stallMarks is the mark of each of stalls, in their order.
@@ -48,13 +49,13 @@ func stallMarks(stalls []architectStall) []record.ArchitectStall {
 // architectStalls reads the three arms over the architect of every root of read, in the order
 // the holders are read and, for each root, in the order a controller is told them: the architect
 // took nothing, its claim cannot be reached, the root is slow before its gate. The domain is the
-// selection's (readSlotHolders): a root holding a slot, a root in accepting, retro or merging and a root
-// released for a wait alike. A root in accepting, retro or merging holds no slot since
-// cybermonklabs/legion#3573, and a root waiting on another issue holds none since
-// cybermonklabs/legion#3715, so the first two arms read each of them here as they read it while
-// it held one. The third reads a root at admitted with no step of its design gate registered
-// alone, whose slot gives it the admission time its bound is weighed from; a root at admitted is
-// released for a wait only once its gate has opened, so the third holds for no released root.
+// selection's (readSlotHolders): a root holding a slot, a root in a phase that keeps none and a
+// root released for a wait alike. In accepting, retro or merging the effective review approval
+// of the root's head must bind a slot for it to keep one (record.SlotRule.KeepsSlotAt). The first
+// two arms read roots with no slot as they read the holders. The third reads a root at admitted
+// with no step of its design gate registered, whose slot gives it the admission time its bound
+// is weighed from. A root at admitted gives its slot back for a wait only once its gate has
+// opened, so the third arm holds for no released root.
 // sent names the roots whose architect start this pass wrote (resumeSlottedWorkers), which the
 // second arm reads; the sweep's gate and the state pass none, since the gate asks only where the
 // pass would send nothing (OwesEntryWork) and the state reads what the passes before it
@@ -85,7 +86,7 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 			continue
 		}
 		root, run := held.issue, read.runs[held.token]
-		row := read.entries[record.PhaseRole{Issue: root.Key, Role: claim.RoleArchitect}]
+		row := record.EntryOfRow(held.row)
 		now := a.now()
 		took, err := a.architectTookNothing(ctx, tx, root, row, run, floor, now)
 		if err != nil {
@@ -140,9 +141,9 @@ type stallFloor struct {
 //
 // The pause is read on the reader's own transaction rather than from the daemon's flag
 // (internal/pause's Service.Paused): the reader then judges the pause in the snapshot it judges
-// everything else in, a pause another daemon of a rolling restart made counts before this
-// daemon's next sweep reads it, and the read is of the table and the key the outbox's claim reads
-// (record's outboxPauseFree).
+// everything else in, a pause a daemon of an earlier release made during an upgrade (it takes no
+// project hold) counts before this daemon's next sweep reads it, and the read is of the table and
+// the key the outbox's claim reads (record's outboxPauseFree).
 func (a *Admission) readStallFloor(ctx context.Context, tx pgx.Tx) (stallFloor, bool, error) {
 	p, found, err := store.OpenOrLastPauseTx(ctx, tx, a.project)
 	if err != nil {
@@ -220,19 +221,7 @@ func (f stallFloor) count(since time.Time) (from time.Time, said string) {
 // the stuck clocks start at each launch's let-out (decision 14 and departure 2 of
 // dispatch://INFRA-3759).
 func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[string][]record.ArchitectStallArm, error) {
-	floor, paused, err := a.readStallFloor(ctx, tx)
-	if err != nil || paused {
-		return nil, err
-	}
-	issues, slots, facts, err := a.reread(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts)
-	if err != nil {
-		return nil, err
-	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, nil)
+	stalls, err := a.readArchitectStalls(ctx, tx, "")
 	if err != nil || len(stalls) == 0 {
 		return nil, err
 	}
@@ -241,6 +230,54 @@ func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[stri
 		arms[stall.root.Key] = append(arms[stall.root.Key], stall.arm)
 	}
 	return arms, nil
+}
+
+// ArchitectStallArmsOf is ArchitectStallArms of the one root key, in its order, and none for an
+// issue that is no root or holds no arm: what one issue's record serves as its `architectStalls`
+// (internal/daemon's source.Record). Its reading is cut to that root's own architect
+// (readSlotHolders' architectOf): its phases rows and plan and the run of its architect's token
+// alone, so the record reads no claim of another slot holder. A root's arms come from its own
+// architect alone (architectStalls), so the arms equal the root's entry in ArchitectStallArms.
+func (a *Admission) ArchitectStallArmsOf(ctx context.Context, tx pgx.Tx, key string) ([]record.ArchitectStallArm, error) {
+	stalls, err := a.readArchitectStalls(ctx, tx, key)
+	if err != nil {
+		return nil, err
+	}
+	var arms []record.ArchitectStallArm
+	for _, stall := range stalls {
+		if stall.root.Key == key {
+			arms = append(arms, stall.arm)
+		}
+	}
+	return arms, nil
+}
+
+// readArchitectStalls is the stall reading of ArchitectStallArms and ArchitectStallArmsOf: the
+// pause and its floor first (readStallFloor), and none while the project is paused, then the
+// project's records (reread), the slot holders (readSlotHolders) and the arms (architectStalls),
+// with no mark read. root, where it is not "", cuts the reading to that one root's architect, and
+// answers none, reading no holder, where the records hold no root of that key; "" reads every
+// root.
+func (a *Admission) readArchitectStalls(ctx context.Context, tx pgx.Tx, root string) ([]architectStall, error) {
+	floor, paused, err := a.readStallFloor(ctx, tx)
+	if err != nil || paused {
+		return nil, err
+	}
+	issues, slots, facts, err := a.reread(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if root != "" {
+		at := slices.IndexFunc(issues, func(issue record.Issue) bool { return issue.Key == root })
+		if at < 0 || !claim.IsTreeRoot(root, issues[at].Tree) {
+			return nil, nil
+		}
+	}
+	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts, root)
+	if err != nil {
+		return nil, err
+	}
+	return a.architectStalls(ctx, tx, read, facts, floor, nil)
 }
 
 // wakeStalledArchitects wakes the project's controller once for each of stalls no mark has told
@@ -292,7 +329,7 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 		store.OnCommit(ctx, func() {
 			a.log.Warn("admission: the controller was told a root's architect has stalled",
 				"issue", stall.root.Key, "arm", string(stall.arm), "phase", stall.root.Phase,
-				"generation", stall.root.Generation, "reason", reason)
+				"generation", stall.root.TreeRun(), "reason", reason)
 		})
 	}
 	return nil
@@ -342,7 +379,7 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 		return "", nil
 	}
 	task := held.Pending
-	if task.Entry == 0 || task.Entry != row.Entry || task.Generation != root.Generation || !task.ConfirmedAt.IsZero() ||
+	if task.Entry == 0 || task.Entry != row.Entry || task.Generation != root.TreeRun() || !task.ConfirmedAt.IsZero() ||
 		task.QueuedAt.IsZero() {
 		return "", nil
 	}
@@ -590,7 +627,7 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt
 			letOut.UTC().Format(time.RFC3339), floor.pause)
 	}
 	if held := run.Claim; held != nil && row.Entry != 0 && held.Handshake.Entry == row.Entry &&
-		held.Handshake.Generation == root.Generation && held.Handshake.ConfirmedAt.After(from) {
+		held.Handshake.Generation == root.TreeRun() && held.Handshake.ConfirmedAt.After(from) {
 		from, counted = held.Handshake.ConfirmedAt, fmt.Sprintf(" That time is counted from %s, when a turn of its architect first confirmed a task of phase entry %d.",
 			held.Handshake.ConfirmedAt.UTC().Format(time.RFC3339), row.Entry)
 	}

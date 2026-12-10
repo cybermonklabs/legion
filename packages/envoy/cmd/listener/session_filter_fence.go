@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -314,10 +315,11 @@ const (
 // It owns the three things its callers would otherwise each repeat (refollow, registerSession,
 // narrowFormerHolder): the listener that holds no session-consumer connection, which only a test
 // builds and which writes nothing; the consumer-call budget (sessionConsumerCallTimeout) inside
-// any earlier deadline ctx carries, which here covers the whole loop and the wait for the
-// session's lock before it, as it covers a relay restart's calls and the corrections after them;
-// and the session's lock, which orders these writes against the registrations', the relay's
-// restart and the delete a reaper or a stop makes of the same session. A registration holds that
+// any earlier deadline ctx carries, armed on the session delivery's clock (sessionDelivery.clk),
+// which here covers the whole loop and the wait for the session's lock before it, as it covers a
+// relay restart's calls and the corrections after them; and the session's lock, which orders
+// these writes against the registrations', the relay's restart and the delete a reaper or a stop
+// makes of the same session. A registration holds that
 // lock across its consumer call and its writes, so a write that found the lock taken for the whole
 // budget gives up rather than wait on: the budget would be spent by then, and its own calls would
 // fail. A route whose client waits for the write passes its request's ctx, bounded by
@@ -336,11 +338,12 @@ const (
 // the fence has logged what it met (storedFilterStep, fenceFilterWrite). A caller whose client
 // waits answers the reconnect alone (refollow), and a caller that must say what the filter left
 // standing costs it logs that itself (narrowFormerHolder).
+// Its budget uses the delivery's clock and covers both the lock wait and the fence's passes.
 func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string) error {
 	if m == nil || m.consumers == nil {
 		return errNoSessionConsumers
 	}
-	ctx, cancel := context.WithTimeout(ctx, sessionConsumerCallTimeout)
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sendRequestBound(sessionConsumerCallTimeout))
 	defer cancel()
 	unlock, err := m.locks.lockWithin(ctx, sessionID)
 	if err != nil {
@@ -426,15 +429,25 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 // (bus.ErrNoSessionConsumerName), which is refused before anything is sent.
 //
 // Every other failure leaves the call ambiguous: a request that timed out, a context that ended
-// under it, a connection that went are answers that did not come back, and the server may have
-// applied the call all the same. A fenced filter write treats one as a write that may stand
-// (fenceFilterWrite), because an older row's filter left on a consumer with nothing to read it
-// again is exactly what that fence is there to catch; the cost of being wrong is one bucket read
-// and one consumer call that changes nothing.
+// under it, a connection that went (bus.ErrRequestLostWithConnection among them) are answers that
+// did not come back, and the server may have applied the call all the same. A fenced filter write
+// treats one as a write that may stand (fenceFilterWrite), because an older row's filter left on
+// a consumer with nothing to read it again is exactly what that fence is there to catch. The cost
+// of being wrong, for a call that did not land, is one bucket read when the row has not moved
+// since the pass read it. When the row has moved, it is one more pass: a bucket read, the
+// consumer's read and an update that writes the newer row's filter, which the fence would
+// otherwise have left unwritten.
 func consumerCallAnswered(err error) bool {
 	var api *jetstream.APIError
 	return errors.As(err, &api) ||
 		errors.Is(err, bus.ErrConsumerNotGranted) ||
 		errors.Is(err, bus.ErrSessionConsumerNotFound) ||
 		errors.Is(err, bus.ErrNoSessionConsumerName)
+}
+
+// unanswered reports whether a call brought no answer because its connection was reconnecting
+// or lost the request. A timeout or ended context is not enough: its error chain must contain
+// bus.ErrReconnecting or bus.ErrRequestLostWithConnection.
+func unanswered(err error) bool {
+	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection)
 }

@@ -2,11 +2,11 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // wakeChild is an issue these tests record beneath the wake rig's root LEGION-208, at a generation
@@ -77,34 +78,9 @@ func architectLive(t *testing.T, pool *pgxpool.Pool, issue string) {
 	}
 }
 
-// No phase worker holds accepting: the issue waits on the acceptance of the architect that owns
-// it (owningArchitect), its own architect while that claim holds its role, else the nearest one
-// above it whose claim does, else the tree root's. So a CI settlement of the head of its pull
-// request, green, red or cancelled, wakes that architect where its claim is released, at the
-// generation of the owner's own issue. The wake's task names the head of the pull request the
-// settlement is of, by number and issue rather than as "your pull request", since the owner can be
-// an architect above the issue; then what the settlement came to, with each check name and commit
-// status context quoted, since a check's name is whoever wrote the workflow's text; and the
-// acceptance the architect owes. The settlement's role messages (tellChecks) go to the implementer
-// whose code the checks ran on and not to the architect it woke: the outbox ends a message to a
-// released role undelivered (outbox.roleMessage), which is how INFRA-5570 waited in accepting on
-// 2026-11-28 from 21:22Z, its checks green at 22:07Z, until another agent woke its released
-// sub-architect at 23:05Z.
-//
-// Each owner is its own row: the root's own acceptance; a child's acceptance owned by its own
-// released architect, whose claim serves no run (wakeChild.releasedArchitect), so a wake gated on
-// the generation a claim serves wakes it never; a child with no architect of its own, owned by the
-// root's architect at the root's generation, not the child's; and a grandchild with no architect
-// of its own, owned by its parent's released architect at the parent's generation, an owner above
-// the issue that is not the tree root.
-//
-// Negative controls: at main 89873dee, where wakeOnSettlement wakes only OpenPhaseRole's worker,
-// every row fails at its first check, since the settlement queues no start row at all. With
-// settlementWakers waking the tree root's architect rather than the walked owner above the issue,
-// the grandchild's rows fail, its start row being at LEGION-208. With tellChecks telling no
-// implementer where it woke the architect, every row fails on its role messages. With the
-// architect's task opening on "your pull request's head", every row fails on its task's text, and
-// with its check names and status contexts unquoted, the red and cancelled rows do.
+// A settlement wakes an accepting issue's own architect if its claim was released.
+// If the issue has no architect claim, the settlement queues a message for that
+// role without waking an ancestor. The implementer receives the settlement in both cases.
 func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testing.T) {
 	t.Parallel()
 	for _, owner := range []struct {
@@ -126,15 +102,13 @@ func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testi
 			acceptingChild.releasedArchitect(t, pool)
 		}, issue: acceptingChild.key, pr: acceptingChild.pr, head: acceptingChild.head,
 			woken: acceptingChild.key, generation: acceptingChild.generation},
-		{name: "a child's acceptance with no architect of its own, owned by the root's", seed: acceptingChild.accepting,
-			issue: acceptingChild.key, pr: acceptingChild.pr, head: acceptingChild.head,
-			woken: "LEGION-208", generation: wakeIssueGeneration},
-		{name: "a grandchild's acceptance with no architect of its own, owned by its parent's released architect", seed: func(t *testing.T, pool *pgxpool.Pool) {
+		{name: "a child without an architect claim", seed: acceptingChild.accepting,
+			issue: acceptingChild.key, pr: acceptingChild.pr, head: acceptingChild.head},
+		{name: "a grandchild without an architect claim", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			acceptingChild.seed(t, pool, phase.Implementing, PhaseStatus(phase.Implementing))
 			acceptingChild.releasedArchitect(t, pool)
 			acceptingGrandchild.accepting(t, pool)
-		}, issue: acceptingGrandchild.key, pr: acceptingGrandchild.pr, head: acceptingGrandchild.head,
-			woken: acceptingChild.key, generation: acceptingChild.generation},
+		}, issue: acceptingGrandchild.key, pr: acceptingGrandchild.pr, head: acceptingGrandchild.head},
 	} {
 		for _, verdict := range []struct {
 			name string
@@ -142,12 +116,15 @@ func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testi
 			// and statuses the commit statuses it names.
 			failing, cancelled []string
 			statuses           []record.CommitStatus
-			says               string
+			quotedNames        []string
 		}{
-			{name: "green", says: "passed every check"},
-			{name: "red", failing: []string{"build"}, statuses: []record.CommitStatus{status("ci", "failure", 1)},
-				says: `failed "build"; failed commit status "ci"`},
-			{name: "cancelled", cancelled: []string{"build"}, says: `had "build" cancelled`},
+			{name: "green"},
+			{
+				name: "red", failing: []string{`build "linux"`},
+				statuses:    []record.CommitStatus{status(`ci "linux"`, "failure", 1)},
+				quotedNames: []string{`"build \"linux\""`, `"ci \"linux\""`},
+			},
+			{name: "cancelled", cancelled: []string{`build "arm64"`}, quotedNames: []string{`"build \"arm64\""`}},
 		} {
 			t.Run(owner.name+", "+verdict.name, func(t *testing.T) {
 				t.Parallel()
@@ -157,17 +134,26 @@ func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testi
 				fact.Number, fact.Cancelled, fact.Statuses = owner.pr, verdict.cancelled, verdict.statuses
 				rig.apply("settled", fact)
 
-				start := oneWakeOf(t, rig.pool, owner.woken, claim.RoleArchitect, pods.WakeChecks,
-					fmt.Sprintf("The wake is a CI settlement on the head of pull request #%d of %s: %s %s; ", owner.pr, owner.issue, owner.head, verdict.says),
-					owner.issue+" waits in accepting for your acceptance", "sign_off or request_backward_move")
-				if start.Generation != owner.generation {
-					t.Fatalf("the wake starts the architect of %s at generation %d, want %d", owner.woken, start.Generation, owner.generation)
+				want := []string{string(wakeTokenOf(t, owner.issue, claim.RoleImplementer))}
+				if owner.woken == "" {
+					noWake(t, rig, "a settlement with no acceptance owner claim")
+					want = append(want, string(wakeTokenOf(t, owner.issue, claim.RoleArchitect)))
+				} else {
+					start := oneWakeOf(t, rig.pool, owner.woken, claim.RoleArchitect, pods.WakeChecks)
+					if start.Generation != owner.generation {
+						t.Fatalf("the wake starts the architect of %s at generation %d, want %d", owner.woken, start.Generation, owner.generation)
+					}
+					for _, name := range verdict.quotedNames {
+						if !strings.Contains(start.Task, name) {
+							t.Errorf("architect wake task does not carry %s as a quoted name; task = %q", name, start.Task)
+						}
+					}
 				}
-				if strings.Contains(start.Task, "your pull request") {
-					t.Fatalf("the woken architect's task = %q, want it to name the pull request, which can be another issue's, rather than call it the architect's own", start.Task)
-				}
-				if told, want := roleMessageTokens(t, rig.pool), []string{string(wakeTokenOf(t, owner.issue, claim.RoleImplementer))}; !slices.Equal(told, want) {
-					t.Fatalf("role messages = %v, want %v: the implementer whose code the checks ran on is told, and the architect the settlement woke is told by its wake task alone", told, want)
+				told := roleMessageTokens(t, rig.pool)
+				slices.Sort(told)
+				slices.Sort(want)
+				if !slices.Equal(told, want) {
+					t.Fatalf("role messages = %v, want %v", told, want)
 				}
 			})
 		}
@@ -176,7 +162,7 @@ func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testi
 
 // An architect that owns an acceptance and is live, its pod never released, is not woken by a
 // settlement of the issue's pull request: a settlement wakes only a released claim
-// (Pods.ReleasedClaimOfRole), and a live architect reads the CI message, which tellChecks sends it
+// (Pods.ReleasedClaimOfToken), and a live architect reads the CI message, which tellChecks sends it
 // once, beside the implementer's. The rows are the root's own acceptance and a child's acceptance
 // owned by its own architect.
 //
@@ -227,10 +213,10 @@ func TestAnAcceptingIssuesSettlementTellsTheLiveArchitectThatOwnsItAndWakesNobod
 // icebox, backlog or done) has no acceptance an architect owes, so a settlement of its pull
 // request wakes no architect. The row is a child in backlog with no architect of its own, whose
 // acceptance the root's released architect would own: wakeReleased reads only the standing of the
-// owner and of the tree root, both in the workflow, so settlementWakers' own check is what keeps
-// the wake away. The settlement still applies, so the row's empty outbox is the wake rule's.
+// owner and of the tree root, both in the workflow, so settlementWakeRoles's own check is what
+// keeps the wake away. The settlement still applies, so the row's empty outbox is the wake rule's.
 //
-// Negative control: without the InWorkflow check in settlementWakers, the settlement wakes the
+// Negative control: without the InWorkflow check in settlementWakeRoles, the settlement wakes the
 // root's architect.
 func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testing.T) {
 	t.Parallel()
@@ -244,5 +230,46 @@ func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testin
 	noWake(t, rig, "a settlement of an issue in accepting that stands in backlog")
 	if resumes := podResumesOf(t, rig.pool, acceptingChild.key); len(resumes) != 0 {
 		t.Fatalf("pod resumes of %s = %v, want none", acceptingChild.key, resumes)
+	}
+}
+
+// A settlement of an issue one of whose tasks stands at the owner's acceptance wakes the architect
+// that owns that acceptance and the worker of each step of another task that takes work, whatever
+// the other tasks do: task a stands at its step `acceptance:owner`, task b at its implementer's
+// step, and c, which needs both, waits, so the issue stands in implementing. A CI settlement of the
+// issue's pull request wakes b's released implementer and the root's released architect, which
+// owns a's acceptance, each once, and each wake starts its role. An issue of one task in accepting
+// has no worker's step beside its acceptance, so it wakes its owner alone, as
+// TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt holds.
+//
+// The fault it catches is a settlement that wakes the owner of an acceptance only while no step
+// takes work (its control: settlementWakeRoles answering the workers of the steps that take work
+// alone wherever one does, under which only b's implementer wakes).
+func TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	seedTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration,
+		planTask{id: "a", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"implementer-2", ""}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+
+	var woke []claim.Token
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
+		return err
+	}); err != nil {
+		t.Fatalf("wake on the settlement: %v", err)
+	}
+
+	if want := []claim.Token{wakeToken(t, claim.RoleImplementer), wakeToken(t, claim.RoleArchitect)}; !slices.Equal(woke, want) {
+		t.Fatalf("the settlement woke %v, want %v: b's implementer, and the architect that owns a's acceptance", woke, want)
+	}
+	var started []claim.Role
+	for _, start := range wakeStarts(t, rig.pool) {
+		started = append(started, start.Role)
+	}
+	if want := []claim.Role{claim.RoleImplementer, claim.RoleArchitect}; !slices.Equal(started, want) {
+		t.Fatalf("the settlement's wakes started %v, want %v", started, want)
 	}
 }

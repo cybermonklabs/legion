@@ -1,0 +1,13 @@
+{
+  "description": "The key label shown by the CLI and Dispatch. The long thumbprint is the example in RFC 7638 Section 3.1. A value of 12 characters or fewer is shown whole.",
+  "cases": [
+    {
+      "thumbprint": "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
+      "shown": "key NzbLsXh8uDCc…"
+    },
+    {
+      "thumbprint": "abc123DEF456",
+      "shown": "key abc123DEF456"
+    }
+  ]
+}

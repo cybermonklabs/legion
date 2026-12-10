@@ -4,29 +4,27 @@
  *  guard makes that a failure of the row that wrote, by name, and keeps the write from reaching
  *  the corpus at all:
  *
- *  - Every request a row's page sends to `/api/` with a write method (`DELETE`, `PATCH`, `POST`,
- *    `PUT`; `WRITE_METHODS` in `web/src/api/client.ts`) is aborted and recorded, except a read mark
- *    exactly as the seed already wrote it before any row (`isSeededReadMark`), which moves nothing.
- *  - Every frame a row's page sends on a document socket (`/ws/doc/`) that would change the
- *    document - a Yjs update, or a sync reply that carries a change of the page's own - is
- *    dropped and recorded, read against the server's document as the page was sent it. An update
- *    that changes only the attributes the editor derives on every load (a heading's id, an
- *    ordered list item's label) is dropped and counted, not named: no rendering carries those, and
- *    the next load derives them again. The page's own reads of the document, its awareness and
- *    its authentication still pass.
- *  - Every frame a row's page sends on the live socket (`/ws/live`) that is no subscribe or
- *    unsubscribe is dropped and recorded, and a subscribe of a view kind the list below does not
- *    name is dropped and recorded too.
+ *  - The guard aborts and records `DELETE`, `PATCH`, `POST` and `PUT` requests to `/api/` and
+ *    `/auth/` (`WRITE_METHODS` in `web/src/api/client.ts`). It lets a page repeat a read mark
+ *    the seed already wrote (`isSeededReadMark`), because repeating it moves nothing.
+ *  - On a document socket (`/ws/doc/`), the guard checks Yjs updates and sync replies against
+ *    its copy of the server's document and the derived changes it already dropped. It drops
+ *    and counts repeated updates and updates that only change attributes the editor derives
+ *    on load. No rendering carries those attributes, and the next load derives them again.
+ *    It drops and records frames that make other changes or that it cannot read. The page's
+ *    reads, awareness and authentication still pass.
+ *  - On the live socket (`/ws/live`), the guard passes unsubscribes and subscribes of listed
+ *    view kinds. It drops subscribes of unlisted view kinds and records those kinds for the
+ *    allowlist check. It drops other frames and records them as stopped writes.
  *
- *  The row then asserts that list is empty (`e2e/visual.e2e.ts`), so it fails with every write it
- *  made, by name. A guard that let a write through and only reported it would leave the corpus
- *  changed for every row after, which is the failure this module exists to prevent, so a write is
- *  stopped first and reported second.
+ *  The row fails if the guard records a stopped write or an unlisted read or view kind
+ *  (`e2e/visual.e2e.ts`). Reporting a write after forwarding it would leave the corpus
+ *  changed for later rows, so the guard reports writes without forwarding them.
  *
- *  A write the server makes while it answers is beyond what a page can stop. The row holds every
- *  API read and every live view its page made to the list the Go test
- *  TestTheVisualShotReadsWriteOnlyTheirCaches sends (`unlistedShotReads`, `unlistedShotViews`),
- *  and that test holds what the server writes while it answers them.
+ *  A write the server makes while it answers is beyond what a page can stop. The row checks its
+ *  API reads, sign-in reads and live view kinds against the lists in `unlistedShotReads` and
+ *  `unlistedShotViews`. The Go test `TestTheVisualShotReadsWriteOnlyTheirCaches` exercises those
+ *  lists and checks what the server writes while it answers.
  *
  *  It replaces the reverse-order second run the visual job made: that run caught a write only when
  *  some later row's shot happened to draw it, and could not say a row passes alone; this names the
@@ -36,11 +34,10 @@
 
 import { readFileSync } from "node:fs";
 
+import { changesOnlyDerived, Y } from "@legion/proof-editor/sync-wire";
 import type { Page } from "@playwright/test";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
-import * as Y from "yjs";
 
-import { changesOnlyDerived } from "../web/src/features/doc/derived-attributes";
 import type { SeededReadMarks } from "./review-routes";
 
 /** The methods that write (`WRITE_METHODS` in `web/src/api/client.ts`). */
@@ -57,10 +54,10 @@ const SYNC_MESSAGE = 0;
 const SYNC_STEP_2 = 1;
 const SYNC_UPDATE = 2;
 
-/** The writes the guard stopped on one row's page, in the order the page sent them; how many
- *  updates it dropped that changed only what the editor derives; the path of each API read the
- *  page made, each once, which `unlistedShotReads` holds to the list; and the kind of each live
- *  view it subscribed, each once, which `unlistedShotViews` holds to the list. */
+/** The guard records the writes it stopped on one row's page. Its derived count includes dropped
+ *  repeats and changes to attributes the editor derives on load. It records each distinct API or
+ *  sign-in read path for `unlistedShotReads`. It records each distinct live view kind the page
+ *  tried to subscribe to, whether allowed or dropped, for `unlistedShotViews`. */
 export interface CorpusWrites {
   readonly stopped: string[];
   derived: number;
@@ -152,7 +149,10 @@ export function followServer(frame: Uint8Array, shadow: Y.Doc): void {
 /** What a frame a page sent on a document socket would change, or `undefined` for one that
  *  changes nothing, read against `shadow`: the server's document as `followServer` keeps it, and
  *  the stamps this guard dropped as derived. Each Yjs update (sync subtype 2) and sync reply
- *  (subtype 1) is applied to a copy of the shadow and judged by what that changed:
+ *  (subtype 1) is applied to a copy of the shadow and judged by what all the transactions of that
+ *  apply changed: after a remote change to text that holds a mark, Yjs runs a formatting cleanup
+ *  in a transaction of its own, whose change set is empty when it cleans nothing. A transaction
+ *  that changed nothing counts toward none of the cases below:
  *
  *  - nothing, a reply with no struct: the reply a page with no change of its own sends, whose
  *    delete set (every Yjs v1 update carries its document's whole one) deletes nothing the server
@@ -160,7 +160,7 @@ export function followServer(frame: Uint8Array, shadow: Y.Doc): void {
  *  - nothing else: a repeat, of what the server sent or of a stamp the guard dropped. It is dropped
  *    as `"derived"`, since forwarding a dropped stamp's repeat would write that stamp.
  *  - only attributes the editor derives on every load (a heading's id, an ordered list item's
- *    label; `changesOnlyDerived`, web/src/features/doc/derived-attributes.ts): the server settles
+ *    label; `changesOnlyDerived`, `@legion/proof-editor/sync-wire`): the server settles
  *    those without a version, no rendering carries them, and the next load derives them again. It
  *    is dropped as `"derived"`, not named.
  *  - anything else, a deletion included, or a change the shadow cannot place: a write.
@@ -178,15 +178,16 @@ export function documentWrite(
     const clients = readVarUint(createDecoder(payload));
     const scratch = new Y.Doc();
     Y.applyUpdate(scratch, Y.encodeStateAsUpdate(shadow));
-    let changed = 0;
-    let derived = false;
+    let changed = false;
+    let derived = true;
     scratch.on("afterTransaction", (transaction: Y.Transaction) => {
-      changed = transaction.changed.size;
-      derived = changesOnlyDerived(transaction);
+      if (transaction.changed.size === 0) return;
+      changed = true;
+      derived &&= changesOnlyDerived(transaction);
     });
     Y.applyUpdate(scratch, payload);
     const judged = scratch.store.pendingStructs === null && scratch.store.pendingDs === null;
-    if (judged && changed === 0) {
+    if (judged && !changed) {
       return subtype === SYNC_STEP_2 && clients === 0 ? undefined : "derived";
     }
     if (judged && derived) {

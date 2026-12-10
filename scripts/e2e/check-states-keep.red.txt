@@ -1,0 +1,43 @@
+# The tests this change adds, and the existing tests whose assertions it changes, against its merge base:
+# one Go test function or one Bun case on each line, one executable harness on each cmd line, and one live case on each e2e line.
+# scripts/red-at-base.sh runs the list with --base <merge base>; its header gives the format and verdicts.
+go packages/envoy/internal/dispatch/model ^TestCheckStateChangedEventPayloadGolden$ packages/envoy/internal/dispatch/model/check_state_payload_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/envoy/internal/dispatch/model ^TestCheckStateChangedEventPayloadWritesEachListAsAList$ packages/envoy/internal/dispatch/model/check_state_payload_test.go
+go packages/envoy/internal/dispatch/model ^TestTheCICaseTagIsContractsList$ packages/envoy/internal/dispatch/model/check_state_payload_test.go
+go packages/envoy/cicase ^TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown$ packages/envoy/cicase/cicase_test.go
+go packages/daemon/internal/intake ^TestTheIntakeDecodesACheckStateChangedEvent$ packages/daemon/internal/intake/decode_check_state_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/intake ^TestIssueOfAnswersEachFactThatNamesOneIssue$ packages/daemon/internal/intake/fact_issue_test.go
+go packages/daemon/internal/intake ^TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound$ packages/daemon/internal/intake/giveup_inventory_test.go
+go packages/daemon/internal/record ^TestHeadStatesReadsEachCheckAsItWasPut$ packages/daemon/internal/record/check_states_test.go
+go packages/daemon/internal/record ^TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead$ packages/daemon/internal/record/check_states_test.go
+go packages/daemon/internal/record ^TestTheCheckStatesCursorIsRaisedAndNeverLowered$ packages/daemon/internal/record/check_states_test.go
+go packages/daemon/internal/store ^TestTheCheckStatesMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261207134402_test.go
+go packages/daemon/internal/store ^TestTheCheckStatesCursorMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261207134403_test.go packages/daemon/internal/store/migration_20261207134402_test.go
+go packages/daemon/internal/workflow ^TestAStateEventReachesTheRecordThroughTheEngine$ packages/daemon/internal/workflow/check_states_store_test.go
+go packages/daemon/internal/daemon ^TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/daemon/dispatch_board_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/daemon/dispatch_board_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/daemon/dispatch_board_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForward$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/daemon/dispatch_board_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpResumesPageByPage$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/daemon/dispatch_board_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/dispatch ^TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable$ packages/daemon/internal/dispatch/client_test.go
+go packages/daemon/internal/admit ^TestEveryWayOutOfAStepEndsItsRun$ packages/daemon/internal/admit/run_end_test.go
+go packages/daemon/internal/blockers ^TestOnlyAReadingOfDispatchWritesTheCopy$ packages/daemon/internal/blockers/mirror_test.go
+bun packages/contracts ^every\sevent\spayload\sis\sz\.output\sof\sits\sown\sschema\sCheckStateChangedEventPayload$ packages/contracts/src/dispatch-api-payloads.test.ts packages/contracts/fixtures/dispatch-events/check-state-changed.json
+bun packages/contracts ^every\sevent\spayload\sis\sz\.output\sof\sits\sown\sschema\sthe\spayload\sset\sis\sthe\sone\sthe\sDispatchEvent\sunion\scarries$ packages/contracts/src/dispatch-api-payloads.test.ts packages/contracts/fixtures/dispatch-events/check-state-changed.json
+
+bun packages/contracts ^check\.state_changed\sas\sGo\swrites\sit\sthe\sevent\sGo\snames\sis\sthe\sunion's\smember\sthat\scarries\sthis\spayload$ packages/contracts/src/dispatch-api-payloads.test.ts packages/contracts/fixtures/dispatch-events/check-state-changed.json
+bun packages/contracts ^check\.state_changed\sas\sGo\swrites\sit\sthe\sschema\sreads\sthe\scheck_form\sas\sGo\swrote\sit$ packages/contracts/src/dispatch-api-payloads.test.ts packages/contracts/fixtures/dispatch-events/check-state-changed.json
+bun packages/contracts ^check\.state_changed\sas\sGo\swrites\sit\sthe\sschema\sreads\sthe\sset_form\sas\sGo\swrote\sit$ packages/contracts/src/dispatch-api-payloads.test.ts packages/contracts/fixtures/dispatch-events/check-state-changed.json
+bun packages/contracts ^check\.state_changed\sas\sGo\swrites\sit\sthe\sschema\srefuses\sa\sstate\soutside\syes,\sno\sand\sunknown$ packages/contracts/src/dispatch-api-payloads.test.ts packages/contracts/fixtures/dispatch-events/check-state-changed.json
+bun packages/contracts ^check\.state_changed\sas\sGo\swrites\sit\sthe\sschema\sreads\seach\sCI\scase\sof\sthe\stwo\slists,\sand\srefuses\sany\sother$ packages/contracts/src/dispatch-api-payloads.test.ts packages/contracts/fixtures/dispatch-events/check-state-changed.json
+bun packages/dispatch ^check\.state_changed\srefreshes\sits\sissue's\sdetail,\sits\slog\sand\sits\sproject\slist,\sno\sother\sissue's\sdetail,\sand\sno\sread\sits\swhole\srefresh\sleaves\sout$ packages/dispatch/web/src/__tests__/event-feed.test.ts
+bun packages/dispatch ^a\scheck's\sstate\sat\sa\shead,\sand\sa\shead's\sset\sof\schecks,\ssay\swhat\sDispatch\sreported$ packages/dispatch/web/src/features/activity/activity-model.test.ts
+bun packages/dispatch ^the\shistory\sleaves\sout\sa\scheck's\sstate\sat\sa\shead,\sas\sit\sleaves\sout\sthe\scheck's\sresults$ packages/dispatch/web/src/features/issue-page/history-model.test.ts
+bun packages/dispatch ^the\sissue\slog\sline\sfor\sa\scheck's\sstate\sat\sa\shead,\sand\sfor\sa\shead's\sset\sof\schecks$ packages/dispatch/web/src/features/issue/event-description.test.ts
+bun packages/dispatch ^the\sissue\slog\sline\snames\sthe\sCI\scase\sof\sa\scheck\sCI\sproves$ packages/dispatch/web/src/features/issue/event-description.test.ts
+bun packages/dispatch ^the\sissue\slog\sline\sreads\seach\sreason\sand\seach\sCI\scase\sas\swords$ packages/dispatch/web/src/features/issue/event-description.test.ts
+bun packages/dispatch ^the\sissue\slog\sline\sof\sa\scheck\swith\sno\sstate\sprints\sno\snull$ packages/dispatch/web/src/features/issue/event-description.test.ts
+cmd packages/dispatch check-state-line packages/dispatch/e2e/check-state-line.e2e.ts -- bun run e2e -- e2e/check-state-line.e2e.ts --project=chromium --workers=1
+cmd . bazel-select bazel/bazel-select.test.sh -- bash bazel/bazel-select.test.sh
+cmd . ci-router-outputs .github/scripts/ci-router-outputs.test.sh -- bash .github/scripts/ci-router-outputs.test.sh
+e2e scripts/e2e/dispatch-broker.sh TestARoleWritesEveryKindWithItsOwnToken scripts/e2e/dispatch-broker.sh packages/daemon/internal/daemon/dispatch_broker_live_test.go

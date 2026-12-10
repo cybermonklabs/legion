@@ -1,11 +1,14 @@
 package daemon
 
-//ci:builds packages/envoy ./cmd/dispatch startScratchDispatchOn starts the dispatch command testbuild.EnvoyBinary builds, which runs go build ./cmd/dispatch in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
-
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -27,9 +30,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -198,7 +199,7 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
 	client := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
-	before, err := client.GetIssue(context.Background(), issue)
+	before, err := client.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the scratch issue: %v", err)
 	}
@@ -222,7 +223,7 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 	if len(bodies) != 0 {
 		t.Fatalf("Dispatch messages = %#v, want the refused reason on no issue", bodies)
 	}
-	after, err := client.GetIssue(context.Background(), issue)
+	after, err := client.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the scratch issue after the run: %v", err)
 	}
@@ -250,19 +251,19 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 
 // The daemon's Dispatch client names itself to a real Dispatch: the access-log line of its call
 // carries the User-Agent `legion-daemon/(devel)`, which a build no release stamps (this test
-// binary) sends, and the /api/v1 path the client still calls.
+// binary) sends, and the /api/v2 path of the issue's row, which the client reads one issue on.
 func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	t.Parallel()
 	served := &syncBuffer{}
 	d := startScratchDispatchOn(t, scratchDispatchOptions{log: served})
 	issue := createScratchDispatchIssue(t, d.base)
-	if _, err := dispatch.New(d.base, dispatch.BearerTransport(d.token, nil)).GetIssue(context.Background(), issue); err != nil {
+	if _, err := dispatch.New(d.base, dispatch.BearerTransport(d.token, nil)).IssueRow(context.Background(), issue); err != nil {
 		t.Fatalf("read %s through the daemon's client: %v", issue, err)
 	}
 
 	// Dispatch writes the line once its handler has returned, which can be just after the answer
 	// reached the client.
-	path := "/api/v1/issues/" + issue
+	path := "/api/v2/issues/" + issue
 	var line string
 	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
 		line = accessLogLine(served.String(), http.MethodGet, path)
@@ -345,7 +346,7 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 		t.Fatalf("before the lane ran, Dispatch lists %+v, want no holder", got)
 	}
 	run()
-	if got, want := holders(), []dispatch.RoleHolder{{Role: "tester", Session: "ses-tester"}}; !reflect.DeepEqual(got, want) {
+	if got, want := holders(), []dispatch.RoleHolder{{Role: "tester", Session: "ses-tester", Claim: string(tester), WorksStep: true}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the publication, Dispatch lists %+v, want %+v", got, want)
 	}
 
@@ -378,11 +379,12 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 	}
 }
 
-// scratchRoleHolders is the set of role holders the scratch Dispatch at baseURL names on issue, read
-// with the agent token token.
+// scratchRoleHolders is the set of role holders the scratch Dispatch at baseURL names on issue, with
+// the claim each holds its role by, read with the agent token token off the /api/v2 set route the
+// daemon publishes to, so a test sees the set as the daemon published it.
 func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.RoleHolder {
 	t.Helper()
-	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil, bearing(token))
+	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v2/issues/"+url.PathEscape(issue)+"/role-holder-session-set", nil, bearing(token))
 	if status != http.StatusOK {
 		t.Fatalf("read the role holders of %s = %d %s", issue, status, body)
 	}
@@ -433,12 +435,15 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 		}
 	}
 	// recordPass records a pass of k1 on the issue as session ses-tester through the results route,
-	// naming no role, and answers the role Dispatch stored and the pull-request body line.
+	// naming no role and stating a negative control, since Dispatch refuses a pass of a before_merge
+	// check, as k1 is, that states none. It answers the role Dispatch stored and the pull-request
+	// body line.
 	recordPass := func(when string) (string, string) {
 		t.Helper()
 		status, answer := dispatchAnswerWith(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
 			"check": "k1", "verdict": "pass", "commit": "1111111111111111111111111111111111111111",
-			"actor": map[string]string{"kind": "session", "id": "ses-tester"},
+			"negative_control": "Break it and watch it fail.",
+			"actor":            map[string]string{"kind": "session", "id": "ses-tester"},
 		}, bearing(token))
 		if status != http.StatusCreated {
 			t.Fatalf("%s: record a pass as ses-tester = %d: %s", when, status, answer)
@@ -543,27 +548,16 @@ func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string)
 type scratchDispatchOptions struct {
 	// natsURL is the NATS server the server publishes its events on; empty runs it with NATS off.
 	natsURL string
-	// github is the fake GitHub the server's App calls (DISPATCH_GITHUB_API_BASE). The server
-	// then holds that fake's App (githubtest.App) to call it with, as
-	// packages/dispatch/e2e/run-server.sh gives it a throwaway App: a client id and a key made for
-	// that fake alone, whose JWT and tokens the fake checks. Nil runs it with no App, so it reads
-	// GitHub for nothing: a check its CI job proves is then unread at every head. With natsURL
-	// set, the App is what the delivery settings need (writeDeliverySettings), and they are what
-	// Dispatch's delivery intake waits for before it reads a settlement of a pull request's checks.
-	github *githubtest.Checks
 	// root is the checkout whose packages/envoy the server runs in and whose
 	// packages/dispatch/web/dist it serves; empty is four directories above the working directory,
 	// which is this checkout when go test runs the package in its own directory. root does not
-	// choose the binary: testbuild.EnvoyBinary builds the checkout testbuild.RootEnv names, else
-	// the one holding the working directory.
+	// choose the binary: unless binary is set, testbuild.EnvoyBinary builds the checkout
+	// testbuild.RootEnv names, else the one holding the working directory.
 	root string
+	// binary is the executable of an archived checkout, or empty to build for this process.
+	binary string
 	// log, when set, receives the server's output as well.
 	log io.Writer
-	// createStaged runs the server with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CREATE_STAGED=1, so
-	// it creates each element its block schema stages for the next version: a write of a plan whose
-	// task blocks name their parent is taken, which a release that only reads parent refuses where
-	// the document the write starts from holds no parent yet.
-	createStaged bool
 	// env is settings of the caller's own, each NAME=value, set after every setting the server
 	// otherwise runs with, so a caller adds one the scratch server does not set or replaces one
 	// it does (os/exec keeps the last value of a name): DISPATCH_SERVER_URL naming an origin the
@@ -572,12 +566,18 @@ type scratchDispatchOptions struct {
 	// (ENVOY_URL) or a GitHub App and the GitHub it calls. Nothing else of the caller's
 	// environment named DISPATCH_, ENVOY_ or NATS_ reaches the server.
 	env []string
+	// github, when set, is the GitHub API the server's App calls (DISPATCH_GITHUB_API_BASE), a
+	// stand-in of the test's own. The server then holds an App of the run's own, as
+	// packages/dispatch/e2e/run-server.sh gives its server one: a client ID and a private key made
+	// for the run (scratchAppKey). The three settings go before env's, which may replace them.
+	// Empty runs the server with no App, so it reads no GitHub.
+	github string
 }
 
-// scratchDispatch is a real Dispatch server a test runs: its binary (which this process builds
-// once), its own database, the port it serves on (kept across a restart, since whatever the test
-// pointed at the server names it), and the running process. stop and start take it down and bring
-// it back on the same port and database; the test's end stops it and drops the database.
+// scratchDispatch is a real Dispatch server a test runs: its binary, its own database, the
+// port it serves on (kept across a restart, since whatever the test pointed at the server
+// names it), and the running process. stop and start reuse the port and database. The test's
+// end stops it and drops the database.
 type scratchDispatch struct {
 	t        *testing.T
 	binary   string
@@ -588,13 +588,7 @@ type scratchDispatch struct {
 	token    string
 	home     string
 	log      io.Writer
-	// createStaged is scratchDispatchOptions.createStaged, kept so a restart runs the same server.
-	createStaged bool
-	// github is the GitHub the server's App calls, and app that App; both empty for a server with
-	// no App.
-	github string
-	app    githubtest.App
-	env    []string
+	env      []string
 	// socket is the port's own socket, made at the first start (ownPort).
 	socket  *os.File
 	port    int
@@ -602,14 +596,27 @@ type scratchDispatch struct {
 	command *exec.Cmd
 	exited  chan error
 	output  *syncBuffer
+	// github is the GitHub the server's App calls, empty for a server with no App
+	// (scratchDispatchOptions.github).
+	github string
+}
+
+func newScratchDispatch(t *testing.T, root, binary, database, home string) *scratchDispatch {
+	return &scratchDispatch{
+		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
+		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
+		token: scratchAgentToken, home: home,
+	}
 }
 
 // startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
-// Postgres (testdb.PlainDatabase: a child process reads it) and starts the cmd/dispatch this
-// process built.
+// Postgres, as a URL with no pgxpool key (a child process reads it), and starts its Dispatch
+// binary. A server of this process's build (options.binary empty) gets a file copy of the database
+// that build's first boot migrated (scratchDispatchClone), so it serves without migrating. An
+// archived checkout's binary migrates a schema of another build, so its server gets an empty
+// database (testdb.PlainDatabase) and migrates it at its first start.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
-	database := testdb.PlainDatabase(t, "dispatch_scratch_test")
 	root := options.root
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
@@ -618,19 +625,25 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err != nil {
 		t.Fatalf("resolve repository root: %v", err)
 	}
-	d := &scratchDispatch{
-		t: t, binary: testbuild.EnvoyBinary(t, "./cmd/dispatch"), dir: filepath.Join(root, "packages", "envoy"),
-		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
-		natsURL: options.natsURL, token: scratchAgentToken, home: filepath.Join(t.TempDir(), "home"),
-		log: options.log, createStaged: options.createStaged, env: options.env,
+	binary, database := options.binary, ""
+	if binary == "" {
+		binary, database = scratchDispatchClone(t, root)
+	} else {
+		database = testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
-	if options.github != nil {
-		d.github, d.app = options.github.URL, options.github.App
+	d := newScratchDispatch(t, root, binary, database, filepath.Join(t.TempDir(), "home"))
+	d.natsURL, d.log, d.env, d.github = options.natsURL, options.log, options.env, options.github
+	if d.github != "" {
+		d.env = append([]string{
+			"DISPATCH_GITHUB_API_BASE=" + d.github,
+			"DISPATCH_APP_CLIENT_ID=Iv1.scratch",
+			"DISPATCH_APP_PEM_B64=" + scratchAppKey(t),
+		}, options.env...)
 	}
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
-	t.Cleanup(d.stop)
+	t.Cleanup(func() { d.stop() })
 	d.start()
 	return d
 }
@@ -641,7 +654,8 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
-	// Readiness is a server process starting, and at the first start migrating a fresh database.
+	// Readiness is a server process starting, and at the first start on an empty database (the
+	// template's own boot, or an archived checkout's server: startScratchDispatchOn) migrating it.
 	// The wait's deadline is two minutes from here, or ten seconds before the test's deadline when
 	// that is sooner; when the wait fails, the test fails with the server's output.
 	deadline := time.Now().Add(2 * time.Minute)
@@ -700,18 +714,6 @@ func (d *scratchDispatch) start() {
 		"DISPATCH_WEB_DIST="+d.webDist,
 		"HOME="+d.home,
 	)
-	if d.createStaged {
-		command.Env = append(command.Env, "DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1")
-	}
-	// The App, where the test gave the server a GitHub: the fake's own client id and key, which
-	// sign each call to that GitHub alone, as run-server.sh's throwaway App does.
-	if d.github != "" {
-		command.Env = append(command.Env,
-			"DISPATCH_APP_CLIENT_ID="+d.app.ClientID,
-			"DISPATCH_APP_PEM_B64="+d.app.Key,
-			"DISPATCH_GITHUB_API_BASE="+d.github,
-		)
-	}
 	command.Env = append(command.Env, d.env...)
 	command.ExtraFiles = []*os.File{d.socket}
 	output := &syncBuffer{}
@@ -750,6 +752,19 @@ func (d *scratchDispatch) start() {
 	}) {
 		t.Fatalf("scratch Dispatch did not become ready:\n%s", output.String())
 	}
+}
+
+// scratchAppKey is the private key of a scratch server's App, made for the run, as the base64 of
+// its PEM (DISPATCH_APP_PEM_B64). The server signs every App call with it, and a GitHub stand-in
+// checks no signature.
+func scratchAppKey(t *testing.T) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("make the scratch Dispatch App's key: %v", err)
+	}
+	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	return base64.StdEncoding.EncodeToString(block)
 }
 
 // ownPort is a loopback port the kernel chooses, held until t ends by a TCP socket that each start
@@ -822,35 +837,42 @@ func ownPortSocket(t *testing.T, what string) *os.File {
 
 // stop interrupts the running server and waits for it to exit, killing it after ten seconds, and
 // reports a failed exit or a kill as a test error; then it clears SO_REUSEADDR and takes the socket
-// out of listening (ownPort), unless the socket is closed already (below). It returns at once when
-// d.command is nil: before a start set it, after a start whose server exited before it was ready,
-// and after a stop.
-func (d *scratchDispatch) stop() {
+// out of listening (ownPort), unless the socket is closed already (below). It answers whether it
+// reported no error, which the template's boot reads (scratchDispatchTemplate.build). It returns
+// true at once when d.command is nil: before a start set it, after a start whose server exited
+// before it was ready, and after a stop.
+func (d *scratchDispatch) stop() bool {
 	if d.command == nil {
-		return
+		return true
 	}
 	command := d.command
 	d.command = nil
+	clean := true
 	_ = command.Process.Signal(os.Interrupt)
 	select {
 	case err := <-d.exited:
 		if err != nil {
 			d.t.Errorf("scratch Dispatch stopped: %v\n%s", err, d.output.String())
+			clean = false
 		}
 	case <-time.After(10 * time.Second):
 		_ = command.Process.Kill()
 		<-d.exited
 		d.t.Error("scratch Dispatch did not stop after SIGINT")
+		clean = false
 	}
 	// At the test's end the socket is closed already, since ownPortSocket's cleanup runs before
 	// this one, and both calls below answer EBADF, which they ignore.
 	fd := int(d.socket.Fd())
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0); err != nil && !errors.Is(err, syscall.EBADF) {
 		d.t.Errorf("keep scratch Dispatch's port %d from being shared: %v", d.port, err)
+		clean = false
 	}
 	if err := syscall.Shutdown(fd, syscall.SHUT_RD); err != nil && !errors.Is(err, syscall.EBADF) {
 		d.t.Errorf("stop listening on scratch Dispatch's port %d: %v", d.port, err)
+		clean = false
 	}
+	return clean
 }
 
 // writeDeliverySettings writes the server's delivery settings, deploying from repo, "owner/name",

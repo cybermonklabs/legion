@@ -22,6 +22,7 @@ import (
 // (TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead pins that), and with no
 // controller registered nobody is woken (the slot wakes' rule, controller_wake_test.go).
 func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
+	t.Parallel()
 	slotFree := func(issue string) []effect {
 		return []effect{{kind: record.OutboxKindControllerNotice, issue: issue, payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}}
 	}
@@ -29,11 +30,11 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		registerController(t, pool)
-		seedSlotted(t, pool, "LEGION-ACTIVE", "A")
+		seedSlotted(t, pool, "LEGION-750", "A")
 
-		apply(t, pool, admission, "phase-done", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "active", Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: "LEGION-ACTIVE"})
+		apply(t, pool, admission, "phase-done", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "active", Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: "LEGION-750"})
 		assertSlots(t, pool, nil)
-		assertControllerNotices(t, pool, slotFree("LEGION-ACTIVE"))
+		assertControllerNotices(t, pool, slotFree("LEGION-750"))
 	})
 	t.Run("two roots a human parked, in one fact", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -54,11 +55,11 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		registerController(t, pool)
-		seedSlotted(t, pool, "LEGION-ACTIVE", "A")
+		seedSlotted(t, pool, "LEGION-750", "A")
 
-		reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Title: "LEGION-ACTIVE", Status: "icebox", Rank: "A", LastSeq: 2, HandedOver: true}}, 1, 1, true)
+		reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Title: "LEGION-750", Status: "icebox", Rank: "A", LastSeq: 2, HandedOver: true}}, 1, 1, true)
 		assertSlots(t, pool, nil)
-		assertControllerNotices(t, pool, slotFree("LEGION-ACTIVE"))
+		assertControllerNotices(t, pool, slotFree("LEGION-750"))
 	})
 }
 
@@ -66,6 +67,7 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 // controller learned of the free slot at the release that emptied it, and a wake on every fact
 // would be a wake on every Dispatch event of the project.
 func TestAFreeSlotWakesTheControllerOnlyAtTheReleaseThatLeftItFree(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
@@ -82,6 +84,11 @@ func assertControllerNotices(t *testing.T, pool *pgxpool.Pool, want []effect) {
 	var got []effect
 	for _, row := range effects(t, pool) {
 		if row.kind == record.OutboxKindControllerNotice {
+			// The tick's slots reading is TestTickNoticeCarriesTheSlotsLine's to hold.
+			if notice, isNotice := row.payload.(record.ControllerNotice); isNotice {
+				notice.Slots = nil
+				row.payload = notice
+			}
 			got = append(got, row)
 		}
 	}

@@ -142,8 +142,6 @@ for _ in $(seq 1 3600); do
   fi
   sleep 0.5
 done
-# The banner's exports, each `  export NAME=VALUE`; PATH's value names the stack's bin directory
-# before the caller's own PATH.
 while IFS= read -r line; do
   if [[ "$line" =~ ^\ \ export\ ([A-Z_][A-Z0-9_]*)=(.*)$ ]]; then
     name="${BASH_REMATCH[1]}"
@@ -182,7 +180,6 @@ export AGENT_SECRETS_KEY_DIR="$keys"
 name="STORE_CHECK_$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n' | tr '[:lower:]' '[:upper:]')"
 owner="${AGENT_SECRETS_APPROVER:-ada@example.com}"
 
-# form ROW ARGS...: runs agent-secrets secret ARGS with this row's stdin, keeping its output.
 form() {
   local row="$1"
   shift
@@ -192,10 +189,7 @@ form() {
   set -e
 }
 said() { grep -qF -- "$2" "$work/$1.out"; }
-# why ROW: the row's exit status and everything it printed, each on one line.
 why() { printf 'exit %s, stdout %s, stderr %s' "$(cat "$work/$1.exit")" "$(tr '\n' '|' <"$work/$1.out")" "$(tr '\n' '|' <"$work/$1.err")"; }
-# shown ROW: the secret as `secret show NAME --json` answers it after ROW, kept in ROW.shown, which
-# is empty where show failed.
 shown() {
   set +e
   agent-secrets secret show "$name" --json </dev/null >"$work/$1.shown" 2>"$work/$1.shown.err"

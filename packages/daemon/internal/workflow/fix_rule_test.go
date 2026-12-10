@@ -68,8 +68,11 @@ func newFixRig(t *testing.T, engine *Engine, words []string, moves ...TriggerKin
 		seedStepsPlan(t, pool, root.Key, root.Generation, words...)
 	}
 	firstStep(t, pool, engine, root.Key)
+	// These cases exercise the retro-before-merge path of an existing run. The end-hold cases
+	// for a new run explicitly select the incoming retro-beside-merge line before its last step.
+	walksTodaysLine(t, pool, root.Key, root.Generation)
 	for _, trigger := range moves {
-		move(t, pool, engine, root.Key, trigger, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, trigger, record.TaskPlace{}, record.PhaseRow{})
 	}
 	return &fixRig{t: t, pool: pool, engine: engine}
 }
@@ -81,7 +84,7 @@ func (r *fixRig) tested(head string, serial int64) {
 	row := roleRowOf(r.t, r.pool, r.engine, "LEGION-208", claim.RoleTester)
 	result, err := intake.ApplyFact(context.Background(), r.pool, "api", fmt.Sprintf("tested-%s-%d", head, serial), intake.HandoffComplete{
 		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: row.Claim, Summary: "tested",
-		Commit: head, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: serial,
+		Commit: head, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(serial),
 	}, r.engine, admissionStub{})
 	if err != nil || result.Refusal != nil {
 		r.t.Fatalf("apply the tester's completion: %+v, %v", result.Refusal, err)
@@ -304,7 +307,7 @@ func TestASecondFailureAtTheHeadJoinsTheFixThatIsStarting(t *testing.T) {
 				return err
 			}
 			for _, check := range []string{"k-ci", "k-ci2"} {
-				if _, err := store.PutCheckState(t.Context(), tx, record.CheckState{Issue: "LEGION-208", Repo: statesRepo, Head: fixHead, Check: check,
+				if _, err := store.PutCheckState(t.Context(), tx, record.HeldCheckState{Issue: "LEGION-208", Repo: statesRepo, Head: fixHead, Check: check,
 					State: "no", Reason: "fail", CICase: "failure", Roles: []string{"ci"}, Seq: 1}); err != nil {
 					return err
 				}
@@ -324,7 +327,7 @@ func runningAtTheEnd(t *testing.T) *fixRig {
 	t.Helper()
 	r := reviewing(t)
 	r.fails(fixHead, "k-ci")
-	move(t, r.pool, r.engine, "LEGION-208", TriggerReviewApproved, "", record.PhaseRow{})
+	move(t, r.pool, r.engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	held := issueOf(t, r.pool, r.engine, "LEGION-208")
 	held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForFix}
 	seedIssue(t, r.pool, held)
@@ -655,7 +658,8 @@ func fixMoveBack(to phase.Phase) intake.BackwardMove {
 
 // fixCompletion is the implementer's completion of fix 1 of LEGION-208's task, reporting commit.
 func fixCompletion(commit string) intake.HandoffComplete {
-	return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implementer-claim",
+	token, _ := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
+	return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: token,
 		Summary: "the fix is pushed", Commit: commit, HandoffRecord: fixRecord, HandoffVersion: 2, Fix: 1}
 }
 
@@ -689,7 +693,7 @@ func (r *fixRig) assertStoppedAtItsCheck(check string) {
 func (r *fixRig) assertStoppedFrom(from phase.Phase, place record.TaskPlace, role claim.Role, names ...string) {
 	r.t.Helper()
 	issue := issueOf(r.t, r.pool, r.engine, "LEGION-208")
-	if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: from, Reason: record.HoldTaskStopped}) {
+	if issue.Phase != phase.Held || !holdIs(issue.Hold, from, record.HoldTaskStopped, r.holdSince()) {
 		r.t.Fatalf("LEGION-208 stands in %s with hold %+v, want held from %s for the stopped task", issue.Phase, issue.Hold, from)
 	}
 	task := taskOf(r.t, r.pool, r.engine, "LEGION-208")
@@ -742,11 +746,15 @@ func (r *fixRig) assertRetroStarted() record.SuperviseRequest {
 	return starts[0]
 }
 
-// assertTaskAtItsRetro fails unless task a of LEGION-208 runs at its retro.
+// assertTaskAtItsRetro fails unless task a of LEGION-208 stands at its retro, held there for the
+// hold its issue stands under (record.TaskHeld, PlanTask.HoldReason): a hold before the retro holds
+// the task with its issue, as each task of a plan holds on its own.
 func (r *fixRig) assertTaskAtItsRetro() {
 	r.t.Helper()
-	if task := taskOf(r.t, r.pool, r.engine, "LEGION-208"); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
-		r.t.Fatalf("task a is %s at %+v, want running at its retro", task.State, task.Place)
+	issue := issueOf(r.t, r.pool, r.engine, "LEGION-208")
+	task := taskOf(r.t, r.pool, r.engine, "LEGION-208")
+	if issue.Hold == nil || task.State != record.TaskHeld || task.HoldReason != issue.Hold.Reason || task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
+		r.t.Fatalf("task a is %s (hold reason %q) at %+v, want held at its retro for its issue's hold %+v", task.State, task.HoldReason, task.Place, issue.Hold)
 	}
 }
 
@@ -755,13 +763,29 @@ func (r *fixRig) assertTaskAtItsRetro() {
 func (r *fixRig) assertEndHold(reason record.HoldReason) record.Issue {
 	r.t.Helper()
 	issue := issueOf(r.t, r.pool, r.engine, "LEGION-208")
-	if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Retro, Reason: reason}) {
-		r.t.Fatalf("LEGION-208 stands in %s with hold %+v, want held from retro for %s", issue.Phase, issue.Hold, reason)
+	if issue.Phase != phase.Held || !holdIs(issue.Hold, phase.Retro, reason, r.holdSince()) {
+		r.t.Fatalf("LEGION-208 stands in %s with hold %+v, want held from retro for %s since %s", issue.Phase, issue.Hold, reason, r.holdSince())
 	}
 	if starts := startsIn(r.t, r.pool, "LEGION-208", claim.RoleImplementer, phase.Retro); len(starts) != 0 {
 		r.t.Fatalf("the retro's starts = %+v under the hold, want none", starts)
 	}
 	return issue
+}
+
+// holdIs says whether hold holds an issue from from for reason, begun at since: the moment the
+// move into held stamped (record.Hold.Since), at any moment where since is the zero time.
+func holdIs(hold *record.Hold, from phase.Phase, reason record.HoldReason, since time.Time) bool {
+	return hold != nil && hold.From == from && hold.Reason == reason && hold.Since != nil && (since.IsZero() || hold.Since.Equal(since))
+}
+
+// holdSince is the moment a move into held stamps on LEGION-208 (record.Hold.Since): the engine's
+// clock, where it reads one instant, and the zero time where the test gave the engine a clock that
+// moves at each read (movingClocks), which reads no one instant.
+func (r *fixRig) holdSince() time.Time {
+	if _, moves := movingClocks.Load(r.engine); moves {
+		return time.Time{}
+	}
+	return r.engine.now()
 }
 
 // releaseBefore writes LEGION-208's task as not marked, as the migration that adds the mark leaves
@@ -786,7 +810,15 @@ func (r *fixRig) moveFact(trigger TriggerKind, target phase.Phase, handoff recor
 		if err != nil {
 			return err
 		}
-		if err := r.engine.transition(ctx, tx, issue, trigger, target, handoff, pr, moveWhy{Reason: "the step test's move"}); err != nil {
+		s, err := firstScope(ctx, tx, r.engine, issue)
+		if err != nil {
+			return err
+		}
+		place := record.TaskPlace{}
+		if target != "" {
+			place, _ = s.walk.PlaceOf(target)
+		}
+		if err := r.engine.transition(ctx, tx, s, trigger, place, handoff, pr, moveWhy{Reason: "the step test's move"}); err != nil {
 			return err
 		}
 		return r.engine.fixRule(ctx, tx, issue.Key)
@@ -1038,10 +1070,12 @@ func (r *fixRig) startFactsIn(at phase.Phase) startFacts {
 	r.t.Helper()
 	var facts startFacts
 	onStored(r.t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		w, err := r.engine.walk(ctx, tx, issue)
+		s, err := firstScope(ctx, tx, r.engine, issue)
 		if err != nil {
 			return err
 		}
+		w := s.walk
+		w.Place, _ = w.PlaceOf(at)
 		issue.Phase, issue.Hold = at, nil
 		facts, err = r.engine.startFacts(ctx, tx, issue, w)
 		return err

@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
@@ -82,14 +83,18 @@ func TestRunLeasedServesEveryPeriodOfALoneLoopWhosePassesTakeTime(t *testing.T) 
 		booted := time.Now()
 		go func() {
 			defer close(done)
-			duty.RunLeasedUnderGate(ctx, name, interval, duty.TickAtStart, gate.exclusive, func(context.Context) {
-				time.Sleep(passTime)
+			duty.RunLeasedUnderGate(ctx, name, interval, duty.TickAtStart, gate.exclusive, func(ctx context.Context) {
+				// The pass's work is passTime on the clock the loop's ticker reads (clock.Real, which
+				// in the bubble is the bubble's clock): a span that is the row's subject, not a wait
+				// for a fact. It ends early only with ctx, which the cancel below ends while no pass
+				// runs.
+				_ = clock.Real().Sleep(ctx, passTime)
 			})
 		}()
 		// The tick at start serves the first period and the ticker's ticks the rest, so the loop
 		// has run through every one of them half an interval past the last tick - a moment at
 		// which no tick is due, so the cancel races nothing.
-		time.Sleep((periods-1)*interval + interval/2)
+		synctest.Sleep((periods-1)*interval + interval/2)
 		stop(t, "RunLeasedUnderGate", cancel, done)
 
 		served := gate.periods()

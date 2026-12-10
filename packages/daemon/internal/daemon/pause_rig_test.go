@@ -248,6 +248,9 @@ func (r *pauseRuntime) podReads() (deleted, read []string) {
 	for _, call := range r.CallsOf("WorkspaceWork") {
 		read = append(read, call.Issue)
 	}
+	for _, call := range r.CallsOf("PodWorkspaceWork") {
+		read = append(read, call.Issue)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.deleted), read

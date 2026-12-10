@@ -6,29 +6,38 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// fixWorkers is the workers of an issue's open phase for the phases these tests use: the reviewer
-// while the issue reviews, and the implementer beside it where a fix runs.
-func fixWorkers(p phase.Phase, fixRunning bool) []claim.Role {
-	var roles []claim.Role
-	if p == phase.Reviewing {
-		roles = append(roles, claim.RoleReviewer)
+// fixWorkers reads the claims of the review and of a running fix beside it, as OpenWorkers does
+// for the phases these cases use.
+func fixWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
+	var at string
+	var fix int
+	if err := tx.QueryRow(ctx, `select i.phase, `+migrations.RunningFixSQL("i")+` from issues i where i.key = $1`, issue).Scan(&at, &fix); err != nil {
+		return nil, err
 	}
-	if fixRunning {
-		roles = append(roles, claim.RoleImplementer)
+	var workers []claim.Token
+	if phase.Phase(at) == phase.Reviewing {
+		token, err := claim.NewToken("legion", issue, claim.RoleReviewer)
+		if err != nil {
+			return nil, err
+		}
+		workers = append(workers, token)
 	}
-	return roles
-}
-
-// cancelPauseOf is what a cancel made while the project is paused is handed: the moment, the
-// backstop, roles as the workflow's rule of the workers of an issue's open phase, and the stand-in
-// of the daemon's rule of whether such a worker gets a backstop (getsBackstop).
-func cancelPauseOf(at time.Time, backstop time.Duration, roles func(phase.Phase, bool) []claim.Role) ReleaseCancelPause {
-	return ReleaseCancelPause{At: at, Backstop: backstop, OpenRoles: roles, GetsBackstop: getsBackstop}
+	if fix > 0 {
+		token, err := claim.NewToken("legion", issue, claim.RoleImplementer)
+		if err != nil {
+			return nil, err
+		}
+		workers = append(workers, token)
+	}
+	return workers, nil
 }
 
 // The idle view of a cancel made while the project is paused reads, beside the issue's phase,
@@ -63,7 +72,8 @@ func TestAPauseBackstopArmsForTheFix(t *testing.T) {
 			pause, _ := pauseLegion(t, st, pausedAt)
 			at := pausedAt.Add(time.Minute)
 
-			cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow, cancelPauseOf(at, time.Hour, fixWorkers))
+			cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow,
+				ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: fixWorkers, GetsBackstop: getsBackstop})
 			if err != nil {
 				t.Fatalf("cancel the release while paused: %v", err)
 			}

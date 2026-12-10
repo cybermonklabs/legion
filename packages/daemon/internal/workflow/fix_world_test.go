@@ -31,9 +31,9 @@ func TestAFixWorldsTasksAreTheTasksTheEngineWrites(t *testing.T) {
 	const workspace = "/work/a rig's run/LEGION-208"
 	engine := returnEngine()
 	engine.cfg.DefaultSteps = fixWorldSteps
-	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository) string { return workspace }
+	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository, claim.Role) string { return workspace }
 	r := newFixRig(t, engine, nil)
-	completed := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implementer-claim",
+	completed := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer)),
 		Summary: "done", Commit: fixHead, HandoffRecord: "implement-2", HandoffVersion: 2}
 	if result := r.apply("implement-2", completed); result.Refusal != nil {
 		t.Fatalf("the implementer's completion at %s was refused: %+v", fixHead, result.Refusal)
@@ -48,15 +48,15 @@ func TestAFixWorldsTasksAreTheTasksTheEngineWrites(t *testing.T) {
 	}
 	var beside string
 	onStored(t, r.pool, engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		w, err := engine.walk(ctx, tx, issue)
+		s, err := firstScope(ctx, tx, engine, issue)
 		if err != nil {
 			return err
 		}
-		at, err := engine.stepStanding(ctx, tx, issue, w)
+		at, err := engine.stepStanding(ctx, tx, s, nil)
 		if err != nil {
 			return err
 		}
-		report, err := engine.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
+		report, err := engine.phaseRow(ctx, tx, issue, claim.RoleImplementer)
 		if err != nil {
 			return err
 		}

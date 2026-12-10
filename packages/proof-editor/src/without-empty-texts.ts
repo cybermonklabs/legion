@@ -17,8 +17,6 @@
 import type { MarkdownNode } from "@milkdown/kit/transformer";
 import type { Processor } from "unified";
 
-/** `node` without the empty text nodes under it: a copy of each parent, so the tree it was handed
- *  stays as it is. */
 function withoutEmptyTexts(node: MarkdownNode): MarkdownNode {
   if (node.children === undefined) return node;
   return {

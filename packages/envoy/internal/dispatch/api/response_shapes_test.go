@@ -126,8 +126,8 @@ func TestResponseShapes(t *testing.T) {
 		{
 			// unsettled is a member of the text read, false for a text a version holds.
 			name:   "artifactText",
-			named:  artifactText{Markdown: "# Spec", Token: "tok-1", Version: new(7)},
-			before: map[string]any{"markdown": "# Spec", "version": new(7), "token": "tok-1", "unsettled": false},
+			named:  artifactText{Asks: []model.TextAsk{}, Markdown: "# Spec", Token: "tok-1", Version: new(7)},
+			before: map[string]any{"asks": []model.TextAsk{}, "markdown": "# Spec", "version": new(7), "token": "tok-1", "unsettled": false},
 		},
 		{
 			name: "editArtifactResponse",
@@ -190,6 +190,19 @@ func TestResponseShapes(t *testing.T) {
 				Markdown string `json:"markdown"`
 				model.Version
 			}{Markdown: "# Spec", Version: version},
+		},
+		{
+			name:  "ApprovalGateLine (primary document alone)",
+			named: model.ApprovalGateLine{ArtifactID: &artifact.ID, Approval: &approval},
+			before: struct {
+				ArtifactID string                 `json:"artifact_id"`
+				Approval   model.ArtifactApproval `json:"approval"`
+			}{ArtifactID: artifact.ID, Approval: approval},
+		},
+		{
+			name:   "ApprovalGateLine (missing Verification document)",
+			named:  model.ApprovalGateLine{Step: model.GatedStepCriteria},
+			before: json.RawMessage(`{"step":"criteria","artifact_id":null,"approval":null}`),
 		},
 		{
 			name: "approvalRequestResponse",

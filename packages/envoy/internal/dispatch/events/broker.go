@@ -244,10 +244,13 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		storedPayload = `jsonb_set(` + storedPayload + `, '{closed_at}', ` + ownerClosedAtJSON + `)`
 		storedClosedAt = `(payload->>'closed_at')::timestamptz`
 	}
+	// A withdrawal is for Dispatch readers only. It must not appear owed to an older
+	// outbox lease holder during a roll, so settle it in the insert without a destination.
 	batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify)
-			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
+			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
+				case when $4 = 'message.withdrawn' then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
@@ -395,6 +398,8 @@ func agentEventSessionID(e model.Event) (string, error) {
 		target = payload.Target
 	case model.MessageAcceptedEventPayload:
 		target = payload.Target
+	case model.MessageWithdrawnEventPayload:
+		target = payload.Target
 	case model.UserAgentStateEventPayload:
 		target = "session:" + payload.SessionID
 	}
@@ -478,7 +483,7 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // activity (skills/dispatch/SKILL.md), and a reader that skipped every non-notifying frame saw
 // none of it.
 func Quiet(e model.Event) bool {
-	if e.Type == "message.delivery" || e.Type == "comment.delivery" {
+	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
 		return true
 	}
 	if e.Type == "message.created" || e.Type == "message.answered" {
@@ -506,11 +511,16 @@ func Quiet(e model.Event) bool {
 		// Refresh is a document mutation side effect, not a human addressing its
 		// author. Retain it for every stream consumer without waking anyone.
 		return true
+	case "ask.rewriting", "ask.rewrite_failed":
+		// A person's Rewrite of an ask that runs, and one that failed or was not applied: an open
+		// page follows the rewrite on them, and no session is told of either as a card. Its
+		// ask.edited is quiet by its payload (quietAskEdit).
+		return true
 	case "project.created", "settings.repo_project.updated", "settings.architecture_source.updated",
-		"settings.project_default_assignee.updated",
+		"settings.project_default_assignee.updated", "settings.spec_source.updated",
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
 		"user_thread_state.updated", "decision.kept", "priority.updated",
-		"project.access_changed", "access_group.changed", "issue.role_holders_changed":
+		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed":
 		// Settings, importer and per-viewer bookkeeping: retained on their log and carried by
 		// the event feed, but nobody is woken by them. A Keep records that a person read a
 		// decision and agreed with it, which asks its agent for nothing. A priority's write is
@@ -528,7 +538,8 @@ func Quiet(e model.Event) bool {
 		// opened or last handed back changes only the version it names, and a settlement's move
 		// that keeps the request waiting on the human (a settlement's version byte for byte the
 		// text the request names, docs.MoveApprovalAsk) changes only the number that text is
-		// stored under.
+		// stored under. A rewrite's edit (model.AskEditEventPayload.Rewrite) asks no agent anything
+		// either.
 		if quietAskEdit(e.Payload) {
 			return true
 		}
@@ -597,8 +608,8 @@ func targetedMessage(payload any) bool {
 	}
 }
 
-// quietAskEdit reports whether an ask edit marks itself a quiet version move of an approval
-// request (model.AskEditEventPayload.Quiet), from either payload shape.
+// quietAskEdit reports whether an ask edit marks itself quiet (model.AskEditEventPayload.Quiet): a
+// quiet version move of an approval request, or a rewrite's edit, from either payload shape.
 func quietAskEdit(payload any) bool {
 	switch edit := payload.(type) {
 	case model.AskEditEventPayload:

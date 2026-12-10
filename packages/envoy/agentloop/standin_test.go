@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // standIn is a provider endpoint that records every request it gets and answers each with the next
@@ -48,13 +47,17 @@ type standIn struct {
 	got []recorded
 }
 
-// reply is one response a stand-in gives: an SSE stream, or an error status with a body, after a
-// delay.
+// reply is one response a stand-in gives: an SSE stream, or an error status with a body, or none
+// at all where hold is set.
 type reply struct {
 	status  int
 	body    []byte
 	headers map[string]string
-	delay   time.Duration
+	// hold, where a row sets it, holds the answer for good: the stand-in sends on hold as the
+	// request arrives, and answers only when the request's context ends, which is no answer, as
+	// an endpoint that has not answered when the run's time runs out. The row receives that send
+	// before it moves the run's clock past the run's bound.
+	hold chan<- struct{}
 }
 
 // noMoreReplies is a stand-in's answer to a request that finds its script spent: a 400, which the
@@ -182,12 +185,14 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if next.delay > 0 {
+	if next.hold != nil {
 		select {
-		case <-time.After(next.delay):
+		case next.hold <- struct{}{}:
 		case <-r.Context().Done():
 			return
 		}
+		<-r.Context().Done()
+		return
 	}
 	for k, v := range next.headers {
 		w.Header().Set(k, v)

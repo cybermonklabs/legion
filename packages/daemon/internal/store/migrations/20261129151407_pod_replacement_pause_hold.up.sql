@@ -1,0 +1,23 @@
+-- 20261129151407_pod_replacement_pause_hold.up.sql — the record of a replacement of an issue pod
+-- names the hold a project's pause had on that pod when the record was written
+-- (dispatch://INFRA-6576).
+--
+-- What this adds: pod_replacements.pause_hold_id, the id of the hold that stood on the issue's pod
+-- (project_pause_pod_holds.id) when the daemon wrote the row, and null where none stood. The insert
+-- that writes the row reads that hold in the same statement (store.Store.RecordPodReplacement),
+-- and the daemon's own encoding of the replacement (record) carries no part of it. A yield keeps
+-- the larger of the two ids on the record that stands (store.Store.FinishPodReplacement): one hold
+-- of a pod stands at a time, and a later hold takes a larger id, so the ids order the holds and no
+-- two clocks are compared. The finish of an act that took the pod ends the hold of that id where it
+-- still stands. The rows this finds take null, and the finish of such a row ends no hold.
+--
+-- The release before names each column of pod_replacements it writes and reads none of this one,
+-- so a rollback to that release needs nothing of this migration. A rollback past 20261125023100,
+-- whose way back drops pod_replacements, runs this way back first (docs/kubernetes.md, "Rolling
+-- back the release that keeps no saved workspace"): it drops the column and deletes this
+-- migration's version row, so a roll forward adds the column again once 20261125023100 has made
+-- the table again.
+--
+-- alter table public.pod_replacements drop column if exists pause_hold_id;
+-- delete from public.schema_version where version = 20261129151407;
+alter table pod_replacements add column if not exists pause_hold_id bigint;

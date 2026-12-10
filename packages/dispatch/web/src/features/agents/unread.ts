@@ -1,3 +1,4 @@
+import type { AgentConversationRead } from "@legion/contracts";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -59,7 +60,7 @@ function newestSessionReply(
  * open freezes afresh, as a new mount would. Undefined until the conversations have loaded.
  */
 export function useUnreadAtOpen(
-  exchanges: readonly MessageRead[] | undefined,
+  exchanges: readonly AgentConversationRead[] | undefined,
   open: boolean
 ): ReadonlySet<string> | undefined {
   const [frozen, setFrozen] = useState<{

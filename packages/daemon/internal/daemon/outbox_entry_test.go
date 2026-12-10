@@ -123,7 +123,11 @@ func entryEngine(t *testing.T) *workflow.Engine {
 func startPromoted(ctx context.Context, db store.TxPool, engine *workflow.Engine, issue record.Issue, role claim.Role) error {
 	ctx = engine.OpenFact(ctx)
 	return store.Transact(ctx, db, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := engine.StartPromotedWorker(ctx, tx, issue, role, false); err != nil {
+		s, err := engine.PromotedScope(ctx, tx, issue, role)
+		if err != nil {
+			return err
+		}
+		if _, err := engine.StartPromotedWorker(ctx, tx, s, role, false, nil); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)
@@ -232,7 +236,12 @@ func TestAppendOnlyStartRowsLoseNoWorkWhenOneIsDeletedBeforeTheLaneRunsIt(t *tes
 
 	issue := readIssue(t, rig.pool, rig.issue.Key)
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return entryEngine(t).SendOwedEntry(ctx, tx, *issue, claim.RoleImplementer, row)
+		engine := entryEngine(t)
+		s, err := engine.PromotedScope(ctx, tx, *issue, claim.RoleImplementer)
+		if err != nil {
+			return err
+		}
+		return engine.SendOwedEntry(ctx, tx, s, claim.RoleImplementer, row)
 	}); err != nil {
 		t.Fatalf("send the implementer the work its entry names: %v", err)
 	}
@@ -529,7 +538,7 @@ func TestAHeldPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 // What the claim standing below its row then gives the worker is the rest of this case. The
 // tester's completion of entry 1 is refused 409 HANDOFF_STALE_ENTRY with nothing recorded,
 // saying the task of entry 2, the entry the phase is on, is owed to this claim and arrives by
-// itself (api/handoff.go's staleEntry). The admission pass passes over the claim while that task
+// itself (intake.StaleEntry). The admission pass passes over the claim while that task
 // is still worked, and on the first pass after the turn ends and the delivery is retired it sends
 // entry 2's own task (admit's resumeSlottedWorkers, workflow's SendOwedEntry). The worker takes
 // that task, and the completion it reports in its turn is the one the daemon takes: the issue
@@ -670,7 +679,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		if err != nil {
 			t.Fatalf("mint the grant the tester completes with: %v", err)
 		}
-		body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the tests pass", Verdict: "pass", Commit: commit,
+		body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the tests pass", Commit: commit,
 			HandoffID: handoff, HandoffVersion: version})
 		if err != nil {
 			t.Fatal(err)
@@ -740,7 +749,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	// Entry 2's task is work of its own, so the turn that works it writes a handoff record of its
 	// own, which is what the refusal told the worker to do.
 	own := dispatch.Handoff{ID: "handoff-" + rig.issue.Key + "-test-v2", IssueKey: rig.issue.Key, Phase: "test",
-		Version: 2, Author: dispatch.HandoffAuthor{Kind: "session", ID: machine.Claim().Session}}
+		Version: 2, Author: dispatch.HandoffAuthor{Kind: "session", ID: machine.Claim().Session}, CheckStatesSerial: new(int64(0))}
 	handoffs.mu.Lock()
 	handoffs.handoffs[own.ID] = own
 	handoffs.mu.Unlock()

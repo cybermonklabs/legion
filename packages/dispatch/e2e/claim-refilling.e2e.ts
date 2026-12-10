@@ -1,3 +1,4 @@
+/** @stack real the claim's lapse is the server's judgement against the agent list */
 import { setListsState, setLiveSessions } from "./agents";
 import { claimIssue, createIssue, createProject, mintAgentToken } from "./api";
 import { pickFilterOption } from "./filters";

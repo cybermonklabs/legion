@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // fixIssue is an issue as the fix's tests load it and read it back.
@@ -483,7 +484,7 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 		deps.ParentStatusRule = rule
 		mux := http.NewServeMux()
 		served := register(mux, t.Context(), deps)
-		t.Cleanup(func() { waitBackgroundOf(t, served) })
+		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 		// ZETA-1638 is in work now, over ZETA-1672 in needs_review: its move back to backlog
 		// breaks the rule.
 		write := patchOf("ZETA-1638", map[string]any{"status": "backlog"})
@@ -503,7 +504,6 @@ func TestASecondStartOfTheFixChangesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newFixRig(t)
 	rig.fix(t)
-	awaitNoSettlementOwed(t, rig.database)
 	fixed := databaseFingerprint(t, rig.database)
 
 	if sent := rig.leaseStatementsOfAFix(t); sent != 0 {

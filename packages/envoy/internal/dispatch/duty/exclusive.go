@@ -23,6 +23,13 @@ type Leases interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
 
+// trackedLeases is implemented by the serving store's lease pool. It may detach a session
+// while the callback runs, when the callback has no access to the connection with its lock.
+type trackedLeases interface {
+	StartLeasePass(context.Context, *pgxpool.Conn) bool
+	FinishLeasePass(*pgxpool.Conn) *pgx.Conn
+}
+
 // leaseNamespace is the first key of every loop lease ("LOOP"), and the reason a lease is taken in
 // the two-key form at all: Postgres keeps the two-key space apart from the single-key one, which
 // internal/dispatch/docs already fills - a document's room, a project's rank allocation, an agent's
@@ -221,10 +228,12 @@ func periodBoundary(due time.Time, period time.Duration) time.Time {
 const leaseCallTimeout = 5 * time.Second
 
 // LeaseCall is the context of one statement on a session lock's own connection: a lease's, any
-// lock FreeSessionLock gives back, and the rollback a room's batch of browser updates sends on
-// that connection before its unlock (internal/dispatch/docs, appendRoomTx), which must be bounded
-// for the same reason the unlock is (leaseCallTimeout). Three statements outside that set also
-// use it to run detached and bounded by leaseCallTimeout: a CI reconcile pass's start write
+// lock FreeSessionLock gives back, the unlock of the migration key the store's runner sends on a
+// concurrent build's connection before it closes it (internal/dispatch/store, freeKeyThenClose),
+// and the rollback a room's batch of browser updates sends on its lock's connection before its
+// unlock (internal/dispatch/docs, appendRoomTx), which must be bounded for the same reason the
+// unlock is (leaseCallTimeout). Three statements outside that set also use it to run detached and
+// bounded by leaseCallTimeout: a CI reconcile pass's start write
 // (internal/dispatch/cireconcile, beginPass), and its end write and the prune of old rows that
 // follows it on the same context (endPass). None may run on the pass's context, which a shutdown
 // cancels. Its timeout runs on clock.Real().
@@ -327,9 +336,20 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name)
 		return false
 	}
-	// Deferred, so a pass that panics gives its lease back on the way out rather than holding it
-	// for as long as the connection lives.
-	defer freeLeaseOn(c, logger, conn, name)
+	// Panic still gives the lease back. A detached session stays locked until the callback
+	// has returned or unwound; it then closes without touching the former pooled connection.
+	var detached *pgx.Conn
+	defer func() {
+		if detached == nil {
+			freeLeaseOn(c, logger, conn, name)
+			return
+		}
+		closeCtx, cancel := LeaseCallOn(c)
+		defer cancel()
+		if err := detached.Close(closeCtx); err != nil {
+			reportFailure(logger, name, "dispatch duty: close the detached lease session", err)
+		}
+	}()
 	// Shutdown came while the lease was being taken: the period read would only delay giving the
 	// lease back.
 	if ctx.Err() != nil {
@@ -370,8 +390,18 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
 		return false
 	}
-	pass(ctx)
-	if ctx.Err() != nil {
+	if tracked, ok := leases.(trackedLeases); ok && ctx.Done() != nil {
+		if !tracked.StartLeasePass(ctx, conn) {
+			return false
+		}
+		func() {
+			defer func() { detached = tracked.FinishLeasePass(conn) }()
+			pass(ctx)
+		}()
+	} else {
+		pass(ctx)
+	}
+	if detached != nil || ctx.Err() != nil {
 		// Shutdown cut this pass short, so what it did is a part of a pass and not one: the
 		// period is left unserved deliberately, and whichever process is up at the next tick
 		// makes the pass. A record here would be a period served by work that did not finish -
@@ -454,6 +484,24 @@ func periodServed(ctx context.Context, conn *pgxpool.Conn, name string, due time
 	boundary = periodBoundary(due, period)
 	err = conn.QueryRow(ctx, readPeriod, passKey(name, period), period.Nanoseconds(), boundary, name).Scan(&served)
 	return boundary, served, err
+}
+
+// PeriodServed reports whether a pass of the lease name has served the period of period that due
+// falls in, whichever process ran it: the record Exclusive reads before a pass and writes after
+// one (readPeriod). It is the evidence a loop whose Exclusive answered false reads to tell a period
+// another process served from a lease another process holds for other work under the same name,
+// which serves no period. A period of zero or less is never served. The read ends with ctx or at
+// leaseCallTimeout, the bound of Exclusive's own read of the record: a woken loop's context has no
+// deadline, and a read with none waits on a half-open connection until TCP gives up.
+func PeriodServed(ctx context.Context, db LeaseReader, name string, due time.Time, period time.Duration) (bool, error) {
+	if period <= 0 {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, leaseCallTimeout)
+	defer cancel()
+	var served bool
+	err := db.QueryRow(ctx, readPeriod, passKey(name, period), period.Nanoseconds(), periodBoundary(due, period), name).Scan(&served)
+	return served, err
 }
 
 // recordPassOn records that this pass served its period, as the boundary the gate judged and the

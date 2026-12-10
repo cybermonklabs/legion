@@ -66,7 +66,7 @@ func (row storedAttribution) String() string {
 // or with another read's, differs from the one stored, and the check before the read fails the
 // test where the fixture would not show that.
 func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	fake := newFakeGitHub(t)

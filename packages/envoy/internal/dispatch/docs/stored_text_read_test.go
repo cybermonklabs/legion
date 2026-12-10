@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,9 +17,11 @@ import (
 // room's tree (heldTree) and rendered it, though the version held that rendering already.
 const storedTextReadRenders = 0
 
-// storedTextReadRendersUnserved is how often a read renders the document where the stored
-// rendering is not the document's own: once, as it always did.
-const storedTextReadRendersUnserved = 1
+// storedTextReadRendersUnserved is how often a read that the stored version cannot serve
+// renders the document: not at all in these tests.
+// residentRead renders the tree only when the room holds no rendering of that version, and each
+// commit's note leaves the room the rendering of the state that commit left.
+const storedTextReadRendersUnserved = 0
 
 // seedSettledDocument seeds markdown as the document's text and settles it, so the document's
 // latest version was written from the state its room still holds, and the room holds it.
@@ -77,9 +80,71 @@ func TestStoredTextReadCountsTheRendersOfAReadOfAVersionedDocument(t *testing.T)
 	}
 }
 
-// A room that has applied a browser's update and not yet stored it holds text no version does, so
-// the read renders the room rather than serving the version's markdown.
-func TestStoredTextReadRendersARoomHoldingAnUnstoredUpdate(t *testing.T) {
+// The text routes serve the stored version when it matches the room and has no ask opener
+// (holdsAskOpener). A plan document's `:::plan_task{` opener contains `ask{` but is not an ask
+// opener. For a document with an ask block, the routes use the room's current rendering and
+// read its asks from the room's tree (textAsks). In both cases, both forms return the version's
+// markdown and the live document's token without rendering.
+func TestStoredTextReadServesAPlanDocumentToTheTextRoutesWithNoRender(t *testing.T) {
+	// Not parallel: it records every document render the process makes in the package variable
+	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
+	// the tests beside it.
+	for _, document := range []struct {
+		name, markdown string
+		renders        int
+		asks           []string
+	}{
+		{name: "a plan document", markdown: ":::plan_task{#t1}\nRead the version.\n:::\n", renders: storedTextReadRenders},
+		{
+			name: "a document holding an ask block", markdown: ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n",
+			renders: storedTextReadRendersUnserved, asks: []string{"a1"},
+		},
+	} {
+		t.Run(document.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedSettledDocument(t, service, artifactID, document.markdown)
+			live, err := nodeToken(liveTree(t, service, artifactID))
+			if err != nil {
+				t.Fatalf("take the live document's token: %v", err)
+			}
+			renders := countRenders(t)
+			for _, form := range []struct {
+				name string
+				read func(context.Context, string, bool) (AskedText, error)
+			}{
+				{"the text a reader of asks reads", service.TextWithAsks},
+				{"the kept form", service.KeptText},
+			} {
+				before := len(renders())
+				text, err := form.read(context.Background(), artifactID, false)
+				counted := len(renders()) - before
+				if err != nil {
+					t.Fatalf("%s: read the document's text: %v", form.name, err)
+				}
+				if text.Markdown != document.markdown || text.Token != live {
+					t.Errorf("%s: the read answered %q with token %q, want the version's markdown %q and the live document's token %q",
+						form.name, text.Markdown, text.Token, document.markdown, live)
+				}
+				var asks []string
+				for _, entry := range text.Asks {
+					asks = append(asks, entry.BlockID)
+				}
+				if !slices.Equal(asks, document.asks) {
+					t.Errorf("%s: the read answered asks for the blocks %q, want %q", form.name, asks, document.asks)
+				}
+				if counted != document.renders {
+					t.Errorf("%s: the read rendered the document %d times, want %d", form.name, counted, document.renders)
+				}
+			}
+		})
+	}
+}
+
+// A browser update that has not been stored leaves the room holding text no stored version has.
+// The read returns the room's markdown and token without rendering because the room already has
+// a whole rendering of the edited version.
+func TestStoredTextReadReadsARoomHoldingAnUnstoredUpdate(t *testing.T) {
 	// Not parallel: it records every document render the process makes in the package variable
 	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
 	// the tests beside it.
@@ -108,9 +173,11 @@ func TestStoredTextReadRendersARoomHoldingAnUnstoredUpdate(t *testing.T) {
 	}
 }
 
-// An anchor write appends an update and writes no version, so the document's stamp moves past the
-// one its latest version holds and the read renders the document.
-func TestStoredTextReadRendersAfterAnAnchorWriteMovedTheStamp(t *testing.T) {
+// An anchor write appends an update without storing a version, so the room's stamp advances
+// past the stored version's stamp. The read returns the room's markdown and token without
+// rendering: the write changes only the margin, which leaves the fragment's generation, and the
+// room's whole rendering of it, as they were.
+func TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp(t *testing.T) {
 	// Not parallel: it records every document render the process makes in the package variable
 	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
 	// the tests beside it.
@@ -141,9 +208,10 @@ func TestStoredTextReadRendersAfterAnAnchorWriteMovedTheStamp(t *testing.T) {
 	}
 }
 
-// A version another renderer wrote is not this build's to serve: its markdown and its token are
-// what that renderer made of the tree, so the read renders the document itself.
-func TestStoredTextReadRendersAVersionOfAnotherRendererVersion(t *testing.T) {
+// The read cannot serve markdown or a token from a stored version written by another renderer.
+// It returns the room's markdown and token without rendering because the room already has a
+// whole rendering of the current version.
+func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testing.T) {
 	// Not parallel: it records every document render the process makes in the package variable
 	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
 	// the tests beside it.
@@ -165,6 +233,47 @@ func TestStoredTextReadRendersAVersionOfAnotherRendererVersion(t *testing.T) {
 	}
 	if markdown != written {
 		t.Fatalf("the read answered %q, want %q", markdown, written)
+	}
+	if token == "" {
+		t.Fatal("the read answered no document token")
+	}
+	if counted != storedTextReadRendersUnserved {
+		t.Fatalf("the read rendered the document %d times, want %d", counted, storedTextReadRendersUnserved)
+	}
+}
+
+func TestStoredTextReadReadsTheRoomForAVersionWhoseRendererWroteADirectiveLikeLineAsItIs(t *testing.T) {
+	// Not parallel: it records every document render the process makes in the package variable
+	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
+	// the tests beside it.
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	const written = "\u00a0\\:0{x}\n"
+	seedSettledDocument(t, service, artifactID, written)
+	// unescapedColonRenderer is the last renderer version that wrote such a colon as it is, and
+	// stale is what it wrote of this document.
+	const unescapedColonRenderer, stale = 5, "\u00a0:0{x}\n"
+	if _, err := pmdoc.Parse(stale); err == nil {
+		t.Fatalf("Parse(%q) read the stale rendering, want it refused as a directive", stale)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		update artifact_versions set markdown = $2, renderer_version = $3
+		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
+	`, artifactID, stale, unescapedColonRenderer); err != nil {
+		t.Fatalf("store renderer version %d's rendering as the latest version: %v", unescapedColonRenderer, err)
+	}
+
+	renders := countRenders(t)
+	markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+	counted := len(renders())
+	if err != nil {
+		t.Fatalf("read the document's text: %v", err)
+	}
+	if markdown != written {
+		t.Fatalf("the read answered %q, want this build's rendering %q", markdown, written)
+	}
+	if _, err := pmdoc.Parse(markdown); err != nil {
+		t.Fatalf("Parse(%q) = %v, want the read's answer read back", markdown, err)
 	}
 	if token == "" {
 		t.Fatal("the read answered no document token")

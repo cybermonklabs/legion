@@ -85,18 +85,24 @@ var githubRoomWait = 5 * time.Second
 // The records and publishes run under the request's own context, with the write deadline as its
 // deadline, so they end when GitHub drops the delivery (it waits 10 s for an answer) and never run
 // past the moment their answer could still be written. Each record is also held to the CI store's
-// own wait (cistore's recordWait, 4 s: two 2 s write budgets), and each publish to the bus's 5 s.
+// own wait (cistore.RecordWait, 4 s: two 2 s write budgets), and each publish to the bus's 5 s.
 var (
 	githubBodyDeadline   = 60 * time.Second
 	githubHandleDeadline = 15 * time.Second
 )
 
 // GitHubHandler returns the HTTP handler for GitHub webhook events, which reads its bodies against
-// bodies, the listener's one body budget. reviewerAppID is the App whose verdict check runs the CI
-// record takes (contracts.ReviewerVerdictDecision), and verdictAppID the App whose own check suites
-// it leaves out (contracts.VerdictAppsOwnSuite), none when empty. Each handler remembers the failed
-// deliveries it has logged (failedDeliveries).
-func GitHubHandler(secret, mentionTrigger, reviewerAppID, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
+// bodies, the listener's one body budget. verdictAppID is the verdict App's id: a `tester` or
+// `architect` run is recorded only from that App, no `legion-verdict` run is recorded from any App
+// (contracts.ReviewerVerdictDecision), and that App's own check suites are left out
+// (contracts.VerdictAppsOwnSuite); with it empty, no verdict run is recorded and no suite is left
+// out by that setting. Whatever verdictAppID holds, the CI record takes only a check suite whose
+// App can hold a head, GitHub Actions' or one naming no App (contracts.GithubSuiteCanHold). That
+// App is the signed body's check_suite.app.id, never the delivery's target headers: the signature
+// does not cover them, and one signed suite can reach the listener through several Apps' webhooks
+// or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
+// remembers the failed deliveries it has logged (failedDeliveries).
+func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -166,12 +172,15 @@ func GitHubHandler(secret, mentionTrigger, reviewerAppID, verdictAppID string, p
 					}
 					continue
 				}
-				switch contracts.ReviewerVerdictDecision(o.CheckName, o.AppID, reviewerAppID) {
-				case contracts.VerdictNoReviewerApp:
-					log.Printf("WARN github ci verdict dropped: ENVOY_REVIEWER_APP_ID is not configured check=%q app_id=%q pr=%s", o.CheckName, o.AppID, o.Number)
+				switch contracts.ReviewerVerdictDecision(o.CheckName, o.AppID, verdictAppID) {
+				case contracts.VerdictNoVerdictApp:
+					log.Printf("WARN github ci verdict dropped: ENVOY_VERDICT_APP_ID is not configured check=%q app_id=%q pr=%s", o.CheckName, o.AppID, o.Number)
 					continue
 				case contracts.VerdictUntrusted:
-					log.Printf("WARN github ci verdict ignored: untrusted publisher check=%q app_id=%q expected_app_id=%q pr=%s", o.CheckName, o.AppID, reviewerAppID, o.Number)
+					log.Printf("WARN github ci verdict ignored: untrusted publisher check=%q app_id=%q expected_app_id=%q pr=%s", o.CheckName, o.AppID, verdictAppID, o.Number)
+					continue
+				case contracts.VerdictAppsOwnRun:
+					log.Printf("ci: left out the verdict App's own legion-verdict run check_run=%d app_id=%s repo=%s/%s sha=%s pr=%s", o.CheckRunID, o.AppID, o.Owner, o.Repo, o.SHA, o.Number)
 					continue
 				}
 				if err := ci.Record(answer, o); err != nil {
@@ -206,9 +215,13 @@ func GitHubHandler(secret, mentionTrigger, reviewerAppID, verdictAppID string, p
 			// stream's acknowledgement with whether it answers a resend, so the copies two Apps
 			// deliver of one event can be told apart and counted. A topic published before a later
 			// one failed is logged too.
+			group := ""
+			if event == "merge_group" {
+				group = mergeGroupFields(item.Payload)
+			}
 			err := publisher.PublishEachWithin(answer, item, func(topic string, duplicate, resent bool) {
-				log.Printf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=%t",
-					delivery, event, action, topic, item.DedupeKey, targetID, publishResult(duplicate, resent), resent)
+				log.Printf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=%t%s",
+					delivery, event, action, topic, item.DedupeKey, targetID, publishResult(duplicate, resent), resent, group)
 			})
 			if err != nil {
 				failures.deliveryFailed(w, delivery, "github publish", err)
@@ -237,6 +250,27 @@ func publishResult(duplicate, resent bool) string {
 		return "duplicate"
 	}
 	return "stored"
+}
+
+// mergeGroupFields is what a merge_group envelope's `github published` line writes after the
+// fields every line has: the group's head and base SHA and ref, and the reason GitHub gives for a
+// destroyed group, so a reader of the listener's log can tie each stored acknowledgement to one
+// group. They are read from the envelope's payload, so the line holds the values the stream
+// stores. Each is quoted (%q), so a value holding a space or an `=` adds no field, and a value the
+// payload leaves out (the reason of a group whose checks are requested, which GitHub does not
+// send) is written empty rather than dropped. The payload is the JSON object of strings contracts
+// encodes, so it always decodes.
+func mergeGroupFields(payload string) string {
+	var group struct {
+		HeadSHA string `json:"head_sha"`
+		HeadRef string `json:"head_ref"`
+		BaseSHA string `json:"base_sha"`
+		BaseRef string `json:"base_ref"`
+		Reason  string `json:"reason"`
+	}
+	_ = json.Unmarshal([]byte(payload), &group)
+	return fmt.Sprintf(" head_sha=%q head_ref=%q base_sha=%q base_ref=%q reason=%q",
+		group.HeadSHA, group.HeadRef, group.BaseSHA, group.BaseRef, group.Reason)
 }
 
 // extendDeadlines moves this request's connection deadlines from the server's to the route's own,

@@ -9,7 +9,7 @@
 #          when GitHub refuses the label a large pull request needs.
 #   lead   runs the suites unless an older run of the workflow at the same head has a ci-ok
 #          still open or passed, which it follows; a run of another workflow, a newer run and a
-#          failed one are no reason to follow, and a refused read runs the suites.
+#          failed one are no reason to follow.
 #   hold   the job named ci-ok of large-pr-lanes.yaml concludes exactly as `approval / ci-ok`
 #          does, waits while that job is absent, and while it is queued or running through any
 #          number of reads with every other job ended, reads an earlier attempt's verdict only
@@ -42,18 +42,31 @@ cat > "$work/bin/gh" <<GH
 set -euo pipefail
 printf '%s\n' "\$*" >> "$work/calls"
 filter=.
+# Route-pairing variant: replay verbatim SDK stderr for the consumer resource counted here.
+# The captured public resource in those bytes is not rewritten.
+refusal() {
+  if [ "\${GH_DEBUG:-}" = api ]; then cat "\$1" >&2
+  else tail -n 1 "\$1" >&2; fi
+  exit 1
+}
 args=("\$@")
 for ((i = 0; i < \${#args[@]}; i++)); do [ "\${args[i]}" = --jq ] && filter=\${args[i + 1]}; done
 case "\$*" in
   *"--method POST repos/o/r/issues/7/labels -f labels[]=large-pr"*)
-    if [ -e "$work/write-fails" ]; then echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; fi
+    if [ -e "$work/write-fails" ]; then refusal "$script_dir/testdata/gh-read/label-post.stderr"; fi
+    if [ -e "$work/write-transient" ]; then echo "HTTP 502" >&2; exit 1; fi
     echo added >> "$work/writes" ;;
   *"--method DELETE repos/o/r/issues/7/labels/large-pr"*)
-    if [ -e "$work/write-fails" ]; then echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; fi
+    if [ -e "$work/write-fails" ]; then refusal "$script_dir/testdata/gh-read/label-delete.stderr"; fi
+    if [ -e "$work/write-transient" ]; then echo "HTTP 502" >&2; exit 1; fi
     echo removed >> "$work/writes" ;;
   "api repos/o/r/pulls/7 "*)
     cat "$work/pull-size" ;;
   *"repos/o/r/actions/runs?event=pull_request_review&head_sha=abc&per_page=100"*)
+    n=\$(( \$(cat "$work/runs-count" 2>/dev/null || echo 0) + 1 ))
+    echo "\$n" > "$work/runs-count"
+    if [ "\$n" -eq 1 ] && [ -e "$work/runs-permanent" ]; then refusal "$script_dir/testdata/gh-read/api-404.stderr"; fi
+    if [ -e "$work/runs-refuse" ] && [ "\$n" -le "\$(cat "$work/runs-refuse")" ]; then echo "HTTP 502" >&2; exit 1; fi
     if [ -e "$work/runs-fail" ]; then echo "HTTP 502" >&2; exit 1; fi
     jq -r "\$filter" "$work/head-runs.json" ;;
   *"repos/o/r/actions/runs/"*"/jobs?filter=latest&per_page="*)
@@ -72,6 +85,7 @@ case "\$*" in
     case "\$per_page" in ''|*[!0-9]*) echo "stand-in gh: no page size it can read in: \$*" >&2; exit 2 ;; esac
     n=\$(( \$(cat "$work/read-count-\$run" 2>/dev/null || echo 0) + 1 ))
     echo "\$n" > "$work/read-count-\$run"
+    if [ -e "$work/reads-\$run/permanent.\$n" ]; then refusal "$script_dir/testdata/gh-read/api-404.stderr"; fi
     if [ -e "$work/reads-\$run/fail.\$n" ]; then echo "HTTP 502" >&2; exit 1; fi
     last=\$(find "$work/reads-\$run" -name '[0-9]*' | wc -l)
     [ "\$n" -le "\$last" ] || n=\$last
@@ -92,9 +106,17 @@ esac
 GH
 chmod +x "$work/bin/gh"
 
+cat > "$work/bin/sleep" <<SH
+#!/usr/bin/env bash
+echo "\$*" >> "$work/sleeps"
+SH
+chmod +x "$work/bin/sleep"
+
 reset() {
   rm -rf "$work/calls" "$work/writes" "$work/write-fails" "$work/pull-size" "$work"/reads-* \
-    "$work"/read-count-* "$work/runs-fail" "$work/output"
+    "$work"/read-count-* "$work/runs-fail" "$work/output" "$work/write-transient" \
+    "$work/runs-count" "$work/runs-permanent" "$work/runs-refuse" "$work/sleeps"
+  : > "$work/sleeps"
   printf '{"workflow_runs": []}\n' > "$work/head-runs.json"
 }
 writes() { [ -e "$work/writes" ] && tr '\n' ' ' < "$work/writes" || echo ""; }
@@ -142,7 +164,7 @@ run_label
 check "labels it" "$(is "$(writes)" "added ")"
 
 echo "case: a large pull request that carries the label already"
-reset; event 300 1 1 full-ci LARGE-PR
+reset; event 300 1 1 priority LARGE-PR
 run_label
 check "exits 0" "$(is "$status" 0)"
 check "writes nothing, reading the label without regard to case as GitHub does" "$(is "$(call_count)" 0)"
@@ -175,7 +197,7 @@ reset; event 150 1 1
 touch "$work/write-fails"
 run_label
 check "fails the step" "$(is "$status" 1)"
-check "tried the write three times" "$(is "$(grep -c -e '--method POST repos/o/r/issues/7/labels' "$work/calls")" 3)"
+check "tried the permanent write once" "$(is "$(grep -c -e '--method POST repos/o/r/issues/7/labels' "$work/calls")" 1)"
 check "says what that costs" "$(contains "$out" '::error::GitHub refused the label large-pr on #7 at every attempt gh-read.sh made, so an approval of it would run no slow suite before the merge queue')"
 
 echo "case: GitHub refuses to take the label off"
@@ -185,15 +207,28 @@ run_label
 check "only warns, since a label left on blocks nothing" "$(is "$status" 0)"
 check "names the cost" "$(contains "$out" '::warning::GitHub refused to take large-pr off #7')"
 
+check "one permanently refused DELETE" "$(is "$(grep -c -e '--method DELETE repos/o/r/issues/7/labels/large-pr' "$work/calls")" 1)"
+
+for operation in POST DELETE; do
+  echo "case: a transient label $operation exhausts all three attempts"
+  reset
+  if [ "$operation" = POST ]; then event 150 1 1; else event 2 1 1 large-pr; fi
+  touch "$work/write-transient"
+  run_label
+  check "three refused writes" "$(is "$(grep -c -e "--method $operation repos/o/r/issues/7/labels" "$work/calls")" 3)"
+  if [ "$operation" = POST ]; then
+    check "required POST still fails" "$(is "$status" 1)"
+  else
+    check "optional DELETE still warns only" "$(is "$status" 0)"
+    check "names its warning" "$(contains "$out" '::warning::GitHub refused to take large-pr off #7')"
+  fi
+done
 echo "case: a payload with no pull request"
 reset; printf '{"review": {}}\n' > "$work/event.json"
 run_label
 check "fails the step" "$(is "$status" 1)"
 check "says what it reads" "$(contains "$out" 'large-pr-lanes.sh label reads a pull_request event')"
 
-# reads_of <run> <answer>...: the answers of successive reads of that run's jobs, each a list of
-# rows name|status|conclusion|attempt separated by `;`, written as the JSON GitHub answers.
-# reads <answer>...: the same for this run, 41.
 reads_of() {
   local run=$1 n=0 answer row name status conclusion attempt
   shift
@@ -219,8 +254,6 @@ many_jobs() {
   local i
   for ((i = 1; i <= $1; i++)); do printf 'approval / job %s|completed|success|1;' "$i"; done
 }
-# head_runs <run>[=<path>]...: the runs at the head, as the runs route lists them; a run's path
-# is large-pr-lanes.yaml's unless one is given.
 head_runs() {
   local spec
   for spec in "$@"; do
@@ -331,9 +364,9 @@ lead_done='lead|completed|success|1'
 echo "case: the verdict passes after the run's jobs end"
 reset
 reads "$self;$lead_done;approval / changes|in_progress|-|1" \
-  "$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion|in_progress|-|1" \
-  "$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion|completed|success|1;approval / ci-ok|queued|-|1" \
-  "$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion|completed|success|1;approval / ci-ok|completed|success|1"
+  "$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion-share|in_progress|-|1" \
+  "$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion-share|completed|success|1;approval / ci-ok|queued|-|1" \
+  "$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion-share|completed|success|1;approval / ci-ok|completed|success|1"
 run_hold
 check "exits 0" "$(is "$status" 0)"
 check "waited through the absent and the queued verdict" "$(is "$(reads_made)" 4)"
@@ -358,7 +391,7 @@ echo "case: the verdict waits for a runner after every other job has ended"
 # and this attempt's verdict queued, then running, more of them in a row than the hold's ended
 # reads (3), are a run reaching its verdict.
 reset
-others_done="$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion|completed|success|1"
+others_done="$self;$lead_done;approval / changes|completed|success|1;approval / pi-legion / pi-legion-share|completed|success|1"
 reads "$others_done;approval / ci-ok|queued|-|1" "$others_done;approval / ci-ok|queued|-|1" \
   "$others_done;approval / ci-ok|queued|-|1" "$others_done;approval / ci-ok|in_progress|-|1" \
   "$others_done;approval / ci-ok|in_progress|-|1" "$others_done;approval / ci-ok|in_progress|-|1" \
@@ -370,7 +403,7 @@ check "concludes as the verdict did" "$(contains "$out" '^approval / ci-ok concl
 
 echo "case: the verdict fails"
 reset
-reads "$self;approval / pi-legion / pi-legion|completed|failure|1;approval / ci-ok|completed|failure|1"
+reads "$self;approval / pi-legion / pi-legion-share|completed|failure|1;approval / ci-ok|completed|failure|1"
 run_hold
 check "fails, so the head's ci-ok is red" "$(is "$status" 1)"
 check "says why" "$(contains "$out" '::error::approval / ci-ok concluded failure, so this ci-ok fails')"
@@ -383,7 +416,7 @@ reset
 head_runs 38 39
 reads_of 38 "ci-ok|completed|failure|1"
 reads_of 39 "ci-ok|completed|cancelled|1"
-reads "$self;approval / pi-legion / pi-legion|completed|failure|1;approval / ci-ok|completed|failure|1"
+reads "$self;approval / pi-legion / pi-legion-share|completed|failure|1;approval / ci-ok|completed|failure|1"
 run_hold
 check "fails" "$(is "$status" 1)"
 check "with the re-runs, one run to each command, oldest first, this one among them" \
@@ -405,15 +438,15 @@ check "after waiting for it" "$(is "$(reads_made)" 2)"
 
 echo "case: attempt 2 that re-ran failed jobs, while attempt 1's verdict is still the newest listed"
 reset
-reads "ci-ok|in_progress|-|2;approval / pi-legion / pi-legion|in_progress|-|2;approval / ci-ok|completed|failure|1" \
-  "ci-ok|in_progress|-|2;approval / pi-legion / pi-legion|completed|success|2;approval / ci-ok|completed|success|2"
+reads "ci-ok|in_progress|-|2;approval / pi-legion / pi-legion-share|in_progress|-|2;approval / ci-ok|completed|failure|1" \
+  "ci-ok|in_progress|-|2;approval / pi-legion / pi-legion-share|completed|success|2;approval / ci-ok|completed|success|2"
 run_hold 2
 check "waits for attempt 2's verdict" "$(is "$(reads_made)" 2)"
 check "and concludes as it did" "$(is "$status" 0)"
 
 echo "case: attempt 2 that re-ran this job alone"
 reset
-reads "ci-ok|in_progress|-|2;approval / pi-legion / pi-legion|completed|success|1;approval / ci-ok|completed|success|1"
+reads "ci-ok|in_progress|-|2;approval / pi-legion / pi-legion-share|completed|success|1;approval / ci-ok|completed|success|1"
 run_hold 2
 check "reads attempt 1's verdict, which nothing re-ran" "$(is "$status" 0)"
 check "at once" "$(is "$(reads_made)" 1)"
@@ -489,7 +522,6 @@ check "and the order to re-run in: the run it followed, then this one" \
   "$(contains "$out" "whose ci-ok failed: gh run rerun 40 --failed; gh run rerun 41 --failed (this run)")"
 
 echo "case: the caller is skipped, and the run it follows followed a run that failed"
-# 37 ran the suites and failed; 38 followed 37 and was still open when this run chose it.
 reset
 head_runs 37 38
 reads_of 37 "ci-ok|completed|failure|1"
@@ -524,6 +556,85 @@ touch "$work/reads-41/fail.1" "$work/reads-41/fail.2" "$work/reads-41/fail.3"
 run_hold
 check "warns and reads again" "$(contains "$out" "::warning::GitHub refused run 41's jobs at every attempt gh-read.sh made")"
 check "then concludes" "$(is "$status" 0)"
+
+# Refusal slots have valid completed success after them. Every negative ends at a count,
+# never at the enclosing timeout. The 502 rows retain the helper ladder and outer observation.
+for boundary in own-jobs caller-refresh earlier-list earlier-job followed-jobs lead-list lead-job; do
+  case $boundary in
+    own-jobs) case_name="permanent own-jobs refusal ends hold before a second read" ;;
+    caller-refresh) case_name="permanent caller refresh refusal ends hold_caller" ;;
+    earlier-list) case_name="permanent earlier-run list refusal ends hold_follow" ;;
+    earlier-job) case_name="permanent earlier-job refusal ends hold_follow selection" ;;
+    followed-jobs) case_name="permanent followed-jobs refusal ends hold_follow polling" ;;
+    lead-*) case_name="permanent lead read fails without launching suites ($boundary)" ;;
+  esac
+  echo "case: $case_name"
+  reset
+  head_runs 40
+  reads "$self;approval / ci-ok|completed|success|1"
+  reads_of 40 "ci-ok|completed|success|1" "ci-ok|completed|success|1" "ci-ok|completed|success|1"
+  expected_own=1 expected_earlier=0 expected_lists=0 expected_sleeps=0
+  case $boundary in
+    own-jobs) touch "$work/reads-41/permanent.1" ;;
+    caller-refresh)
+      reads "$self;approval / changes|in_progress|-|1" \
+        "$self;approval / ci-ok|completed|success|1" "$self;approval / ci-ok|completed|success|1"
+      touch "$work/reads-41/permanent.2"
+      expected_own=2 expected_sleeps=1 ;;
+    earlier-list | earlier-job | followed-jobs)
+      reads "$follower"
+      expected_lists=1
+      case $boundary in
+        earlier-list) touch "$work/runs-permanent" ;;
+        earlier-job) touch "$work/reads-40/permanent.1"; expected_earlier=1 ;;
+        followed-jobs)
+          reads_of 40 "ci-ok|in_progress|-|1" "ci-ok|completed|success|1" "ci-ok|completed|success|1"
+          touch "$work/reads-40/permanent.2"; expected_earlier=2 ;;
+      esac ;;
+    lead-list) touch "$work/runs-permanent"; expected_own=0 expected_lists=1 ;;
+    lead-job) touch "$work/reads-40/permanent.1"; expected_own=0 expected_lists=1 expected_earlier=1 ;;
+  esac
+  case $boundary in lead-*) run_lead ;; *) run_hold ;; esac
+  check "terminal CLI failure with status 1" "$(is "$status" 1)"
+  check "own-jobs exact count" "$(is "$(cat "$work/read-count-41" 2>/dev/null || echo 0)" "$expected_own")"
+  check "earlier/followed jobs exact count" "$(is "$(cat "$work/read-count-40" 2>/dev/null || echo 0)" "$expected_earlier")"
+  check "no diagnostic re-list" "$(is "$(cat "$work/runs-count" 2>/dev/null || echo 0)" "$expected_lists")"
+  check "no post-refusal sleep" "$(is "$(wc -l < "$work/sleeps" 2>/dev/null || echo 0)" "$expected_sleeps")"
+  check "no budget probe" "$(is "$(grep -c 'api rate_limit' "$work/calls" || true)" 0)"
+  check "non-reading remedy still names this run" "$(contains "$out" 'gh run rerun 41 --failed')"
+  case $boundary in lead-*) check "writes neither decision" "$(is "$(output)" '')" ;; esac
+done
+
+for boundary in own-jobs caller-refresh earlier-list earlier-job followed-jobs; do
+  echo "case: $boundary retains the outer observation after three transient 502 refusals"
+  reset
+  head_runs 40
+  reads "$self;approval / ci-ok|completed|success|1"
+  reads_of 40 "ci-ok|completed|success|1"
+  expected_own=4 expected_earlier=0 expected_lists=0
+  case $boundary in
+    own-jobs) slots='1 2 3'; target=41 ;;
+    caller-refresh)
+      reads "$self;approval / changes|in_progress|-|1" "$self;approval / ci-ok|completed|success|1"
+      slots='2 3 4'; target=41; expected_own=5 ;;
+    earlier-list)
+      reads "$follower"; echo 3 > "$work/runs-refuse"
+      slots='' target=40 expected_own=1 expected_earlier=2 expected_lists=4 ;;
+    earlier-job)
+      reads "$follower"; slots='1 2 3' target=40
+      expected_own=1 expected_earlier=5 expected_lists=2 ;;
+    followed-jobs)
+      reads "$follower"
+      reads_of 40 "ci-ok|in_progress|-|1" "ci-ok|completed|success|1"
+      slots='2 3 4' target=40 expected_own=1 expected_earlier=5 expected_lists=1 ;;
+  esac
+  for slot in $slots; do touch "$work/reads-$target/fail.$slot"; done
+  run_hold
+  check "reaches the queued success answer only after transient exhaustion" "$(is "$status" 0)"
+  check "own-jobs count" "$(is "$(cat "$work/read-count-41")" "$expected_own")"
+  check "earlier/followed count" "$(is "$(cat "$work/read-count-40" 2>/dev/null || echo 0)" "$expected_earlier")"
+  check "selection-list count" "$(is "$(cat "$work/runs-count" 2>/dev/null || echo 0)" "$expected_lists")"
+done
 
 echo "case: an input the step did not set"
 reset

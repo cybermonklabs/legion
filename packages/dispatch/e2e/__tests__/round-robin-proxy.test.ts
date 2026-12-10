@@ -457,6 +457,102 @@ describe("round-robin proxy", () => {
     expect((await reader.read()).done).toBe(true);
     expect(a.seen).toEqual([]);
   });
+  test("a request pinned to a stopped process goes to the other, and the log names the other", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" })).status).toBe(204);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
+    expect(await answeredBy("/who", { Cookie: "dispatch-e2e-process=a" })).toBe("b");
+    expect(await answeredBy("/assets/index-1.js", { Cookie: "dispatch-e2e-page=a" })).toBe("b");
+    expect(await answeredBy("/api/v1/issues", { Cookie: "dispatch-e2e-api=a" })).toBe("b");
+    expect(await answeredBy("/unpinned")).toBe("b");
+    expect(a.seen).toEqual([]);
+    expect(b.seen.map((seen) => seen.path)).toEqual([
+      "/who",
+      "/who",
+      "/assets/index-1.js",
+      "/api/v1/issues",
+      "/unpinned",
+    ]);
+    expect(await proxyRequests()).toEqual([
+      { method: "GET", path: "/who", upstream: "b" },
+      { method: "GET", path: "/who", upstream: "b" },
+      { method: "GET", path: "/assets/index-1.js", upstream: "b" },
+      { method: "GET", path: "/api/v1/issues", upstream: "b" },
+      { method: "GET", path: "/unpinned", upstream: "b" },
+    ]);
+  });
+
+  test("a websocket upgrade pinned to a stopped process opens on the other", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/b`, { method: "POST" })).status).toBe(204);
+    const pinned = openSocket({ Cookie: "dispatch-e2e-process=b" });
+    expect(await pinned.received(1)).toEqual(["opened on a"]);
+    const unpinned = openSocket({});
+    expect(await unpinned.received(1)).toEqual(["opened on a"]);
+    expect(b.seen).toEqual([]);
+    expect((await proxySockets()).map((entry) => entry.upstream)).toEqual(["a", "a"]);
+    pinned.socket.close();
+    unpinned.socket.close();
+    await Promise.all([pinned.closed, unpinned.closed]);
+  });
+
+  test("a /_test/ request while a process is stopped goes to the other alone and answers its status", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" })).status).toBe(204);
+    a.hookStatus = 500;
+    b.hookStatus = 200;
+    const ok = await Bun.fetch(`${origin}/api/v1/live/_test/disconnect`, { method: "POST" });
+    expect([ok.status, await ok.text()]).toEqual([200, "hook on b"]);
+    b.hookStatus = 503;
+    const failed = await Bun.fetch(`${origin}/api/v1/live/_test/disconnect`, { method: "POST" });
+    expect([failed.status, await failed.text()]).toEqual([503, "hook on b"]);
+    expect(a.seen).toEqual([]);
+    expect(await proxyRequests()).toEqual([
+      { method: "POST", path: "/api/v1/live/_test/disconnect", upstream: "b" },
+      { method: "POST", path: "/api/v1/live/_test/disconnect", upstream: "b" },
+    ]);
+  });
+
+  test("a started process takes its pins and its turns again", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" })).status).toBe(204);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
+    expect(await answeredBy("/who")).toBe("b");
+
+    expect((await Bun.fetch(`${origin}/_proxy/started/a`, { method: "POST" })).status).toBe(204);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("a");
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "b" })).toBe("b");
+    const turns = [await answeredBy("/who"), await answeredBy("/who")];
+    expect(turns.sort()).toEqual(["a", "b"]);
+  });
+
+  test("a stop or start that names no process is refused 400, and changes nothing", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/b`, { method: "POST" })).status).toBe(204);
+    for (const path of [
+      "/_proxy/stopped/c",
+      "/_proxy/stopped/",
+      "/_proxy/stopped",
+      "/_proxy/stopped/A",
+      "/_proxy/started/c",
+      "/_proxy/started/",
+      "/_proxy/started",
+    ]) {
+      const response = await Bun.fetch(`${origin}${path}`, { method: "POST" });
+      expect(response.status, path).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: expect.stringContaining('the processes are "a" and "b"'),
+      });
+    }
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "b" })).toBe("a");
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("a");
+  });
+
+  test("/_proxy/reset leaves a stopped process stopped", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" })).status).toBe(204);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
+    expect((await Bun.fetch(`${origin}/_proxy/reset`, { method: "POST" })).status).toBe(204);
+    expect(await proxyRequests()).toEqual([]);
+    expect(await proxySockets()).toEqual([]);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
+    expect(await answeredBy("/who")).toBe("b");
+    expect(a.seen).toEqual([]);
+  });
 });
 
 describe("DISPATCH_E2E_PROCESSES", () => {

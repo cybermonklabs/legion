@@ -10,7 +10,8 @@
 # does not read: post-check-run.sh's header holds the measurement. A job's own check run is in
 # its run's own suite by construction, so the verdict is a job. What that shape costs is the
 # verdict job's wait for a runner of its own, which it begins only once the last of its needs has
-# ended; docs/solutions/github/join-a-job-to-the-ci-router.md holds every reading of that wait.
+# ended; .github/ci-notes/ci.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
+# measures that wait.
 # The verdict is a job all the same, because one that lands late is right while one filed in
 # another workflow's suite blocks the head until a person re-runs it.
 #
@@ -20,28 +21,17 @@
 # failure, takes the pull request out and rebuilds the groups above it without waiting for the
 # rest of the run.
 #
-# The queue takes a failed entry out only once every group in front of it has ended (measured on
-# 2026-11-22: #4812 left the queue at 07:17:29Z, one second after #4878 in front of it merged,
-# though its early post went up at about 06:39Z). So for a group behind the front, an early post
-# buys one thing: the entry leaves the moment the groups in front of it end, where without it the
-# entry leaves once its own run has ended as well, or when a later job of that run fails once the
-# group is the front, whichever comes first. That wait is the cost of posting nothing here.
-# Measured over the 8 groups that failed from #4983 to 2026-11-23T02:23Z, it was nothing for the
-# 6 whose runs ended before they became the front, and 1.9 and 5.6 minutes for #4999 and #4900,
-# which became the front before their runs ended; this job holding its runner until the group is
-# the front would have cost 17 to 41 minutes of that runner per failing job to buy those minutes.
-# The early post costs the queue far more: the queue counts a group whose ci-ok failed as no
-# longer building, so it builds the next entry at once, on top of the failed one. With one entry
-# that broke every group built on it, that built 41 groups in 28 minutes (06:37Z to 07:05Z) under
-# a limit of five building, every run kept its runners to its end, and the installation's API
-# budget for the hour ran out at 07:21Z. So a group whose base, the merge group's parent commit,
-# is not the tip of the queue's branch posts nothing here: its run's ci-ok job reaches the verdict
-# at the end of the run and holds a failing one until the group is the front (ci-ok-hold.sh, whose
-# header measures the groups a failing verdict concluded behind the front still built), so the
-# group counts as building until the verdict can take it out. That tip is read once, and only on
-# a run this job's result would decide; a read GitHub refuses three times leaves the group
-# treated as the front and the post made, as every other refusal here prefers the failing
-# verdict.
+# The queue takes a failed entry out only once every group in front of it has ended. An early
+# post behind the front marks that group no longer building, so the queue builds another on
+# the failed one and later discards it. A group whose base, the merge group's parent commit,
+# is not the tip of the queue's branch therefore posts nothing here. Its run's ci-ok job
+# reaches the verdict at the end of the run and holds a failing one until the group is the
+# front (ci-ok-hold.sh). The group counts as building until the verdict can remove it.
+# If it becomes the front before its run ends, posting nothing here delays removal until that
+# run ends or a later job fails, whichever comes first.
+# Its tip is read once, only on a run this job's result would decide. A read refused at every
+# helper attempt leaves the group treated as the front and the failing post made. Permanent
+# refusals stop at once, while transient attempts can exhaust the ladder.
 #
 # The post carries the external_id ci-ok-post:<this run's id>, which is the marker
 # ci-ok-reconcile.sh looks for: that step rewrites a ci-ok check run whose external_id carries
@@ -50,21 +40,26 @@
 # each case.
 #
 # So it posts on a merge_group run of the queue's front group and nowhere else, and there only in
-# one of four cases: this job's own result is a failure or a cancellation (`cancelled` is what a
+# one of five cases: this job's own result is a failure or a cancellation (`cancelled` is what a
 # job its own `timeout-minutes` cut off carries, and it decides the group just as a failure does),
 # or `changes` failed or was cancelled (its own time limit cuts it off as `cancelled`), which
-# leaves the jobs it selects unrun and the group untested. On every other run, on a merge-group
+# leaves the jobs it selects unrun and the group untested, or `changes` wrote
+# selector_failed=true, which no run passes (ci-ok.sh). On every other run, on a merge-group
 # run nothing has decided yet, and on one whose group stands behind the front, this script prints
 # what it saw and exits 0: the ci-ok job posts that run's verdict. A pull request needs no early
 # post, since no queue holds it and its run is cancelled by the next push.
 #
-# One failure of those four is no decision at all: a job whose runner was shut down under it
+# One failure of those five is no decision at all: a job whose runner was shut down under it
 # (GitHub reports it `failure`, and its check run carries the runner's "has received a shutdown
 # signal" annotation beside exit code 143) was killed by the platform rather than by the change,
 # so this script posts nothing and the group is left to the rest of the run. runner-shutdown.sh
 # holds that reading, and ci-ok.sh reads such a job as cancelled when the ci-ok job reaches this
 # run's verdict at the end of it. A read GitHub refuses leaves the failure a failure and the
 # post is made, as every other refusal here prefers the failing verdict.
+# A permanent shutdown read returns status 77 plus its exact resource, not a killed-job name.
+# This report resets _RUNNER_SHUTDOWN_REFUSED_ROUTE, stores only that resource, and passes it
+# explicitly to its one ci-ok.sh child. That child suppresses only the matching refused read.
+# Transient failures retain the child's second observation. No successful result is cached.
 #
 # A decided run is read once before the post, so the check's summary names every job's result: the
 # run's jobs route (the latest attempt's, as GitHub lists them), where a job GitHub shows
@@ -111,9 +106,9 @@
 #                      needs both, and every other run reads neither.
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SERVER_URL, as Actions sets them.
 #   CI_OK_WORKFLOW     optional: the router's file, .github/workflows/ci.yaml beside this script
-#                      by default (the copy of the commit the run checked out). CI_OK_SELECTED_BY,
-#                      CI_OK_PULL_REQUEST_ONLY and CI_OK_ALWAYS_RUN are read from it and handed
-#                      to ci-ok.sh, which judges a job by the class its name is in.
+#                      by default (the copy of the commit the run checked out). ci-ok-classes.sh
+#                      reads each job's class off its `if:` there, and the classes are handed to
+#                      ci-ok.sh, which judges a job by the class its name is in.
 #
 # Run from anywhere: JOB=... JOB_STATUS=... CHANGES=... EVENT=... HEAD_SHA=... \
 #   BASE_SHA=... BASE_REF=... .github/scripts/ci-ok-report.sh
@@ -147,20 +142,23 @@ if ! jq -e 'type == "object" and (.result | type == "string")' <<<"$CHANGES" >/d
 fi
 
 # Whether this run's group is the front of the queue: true when the queue's branch is at the
-# group's base, so no group stands in front of it, and when GitHub refuses that read three times,
-# which leaves the post as it was before this read existed. It sets tip for the line that says why
-# nothing went up.
+# group's base, so no group stands in front of it, and when the helper cannot read that tip.
+# It sets tip for the line that says why nothing went up. A refusal preserves the failing post.
 tip=
 front_of_queue() {
   if ! tip=$(gh_read gh api "repos/$GITHUB_REPOSITORY/git/ref/${BASE_REF#refs/}" --jq .object.sha); then
-    echo "::warning::GitHub refused the tip of $BASE_REF three times, so this group may stand behind the front of the queue; the failing ci-ok goes up all the same, as every other refusal here prefers the failing verdict"
+    echo "::warning::GitHub could not read the tip of $BASE_REF at every attempt gh-read.sh made, so this group is treated as the front for its failing verdict."
     return 0
   fi
   [ "$tip" = "$BASE_SHA" ]
 }
+# selector_failed=true is `changes` saying it could not answer which targets the change reaches:
+# it started every job whole and the run cannot pass, so it decides the group as a failed
+# `changes` does.
+selector_failed=$(jq -r '.outputs.selector_failed // ""' <<<"$CHANGES")
 if [ "$EVENT" = merge_group ]; then
-  case "$JOB_STATUS/$(jq -r .result <<<"$CHANGES")" in
-    failure/* | cancelled/* | */failure | */cancelled)
+  case "$JOB_STATUS/$(jq -r .result <<<"$CHANGES")/$selector_failed" in
+    failure/* | cancelled/* | */failure/* | */cancelled/* | */true)
       if ! front_of_queue; then
         echo "$JOB ended $JOB_STATUS (changes ended $(jq -r .result <<<"$CHANGES")) on a merge-group run whose group stands behind the front of the queue: its base $BASE_SHA is not $tip, the tip of $BASE_REF. The queue takes its pull request out only once the groups in front of it have ended, and an early post would let the queue build another group on this one, so nothing is posted from here; the ci-ok job reaches this run's verdict at the end of the run and holds a failing one until the group is the front"
         exit 0
@@ -169,7 +167,7 @@ if [ "$EVENT" = merge_group ]; then
   esac
 fi
 
-# Which of the four cases decided this merge-group run, if any: the two lines below name the job
+# Which of the five cases decided this merge-group run, if any: the two lines below name the job
 # whose result decided it and which case it was, so the posted title and summary both say what
 # decided it. A job's own result is read from JOB_STATUS rather than from the jobs route, which
 # shows this job `in_progress` while this step runs.
@@ -180,11 +178,20 @@ fi
 # reaches this step at all — the steps after the kill are skipped, as the `Apply` step of the
 # job in runner-shutdown.sh's header was — so the case that reaches it is `changes`, whose
 # result the reporting job is handed; both are read the same way all the same.
+# Reset: clear any inherited value and export attribute so only the explicit verdict invocation
+# receives this report's refused route.
+unset _RUNNER_SHUTDOWN_REFUSED_ROUTE
+_RUNNER_SHUTDOWN_REFUSED_ROUTE=
 shutdown_killed() { # shutdown_killed <job>: true when that job's failure was a runner shutdown
-  local kills
-  # A refused read is not a kill: runner_shutdown_kills has warned, and the failure stands.
-  kills=$(runner_shutdown_kills "$1") || return 1
-  [ -n "$kills" ]
+  local kills status
+  # Only successful output is a killed-job list. Status 77 carries private route metadata.
+  if kills=$(runner_shutdown_kills "$1"); then
+    [ -n "$kills" ]
+  else
+    status=$?
+    [ "$status" -ne 77 ] || _RUNNER_SHUTDOWN_REFUSED_ROUTE=$kills
+    return 1
+  fi
 }
 decided_job=$JOB
 decided_by=
@@ -216,6 +223,10 @@ if [ "$EVENT" = merge_group ]; then
         ;;
     esac
   fi
+  if [ -z "$decided_by" ] && [ -z "$shutdown_job" ] && [ "$selector_failed" = true ]; then
+    decided_job=changes
+    decided_by="reporting after changes wrote selector_failed=true: it could not answer which targets this change reaches, so this merge-group run cannot pass, and the verdict goes up from this job rather than from the ci-ok job at the end of the run"
+  fi
 fi
 if [ -n "$shutdown_job" ]; then
   echo "$shutdown_job ended failure on this merge-group run only because its runner was shut down: its check run carries the runner's \"has received a shutdown signal\" annotation and exit code 143, which is the platform killing the job rather than a verdict on the change. Nothing is posted from here, and the ci-ok job posts this run's verdict at the end of the run, where that job reads as cancelled"
@@ -226,15 +237,15 @@ if [ -z "$decided_by" ]; then
   exit 0
 fi
 
-selected_by=$(yq -r '.env.CI_OK_SELECTED_BY // ""' "$workflow")
-pull_request_only=$(yq -r '.env.CI_OK_PULL_REQUEST_ONLY // ""' "$workflow")
-always_run=$(yq -r '.env.CI_OK_ALWAYS_RUN // ""' "$workflow")
-if ! jq -e 'type == "object"' <<<"$selected_by" >/dev/null 2>&1 \
-  || ! jq -e 'type == "array"' <<<"$pull_request_only" >/dev/null 2>&1 \
-  || ! jq -e 'type == "array"' <<<"$always_run" >/dev/null 2>&1; then
-  echo "::error::$workflow's env holds no JSON CI_OK_SELECTED_BY object and CI_OK_PULL_REQUEST_ONLY and CI_OK_ALWAYS_RUN arrays"
+# ci-ok-classes.sh writes its own reason on stderr, which reaches the log above this line.
+if ! classes=$("$script_dir/ci-ok-classes.sh" "$workflow"); then
+  echo "::error::ci-ok-report.sh could not read ci-ok's classes off $workflow"
   exit 1
 fi
+selected_by=$(jq -c .selected_by <<<"$classes")
+pull_request_only=$(jq -c .pull_request_only <<<"$classes")
+merge_group_only=$(jq -c .merge_group_only <<<"$classes")
+always_run=$(jq -c .always_run <<<"$classes")
 
 read -r -d '' program <<'JQ' || true
 def mine($job): [$jobs[] | select(.name == $job or (.name | startswith($job + " / ")))];
@@ -271,7 +282,9 @@ summary=$(mktemp)
 trap 'rm -f "$summary"' EXIT
 status=0
 verdict=$(NEEDS=$needs EVENT=$EVENT SELECTED_BY=$selected_by ALWAYS_RUN=$always_run \
-  PULL_REQUEST_ONLY=$pull_request_only "$script_dir/ci-ok.sh" 2>&1) || status=$?
+  PULL_REQUEST_ONLY=$pull_request_only MERGE_GROUP_ONLY=$merge_group_only \
+  _RUNNER_SHUTDOWN_REFUSED_ROUTE=$_RUNNER_SHUTDOWN_REFUSED_ROUTE \
+  "$script_dir/ci-ok.sh" 2>&1) || status=$?
 echo "$verdict"
 if [ "$status" -eq 0 ]; then
   conclusion=success

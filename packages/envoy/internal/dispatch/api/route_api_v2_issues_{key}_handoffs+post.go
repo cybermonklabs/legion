@@ -20,9 +20,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"%d bytes (413 REQUEST_TOO_LARGE), stored exactly as sent; a phase string that is not such a slug, a body "+
 			"string that is not one JSON object, or no body, is 400 HANDOFF_INPUT, and a phase or a body that is "+
 			"neither a JSON string nor null 400 INVALID_JSON. The record is the phase's next version, from 1; a "+
-			"closed issue is 409 ISSUE_CLOSED. Answers 201 "+
+			"closed issue is 409 ISSUE_CLOSED. A test handoff first waits, as POST /api/v1/issues/{key}/handoffs/{phase} "+
+			"does, until each check states mark of its issue that was due when the handoff began is settled, and stores "+
+			"and answers the issue's check states serial then, check_states_serial, the serial of its newest "+
+			"check.state_changed event before handoff.recorded (0 for none); past %s it is 503 CHECK_STATES_UNSETTLED "+
+			"and records nothing, an answer an Idempotency-Key keeps. Another phase waits for nothing and answers no "+
+			"check_states_serial. Answers 201 "+
 			"and appends handoff.recorded, "+
-			"which never carries the body. 404 ISSUE_NOT_FOUND.", contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax),
+			"which never carries the body. 404 ISSUE_NOT_FOUND.", contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax,
+			checkStatesProduction.fenceWait),
 		Handler:  s.createIssueHandoffV2,
 		Resource: "handoffs", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: createHandoffV2Input{}},
@@ -32,6 +38,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, handoffInputRefusal,
 			{Condition: apicode.HandoffFromCookie, Code: apicode.HandoffForbidden},
+			{Condition: apicode.CheckStatesUnpublished, Code: apicode.CheckStatesUnsettled},
 		},
 	}
 })

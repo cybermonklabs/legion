@@ -147,7 +147,12 @@ What still reads live, each read by id: the handoffs (each `handoff.recorded` ro
 `handoff_id`, read whole through GET /api/v1/handoffs/<id>; a handoff the deployment no
 longer holds is a read that fails, which ends the run), and the document versions (each
 through GET /api/v1/artifacts/<id>/versions/<n>; a version the deployment no longer holds is
-counted in `reads.version_unreadable` and not read).
+counted in `reads.version_unreadable` and not read).  So is a version the route answers as a
+stored file's bytes, with `Content-Disposition: attachment`: a document keeps the versions of
+the file it was before a Markdown upload made it one, and a file's bytes can spell a
+version's JSON, so they are never decoded.  The version after such a version is counted in
+`reads.previous_unreadable`, as it is after one the deployment no longer holds.  Every other
+read refuses such an answer too, and the refusal ends the run.
 
 Three censuses of the same window come with the counts, because the judgement rests on them:
 `event_types_in_window`, every event type the project wrote inside the window with its count,
@@ -173,15 +178,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WINDOW_PATH = os.path.join(HERE, "window.json")
 THREADS = 24
 
-# ---------------------------------------------------------------- the patterns
-
-# A reference to a record Dispatch holds.
 PAT_REF = re.compile(
     r"dispatch://(?:[A-Z][A-Z0-9]*-[0-9]+|[A-Z][A-Z0-9]+)(?:/[A-Za-z0-9._~@/-]*[A-Za-z0-9_~/-])?"
 )
-# A forty-character lower-case hexadecimal commit.
 PAT_SHA = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{40}(?![0-9A-Za-z])")
-# A quoted span attributed to a named author, within one paragraph.
 PAT_QUOTE = re.compile(
     r"[\"\u201c\u201d][^\"\u201c\u201d]*[\"\u201d]"
     r"[\s\S]*?"
@@ -268,7 +268,6 @@ def paragraph_matches(p):
 
 
 def text_matches(text):
-    """The references in body order, and the sets of commits and quotations, of `text`."""
     refs, shas, quotes = [], set(), set()
     for p in PARAGRAPH.split(text):
         r, s, q = paragraph_matches(p)
@@ -282,11 +281,6 @@ def text_matches(text):
 
 
 def new_against(cur, prev, counts):
-    """Count into `counts` each pattern `cur` holds that `prev` does not.
-
-    Returns the new references in body order, whether anything was new, and the number of
-    distinct new references, commits and quotations.
-    """
     seen = set(prev[0])
     refs = [r for r in cur[0] if r not in seen]
     shas = cur[1] - prev[1]
@@ -304,7 +298,6 @@ def new_against(cur, prev, counts):
 
 
 def ask_text(payload):
-    """An ask's own words: its question, then each option's label and description."""
     out = [payload.get("question") or ""]
     for opt in payload.get("options") or []:
         out.append(opt.get("label") or "")
@@ -312,12 +305,19 @@ def ask_text(payload):
     return "\n\n".join(x for x in out if x)
 
 
-# ------------------------------------------------------------------- the fetch
+class StoredFileError(Exception):
+    """A 2xx answer that is a stored file's bytes, `Content-Disposition: attachment`."""
 
 
 def fetch(path, token, base):
+    """The JSON body of GET <path>.  urlopen raises HTTPError on a status that is not a 2xx; a 2xx
+    that is an attachment raises StoredFileError before its body is read."""
     req = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + token})
     with urllib.request.urlopen(req, timeout=120) as r:
+        if r.headers.get_content_disposition() == "attachment":
+            raise StoredFileError(
+                "GET %s answered a stored file's bytes (Content-Disposition: attachment), not JSON" % path
+            )
         return json.load(r)
 
 
@@ -330,8 +330,6 @@ def main():
     def in_window(row):
         return t_from <= row["created_at"] < t_to
 
-    # ---- one pass over the whole feed, ascending by id
-    # each author map holds (kind, id), over rows written before `to`
     rec_author = {}
     art_author = {}
     issue_author = {}
@@ -448,7 +446,6 @@ def main():
         if len(page) < 1000:
             break
 
-    # a uuid prefix of eight characters or more resolves when it is unique
     by_prefix = {}
     for rid in rec_author:
         by_prefix.setdefault(rid[:8], []).append(rid)
@@ -469,13 +466,11 @@ def main():
         return key, issue_author.get(key)
 
     def instance(rec, refs):
-        """One instance of `rec`, citing the first of `refs` by position that names an issue."""
         cited_key, cited_author = (None, None)
         for ref in refs:
             cited_key, cited_author = author_of(ref)
             if cited_key:
                 break
-        # an author is (kind, id), or None when the feed names none
         author_kind, author_id = cited_author or (None, None)
         return {
             "issue_key": rec["issue_key"],
@@ -486,7 +481,6 @@ def main():
             "cited_author_id": author_id,
         }
 
-    # ---- the trees, by walking child_of to the root as it stood at the window's end
     roots = {}
     visited = set()
 
@@ -503,7 +497,6 @@ def main():
         return key
 
     def cited_author_of(inst):
-        """Who cites whose record: the actor beside the cited record's author, whatever the tree."""
         actor, cited = inst["actor_kind"], inst["cited_author"]
         if actor == "session" and cited == "session":
             if not (inst["actor_id"] and inst["cited_author_id"]):
@@ -520,7 +513,6 @@ def main():
         return "other"
 
     def classify(insts):
-        """The classes of `insts`, in a fixed order, and who cites whose record beside them."""
         for inst in insts:
             for key in (inst["issue_key"], inst["cited_key"]):
                 if key and key not in roots:
@@ -540,7 +532,6 @@ def main():
             if inst["cited_author"] is None:
                 classes["cited_author_unknown"] += 1
                 continue
-            # by_cited_author reads every instance that reaches the classes, before their order
             cited_by[cited_author_of(inst)] += 1
             if actor_is_person != cited_is_person:
                 classes["between_an_agent_and_a_person"] += 1
@@ -583,7 +574,6 @@ def main():
             },
         }
 
-    # ---- comments and messages
     instances = []
     by_pattern = Counter()
     for row in rows:
@@ -593,7 +583,6 @@ def main():
     comments_and_messages = section(len(rows), instances, by_pattern)
     issues_resolved = len(visited)
 
-    # ---- the handoffs: every handoff.recorded row of the window, read whole
     def handoff_body(handoff):
         # Its text is handoff_text's, below.  A read that fails ends the run, naming the
         # handoff and its row, so no handoff of the window leaves the denominator.
@@ -604,7 +593,6 @@ def main():
             raise RuntimeError("the read of handoff %s, of event %s, failed: %s" % (hid, event_id, err)) from err
         return handoff_text(body)
 
-    # each handoff in feed order, its text read beside its row's issue and actor
     hand = Counter()
     hand_insts = []
     with ThreadPoolExecutor(THREADS) as pool:
@@ -614,7 +602,6 @@ def main():
                 hand_insts.append(instance({"issue_key": issue_key, "actor_kind": actor_kind, "actor_id": actor_id}, refs))
     handoffs_out = section(len(handoffs), hand_insts, hand)
 
-    # ---- the other written acts, each type with its own denominator
     extra_out = {}
     all_insts = list(instances)
     all_pat = Counter(by_pattern)
@@ -638,14 +625,14 @@ def main():
     all_out = section(len(rows) + sum(len(v) for v in extra.values()), all_insts, all_pat)
     all_out["types"] = ["comment.created", "message.created"] + list(extra)
 
-    # ---- the documents: each version against the one before it
     def version_matches(key):
-        """The matches of one document version; None when the deployment does not hold it."""
         aid, number = key
         path = "/api/v1/artifacts/%s/versions/%d" % (aid, number)
         for attempt in range(3):
             try:
                 return text_matches(fetch(path, token, base).get("markdown") or "")
+            except StoredFileError:
+                return None
             except urllib.error.HTTPError as err:
                 if err.code == 404:
                     return None
@@ -667,7 +654,6 @@ def main():
     # in order by document and number, so each version comes right after the one before it
     tasks = sorted(need, key=lambda k: (k[0] or "", k[1] or 0))
 
-    # each line: pattern counts, instances, distinct new items, read outcomes
     doc_line = {name: (Counter(), [], Counter(), Counter()) for name in ("version", "first")}
     prev_key = prev = None
     CHUNK = 2000
@@ -763,7 +749,6 @@ def main():
 
 
 def strings_in(value, out):
-    """Append to `out` every string `value` holds, in order, however deep it stands."""
     if isinstance(value, str):
         out.append(value)
     elif isinstance(value, dict):

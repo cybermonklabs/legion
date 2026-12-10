@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -67,15 +68,16 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 //
 // The delivery configuration a route runs a kept-lane drain on: a config over d's stores with
 // the dedupe cache and the attempt cache the drain judges a forward against (beforeForward),
-// startRoleForward(client) as the forward, a logger, a delivered counter, the drain's
+// startRoleForward over d's client on the real clock as the forward, a logger, a delivered counter, the drain's
 // kept-expired, dead-letter and undecodable counters, the dead letter's publish as main.go sets
 // it (client.PublishStoredAs), the guards two drains of one role take (roleKeepGuards) and the
 // listener's clock, time.Now as main.go sets it. POST /v1/roles/set hands this config to the
-// handovers it starts (runKeptRoleDrain) - a granted claim's, and one for each role of a claimant
-// it read not live before its refresh - and so does POST /v1/interests/subscribe for a
-// registration that makes its session live again while its row or the role claim copy names a
-// role for it, so a test that claims a role through the one route, or registers a role lane or a
-// session that holds a claim through the other, needs it.
+// handovers it starts - a granted claim's, for the role it took (runTakenRoleDrain), and one for
+// each other role of a claimant it read not live before its refresh (runKeptRoleDrain) - and so
+// does POST /v1/interests/subscribe for a registration that makes its session live again while
+// its row or the role claim copy names a role for it (runKeptRoleDrain), so a test that claims a
+// role through the one route, or registers a role lane or a session that holds a claim through
+// the other, needs it.
 //
 // Neither route needs anything of the live window here: each reads that window from d's own
 // session registry, the claim route when it weighs a standing claim's renewal (roleSetHandler,
@@ -96,7 +98,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	})
 	d.delivery = &listenerDeliveryHandlerConfig{
 		client:              d.client,
-		forwardRole:         startRoleForward(d.client),
+		forwardRole:         startRoleForward(d.client, clock.Real()),
 		registry:            d.registry,
 		sessions:            d.sessions,
 		dedupeCache:         cache,
@@ -108,8 +110,9 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		roleKeptUndecodable: metrics.New().NewCounter("test_role_kept_undecodable", "test"),
 		publishDeadLetter:   d.client.PublishStoredAs,
 		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
-		keepPublish:         d.client.PublishStoredAck,
+		keepPublish:         d.client.PublishStoredAckKeptFor,
 		roleKeepDrains:      newRoleKeepGuards(),
+		followedWakes:       &followedWakeMemo{},
 		now:                 time.Now,
 		// Whether the rig's NATS user holds the session consumers' calls, asked of the server at
 		// each call: the rig opens no session delivery, whose answer main.go wires.
@@ -158,10 +161,10 @@ func startStandIn(t *testing.T, uri, sessionID string) <-chan contracts.Envelope
 // gives it role.
 func claimRoleFor(t *testing.T, registry *store.Registry, sessions *session.SessionRegistry, sessionID, role string, capabilities []string) {
 	t.Helper()
-	if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}); err != nil {
+	if err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	if _, err := registry.SetRole(sessionID, "test-machine", role, false); err != nil {
+	if _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 	}
 }
@@ -294,7 +297,7 @@ func exceptionProbe(t *testing.T, client *bus.Client) *natsgo.Subscription {
 		t.Fatalf("subscribe to the exception lanes: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the exception probe: %v", err)
 	}
 	return probe

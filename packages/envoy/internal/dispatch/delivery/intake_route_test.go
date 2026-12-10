@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
@@ -48,12 +48,7 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 	})
 	client := fake.newTestClient()
 
-	natsURL := testnats.URL(t)
-	natsClient, err := bus.ConnectOwningStream([]string{natsURL})
-	if err != nil {
-		t.Fatalf("connect NATS: %v", err)
-	}
-	t.Cleanup(natsClient.Close)
+	natsClient := intakeTestClient(t)
 
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
 	startIntake(t, intake)
@@ -72,16 +67,13 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, envelopeFields)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, envelopeFields)
 
+	// deliver writes, and records the event's time, before it acknowledges a message, so once both
+	// envelopes are acknowledged what each caused is in place: the count read then holds the
+	// second envelope's upsert as well as the first's.
+	awaitAcknowledged(t, natsClient)
 	var count int
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if err := pool.QueryRow(ctx, "select count(*) from delivery_pull_requests where repo = $1 and number = $2", "acme/widgets", 42).Scan(&count); err != nil {
-			t.Fatalf("count rows: %v", err)
-		}
-		if count > 0 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
+	if err := pool.QueryRow(ctx, "select count(*) from delivery_pull_requests where repo = $1 and number = $2", "acme/widgets", 42).Scan(&count); err != nil {
+		t.Fatalf("count rows: %v", err)
 	}
 	if count != 1 {
 		t.Fatalf("delivery_pull_requests row count for acme/widgets#42 = %d, want exactly 1 (two envelopes for the same merge must dedupe through the shared upsert)", count)
@@ -101,15 +93,10 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 		t.Errorf("pr.Sessions = %v, want [01a1-test-session]", pr.Sessions)
 	}
 
-	// deliver records the event's time only once the handler that stored the row has returned
-	// (intake.go deliver), so the row can be read before the freshness is: wait for it on a
-	// deadline of its own rather than reading it once.
+	// deliver records the event's time once the handler that stored the row has returned
+	// (intake.go deliver), and before it acknowledges, so the acknowledgement waited for above has
+	// it in place.
 	got, err := GetSettings(ctx, pool)
-	freshnessDeadline := time.Now().Add(10 * time.Second)
-	for err == nil && got.LastEventAt == nil && time.Now().Before(freshnessDeadline) {
-		time.Sleep(50 * time.Millisecond)
-		got, err = GetSettings(ctx, pool)
-	}
 	if err != nil || got.LastEventAt == nil {
 		t.Errorf("settings.LastEventAt not recorded after intake processed an event: %+v, %v", got, err)
 	}
@@ -118,9 +105,10 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 
 // TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting: the durable is handed every GitHub
 // notification on the bus (githubIntakeSubject), CI settlements and comments among them. A CI
-// settlement's payload carries arrays (cistore.Summary), which no handler here reads. It and a
-// comment are acknowledged with no ERROR line, no GitHub call and no database write, the freshness
-// row's last_event_at included.
+// settlement's payload carries arrays (cistore.Summary), which no handler here reads; its handler
+// marks the issues holding its pull request (handleChecksEnvelope), and #7 has no row, so it marks
+// none. It and a comment are acknowledged with no ERROR line, no GitHub call and no database
+// write, the freshness row's last_event_at included.
 func TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -357,7 +345,6 @@ func TestIntakeLogsAMalformedEnvelopePayload(t *testing.T) {
 // has no interest in.
 func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T) {
 	t.Parallel()
-	shrinkIntakeFlowControl(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 
@@ -384,7 +371,7 @@ func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T)
 	// Every one acknowledged: the ack floor reaches the last message the stream holds.
 	var info *natsgo.ConsumerInfo
 	var lastSeq uint64
-	waitFor(t, 30*time.Second, func() bool {
+	waitFor(t, func() bool {
 		stream, err := natsClient.JS().StreamInfo(bus.Stream)
 		if err != nil {
 			t.Fatalf("read stream info: %v", err)
@@ -408,12 +395,13 @@ func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T)
 // TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives holds that a settings change reaches
 // the running intake with no rebind and no poll: the durable's filter subject never changes, so a
 // new deploy workflow path takes effect through the settings cache, which a real pglisten.Hub
-// wakes on the write's notification. The cache holds the new path within 2 s of the write. After
-// the change, an envelope for the new path is handled and one for the old path is discarded with
-// no GitHub call. The run it stores carries GitHub's created_at beside run_started_at, which the
+// wakes on the write's notification. The cache holds the new path after the write, and the read
+// that took it followed a wake: every wait of the cache before it had no retry armed. After the
+// change, an envelope for the new path is handled and one for the old path is discarded with no
+// GitHub call. The run it stores carries GitHub's created_at beside run_started_at, which the
 // served run, a re-run, moves past it.
 func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
-	shrinkIntakeFlowControl(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	oldPath, newPath := settings.DeployWorkflowPath, ".github/workflows/release.yml"
@@ -437,35 +425,64 @@ func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 	})
 
 	natsClient := intakeTestClient(t)
-	settingsCache := newSettingsCache(pool, settingsWake(t, pool), tuningFor(t).log)
+	wake := settingsWake(t, pool)
+	// Each block of the settings cache in its wait, with whether the cache held the new path by then.
+	var settingsCache *SettingsCache
+	waits := recordSettingsWaits(t, wake, func() bool {
+		held := settingsCache.Load()
+		return held != nil && held.DeployWorkflowPath == newPath
+	})
+	settingsCache = newSettingsCache(pool, wake, tuningFor(t))
 	runSettingsCache(t, settingsCache)
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), settingsCache, unrenamed())
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
+	// Before the write the cache has made its start's read and the read on the hub's signal after
+	// its LISTEN, and waits with no retry armed and no signal pending: the next wake it takes is
+	// the write's notification.
+	testwait.Until(t, "the settings cache to wait after its first two reads with no retry armed and no wake pending", func() ([]settingsWait[bool], bool) {
+		seen := waits.all()
+		if len(seen) < 2 {
+			return seen, false
+		}
+		last := seen[len(seen)-1]
+		return seen, !last.retrying && last.pending == 0
+	})
 
 	settings.DeployWorkflowPath = newPath
 	if _, err := PutSettings(ctx, pool, settings, model.Actor{Kind: "system", ID: "delivery-test"}); err != nil {
 		t.Fatalf("change the deploy workflow path: %v", err)
 	}
-	waitFor(t, 2*time.Second, func() bool {
+	waitFor(t, func() bool {
 		held := settingsCache.Load()
 		return held != nil && held.DeployWorkflowPath == newPath
 	}, func() string {
-		return fmt.Sprintf("the running intake's settings = %+v two seconds after the write, want deploy workflow path %s", settingsCache.Load(), newPath)
+		return fmt.Sprintf("the running intake's settings = %+v after the write, want deploy workflow path %s", settingsCache.Load(), newPath)
 	})
+	// The cause: no wait of the cache before the read that took the new path had a retry armed,
+	// so the wait that read ended could end only on its wake, which the write's notification
+	// signals; a cache that took a change by its retry timer, or by a poll, fails here.
+	seen := waits.all()
+	for i, wait := range seen {
+		if wait.seen {
+			break
+		}
+		if wait.retrying {
+			t.Fatalf("the settings cache's wait %d of %+v had its retry armed before it took the new path: the change did not come by the write's wake alone", i+1, seen)
+		}
+	}
 
 	const onNewPath, onOldPath = int64(8001), int64(8002)
 	publishWorkflowEnvelope(t, natsClient, "acme", "widgets", newPath, onNewPath)
-	awaitRuns(t, ctx, pool, natsClient, 1, 30*time.Second)
+	awaitRuns(t, ctx, pool, natsClient, 1)
 	publishWorkflowEnvelope(t, natsClient, "acme", "widgets", oldPath, onOldPath)
 
-	// The old-path envelope is acknowledged without being fetched.
-	waitFor(t, 30*time.Second, func() bool {
-		info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		return err == nil && info.NumPending == 0 && info.NumAckPending == 0
-	}, func() string {
-		return fmt.Sprintf("the intake did not acknowledge the old path's envelope\n%s", intakeStateReport(t, natsClient))
-	})
+	// The old-path envelope is acknowledged without being fetched. A publish's ack says the stream
+	// stored it, and the server counts it toward a consumer only once the stream has signalled the
+	// consumer, after that ack, so pending counts of 0 can be read before the consumer has it at
+	// all. So the wait is for the consumer's ack floor to reach the stream's last sequence, which is
+	// that envelope's: the stream is the test's own account's, and nothing is published after it.
+	awaitAcknowledged(t, natsClient)
 	mu.Lock()
 	defer mu.Unlock()
 	if !fetched[onNewPath] {
@@ -480,5 +497,127 @@ func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 	run, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = 'acme/widgets' and run_id = $1`, onNewPath))
 	if err != nil || run.CreatedAt == nil || !run.CreatedAt.Equal(created) || !run.StartedAt.Equal(rerun) {
 		t.Fatalf("stored run = %+v, %v: want created_at %v beside started_at %v", run, err, created, rerun)
+	}
+}
+
+// The merge window's facts as the intake records them (RecordWindowEnvelope), one envelope after
+// another, the rows exactly after each: a review approved at h1, which counts for nothing until a
+// writers-only read answers it, so its row is no writer's; a settlement at h1 that failed ci-ok,
+// cancelled a run and failed a status; the queue's enqueue and dequeue, each of which takes the
+// next queue request and asserts no membership; a push to h2 that read the pull request's stack,
+// a queue move too, since a queue read is still due; that head's settlement; a merge group asked
+// checks of and then destroyed, whose row stays, marked destroyed. A late settlement of h1 does
+// not replace h2's checks, and an envelope of a repository outside the setting writes nothing.
+// Negative control: a queue move that takes no request leaves request=<nil> after the enqueue,
+// and one that takes no new request after a dequeue leaves request=1.
+func TestTheIntakeRecordsWindowFacts(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "h1", HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
+		t.Fatalf("seed the head row of #7: %v", err)
+	}
+	steps := []struct {
+		name    string
+		payload map[string]any
+		want    string
+	}{
+		{"a review approved at h1",
+			map[string]any{"kind": "review", "action": "submitted", "author": "alice", "review_id": "12", "state": "approved", "commit_id": "h1", "head_sha": "h1", "submitted_at": "2026-01-01T00:00:00Z"},
+			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[] checks= stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
+		{"a settlement at h1",
+			map[string]any{"kind": "checks", "sha": "h1", "failed": map[string]any{"checks": []string{"ci-ok"}}, "cancelled": map[string]any{"checks": []string{"lint"}}, "statuses": []any{map[string]any{"context": "legacy", "state": "error"}, map[string]any{"context": "fine", "state": "success"}}},
+			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
+		{"an enqueue",
+			map[string]any{"kind": "pr", "action": "enqueued", "head_sha": "h1", "base_ref": "main", "draft": "false"},
+			"facts head=h1 draft=false queued=false request=1 failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
+		{"a dequeue",
+			map[string]any{"kind": "pr", "action": "dequeued", "head_sha": "h1", "base_ref": "main", "draft": "false"},
+			"facts head=h1 draft=false queued=false request=2 failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
+		{"a push to h2 that read the stack",
+			map[string]any{"kind": "pr", "action": "synchronize", "head_sha": "h2", "base_ref": "feature-base", "draft": "false", "stack_read": "true", "stack_number": "3", "stack_base_ref": "main"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks= stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
+		{"the settlement of h2",
+			map[string]any{"kind": "checks", "sha": "h2"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
+		{"a late settlement of h1",
+			map[string]any{"kind": "checks", "sha": "h1", "generation": 2, "failed": map[string]any{"checks": []string{"older-head-check"}}},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
+		{"a merge group asked checks of",
+			map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": "group", "head_ref": "gh-readonly-queue/main/pr-7", "base_sha": "base"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base\nreview alice 12 APPROVED h1"},
+		{"the merge group destroyed",
+			map[string]any{"kind": "merge_group", "action": "destroyed", "head_sha": "group"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base destroyed\nreview alice 12 APPROVED h1"},
+	}
+	for _, step := range steps {
+		step.payload["repo"], step.payload["number"] = "acme/widgets", "7"
+		payload, err := json.Marshal(step.payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wrote, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, string(payload)); err != nil || !wrote {
+			t.Fatalf("%s: wrote %t, %v; want a write", step.name, wrote, err)
+		}
+		if got := windowRows(t, ctx, pool); got != step.want {
+			t.Fatalf("the window's rows after %s:\n%s\nwant\n%s", step.name, got, step.want)
+		}
+	}
+	before := windowRows(t, ctx, pool)
+	if wrote, err := RecordWindowEnvelope(ctx, pool, []string{"other/repo"}, `{"kind":"pr","action":"enqueued","repo":"acme/widgets","number":"7","head_sha":"h3"}`); err != nil || wrote {
+		t.Fatalf("an envelope of a repository outside the setting: wrote %t, %v; want nothing written", wrote, err)
+	}
+	if after := windowRows(t, ctx, pool); after != before {
+		t.Fatalf("an envelope of a repository outside the setting changed the rows:\n%s\nwant\n%s", after, before)
+	}
+}
+
+// The intake hands the merge window a review, a settlement and a merge group of its repositories,
+// and answers each not handled: none is a delivery fact, so none moves the event freshness. With
+// no window repositories it records none of them.
+func TestTheRouteRecordsWindowFacts(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	for _, repos := range [][]string{nil, {"acme/widgets"}} {
+		in := &Intake{pool: pool, attributor: unrenamed(), windowRepos: repos}
+		for _, payload := range []string{
+			`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"h1","author":"alice","review_id":"12","state":"approved","commit_id":"h1","submitted_at":"2026-01-01T00:00:00Z"}`,
+			`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","failed":{"checks":["ci-ok"]}}`,
+			`{"kind":"merge_group","action":"checks_requested","repo":"acme/widgets","head_sha":"group","head_ref":"queue","base_sha":"base"}`,
+		} {
+			if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: payload}); err != nil || handled {
+				t.Fatalf("route(%s) with window repositories %v = %t, %v; want not handled and no error", payload, repos, handled, err)
+			}
+		}
+		want := ""
+		if repos != nil {
+			want = "facts head=h1 draft=<nil> queued=false request=<nil> failed=[ci-ok] checks=h1 stack=/:<nil>/<nil> unread=[state]\ngroup group queue base\nreview alice 12 APPROVED h1"
+		}
+		if got := windowRows(t, ctx, pool); got != want {
+			t.Fatalf("the window's rows with window repositories %v:\n%s\nwant\n%s", repos, got, want)
+		}
+	}
+}
+
+// A window write that fails changes neither of route's answers: it is logged, so a delivery
+// handler's own write, and the event freshness deliver records for it, stand, and the window's
+// reconcile repairs the facts. A review whose payload names no review id is answered not handled
+// with no error, and the intake's log names the window's failed write, the review and the error.
+// Negative control: a route that returned the error, or dropped it, fails one of the two checks.
+func TestAFailedWindowWriteIsLoggedNotReturned(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	logs := captureIntakeLogs(t)
+	in := &Intake{pool: pool, attributor: unrenamed(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice"}`}); err != nil || handled {
+		t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and no error", handled, err)
+	}
+	var logged []map[string]any
+	for _, record := range logs() {
+		if record["msg"] == "dispatch delivery: record the merge window's facts; the window's reconcile repairs them" {
+			logged = append(logged, record)
+		}
+	}
+	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["kind"] != "review" || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
+		t.Fatalf("the intake logged %v of the window's failed write, want one error naming the review and its missing review id", logged)
 	}
 }

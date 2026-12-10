@@ -45,6 +45,7 @@ func (s *toldMarks) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventI
 // it, however many passes run. The hold itself, which the reviewer's pass enters, is workflow's
 // TestAChildNeverReleasedHoldsAParentBeforeItsRetro.
 func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	spSeedParent(t, pool, spParent, phase.Held, false, func(issue *record.Issue) {
@@ -60,11 +61,13 @@ func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *
 	want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: spParent + " passed its last step, and Legion holds it before its retro " +
 		"while these Dispatch children of it are open: " + spChild + " (backlog). " +
 		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
+		"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+		"once it has the legion label, and its own architect or a person moves it. " +
 		"A child that runs as a tree of its own is moved by its own architect or a person. " +
-		"Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow, " +
-		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open. " +
-		"Legion then starts the retro, unless it holds the task before its retro still, while a fix of the task runs or " +
-		"until each check a CI job runs passes at the task's head. " +
+		"Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
+		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
+		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open. Legion then starts that work, " +
+		"unless it still holds the task while a fix runs or until each check a CI job runs passes at the task's head. " +
 		record.StatusNotTakenYet + " " + record.EndChildRule}}
 	if got := gateNotices(t, pool, spParent, "retro-held"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the retro-held notices after two passes = %+v, want %+v", got, want)
@@ -87,6 +90,7 @@ func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *
 // the facts, and the pass after it reads the parent again, tells nothing new, since the same hold
 // holds it, and leaves it held. Once Dispatch closes both, the pass starts the retro.
 func TestAPassReadsAHeldParentOnlyWhenItsFactsChange(t *testing.T) {
+	t.Parallel()
 	const secondChild = "LEGION-302"
 	pool := migratedPool(t)
 	marks := &toldMarks{Store: record.NewStore()}
@@ -134,6 +138,7 @@ func TestAPassReadsAHeldParentOnlyWhenItsFactsChange(t *testing.T) {
 // that runs once a later pass has begun, as the commit watcher runs one late after a lost commit
 // reply, writes nothing (rememberHeldRetro): it would put an older read over the later pass's.
 func TestTheHeldRetroMemoryHoldsOnlyHeldParentsAndNoLateRead(t *testing.T) {
+	t.Parallel()
 	const kept, released, late = "LEGION-310", "LEGION-311", "LEGION-312"
 	pool := migratedPool(t)
 	admission := quiet(t, 2)

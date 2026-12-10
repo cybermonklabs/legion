@@ -1,6 +1,6 @@
 // priority_expected_test.go drives the precondition of PATCH /api/v1/priorities/{id}
 // (priorities.go, patchPriorityInput.Expected) against the database store/storetest's Open
-// clones from this package's migrated template, through the handler the neighbouring tests drive
+// clones from the server's migrated template, through the handler the neighbouring tests drive
 // (newTestHandlerWithStore, dispatchRequest).
 //
 // What it reads is the write a reader's edit makes as they type: its title or description,
@@ -14,17 +14,19 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
-	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestPriorityPatchExpected(t *testing.T) {
@@ -349,7 +351,7 @@ func TestPriorityPatchExpected(t *testing.T) {
 		logins := []string{"alice", "bob"}
 		responses := make([]*httptest.ResponseRecorder, len(titles))
 		var writes sync.WaitGroup
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			release()
 			writes.Wait()
 		})
@@ -361,24 +363,13 @@ func TestPriorityPatchExpected(t *testing.T) {
 		}
 		// Each write is waiting when the backend running it waits on a lock with a statement
 		// of the priority's row in hand, whichever of the row's statements that is.
-		deadline := time.Now().Add(20 * time.Second)
-		for {
-			var waiting int
-			if err := database.Pool.QueryRow(ctx, `
-				select count(*) from pg_stat_activity
-				where datname = current_database() and pid <> pg_backend_pid()
-					and `+lockwaittest.Waiting+` and query like '%priority_nodes%'
-			`).Scan(&waiting); err != nil {
+		testwait.Until(t, fmt.Sprintf("the %d writes to wait on the priority's row (the count of backends waiting on a lock with a statement of priority_nodes)", len(titles)), func() (int, bool) {
+			waiting, err := storetest.CountLockWaits(ctx, database, "%priority_nodes%")
+			if err != nil {
 				t.Fatalf("read the writes waiting on the row: %v", err)
 			}
-			if waiting == len(titles) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%d of the %d writes wait on the priority's row 20s on", waiting, len(titles))
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+			return waiting, waiting == len(titles)
+		})
 		release()
 		writes.Wait()
 

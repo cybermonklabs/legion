@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -38,7 +38,7 @@ func countLeaderReads(t *testing.T, d *listenerDeps) *atomic.Int64 {
 		return bus.NewKeyValue(leaderReadCount{KeyValue: old.Legacy(), leader: old, reads: reads}, old.WatchHandle(), old.Streams())
 	}
 	swapRegistryRoleHandle(t, d.registry, counted)
-	swapSessionHandle(t, d.sessions, counted)
+	swapSessionHandle(t, d.consumers, d.sessions, counted)
 	return reads
 }
 
@@ -81,10 +81,10 @@ func TestAPlainRolePublishWithNoLiveHolderMakesNoLeaderRead(t *testing.T) {
 	}{
 		{"a plain role nobody claims", "plain-reads-unclaimed", false, false},
 		{"a plain role whose holder has no record", "plain-reads-lapsed", true, false},
-		{"a Legion role of a project with no answering record, nobody claiming it", legionagents.RoleToken("quiet", "INFRA-214", "reviewer"), false, false},
-		{"a Legion role of a project with no answering record, its holder with no record", legionagents.RoleToken("quiet", "INFRA-215", "reviewer"), true, false},
-		{"control: a Legion role nobody claims", legionagents.RoleToken("infra", "INFRA-211", "reviewer"), false, true},
-		{"control: a Legion role whose holder has no record", legionagents.RoleToken("infra", "INFRA-212", "reviewer"), true, true},
+		{"a Legion role of a project with no answering record, nobody claiming it", legionclaim.RoleToken("quiet", "INFRA-214", "reviewer"), false, false},
+		{"a Legion role of a project with no answering record, its holder with no record", legionclaim.RoleToken("quiet", "INFRA-215", "reviewer"), true, false},
+		{"control: a Legion role nobody claims", legionclaim.RoleToken("infra", "INFRA-211", "reviewer"), false, true},
+		{"control: a Legion role whose holder has no record", legionclaim.RoleToken("infra", "INFRA-212", "reviewer"), true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, _ := keptRoleDeps(t)
