@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "credential_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "event": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "event",
+    "at",
+    "credential_id"
+  ],
+  "type": "object"
+}

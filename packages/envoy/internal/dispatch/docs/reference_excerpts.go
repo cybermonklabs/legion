@@ -146,7 +146,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 // indexDocument indexes one document version, written at versionAt, in its writer's transaction,
 // which holds the document owner's lock, from the render the version's markdown came from:
 // indexRenderedVersion with rendered's blocks. The blocks are rendered.offsets; GET …/blocks lists
-// one block per offset of the same renderer (renderedBlocks), so both list one set of blocks. A
+// one block per offset of the same renderer (assembleRenderedBlocks), so both list one set of blocks. A
 // version with no rendering - an upload whose replacement changed nothing, which writes no tree,
 // or one whose blocks the write deferred (deferBlockIndexBlocks) - is indexUnrenderedVersion,
 // which indexes no blocks: migration 0122's trigger left the document owed when the version's row
@@ -180,7 +180,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 
 // offsetBlocks is the blocks a render's offsets name, as the block index takes them, each with the
 // attributes its render found: a typed block that reached the index with none would read as one
-// that declares none, where GET …/blocks (renderedBlocks) answers the same block with them.
+// that declares none, where GET …/blocks (assembleRenderedBlocks) answers the same block with them.
 func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 	blocks := make([]model.ArtifactBlock, len(offsets))
 	for index, offset := range offsets {
@@ -268,7 +268,7 @@ func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []mode
 	read, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		logTo(logger).Warn("dispatch: a document version's block pointers and typed nodes are not indexed: its markdown does not read back",
-			"artifact", artifactID, "error", err)
+			"artifact", artifactID, "error", LoggedError(err))
 		return nil
 	}
 	return read
@@ -377,7 +377,7 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 // write queues records the version. That window is short and of the same class as a rollback's
 // (refs.StoredExcerpts). Once no process of that build can serve, the gate reads false on every
 // write and the release after this one can delete it with ClearExcerpts' call.
-func fleetOwesExcerptsByRow(ctx context.Context, db processes.Querier) (bool, error) {
+func fleetOwesExcerptsByRow(ctx context.Context, db store.Queryer) (bool, error) {
 	return processes.ExcerptsOwedByRow(ctx, db)
 }
 
@@ -889,15 +889,15 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			return documents, false, ctx.Err()
 		case errors.Is(err, ErrDocNewerContent):
 			s.log().Warn("dispatch: reference excerpt reconciliation deferred a document holding an element this build cannot read; its mentions stay owed for a build that reads it",
-				"artifact", document.FromID, "version", document.Version, "error", err)
+				"artifact", document.FromID, "version", document.Version, "error", LoggedError(err))
 			deferDocument(document)
 			continue
 		case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 			s.log().Warn("dispatch: reference excerpt reconciliation cannot read the document; its mentions keep the document's name",
-				"artifact", document.FromID, "error", err)
+				"artifact", document.FromID, "error", LoggedError(err))
 		case err != nil:
 			s.log().Error("dispatch: reference excerpt reconciliation deferred a document it could not read",
-				"artifact", document.FromID, "error", err)
+				"artifact", document.FromID, "error", LoggedError(err))
 			deferDocument(document)
 			continue
 		default:

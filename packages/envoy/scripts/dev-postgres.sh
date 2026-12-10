@@ -5,7 +5,7 @@
 # absent, started when stopped, and reused where it preloads both pg_stat_statements and
 # pg_textsearch. Prints the DATABASE_URL it serves.
 #
-# The pinned image is pgvector on PostgreSQL 18 with pg_textsearch 1.3.1 preloaded
+# The pinned image is pgvector on PostgreSQL 18 with pg_textsearch 1.5.1 preloaded
 # (.github/ci-images.yaml's pgvector-textsearch row). Dispatch's migrations create `vector` from
 # pgvector and `btree_gin` from PostgreSQL's contrib extensions. A
 # `dispatch-pg` running any other image (an older version of this script created it from
@@ -19,7 +19,7 @@
 set -euo pipefail
 
 container="dispatch-pg"
-image="ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2"
+image="ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037"
 # Two CPUs and 2 GiB, as every container on a shared devbox carries limits; a dev database's
 # working set fits, and its data stays on the volume, outside that memory.
 run_flags=(-d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432)
@@ -84,7 +84,7 @@ if [ "$container_image_id" = "$pinned_image_id" ]; then
   reason="$container runs the pinned $image, but its server does not preload both pg_stat_statements and pg_textsearch (shared_preload_libraries is '$preload'). The priorities read's bound test needs pg_stat_statements, and Dispatch needs pg_textsearch. The server loads these libraries at startup from the arguments passed at container creation, so $container must be created again."
 else
   container_image="$(docker container inspect -f '{{.Config.Image}}' "$container")"
-  reason="$container runs $container_image (image $container_image_id), not the pinned $image, which is pgvector on PostgreSQL 18 with pg_textsearch 1.3.1 preloaded."
+  reason="$container runs $container_image (image $container_image_id), not the pinned $image, which is pgvector on PostgreSQL 18 with pg_textsearch 1.5.1 preloaded."
 fi
 
 backup="$container-$(printf '%s' "${container_image_id#sha256:}" | cut -c1-12)"

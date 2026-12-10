@@ -727,10 +727,10 @@ func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 	// Open a retro after the close on the issue's run, naming the implementer's claim as its agent.
 	started := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.MarkRunStarted(ctx, tx, issue.Key, 1, issue.Tree, started.Add(-24*time.Hour)); err != nil {
+		if err := records.MarkRunStarted(ctx, tx, issue.Key, 1, issue.Tree, started.Add(-24*time.Hour), true); err != nil {
 			return err
 		}
-		if err := records.MarkRetroStarted(ctx, tx, issue.Key, 1, issue.Tree, started); err != nil {
+		if err := records.MarkRetroStarted(ctx, tx, issue.Key, 1, started); err != nil {
 			return err
 		}
 		return records.OpenRetroAfterClose(ctx, tx, issue.Key, 1, issue.Tree, started, started.Add(time.Hour), retroToken, 0)

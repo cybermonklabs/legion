@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -129,6 +130,11 @@ type bootConfig struct {
 	// CIReconcileAtStart makes the CI reconcile loop tick at startup instead of waiting one
 	// interval. Only DISPATCH_TEST_CI_RECONCILE_AT_START=1, under the test hooks, sets it.
 	CIReconcileAtStart bool
+	// CIReconcilePassDeadline replaces each pass's interval bound with a test's give-up moment
+	// (cireconcile.Reconciler.PassDeadline). Its zero value keeps the interval bound.
+	// Only DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, under the test hooks, sets it.
+	// The loop's period stays CIReconcileInterval, even when a test allows a longer pass.
+	CIReconcilePassDeadline clock.Deadline
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
 	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
@@ -228,6 +234,11 @@ type bootConfig struct {
 	// its jittered first tick; only DISPATCH_TEST_RECONCILE_AT_START=1, under the test hooks, sets
 	// it.
 	ReconcileAtStart bool
+	// PoolBudget is how many connections this process may open to Postgres in all, which its pools
+	// scale to (store.OpenWithin), zero for production's sizes; only DISPATCH_TEST_POOL_BUDGET,
+	// under the test hooks, sets it, which cmd/dispatch's test harness sets
+	// (startDispatchProcessWith).
+	PoolBudget int
 	// HoldDecisionsStep keeps the server from running any phase of the decisions step
 	// (docs.DecisionStep), at boot or on its tick, so a test driver's command entry point makes the
 	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.

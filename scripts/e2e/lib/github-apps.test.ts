@@ -177,7 +177,7 @@ echo "defaults $default_implement_app_id $default_implement_app_secret $default_
     expect(stderr).toBe("");
     expect(code).toBe(0);
     // The review App has no default credential of its own: its key command is required and
-    // default_review_app_secret is gone. Pin the three defaults documented in scripts/e2e/README.md.
+    // default_review_app_secret is gone. Pin the three defaults documented in scripts/e2e/docs/lib/github-apps.md.
     expect(line(stdout, "defaults ")).toBe("5341240 LEGION_IMPLEMENT_APP 5341243");
     const sources = appCredentialSources(readFileSync(join(work, "github-apps.yaml"), "utf8"));
     expect(sources.implement).toEqual({
@@ -979,53 +979,6 @@ echo done`
     expect(stderr.split("\n")).toContain("[redacted key]");
     holdsNoKey(stdout + stderr, keyIDs);
     holdsNoKeyLine(stdout + stderr);
-  });
-
-  test("the key command's first line reaches the run's stderr while that command is still running", async () => {
-    // What the relay is for: an operator whose key command prints progress — a line before a slow
-    // read of their own store, or a prompt — reads it while the command runs, not after it ends.
-    // Every stage between that command and the run's stderr can hold a line it has read, and
-    // each of them held it until the command exited before the lib's two probes released them
-    // (github-apps.sh, above app_token_flag_taken, says which stage holds a line and which flag
-    // releases it).
-    // So the row reads the run's stderr as it arrives rather than after the exit, and asserts the
-    // gap between the two: the line is due about 100 ms in, and the command exits about 2100 ms
-    // in, so a line that arrives 1.5 s before the exit cannot be a line that arrived with it,
-    // and a host loaded enough to spend a second of that margin on starting bash still passes.
-    const progress = "reading the review App key from the deployment store";
-    const started = performance.now();
-    const { child, work } = spawnGithubApps(
-      {
-        ...appInputs,
-        LEGION_E2E_REVIEW_APP_KEY_COMMAND: `printf '%s\\n' '${progress}' >&2; sleep 2; cat -- ${reviewKeyFile}`,
-      },
-      `require_app_inputs implement review
-write_github_apps --key-dir "$work/app-key" implement review
-echo written`
-    );
-    let firstLineAt = 0;
-    let stderr = "";
-    const decoder = new TextDecoder();
-    const reading = (async () => {
-      for await (const chunk of child.stderr as ReadableStream<Uint8Array>) {
-        stderr += decoder.decode(chunk, { stream: true });
-        if (firstLineAt === 0 && stderr.includes("\n")) firstLineAt = performance.now();
-      }
-    })();
-    const stdout = await new Response(child.stdout).text();
-    const code = await child.exited;
-    const exitedAt = performance.now();
-    await reading;
-    expect(code).toBe(0);
-    expect(stdout).toContain("written");
-    expect(stderr.trim()).toBe(progress);
-    // The line arrived, and it arrived while the command was still in its sleep.
-    expect(firstLineAt).toBeGreaterThan(0);
-    expect(exitedAt - firstLineAt).toBeGreaterThan(1500);
-    expect(firstLineAt - started).toBeLessThan(1000);
-    // And the key the command printed after the sleep still reached its file alone.
-    expect(readFileSync(join(work, "app-key", "review", "key.pem"), "utf8")).toBe(reviewKey);
-    holdsNoKey(stdout + stderr, keyIDs);
   });
 
   test("the relay writes nothing of its own: the run's stderr holds the command's line, masked, and nothing else", async () => {

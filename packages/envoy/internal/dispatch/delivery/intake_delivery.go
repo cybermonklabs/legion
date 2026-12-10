@@ -106,7 +106,7 @@ type intakeMessage struct {
 }
 
 // subscribe subscribes the intake's handling to its durable's push deliveries at deliverSubject
-// (subscribeDurable), for a caller that creates the durable with it right after (takeOver). The
+// (subscribeDurable), for a caller that makes the durable deliver to it right after (takeOver). The
 // subscription's callback only routes each message (receive); its handler runs on the goroutine of
 // the message's key (keyedRunner) and acknowledges it there. StopDelivering stops the subscription
 // this made last, so a caller subscribing again stops the one before first. The owner's callback
@@ -170,8 +170,8 @@ func (d *intakeDelivery) settledBeforeRelease() bool {
 // deliverSubject, acknowledging by hand. Bind with DeliverSubject and SkipConsumerLookup
 // subscribes without looking the durable up, so the durable need not exist yet: nats.go sends
 // the SUB and creates nothing (js.go, the SkipConsumerLookup branch of subscribe with Bind). It
-// is for a caller that creates the durable with that deliver subject right after, under its
-// consumer lease (takeOver).
+// is for a caller that makes the durable deliver at that subject right after, creating it or
+// moving it there, under its consumer lease (takeOver).
 func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverSubject string, deliver natsgo.MsgHandler) (*natsgo.Subscription, error) {
 	options := []natsgo.SubOpt{
 		natsgo.Bind(bus.Stream, wanted.Durable),
@@ -493,7 +493,7 @@ func (d *intakeDelivery) giveBack(msg *natsgo.Msg) {
 //
 //   - Withheld once the hold's loss deadline has passed (holdCovers). Every hand-back is a publish
 //     at the message's reply subject, which names the durable rather than the consumer the message
-//     was fetched on. A take-over deletes the durable and creates it again under the same name
+//     was fetched on. A take-over creates the durable again under the same name, or keeps it
 //     (heldDurable.takeOver), so a hand-back published after the lapse lands on the new holder's
 //     consumer, where it moves that message's pending entry and has the new holder delivered it a
 //     second time -- two processes fetching one pull request or run at once, which is what the hold
@@ -516,10 +516,10 @@ func (d *intakeDelivery) giveBack(msg *natsgo.Msg) {
 // waits for the handlers that make it and for its own hand-backs: a write to a slow socket can take
 // nats.go's connection lock between the read and the publish. One NATS has not taken by then is
 // published later, and the hold is released only once every hand-back has reached the server,
-// renewing until then, so none reaches a durable a standby recreated (heldDurable.stop).
+// renewing until then, so none reaches a durable a standby took over (heldDurable.stop).
 //
 // A message withheld is not lost: it was never acknowledged, so it stays outstanding, and the
-// take-over's recreate at the durable's ack floor hands it to the new holder once, or the durable
+// next take-over hands it to the new holder once (heldDurable.takeOver), or the durable
 // redelivers it after its ack wait. The rule reads the hold, and not the stop's flag as mayAnswer
 // does: the stop is itself one of the callers, and a hand-back of a message this delivery was
 // handed is sound while the hold covers it whether or not this subscription still delivers.
@@ -567,7 +567,7 @@ func (d *intakeDelivery) handBackOwn(msg *natsgo.Msg, after time.Duration) bool 
 // (publishing). The hold's release waits for every such publish of the delivery it stopped, and
 // then for the server to have them: under the stop's deadline, and past it on a goroutine that
 // keeps the hold renewing (heldDurable.finalizeHandBacks), so none reaches a durable a standby
-// recreated. A hold lost meanwhile seals the delivery and severs the connection that carries a
+// took over. A hold lost meanwhile seals the delivery and severs the connection that carries a
 // hand-back the server may not have yet (heldDurable.severHandBacks), so that none reaches the
 // server after the hold has lapsed.
 //
@@ -767,12 +767,12 @@ func (d *intakeDelivery) holdCovers() bool {
 //     durable this answer names is the one the message was fetched on, at the deliver subject
 //     the hold's token records (subject).
 //
-// Either gone, the answer is withheld rather than published. A take-over deletes the durable and
-// creates it again under the same name (heldDurable.takeOver), and the server reads a message's
+// Either gone, the answer is withheld rather than published. A take-over creates the durable
+// again under the same name, or keeps it (heldDurable.takeOver), and the server reads a message's
 // reply subject for that name: a hand-back published after it would move the new holder's
 // pending entry for that message and have the new holder delivered it a second time. Nothing is
-// lost by withholding it -- the message is still outstanding, and the take-over's recreate at
-// the durable's ack floor hands it to the new holder once.
+// lost by withholding it -- the message is still outstanding, and the next take-over hands it to
+// the new holder once.
 //
 // The second reading is the stop's flag rather than the hold's token read from the database:
 // this path is one a database that refused a write put us on, so a read of the row here would
@@ -784,9 +784,9 @@ func (d *intakeDelivery) holdCovers() bool {
 // subject the hold records cannot change under a delivery that is still running. What the flag
 // does not do, and no reading of the row would do either, is cover the moment between this
 // subscription binding and the take-over recording its subject: there the hold's token still
-// names the holder before this one, while the durable this answers was created by this process,
-// under this hold and the durable's consumer lease, and delivers here alone. A message handed
-// over in that moment is this delivery's to answer.
+// names the holder before this one, while the durable this answers was created, or moved to this
+// subscription's subject, by this process, under this hold and the durable's consumer lease, and
+// delivers here alone. A message handed over in that moment is this delivery's to answer.
 func (d *intakeDelivery) mayAnswer() bool {
 	return !d.stopping.Load() && d.holdCovers()
 }

@@ -16,7 +16,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.63.1
 	github.com/aws/aws-sdk-go-v2/service/kms v1.61.1
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.113.4
-	github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.50.1
+	github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.50.4
 	github.com/aws/aws-sdk-go-v2/service/sso v1.38.5
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.43.5
 	github.com/aws/aws-sdk-go-v2/service/sts v1.51.5
@@ -31,7 +31,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/googleapis/enterprise-certificate-proxy v0.3.25
 	github.com/googleapis/gax-go/v2 v2.27.0
-	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/grafana/ai-sdk v0.1.0-alpha.5
 	github.com/grafana/ai-sdk/providers/anthropic v0.1.0-alpha.3
 	github.com/grafana/ai-sdk/providers/azure v0.1.0-alpha.1
@@ -104,12 +104,12 @@ require (
 	github.com/distribution/reference v0.6.0 // indirect
 	github.com/docker/go-units v0.5.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
-	github.com/ebitengine/purego v0.10.0 // indirect
+	github.com/ebitengine/purego v0.10.2 // indirect
+	github.com/fatih/color v1.18.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/google/go-tpm v0.9.8 // indirect
 	github.com/google/s2a-go v0.1.11 // indirect
-	github.com/grpc-ecosystem/grpc-gateway/v2 v2.28.0 // indirect
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
 	github.com/hashicorp/go-retryablehttp v0.7.8 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
@@ -119,6 +119,8 @@ require (
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/lufia/plan9stats v0.0.0-20211012122336-39d0f177ccd0 // indirect
 	github.com/magiconair/properties v1.8.10 // indirect
+	github.com/mattn/go-colorable v0.1.14 // indirect
+	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/minio/highwayhash v1.0.4 // indirect
 	github.com/moby/docker-image-spec v1.3.1 // indirect
 	github.com/moby/go-archive v0.3.0 // indirect
@@ -135,6 +137,7 @@ require (
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/power-devops/perfstat v0.0.0-20240221224432-82ca36839d55 // indirect
 	github.com/rogpeppe/go-internal v1.16.0 // indirect
+	github.com/sergi/go-diff v1.4.0 // indirect
 	github.com/shirou/gopsutil/v4 v4.26.2 // indirect
 	github.com/sirupsen/logrus v1.9.4 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
@@ -152,11 +155,12 @@ require (
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 // indirect
-	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.41.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.47.0 // indirect
 	go.opentelemetry.io/otel/log v1.47.0 // indirect
 	go.opentelemetry.io/otel/metric v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
-	go.opentelemetry.io/proto/otlp v1.9.0 // indirect
+	go.opentelemetry.io/proto/otlp v1.11.1 // indirect
+	go.uber.org/atomic v1.12.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	google.golang.org/genproto v0.0.0-20261110000943-09e21b237f2c // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c // indirect
@@ -164,27 +168,36 @@ require (
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )
 
-// The fork of ygo keeps the upstream module path; consume its published tag through a remote
-// versioned replacement. Its releases are cut on cybermonklabs/ygo with knives, as the cuts
-// release/v1.55.1/<date> of the series v1.55.1, each tagged v1.55.1-legion.<n>; none is cut on a
-// personal account. RELEASE_NOTES.md in the tagged fork lists every member with its upstream pull
-// request.
-// v1.55.1-legion.7 is the cut release/v1.55.1/2026-11-29.2. It holds every member of
-// v1.55.1-legion.6, which brings ApplyBudget and ApplyReport.StateBytes, Doc.SetApplyCheck with
-// its ApplyView, Doc.SetParkedOutOfState, Server.OnStateAnswer, Server.AnswerOnceStored,
-// PersistenceAdapterLoadContext and Server.SweepIdleRooms; the member
-// fix/persist-observer-never-waits-sami.11, at sjawhar/ygo v1.55.1-sami.14 whole: a commit never
-// waits on the room's persistence worker while that worker runs (a worker that is retiring can
-// hold it, persistStranded), an update it cannot hand over at once queuing for a feeder
-// (persistUpdate), and a wait on that queue covers only what was queued before it
-// (awaitPersistence, awaitOverflow); and the member rel/v1.55.1-gorilla-websocket-mask-key, which
-// requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4, GO-2026-6278's own
-// fix, so this module requires it too; a later gorilla makes ygo's closing handshake end on a
-// reset (the fork's RELEASE_NOTES.md).
-// A room answers a SyncStep1 in Update frames of about 64 KiB and then a SyncStep2
-// (stateFrameBytes), which the document sockets' bounds weigh
-// (internal/dispatch/docs/write_queue.go) and the test peer hands on frame by frame (docstest's
-// Peer.Answers, from which AnswerDoc builds the state). A close frame ygo sends for a cancel cause
-// waits out the WebSocket closing handshake, up to 5 s, before the connection closes
-// (closeHandshakeTimeout).
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.7
+// The fork of ygo keeps the upstream module path. Consume its published tag through a remote
+// versioned replacement. Releases are cut on cybermonklabs/ygo with knives as
+// release/v1.55.1/<date> on the v1.55.1 series, each tagged v1.55.1-legion.<n>, and never on a
+// personal account. RELEASE_NOTES.md in the tagged fork lists the current members and describes
+// their features.
+//
+// This fork requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 (the fix
+// for GO-2026-6278), so the replacement below holds it even though require selects a later version.
+// A later gorilla version causes ygo's closing handshake to end on a reset (see the fork's
+// RELEASE_NOTES.md).
+//
+// Runtime constraints relied on by Dispatch:
+// - A commit never waits on a room's persistence worker while that worker runs; an update that
+//   cannot pass at once queues for a feeder, and a wait on that queue covers only earlier work.
+// - A room answers a SyncStep1 in Update frames of about 64 KiB and then a SyncStep2
+//   (stateFrameBytes), which the document sockets' bounds weigh
+//   (internal/dispatch/docs/write_queue.go) and the test peer passes frame by frame (docstest's
+//   Peer.Answers, from which AnswerDoc builds the state).
+// - After ygo writes a close frame for a cancel cause, it waits up to 5 s for the WebSocket
+//   closing handshake before closing the connection (closeHandshakeTimeout). When a queued-frame
+//   write fails while input is still accepted, ygo stops writing and keeps reading for at most
+//   5 s (failedWriteReadWait); failed close-frame writes close the connection immediately.
+//
+// packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
+// fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
+
+// The ygo fork's websocket version holds whatever another module of the root go.work requires (the
+// daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the
+// workspace; this line holds it for a build with no workspace: the server image
+// (docker/Dockerfile copies no root go.work) and .github/scripts/build-envoy-command.sh's GOWORK=off
+// builds. .github/ci-notes/ci.md, "The gorilla/websocket hold", says why and when it ends.
+replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4

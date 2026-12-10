@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "prioritystore",
+    srcs = [
+        "prioritystore.go",
+        "rank.go",
+        "read.go",
+        "write.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/prioritystore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "prioritystore_test",
+    srcs = [
+        "attributes_test.go",
+        "prioritystore_test.go",
+    ],
+    embed = [":prioritystore"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

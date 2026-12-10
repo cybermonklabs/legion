@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -16,16 +17,17 @@ import (
 )
 
 // An identity token the listener reaches no verdict on, because its issuer's key set cannot be
-// read, is answered 503 with Retry-After: 1, and not 401: a 401 is the listener's refusal of
-// Dispatch's identity, which Dispatch's client meets by a second try and then, for a call that is
-// no send (a read, an unsubscribe), by the shared token, and a send it refused twice fails rather
-// than go out on another credential. The real Dispatch client, holding its account token and the
-// shared token, sends a marked message to the role's old holder A after B took the role. With the
-// keys unavailable the send fails as unavailable, to be retried, after one call, and the stream
-// holds no copy for A, for B or on the role's kept lane, the one place a later copy for B comes
-// from. The control is the same send with the keys served: kept for the role, marked, and B
-// receives it once. Each row has its own issuer, listener, sessions and role, so the two run in
-// parallel.
+// read, is answered 503 with Retry-After: 1 and the code identity_unchecked, and not 401: a 401 is
+// the listener's refusal of Dispatch's identity, which Dispatch's client meets by a second try and
+// then, for a call that is no send (a read, an unsubscribe), by the shared token. A send it refused
+// twice fails rather than go out on another credential. The real Dispatch client, holding its
+// account token and the shared token, sends a marked message to the role's old holder A after B
+// took the role. With the keys unavailable the client makes the send again on its identity token
+// after each Retry-After while its window lasts, never on the shared token, and the send then fails
+// as unavailable, to be retried, and the stream holds no copy for A, for B or on the role's kept
+// lane, the one place a later copy for B comes from. The control is the same send with the keys
+// served: kept for the role, marked, and B receives it once. Each row has its own issuer,
+// listener, sessions and role, so the two run in parallel.
 func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 	t.Parallel()
 	warm, cold, sessionClock := stillRouteListeners(t)
@@ -92,12 +94,12 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			if !errors.Is(err, dispatchenvoy.ErrUnavailable) {
 				t.Fatalf("the send while the key set cannot be read = %+v, %v; want unavailable, to be retried", result, err)
 			}
-			if len(statuses) != 1 || statuses[0] != http.StatusServiceUnavailable {
-				t.Fatalf("the listener answered the sends %v; want one 503 and no retry on the shared token", statuses)
+			if len(statuses) < 2 || slices.ContainsFunc(statuses, func(status int) bool { return status != http.StatusServiceUnavailable }) {
+				t.Fatalf("the listener answered the sends %v; want at least two, each a 503", statuses)
 			}
 			// A copy reaches a session's stand-in only from the stream's agent subject of that
 			// session, the one subject register has its consumer follow, and a copy for the role's
-			// next holder only from the role's kept lane. The listener refused the one request at
+			// next holder only from the role's kept lane. The listener refused each try at
 			// apiAuth, before any route ran, and the send has returned: none of the three holds a copy.
 			for _, subject := range []string{contracts.LegacyAgentSubject(a.id), contracts.LegacyAgentSubject(b.id), bus.KeptRoleSubject(role)} {
 				if stored := rig.storedWith(t, subject, text); stored != 0 {
