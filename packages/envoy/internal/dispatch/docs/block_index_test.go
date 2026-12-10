@@ -756,6 +756,11 @@ func TestAReconciledLinkAppearsAfterItsVersionEventInSince(t *testing.T) {
 // Negative control: with the announced pass inserting its rows with no source_seq and stamping
 // them in updates after them, each new row is written twice, and the test fails
 // first on the uploaded version's mention of CORE-3.
+//
+// Negative control: with the stamp of the version's references (stampVersionEvent) updating every
+// refs row the version dated and keeping the stamp of a row that holds one, the uploaded version's
+// mention of CORE-3 takes, after its excerpt's write, an update that moves no column, and the test
+// fails first on that row.
 func TestALateFirstIndexWritesEachNewMentionRowOnceStampedByItsAnnouncement(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -916,11 +921,14 @@ func mentionWritesText(writes []mentionWrite) string {
 	return times + ": " + strings.Join(texts, "; ")
 }
 
-// excerptWritesOnly says each of writes is an update that moved a refs row's excerpt columns and
-// nothing else, as the record of a mention's excerpt does (refs.QueueRecordExcerpts).
+// excerptWritesOnly says each of writes is an update that moved a refs row's excerpt_version, and
+// of its other columns at most excerpt_block_id and excerpt_text, as the record of a mention's
+// excerpt does (refs.QueueRecordExcerpts): it sets excerpt_version to the version it records, and
+// only on a row whose excerpt_version is null or below that version, so an update that leaves
+// excerpt_version as it was is not that record.
 func excerptWritesOnly(writes []mentionWrite) bool {
 	for _, write := range writes {
-		if write.operation != "UPDATE" {
+		if write.operation != "UPDATE" || !slices.Contains(write.changed, "excerpt_version") {
 			return false
 		}
 		for _, column := range write.changed {

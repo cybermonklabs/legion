@@ -97,12 +97,15 @@ func TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = oldCall.Rollback(context.Background()) }()
 	oldPID := int32(oldCall.Conn().PgConn().PID())
 	answered := make(chan error, 1)
+	callCtx, cancelCall := context.WithCancel(ctx)
+	callFinished := make(chan struct{})
+	// The old call's goroutine alone uses its transaction, and rolls it back.
 	go func() {
+		defer close(callFinished)
 		const exclusive = `select locked_key, legacy_fleet from public.owner_lock('exclusive', $1, $2::text[], $3, $4) as owner_lock`
-		rows, err := oldCall.Query(ctx, exclusive, OwnerLockNamespace, []string{"issue:TEST-1"}, 600.0, 3600.0)
+		rows, err := oldCall.Query(callCtx, exclusive, OwnerLockNamespace, []string{"issue:TEST-1"}, 600.0, 3600.0)
 		if err == nil {
 			_, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (bool, error) {
 				var key *string
@@ -113,6 +116,12 @@ func TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall(t *tes
 		}
 		_ = oldCall.Rollback(context.Background())
 		answered <- err
+	}()
+	// A failure below cancels the old call and waits for its goroutine, which rolls the old call
+	// back, so the test's goroutine never touches the transaction while the call is in its query.
+	defer func() {
+		cancelCall()
+		<-callFinished
 	}()
 	testwait.Until(t, "the old body's ACCESS SHARE to queue behind the pending DROP", func() ([]markerLock, bool) {
 		select {

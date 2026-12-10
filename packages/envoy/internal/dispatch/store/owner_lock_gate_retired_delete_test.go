@@ -48,7 +48,14 @@ func TestTheGateRetirementAndAProcessDeletionBothFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = deleter.Rollback(context.Background()) }()
+	// The test rolls the deleter back until it hands the transaction to the deregistration's
+	// goroutine, which alone uses it and rolls it back from then on.
+	deleterHandedOff := false
+	defer func() {
+		if !deleterHandedOff {
+			_ = deleter.Rollback(context.Background())
+		}
+	}()
 	if _, err := deleter.Exec(ctx, `
 		set local deadlock_timeout = '100ms';
 		set local lock_timeout = '20s';
@@ -58,18 +65,29 @@ func TestTheGateRetirementAndAProcessDeletionBothFinish(t *testing.T) {
 	deletePID := int32(deleter.Conn().PgConn().PID())
 	holderPID := int32(holder.Conn().PgConn().PID())
 	deleted := make(chan error, 1)
+	deleterCtx, cancelDeleter := context.WithCancel(ctx)
+	deleteFinished := make(chan struct{})
+	deleterHandedOff = true
 	go func() {
+		defer close(deleteFinished)
 		// This is processes.Registration.Deregister's statement; its existing AFTER DELETE
 		// statement trigger, not a test replacement, stamps the dashboard build.
-		tag, err := deleter.Exec(ctx, `delete from server_processes where instance = $1`, instance)
+		tag, err := deleter.Exec(deleterCtx, `delete from server_processes where instance = $1`, instance)
 		if err == nil {
 			if tag.RowsAffected() != 1 {
 				t.Errorf("deregistration deleted %d rows, want 1", tag.RowsAffected())
 			}
-			err = deleter.Commit(ctx)
+			err = deleter.Commit(deleterCtx)
 		}
 		_ = deleter.Rollback(context.Background())
 		deleted <- err
+	}()
+	// A failure below cancels the deregistration and waits for its goroutine, which rolls the
+	// deleter back, so the test's goroutine never touches the transaction while the DELETE is in
+	// its query.
+	defer func() {
+		cancelDeleter()
+		<-deleteFinished
 	}()
 	testwait.Until(t, "the DELETE to hold ROW EXCLUSIVE and wait for the process row", func() (bool, bool) {
 		select {

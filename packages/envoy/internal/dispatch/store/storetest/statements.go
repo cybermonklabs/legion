@@ -293,13 +293,21 @@ func ClassifyStatement(s TracedStatement) StatementEffect {
 			return StatementEffect{Class: AdvisoryLock, Keys: []string{fmt.Sprintf("function:%s:%v", call[1], s.Args)}, Tables: tables}
 		}
 	}
+	// A statement that writes rows or locks them and also calls an advisory builtin keeps the class
+	// and the tables of its write or row lock, which the lock-order checks hold to their own rules.
+	// The builtin's take goes in its keys, in the form an AdvisoryLock statement's key takes, so a
+	// check that reads every key a statement takes sees it too.
+	var keys []string
+	if advisorystore.HasAdvisoryBuiltin(words) {
+		keys = []string{fmt.Sprintf("advisory:%s:%v", sql, s.Args)}
+	}
 	switch {
 	case len(tables) != 0:
-		return StatementEffect{Class: RowWrite, Tables: tables}
+		return StatementEffect{Class: RowWrite, Keys: keys, Tables: tables}
 	case rowLockSQL.MatchString(words):
-		return StatementEffect{Class: RowLock}
-	case advisorystore.HasAdvisoryBuiltin(words):
-		return StatementEffect{Class: AdvisoryLock, Keys: []string{fmt.Sprintf("advisory:%s:%v", sql, s.Args)}}
+		return StatementEffect{Class: RowLock, Keys: keys}
+	case keys != nil:
+		return StatementEffect{Class: AdvisoryLock, Keys: keys}
 	case sql == "begin" || sql == "commit" || sql == "rollback" || strings.HasPrefix(sql, "begin "):
 		return StatementEffect{Class: TransactionSQL}
 	default:

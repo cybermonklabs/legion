@@ -110,7 +110,14 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = reader.Rollback(context.Background()) }()
+	// The test rolls the reader back until it hands the transaction to the read's goroutine, which
+	// alone uses it and rolls it back from then on.
+	readerHandedOff := false
+	defer func() {
+		if !readerHandedOff {
+			_ = reader.Rollback(context.Background())
+		}
+	}()
 	if _, err := reader.Exec(ctx, `
 		set local deadlock_timeout = '100ms';
 		set local lock_timeout = '20s';
@@ -128,10 +135,14 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 	// needs both relation locks during analysis, before the executor can short-circuit it.
 	read := make(chan error, 1)
 	readerPID := reader.Conn().PgConn().PID()
+	readerCtx, cancelReader := context.WithCancel(ctx)
+	readFinished := make(chan struct{})
+	readerHandedOff = true
 	go func() {
+		defer close(readFinished)
 		var live string
 		var retired bool
-		err := reader.QueryRow(ctx, `
+		err := reader.QueryRow(readerCtx, `
 			select b.entry,
 				b.entry <> '' and b.entry <> $2
 				and b.first_started_at < now() - make_interval(secs => $3)
@@ -151,6 +162,12 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 		// Release the staged lock so the migration can acquire both tables and commit.
 		_ = reader.Rollback(context.Background())
 		read <- err
+	}()
+	// A failure below cancels the read and waits for its goroutine, which rolls the reader back,
+	// so the test's goroutine never touches the transaction while the read is in its query.
+	defer func() {
+		cancelReader()
+		<-readFinished
 	}()
 	readErr := testwait.Receive(t, "the retired-build read's lock-acquisition result", read)
 	if !migrationDone {
