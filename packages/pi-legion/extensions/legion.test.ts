@@ -12,7 +12,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -73,6 +73,7 @@ import {
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
+import { stageSkills } from "@legion/pi-shared/test/skills-guard";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
@@ -83,6 +84,7 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
+import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -10128,5 +10130,143 @@ describe("the stall watch the plugin's entry arms", () => {
       ["step", "toolu_open"],
     ]);
     expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
+  });
+});
+
+/**
+ * The inventory of what this plugin gives a Legion session: every tool, slash command, notice
+ * renderer and event handler `legion.ts` registers with Oh My Pi, in a pane that binds the Envoy
+ * entry beside it as a Legion pane does, and every skill its package stages. The `legion` tool is
+ * registered only once a claimed pane's `session_start` boots its claim, or a controller's runs,
+ * so each row drives one of those paths before it reads the inventory.
+ */
+describe("the Legion plugin's inventory", () => {
+  // `stageSkills` stages into `tmpdir()` and leaves the removal to its caller: this describe's own
+  // TMPDIR holds the staging, and the fixture's `afterAll` removes it with everything else a row
+  // made there.
+  temporaryTmpdir("legion-inventory");
+
+  /** The name each registering call of the host was passed, one entry per call. */
+  interface Registrations {
+    readonly tools: string[];
+    readonly commands: string[];
+    readonly renderers: string[];
+    readonly events: string[];
+  }
+
+  /** `host`, with each registering call recorded in `calls` before it reaches the host. */
+  const recordingHost = (host: PiApi, calls: Registrations): PiApi => ({
+    ...host,
+    registerTool: (tool) => {
+      calls.tools.push(tool.name);
+      host.registerTool(tool);
+    },
+    registerCommand: (name, command) => {
+      calls.commands.push(name);
+      host.registerCommand(name, command);
+    },
+    registerMessageRenderer: (customType, renderer) => {
+      calls.renderers.push(customType);
+      host.registerMessageRenderer(customType, renderer);
+    },
+    on: (event, handler) => {
+      calls.events.push(event);
+      host.on(event, handler);
+    },
+  });
+
+  /**
+   * The pane `make` makes, and what its `legion.ts` registers. The pane's host holds the Envoy
+   * entry's registrations too, so `legion.ts` is bound through a host that records each of its
+   * own registering calls: the fixtures bind it through this file's `legionExtension`, which is
+   * swapped for that binding alone. What the entry registers later, in a hook or a command, goes
+   * through the host it was bound with.
+   */
+  const recordedPane = async <T>(
+    make: () => Promise<T>
+  ): Promise<{ readonly pane: T; readonly calls: Registrations }> => {
+    const calls: Registrations = { tools: [], commands: [], renderers: [], events: [] };
+    const entry = legionExtension;
+    legionExtension = (pi) => entry(recordingHost(pi, calls));
+    try {
+      return { pane: await make(), calls };
+    } finally {
+      legionExtension = entry;
+    }
+  };
+
+  /** The recorded names sorted, each event with the number of handlers registered for it, and
+   *  the staged skill directories sorted. */
+  const inventory = (calls: Registrations, skills: readonly string[]) => {
+    const handlers = new Map<string, number>();
+    for (const event of calls.events) handlers.set(event, (handlers.get(event) ?? 0) + 1);
+    return {
+      tools: calls.tools.toSorted(),
+      commands: calls.commands.toSorted(),
+      renderers: calls.renderers.toSorted(),
+      events: Object.fromEntries(
+        [...handlers.keys()].toSorted().map((event) => [event, handlers.get(event)])
+      ),
+      skills: skills.toSorted(),
+    };
+  };
+
+  // What this plugin registers and stages today, each name once per registration and each event
+  // with the number of handlers it gets. A change that drops a tool, command, renderer, event
+  // handler or staged skill, or registers one twice, fails both rows below; one that adds one
+  // adds it here.
+  const LEGION_INVENTORY = {
+    tools: ["legion"],
+    commands: ["legion-claim-controller", "legion-controller-start"],
+    renderers: [],
+    events: {
+      agent_end: 5,
+      agent_start: 1,
+      assistant_message: 1,
+      before_agent_start: 1,
+      before_provider_request: 1,
+      context: 1,
+      input: 1,
+      message_end: 1,
+      message_start: 1,
+      session_branch: 1,
+      session_shutdown: 1,
+      session_start: 1,
+      session_stop: 1,
+      session_switch: 1,
+      session_tree: 1,
+      tool_call: 1,
+      tool_execution_end: 1,
+      tool_execution_start: 1,
+      tool_result: 1,
+      turn_end: 1,
+    },
+    skills: [
+      "legion-architect",
+      "legion-controller",
+      "legion-oracle",
+      "legion-retro",
+      "legion-worker",
+      "simplify-settled-diff",
+    ],
+  };
+
+  test("a phase worker's pane whose claim booted registers every tool, command, renderer and event handler of the inventory, and the package stages every skill of it", async () => {
+    const { pane, calls } = await recordedPane(() =>
+      claimPane({ role: "implementer", sessionId: "ses_inventory_worker" })
+    );
+    await pane.start();
+    const skills = readdirSync(stageSkills("@sjawhar/pi-legion"));
+
+    expect(inventory(calls, skills)).toEqual(LEGION_INVENTORY);
+  });
+
+  test("the operator's controller, started and claimed by /legion-controller-start, registers every tool, command, renderer and event handler of the inventory, and the package stages every skill of it", async () => {
+    const sessionId = "ses_inventory_controller";
+    const { pane: controller, calls } = await recordedPane(() => launchedController({ sessionId }));
+    await startOperatorController(controller, controller.context(sessionId));
+    const skills = readdirSync(stageSkills("@sjawhar/pi-legion"));
+
+    expect(inventory(calls, skills)).toEqual(LEGION_INVENTORY);
   });
 });
