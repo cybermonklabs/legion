@@ -20,9 +20,10 @@
 #   DISPATCH_TOKEN_BROKER=1 AGENT_SECRETS_URL=<OUTSIDE_BROKER_URL>
 #   AGENT_SECRETS_MACHINE_IDENTITY=device-login AGENT_SECRETS_PROJECTS=<OUTSIDE_PROJECT>
 # beside PATH, HOME, TERM, TMPDIR and OMP_SKIP_SETUP=1, Oh My Pi's own switch that skips its
-# first-run setup wizard, which a fresh HOME would otherwise open. No model credential,
-# ENVOY_NATS_URL, ENVOY_TOKEN or DISPATCH_TOKEN reaches any of them: the Oh My Pi session runs on
-# the probe's keyless scripted model at 127.0.0.1 (P4).
+# first-run setup wizard, which a fresh HOME would otherwise open, and DISPATCH_E2E_BOUNDED_TOKENS,
+# the one setting of the test that bounds the run, passed on only when that test set it. No model
+# credential, ENVOY_NATS_URL, ENVOY_TOKEN or DISPATCH_TOKEN reaches any of them: the Oh My Pi
+# session runs on the probe's keyless scripted model at 127.0.0.1 (P4).
 #
 # Inputs, each named by the row that cannot run without it:
 #   OUTSIDE_DISPATCH_URL, OUTSIDE_BROKER_URL, OUTSIDE_LISTENER_URL
@@ -178,6 +179,7 @@ tools_problem=''
 [ -z "$work" ] || tools_problem=$(real_tools "$work/tools" bun omp tmux)
 
 session_env=(
+  ${bounded_marker[@]+"${bounded_marker[@]}"}
   "PATH=$work/tools:$PATH"
   "HOME=$home"
   "TERM=${TERM:-xterm-256color}"
@@ -883,7 +885,8 @@ if [ -n "$problem" ]; then
 else
   say "C0-C7: outside-agent-codex.sh"
   : >"$work/codex.tsv"
-  env -i "PATH=$work/tools:$PATH" "HOME=$home" "TERM=${TERM:-xterm-256color}" \
+  env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+    "PATH=$work/tools:$PATH" "HOME=$home" "TERM=${TERM:-xterm-256color}" \
     "TMPDIR=${TMPDIR:-/tmp}" OUTSIDE_DISPATCH_URL="$dispatch" OUTSIDE_BROKER_URL="$broker" \
     OUTSIDE_LISTENER_URL="$listener" OUTSIDE_INSIDE_DISPATCH_URL="${OUTSIDE_INSIDE_DISPATCH_URL:-}" \
     OUTSIDE_PROJECT="$project" OUTSIDE_PERSON="$person" OUTSIDE_PEER_SESSION="$peer" \

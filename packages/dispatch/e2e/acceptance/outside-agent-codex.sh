@@ -34,8 +34,10 @@
 #   ENVOY_URL=<OUTSIDE_LISTENER_URL> ENVOY_INBOUND=listener DISPATCH_URL=<OUTSIDE_DISPATCH_URL>
 #   DISPATCH_TOKEN_BROKER=1 AGENT_SECRETS_URL=<OUTSIDE_BROKER_URL>
 #   AGENT_SECRETS_MACHINE_IDENTITY=device-login AGENT_SECRETS_PROJECTS=<OUTSIDE_PROJECT>
-# beside PATH, HOME, TERM, TMPDIR and CODEX_HOME. No model credential reaches any of them. Calls
-# that carry the agent's broker credential go through outside-agent-probe.ts beside this file.
+# beside PATH, HOME, TERM, TMPDIR and CODEX_HOME, and DISPATCH_E2E_BOUNDED_TOKENS, the one setting
+# of the test that bounds the run, passed on only when that test set it. No model credential
+# reaches any of them. Calls that carry the agent's broker credential go through
+# outside-agent-probe.ts beside this file.
 #
 # Inputs:
 #   OUTSIDE_DISPATCH_URL, OUTSIDE_BROKER_URL, OUTSIDE_LISTENER_URL
@@ -288,12 +290,14 @@ if [ -n "$(PATH=$tools_path tool_problem npm)" ]; then
   finish
 fi
 say "npm install @openai/codex@$codex_version"
-env -i "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" npm install \
+env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+  "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" npm install \
   --prefix "$work/codex" --no-save --no-audit --no-fund --ignore-scripts --loglevel=error \
   "@openai/codex@$codex_version" >"$work/npm.log" 2>&1 </dev/null
 installed=$?
 # What npm recorded of the two packages it checked the tarballs against (its hidden lockfile).
-recorded=$(env -i "PATH=$tools_path" "HOME=$work/npm-home" bun -e '
+recorded=$(env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+  "PATH=$tools_path" "HOME=$work/npm-home" bun -e '
   const lock = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).packages ?? {};
   console.log((lock["node_modules/@openai/codex"]?.integrity ?? "none") + " " +
     (lock["node_modules/@openai/codex-linux-x64"]?.integrity ?? "none"));
@@ -314,7 +318,8 @@ if [ -z "$codex_bin" ]; then
   all_unknown "npm install @openai/codex@$codex_version left no native codex binary: $(text_of "$work/npm.log")"
   finish
 fi
-version=$(env -i "PATH=$tools_path" "HOME=$work/npm-home" "$codex_bin" --version 2>/dev/null </dev/null)
+version=$(env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+  "PATH=$tools_path" "HOME=$work/npm-home" "$codex_bin" --version 2>/dev/null </dev/null)
 if [ "$version" != "codex-cli $codex_version" ]; then
   all_unknown "the Codex binary printed '$(cell "${version:0:80}")' for --version, not codex-cli $codex_version"
   finish
@@ -341,7 +346,8 @@ if [ "$source" = checkout ]; then
     all_unknown "no plugin build at $build"
     finish
   fi
-  env -i "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
+  env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+    "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
     bun "$build" --codex-out "$market_dir/plugins/codex-envoy" >"$work/build.log" 2>&1 </dev/null
   built=$?
   if [ "$built" -ne 0 ]; then
@@ -355,6 +361,7 @@ fi
 printf '%s\n' "{\"name\":\"$market\",\"plugins\":[{\"category\":\"Productivity\",\"name\":\"codex-envoy\",\"policy\":{\"authentication\":\"ON_INSTALL\",\"installation\":\"AVAILABLE\"},\"source\":$plugin_source}]}" \
   >"$market_dir/.agents/plugins/marketplace.json"
 codex_env=(
+  ${bounded_marker[@]+"${bounded_marker[@]}"}
   "PATH=$tools_path"
   "HOME=$login_home"
   "TERM=${TERM:-xterm-256color}"
@@ -373,6 +380,7 @@ codex_env=(
 # by default), under the device login, its one JSON line.
 probe_session="outside-e2e-codex-probe-$nonce"
 probe_env=(
+  ${bounded_marker[@]+"${bounded_marker[@]}"}
   "PATH=$tools_path"
   "HOME=$login_home"
   "TMPDIR=${TMPDIR:-/tmp}"
@@ -418,7 +426,8 @@ printf '{"nonce":%s,"issue":%s,"comment":%s,"inbound":%s,"control":%s,"outbound"
   "$(json_string "$outbound_text")" "$(json_string "$receiver")" "$wait_calls" "$wait_seconds" \
   >"$work/plan.json"
 : >"$work/model.log"
-env -i "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
+env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+  "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
   bun "$here/outside-agent-codex-model.ts" "$work/plan.json" "$work/model.log" \
   >"$work/model.out" 2>&1 </dev/null &
 background="$background $!"
@@ -505,7 +514,8 @@ fi
 release=''
 integrity='not read'
 if [ "$source" = npm ]; then
-  release=$(env -i "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
+  release=$(env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+    "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
     bun "$here/outside-agent-codex-provenance.ts" attestation "$envoy_package" "$envoy_version" "$work/release.tgz" \
     2>>"$work/provenance.log" </dev/null)
   integrity=$(json_field integrity "$release") || integrity='not read'
@@ -603,7 +613,8 @@ if [ "$source" = npm ]; then
       [ -d "$work/tarball/package" ]; }; then
       c0_unread="${c0_unread:+$c0_unread; }the release's tarball did not extract to a package directory"
     else
-      tree=$(env -i "PATH=$tools_path" "HOME=$work/npm-home" bun \
+      tree=$(env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+        "PATH=$tools_path" "HOME=$work/npm-home" bun \
         "$here/outside-agent-codex-provenance.ts" tree "$work/tarball/package" "$plugin_root" 2>/dev/null </dev/null)
       if [ -n "$(json_field unknown "$tree")" ] || [ -z "$(json_field equal "$tree")" ]; then
         c0_unread="${c0_unread:+$c0_unread; }the installed tree was not compared with the tarball: ${tree:0:200}"
@@ -617,11 +628,13 @@ if [ "$source" = npm ]; then
   # npm's own verification of the release's registry signature and attestation.
   mkdir -p "$work/audit"
   printf '%s\n' '{"name":"outside-e2e-audit","version":"0.0.0","private":true}' >"$work/audit/package.json"
-  (cd "$work/audit" && env -i "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
+  (cd "$work/audit" && env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+    "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
     npm install --no-audit --no-fund --ignore-scripts --loglevel=error \
     "$envoy_package@$envoy_version" >"$work/audit.log" 2>&1 </dev/null)
   audit_installed=$?
-  audit=$(cd "$work/audit" && env -i "PATH=$tools_path" "HOME=$work/npm-home" \
+  audit=$(cd "$work/audit" && env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+    "PATH=$tools_path" "HOME=$work/npm-home" \
     "TMPDIR=${TMPDIR:-/tmp}" npm audit signatures 2>&1 </dev/null)
   audited=$?
   if [ "$audit_installed" -ne 0 ]; then

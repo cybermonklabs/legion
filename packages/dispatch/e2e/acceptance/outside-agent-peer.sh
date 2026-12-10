@@ -16,6 +16,8 @@
 # it runs with nothing of this box but its model and its broker identity: `env -i`, a HOME of its
 # own that holds only the model's configuration and credential (peer_home_make), no OUTSIDE_*
 # variable, and no built-in tool (`--no-tools`), so sending Envoy messages is all it can do.
+# DISPATCH_E2E_BOUNDED_TOKENS, the one setting of the test that bounds the run, reaches it too, and
+# only when that test set it.
 
 # The peer's instructions. It stamps nothing: the public leg times a card from its envelope's
 # `at`, which the peer's Envoy client sets as it sends, and this leg times what the peer is shown
@@ -89,7 +91,7 @@ peer_home_make() {
 # AGENT_SECRETS_* but the projects, GCE_METADATA_HOST and XDG_RUNTIME_DIR), with the directory the
 # client reads a person's sign-in from pinned to this box's own, since the peer's HOME is another.
 # OUTSIDE_PEER_ENV names any other variable the model needs, such as a provider's key, passed as
-# it is.
+# it is. peer_start passes bounded_marker beside it.
 peer_env_make() {
   local name
   peer_vars=(
@@ -188,7 +190,8 @@ peer_start() {
     mkdir -p "$peer_dir" "$peer_sessions"
     peer_dir=$(cd "$peer_dir" && pwd -P)
     say "starting the peer, omp in tmux (tmux -S $peer_tmux attach -t outside-e2e-peer)"
-    env -i "${peer_vars[@]}" tmux -S "$peer_tmux" new-session -d -s outside-e2e-peer -x 220 -y 50 \
+    env -i ${bounded_marker[@]+"${bounded_marker[@]}"} "${peer_vars[@]}" \
+      tmux -S "$peer_tmux" new-session -d -s outside-e2e-peer -x 220 -y 50 \
       -c "$peer_dir" omp --no-extensions -e "$peer_plugin/dist/envoy.js" --no-skills --no-rules \
       --no-context-files --no-tools --session-dir "$peer_sessions" </dev/null
     ready=''

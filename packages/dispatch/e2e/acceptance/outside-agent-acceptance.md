@@ -154,8 +154,10 @@ The tailnet leg does these steps, in this order:
    scratch HOME holding only copies of the model's configuration and credential (the files
    `OUTSIDE_PEER_AGENT_FILES` names, default `config.yml models.yml agent.db`, out of
    `OUTSIDE_PEER_AGENT_DIR`, default `~/.omp/agent`), the box's `AGENT_SECRETS_*` settings with its
-   sign-in directory pinned, the variables `OUTSIDE_PEER_ENV` names, no `OUTSIDE_*` variable, no
-   built-in tool (`--no-tools`), and only the envoy extension (`dist/envoy.js`) of the plugin
+   sign-in directory pinned, the variables `OUTSIDE_PEER_ENV` names, `DISPATCH_E2E_BOUNDED_TOKENS`,
+   the one setting of the test that bounds the run, passed on only when that test set it, no
+   `OUTSIDE_*` variable, no built-in tool (`--no-tools`), and only the envoy extension
+   (`dist/envoy.js`) of the plugin
    `OUTSIDE_PEER_PLUGIN_DIR` names (default this checkout's `packages/pi-envoy`, built). Sending an
    Envoy message is all it can do. On a local stack with no model, `OUTSIDE_PEER=probe` runs the
    scripted peer (`outside-agent-probe.ts peer`) instead; only with `OUTSIDE_ALLOW_HTTP=1`. It also
@@ -305,7 +307,9 @@ Every process the leg starts runs with `env -i`, a HOME of its own, and these se
 `ENVOY_URL`, `ENVOY_INBOUND=listener`, `DISPATCH_URL`, `DISPATCH_TOKEN_BROKER=1`,
 `AGENT_SECRETS_URL`, `AGENT_SECRETS_MACHINE_IDENTITY=device-login` and `AGENT_SECRETS_PROJECTS`,
 beside `OMP_SKIP_SETUP=1`, Oh My Pi's own switch that keeps its first-run setup wizard shut in a
-fresh HOME. The leg links the real `bun`, `omp` and `tmux` for them, because a version manager's
+fresh HOME, and `DISPATCH_E2E_BOUNDED_TOKENS`, the one setting of the test that bounds the run,
+passed on only when that test set it.
+The leg links the real `bun`, `omp` and `tmux` for them, because a version manager's
 shim finds its program through the caller's HOME. A program it finds and cannot link reads P1
 UNKNOWN naming the program and the reason, and every row that starts a child under that PATH waits
 on P1. The tailnet leg reads every row from its pins on UNKNOWN the same way, and the Codex leg
@@ -345,7 +349,9 @@ is, so the Codex agent trades the same login and no second one is approved. The 
   three times, each in a tmux pane of its own as P4 runs Oh My Pi, with no hook-trust bypass and
   never `codex exec`, in a folder that is a git repository, with no approval policy, sandbox mode
   or folder trust of the leg's own (its `config.toml` names the stand-in model's provider alone),
-  under `env -i`, that HOME, the `CODEX_HOME` and the outside person's settings alone: the main run
+  under `env -i`, that HOME, the `CODEX_HOME` and the outside person's settings alone, beside
+  `DISPATCH_E2E_BOUNDED_TOKENS`, the one setting of the test that bounds the run, passed on only
+  when that test set it: the main run
   (C1-C5), a run with `ENVOY_URL` at `http://127.0.0.1:1`, a port no process but root's can listen
   on, read to refuse a connection before and after the run (C6), and a run with `DISPATCH_URL` at
   `OUTSIDE_INSIDE_DISPATCH_URL` (C2's control). It reads each screen and answers those the outside

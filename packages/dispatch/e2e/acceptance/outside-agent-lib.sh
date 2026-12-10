@@ -41,6 +41,13 @@ whole_seconds() {
   case $digits in '' | *[!0-9]* | ???????*) printf '%s\n' "$2" ;; *) printf '%s\n' "$digits" ;; esac
 }
 
+# bounded_marker: DISPATCH_E2E_BOUNDED_TOKENS as one env setting when the test that bounds this run
+# set it, and nothing otherwise. Every `env -i` start of the legs passes it on, so the test's runner
+# (@legion/test-fixtures/bounded-run) finds each process a leg started, a detached tmux server's
+# among them, and stops it at the bound. A run outside a test never sets it.
+bounded_marker=()
+[ -z "${DISPATCH_E2E_BOUNDED_TOKENS-}" ] || bounded_marker=("DISPATCH_E2E_BOUNDED_TOKENS=$DISPATCH_E2E_BOUNDED_TOKENS")
+
 # iso_seconds TIME: the Unix seconds of TIME, a `YYYY-MM-DDTHH:MM:SSZ` UTC time, read with GNU's
 # date or BSD's (macOS ships BSD's); nothing when neither reads it.
 iso_seconds() {

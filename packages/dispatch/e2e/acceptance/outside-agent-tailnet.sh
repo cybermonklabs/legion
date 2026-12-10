@@ -489,12 +489,14 @@ issue_key=''
 # --- The scratch helper, its machine login and its code. ---
 # helper_env DIR OPERATOR: sets helper_vars, the environment of a scratch agent-secrets-helper that
 # keeps HOME, XDG_RUNTIME_DIR, XDG_STATE_HOME and every AGENT_SECRETS_* path in DIR, which it
-# makes, with OPERATOR in its operator file and the broker's private origin as its broker.
+# makes, with OPERATOR in its operator file and the broker's private origin as its broker, and
+# bounded_marker, which is DISPATCH_E2E_BOUNDED_TOKENS only when the test that bounds the run set it.
 helper_env() {
   mkdir -p "$1/home" "$1/run" "$1/state" "$1/keys"
   chmod 700 "$1" "$1/home" "$1/run" "$1/state" "$1/keys"
   printf '%s\n' "$2" >"$1/operator"
   helper_vars=(
+    ${bounded_marker[@]+"${bounded_marker[@]}"}
     "PATH=$tools:$PATH"
     "HOME=$1/home"
     "XDG_RUNTIME_DIR=$1/run"
@@ -578,10 +580,12 @@ fi
 
 # --- The peer session, and the session outside the project P6 must not list
 # (outside-agent-peer.sh). The probe runs with this box's broker identity alone: its AGENT_SECRETS_*
-# settings, XDG directories, metadata host, HOME and TMPDIR, and no Dispatch or Envoy setting. The
-# browser gate starts neither: its window opens on the workflow's step status, not to a peer. ---
+# settings, XDG directories, metadata host, HOME and TMPDIR, bounded_marker
+# (DISPATCH_E2E_BOUNDED_TOKENS only when the test that bounds the run set it), and no other Dispatch
+# or Envoy setting. The browser gate starts neither: its window opens on the workflow's step status,
+# not to a peer. ---
 if [ "$outside_gate" = all ]; then
-  probe_env=()
+  probe_env=(${bounded_marker[@]+"${bounded_marker[@]}"})
   while IFS= read -r name; do
     case $name in AGENT_SECRETS_* | XDG_* | GCE_METADATA_HOST | HOME | TMPDIR) ;; *) continue ;; esac
     probe_env+=("$name=${!name}")
