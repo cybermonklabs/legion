@@ -605,7 +605,6 @@ type scratchDispatch struct {
 // template build can migrate its empty database.
 // The caller owns the home directory and registers the server's stop before starting it.
 func newScratchDispatch(t *testing.T, root, binary, database, home string) *scratchDispatch {
-	t.Helper()
 	return &scratchDispatch{
 		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
 		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
@@ -737,7 +736,7 @@ func (d *scratchDispatch) start() {
 	}
 	command.Stderr = command.Stdout
 	var span *testdbcost.Span
-	if first {
+	if first && testdbcost.Recording() {
 		database, err := url.Parse(d.database)
 		if err != nil {
 			// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
