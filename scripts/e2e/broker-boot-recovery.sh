@@ -62,11 +62,11 @@
 # Exit 0 is K9's pass, or a run by hand that ended as its case expects of a candidate. Exit 2 is
 # an input the run refuses: a missing tool, a Docker that does not answer, a Docker that does not
 # run its containers under cgroup v2 or whose probe container of the nginx image at --cpus 0.1
-# reads no nr_periods, nr_throttled or throttled_usec in /sys/fs/cgroup/cpu.stat, a missing or
-# non-loopback LEGION_TEST_PG_DSN, an argument it does not take, or, with no --case, a compare or
-# a fetch of the base commit that failed. Exit 1 is every other failure, each named by its step; a
-# run by hand of the base's timeline or of --case stall exits 1 as K9 expects, its line under the
-# run's name saying whether it failed as expected.
+# --memory 256m reads no nr_periods, nr_throttled or throttled_usec in /sys/fs/cgroup/cpu.stat,
+# a missing or non-loopback LEGION_TEST_PG_DSN, an argument it does not take, or, with no --case,
+# a compare or a fetch of the base commit that failed. Exit 1 is every other failure, each named by
+# its step; a run by hand of the base's timeline or of --case stall exits 1 as K9 expects, its line
+# under the run's name saying whether it failed as expected.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -240,13 +240,13 @@ check=cgroup
 cgroup_version=$(docker info --format '{{.CgroupVersion}}' 2>/dev/null) || cgroup_version=''
 [ "$cgroup_version" = 2 ] ||
   refuse "docker runs its containers under cgroup version '$cgroup_version', not 2: the sidecars' CPU figures are read from cgroup v2's cpu.stat"
-probe=$(docker run --rm --cpus 0.1 --entrypoint cat "$nginx_image" /sys/fs/cgroup/cpu.stat 2>&1) ||
-  refuse "a probe container of $nginx_image at --cpus 0.1 could not read /sys/fs/cgroup/cpu.stat: $probe"
+probe=$(docker run --rm --cpus 0.1 --memory 256m --entrypoint cat "$nginx_image" /sys/fs/cgroup/cpu.stat 2>&1) ||
+  refuse "a probe container of $nginx_image at --cpus 0.1 --memory 256m could not read /sys/fs/cgroup/cpu.stat: $probe"
 for figure in nr_periods nr_throttled throttled_usec; do
   grep -q "^$figure " <<<"$probe" ||
-    refuse "a probe container of $nginx_image at --cpus 0.1 reads no $figure in /sys/fs/cgroup/cpu.stat: $probe"
+    refuse "a probe container of $nginx_image at --cpus 0.1 --memory 256m reads no $figure in /sys/fs/cgroup/cpu.stat: $probe"
 done
-echo "Docker runs cgroup v2: a probe container of the sidecars' image at --cpus 0.1 reads nr_periods, nr_throttled and throttled_usec in /sys/fs/cgroup/cpu.stat"
+echo "Docker runs cgroup v2: a probe container of the sidecars' image at --cpus 0.1 --memory 256m reads nr_periods, nr_throttled and throttled_usec in /sys/fs/cgroup/cpu.stat"
 
 # install_driver TREE copies this checkout's driver into TREE's package daemon, with the adapter
 # TREE's daemon code takes: the candidate's where TREE's supervise package has BindingWrite, and

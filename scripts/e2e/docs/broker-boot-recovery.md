@@ -113,6 +113,7 @@ The driver prints one `K9_CONDITION <name> PASS|FAIL <details>` line for each co
 - `introspection-availability`: from minute 2 to minute 32, no introspection Dispatch offered ended at its 5 s deadline, and Dispatch answered no 503 `BROKER_UNAVAILABLE`.
 
 - `sidecar-cpu`: each sidecar's cgroup v2 `cpu.stat`, read inside its container with `docker exec` at the case's start, once a minute and at the end of the timeline, held `nr_periods`, `nr_throttled` and `throttled_usec` at every read, and each sidecar has a successful read from minute 2 before its end read.
+  A figure that fell from one of a sidecar's successful reads to its next over the whole case, as a restarted container's would, fails the condition: the line names the figure and both reads' seconds, and leaves that sidecar's growth null.
   The line gives how much the three grew from each sidecar's first successful read from minute 2 to its end read, for each sidecar and in sum, and on how many sidecars `nr_throttled` grew.
   A read that failed or lacked a figure fails the condition, never counting as zero.
   How much the sidecars were throttled never fails it: on the candidate those figures are evidence alone.
@@ -172,6 +173,6 @@ The fixture's tokens, keys and the sidecars' certificate stay in scratch that th
 
 Exit 0 is K9's pass, or a run by hand that ended as its case expects of a candidate: every condition passed.
 Exit 2 is an input the run refuses: a missing tool (`go`, `psql`, `python3`, `docker`, `git`, `tar`, `curl` or `jq`), a Docker that does not answer, a Docker that does not run its containers under cgroup v2, a missing or non-loopback `LEGION_TEST_PG_DSN`, an argument the script does not take, or, with no `--case`, a compare or a fetch of the base commit that failed.
-Once the nginx image is pulled, `docker info` must give cgroup version `2`, and a probe container of the image at `--cpus 0.1` must read `nr_periods`, `nr_throttled` and `throttled_usec` in its `/sys/fs/cgroup/cpu.stat`; the script prints one line saying what it found.
+Once the nginx image is pulled, `docker info` must give cgroup version `2`, and a probe container of the image at `--cpus 0.1 --memory 256m` must read `nr_periods`, `nr_throttled` and `throttled_usec` in its `/sys/fs/cgroup/cpu.stat`; the script prints one line saying what it found.
 Exit 1 is every other failure, each named by its step.
 A run by hand of the base's timeline or of `--case stall` exits 1 too, as K9 expects of it: its line under the run's name says whether it failed as expected (`matches`) or not (`DOES NOT MATCH`).

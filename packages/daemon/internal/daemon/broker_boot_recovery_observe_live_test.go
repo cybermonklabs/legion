@@ -674,7 +674,9 @@ func bootCPUStat(content string) (bootThrottling, error) {
 }
 
 // Failed reads are skipped, never subtracted as zeros; bootSidecarCPU still fails on them.
-func bootThrottlingGrowth(reads []bootCPURead, from time.Time) (first, last bootCPURead, growth bootThrottling, err error) {
+// A counter that fell between successful reads, as a restarted container's would, voids the
+// growth, since its later rise past the window's first read is no growth.
+func bootThrottlingGrowth(start, from time.Time, reads []bootCPURead) (first, last bootCPURead, growth bootThrottling, err error) {
 	end := -1
 	for i, read := range reads {
 		if read.end {
@@ -688,11 +690,33 @@ func bootThrottlingGrowth(reads []bootCPURead, from time.Time) (first, last boot
 	if last.err != nil {
 		return first, last, growth, fmt.Errorf("its end read failed: %w", last.err)
 	}
+	// One goroutine appends a sidecar's reads as it takes them, so their order is time order.
+	var previous *bootCPURead
+	for i := range reads {
+		read := &reads[i]
+		if read.err != nil {
+			continue
+		}
+		if previous != nil {
+			var fell []string
+			for _, counter := range []struct {
+				name     string
+				was, now int64
+			}{{"nr_periods", previous.stat.periods, read.stat.periods}, {"nr_throttled", previous.stat.throttled, read.stat.throttled},
+				{"throttled_usec", previous.stat.throttledUsec, read.stat.throttledUsec}} {
+				if counter.now < counter.was {
+					fell = append(fell, fmt.Sprintf("%s fell from %d to %d", counter.name, counter.was, counter.now))
+				}
+			}
+			if len(fell) > 0 {
+				return first, last, growth, fmt.Errorf("cpu.stat's %s between its reads at second %.3f and second %.3f",
+					strings.Join(fell, " and "), previous.at.Sub(start).Seconds(), read.at.Sub(start).Seconds())
+			}
+		}
+		previous = read
+	}
 	for _, read := range reads[:end] {
 		if read.err == nil && !read.at.Before(from) && read.at.Before(last.at) {
-			if last.stat.periods < read.stat.periods || last.stat.throttled < read.stat.throttled || last.stat.throttledUsec < read.stat.throttledUsec {
-				return read, last, growth, errors.New("cpu.stat counters decreased before the end read")
-			}
 			growth = bootThrottling{periods: last.stat.periods - read.stat.periods, throttled: last.stat.throttled - read.stat.throttled,
 				throttledUsec: last.stat.throttledUsec - read.stat.throttledUsec}
 			return read, last, growth, nil
@@ -720,7 +744,7 @@ func bootSidecarCPU(start, from, to time.Time, sidecars [][]bootCPURead) (bool, 
 		}
 		entry := map[string]any{"index": i, "first_read_second": nil, "end_read_second": nil,
 			"nr_periods_growth": nil, "nr_throttled_growth": nil, "throttled_usec_growth": nil}
-		first, last, growth, err := bootThrottlingGrowth(sidecar, from)
+		first, last, growth, err := bootThrottlingGrowth(start, from, sidecar)
 		if err != nil {
 			pass = false
 			entry["no_growth"] = err.Error()
