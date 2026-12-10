@@ -847,7 +847,7 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"OTHER-8","role":"architect","generation":1}`), Boundary: true},
 			{Kind: "issue_release", Payload: []byte(`{"tree":"OTHER-8","generation":1,"treeGeneration":1}`)},
 		}}, nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("decide the pod of %s: %v", issue, err)
 	}

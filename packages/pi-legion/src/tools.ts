@@ -1096,7 +1096,13 @@ export function createLegionTool(deps: {
         "Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. " +
         "Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
         "Before done on a running child, have its worker push the work that the carrier needs. " +
-        "Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. " +
+        "Done stops workers the close does not keep. " +
+        "It keeps the agent and session of a retro it starts or finds open. " +
+        "A merged child's production-check worker is also kept. " +
+        "The pod stays while an agent it keeps still needs it. " +
+        "A move out of the workflow keeps the running turn of any agent it keeps. " +
+        "The daemon tells a kept phase turn that its phase work stops. " +
+        "For a retro's agent, the notice also says the retro follows. " +
         "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
         "When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
         "Do this before done, or at once after a done that you wrote first. " +

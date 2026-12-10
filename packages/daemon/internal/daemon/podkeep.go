@@ -167,7 +167,7 @@ func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 // timer reads the pod again (pods.IdleDecline.RetryDue), and a person's confirmation of the pod
 // ends the keep where the row keeps no work (pods.IdleDecline.Confirmed).
 func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, keep pods.StepStanding) (bool, error) {
-	after, err := s.supervisor.Claims(ctx)
+	after, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		return false, fmt.Errorf("read the claims of %s once the read of its pod is made: %w", issue, err)
 	}
