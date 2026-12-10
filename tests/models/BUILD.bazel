@@ -9,6 +9,16 @@ exports_files(
     ],
 )
 
+# keep
+exports_files(
+    [
+        "ci-fold/ci_fold.qnt",
+    ],
+    visibility = [
+        "//packages/envoy/modelreplay/cifold:__pkg__",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

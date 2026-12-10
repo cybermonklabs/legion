@@ -56,13 +56,27 @@
         { "name": "readAnswered", "kind": "witness" },
         { "name": "crashBetweenPublishAndMark", "kind": "witness" },
         { "name": "rerunOnOneSHA", "kind": "witness" },
-        { "name": "oneSHAOnTwoPullRequests", "kind": "witness" }
+        { "name": "oneSHAOnTwoPullRequests", "kind": "witness" },
+        { "name": "foldAgrees", "kind": "hold", "go_test": "replay" }
+      ],
+      "go_tests": [
+        {
+          "name": "replay",
+          "module": "packages/envoy",
+          "package": "./modelreplay/cifold",
+          "run": "^TestTheFoldAgreesWithTheCIFoldModel$"
+        }
       ],
       "faults": [
         {
           "name": "lower-id-replaces-completed",
           "patch": "tests/models/ci-fold/faults/lower-id-replaces-completed.patch",
           "violates": "neverBackward"
+        },
+        {
+          "name": "go-lower-id-replaces-completed",
+          "patch": "tests/models/ci-fold/faults/go-lower-id-replaces-completed.patch",
+          "violates": "foldAgrees"
         }
       ],
       "depths": {

@@ -988,10 +988,12 @@ job_steps_test(
 #   copies whole, the package proxyrulestest below it included (internal/cipher/proxyrules' tree);
 # - the other code paths the manifest lists: modelreplay/fixturelock/lock.go (that package's
 #   all_files), the whole package internal/fold (its all_files) and ci-fold's whole package
-#   internal/cistore (its all_files);
+#   internal/cistore (its all_files), which holds evidence_fold.go, the target of ci-fold's Go
+#   fault;
+# - the directory of ci-fold's Go comparison, modelreplay/cifold (its all_files);
 # - the airlock's axioms script, and the models command's Go sources, module files and the root
 #   workspace it runs a model's Go comparison under.
-# The unit's Go comparison targets (fixturelock_test, proxyrules_airlock_test and
+# The unit's Go comparison targets (fixturelock_test, cifold_test, proxyrules_airlock_test and
 # proxyrules_fuzz_test) hold the closure of each package a comparison compiles.
 go_srcs(
     name = "formal_models_go_srcs",
@@ -1012,6 +1014,7 @@ job_steps_test(
         "//packages/envoy/internal/cipher/proxyrules:tree",
         "//packages/envoy/internal/cistore:all_files",
         "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/modelreplay/cifold:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:tree",
