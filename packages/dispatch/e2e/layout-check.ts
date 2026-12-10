@@ -462,6 +462,21 @@ function diagBox(): unknown {
     scrollHeight: box?.scrollHeight,
     identityBlock: of("[data-identity-block]"),
     foot: of("[data-issue-foot]"),
+    clearance: [...document.querySelectorAll("[data-foot-clearance]")].map((el) => ({
+      at: el.getAttribute("data-foot-clearance"),
+      testid: el.getAttribute("data-testid"),
+      value: getComputedStyle(el).getPropertyValue("--foot-clearance"),
+    })),
+    floats: [...document.querySelectorAll("body *")]
+      .filter((el) => getComputedStyle(el).position === "fixed" && el.getClientRects().length > 0)
+      .map((el) => ({
+        label: el.getAttribute("aria-label") ?? el.getAttribute("data-testid") ?? el.tagName,
+        rect: el.getBoundingClientRect().toJSON(),
+      }))
+      .filter(({ rect }) => rect.bottom > window.innerHeight - 240 && rect.height > 0),
+    rootProps: ["--foot-page-inset", "--foot-float-inset", "--issue-composer-height"].map(
+      (name) => `${name}=${getComputedStyle(document.documentElement).getPropertyValue(name)}`
+    ),
   };
 }
 

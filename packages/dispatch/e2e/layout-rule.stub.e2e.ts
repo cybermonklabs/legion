@@ -50,6 +50,111 @@ for (const layoutCase of layoutCases) {
         }
       }).observe({ buffered: true, type: "longtask" });
       window.addEventListener("error", (event) => console.debug(`DIAG error ${event.message}`));
+      // React's devtools hook: count commits, and in every 25th one name the components where a
+      // render started (rendered while the parent did not), by their source and first element.
+      interface Fiber {
+        readonly alternate: Fiber | null;
+        readonly child: Fiber | null;
+        readonly flags: number;
+        readonly sibling: Fiber | null;
+        readonly stateNode: unknown;
+        readonly tag: number;
+        readonly type: unknown;
+      }
+      const realNow = performance.now.bind(performance);
+      const triggers = new Map<string, number>();
+      let commits = 0;
+      let reportedCommits = 0;
+      let lastCommitReport = realNow();
+      let commitReports = 0;
+      const sourceOf = (type: unknown): string => {
+        const inner =
+          typeof type === "object" && type !== null
+            ? ((type as { render?: unknown; type?: unknown }).render ?? (type as { type?: unknown }).type)
+            : type;
+        return String(inner).replace(/\s+/g, " ").slice(0, 160);
+      };
+      const firstElement = (fiber: Fiber): string => {
+        const stack: Fiber[] = fiber.child === null ? [] : [fiber.child];
+        while (stack.length > 0) {
+          const next = stack.shift();
+          if (next === undefined) break;
+          if (next.tag === 5 && next.stateNode instanceof Element) {
+            const el = next.stateNode;
+            const data = [...el.attributes]
+              .filter(({ name }) => name.startsWith("data-") || name === "aria-label" || name === "role")
+              .map(({ name, value }) => `${name}=${value.slice(0, 40)}`)
+              .join(" ");
+            return `<${el.tagName.toLowerCase()} ${data}>`;
+          }
+          if (next.child !== null) stack.push(next.child);
+        }
+        return "no element";
+      };
+      const perRoot = new WeakMap<object, number>();
+      const previous = new WeakMap<object, WeakSet<Fiber>>();
+      (window as unknown as { __REACT_DEVTOOLS_GLOBAL_HOOK__: unknown }).__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+        checkDCE: () => undefined,
+        inject: () => 1,
+        isDisabled: false,
+        onCommitFiberRoot: (_id: number, root: { current: Fiber }) => {
+          commits += 1;
+          // A fiber React rendered in this commit is a new object; an untouched subtree keeps the
+          // objects of the root's last commit. So each 25th commit of a root records its fibers,
+          // and the root's next commit counts the components that are new objects.
+          const rootCommits = (perRoot.get(root) ?? 0) + 1;
+          perRoot.set(root, rootCommits);
+          const walk = (visit: (fiber: Fiber, parentRendered: boolean) => boolean) => {
+            const stack: [Fiber, boolean][] = [[root.current, false]];
+            let visited = 0;
+            while (stack.length > 0 && visited < 60000) {
+              const entry = stack.pop();
+              if (entry === undefined) break;
+              const [fiber, parentRendered] = entry;
+              visited += 1;
+              const passDown = visit(fiber, parentRendered);
+              if (fiber.sibling !== null) stack.push([fiber.sibling, parentRendered]);
+              if (fiber.child !== null) stack.push([fiber.child, passDown]);
+            }
+          };
+          const before = previous.get(root);
+          if (before !== undefined) {
+            previous.delete(root);
+            walk((fiber, parentRendered) => {
+              const component = [0, 1, 11, 15].includes(fiber.tag);
+              if (!component) return parentRendered;
+              const rendered = fiber.alternate !== null && !before.has(fiber);
+              if (rendered && !parentRendered) {
+                const key = `${sourceOf(fiber.type)} @ ${firstElement(fiber)}`;
+                triggers.set(key, (triggers.get(key) ?? 0) + 1);
+              }
+              return rendered;
+            });
+          } else if (rootCommits % 25 === 0) {
+            const seen = new WeakSet<Fiber>();
+            walk((fiber, parentRendered) => {
+              seen.add(fiber);
+              return parentRendered;
+            });
+            previous.set(root, seen);
+          }
+          const now = realNow();
+          if (now - lastCommitReport > 3000 && commitReports < 12) {
+            const top = [...triggers.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
+            console.debug(
+              `DIAG commits ${commits - reportedCommits} in ${Math.round(now - lastCommitReport)} ms; render roots in sampled commits:\n  ${top.map(([key, n]) => `${n} ${key}`).join("\n  ")}`
+            );
+            triggers.clear();
+            reportedCommits = commits;
+            lastCommitReport = now;
+            commitReports += 1;
+          }
+        },
+        onCommitFiberUnmount: () => undefined,
+        onPostCommitFiberRoot: () => undefined,
+        renderers: new Map(),
+        supportsFiber: true,
+      };
       // The page's timers run on Playwright's clock once the row fixes its time. A native beat
       // reports each second in which the clock's own timers did not run, with the clock's state.
       const nativeSetTimeout = window.setTimeout.bind(window);
