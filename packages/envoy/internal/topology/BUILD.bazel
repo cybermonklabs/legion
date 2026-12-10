@@ -31,6 +31,7 @@ go_test(
     ],  # keep
     deps = [
         ":topology",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/streamset",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

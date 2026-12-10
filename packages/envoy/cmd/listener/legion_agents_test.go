@@ -464,7 +464,7 @@ func TestABatchFailureAnswersItsOwnStatusWithWhatItWrote(t *testing.T) {
 		{"a write the bucket did not answer", errors.New("nats: timeout"), http.StatusServiceUnavailable, "1"},
 	} {
 		recorder := httptest.NewRecorder()
-		writeLegionAgentError(recorder, &legionagents.PartialWriteError{Written: 2, Total: 3, Err: &legionagents.BatchError{Index: 2, Err: tc.cause}})
+		writeLegionAgentError(context.Background(), recorder, &legionagents.PartialWriteError{Written: 2, Total: 3, Err: &legionagents.BatchError{Index: 2, Err: tc.cause}})
 		failure := decodeLegion[legionAgentBatchFailure](t, recorder.Body.String())
 		if recorder.Code != tc.status || recorder.Header().Get("Retry-After") != tc.retry {
 			t.Fatalf("%s: %d (Retry-After %q) %s, want %d (Retry-After %q)", tc.name, recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String(), tc.status, tc.retry)

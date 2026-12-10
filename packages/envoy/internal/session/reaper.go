@@ -50,6 +50,12 @@ type SessionReaper struct {
 	// took over its own subscription before it stalled and one it never saw are the same message
 	// here.
 	StoredAfterLastSeen *metrics.Counter
+	// StoreFull counts each delete the full session bucket refused (bus.ErrStoreFull: a full
+	// bucket refuses a delete too, since a delete writes a marker), under the store
+	// bus.FullStoreName names, cmd/listener's envoy_listener_store_full_refusals_total. The pass
+	// logs each such delete once, naming the store, keeps the record, and the next pass deletes it
+	// again. Nil counts nothing.
+	StoreFull *metrics.Counter
 	// DeleteConsumer deletes the session consumer of a record this pass deleted, so a session's
 	// consumer dies with its session rather than standing until the stream's inactive threshold
 	// takes it (bus.SessionConsumers.Delete), which is the backstop for a session no pass ever
@@ -132,10 +138,11 @@ func (r *SessionRegistry) StartSessionReaper(ctx context.Context, interval time.
 //
 // Nothing here fails the pass: an age it could not write, a bucket that did not answer a delete
 // and a stored-message count that failed are each logged and the pass goes on, since the next
-// tick asks the same questions again. A consumer the deleter could not remove is logged by that
-// deleter and reported to the pass not at all: the consumer stands until the stream's inactive
-// threshold takes it, as every session consumer did before, and the records behind this one are
-// reaped whatever became of it.
+// tick asks the same questions again. A delete the full bucket refused (bus.ErrStoreFull) is one
+// line of its own naming the store, and counted (SessionReaper.StoreFull). A consumer the deleter
+// could not remove is logged by that deleter and reported to the pass not at all: the consumer
+// stands until the stream's inactive threshold takes it, as every session consumer did before,
+// and the records behind this one are reaped whatever became of it.
 func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper) int {
 	// The age is settled under one request's budget, as it was before bus.SetKeyValueMaxAge sent
 	// an unanswered read again: that resending is for the start, which fails if the age cannot be
@@ -160,6 +167,15 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 	reaped := 0
 	for _, candidate := range candidates {
 		deleted, err := r.deleteGone(ctx, candidate)
+		if store, full := bus.FullStoreName(err); full {
+			reaper.StoreFull.Inc([2]string{"store", store})
+			r.logger().Warn("session reaper kept a record its full store refused to delete; the next pass deletes it again",
+				slog.String("session_id", candidate.sessionID),
+				slog.String("store", store),
+				slog.String("error", err.Error()),
+			)
+			continue
+		}
 		if err != nil {
 			r.logger().Warn("session reaper kept a record it could not delete",
 				slog.String("session_id", candidate.sessionID),

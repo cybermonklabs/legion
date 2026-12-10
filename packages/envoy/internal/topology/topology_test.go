@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1742,15 +1743,22 @@ const (
 )
 
 // A bucket the apply made, with every setting of its row but a byte limit of a few values,
-// refuses the put past its limit with nats-server's answer, and keeps every key it took, each
-// with its value.
+// refuses the put past its limit with nats-server's answer, which a program's bucket handle
+// (bus.KeyValue) names bus.ErrStoreFull for that bucket, and keeps every key it took, each with
+// its value.
 func TestABucketTheProvisioningStepMadeRefusesAPutAtItsByteLimitAndKeepsEveryKey(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
 	bucket := topology.InterestBucket
 	row := withBucket(rowNamed(t, "KV_"+bucket), func(c *nats.KeyValueConfig) { c.MaxBytes = (recordsFullAfter + 1) * (recordBytes + 64) })
 	h.applied(t, []topology.Store{row})
-	kv, err := h.js.KeyValue(bucket)
+	conn := testnats.Connect(t, h.cluster.Servers[0].URL())
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	kv, err := bus.OpenKeyValue(t.Context(), conn, js, bucket)
 	if err != nil {
 		t.Fatalf("open the bucket %s: %v", bucket, err)
 	}
@@ -1764,8 +1772,11 @@ func TestABucketTheProvisioningStepMadeRefusesAPutAtItsByteLimitAndKeepsEveryKey
 		}
 		stored[key] = value
 	}
-	if refusal == nil || !strings.Contains(refusal.Error(), "maximum bytes exceeded") {
-		t.Fatalf("after %d stored keys the put answered %v, want nats-server's refusal, maximum bytes exceeded", len(stored), refusal)
+	if refusal == nil || !strings.Contains(refusal.Error(), "maximum bytes exceeded") || !errors.Is(refusal, bus.ErrStoreFull) || errors.Is(refusal, bus.ErrRefused) {
+		t.Fatalf("after %d stored keys the put answered %v, want bus.ErrStoreFull over nats-server's refusal, maximum bytes exceeded, and no bus.ErrRefused", len(stored), refusal)
+	}
+	if store, full := bus.FullStoreName(refusal); !full || store != row.Name() {
+		t.Fatalf("the refusal %v names the store %q (full %t), want %s", refusal, store, full, row.Name())
 	}
 	if len(stored) == 0 {
 		t.Fatal("the bucket refused the first key")

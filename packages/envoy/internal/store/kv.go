@@ -197,6 +197,9 @@ type Registry struct {
 	// legacySubjects counts the old-form names callers give the registry (LegacySubjectCounter);
 	// nil counts nothing.
 	legacySubjects LegacySubjectCounter
+	// storeFull counts each write of the role claim reaper a full store refused, by store
+	// (WithStoreFullRefusals); nil counts nothing.
+	storeFull StoreFullCounter
 	// timers is the clock the registry's own timers run on (WithTimerClock); nil, as in a Registry
 	// this package's tests build as a literal, is clock.Real() (timerClock).
 	timers clock.Clock
@@ -215,6 +218,7 @@ type openOpts struct {
 	log            *slog.Logger
 	roleWatch      []kvwatch.Option
 	legacySubjects LegacySubjectCounter
+	storeFull      StoreFullCounter
 	// roleScan is the role claim scan's test seams (roleScanSeams), all off unless this package's
 	// tests set them.
 	roleScan roleScanSeams
@@ -315,6 +319,22 @@ func WithLegacySubjectCounter(counter LegacySubjectCounter) OpenOption {
 	return func(o *openOpts) { o.legacySubjects = counter }
 }
 
+// StoreFullCounter counts each write of the registry's own a full store refused (bus.ErrStoreFull)
+// under the label store, the store's stream as bus.FullStoreName names it: the role claim
+// reaper's release of a claim whose holder is gone, a delete the full role bucket refuses since a
+// delete writes a marker (ReapRoleClaims). The listener passes its
+// envoy_listener_store_full_refusals_total counter.
+type StoreFullCounter interface {
+	Inc(labels ...[2]string)
+}
+
+// WithStoreFullRefusals sets the counter of the writes of the registry's own that a full store
+// refused (StoreFullCounter). A registry opened without one counts nothing, and logs each such
+// write all the same.
+func WithStoreFullRefusals(counter StoreFullCounter) OpenOption {
+	return func(o *openOpts) { o.storeFull = counter }
+}
+
 // Open opens the interest and role claim buckets on conn, creating or raising each to the
 // registry's copies (bus.EnsureKeyValue) for as long as ctx lasts, and restores the role claims:
 // the role claim scan (scanRoleClaims) reads the revision of each claim, which a restored holder's
@@ -357,6 +377,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		openedAt:              opts.now(),
 		restoredRoleRevisions: restoredRoleRevisions,
 		legacySubjects:        opts.legacySubjects,
+		storeFull:             opts.storeFull,
 	}
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)

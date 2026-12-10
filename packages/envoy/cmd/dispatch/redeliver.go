@@ -18,12 +18,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // redeliveryPace spaces redelivery requests a second apart, as GitHub's REST best practices ask of
 // a large number of POSTs: 60 a minute, 300 of the 900 points a minute GitHub's secondary limit
 // allows an endpoint.
 const redeliveryPace = time.Second
+
+// storeFullRefusalsMetric counts each write of Dispatch's own that a full store refused
+// (bus.ErrStoreFull), by store, the store's stream as bus.FullStoreName names it: the webhook
+// redelivery sweep's writes to envoy_webhook_redelivery (redeliver.Sweeper.StoreFullRefusals),
+// each logged once and tried again by the sweep after it. It is a counter apart from the outbox's
+// publish failures, whose full-stream forwards are their own reason, stream_full, and carries the
+// label the listener's envoy_listener_store_full_refusals_total carries, so one refusal alert
+// reads both.
+const storeFullRefusalsMetric = "envoy_dispatch_store_full_refusals_total"
+
+// newStoreFullRefusals registers envoy_dispatch_store_full_refusals_total on met.
+func newStoreFullRefusals(met *metrics.Registry) *metrics.Counter {
+	return met.NewCounter(storeFullRefusalsMetric,
+		"Writes of Dispatch's own a full store refused (bus.ErrStoreFull), by store, its stream as the store's fill series names it (KV_envoy_webhook_redelivery): the webhook redelivery sweep's, each logged once and tried again by the sweep after it")
+}
 
 // webhookSweeper builds the redelivery sweep for the App whose key Dispatch holds, its state in a
 // bucket of replicas copies (ENVOY_NATS_REPLICAS). It returns nil when there is no key to sign with

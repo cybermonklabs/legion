@@ -76,12 +76,12 @@ func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 		defer cancel()
 		principal, successors, err := handoverSuccessors(ctx, d.clk(), d.client, d.known, sessionID)
 		if err != nil {
-			writeBusUnavailable(w, fmt.Errorf("read the sessions that replaced session %s: %w", sessionID, err))
+			writeBusUnavailable(ctx, w, fmt.Errorf("read the sessions that replaced session %s: %w", sessionID, err))
 			return
 		}
 		shown, err := shownSuccessors(ctx, edgeScopeOf(r, nil), d.sessions, successors)
 		if err != nil {
-			writeBusUnavailable(w, err)
+			writeBusUnavailable(ctx, w, err)
 			return
 		}
 		// Dispatch holds a successor's reply to this principal (lookUpRoleHolderReply), so it is

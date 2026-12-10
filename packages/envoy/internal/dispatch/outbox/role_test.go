@@ -1071,13 +1071,16 @@ func awaitTopicAck(t *testing.T, result <-chan error) {
 	}
 }
 
-// A role forward a full stream refuses is counted a failure and left to be retried. The stream
-// answered, and what it answered is that it stored nothing, so the holder's consumer has no copy
-// to deliver and the event is not published: its attempt is counted, its failure names the
-// refusal, and the next scan, once the stream has room, forwards it again and publishes it.
+// A role forward a full stream refuses is counted as full, under the reason stream_full of
+// envoy_dispatch_outbox_publish_failures_total and under no other reason, and left to be retried.
+// The stream answered, and what it answered is that it stored nothing, so the holder's consumer
+// has no copy to deliver and the event is not published: its attempt is counted, its failure names
+// the refusal, and the next scan, once the stream has room, forwards it again and publishes it.
 // Taking that refusal for one no retry changes, which is what adding bus.ErrStreamFull to the
-// ErrRefused case of sendChains' settle would do, finishes the event with no copy anywhere.
-func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
+// ErrRefused case of sendChains' settle would do, finishes the event with no copy anywhere; and
+// counting it failed, as the outbox did before stream_full, hides a full stream among every other
+// failure an alert reads.
+func TestAForwardAFullStreamRefusesIsCountedAsFull(t *testing.T) {
 	t.Parallel()
 	const limit = 16 << 10
 	_, url := testnats.Start(t)
@@ -1107,9 +1110,10 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 	}
 	body := failureReasons(t, registry)
 	// Both destinations of the event - the role forward and the issue topic - were refused by the
-	// full stream, and a refusal the stream answered is a failure the scan retries.
-	if !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="failed"} 2`) {
-		t.Fatalf("/metrics body = %q, want both sends the full stream refused counted failures", body)
+	// full stream, and a refusal the stream answered is a full stream the scan retries, counted
+	// apart from every other failure.
+	if !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="stream_full"} 2`) || strings.Contains(body, `reason="failed"`) {
+		t.Fatalf("/metrics body = %q, want both sends the full stream refused counted stream_full and none failed", body)
 	}
 	if strings.Contains(body, `reason="refused"`) {
 		t.Fatalf("/metrics body = %q counts a full stream's refusal as a destination's permanent refusal, which is recorded refused and never sent again", body)

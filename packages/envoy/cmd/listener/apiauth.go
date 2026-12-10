@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -586,9 +587,14 @@ func (a listenerAPIAuth) readEdgeCaller(w http.ResponseWriter, r *http.Request) 
 // token's issuer could not be read, rounded up to whole seconds, and 1 where the broker named
 // none. A spent-proof store that did not answer is the same 503: the listener could not run the
 // check, which is its own failure rather than the token's, and a client does not retry a 401, so
-// a NATS fault of a few seconds would otherwise fail every send a live token makes. A source
-// address with no introspection left in its bucket is the 429 that bucket exists to write,
-// carrying the wait it must come back after; nothing of it reached the broker. Every other
+// a NATS fault of a few seconds would otherwise fail every send a live token makes. A spent-proof
+// store that answered that it is full (bus.ErrStoreFull: envoy_dpop_proofs at its byte limit,
+// which refuses the record of every proof, so every authenticated request) is a 503 with
+// Retry-After: 1 too, its error the full-store text naming the store (storeFullText), counted in
+// envoy_listener_store_full_refusals_total, and logged under the class store_full rather than
+// check_failed, since the store answered. A source address with no introspection left in its
+// bucket is the 429 that bucket exists to write, carrying the wait it must come back after;
+// nothing of it reached the broker. Every other
 // outcome is the same 401 and the same body every other refused credential gets here, but one: a
 // token the broker says is not live carries the code oauthwire.TokenNotActiveCode, as Dispatch's
 // answer to one does, so a client drops it and trades again at once rather than present it until
@@ -622,6 +628,9 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 	case errors.Is(err, ciphertoken.ErrRateLimited):
 		w.Header().Set("Retry-After", strconv.Itoa(brokers.retryAfter()))
 		writeJSONError(w, http.StatusTooManyRequests, "too many access tokens checked from this address")
+	case reason == brokerTokenStoreFull:
+		store, _ := bus.FullStoreName(err)
+		writeJSONError(w, http.StatusServiceUnavailable, answerStoreFull(w, storeFullRefusalsOf(r.Context()), store, err))
 	case reason == brokerTokenCheckFailed:
 		w.Header().Set("Retry-After", "1")
 		writeJSONError(w, http.StatusServiceUnavailable, "this access token could not be checked; try again in a minute")
@@ -667,8 +676,13 @@ func refuseLapsedBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *h
 
 // brokerTokenCheckFailed is the class of a presentation this listener could not judge at all:
 // its spent-proof store did not answer. It is this listener's own failure, so refuseBrokerToken
-// answers it the 503 every other unjudged presentation gets.
-const brokerTokenCheckFailed = "check_failed"
+// answers it the 503 every other unjudged presentation gets. brokerTokenStoreFull is the class of
+// one whose spent-proof store answered that it is full (bus.ErrStoreFull), answered the full-store
+// 503 (refuseBrokerToken).
+const (
+	brokerTokenCheckFailed = "check_failed"
+	brokerTokenStoreFull   = "store_full"
+)
 
 // brokerTokenReason is the class one refused presentation goes into the log under, the
 // vocabulary an operator filters on. It names what was wrong and never what was presented.
@@ -688,6 +702,8 @@ func brokerTokenReason(err error) string {
 		return "rate_limited"
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
 		return "unavailable"
+	case errors.Is(err, bus.ErrStoreFull):
+		return brokerTokenStoreFull
 	}
 	// The residue is this listener's own failure to run the check — its spent-proof store did
 	// not answer — which ciphertoken reports as neither the broker's nor the caller's.

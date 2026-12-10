@@ -199,10 +199,16 @@ func (s *Sweeper) readCursor() (cursorRecord, uint64, error) {
 }
 
 // writeCursor records the sweep's start, marked as this build's (cursorRecord). A lost race means
-// another sweeper wrote a cursor at the same moment; either value serves.
+// another sweeper wrote a cursor at the same moment; either value serves. A cursor the full bucket
+// refused is counted (fullStoreOf), and the next complete sweep writes one again.
 func (s *Sweeper) writeCursor(at time.Time, revision uint64) {
 	if _, err := writeState(s.state, cursorKey, cursorRecord{At: at, Indexed: true}, revision); err != nil && !bus.IsCASConflict(err) {
-		s.Logger.Warn("webhook redelivery cursor not written", "error", bucketErr(err))
+		err = bucketErr(err)
+		if store := s.fullStoreOf(err); store != "" {
+			s.Logger.Error(stateStoreFullLine, "key", cursorKey, "store", store, "error", err)
+			return
+		}
+		s.Logger.Warn("webhook redelivery cursor not written", "error", err)
 	}
 }
 
@@ -246,4 +252,23 @@ func (s *Sweeper) putRecord(guid string, next record, revision uint64) (uint64, 
 // answered, which this package wrote and bounded itself (scanOpenRecords).
 func bucketErr(err error) error {
 	return githubapp.ShownErr(err)
+}
+
+// stateStoreFullLine is the one line a write of the sweep's state that its full bucket refused
+// logs (fullStoreOf), naming the store, in place of the line the write's failure logs otherwise:
+// what the write carried is left to the sweep after this one, which decides the delivery again.
+const stateStoreFullLine = "webhook redelivery state not written: its store is full; the next sweep writes it again"
+
+// fullStoreOf answers the store's name when err, the bucket's answer to a write of the sweep's
+// state, is a full store's refusal (bus.ErrStoreFull, bus.FullStoreName), counting it once in
+// StoreFullRefusals under that name, and answers "" for any other error, nil among them, counting
+// nothing. Each write that can fail calls it once, where it logs its failure, so a refusal is
+// counted once and logged once (stateStoreFullLine).
+func (s *Sweeper) fullStoreOf(err error) string {
+	store, full := bus.FullStoreName(err)
+	if !full {
+		return ""
+	}
+	s.StoreFullRefusals.Inc([2]string{"store", store})
+	return store
 }

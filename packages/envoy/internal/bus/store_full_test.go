@@ -41,13 +41,25 @@ func provisionedClient(t *testing.T, uri string) *Client {
 }
 
 // requireStoreFull fails the test unless err, the answer to what, is the kind of ErrStoreFull whose
-// text names store, matching nats-server's own refusal with description, and is no ErrRefused.
+// text names store, matching nats-server's own refusal with description, and is no ErrRefused, and
+// unless FullStoreName names the store's stream: Stream for "stream "+Stream, KV_<bucket> for
+// "bucket <bucket>", the name every count of a full store's refusals labels it with.
 func requireStoreFull(t *testing.T, what string, err error, store, description string) {
 	t.Helper()
 	var apiErr *nats.APIError
 	if !errors.Is(err, ErrStoreFull) || errors.Is(err, ErrRefused) || !errors.As(err, &apiErr) ||
 		apiErr.ErrorCode != jsStreamStoreFailed || apiErr.Description != description || !strings.Contains(err.Error(), store+" is full") {
 		t.Fatalf("%s = %v, want ErrStoreFull naming %s and matching the server's error %d %q, and no ErrRefused", what, err, store, jsStreamStoreFailed, description)
+	}
+	want := strings.TrimPrefix(store, "stream ")
+	if bucket, ok := strings.CutPrefix(store, "bucket "); ok {
+		want = "KV_" + bucket
+	}
+	if name, full := FullStoreName(err); !full || name != want {
+		t.Fatalf("FullStoreName(%s) = %q, %t, want %q, true", what, name, full, want)
+	}
+	if _, full := FullStoreName(apiErr); full {
+		t.Fatalf("FullStoreName names a store for the server's bare refusal %v, which no bus call named full", apiErr)
 	}
 }
 

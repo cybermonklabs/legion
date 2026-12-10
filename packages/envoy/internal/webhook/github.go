@@ -101,9 +101,11 @@ var (
 // App is the signed body's check_suite.app.id, never the delivery's target headers: the signature
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
 // or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
-// remembers the failed deliveries it has logged (failedDeliveries).
-func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
+// remembers the failed deliveries it has logged (failedDeliveries), and answers one a full store
+// refused as opts say (WithStoreFullAnswer); no other option reaches it.
+func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, opts ...HandlerOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
+	failures.storeFull = webhookWaits(opts).storeFull
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusOK)

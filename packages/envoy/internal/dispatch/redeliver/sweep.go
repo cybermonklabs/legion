@@ -77,6 +77,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
@@ -247,6 +248,14 @@ type Sweeper struct {
 	// MaxRequests caps redelivery requests per sweep; zero is 300.
 	MaxRequests int
 	GitHubReads githubreads.Recorder
+	// StoreFullRefusals counts each write of the sweep's state that its full bucket refused
+	// (bus.ErrStoreFull: envoy_webhook_redelivery at its byte limit, which refuses a delete too,
+	// since a delete writes a marker), under the store bus.FullStoreName names
+	// (KV_envoy_webhook_redelivery): cmd/dispatch's envoy_dispatch_store_full_refusals_total. The
+	// sweep logs each such write once, naming the store, in place of the line its failure logs
+	// otherwise, and the sweep after it decides the delivery again (fullStoreOf). Nil counts
+	// nothing.
+	StoreFullRefusals *metrics.Counter
 
 	// state is the bucket Open opened, the zero KeyValue until a sweep has opened it (openState).
 	// Every read and write of the sweep's state goes to it.
@@ -788,6 +797,9 @@ func (s *Sweeper) undoClaim(guid string, before record, claim record, claimRevis
 		return
 	}
 	attrs := append(s.attrs(decision), "claim_expires_at", claim.claimEndsAt().Format(time.RFC3339))
+	if store := s.fullStoreOf(err); store != "" {
+		attrs = append(attrs, "store", store)
+	}
 	if err != nil {
 		attrs = append(attrs, "error", err)
 	}

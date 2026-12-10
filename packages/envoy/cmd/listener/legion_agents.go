@@ -281,7 +281,9 @@ func legionAgentErrorStatus(err error) int {
 }
 
 // writeLegionAgentError answers a registry call that failed with legionAgentErrorStatus's status. A
-// 503 carries `Retry-After: 1` and says the registry did not answer; a record that does not decode
+// 503 carries `Retry-After: 1` and says the registry did not answer, but one a full bucket refused
+// (bus.ErrStoreFull), which says the store is full, names it (storeFullText) and is counted in the
+// counter ctx carries (storeFullRefusalsOf); a record that does not decode
 // (legionagents.ErrMalformedRecord, answered listenerwire.FaultStatus) carries no Retry-After,
 // since asking again reads the same record, says the registry holds a record it cannot decode,
 // which the error names, and carries the code listenerwire.CodeMalformedRecord, so a writer tells
@@ -289,14 +291,17 @@ func legionAgentErrorStatus(err error) int {
 // read off the error, not off the status, so no other failure that answers the same status carries
 // it. A batch that failed after its checks (legionagents.PartialWriteError) answers how many
 // entries it wrote whole as `written`, whatever its status.
-func writeLegionAgentError(w http.ResponseWriter, err error) {
+func writeLegionAgentError(ctx context.Context, w http.ResponseWriter, err error) {
 	status := legionAgentErrorStatus(err)
 	message := err.Error()
 	code := ""
+	store, full := bus.FullStoreName(err)
 	switch {
 	case errors.Is(err, legionagents.ErrMalformedRecord):
 		message = "envoy: the legion agent registry holds a record it cannot decode: " + message
 		code = listenerwire.CodeMalformedRecord
+	case status == http.StatusServiceUnavailable && full:
+		message = answerStoreFull(w, storeFullRefusalsOf(ctx), store, err)
 	case status == http.StatusServiceUnavailable:
 		w.Header().Set("Retry-After", "1")
 		message = "envoy: the legion agent registry did not answer: " + message
@@ -371,7 +376,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 				answering, err = legionProjectAnswers(ctx, registry, agent.LegionProject)
 			}
 			if err != nil {
-				writeLegionAgentError(w, err)
+				writeLegionAgentError(r.Context(), w, err)
 				return
 			}
 			writeJSON(w, http.StatusOK, answerLegionAgent(d.sessions, agent, answering))
@@ -380,7 +385,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 				return
 			}
 			if err := legionagents.ValidateSessionID(sessionID); err != nil {
-				writeLegionAgentError(w, err)
+				writeLegionAgentError(r.Context(), w, err)
 				return
 			}
 			var entry legionagents.Entry
@@ -397,7 +402,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			}
 			stored, err := registry.Put(r.Context(), entry)
 			if err != nil {
-				writeLegionAgentError(w, err)
+				writeLegionAgentError(r.Context(), w, err)
 				return
 			}
 			writeJSON(w, http.StatusOK, stored)
@@ -432,27 +437,27 @@ func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
 		defer cancel()
 		agents, err := registry.ByRoleToken(ctx, token)
 		if err != nil {
-			writeLegionAgentError(w, err)
+			writeLegionAgentError(r.Context(), w, err)
 			return
 		}
 		scope := edgeScopeOf(r, nil)
 		agents, err = scope.agentsConfirmed(ctx, d.sessions, agents)
 		if err != nil {
-			writeLegionAgentError(w, err)
+			writeLegionAgentError(r.Context(), w, err)
 			return
 		}
 		project, issue := legionagents.RoleTokenParts(token)
 		answering, projects := false, map[string]bool{}
 		if scope.showsIssue(issue) {
 			if answering, err = legionProjectAnswers(ctx, registry, project); err != nil {
-				writeLegionAgentError(w, err)
+				writeLegionAgentError(r.Context(), w, err)
 				return
 			}
 			projects[project] = answering
 		}
 		list, err := answerLegionAgents(ctx, registry, d.sessions, agents, projects)
 		if err != nil {
-			writeLegionAgentError(w, err)
+			writeLegionAgentError(r.Context(), w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, listenerwire.LegionRoleAgentList{LegionAgentList: list, Answering: answering})
@@ -483,17 +488,17 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			defer cancel()
 			agents, err := registry.ByIssue(ctx, issue)
 			if err != nil {
-				writeLegionAgentError(w, err)
+				writeLegionAgentError(r.Context(), w, err)
 				return
 			}
 			agents, err = edgeScopeOf(r, nil).agentsConfirmed(ctx, d.sessions, agents)
 			if err != nil {
-				writeLegionAgentError(w, err)
+				writeLegionAgentError(r.Context(), w, err)
 				return
 			}
 			list, err := answerLegionAgents(ctx, registry, d.sessions, agents, map[string]bool{})
 			if err != nil {
-				writeLegionAgentError(w, err)
+				writeLegionAgentError(r.Context(), w, err)
 				return
 			}
 			writeJSON(w, http.StatusOK, list)
@@ -515,7 +520,7 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			}
 			stored, err := registry.PutAll(r.Context(), body.Entries)
 			if err != nil {
-				writeLegionAgentError(w, err)
+				writeLegionAgentError(r.Context(), w, err)
 				return
 			}
 			writeJSON(w, http.StatusOK, listenerwire.LegionAgentBatch{Entries: stored})
@@ -546,7 +551,7 @@ func legionProjectHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			return
 		}
 		if err := legionagents.ValidateProject(project); err != nil {
-			writeLegionAgentError(w, err)
+			writeLegionAgentError(r.Context(), w, err)
 			return
 		}
 		var body listenerwire.LegionProjectRequest
@@ -563,7 +568,7 @@ func legionProjectHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		stored, err := registry.PutProject(r.Context(), project, legionagents.Project{Answering: *body.Answering, UpdatedAt: body.UpdatedAt})
 		if err != nil {
-			writeLegionAgentError(w, err)
+			writeLegionAgentError(r.Context(), w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, stored)

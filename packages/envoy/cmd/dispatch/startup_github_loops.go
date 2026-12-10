@@ -62,8 +62,12 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	if boot.RedeliveryInterval > 0 {
 		redeliveryInterval = boot.RedeliveryInterval
 	}
+	// Registered whether or not the sweep runs, so /metrics names the counter the refusal alert
+	// reads on every Dispatch process.
+	storeFullRefusals := newStoreFullRefusals(startup.met)
 	if sweeper != nil {
 		sweeper.GitHubReads = recordGitHubRead
+		sweeper.StoreFullRefusals = storeFullRefusals
 		slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval)
 		go sweeper.Run(ctx, redeliveryInterval, redeliverLeases)
 	} else {

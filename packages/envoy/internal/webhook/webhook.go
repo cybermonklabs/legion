@@ -19,6 +19,9 @@ type HandlerOption func(*handlerWaits)
 type handlerWaits struct {
 	slackAnswer, slackRoom       time.Duration
 	slackClock, slackAnswerClock clock.Clock
+	// storeFull answers a delivery a full store refused (WithStoreFullAnswer); nil answers it as
+	// any other failure.
+	storeFull func(store string, err error) string
 }
 
 func webhookWaits(opts []HandlerOption) handlerWaits {
@@ -57,6 +60,16 @@ func WithSlackRoomWait(wait time.Duration) HandlerOption {
 	return func(w *handlerWaits) { w.slackRoom = wait }
 }
 
+// WithStoreFullAnswer sets how a handler answers a delivery whose record or publish a full store
+// refused (bus.ErrStoreFull, the store named by bus.FullStoreName): 503 with Retry-After: 1 and the
+// text answer returns for that store and error, and answer is where the caller counts the refusal
+// (cmd/listener's storeFullText and envoy_listener_store_full_refusals_total). The delivery is
+// still logged as every failed one is (failureOutcome), and its sender redelivers it once the
+// store has room. Without this option such a delivery is answered as any other failure.
+func WithStoreFullAnswer(answer func(store string, err error) string) HandlerOption {
+	return func(w *handlerWaits) { w.storeFull = answer }
+}
+
 // Publisher publishes a webhook's envelopes, each within the context its handler gives it, which
 // carries the request's own end and the route's budget for its caller
 // (*bus.Client.PublishEachWithin, which also keeps the bus's own five-second bound). It calls
@@ -79,10 +92,24 @@ func BodyTooLarge(limit int64) string {
 
 // deliveryFailed answers a delivery whose envelope the listener did not publish, and logs
 // `<action> refused`, `<action> in process` or `<action> failed` (failureOutcome). A Slack
-// delivery logs it on every attempt; a GitHub delivery logs it once (failedDeliveries).
-func deliveryFailed(w http.ResponseWriter, action string, err error) {
+// delivery logs it on every attempt; a GitHub delivery logs it once (failedDeliveries). storeFull
+// is the handler's answer to a full store (WithStoreFullAnswer, answerFailure).
+func deliveryFailed(w http.ResponseWriter, action string, err error, storeFull func(store string, err error) string) {
 	result, status, answer := failureOutcome(err)
 	log.Print(failureLine(action, result, err))
+	answerFailure(w, err, status, answer, storeFull)
+}
+
+// answerFailure writes the answer to a delivery that failed with err, status and answer as
+// failureOutcome gave them, unless storeFull is set and a full store refused the delivery's write
+// (bus.FullStoreName): then the 503 with Retry-After: 1 whose text storeFull gives, which counts
+// the refusal (WithStoreFullAnswer).
+func answerFailure(w http.ResponseWriter, err error, status int, answer string, storeFull func(store string, err error) string) {
+	if store, full := bus.FullStoreName(err); full && storeFull != nil {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, storeFull(store, err), http.StatusServiceUnavailable)
+		return
+	}
 	http.Error(w, answer, status)
 }
 
@@ -99,8 +126,10 @@ func failureLine(action, result string, err error) string {
 // does not accept) is refused the same way on every redelivery while the server's limits stand,
 // so it is a 422 `refused`, and its answer is the error, which says why; Dispatch's redelivery
 // sweep asks for it again like any failed delivery. Any other failure may pass on a redelivery,
-// so it is a 503 `failed`. A stream at its byte limit (bus.ErrStreamFull) is such a failure: it
-// takes the redelivery once age has made room, and until then that is a 503 as well. The
+// so it is a 503 `failed`. A full store (bus.ErrStoreFull: the stream at its byte limit,
+// bus.ErrStreamFull, or the CI store's bucket at its) is such a failure: it takes the redelivery
+// once age has made room, and until then that is a 503 as well, which a handler built
+// WithStoreFullAnswer answers with Retry-After and the store named (answerFailure). The
 // listener's `webhook-refused` and `publish-failure` alarms count these lines.
 //
 // A publish a clustered stream refused because an earlier publish under the same message id, an

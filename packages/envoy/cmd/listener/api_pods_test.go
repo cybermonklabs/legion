@@ -484,7 +484,7 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 	t.Run("writeBusUnavailable/ErrWriteConflict", func(t *testing.T) {
 		err := fmt.Errorf("refresh role claimant registration: %w: session ses_raced", session.ErrWriteConflict)
 		recorder := httptest.NewRecorder()
-		writeBusUnavailable(recorder, err)
+		writeBusUnavailable(context.Background(), recorder, err)
 		if got, want := busOutage(t, recorder, session.ErrWriteConflict), busUnansweredPrefix+": "+err.Error(); got != want {
 			t.Fatalf("writeBusUnavailable's error = %q, want its own message %q, the prefix said once", got, want)
 		}

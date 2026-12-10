@@ -1276,7 +1276,10 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 // (session.KnownSessions.RecordWithin). A session the registry holds no entry for writes nothing:
 // it is stopped or gone, and a stop keeps the record it had (deleteSessionHandler). A listener
 // whose known-session bucket is not open writes nothing either. A failed write is this WARN and
-// nothing else: the route answers whatever the write did.
+// nothing else: the route answers whatever the write did. A write the full known-session bucket
+// refused (bus.ErrStoreFull) is logged once naming the store instead, and counted in the
+// envoy_listener_store_full_refusals_total ctx carries (noteStoreFull); the session's next
+// registration, or its next interest change, writes the record again.
 func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, logger *logging.Logger) {
 	entry, err := d.sessions.Get(sessionID)
 	if err != nil {
@@ -1293,7 +1296,7 @@ func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string
 		Title:        entry.Title,
 		Capabilities: entry.Capabilities,
 		Topics:       topics,
-	}); err != nil {
+	}); err != nil && !noteStoreFull(logger, storeFullRefusalsOf(ctx), knownRecordStoreFullLine, err, slog.String("session_id", sessionID)) {
 		logger.Warn("known-session record not written after an interest change",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}

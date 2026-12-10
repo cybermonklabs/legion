@@ -301,8 +301,8 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 			t.Errorf("logged %d refusal lines for a full stream, want none:\n%s", n, logged.String())
 		}
 		body := failureReasons(t, registry)
-		if !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`) || strings.Contains(body, `reason="refused"`) {
-			t.Errorf("/metrics body = %q, want the full stream counted a failure and no refusal", body)
+		if !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="stream_full"} 1`) || strings.Contains(body, `reason="refused"`) || strings.Contains(body, `reason="failed"`) {
+			t.Errorf("/metrics body = %q, want the full stream counted stream_full, and no refusal and no failure", body)
 		}
 
 		publisher.allow()

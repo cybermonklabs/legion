@@ -182,10 +182,12 @@ func (d Deps) now() time.Time {
 // countPublishFailure counts one destination of a publish attempt that did not reach it, under
 // reason: "denied" for a send the server refused under this connection's own publish permissions,
 // "refused" for one NATS refuses however often it is retried, "unanswered" for a forward NATS
-// took whose stored copy the stream did not acknowledge (roleForward.forward), and "failed" for
-// every other failure (sendChains). A role forward held pending is counted by
-// countRoleForwardHeld and under none of these. Every increment goes through here: a Deps built
-// without a counter - the package's own tests - then counts nothing instead of dereferencing nil.
+// took whose stored copy the stream did not acknowledge (roleForward.forward), "stream_full" for a
+// send or forward a full store refused (bus.ErrStoreFull: the stream at its byte or message limit,
+// which stored nothing, and the event is sent again once it has room), and "failed" for every
+// other failure (sendChains). A role forward held pending is counted by countRoleForwardHeld and
+// under none of these. Every increment goes through here: a Deps built without a counter - the
+// package's own tests - then counts nothing instead of dereferencing nil.
 func (d Deps) countPublishFailure(reason string) {
 	if d.PublishFailures == nil {
 		return

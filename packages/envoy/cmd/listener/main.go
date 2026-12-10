@@ -1093,7 +1093,7 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, opts ..
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
 		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, ciStore *cistore.Store) http.Handler {
-			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies)
+			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies, opts...)
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {
@@ -1551,6 +1551,12 @@ func main() {
 	// whose sessions keep stalling shows as skips and unresponsive sends long before a record
 	// reaches the horizon.
 	sessionsReaped := met.NewCounter("envoy_sessions_reaped_total", "Session records deleted at the gone horizon with no clean stop")
+	// Every write of this listener a full store refused, by store, apart from every count above
+	// and below (store_full.go): each route's 503 for one (withStoreFullRefusals, below), the
+	// webhooks' (webhookStoreFullAnswer), and the writes with no sender, which log it and try
+	// again at their next pass (the session reaper, the role claim reaper, the known-session
+	// record writes).
+	storeFull := newStoreFullRefusals(met)
 	sessionStoredAfterLastSeen := met.NewCounter("envoy_session_messages_stored_after_last_seen_total", "Messages the stream held for a reaped session, stored after its last registration; not a count of unread messages, since the listener keeps no read receipt")
 	sendsToUnresponsive := met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
@@ -1610,7 +1616,7 @@ func main() {
 	// v1API, which answers the closed gate before apiAuth judges any credential, so a starting
 	// listener spends no request's DPoP proof.
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
-	hooks := webhookRoutes(webhookCfg, met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"))
+	hooks := webhookRoutes(webhookCfg, met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"), webhookStoreFullAnswer(storeFull))
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
 	}
@@ -1628,7 +1634,9 @@ func main() {
 	mux.HandleFunc("/readyz", readyzHandler(v1Gate, &v1Deps))
 
 	// Phase 4: Both ports share the same server, routes, auth and shutdown.
-	server := newHTTPServer(mux, storeRequestWaitOr(10*time.Second))
+	// Every request carries the full-store counter in its context (withStoreFullRefusals), which
+	// each route's refusal of a full store counts in.
+	server := newHTTPServer(withStoreFullRefusals(storeFull, mux), storeRequestWaitOr(10*time.Second))
 	fatal := make(chan error, 2)
 	serve := func(listener net.Listener) {
 		if err := server.Serve(listener); err != http.ErrServerClosed {
@@ -1757,7 +1765,7 @@ func main() {
 	// count, its warm-up and its reaper cycles are JSON records with this machine's id. Never
 	// slog.SetDefault instead: see store.WithLogger for the CloudWatch filters that breaks.
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
-		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()))
+		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()), store.WithStoreFullRefusals(storeFull))
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -2292,6 +2300,7 @@ func main() {
 			Client:              client,
 			Reaped:              sessionsReaped,
 			StoredAfterLastSeen: sessionStoredAfterLastSeen,
+			StoreFull:           storeFull,
 			// The pass runs in a loop of its own, and the delete confirms the session is gone
 			// against the leader of the session bucket's stream before it removes anything,
 			// so a session that registered between the pass's decision and its delete keeps

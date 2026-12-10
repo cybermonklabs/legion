@@ -95,7 +95,7 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 				t.Fatal("the keep stored the copy; want it to fail")
 			}
 			recorder := httptest.NewRecorder()
-			status := writeBusUnavailable(recorder, fmt.Errorf("the kept lane of role own-send did not store the message: %w", err))
+			status := writeBusUnavailable(context.Background(), recorder, fmt.Errorf("the kept lane of role own-send did not store the message: %w", err))
 			var body listenerwire.APIError
 			if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 				t.Fatalf("decode the answer %q: %v", recorder.Body.String(), err)

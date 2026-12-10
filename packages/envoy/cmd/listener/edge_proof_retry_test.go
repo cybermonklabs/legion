@@ -145,7 +145,7 @@ func newEdgeLBRig(t *testing.T, edge bool) *edgeLBRig {
 	if err := tokens.open(t.Context(), client.Conn, 1); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
-	busFault := func(w http.ResponseWriter) { writeBusUnavailable(w, errors.New("nats: timeout")) }
+	busFault := func(w http.ResponseWriter) { writeBusUnavailable(context.Background(), w, errors.New("nats: timeout")) }
 	routes := http.NewServeMux()
 	routes.Handle("GET /v1/sessions", faultOnce(writeListRefilling))
 	routes.Handle("DELETE /v1/sessions/{session}", faultOnce(busFault))

@@ -2,6 +2,7 @@ package topology_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"os"
 	"reflect"
@@ -272,17 +273,59 @@ func TestOnlyTheDeclaredInterestStreamsHaveInterestRetention(t *testing.T) {
 	}
 }
 
+// ageFaults names each row of stores whose age breaks R3's rule: an interest stream with an age
+// limit (its budget is a capacity, and a message leaves only when its durable acknowledges it), an
+// interest stream that declares no consumer (an interest stream with none keeps nothing), and an
+// ENVOY_NOTIFICATIONS whose age is other than 72 hours (decision 13).
+func ageFaults(stores []topology.Store) []string {
+	var found []string
+	for _, store := range stores {
+		config := store.Config()
+		switch {
+		case slices.Contains(interestStreams, store.Name()):
+			if config.MaxAge != 0 {
+				found = append(found, fmt.Sprintf("%s has an age limit of %s, want none", store.Name(), config.MaxAge))
+			}
+			if len(store.Consumers) == 0 {
+				found = append(found, store.Name()+" declares no consumer, so it would keep nothing")
+			}
+		case store.Name() == topology.Stream && config.MaxAge != 72*time.Hour:
+			found = append(found, fmt.Sprintf("%s keeps messages for %s, want 72h", store.Name(), config.MaxAge))
+		}
+	}
+	return found
+}
+
 // The interest streams have no age limit, so their budget is a capacity, and each declares a
-// consumer, since an interest stream with none keeps nothing.
+// consumer, since an interest stream with none keeps nothing; ENVOY_NOTIFICATIONS keeps every
+// message 72 hours. The controls give an interest stream an age and the notification stream
+// another age, and the check names each.
 func TestTheInterestStreamsHaveNoAgeLimit(t *testing.T) {
 	t.Parallel()
-	for _, name := range interestStreams {
-		store := rowNamed(t, name)
-		if age := store.Config().MaxAge; age != 0 {
-			t.Errorf("%s has an age limit of %s, want none", name, age)
+	for _, name := range append(slices.Clone(interestStreams), topology.Stream) {
+		rowNamed(t, name)
+	}
+	if found := ageFaults(topology.Declared()); len(found) > 0 {
+		t.Fatalf("the rows break the age rule: %v", found)
+	}
+	for _, control := range []struct {
+		name string
+		age  time.Duration
+	}{
+		{topology.CIRevisionsStream, time.Hour},
+		{topology.Stream, 24 * time.Hour},
+	} {
+		faulted := topology.Declared()
+		for i, store := range faulted {
+			if store.Name() != control.name {
+				continue
+			}
+			stream := *store.Stream
+			stream.MaxAge = control.age
+			faulted[i].Stream = &stream
 		}
-		if len(store.Consumers) == 0 {
-			t.Errorf("%s declares no consumer, so it would keep nothing", name)
+		if found := ageFaults(faulted); len(found) != 1 || !strings.Contains(found[0], control.name) {
+			t.Errorf("fault control: with an age of %s on %s the check names %v, want that row alone", control.age, control.name, found)
 		}
 	}
 }

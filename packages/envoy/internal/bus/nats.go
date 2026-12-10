@@ -3472,12 +3472,30 @@ var ErrInvalidKey error = refusal("not a key nats.go accepts")
 // *nats.APIError.
 var ErrStoreFull = errors.New("store is full")
 
-// fullStore is a kind of ErrStoreFull, its text naming the full store.
-type fullStore string
+// fullStore is a kind of ErrStoreFull: text names the full store as its error says it ("stream
+// ENVOY_NOTIFICATIONS is full", "bucket envoy_sessions is full"), and store is that store's name as
+// FullStoreName answers it.
+type fullStore struct{ store, text string }
 
-func (f fullStore) Error() string { return string(f) }
+func (f fullStore) Error() string { return f.text }
 
 func (f fullStore) Is(target error) bool { return target == ErrStoreFull }
+
+// FullStoreName answers the name of the store whose refusal err carries when err is a write a full
+// store refused (ErrStoreFull), and false for any other error. The name is the store's JetStream
+// stream: Stream (ENVOY_NOTIFICATIONS) for ErrStreamFull, and "KV_" followed by the bucket for a
+// full bucket (KV_envoy_sessions). It is the name topology.Store.Name gives the store's row and
+// the one the exporter's stream_name label carries for its byte and count series, so every count
+// of a full store's refusals is labelled store=<this name> (cmd/listener's
+// envoy_listener_store_full_refusals_total, cmd/dispatch's envoy_dispatch_store_full_refusals_total)
+// and an alert joins it to that store's fill without a mapping of its own.
+func FullStoreName(err error) (string, bool) {
+	var full fullStore
+	if !errors.As(err, &full) {
+		return "", false
+	}
+	return full.store, true
+}
 
 // ErrStreamFull is the ErrStoreFull wrapped by the error of a JetStream publish the stream did not
 // store because it holds its byte limit (WithStreamMaxBytes, or the provisioning step's row) or its
@@ -3485,7 +3503,7 @@ func (f fullStore) Is(target error) bool { return target == ErrStoreFull }
 // same publish is taken once age has made room or an operator raised the limit, so a caller
 // retries it as any other failure, and the webhook listener answers it 503, which GitHub
 // redelivers. The error still matches nats-server's *nats.APIError.
-var ErrStreamFull error = fullStore("stream " + Stream + " is full")
+var ErrStreamFull error = fullStore{store: Stream, text: "stream " + Stream + " is full"}
 
 // jsStreamStoreFailed is nats-server's code for a message the stream did not store
 // (JSStreamStoreFailedF). maxBytesExceeded is its description when the store refused the message
@@ -3518,10 +3536,11 @@ func streamFull(err error) error {
 }
 
 // bucketFull names the server's answer to a write that bucket refused because it is full as the
-// kind of ErrStoreFull that names the bucket, and returns any other error as it is.
+// kind of ErrStoreFull that names the bucket, whose store (FullStoreName) is the bucket's stream,
+// KV_<bucket>, and returns any other error as it is.
 func bucketFull(bucket string, err error) error {
 	if storeFullAnswer(err) {
-		return fmt.Errorf("%w: %w", fullStore("bucket "+bucket+" is full"), err)
+		return fmt.Errorf("%w: %w", fullStore{store: "KV_" + bucket, text: "bucket " + bucket + " is full"}, err)
 	}
 	return err
 }

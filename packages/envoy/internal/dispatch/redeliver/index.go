@@ -322,7 +322,12 @@ func (s *Sweeper) backfillIndex(listed map[string][]githubapp.Delivery, now time
 		_, err = s.state.Put(indexKey, marker)
 	}
 	if err != nil {
-		s.Logger.Warn("webhook redelivery index not marked back-filled; the next sweep reads every record again", "error", bucketErr(err))
+		err = bucketErr(err)
+		if store := s.fullStoreOf(err); store != "" {
+			s.Logger.Error(stateStoreFullLine, "key", indexKey, "store", store, "error", err)
+		} else {
+			s.Logger.Warn("webhook redelivery index not marked back-filled; the next sweep reads every record again", "error", err)
+		}
 	}
 	return true, nil
 }
@@ -410,8 +415,12 @@ func (s *Sweeper) writeRecord(guid string, next *record, revision uint64, now ti
 	}
 	written, ok, err := s.putRecord(guid, *next, revision)
 	if err != nil {
-		s.Logger.Error("webhook redelivery record not written; the delivery is decided again by the next sweep",
-			"guid", githubapp.ShownBody(guid), "error", err)
+		if store := s.fullStoreOf(err); store != "" {
+			s.Logger.Error(stateStoreFullLine, "guid", githubapp.ShownBody(guid), "store", store, "error", err)
+		} else {
+			s.Logger.Error("webhook redelivery record not written; the delivery is decided again by the next sweep",
+				"guid", githubapp.ShownBody(guid), "error", err)
+		}
 		return 0, false, fmt.Errorf("%w: record of %s: %w", errNotWritten, githubapp.ShownBody(guid), err)
 	}
 	if !ok {
@@ -434,8 +443,12 @@ func (s *Sweeper) writeRecord(guid string, next *record, revision uint64, now ti
 func (s *Sweeper) putPending(guid, key string) error {
 	if _, err := s.state.Put(key, nil); err != nil {
 		err = bucketErr(err)
-		s.Logger.Error("webhook redelivery index entry not written; the delivery is decided again by the next sweep",
-			"guid", githubapp.ShownBody(guid), "key", githubapp.ShownBody(key), "error", err)
+		if store := s.fullStoreOf(err); store != "" {
+			s.Logger.Error(stateStoreFullLine, "guid", githubapp.ShownBody(guid), "key", githubapp.ShownBody(key), "store", store, "error", err)
+		} else {
+			s.Logger.Error("webhook redelivery index entry not written; the delivery is decided again by the next sweep",
+				"guid", githubapp.ShownBody(guid), "key", githubapp.ShownBody(key), "error", err)
+		}
 		return fmt.Errorf("%w: index entry of %s: %w", errNotWritten, githubapp.ShownBody(guid), err)
 	}
 	return nil
@@ -443,9 +456,15 @@ func (s *Sweeper) putPending(guid, key string) error {
 
 // dropPending deletes an index entry no record names any more: the record it named is closed, gone,
 // or indexed elsewhere, so nothing is owed a sweep by it. A delete that fails leaves an entry a
-// later sweep reads once more and repairs then, so it is logged and not raised.
+// later sweep reads once more and repairs then, so it is logged and not raised; one the full bucket
+// refused, since a delete writes a marker, is counted too (fullStoreOf).
 func (s *Sweeper) dropPending(key string) {
 	if err := s.state.Delete(key); err != nil {
-		s.Logger.Warn("webhook redelivery index entry not deleted", "key", githubapp.ShownBody(key), "error", bucketErr(err))
+		err = bucketErr(err)
+		if store := s.fullStoreOf(err); store != "" {
+			s.Logger.Error(stateStoreFullLine, "key", githubapp.ShownBody(key), "store", store, "error", err)
+			return
+		}
+		s.Logger.Warn("webhook redelivery index entry not deleted", "key", githubapp.ShownBody(key), "error", err)
 	}
 }
