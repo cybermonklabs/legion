@@ -411,17 +411,15 @@ func (w *Watcher) continuityLocked(state bus.StreamState, from, sent, decided in
 	return ""
 }
 
-// prove records, under mu, what read's completion shows: a whole read sets the revision the copy
-// is complete through to its LastSeq, a lower one after a rollback included, shows the copy
+// proveLocked records, under mu, what read's completion shows: a whole read sets the revision the
+// copy is complete through to its LastSeq, a lower one after a rollback included, shows the copy
 // complete at its stream read's send, and sets the resume proof (it completed in its proof
 // generation: completes). A resumed read raises the revision to at least its LastSeq and the proof
 // time to at least its send, and keeps the proof it resumed on.
 func (w *Watcher) proveLocked(read Read) {
 	if read.Resumed {
 		w.through = max(w.through, read.LastSeq)
-		if w.readSent.notBefore(w.shownAt) {
-			w.shownAt = w.readSent
-		}
+		w.showAtLocked(w.readSent)
 		return
 	}
 	w.through, w.throughEpoch = read.LastSeq, read.Epoch

@@ -17,9 +17,9 @@ import (
 // of each entry a record or a release removes while it compares (checkRoleCopy).
 func TestEveryLocalResultOfACopyIsHeldToTheForgottenKeyRule(t *testing.T) {
 	const (
-		put   = "kvwatch.TestAPutBelowTheCompleteThroughRevisionForAForgottenKeyStoresNothing"
-		apply = "kvwatch.TestAnApplyBelowTheCompleteThroughRevisionForAForgottenKeyStoresNothing"
-		evict = "kvwatch.TestAnEvictBelowTheCompleteThroughRevisionForAForgottenKeySetsNoFence"
+		put   = kvwatchtest.PutProof
+		apply = kvwatchtest.ApplyProof
+		evict = kvwatchtest.EvictProof
 	)
 	kvwatchtest.RequireLocalResultRows(t, "github.com/sjawhar/envoy/internal/store", []kvwatchtest.LocalResultRow{
 		{Call: kvwatchtest.LocalResult{File: "interest_reads.go", Function: "Registry.readInterest", Method: "FenceFor"}},

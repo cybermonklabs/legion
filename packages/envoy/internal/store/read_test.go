@@ -297,10 +297,22 @@ func TestAReadThroughSpanningTheReadsCompletionAddsOnlyWhatTheBucketHolds(t *tes
 	deleted := gone[len(gone)-1].Revision()
 
 	completion.open()
+	// The copy has taken ses_gone's marker once its fence holds the marker's revision, or, once the
+	// copy is complete through the marker and forgot that fence (kvwatch.Copy.CleanupFences), it
+	// holds no entry for ses_gone and its watcher is complete through that revision.
 	waitFor(t, 5*time.Second, func() bool {
 		reg.mu.RLock()
 		defer reg.mu.RUnlock()
-		return reg.watcher.Following() && reg.cache.FenceFor(reg.watcher.Epoch(), "ses_gone") == deleted
+		if !reg.watcher.Following() {
+			return false
+		}
+		epoch := reg.watcher.Epoch()
+		if reg.cache.FenceFor(epoch, "ses_gone") == deleted {
+			return true
+		}
+		_, held := reg.cache.Get("ses_gone")
+		point := reg.watcher.ReadPoint()
+		return !held && point.Epoch == epoch && point.Through >= deleted
 	})
 	for _, read := range reads {
 		read.open()

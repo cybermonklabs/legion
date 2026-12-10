@@ -57,16 +57,22 @@ func (c *markerCollector) waitForBatch() {
 	}
 }
 
+// The reasons markerStreamCheck returns. The interest pass compares them to pick its own refusal.
+const (
+	markerStreamReplaced = "the stream identity changed"
+	markerStreamBackward = "the stream sequence space moved backward"
+)
+
 // markerStreamCheck is shared by both bucket forms. Native identity always refers to read 1;
 // sequence monotonicity refers to the immediately preceding read, including a skipped floor.
 // A successful check cannot fence the one request sent next: STREAM.PURGE has no expected-stream
 // precondition. Repeating it before every request keeps that residual to one request, not a batch.
 func markerStreamCheck(read1, previous, current bus.StreamState) string {
 	if !current.Created.Equal(read1.Created) || current.RaftGroup != read1.RaftGroup {
-		return "the stream identity changed"
+		return markerStreamReplaced
 	}
 	if current.FirstSeq < previous.FirstSeq || current.LastSeq < previous.LastSeq {
-		return "the stream sequence space moved backward"
+		return markerStreamBackward
 	}
 	return ""
 }
@@ -99,7 +105,7 @@ func (c *markerCollector) collectRoleMarkers(ctx context.Context, kv bus.KeyValu
 			slog.Int("purged_floor", report.floorPurged), slog.Int("purged_subject", report.subjectPurged),
 			slog.Int("young_kept", report.young), slog.Int("live", report.live),
 			slog.Uint64("floor", report.floor), slog.String("floor_deciding", report.deciding),
-			slog.Uint64("floor_value", report.floor), slog.String("reason", report.reason),
+			slog.String("reason", report.reason),
 			slog.Time("read1_server_time", read1.TimeStamp), slog.Duration("purge_age", c.purgeAge))
 	}()
 	if read1.TimeStamp.IsZero() {

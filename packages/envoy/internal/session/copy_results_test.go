@@ -19,9 +19,9 @@ import (
 func TestEveryLocalResultOfACopyIsHeldToTheForgottenKeyRule(t *testing.T) {
 	t.Parallel()
 	const (
-		put   = "kvwatch.TestAPutBelowTheCompleteThroughRevisionForAForgottenKeyStoresNothing"
-		apply = "kvwatch.TestAnApplyBelowTheCompleteThroughRevisionForAForgottenKeyStoresNothing"
-		evict = "kvwatch.TestAnEvictBelowTheCompleteThroughRevisionForAForgottenKeySetsNoFence"
+		put   = kvwatchtest.PutProof
+		apply = kvwatchtest.ApplyProof
+		evict = kvwatchtest.EvictProof
 	)
 	kvwatchtest.RequireLocalResultRows(t, "github.com/sjawhar/envoy/internal/session", []kvwatchtest.LocalResultRow{
 		{Call: kvwatchtest.LocalResult{File: "delete.go", Function: "SessionRegistry.Delete", Method: "FenceFor"}},

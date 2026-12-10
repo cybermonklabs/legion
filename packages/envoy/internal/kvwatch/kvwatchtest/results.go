@@ -35,17 +35,31 @@ var localResultMethods = []string{"Put", "Apply", "Evict", "FenceFor"}
 // carry a result for a key the copy holds no entry for, and, where it can, Proof, the forced-order
 // test that a result at or below the revision the copy is complete through changes nothing and
 // that the call answers as it did before the rule: a test of the package's own, or one of
-// internal/kvwatch's, named kvwatch.TestName.
+// internal/kvwatch's (PutProof, ApplyProof, EvictProof).
 type LocalResultRow struct {
 	Call    LocalResult
 	Carries bool
 	Proof   string
 }
 
+// The proofs of internal/kvwatch's a row may name, each a test there that a result of one method
+// of a copy (Put, Apply, Evict) at or below the revision the copy is complete through, for a key
+// the copy holds no entry for, changes nothing. internal/kvwatch's own test holds each to a
+// top-level test of that package (RequireKVWatchProofs), so a renamed test fails there.
+const (
+	PutProof   = "kvwatch.TestAPutBelowTheCompleteThroughRevisionForAForgottenKeyStoresNothing"
+	ApplyProof = "kvwatch.TestAnApplyBelowTheCompleteThroughRevisionForAForgottenKeyStoresNothing"
+	EvictProof = "kvwatch.TestAnEvictBelowTheCompleteThroughRevisionForAForgottenKeySetsNoFence"
+)
+
+// kvwatchProofs is every proof of internal/kvwatch's a row may name.
+var kvwatchProofs = []string{PutProof, ApplyProof, EvictProof}
+
 // RequireLocalResultRows fails the test unless rows name every call of a copy's local results in
-// the package importPath (LocalResults, with holders), and no other, and each row that carries a
-// result names its proof, a test of the package's own existing in its test files unless the proof
-// is internal/kvwatch's.
+// the package importPath (localResults, with holders), and no other, and each row that carries a
+// result names its proof: a test of the package's own existing in its test files, or one of
+// internal/kvwatch's proofs (kvwatchProofs). A proof named kvwatch.<name> that is none of those
+// fails whether its row carries a result or not.
 func RequireLocalResultRows(t testing.TB, importPath string, rows []LocalResultRow, holders ...reflect.Type) {
 	t.Helper()
 	listed := make([]LocalResult, 0, len(rows))
@@ -53,7 +67,7 @@ func RequireLocalResultRows(t testing.TB, importPath string, rows []LocalResultR
 		listed = append(listed, row.Call)
 	}
 	slices.SortFunc(listed, func(a, b LocalResult) int { return strings.Compare(a.String(), b.String()) })
-	if found := LocalResults(t, importPath, holders...); !slices.Equal(found, listed) {
+	if found := localResults(t, importPath, holders...); !slices.Equal(found, listed) {
 		t.Errorf("the calls of a copy's local results in %s are\n%v\nand the rows name\n%v\n"+
 			"give each call a row that says whether it can carry a result for a key the copy holds no entry for, and its proof; take out a row whose call is gone",
 			importPath, found, listed)
@@ -63,8 +77,23 @@ func RequireLocalResultRows(t testing.TB, importPath string, rows []LocalResultR
 		switch {
 		case row.Carries && row.Proof == "":
 			t.Errorf("%v carries a result for a key the copy may hold no entry for, and its row names no proof", row.Call)
+		case strings.HasPrefix(row.Proof, "kvwatch.") && !slices.Contains(kvwatchProofs, row.Proof):
+			t.Errorf("%v names its proof %s, which is none of internal/kvwatch's proofs %v", row.Call, row.Proof, kvwatchProofs)
 		case row.Carries && !strings.HasPrefix(row.Proof, "kvwatch.") && !tests[row.Proof]:
 			t.Errorf("%v names its proof %s, which is no test of %s", row.Call, row.Proof, importPath)
+		}
+	}
+}
+
+// RequireKVWatchProofs fails the test unless each proof of internal/kvwatch's a row may name
+// (kvwatchProofs) is a top-level function of the Go test files of the test's directory, which is
+// internal/kvwatch's: that package's own test calls it.
+func RequireKVWatchProofs(t testing.TB) {
+	t.Helper()
+	tests := testFunctions(t)
+	for _, proof := range kvwatchProofs {
+		if name := strings.TrimPrefix(proof, "kvwatch."); !tests[name] {
+			t.Errorf("the proof %s names %s, which is no top-level test of internal/kvwatch; rename the proof with its test", proof, name)
 		}
 	}
 }
@@ -93,7 +122,7 @@ func testFunctions(t testing.TB) map[string]bool {
 	return declared
 }
 
-// LocalResults is every call of a copy's local results in the production Go files of the test's
+// localResults is every call of a copy's local results in the production Go files of the test's
 // directory, the package importPath, sorted, each listed once. A call counts when the type checker
 // resolves it to a method of kvwatch.Copy, or of a type holders names (a pointer to a named type,
 // kvchunk.Chunks say), through whatever expression holds the receiver: a field, a parameter, a
@@ -101,7 +130,7 @@ func testFunctions(t testing.TB) map[string]bool {
 // bus.KeyValue write, is none. It type-checks the package's own source with every import an empty
 // stub but kvwatch and the packages of holders, whose stubs declare each type with the methods
 // reflect reads from the real one, so it needs nothing built for the package's imports.
-func LocalResults(t testing.TB, importPath string, holders ...reflect.Type) []LocalResult {
+func localResults(t testing.TB, importPath string, holders ...reflect.Type) []LocalResult {
 	t.Helper()
 	names, err := filepath.Glob("*.go")
 	if err != nil {
@@ -166,7 +195,7 @@ func namedOrigin(typ types.Type) *types.TypeName {
 	return named.Origin().Obj()
 }
 
-// declarationName names decl as LocalResults reports a call's site: Type.method for a method, its
+// declarationName names decl as localResults reports a call's site: Type.method for a method, its
 // name for a function, and "a package-level declaration" for any other.
 func declarationName(decl ast.Decl) string {
 	function, ok := decl.(*ast.FuncDecl)
@@ -189,7 +218,7 @@ func declarationName(decl ast.Decl) string {
 	return types.ExprString(receiver) + "." + function.Name.Name
 }
 
-// stubImports imports each package as an empty one but those it holds, so LocalResults
+// stubImports imports each package as an empty one but those it holds, so localResults
 // type-checks a package's own source with nothing built for its imports.
 type stubImports map[string]*types.Package
 

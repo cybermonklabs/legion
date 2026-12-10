@@ -734,11 +734,20 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store the marker: %v", err)
 	}
+	// The copy keeps no row of the marker, so once it is complete through the marker it forgets the
+	// marker's fence (kvwatch.Copy.CleanupFences): a watcher complete through the revision, with no
+	// row of the key, shows the marker applied as the fence did.
 	testwait.Until(t, fmt.Sprintf("the rewatched cache to apply the marker at revision %d", revision), func() (uint64, bool) {
 		store.mu.RLock()
-		fence := store.cache.FenceFor(store.watcher.Epoch(), marker)
-		store.mu.RUnlock()
-		return fence, fence == revision
+		defer store.mu.RUnlock()
+		epoch := store.watcher.Epoch()
+		fence := store.cache.FenceFor(epoch, marker)
+		if fence == revision {
+			return fence, true
+		}
+		_, held := store.cache.Get(marker)
+		point := store.watcher.ReadPoint()
+		return fence, !held && point.Epoch == epoch && point.Through >= revision
 	})
 	quiet("after a Rewatch replayed the records unchanged")
 

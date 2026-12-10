@@ -66,9 +66,10 @@ func SnapshotStream(ctx context.Context, conn *natsgo.Conn, stream string) (Stre
 // returns an error unless the server answers the end of the data with none: a restore the server
 // refuses at its start, as it refuses one while a stream of that name exists, and a restore that
 // fails later, which can still leave a stream behind (nats-server v2.15.1 stream_backup.go,
-// RestoreStreamV2 makes the stream it built active on its way out). The returned creation time
-// depends on the archive format: V2 archives get the restore's time, while a legacy archive can
-// retain the producer's time. This helper changes neither archive nor identity.
+// RestoreStreamV2 makes the stream it built active on its way out). The creation time STREAM.INFO
+// reports for the restored stream depends on the archive format: V2 archives get the restore's
+// time, while a legacy archive can retain the producer's time. This helper changes neither archive
+// nor identity.
 func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap StreamSnapshot) error {
 	request, err := json.Marshal(map[string]any{"config": snap.config, "state": snap.state})
 	if err != nil {

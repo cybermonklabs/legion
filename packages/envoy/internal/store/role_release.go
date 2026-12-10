@@ -129,9 +129,10 @@ func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topi
 // get: on a replicated bucket a direct get may be answered by a copy that has not applied the
 // newest write of the key (bus.KeyValue.Get), and the release decides on what it reads. A copy
 // that has not applied the claim answers a role no record claims, and one a write behind a
-// takeover answers another session's claim; either way the release sent no delete, left the
-// claim standing for the process that gave the role up, and still took the role's lane topic off
-// the session's record (Registry.Remove), so the caller was told the role was released.
+// takeover answers another session's claim. Either way a release that read such a copy would send
+// no delete and would leave the claim standing for the process that gave the role up, while the
+// role's lane topic still comes off the session's record (Registry.Remove), so the caller would be
+// told the role was released.
 //
 // It answers whether the claim stands as sessionID's, which releaseReadRoleClaim decides.
 //

@@ -331,12 +331,17 @@ func requireMarkerPurgeInventory(t *testing.T) {
 		if row.age == 0 || row.age == kvwatch.NoMarkerPurge {
 			continue
 		}
-		pkg, name := "internal/store", "interestMarkerPurgeAge"
-		if row.name == "role claims" {
-			name = "roleMarkerPurgeAge"
-		}
-		if row.name == "known session store" {
+		var pkg, name string
+		switch row.name {
+		case "interest registry":
+			pkg, name = "internal/store", "interestMarkerPurgeAge"
+		case "role claims":
+			pkg, name = "internal/store", "roleMarkerPurgeAge"
+		case "known session store":
 			pkg, name = "internal/kvchunk", "MarkerGrace"
+		default:
+			t.Errorf("%s has the finite resume age %s, and this check names no retention constant for it; name the constant its collector purges at", row.name, row.age)
+			continue
 		}
 		if got := cacheDurationConstant(t, packages, pkg, name); got != row.age {
 			t.Errorf("%s's retention constant is %s, inventory age is %s", row.name, got, row.age)

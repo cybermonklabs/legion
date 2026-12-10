@@ -768,6 +768,21 @@ func (p *pending) since(mark int) []*pendingWait {
 	return slices.Clone(p.waits[mark:])
 }
 
+// due is every wait and scan idle wait the watcher armed whose delay is at most d: once a row moves
+// its clocks d on, each of them it armed before that move has fallen due. A row fires the ones
+// still armed.
+func (p *pending) due(d time.Duration) []*pendingWait {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var due []*pendingWait
+	for _, armed := range slices.Concat(p.waits, p.idles) {
+		if armed.delay <= d {
+			due = append(due, armed)
+		}
+	}
+	return due
+}
+
 // resumeAge is the resume age of the resume rows' watchers (kvwatch.WithResumeAge): past every
 // outage a row means to resume after, and short enough that a row moves its fake clocks past it.
 const resumeAge = 100 * time.Second
@@ -1273,13 +1288,6 @@ func (c *valuesCache) evict(w *kvwatch.Watcher, epoch uint64, key string, revisi
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.values.Evict(w, epoch, key, revision)
-}
-
-// hold puts key in the copy with value at revision as a record the watch delivered.
-func (c *valuesCache) hold(key, value string, revision uint64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_ = c.values.Delivered(kvwatch.Entry{Key: key, Op: kvwatch.OpPut, Value: []byte(value), Revision: revision})
 }
 
 // apiRequests follows, on conn, the reads of the rows' stream (STREAM.INFO) and the creates of its
@@ -2960,7 +2968,9 @@ func TestRollbackReportsSequenceLossWithoutClaimingBucketRecreation(t *testing.T
 
 // A resumed copy's fence stays bounded as the bucket deletes keys: 1,000 keys written and deleted
 // while the copy follows leave the fence at the live keys' count, each deleted key forgotten once
-// the copy is complete through its marker, with no whole read to sweep them.
+// the copy is complete through its marker, with no whole read to sweep them. It stays so, and no
+// read begins, once both fake clocks have moved the resume age on and every wait due by then has
+// fired.
 func TestAResumedCopysFenceStaysBoundedAsTheBucketDeletesKeys(t *testing.T) {
 	r := newResumeRig(t, []string{"live-1", "live-2"}, nil)
 	r.outage(time.Second)
@@ -2984,8 +2994,14 @@ func TestAResumedCopysFenceStaysBoundedAsTheBucketDeletesKeys(t *testing.T) {
 	eventually(t, "the fence to hold the 2 live keys alone", func() bool { return r.cache.fenceLen() == 2 })
 	r.now.advance(resumeAge)
 	r.mono.advance(resumeAge)
+	for _, armed := range r.timers.due(resumeAge) {
+		if !armed.stopped.Load() {
+			armed.fire()
+		}
+	}
 	if fences, begun := r.cache.fenceLen(), len(r.cache.reads()); fences != 2 || begun != reads {
-		t.Fatalf("100 fake seconds after the last marker the fence holds %d keys and %d reads began, want the 2 live keys and no read", fences, begun-reads)
+		t.Fatalf("100 fake seconds after the last marker, with every wait due by then fired, the fence holds %d keys and %d reads began, want the 2 live keys and no read",
+			fences, begun-reads)
 	}
 }
 

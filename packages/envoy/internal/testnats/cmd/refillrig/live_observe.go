@@ -19,19 +19,15 @@ import (
 
 type proofLine struct {
 	logLine
-	From          uint64    `json:"from_revision"`
-	Markers       int       `json:"delete_markers"`
-	Through       uint64    `json:"through"`
-	First         uint64    `json:"first_seq"`
-	Last          uint64    `json:"last_seq"`
-	Cause         string    `json:"cause"`
-	Server        string    `json:"server"`
-	Name          string    `json:"name"`
-	ServerTime    time.Time `json:"read1_server_time"`
-	Reason        string    `json:"reason"`
-	Found         int       `json:"found"`
-	FloorPurged   int       `json:"purged_floor"`
-	SubjectPurged int       `json:"purged_subject"`
+	From       uint64    `json:"from_revision"`
+	Markers    int       `json:"delete_markers"`
+	Through    uint64    `json:"through"`
+	First      uint64    `json:"first_seq"`
+	Cause      string    `json:"cause"`
+	Server     string    `json:"server"`
+	Name       string    `json:"name"`
+	ServerTime time.Time `json:"read1_server_time"`
+	Reason     string    `json:"reason"`
 }
 
 func readProofLog(path string) ([]proofLine, error) {
@@ -65,7 +61,6 @@ func readProofLogFrom(path string, offset int64) ([]proofLine, int64, error) {
 			continue
 		}
 		line := proofLine{logLine: base}
-		line.offset = offset
 		if len(raw) > 0 && raw[0] == '{' {
 			if err := json.Unmarshal(raw, &line); err != nil {
 				return nil, offset, err

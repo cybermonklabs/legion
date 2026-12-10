@@ -107,9 +107,9 @@ func Candidates(w *Watcher) int {
 	return len(w.candidates)
 }
 
-// SetThrough has w's copy complete through revision in its current revision space, with no
-// resume proof: a test of a copy's local results holds a copy to the rule of a forgotten key
-// with no watch at all.
+// SetThrough has w's copy complete through revision in its current revision space, and leaves
+// the resume proof as it was: a test of a copy's local results holds a copy to the rule of a
+// forgotten key with no watch at all.
 func SetThrough(w *Watcher, revision uint64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

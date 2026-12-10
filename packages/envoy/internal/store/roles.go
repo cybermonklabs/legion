@@ -1026,15 +1026,20 @@ func (r *Registry) forgetRoleHolder(role string, revision, epoch uint64) {
 	}
 	r.holdersMu.Lock()
 	defer r.unlockHoldersAndNotify()
-	_, held := r.roleHolders.Get(role)
-	heldAt := r.roleHolders.FenceFor(epoch, role)
+	repair := &r.roleRepair
+	var held bool
+	var heldAt uint64
+	if repair.removals != nil {
+		_, held = r.roleHolders.Get(role)
+		heldAt = r.roleHolders.FenceFor(epoch, role)
+	}
 	if r.roleHolders.Evict(r.roleWatcher, epoch, role, revision+1) != kvwatch.Applied {
 		return
 	}
 	if held {
-		r.roleRepair.removed(role, heldAt)
+		repair.removed(role, heldAt)
 	}
-	r.roleRepair.noteRecord(role, revision+1, false)
+	repair.noteRecord(role, revision+1, false)
 }
 
 // roleViewEpoch is the epoch a claim write through the role handle carries, and 0 when no watcher

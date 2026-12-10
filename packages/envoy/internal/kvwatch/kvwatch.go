@@ -491,9 +491,9 @@ func (w *Watcher) Start() {
 // recorded terminal error once the replacement has started. The replacement resumes after the
 // revision the copy is complete through when the stream's continuity check passes (resume.go,
 // continuityLocked), and reads the whole bucket again otherwise (Cache). The handle (KV) moves with
-// it, so the store writes through the connection its
-// cache reads. After a server restart conn is the connection the store opened on, reconnected in
-// place; when the bus replaces a closed connection, conn is the new one and the cache moves to it.
+// it, so the store writes through the connection its cache reads. After a server restart conn is
+// the connection the store opened on, reconnected in place; when the bus replaces a closed
+// connection, conn is the new one and the cache moves to it.
 // A failure leaves the watcher, the handle and whether the copy follows its bucket as they were: a
 // healthy watcher stays following, and one that had stopped already began its stale episode.
 // After Stop it arms nothing and still moves the handle. A failure reports nothing of its own: it
@@ -1213,12 +1213,12 @@ func (w *Watcher) logWarmUp(read Read, scan KeyScan, elapsed time.Duration, time
 // recreated bucket is applied only once the copy has stopped following whenever such a read can
 // tell. The probe keeps the confirmation of a healthy bucket fresh, so the wait is rare; a read
 // that fails changes nothing, and the record is applied. A record applied while the copy follows,
-// or while a resumed read runs, moves the revision the copy is complete through (advanceThrough),
-// and the cache then forgets the fences that revision proves (Cache.CleanupFences). When ended says
-// the record is the first thing in hand after the read's connection reconnected (readLife), the
-// read ends as a reported disconnect ends it (lifeEnded) once that wait or read is over, so the
-// read of the stream it makes still finds a rollback or a recreate first: the cache still takes
-// the record, and it moves nothing.
+// or while a resumed read runs, moves the revision the copy is complete through
+// (advanceThroughLocked), and the cache then forgets the fences that revision proves
+// (Cache.CleanupFences). When ended says the record is the first thing in hand after the read's
+// connection reconnected (readLife), the read ends as a reported disconnect ends it (lifeEnded)
+// once that wait or read is over, so the read of the stream it makes still finds a rollback or a
+// recreate first: the cache still takes the record, and it moves nothing.
 func (w *Watcher) applyCurrent(entry Entry, generation uint64, read Read, ended bool) {
 	switch wait, send := w.confirmation(generation); {
 	case wait != nil:

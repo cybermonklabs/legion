@@ -53,7 +53,8 @@ Run the listener and a throwaway NATS server and prove, per scenario:
                  session retention gap forces exactly one full read
   role-markers   10,000 real route releases leave readable markers, then the role reaper purges
                  old markers while keeping live and later same-key claims
-  restore-restart two fresh listener processes read a real 2.10.26 snapshot restored on head NATS
+  restore-restart two fresh listener processes read a real 2.10.26 snapshot restored on this
+                 checkout's NATS
 
 Options:
   --listener-bin, --natsd-bin  run these binaries instead of building them from this checkout,
@@ -66,11 +67,14 @@ Options:
   --after-refuse <command>     the same, once both lists answer complete again
                                (<out>/refuse/after-refuse.log)
   --restore-control keep-old-process
-                               only with --scenario restore-restart; keep one head listener
-                               paused across restore instead of restarting it (negative control)
+                               only with --scenario restore-restart; keep one listener of this
+                               checkout's build paused across restore instead of restarting it
+                               (negative control)
 
 Exit status: 0 every verdict PASS, 1 a FAIL, 4 an INVALID and no FAIL, 2 usage, 3 environment.
-Ports: E2E_REFILL_NATS_PORT (14232), E2E_REFILL_PORT (19030).
+Ports: E2E_REFILL_NATS_PORT (14232), E2E_REFILL_PORT (19030), E2E_REFILL_CLUSTER_PORT (the NATS
+port + 100: the first of the cluster's three client ports, with routes at +10 and monitors at
++20), E2E_REFILL_LEGACY_PORT (the NATS port + 200: the legacy producer).
 EOF
 }
 

@@ -70,8 +70,9 @@ func publishing(grant Permissions, lane string) Permissions {
 
 // AdmittedListener is the auth service's grant for an admitted listener: Listener plus the
 // role marker collector's STREAM.PURGE. NATS grants this by stream, not by the subject or
-// sequence in the request. Keeping it separate leaves every rendered base grant unchanged,
-// including Host, Dispatch and Edge, which derive from Listener.
+// sequence in the request. No grant but this one and AdmittedWebhookListener holds the role
+// bucket's purge, so no set a hub renders does: Host and Dispatch build from listenerGrant and
+// Edge from Listener, none of them from this function.
 func AdmittedListener(machineID string) Permissions {
 	grant := Listener(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.RoleClaimBucket)

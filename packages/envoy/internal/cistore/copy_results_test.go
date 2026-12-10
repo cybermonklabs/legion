@@ -13,8 +13,7 @@ import (
 // watch's write of a request (verify.go) is a bus.KeyValue write, no copy's, and is no row.
 func TestEveryLocalResultOfACopyIsHeldToTheForgottenKeyRule(t *testing.T) {
 	kvwatchtest.RequireLocalResultRows(t, "github.com/sjawhar/envoy/internal/cistore", []kvwatchtest.LocalResultRow{
-		{Call: kvwatchtest.LocalResult{File: "cistore.go", Function: "Store.casState", Method: "Put"}, Carries: true,
-			Proof: "kvwatch.TestAPutBelowTheCompleteThroughRevisionForAForgottenKeyStoresNothing"},
+		{Call: kvwatchtest.LocalResult{File: "cistore.go", Function: "Store.casState", Method: "Put"}, Carries: true, Proof: kvwatchtest.PutProof},
 		{Call: kvwatchtest.LocalResult{File: "cistore.go", Function: "Store.movedLocked", Method: "FenceFor"}},
 		{Call: kvwatchtest.LocalResult{File: "cistore.go", Function: "ciCache.BeginRead", Method: "FenceFor"}},
 	})

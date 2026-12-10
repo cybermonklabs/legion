@@ -30,11 +30,13 @@ import (
 // the marker: a pass runs as each listener starts and every five minutes after.
 const interestMarkerPurgeAge = 10 * bus.RequestTimeout
 
-// markerCollector collects markers from one bucket with its own age and allowed purge forms.
-// Interest passes keep their metadata scan and newest-write age below. Role passes consume the
-// reaper's completed scan, age on fresh server time, and may also purge by subject.
+// markerCollector collects markers from one bucket with its own age and allowed purge forms. An
+// interest pass scans the bucket's metadata and ages markers against the newest live write; every
+// paragraph below is about the interest bucket and its pass (pass). A role pass consumes the
+// reaper's completed scan, ages markers on fresh server time and may also purge by subject; it is
+// described where it is implemented (collectRoleMarkers).
 //
-// Every delete path leaves one: a reaper delete, an unsubscribe-all, the admin delete. A stop
+// Every delete path leaves a marker: a reaper delete, an unsubscribe-all, the admin delete. A stop
 // leaves none. The bucket has no MaxAge and keeps one message per subject, so a marker stays until
 // something removes it, and every listener restart streams all of them before its cache is ready,
 // delivering nothing meanwhile (LEGION-374).
@@ -197,10 +199,10 @@ func (c *markerCollector) pass(js nats.JetStreamContext, afterScan func(*interes
 		// every marker where it is, which is safe, and a later reader must not "fix" it.
 		c.refuse(slog.LevelDebug, "the bucket holds no live key", &pass)
 		return 0, nil
-	case streamChange == "the stream identity changed":
+	case streamChange == markerStreamReplaced:
 		c.refuse(slog.LevelWarn, "the bucket's stream was replaced between the two reads", &pass)
 		return 0, nil
-	case streamChange == "the stream sequence space moved backward":
+	case streamChange == markerStreamBackward:
 		c.refuse(slog.LevelWarn, "the bucket's sequence space moved backward between the two reads", &pass)
 		return 0, nil
 	case pass.floor > pass.read2.LastSeq:

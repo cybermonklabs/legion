@@ -1086,13 +1086,14 @@ install it, what each component deploys and which settings it sets.
 | `503` `unhealthy` | NATS is unreachable, the subscription or a cache watcher stopped, the durable consumer is gone, or the durable consumer is `not bound to this listener's subscription`, which a durable deleted and created again under the listener leaves. `role lane subscription inactive` when the role lane's own connection is down or holds no valid subscription, since no role message is forwarded then. While that lasts, the listener's self-health check logs `self-health probe failed` every 30 seconds, and logs `self-health recovered` once the lane is back; it never restarts the listener for it. An alert should match the line's `msg`: its `error` reads `role lane subscription inactive` alone only while nothing else fails. When the NATS server refused the lane's subscription on a connection that stays up, as a configuration reload that takes the grant away does, each check sends the subscription again, in the shared queue group and then in the machine's, as the lane's start does. So a reload that gives the grant back brings the lane back with no restart, and one that takes away only the shared group's grant leaves the lane in the machine's group. While the grant stays missing, each check costs one subscription, one refusal from the server and one `envoy nats async error` line in each of the two groups, every 30 seconds. `nats credential refused: …`, naming the refusal, while the listener's start waits for NATS to admit its credential (below). |
 
 `role_claim_repair` says how fresh the listener's copy of the role claims is. Every 65 seconds,
-the listener compares the copy with the role claims in NATS. It also compares them at once after a
-NATS reconnect, when it has read what changed while the connection was down. The comparison reads
-each record's metadata and no values. Where the two differ, the listener reads every role claim
-from NATS again. It also reads them all again when the copy stays 30 seconds behind the newest
-record a read of the stream found. Such a full read puts back a claim the copy lost and takes out
-one NATS no longer holds. Each full read that completes shows the copy complete, and so does each
-comparison that finds the copy equal to the role claims in NATS:
+the listener compares the copy with the role claims in NATS. It also compares them at once after
+each read that resumes where the copy stopped and reads only what changed since, whether a NATS
+reconnect or the listener's self-health check rebuilding its watchers started that read. The
+comparison reads each record's metadata and no values. Where the two differ, the listener reads
+every role claim from NATS again. It also reads them all again when the copy stays 30 seconds
+behind the newest record a read of the stream found. Such a full read puts back a claim the copy
+lost and takes out one NATS no longer holds. Each full read that completes shows the copy
+complete, and so does each comparison that finds the copy equal to the role claims in NATS:
 
 | Field | Meaning |
 | --- | --- |

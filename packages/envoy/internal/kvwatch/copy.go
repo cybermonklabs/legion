@@ -221,7 +221,12 @@ func (c *Copy[V]) CompleteRead(read Read) {
 // The cache calls it under its own mutex, and the watcher calls the cache's hook outside its own
 // lock, so it takes the watcher's read lock once for the whole pass and reads the watcher's
 // fields directly: an accessor that read-locks again could wait behind a queued writer for good.
+// With no fence waiting (pending) and no gap evidence (taken) it returns before that lock, since
+// the pass would change nothing.
 func (c *Copy[V]) CleanupFences(w *Watcher) {
+	if len(c.pending) == 0 && len(c.taken) == 0 {
+		return
+	}
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	if w.watching > 0 {

@@ -184,8 +184,9 @@ func credentialKind(req Request) string {
 
 // serviceGrant is entry's kind's grant, before it is held to the entry's projects. A listener's
 // grant denies GitHub's lane, and only the webhook listener's publishes it.
-// Both admitted listener kinds also hold the role bucket purge; their rendered base grants
-// and every other service kind remain without it.
+// Those two grants also hold the role bucket's purge (natsgrant.AdmittedListener,
+// natsgrant.AdmittedWebhookListener), which no other service kind's grant and no set a hub renders
+// holds.
 // An edge listener's grant denies both lanes, as a listener's does. Its machine id and projects were
 // read by config.ParseNATSServices, by the rules natsgrant.Edge holds them to
 // (natsgrant.MachineIDToken, bus.CheckListenerMachineID, oauthwire.ValidProjects), so Edge

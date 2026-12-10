@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -89,6 +90,14 @@ func TestAnEvictBelowTheCompleteThroughRevisionForAForgottenKeySetsNoFence(t *te
 		t.Fatalf("the delayed Evict of K at 15 came to outcome %d, want Fenced (%d)", outcome, kvwatch.Fenced)
 	}
 	requireForgotten(t, copied, "the delayed Evict")
+}
+
+// The three tests above are the proofs other packages' rows of a copy's local results name
+// (kvwatchtest.PutProof, ApplyProof, EvictProof), so each must stay a top-level test of this
+// package under the name kvwatchtest holds: a rename here fails this test rather than leaving
+// those rows naming a test that is gone.
+func TestEveryProofARowOfACopysLocalResultsMayNameIsATestHere(t *testing.T) {
+	kvwatchtest.RequireKVWatchProofs(t)
 }
 
 // A delivery of the watch is not held to the rule of a forgotten key: the watcher delivers what the

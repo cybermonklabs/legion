@@ -920,8 +920,8 @@ func (c ciCache) CleanupFences(w *kvwatch.Watcher) {
 
 // FenceLen reads the real record fence for cross-package adapter lifecycle tests.
 func (c ciCache) FenceLen() int {
-	c.s.mu.Lock()
-	defer c.s.mu.Unlock()
+	c.s.mu.RLock()
+	defer c.s.mu.RUnlock()
 	return c.s.cache.FenceLen()
 }
 

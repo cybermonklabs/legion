@@ -320,10 +320,10 @@ const (
 	// was last shown complete longer ago than the repair bound or no whole read has completed, or
 	// this listener's own renewal of that claim failed inside the live window
 	// (roleOwnSessionVerdict). It comes with the error that names the arm. The route answers it
-	// as it answers roleHeldByAnotherProcess -
-	// the 409 naming the claimant's own session id as the holder, which the claimant waits out
-	// as it waits out a standing claim of another process - with that error under
-	// grantGuardPrefix (writeGrantGuardRefusal), and logs the refusal with the arm.
+	// as it answers roleHeldByAnotherProcess - the 409 naming the claimant's own session id as
+	// the holder, which the claimant waits out as it waits out a standing claim of another
+	// process - with that error under grantGuardPrefix (writeGrantGuardRefusal), and logs the
+	// refusal with the arm.
 	roleGrantGuarded
 	// roleUnclaimed: no claim stands for the role, so there is no holder to supersede and
 	// nothing to log. Only the route's own read of the claim answers it (roleSetHandler),

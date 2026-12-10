@@ -133,7 +133,8 @@ fills the bucket, and continues it once the bucket is full, just after a tick of
   `REFILL_RIG_DIR` exported, so another client (an MCP host, Dispatch) is checked in the same
   window; their output is in `refuse/during-refuse.log` and `refuse/after-refuse.log`.
 - `resume`: seeds 20,000 session, interest and known-session records and claims 1,000 roles on
-  three head-version servers in one real JetStream cluster, with three replicas per bucket.
+  three servers of this checkout's build in one real JetStream cluster, with three replicas per
+  bucket.
   Each member has its own store, ports and server name, and a configuration setting
   `ping_interval: "2s"` and `ping_max: 2`.
   The driver checks each member's actual JetStream health and meta leader, then stops the member
@@ -160,7 +161,8 @@ fills the bucket, and continues it once the bucket is full, just after a tick of
   After the markers' purge age and an actual reaper/batch completion, the rig scans the stream:
   no old marker remains, and the message count equals the live claims plus any young markers.
 - `restore-restart`: apart from the cluster, starts a pinned NATS 2.10.26 producer, captures fresh
-  session and interest snapshots, and restores them on a standalone head-version server.
+  session and interest snapshots, and restores them on a standalone server of this checkout's
+  build.
   `refillrig snapshot -nats URL -stream NAME -out DIR` retains the actual config, state, chunk
   lengths, unmodified archive, SHA256, server version, capture command and native identity.
   `refillrig restore -nats URL -stream NAME -from DIR` checks that hash and confirms a complete
@@ -174,8 +176,8 @@ fills the bucket, and continues it once the bucket is full, just after a tick of
   Each fresh process's first read of both restored buckets must be full, with restored old values
   and none of the surplus keys in its HTTP lists.
   An account-keeper stream prevents last-stream directory cleanup during replacement.
-  `--scenario restore-restart --restore-control keep-old-process` uses the same head binary but
-  keeps one old process paused across restore and sequence catch-up.
+  `--scenario restore-restart --restore-control keep-old-process` runs this checkout's listener
+  build too, but keeps one old process paused across restore and sequence catch-up.
   Its intended `FAIL` is stale values or surplus keys, not a setup failure, dead process,
   expired session, missed interest resume window or age-forced full read.
   The second listener still proves the fresh-process path.
@@ -192,7 +194,7 @@ control full read), which is never a pass. `recreate-live` runs an
 `INVALID` shape again, up to three attempts (above). It exits 0 when every verdict passes, 1 on a
 `FAIL`, and 4 on an `INVALID` with no `FAIL`. `--listener-bin` and `--natsd-bin` run other builds,
 such as the merge base's for the `resume` and `role-markers` negative controls.
-The separate restore control uses the head binary, not `--listener-bin`.
+Run the separate restore control with this checkout's listener build, without `--listener-bin`.
 The evidence goes to `--out` (default `$TMPDIR/envoy-e2e-refill`): listener and NATS logs,
 commands, exact child-process order and identities, all observations, config and stream metadata,
 archives and hashes, and capture/setup/scenario wall times in `timings-ns.tsv`.

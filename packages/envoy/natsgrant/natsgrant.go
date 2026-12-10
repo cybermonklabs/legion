@@ -1,8 +1,8 @@
 // Package natsgrant is the one table of NATS grants Envoy's clients hold: the sets a hub renders
 // into its static authorization (packages/envoy/infra/core wraps each as the rules a User takes) and
 // the grants the auth service answers a connection with (internal/cipher/natscallout). Both read
-// this table. AdmittedListener and AdmittedWebhookListener add the role marker purge only to
-// auth-service admissions; the rendered base grants remain unchanged.
+// this table. AdmittedListener and AdmittedWebhookListener add the role marker purge to the grants
+// the auth service answers a listener with; no set a hub renders holds it.
 //
 // Each call returns lists of its own, so a caller may narrow a grant without changing another's.
 package natsgrant

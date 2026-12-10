@@ -8,8 +8,9 @@
 // reasoning). kvwatch's own tests keep fakes of their own (armed in repair_test.go, pending in
 // probe_test.go) because those keep every wait the watcher arms, the short ones included, for the
 // test to fire, where Waits hands the short waits to time.AfterFunc. It holds, for the same
-// reason, the inventory of a copy's local results (LocalResults) that internal/store,
-// internal/session and internal/cistore each hold their callers to.
+// reason, the inventory of a copy's local results (RequireLocalResultRows) that internal/store,
+// internal/session and internal/cistore each hold their callers to, and the names of the
+// internal/kvwatch tests their rows may name as a proof (PutProof, ApplyProof, EvictProof).
 package kvwatchtest
 
 import (
