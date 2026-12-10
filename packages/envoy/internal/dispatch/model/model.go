@@ -192,6 +192,10 @@ type Credential struct {
 	// run's commit, repository and check run, and its stored columns come from this one reading.
 	// Nil for every other credential.
 	CI *oauthwire.Run
+	// ServiceAccount is a Kubernetes projected service-account token verified by
+	// serviceTokenActor (internal/dispatch/api). True for such a token alone; false for every
+	// other credential, the deployment's shared agent token included.
+	ServiceAccount bool
 }
 
 // Holds reports whether the credential holds one scope. A nil Credential holds none, so a

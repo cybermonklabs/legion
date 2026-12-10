@@ -28,6 +28,7 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
+        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",

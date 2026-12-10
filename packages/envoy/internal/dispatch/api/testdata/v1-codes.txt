@@ -368,6 +368,7 @@ SEARCH_RECORDS_WINDOW_OVER_24_HOURS 400 # INFRA-5536, a read of the search recor
 SEARCH_RECORD_NOT_FOUND 404 # INFRA-5536, the command bar records the hit a person opens from a search
 SEARCH_RECORD_NOT_YOURS 403 # INFRA-5536, the command bar records the hit a person opens from a search
 SEARCH_TIMEOUT 503 # #5293, search bounds each statement at 15 s
+SERVICE_CALLER_REQUIRED 403 # INFRA-7392, only a verified service-account token or a personless, projectless account entry's broker token reads the covered repositories
 SETTLE_NOT_PERMITTED 403 # #4193, only a person or the proposal's own author may settle a proposed node
 SPEC_FILES_REFUSED 409 # #4184, a CI run's token writes its project's results and nothing else
 SPEC_FORM 409 # #4179, refuse an approval request that breaks the form of The Spec

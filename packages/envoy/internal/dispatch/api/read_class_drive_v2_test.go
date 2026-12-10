@@ -142,4 +142,15 @@ func init() {
 		}
 		readRowDrives[key] = drive
 	}
+	// One row serves the covered repositories at both versions. It answers two callers alone
+	// (provesServiceAlone): a verified service-account token, and the broker token of an account
+	// entry that names no person and no project. Every credential of both pairs acts for P, so
+	// each is refused before the handler reads anything.
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		readRowDrives["GET "+version+"/covered-repositories"] = rowDrive{
+			target:     version + "/covered-repositories",
+			fromMemory: "it refuses 403 SERVICE_CALLER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
+			status:     http.StatusForbidden,
+		}
+	}
 }

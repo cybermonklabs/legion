@@ -389,12 +389,13 @@ func WithLimits(limits Limits) Option {
 // passed. Every installation token the client mints is registered with its installation, so each
 // call made with that token is counted under that installation and the caller kind its context
 // carries (githubrate.WithCaller). A transport alone could not do the second half, since only the
-// mint knows whose token it is. Every client of one process that calls with installation tokens
-// takes the one Counter, as Dispatch's three do (the API's, which the architecture importer and
-// the delivery intakes and reconcile share, the CI reconcile's, and the merge-group cancel App's),
-// because GitHub budgets the installation and the reading reports what the process spent of it,
-// whichever client spent it. A nil counter counts nothing, which is a client built without the
-// option.
+// mint knows whose token it is. Every call the client's App JWT signs is marked as that App's
+// where sendPartial sends it (githubrate.WithApp), so it is counted under the App and among the
+// App's calls, and each App JWT the client signs is registered as an App credential
+// (githubrate.Counter.RegisterApp), which the native cost receipts name it by. Every client of one
+// process that calls GitHub takes the one Counter, so each call is counted once and an
+// installation's counts hold the calls every client made with its tokens. A nil counter counts
+// nothing, which is a client built without the option.
 func WithRateCounter(counter *githubrate.Counter) Option {
 	return func(c *Client) { c.rate = counter }
 }
@@ -453,6 +454,10 @@ type Client struct {
 	// rate counts this client's calls to GitHub for the rate reading (WithRateCounter); nil
 	// counts none.
 	rate *githubrate.Counter
+	// rateApp is the id sendPartial marks each call the client's App JWT signs with for the counter
+	// (githubrate.WithApp): the numeric id where the configuration names one, else the client ID,
+	// the one id the JWT itself names (an end-to-end App has no numeric id).
+	rateApp string
 	// limitClock is the clock a rate-limited answer's wait is read against (limitNow), and the
 	// clock the write of that limit to the shared ledger is bounded on (limitRecordContext):
 	// clock.Real() unless WithRateLimitClock replaces it. It is apart from now, which signs the
@@ -588,10 +593,14 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		// so a caller that needs a shorter one sets it on the context it passes.
 		http:           &http.Client{},
 		now:            time.Now,
+		rateApp:        app.ClientID,
 		limitClock:     clock.Real(),
 		appScope:       AppScope,
 		tokens:         map[int64]cachedToken{},
 		installationOf: map[string]mintedToken{},
+	}
+	if app.ID > 0 {
+		c.rateApp = strconv.FormatInt(app.ID, 10)
 	}
 	for _, option := range options {
 		option(c)
@@ -1358,14 +1367,25 @@ func (c *Client) RateBucket(installationID int64, resource string, bucket github
 }
 
 // OwnCalls is installation id's own calls on each of its two counters, REST core and GraphQL, by
-// caller kind, since each counter's last reset (githubrate.Counter.Own): the calls of every
-// client that counts on this client's Counter, which in Dispatch is the whole process's. Both are
-// empty, never nil, for a client built without one (WithRateCounter).
-func (c *Client) OwnCalls(installationID int64) (core, graphql map[string]int) {
+// caller kind, since each counter's last reset, and the GraphQL points those GraphQL calls cost by
+// caller kind, all three read at once (githubrate.Counter.OwnWithPoints): the calls of every
+// client that counts on this client's Counter, which in Dispatch is the whole process's. All three
+// are empty, never nil, for a client built without one (WithRateCounter).
+func (c *Client) OwnCalls(installationID int64) (core, graphql, points map[string]int) {
 	if c == nil || c.rate == nil {
-		return map[string]int{}, map[string]int{}
+		return map[string]int{}, map[string]int{}, map[string]int{}
 	}
-	return c.rate.Own(strconv.FormatInt(installationID, 10))
+	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10))
+}
+
+// AppJWTCalls is the answered calls the App's JWT signed since the client's Counter was made, by
+// caller kind (githubrate.Counter.AppJWT): every client's that counts on it, which in Dispatch is
+// the whole process's. It is empty, never nil, for a client built without a Counter.
+func (c *Client) AppJWTCalls() map[string]int {
+	if c == nil || c.rate == nil {
+		return map[string]int{}
+	}
+	return c.rate.AppJWT()
 }
 
 // SecondaryUntil is the end of the latest secondary limit GitHub answered one of installation
@@ -1656,6 +1676,10 @@ func requestEndpoint(route string) (template string, installation int64) {
 // for every read but ArtifactZip's, which sends through oneTrip, one round trip of http's
 // transport, and follows GitHub's redirect itself.
 //
+// sendPartial also marks each call the client's App JWT signs as that App's for the rate counter
+// (githubrate.WithApp, rateApp), so the counter counts it under the App, whose budget GitHub
+// charges it to, and not under installation none.
+//
 // Each error send words itself names target as ShownBody shows it. A target holds names Dispatch
 // keeps and text GitHub gave (a blob's sha from a tree answer, a next page link), so none of them
 // passes the bound in send's errors.
@@ -1683,6 +1707,9 @@ func (c *Client) sendPartial(ctx context.Context, via doer, scope, method, targe
 	}
 	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
 	defer cancel()
+	if scope == c.appScope {
+		bounded = githubrate.WithApp(bounded, c.rateApp)
+	}
 	request, err := http.NewRequestWithContext(bounded, method, target, body)
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("build %s %s: %w", method, ShownBody(target), ShownErr(err))

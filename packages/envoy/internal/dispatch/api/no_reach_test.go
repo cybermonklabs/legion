@@ -706,6 +706,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/signins":                                                "the agent-secrets broker",
 	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which a CI run's results token or Dispatch's read of a CI-results run writes, and the commit it is read by (?commit=)",
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail":                 "a repository the merge window serves (DISPATCH_MERGE_WINDOW_REPOS)",
+	"GET /api/v1/covered-repositories":                                   "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
 
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
 	"GET /api/v2/delivery/timeline":                            "delivery settings",
@@ -724,6 +725,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
 	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
+	"GET /api/v2/covered-repositories":                         "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
 
 	// Served at both versions by one row each.
 	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",

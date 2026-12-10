@@ -1372,9 +1372,11 @@ func (h heldInstallation) Strike(context.Context, string, time.Duration) (rateli
 // publishes a merged pull request for the GitHub intake to fetch and a job event for a tracked
 // deploy run for the job intake to list jobs. The reading at
 // start counts no call of the intakes, and the reading before the reset counts every one of their
-// reads as webhook_intake, the API's as two calls, the reading's own among the rest, and no call as
-// other. The webhook redelivery sweep reads with the App's JWT alone, which no installation pays
-// for, so it is in no count.
+// reads as webhook_intake, the settings save's as api's one call and the proxy's read as proxy's
+// one, the reading's own among the rest, and no call as other. The webhook redelivery sweep reads
+// with the App's JWT alone, which no installation pays for, so it is in neither own count: its
+// calls count under the App (app_jwt_own). Each caller's own kind, one row a caller, is
+// TestEveryGitHubCallerCountsUnderItsOwnKind's.
 func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1505,8 +1507,8 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	if own[intakeKind] < float64(intakeReads) {
 		t.Errorf("the reading counts %v calls of the intakes, want at least their %d reads of the pull request and the run's jobs: %v", own[intakeKind], intakeReads, own)
 	}
-	if own["api"] != 2 {
-		t.Errorf("the reading counts %v calls of the API, want the settings save's and the proxy's, 2: %v", own["api"], own)
+	if own["api"] != 1 || own["proxy"] != 1 {
+		t.Errorf("the reading counts %v calls of the API and %v of the GitHub proxy, want the settings save's one and the proxy's one: %v", own["api"], own["proxy"], own)
 	}
 	if _, untagged := own[githubrate.Other]; untagged {
 		t.Errorf("the reading counts calls no caller tagged: %v", own)
@@ -1737,5 +1739,70 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 	}
 	if own := last["core_own"].(map[string]any); own[rateReadingCaller] != float64(3) {
 		t.Errorf("own calls after the conflict = %v, want the listing and two valid reads", own)
+	}
+}
+
+// A reading line carries app_jwt_own, the process's answered calls under the App's JWT since it
+// started by caller kind, read as each line is written: another client's grant read and mint as
+// api, and the reading's own installation list and mints as rate_reading, the refused mint of the
+// second installation among them, on that installation's error line too. A line whose counters
+// were read carries graphql_points_own beside graphql_own: the points the process's own GraphQL
+// queries raised GitHub's used count by in the window, 6 for the second of the API's two queries,
+// and none for the first, which set the count the second rose from.
+func TestTheReadingLineCarriesTheAppJWTCountAndTheGraphQLPoints(t *testing.T) {
+	t.Parallel()
+	start := time.Now().Truncate(time.Second)
+	github, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
+		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 120, coreLimit: 5000, graphQLUsed: 40, graphQLLimit: 5000},
+		rateInstallation{id: 103, owner: "example-user", repository: "example-user/tools", failure: mintRefused},
+	)
+	counter := githubrate.NewCounter()
+	other := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
+	api := githubrate.WithCaller(t.Context(), "api")
+	token, err := other.Token(api, 101)
+	if err != nil {
+		t.Fatalf("mint installation 101's token: %v", err)
+	}
+	for _, used := range []int{40, 46} {
+		github.change(func(installations []rateInstallation) []rateInstallation {
+			installations[0].graphQLUsed = used
+			return installations
+		})
+		if _, status, _, err := other.GraphQL(api, token, "query { viewer { login } }", nil); err != nil || status != http.StatusOK {
+			t.Fatalf("query as the API: status %d, %v", status, err)
+		}
+	}
+
+	var written logtest.Buffer
+	lines := readPasses(t, rateReadingClient(t, base, githubapp.WithRateCounter(counter)), &written, &steppedClock{at: start, passes: 1})
+	if len(lines) != 2 {
+		t.Fatalf("the pass logged %d lines, want one for each installation listed:\n%s", len(lines), written.String())
+	}
+	read, refused := lines[0], lines[1]
+	for field, want := range map[string]any{
+		"installation_id": "101", "core_used": float64(120), "core_limit": float64(5000),
+		"graphql_used": float64(46), "graphql_limit": float64(5000),
+		"core_own":           counts(map[string]int{rateReadingCaller: 2}),
+		"graphql_own":        counts(map[string]int{"api": 2}),
+		"graphql_points_own": counts(map[string]int{"api": 6}),
+		"app_jwt_own":        counts(map[string]int{"api": 2, rateReadingCaller: 2}),
+	} {
+		if got, present := read[field]; !present || fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("installation 101's line: %s is %v (present %t), want %v: %v", field, got, present, want, read)
+		}
+	}
+	if _, present := read["error"]; present {
+		t.Errorf("installation 101's reading carries an error: %v", read)
+	}
+	if cause, _ := refused["error"].(string); refused["installation_id"] != "103" || !strings.Contains(cause, "installation 103") {
+		t.Fatalf("the second line is %v, want installation 103's refused mint", refused)
+	}
+	if got, want := fmt.Sprint(refused["app_jwt_own"]), fmt.Sprint(counts(map[string]int{"api": 2, rateReadingCaller: 3})); got != want {
+		t.Errorf("installation 103's error line carries app_jwt_own %s, want %s, its refused mint among them: %v", got, want, refused)
+	}
+	for _, counter := range []string{"core_used", "graphql_own", "graphql_points_own"} {
+		if _, present := refused[counter]; present {
+			t.Errorf("installation 103's error line carries %s: %v", counter, refused)
+		}
 	}
 }

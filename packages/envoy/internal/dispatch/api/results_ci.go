@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -106,6 +107,12 @@ const (
 // ciRunCompleted is the status of a check run that has concluded.
 const ciRunCompleted = "completed"
 
+// resultsCaller is the caller kind of every call to GitHub the results read makes
+// (githubrate.WithCaller), where deriveCIResults starts, so the routes that read an issue's
+// results, GET /api/v1/issues/{key}/results and GET /api/v2/issues/{key}/checks among them, count
+// those calls apart from every other call of the API's (GitHubCaller).
+const resultsCaller = "results"
+
 // ciRun is one GitHub check run, with the fields a derived result is made of.
 type ciRun struct {
 	id          int64
@@ -149,8 +156,10 @@ type ciRun struct {
 // alone (readCIHeads). An issue holding no check CI proves asks nothing of the database or of
 // GitHub. issueKey is the route's issue, whose Verification document holds the checks and whose
 // pull request heads they are read at. Only a failed read of Dispatch's own database is an error;
-// whatever GitHub answers is a case of the answer.
+// whatever GitHub answers is a case of the answer. Every call to GitHub it makes counts under the
+// results read's caller kind (resultsCaller), whichever route read the results.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []model.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
+	ctx = githubrate.WithCaller(ctx, resultsCaller)
 	var proved []provedCI
 	names := map[string]struct{}{}
 	for index := range checks {
