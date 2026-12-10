@@ -9,4 +9,4 @@ body: |-
   one mark and with two, which the server's readers and the dashboard's are both held to.
 time: 2026-12-10T13:45:17Z
 custom:
-    Issue: leading-byte-order-mark
+    Issue: pr8653

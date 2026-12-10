@@ -12,4 +12,4 @@ body: |-
   write replaces that text.
 time: 2026-12-10T12:24:13Z
 custom:
-    Issue: leading-byte-order-mark
+    Issue: pr8653

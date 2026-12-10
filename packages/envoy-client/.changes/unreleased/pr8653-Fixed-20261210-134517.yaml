@@ -8,4 +8,4 @@ body: |-
   `dispatch` command reads the ask block openers of a version or a live text behind its mark too.
 time: 2026-12-10T13:45:17Z
 custom:
-    Issue: leading-byte-order-mark
+    Issue: pr8653
