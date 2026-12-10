@@ -1,4 +1,4 @@
--- census: 20261210110221_merge_bot_pending_halves.census.sql
+-- census: 20261210131835_merge_bot_pending_halves.census.sql
 alter table merge_bot_stagings add column consumed_halves integer[] not null default '{}';
 
 create index merge_bot_stagings_half_children on merge_bot_stagings(repo,half_of) where half_of is not null;

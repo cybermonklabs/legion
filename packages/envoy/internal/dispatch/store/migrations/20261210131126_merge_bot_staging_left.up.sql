@@ -1,5 +1,4 @@
--- census: 20261209125309_merge_bot_staging_left.census.sql
--- replaces: 20261209125309_merge_bot_staging_left.up.sql sha256:627e035de47eb461e99c51b221a43bd1c91bacde44c66e4d804fd19a2cd65406
+-- census: 20261210131126_merge_bot_staging_left.census.sql
 -- Record each member's departure with its head, reason, run and failed test.
 -- The partial index keeps unchanged heads with own failures or conflicts out of
 -- later groups and supplies the issue-reporting work.

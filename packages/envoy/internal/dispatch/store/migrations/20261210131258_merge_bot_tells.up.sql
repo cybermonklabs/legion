@@ -1,5 +1,4 @@
--- census: 20261209125310_merge_bot_tells.census.sql
--- replaces: 20261209125310_merge_bot_tells.up.sql sha256:67e3bd86df66b3c8156e453d58fa294b8df41714dab6d7526b23f3d4a8a32750
+-- census: 20261210131258_merge_bot_tells.census.sql
 -- Deduplicate issue comments by repository, pull request, head and staging.
 -- The teller commits this row with its comment; a null comment id records a
 -- departure whose pull request has no issue.
