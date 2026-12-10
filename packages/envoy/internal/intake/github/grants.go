@@ -1,0 +1,531 @@
+package github
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/redirects"
+)
+
+// The Keeper's waits.
+const (
+	// firstRetry is the wait after a first refusal, doubling at each later one to MaxRetry.
+	firstRetry = 5 * time.Second
+	// MaxRetry is the longest wait between two requests for a grant Cipher refused or has not
+	// served (R13).
+	MaxRetry = 5 * time.Minute
+	// renewBefore is how long before a grant's end the Keeper asks again, or half of what the
+	// grant had left when it was served where that is shorter.
+	renewBefore = 5 * time.Minute
+)
+
+// Instance is the processor as its grant lines name it: its pod's name, which Kubernetes sets as
+// its hostname (os.Hostname), and its process id (os.Getpid).
+type Instance struct {
+	Pod string
+	PID int
+}
+
+// ThisInstance is this process's Instance.
+func ThisInstance() Instance {
+	pod, err := os.Hostname()
+	if err != nil {
+		pod = Unknown
+	}
+	return Instance{Pod: pod, PID: os.Getpid()}
+}
+
+// attr is the instance as a line's field.
+func (i Instance) attr() slog.Attr {
+	return slog.Group("instance", slog.String("pod", i.Pod), slog.Int("pid", i.PID))
+}
+
+// Cipher is the processor's route to Cipher's session routes: the broker's session client, the
+// signer of the enrollment its pod made, that enrollment's id, which each grant line names, and the
+// instance the lines name.
+type Cipher struct {
+	Session    *cipherclient.SessionClient
+	Signer     cipherclient.Signer
+	Enrollment string
+	Instance   Instance
+}
+
+// sessionTimeout bounds one call of the session routes, past the broker's longest held read of a
+// pending request (20 seconds).
+const sessionTimeout = time.Minute
+
+// NewCipher is the route to the broker at broker for the enrollment signer signs as, whose id is
+// enrollment: its session routes over a client of their own, which refuses redirects, since each
+// call carries the session's proof, and bounds each call by sessionTimeout.
+func NewCipher(broker cipheraddr.Address, signer cipherclient.Signer, enrollment string) *Cipher {
+	client := redirects.Refused(&http.Client{Timeout: sessionTimeout})
+	return &Cipher{Session: cipherclient.NewSessionClient(broker, client), Signer: signer, Enrollment: enrollment, Instance: ThisInstance()}
+}
+
+// Target is the repositories one grant names, "<owner>/<name>" each, all of Account's, sorted; the
+// zero Target names none, as the App entry's grant does.
+type Target struct {
+	Account      string
+	Repositories []string
+}
+
+// key is the target as one string, by which a grant's target is told from another's.
+func (t Target) key() string { return t.Account + " " + strings.Join(t.Repositories, ",") }
+
+// value is the target as a line writes it: its account and its repositories, or null for none.
+func (t Target) value() any {
+	if t.Account == "" && len(t.Repositories) == 0 {
+		return nil
+	}
+	return map[string]any{"account": t.Account, "repositories": t.Repositories}
+}
+
+// KeeperConfig is the grant one loop waits on.
+type KeeperConfig struct {
+	// Cipher is the route to Cipher the grant is asked through.
+	Cipher *Cipher
+	// Entry is the profile entry asked for, and Target the repositories its grant names.
+	Entry  string
+	Target Target
+	// Reason is the sentence each request carries.
+	Reason string
+	// Live reads the live grants, which names this Keeper's grant ended early where a read no
+	// longer lists it before its stated end; nil reads none.
+	Live *Live
+	// Clock is the clock each wait is read on; the wall clock where nil.
+	Clock clock.Clock
+	// Logger takes the lines; slog.Default where nil.
+	Logger *slog.Logger
+	// Metrics counts each refusal; nil counts none.
+	Metrics *Metrics
+	// Uncovered is told the reason of each event that leaves the grant's repositories uncovered:
+	// a refused request, a grant that ended with no new one, a call refused for a grant Cipher
+	// ended, and a grant a read no longer lists before its end. Nil tells nobody.
+	Uncovered func(reason string)
+}
+
+// Keeper is the grant one loop waits on (Run, Served), and the transport its calls go through
+// (Transport).
+type Keeper struct {
+	config   KeeperConfig
+	rotating cipherclient.Rotating
+	served   chan struct{}
+	once     sync.Once
+
+	mu sync.Mutex
+	// held is the live grant, nil where none is.
+	held *heldGrant
+	// ended is a grant Live or a refused call named ended, which Run drops at once.
+	ended  *endedGrant
+	notify chan struct{}
+}
+
+// heldGrant is a served grant as the Keeper holds it.
+type heldGrant struct {
+	grantID, requestID string
+	// expiresAt is its end as Cipher's release states it, zero for a grant that lasts until the
+	// session ends; renewAt is when the Keeper asks again before it, and renewed whether it has.
+	expiresAt time.Time
+	renewAt   time.Time
+	renewed   bool
+}
+
+// endedGrant is a grant named ended before Run's next read of it, and why.
+type endedGrant struct{ grantID, reason string }
+
+// NewKeeper is the Keeper config describes, not yet asking (Run).
+func NewKeeper(config KeeperConfig) (*Keeper, error) {
+	if config.Cipher == nil || config.Cipher.Session == nil || config.Cipher.Signer == nil {
+		return nil, errors.New("intake github: a grant needs Cipher's session client and its signer")
+	}
+	if config.Entry == "" {
+		return nil, errors.New("intake github: a grant needs its profile entry")
+	}
+	if config.Clock == nil {
+		config.Clock = clock.Real()
+	}
+	if config.Logger == nil {
+		config.Logger = slog.Default()
+	}
+	k := &Keeper{config: config, served: make(chan struct{}), notify: make(chan struct{}, 1)}
+	if config.Live != nil {
+		config.Live.track(k)
+	}
+	return k, nil
+}
+
+// Transport is the transport of the live grant: each call goes through Cipher's proxy under it,
+// none is sent while no grant is live (cipherclient.ErrNoGrant), and a call the proxy refuses for
+// the grant ends that grant at once, so no later call goes through it.
+func (k *Keeper) Transport() http.RoundTripper { return keeperTransport{k} }
+
+type keeperTransport struct{ k *Keeper }
+
+func (t keeperTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	held := t.k.current()
+	response, err := t.k.rotating.RoundTrip(request)
+	if errors.Is(err, cipherclient.ErrProxyRefusedGrant) && held != nil {
+		reason := ReasonRevoked
+		if !held.expiresAt.IsZero() && !t.k.config.Clock.Now().Before(held.expiresAt) {
+			reason = ReasonEnded
+		}
+		t.k.end(held.grantID, reason)
+	}
+	return response, err
+}
+
+// Served waits until the Keeper's first grant is served, or ctx ends.
+func (k *Keeper) Served(ctx context.Context) error {
+	select {
+	case <-k.served:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Covered reports whether a grant is live: its repositories are covered while one is.
+func (k *Keeper) Covered() bool { return k.current() != nil }
+
+func (k *Keeper) current() *heldGrant {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.held
+}
+
+// end names grantID ended for reason; Run drops it at once if it is the grant still held.
+func (k *Keeper) end(grantID, reason string) {
+	k.mu.Lock()
+	k.ended = &endedGrant{grantID: grantID, reason: reason}
+	k.mu.Unlock()
+	select {
+	case k.notify <- struct{}{}:
+	default:
+	}
+}
+
+// errEnded is a grant Cipher served whose stated end has already passed on the Keeper's clock.
+var errEnded = errors.New("the served grant's stated end has passed")
+
+// Run asks for the grant and keeps it until ctx ends: a refusal is counted, logged at ERROR once
+// until a grant is served, and asked again after a wait that doubles from firstRetry to MaxRetry; a
+// served grant's transport takes the place of the one before it; and the grant is asked again
+// before its end, and at once where it ended, was refused by the proxy or was named ended early. A
+// grant whose renewal is refused stays in use until its end, and is dropped there.
+func (k *Keeper) Run(ctx context.Context) {
+	defer k.rotating.Clear()
+	retry := firstRetry
+	logged := false
+	for ctx.Err() == nil {
+		k.dropEnded()
+		answer, err := k.ask(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			k.refused(err, &logged)
+			if k.waitRetry(ctx, retry) {
+				return
+			}
+			retry = min(2*retry, MaxRetry)
+			continue
+		}
+		retry, logged = firstRetry, false
+		if err := k.serve(answer); err != nil {
+			k.config.Logger.Warn("intake grant: the served grant cannot be used; asked again", "entry", k.config.Entry, "grant_id", answer.GrantID, "error", err.Error())
+			if k.waitRetry(ctx, retry) {
+				return
+			}
+			continue
+		}
+		if k.waitHeld(ctx) {
+			return
+		}
+	}
+}
+
+// dropEnded drops the held grant where it was named ended, or where its stated end has passed.
+func (k *Keeper) dropEnded() {
+	held := k.current()
+	if held == nil {
+		return
+	}
+	if reason := k.takeEnded(held.grantID); reason != "" {
+		k.drop(held, reason)
+		return
+	}
+	if !held.expiresAt.IsZero() && !k.config.Clock.Now().Before(held.expiresAt) {
+		k.drop(held, ReasonEnded)
+	}
+}
+
+// ask is one request, its answer line written.
+func (k *Keeper) ask(ctx context.Context) (cipherclient.GrantAnswer, error) {
+	correlation := id.New()
+	ask := cipherclient.GrantAsk{Entry: k.config.Entry, Targets: k.config.Target.Repositories, Reason: k.config.Reason}
+	answer, err := k.config.Cipher.Session.Grant(ctx, k.config.Cipher.Signer, ask)
+	if ctx.Err() == nil {
+		k.answerLine(ctx, correlation, ask, answer, err)
+	}
+	return answer, err
+}
+
+// refused counts a refusal, logs the first since the last grant served at ERROR, and tells the
+// repositories' reader they are uncovered where no grant is live.
+func (k *Keeper) refused(err error, logged *bool) {
+	if k.config.Metrics != nil {
+		k.config.Metrics.grantRefusals.Inc([2]string{"entry", k.config.Entry})
+	}
+	if !*logged {
+		k.config.Logger.Error("intake grant refused; the loops that need it wait, and it is asked again", "entry", k.config.Entry, "target", k.config.Target.key(), "error", err.Error())
+		*logged = true
+	}
+	if k.current() == nil && k.config.Uncovered != nil {
+		k.config.Uncovered(ReasonRefused)
+	}
+}
+
+// waitRetry waits wait, or until the live grant ends or is named ended, whichever comes first, and
+// reports whether ctx ended. A grant still live past a refused renewal stays in use until its end.
+func (k *Keeper) waitRetry(ctx context.Context, wait time.Duration) bool {
+	if held := k.current(); held != nil && !held.expiresAt.IsZero() {
+		wait = min(wait, held.expiresAt.Sub(k.config.Clock.Now()))
+	}
+	timer := k.config.Clock.NewTimer(max(wait, 0))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return true
+	case <-k.notify:
+	case <-timer.C():
+	}
+	return false
+}
+
+// serve makes answer's grant the live one: the same grant again (a request answered by the grant
+// it already holds) moves its end alone; a new one takes the place of the one before it, with no
+// call failing for the swap.
+func (k *Keeper) serve(answer cipherclient.GrantAnswer) error {
+	now := k.config.Clock.Now()
+	var expiresAt time.Time
+	if answer.ExpiresAt != nil {
+		expiresAt = *answer.ExpiresAt
+	}
+	if !expiresAt.IsZero() && !now.Before(expiresAt) {
+		return errEnded
+	}
+	k.mu.Lock()
+	if k.held != nil && k.held.grantID == answer.GrantID {
+		k.held.expiresAt = expiresAt
+		k.mu.Unlock()
+		return nil
+	}
+	k.mu.Unlock()
+	transport, err := cipherclient.AirlockTransport(answer.Release, k.config.Entry)
+	if err != nil {
+		return err
+	}
+	held := &heldGrant{grantID: answer.GrantID, requestID: answer.RequestID, expiresAt: expiresAt}
+	if !expiresAt.IsZero() {
+		held.renewAt = expiresAt.Add(-min(renewBefore, expiresAt.Sub(now)/2))
+	}
+	k.mu.Lock()
+	k.held, k.ended = held, nil
+	k.mu.Unlock()
+	k.rotating.Swap(transport)
+	k.once.Do(func() { close(k.served) })
+	if k.config.Live != nil {
+		k.config.Live.servedGrant(answer.GrantID, answer.RequestID, k.config.Entry, k.config.Target)
+	}
+	return nil
+}
+
+// waitHeld waits until the Keeper asks again: at the held grant's renewal moment, before its end,
+// once; at its end, where the request at the renewal moment answered the same grant (as Cipher
+// answers an ordinary request while a grant of its names is live); and at once where the grant was
+// named ended. A grant that ended is dropped first. It reports whether ctx ended.
+func (k *Keeper) waitHeld(ctx context.Context) bool {
+	for {
+		held := k.current()
+		if held == nil {
+			return false
+		}
+		if ended := k.takeEnded(held.grantID); ended != "" {
+			k.drop(held, ended)
+			return false
+		}
+		if held.expiresAt.IsZero() {
+			select {
+			case <-ctx.Done():
+				return true
+			case <-k.notify:
+				continue
+			}
+		}
+		at := held.expiresAt
+		if !held.renewed {
+			at = held.renewAt
+		}
+		timer := k.config.Clock.NewTimer(at.Sub(k.config.Clock.Now()))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return true
+		case <-k.notify:
+			timer.Stop()
+			continue
+		case <-timer.C():
+		}
+		if !k.config.Clock.Now().Before(held.expiresAt) {
+			k.drop(held, ReasonEnded)
+			return false
+		}
+		k.mu.Lock()
+		held.renewed = true
+		k.mu.Unlock()
+		return false
+	}
+}
+
+// takeEnded is the reason grantID was named ended, "" where it was not, and clears it.
+func (k *Keeper) takeEnded(grantID string) string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.ended == nil || k.ended.grantID != grantID {
+		return ""
+	}
+	reason := k.ended.reason
+	k.ended = nil
+	return reason
+}
+
+// drop stops using held: no call goes through it from now, its repositories are uncovered, and the
+// event is told with its reason.
+func (k *Keeper) drop(held *heldGrant, reason string) {
+	k.mu.Lock()
+	if k.held != held {
+		k.mu.Unlock()
+		return
+	}
+	k.held = nil
+	k.mu.Unlock()
+	k.rotating.Clear()
+	k.config.Logger.Warn("intake grant: no live grant; its repositories are uncovered and a new grant is asked for", "entry", k.config.Entry, "target", k.config.Target.key(), "grant_id", held.grantID, "reason", reason)
+	if k.config.Uncovered != nil {
+		k.config.Uncovered(reason)
+	}
+}
+
+// answerLine writes the answer line of one request: the instance, the profile, the enrollment, the
+// target with its repositories, the correlation ids (correlation, the processor's own; Cipher's
+// request id where it named one; the X-Broker-Answer-Id of each answer), the lifetime asked for,
+// the grant it replaces (null: no request names one until dispatch://INFRA-8736's `replaces` is
+// in this tree), the answer's code, max_lifetime_seconds (null: no refusal carries it until
+// INFRA-8736's field is in this tree), and for a served grant its id and its end as Cipher's
+// release states it; a refusal's line holds null for both. It holds no credential: no placeholder,
+// proxy password or value.
+func (k *Keeper) answerLine(ctx context.Context, correlation string, ask cipherclient.GrantAsk, answer cipherclient.GrantAnswer, err error) {
+	code := answer.State
+	var refusal *cipherclient.APIError
+	if errors.As(err, &refusal) && refusal.Code != "" {
+		code = refusal.Code
+	}
+	if code == "" {
+		code = Unknown
+	}
+	var requestID, grantID, expiresAt any
+	if answer.RequestID != "" {
+		requestID = answer.RequestID
+	}
+	if err == nil {
+		grantID = answer.GrantID
+		if answer.ExpiresAt != nil {
+			expiresAt = answer.ExpiresAt.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	var lifetime any
+	if ask.LifetimeSeconds != nil {
+		lifetime = *ask.LifetimeSeconds
+	}
+	answerIDs := answer.AnswerIDs
+	if answerIDs == nil {
+		answerIDs = []string{}
+	}
+	attrs := []slog.Attr{
+		slog.String("kind", KindAnswer),
+		k.config.Cipher.Instance.attr(),
+		slog.String("profile", k.config.Entry),
+		slog.String("enrollment", k.config.Cipher.Enrollment),
+		slog.Any("target", k.config.Target.value()),
+		slog.Group("correlation", slog.String("request", correlation), slog.Any("request_id", requestID), slog.Any("answer_ids", answerIDs)),
+		slog.Any("lifetime_seconds", lifetime),
+		slog.Any("replaces", nil),
+		slog.String("code", code),
+		slog.Any("max_lifetime_seconds", nil),
+		slog.Any("grant_id", grantID),
+		slog.Any("expires_at", expiresAt),
+	}
+	level := slog.LevelInfo
+	if err != nil {
+		attrs = append(attrs, slog.String("error", err.Error()))
+		level = slog.LevelWarn
+	}
+	k.config.Logger.LogAttrs(ctx, level, GrantLine, attrs...)
+}
+
+// splitRepository is a covered repository's account and name, "<owner>/<name>", or false where it
+// names no one repository.
+func splitRepository(repository string) (account, name string, ok bool) {
+	account, name, ok = strings.Cut(repository, "/")
+	if !ok || account == "" || name == "" || strings.Contains(name, "/") {
+		return "", "", false
+	}
+	return account, name, true
+}
+
+// targets is the read grants' targets of covered: for each account the installations name, its
+// repositories, sorted and each once, in groups of at most cipherclient.MaxTargetRepositories, each
+// a Target; and each account they do not name, sorted, which gets no request.
+func targets(covered []string, installations map[string]string) (planned []Target, missing []string) {
+	byAccount := map[string][]string{}
+	for _, repository := range covered {
+		account, name, ok := splitRepository(strings.TrimSpace(repository))
+		if !ok {
+			continue
+		}
+		account = strings.ToLower(account)
+		byAccount[account] = append(byAccount[account], account+"/"+name)
+	}
+	known := map[string]bool{}
+	for account := range installations {
+		known[strings.ToLower(account)] = true
+	}
+	for _, account := range slices.Sorted(func(yield func(string) bool) {
+		for account := range byAccount {
+			if !yield(account) {
+				return
+			}
+		}
+	}) {
+		if !known[account] {
+			missing = append(missing, account)
+			continue
+		}
+		repositories := slices.Compact(slices.Sorted(slices.Values(byAccount[account])))
+		for chunk := range slices.Chunk(repositories, cipherclient.MaxTargetRepositories) {
+			planned = append(planned, Target{Account: account, Repositories: slices.Clone(chunk)})
+		}
+	}
+	return planned, missing
+}

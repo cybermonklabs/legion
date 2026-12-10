@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/intake/github"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/pending"
 	"github.com/sjawhar/envoy/internal/intake/processor"
@@ -120,9 +121,17 @@ type ProcessorSetup struct {
 	// inbox, as a processor on a granted server connects (Granted.Setup).
 	Seed string
 	// GitHub and GitHubAPI are the transport and the API base the processor's sweep of its hook
-	// calls GitHub through (processor.Config); the processor sweeps no hook where GitHub is nil.
+	// calls GitHub through (processor.Config); the processor sweeps no hook where GitHub and
+	// Cipher are nil.
 	GitHub    http.RoundTripper
 	GitHubAPI string
+	// Cipher, Installations, ReadProfile and Covered are the processor's grants: its route to
+	// Cipher, the App's installations, the read entry and the covered list it asks read grants of
+	// (processor.Config).
+	Cipher        *github.Cipher
+	Installations map[string]string
+	ReadProfile   string
+	Covered       func(ctx context.Context) ([]string, error)
 }
 
 // Processor is a processor the rig runs, on a NATS client of its own.
@@ -186,6 +195,10 @@ func (r *Rig) NewProcessor(t *testing.T, setup ProcessorSetup) *Processor {
 		Clock:          setup.Clock,
 		GitHub:         setup.GitHub,
 		GitHubAPI:      setup.GitHubAPI,
+		Cipher:         setup.Cipher,
+		Installations:  setup.Installations,
+		ReadProfile:    setup.ReadProfile,
+		Covered:        setup.Covered,
 		Logger:         logger,
 		Metrics:        registry,
 	})

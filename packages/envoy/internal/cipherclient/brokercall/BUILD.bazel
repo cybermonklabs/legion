@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "brokercall",
+    srcs = [
+        "client.go",
+        "failures.go",
+        "grant.go",
+        "requests.go",
+        "signer.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipherclient/brokercall",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/nettimeout",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/serverwait",
+        "//packages/envoy/internal/tlsalert",
+    ],
+)

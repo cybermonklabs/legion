@@ -29,12 +29,12 @@ package main
 import (
 	"cmp"
 	"context"
-	"net/url"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipherclient/brokercall"
 )
 
 // sourceSettingsTimeout bounds the settings read describe makes. It is short because naming the
@@ -62,17 +62,9 @@ func brokerSource(base cipheraddr.Address) source {
 	return source{host: brokerHost(base)}
 }
 
-// brokerHost is base's host and port when base prints as written (redact.URL), and
-// redact.NotPrinted when it does not (user info, a query, an escape, no http(s) scheme, anything
-// its allow-list does not prove clean), so a credential in the variable never prints.
-func brokerHost(base cipheraddr.Address) string {
-	shown := base.String()
-	parsed, err := url.Parse(shown)
-	if err != nil || parsed.Host == "" {
-		return shown
-	}
-	return parsed.Host
-}
+// brokerHost is base's host and port when base prints as written, and redact.NotPrinted when it
+// does not, so a credential in the variable never prints (brokercall.BrokerHost).
+func brokerHost(base cipheraddr.Address) string { return brokercall.BrokerHost(base) }
 
 // describe is s with the broker's own store read onto it (GET /v1/settings, the public route
 // every session may call), best effort: a broker that does not answer within

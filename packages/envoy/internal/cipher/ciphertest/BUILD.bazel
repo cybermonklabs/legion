@@ -12,6 +12,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/ciphertest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/enroll",

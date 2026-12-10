@@ -254,12 +254,12 @@ func TestOnlyAFailureARetryCanCureIsRetried(t *testing.T) {
 	}{
 		{reset, true},
 		{fmt.Errorf("wrapped: %w", reset), true},
-		{&cutOffError{base: cipheraddr.New(base), method: http.MethodGet, url: base + "/v1/requests/x", cause: &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}}, true},
-		{&cutOffError{base: cipheraddr.New(base), method: http.MethodGet, url: base + "/v1/requests/x", cause: io.ErrUnexpectedEOF}, true},
+		{&cutOffError{Base: cipheraddr.New(base), Method: http.MethodGet, URL: base + "/v1/requests/x", Cause: &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}}, true},
+		{&cutOffError{Base: cipheraddr.New(base), Method: http.MethodGet, URL: base + "/v1/requests/x", Cause: io.ErrUnexpectedEOF}, true},
 		// The helper's socket failing under a machine session's proof is the local signer's
 		// failure, not a poll that did not reach the broker: it ends the wait, as before.
 		{fmt.Errorf("sign proof: %w", &net.OpError{Op: "read", Net: "unix", Err: os.NewSyscallError("read", syscall.ECONNRESET)}), false},
-		{&unreachableError{"the broker's address is not a valid URL", cipheraddr.New(base), http.MethodGet, base, errNothingSent, ""}, false},
+		{&unreachableError{What: "the broker's address is not a valid URL", Base: cipheraddr.New(base), Method: http.MethodGet, URL: base, Cause: errNothingSent}, false},
 		{&apiError{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", Message: "slow down"}, true},
 		{&apiError{Status: http.StatusBadGateway, Message: "<html>502 Bad Gateway</html>"}, true},
 		{&apiError{Status: http.StatusServiceUnavailable, Code: "SHUTTING_DOWN", Message: "shutting down"}, true},
@@ -271,7 +271,7 @@ func TestOnlyAFailureARetryCanCureIsRetried(t *testing.T) {
 		{&apiError{Status: http.StatusHTTPVersionNotSupported, Message: "<html>505</html>"}, true},
 		{&apiError{Status: http.StatusRequestTimeout, Message: "<html>408 Request Timeout</html>"}, true},
 		{&apiError{Status: http.StatusConflict, Code: "CONFLICT", Message: "conflict"}, false},
-		{&refusedBeforeCall{"a request id must name one path segment"}, false},
+		{&refusedBeforeCall{Text: "a request id must name one path segment"}, false},
 		{errors.New("decode request status: unexpected end of JSON input"), false},
 	} {
 		if got := retryable(row.err); got != row.want {

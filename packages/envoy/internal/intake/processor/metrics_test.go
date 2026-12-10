@@ -4,6 +4,9 @@ package processor_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"fmt"
 	"maps"
 	"net/http"
@@ -16,9 +19,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/intake/github"
+	"github.com/sjawhar/envoy/internal/intake/handover"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/processor"
 	"github.com/sjawhar/envoy/internal/intake/proctest"
@@ -49,9 +56,6 @@ var specMetrics = map[string][]string{
 // registers each with that code: the processor at this head registers none of them, and the test
 // reads each one's labels once it does.
 var laterMetrics = map[string]string{
-	"envoy_intake_grant_refusals_total":        "p-cipher, the processor's Cipher grants (R13)",
-	"envoy_intake_github_calls_total":          "p-cipher, the processor's GitHub calls (R13)",
-	"envoy_intake_github_grant_refusals_total": "p-cipher, the processor's read grants (R13)",
 	"envoy_intake_handover_conflicts_total":    "p-handover, the hand-over's reader (R11)",
 	"envoy_intake_handover_blind_starts_total": "p-handover, the hand-over's reader (R11)",
 }
@@ -123,10 +127,12 @@ func (f publisherFunc) PublishEachWithin(ctx context.Context, item contracts.Env
 }
 
 // The processor's metrics have the names and the labels the spec gives (Design, "Names a reader
-// needs"): two processors are made to count each labelled metric at least once, one taking every
+// needs"): processors are made to count each labelled metric at least once, one taking every
 // copy more than 72 hours after it was stored, processing a delivery of each route and one from a
 // hook not on its hook list, publishing a CI-lane observation, counting a CI gap and holding a
-// delivery whose envelope NATS refuses for good, the other meeting a full held bucket. Each metric
+// delivery whose envelope NATS refuses for good, another meeting a full held bucket, one sweeping
+// the configured App's hook through a stand-in GitHub, and one whose Cipher refuses its App
+// entry's grant and whose covered list names an account its installations do not. Each metric
 // the processors register under envoy_intake_ is a row of the spec, each of its series carries
 // exactly the row's labels, and each row the processor's code at this head counts is registered;
 // the rows another task's code counts are named with that task. The processor's one metric under
@@ -159,9 +165,37 @@ func TestEveryProcessorMetricHasTheNameAndLabelsTheSpecGives(t *testing.T) {
 		full = running.Metrics
 	})
 
+	// The GitHub calls and the grants, on an account of a subtest's own.
+	var calls, grants *metrics.Registry
+	t.Run("GitHub calls and grants", func(t *testing.T) {
+		githubRig := stateRig(t)
+		redelivery, err := githubRig.JS.KeyValue(bus.WebhookRedeliveryBucket)
+		require.NoError(t, err)
+		_, err = redelivery.Put(handover.MarkerKey, []byte(`{"replica":"dispatch-example","at":"`+time.Now().UTC().Format(time.RFC3339)+`"}`))
+		require.NoError(t, err)
+		fake := newAppDeliveries(t, time.Now().Add(-time.Minute))
+		sweeping := githubRig.StartProcessor(t, proctest.ProcessorSetup{Holder: "sweeping", GitHub: fake.server.Client().Transport, GitHubAPI: fake.server.URL})
+		testwait.Until(t, "the sweep's GitHub call counted", func() (int64, bool) {
+			n := intaketest.Count(sweeping.Metrics, github.CallsMetric, map[string]string{"call": github.CallSweep, "answer": "200"})
+			return n, n >= 1
+		})
+		refusing := githubRig.StartProcessor(t, proctest.ProcessorSetup{
+			Holder: "refused", Cipher: refusingCipher(t), Installations: map[string]string{"acme": "1"},
+			ReadProfile: proctest.ExampleReadProfile, Covered: func(context.Context) ([]string, error) { return []string{"nobody/thing"}, nil },
+		})
+		testwait.Until(t, "the refused grant and the uncovered repository counted", func() (int64, bool) {
+			refused := intaketest.Count(refusing.Metrics, github.GrantRefusalsMetric, map[string]string{"entry": proctest.FirstApp.Hook.Profile})
+			missing := intaketest.Count(refusing.Metrics, github.ReadGrantRefusalsMetric, map[string]string{"reason": github.ReasonNoInstallation})
+			return refused + missing, refused >= 1 && missing >= 1
+		})
+		calls, grants = sweeping.Metrics, refusing.Metrics
+	})
+
 	registered := exposition(t, counting.Metrics)
-	for name, series := range exposition(t, full) {
-		registered[name] = append(registered[name], series...)
+	for _, other := range []*metrics.Registry{full, calls, grants} {
+		for name, series := range exposition(t, other) {
+			registered[name] = append(registered[name], series...)
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(registered)) {
 		labels, spec := specMetrics[name]
@@ -193,7 +227,29 @@ func TestEveryProcessorMetricHasTheNameAndLabelsTheSpecGives(t *testing.T) {
 		}
 		t.Errorf("the processor does not register %s, a metric of the spec's processor rows", name)
 	}
-	for _, name := range []string{"envoy_intake_held_retry_lag_seconds", "envoy_intake_ci_published_total", "envoy_intake_ci_pending_copies", "envoy_intake_ci_gaps_total", "envoy_intake_store_full_refusals_total", "envoy_intake_held_deliveries", "envoy_intake_processed_total", "envoy_intake_late_copies_total", "envoy_intake_unlisted_hook_deliveries_total"} {
+	for _, name := range []string{"envoy_intake_held_retry_lag_seconds", "envoy_intake_ci_published_total", "envoy_intake_ci_pending_copies", "envoy_intake_ci_gaps_total", "envoy_intake_store_full_refusals_total", "envoy_intake_held_deliveries", "envoy_intake_processed_total", "envoy_intake_late_copies_total", "envoy_intake_unlisted_hook_deliveries_total", github.CallsMetric, github.GrantRefusalsMetric, github.ReadGrantRefusalsMetric} {
 		require.Contains(t, registered, name)
 	}
+}
+
+// refusingCipher is a route to a broker that refuses each grant request, as a broker whose store
+// holds no secret of the entry asked for does (UNKNOWN_SECRET), and lists no live grant.
+func refusingCipher(t *testing.T) *github.Cipher {
+	t.Helper()
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/requests":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":"UNKNOWN_SECRET","error":"no secret of that name"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/enrollments/self":
+			_, _ = w.Write([]byte(`{"enrollment_id":"enr-metrics","kind":"pod","lease_expires_at":"2026-12-10T10:00:00Z","grants":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(broker.Close)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	return github.NewCipher(cipheraddr.New(broker.URL), &cipherclient.KeySigner{Key: key, EnrollmentID: "enr-metrics"}, "enr-metrics")
 }

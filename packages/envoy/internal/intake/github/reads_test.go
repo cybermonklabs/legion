@@ -1,0 +1,434 @@
+//go:build unix
+
+package github_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/intake/github"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// coveredList is a covered-repositories list a test changes, read as ReadGrants reads Dispatch's.
+type coveredList struct {
+	mu   sync.Mutex
+	list []string
+}
+
+func (c *coveredList) Set(list ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.list = slices.Clone(list)
+}
+
+func (c *coveredList) Read(context.Context) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.list), nil
+}
+
+// location is a repository's location as a request's signed object names it.
+func location(repository string) string { return "https://github.com/" + repository }
+
+// requestsOf is each request's locations whose first names account.
+func requestsOf(wire *sessionWire, account string) [][]string {
+	var named [][]string
+	for _, locations := range wire.Requests() {
+		if len(locations) > 0 && strings.HasPrefix(locations[0], location(account)+"/") {
+			named = append(named, locations)
+		}
+	}
+	return named
+}
+
+// grantOf is the grant id of the last served answer line whose target holds repository.
+func grantOf(t testing.TB, log *lineLog, repository string) string {
+	t.Helper()
+	answers := log.Lines(t, github.GrantLine, github.KindAnswer)
+	for i := len(answers) - 1; i >= 0; i-- {
+		target, _ := answers[i]["target"].(map[string]any)
+		repositories, _ := target["repositories"].([]any)
+		if id, served := answers[i]["grant_id"].(string); served && slices.Contains(repositories, any(repository)) {
+			return id
+		}
+	}
+	t.Fatalf("no served answer line names %s", repository)
+	return ""
+}
+
+// readThrough reads repository's metadata through the transport of the grant that names via.
+func readThrough(t *testing.T, reads *github.ReadGrants, via, repository string) (github.Answer, error) {
+	t.Helper()
+	transport, ok := reads.Transport(via)
+	if !ok {
+		t.Fatalf("no read grant names %s", via)
+	}
+	recorder := github.NewRecorder(github.RecorderConfig{Installations: rigInstallations})
+	client, err := github.NewClient(github.ClientConfig{Transport: recorder.Transport(transport, github.CallRead, github.AuthInstallationToken), APIBase: rigAPI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, _, _ := strings.Cut(repository, "/")
+	return client.Get(testwait.Context(t), "/repos/{owner}/{repo}", account, "/repos/"+repository)
+}
+
+// The read entry's grants name tracked repositories (R13), run against Cipher's rig: from a covered
+// list of 151 repositories of one account, 2 of another, one of an account the profile does not
+// serve and one of an account the installations do not name, each request names repositories of
+// one account, at most 100, each on the list, and never a whole account; the account the
+// installations do not name gets no request and is counted once as no_installation. A grant names
+// only its own repositories: a read through it of another is refused by GitHub. Cipher's refusal of
+// a request is counted and is no permanent exclusion: the request is made again after the Keeper's
+// wait. A read through a grant Cipher revoked reaches no GitHub, leaves its repositories uncovered,
+// is counted, and a new grant is asked for. A changed list is asked again, and each grant is asked
+// again before the end Cipher's answer gives.
+func TestTheReadGrantNamesTrackedRepositories(t *testing.T) {
+	rig := intakeRig(t, true)
+	cipher, wire := processorCipher(t, rig)
+	start := time.Now()
+	clk := clocktest.New(start)
+	log := &lineLog{}
+	registry := metrics.New()
+	counts := github.NewMetrics(registry)
+	var list []string
+	for i := range 150 {
+		list = append(list, fmt.Sprintf("acme/repo-%03d", i))
+	}
+	list = append(list, "acme/proofs", "ada/one", "ada/two", "cybermonklabs/legion", "nobody/thing", "acme/proofs")
+	covered := &coveredList{}
+	covered.Set(list...)
+	installations := map[string]string{"acme": "1", "ada": "2", "cybermonklabs": "3"}
+	reads, err := github.NewReadGrants(github.ReadGrantsConfig{
+		Cipher: cipher, Entry: readEntry, Installations: installations, Covered: covered.Read,
+		Clock: clk, Logger: log.Logger(), Metrics: counts,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, reads.Run)
+	testwait.Until(t, "the covered repositories' read grants", func() ([]string, bool) {
+		return nil, reads.Covers("acme/proofs") && reads.Covers("acme/repo-000") && reads.Covers("ada/one")
+	})
+	listed := map[string]bool{}
+	for _, repository := range list {
+		listed[location(repository)] = true
+	}
+	requests := wire.Requests()
+	if len(requests) < 4 {
+		t.Fatalf("sent %d requests, want one for each of acme's two groups, ada's and cybermonklabs'", len(requests))
+	}
+	for _, locations := range requests {
+		if len(locations) == 0 || len(locations) > cipherclient.MaxTargetRepositories {
+			t.Fatalf("a request names %d repositories, want 1 to %d", len(locations), cipherclient.MaxTargetRepositories)
+		}
+		account, _, _ := strings.Cut(strings.TrimPrefix(locations[0], "https://github.com/"), "/")
+		for _, named := range locations {
+			if !listed[named] {
+				t.Errorf("a request names %s, which the covered list does not name", named)
+			}
+			if !strings.HasPrefix(named, location(account)+"/") {
+				t.Errorf("a request names %s beside %s: a request names one account's repositories, never a whole account", named, account)
+			}
+		}
+	}
+	if n := len(requestsOf(wire, "acme")); n != 2 {
+		t.Errorf("sent %d requests for acme's 151 repositories, want 2", n)
+	}
+	if reads.Covers("nobody/thing") || len(requestsOf(wire, "nobody")) != 0 {
+		t.Error("the account the installations do not name was asked for or covered")
+	}
+	uncovered := func(reason string) int {
+		return counted(t, registry, github.ReadGrantRefusalsMetric)[`{reason="`+reason+`"}`]
+	}
+	if n := uncovered(github.ReasonNoInstallation); n != 1 {
+		t.Errorf("counted no_installation %d times, want once", n)
+	}
+
+	// A grant names its own repositories alone.
+	read, err := readThrough(t, reads, "acme/proofs", "acme/proofs")
+	if err != nil || read.Status != http.StatusOK {
+		t.Fatalf("a read of acme/proofs through its grant answered %d, %v", read.Status, err)
+	}
+	if read, err := readThrough(t, reads, "acme/proofs", "ada/one"); err != nil || read.Status != http.StatusNotFound {
+		t.Errorf("a read of ada/one through acme's grant answered %d, %v; want GitHub's 404 for a repository the token does not reach", read.Status, err)
+	}
+
+	// Cipher refuses cybermonklabs' request, which is counted and asked again after the wait.
+	testwait.Until(t, "the refused request counted", func() (int, bool) {
+		n := uncovered(github.ReasonRefused)
+		return n, n >= 1
+	})
+	if reads.Covers("cybermonklabs/legion") {
+		t.Fatal("a refused request's repository is covered")
+	}
+	clk.Advance(5 * time.Second)
+	testwait.Until(t, "the refused request asked again", func() (int, bool) {
+		n := len(requestsOf(wire, "cybermonklabs"))
+		return n, n >= 2
+	})
+
+	// A read through a grant Cipher revoked reaches no GitHub and leaves the grant's repositories
+	// uncovered until a new grant is served.
+	revoked := grantOf(t, log, "ada/one")
+	if err := cipher.Session.RevokeGrant(testwait.Context(t), cipher.Signer, revoked); err != nil {
+		t.Fatal(err)
+	}
+	before := len(callsMade(rig.GitHubCalls()))
+	adaRequests := len(requestsOf(wire, "ada"))
+	if _, err := readThrough(t, reads, "ada/one", "ada/one"); !errors.Is(err, cipherclient.ErrProxyRefusedGrant) {
+		t.Fatalf("a read through the revoked grant answered %v, want the proxy's refusal of the grant", err)
+	}
+	if after := len(callsMade(rig.GitHubCalls())); after != before {
+		t.Fatal("a read through the revoked grant reached GitHub")
+	}
+	testwait.Until(t, "the read on the revoked grant counted", func() (int, bool) {
+		n := uncovered(github.ReasonRevoked)
+		return n, n == 1
+	})
+	testwait.Until(t, "a new grant for ada's repositories", func() (string, bool) {
+		return "", len(requestsOf(wire, "ada")) > adaRequests && reads.Covers("ada/one") && grantOf(t, log, "ada/one") != revoked
+	})
+
+	// A changed list is asked again.
+	covered.Set(slices.Concat(slices.DeleteFunc(slices.Clone(list), func(r string) bool { return r == "ada/two" }), []string{"ada/three"})...)
+	clk.Advance(github.ReadsEvery)
+	testwait.Until(t, "the changed list's request", func() ([][]string, bool) {
+		ada := requestsOf(wire, "ada")
+		return ada, slices.Equal(ada[len(ada)-1], []string{location("ada/one"), location("ada/three")})
+	})
+	testwait.Until(t, "the changed list covered", func() (string, bool) {
+		return "", reads.Covers("ada/three") && !reads.Covers("ada/two")
+	})
+
+	// Each grant is asked again before the end Cipher's answer gives.
+	answers := log.Lines(t, github.GrantLine, github.KindAnswer)
+	var end time.Time
+	for _, answer := range answers {
+		if at, ok := answer["expires_at"].(string); ok {
+			parsed, err := time.Parse(time.RFC3339Nano, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if end.IsZero() || parsed.Before(end) {
+				end = parsed
+			}
+		}
+	}
+	if end.IsZero() {
+		t.Fatal("no answer line gives a grant's end")
+	}
+	asked := len(wire.Requests())
+	clk.Set(end.Add(-time.Second))
+	testwait.Until(t, "a request before the first grant's end", func() (int, bool) {
+		n := len(wire.Requests())
+		return n, n > asked
+	})
+	if !clk.Now().Before(end) {
+		t.Fatal("the request came at or after the grant's end")
+	}
+}
+
+// grantRow is one row of TestTheProcessorsGrantStateTable.
+type grantRow struct {
+	name string
+	// secret is whether the rig's store holds the entries' App at the row's start.
+	secret bool
+	run    func(t *testing.T, env *grantEnv)
+}
+
+// grantEnv is one row's processor: its rig, its route to Cipher with the calls it sent, its clock,
+// its lines and counts, and each uncovered event its Keeper told.
+type grantEnv struct {
+	rig    *ciphertest.Rig
+	cipher *github.Cipher
+	wire   *sessionWire
+	clk    *clocktest.Fake
+	log    *lineLog
+	counts *metrics.Registry
+	live   *github.Live
+
+	mu      sync.Mutex
+	reasons []string
+}
+
+func (e *grantEnv) uncovered(reason string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.reasons = append(e.reasons, reason)
+}
+
+// Reasons is each uncovered event told so far.
+func (e *grantEnv) Reasons() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.reasons)
+}
+
+// keeper is a running Keeper of the read entry for acme/proofs on the row's processor.
+func (e *grantEnv) keeper(t *testing.T) *github.Keeper {
+	t.Helper()
+	return keeperOn(t, e.cipher, e.live, readEntry, github.Target{Account: "acme", Repositories: []string{"acme/proofs"}}, e.clk, e.log, github.NewMetrics(e.counts), e.uncovered)
+}
+
+// requests is how many requests the row's processor sent.
+func (e *grantEnv) requests() int { return e.wire.Count(http.MethodPost + " /v1/requests") }
+
+// The processor's grant states (R13), each row on Cipher's rig with the processor's clock its own:
+// a first grant served covers its repositories; a refused request leaves them uncovered, is
+// counted, and is asked again until a grant is served; a grant whose renewal Cipher refuses stays
+// in use until its end and then leaves its repositories uncovered (ended); a call the proxy refuses
+// for a grant Cipher revoked leaves them uncovered at once (revoked) and a new grant is asked for;
+// a grant a read of the live grants no longer lists before its end, one moved to another enrollment
+// among them, leaves them uncovered (ended_early) and a new grant is asked for; and a grant is
+// asked again before its end. The rows that need a successor request (dispatch://INFRA-8736's
+// `replaces`) wait for it.
+func TestTheProcessorsGrantStateTable(t *testing.T) {
+	for _, row := range []grantRow{
+		{name: "first grant", secret: true, run: func(t *testing.T, env *grantEnv) {
+			keeper := env.keeper(t)
+			waitServed(t, keeper)
+			if !keeper.Covered() || env.requests() != 1 || len(env.Reasons()) != 0 {
+				t.Fatalf("covered %v after %d requests, uncovered %v; want covered after one", keeper.Covered(), env.requests(), env.Reasons())
+			}
+		}},
+		{name: "refused, then served", secret: false, run: func(t *testing.T, env *grantEnv) {
+			keeper := env.keeper(t)
+			env.clk.AwaitArmed(t, "the wait after the refusal", 1)
+			if keeper.Covered() || !slices.Equal(env.Reasons(), []string{github.ReasonRefused}) {
+				t.Fatalf("covered %v, uncovered %v after a refusal; want uncovered, refused", keeper.Covered(), env.Reasons())
+			}
+			putApp(t, env.rig)
+			env.clk.Advance(5 * time.Second)
+			waitServed(t, keeper)
+		}},
+		{name: "renewal refused, then ended", secret: true, run: func(t *testing.T, env *grantEnv) {
+			keeper := env.keeper(t)
+			waitServed(t, keeper)
+			end := servedEnd(t, env.log)
+			env.rig.Secrets.Delete(rigApp)
+			if err := env.rig.Policy.Refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			env.clk.Set(end.Add(-time.Minute))
+			testwait.Until(t, "the renewal's request", func() (int, bool) { return env.requests(), env.requests() >= 2 })
+			env.clk.AwaitArmed(t, "the wait after the refused renewal", 1)
+			if !keeper.Covered() || len(env.Reasons()) != 0 {
+				t.Fatalf("a refused renewal left covered %v, uncovered %v; want the grant in use until its end", keeper.Covered(), env.Reasons())
+			}
+			env.clk.Set(end)
+			testwait.Until(t, "the grant's end", func() ([]string, bool) {
+				return env.Reasons(), !keeper.Covered() && slices.Contains(env.Reasons(), github.ReasonEnded)
+			})
+		}},
+		{name: "revoked", secret: true, run: func(t *testing.T, env *grantEnv) {
+			keeper := env.keeper(t)
+			waitServed(t, keeper)
+			if err := env.cipher.Session.RevokeGrant(testwait.Context(t), env.cipher.Signer, servedGrant(t, env.log)); err != nil {
+				t.Fatal(err)
+			}
+			recorder := github.NewRecorder(github.RecorderConfig{Installations: rigInstallations})
+			client, err := github.NewClient(github.ClientConfig{Transport: recorder.Transport(keeper.Transport(), github.CallRead, github.AuthInstallationToken), APIBase: rigAPI})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Get(testwait.Context(t), "/repos/{owner}/{repo}", "acme", "/repos/acme/proofs"); !errors.Is(err, cipherclient.ErrProxyRefusedGrant) {
+				t.Fatalf("a read through the revoked grant answered %v", err)
+			}
+			testwait.Until(t, "the revoked grant dropped", func() ([]string, bool) {
+				reasons := env.Reasons()
+				return reasons, len(reasons) > 0 && reasons[0] == github.ReasonRevoked
+			})
+			testwait.Until(t, "a new grant", func() (int, bool) { return env.requests(), env.requests() >= 2 && keeper.Covered() })
+		}},
+		{name: "ended early", secret: true, run: func(t *testing.T, env *grantEnv) {
+			env.live = github.NewLive(github.LiveConfig{Cipher: env.cipher, Clock: env.clk, Logger: env.log.Logger()})
+			keeper := env.keeper(t)
+			run(t, env.live.Run)
+			waitServed(t, keeper)
+			first := servedGrant(t, env.log)
+			if err := env.cipher.Session.RevokeGrant(testwait.Context(t), env.cipher.Signer, first); err != nil {
+				t.Fatal(err)
+			}
+			env.clk.Advance(github.LiveEvery)
+			testwait.Until(t, "the grant named ended early and a new one served", func() ([]string, bool) {
+				return env.Reasons(), slices.Contains(env.Reasons(), github.ReasonEndedEarly) && keeper.Covered() && servedGrant(t, env.log) != first
+			})
+		}},
+		{name: "moved to another enrollment", secret: true, run: func(t *testing.T, env *grantEnv) {
+			env.live = github.NewLive(github.LiveConfig{Cipher: env.cipher, Clock: env.clk, Logger: env.log.Logger()})
+			keeper := env.keeper(t)
+			run(t, env.live.Run)
+			waitServed(t, keeper)
+			first := servedGrant(t, env.log)
+			other, _ := env.rig.NewSession(t, env.rig.Operator)
+			if _, err := env.rig.Store.Pool.Exec(t.Context(), "update grants set enrollment_id = $1 where id = $2", other, first); err != nil {
+				t.Fatal(err)
+			}
+			env.clk.Advance(github.LiveEvery)
+			testwait.Until(t, "the moved grant named ended early and a new one served", func() ([]string, bool) {
+				return env.Reasons(), slices.Contains(env.Reasons(), github.ReasonEndedEarly) && keeper.Covered() && servedGrant(t, env.log) != first
+			})
+		}},
+		{name: "asked again before its end", secret: true, run: func(t *testing.T, env *grantEnv) {
+			keeper := env.keeper(t)
+			waitServed(t, keeper)
+			end := servedEnd(t, env.log)
+			env.clk.Set(end.Add(-renewLead))
+			testwait.Until(t, "the request before the end", func() (int, bool) { return env.requests(), env.requests() >= 2 })
+			if !keeper.Covered() || len(env.Reasons()) != 0 {
+				t.Fatalf("a renewal before the end left covered %v, uncovered %v", keeper.Covered(), env.Reasons())
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := intakeRig(t, row.secret)
+			cipher, wire := processorCipher(t, rig)
+			row.run(t, &grantEnv{rig: rig, cipher: cipher, wire: wire, clk: clocktest.New(time.Now()), log: &lineLog{}, counts: metrics.New()})
+		})
+	}
+}
+
+// renewLead is how long before a grant's end of 12 hours the Keeper asks again.
+const renewLead = 5 * time.Minute
+
+// servedGrant is the grant id of the last served answer line.
+func servedGrant(t testing.TB, log *lineLog) string {
+	t.Helper()
+	answers := log.Lines(t, github.GrantLine, github.KindAnswer)
+	for i := len(answers) - 1; i >= 0; i-- {
+		if id, ok := answers[i]["grant_id"].(string); ok {
+			return id
+		}
+	}
+	t.Fatal("no answer line names a served grant")
+	return ""
+}
+
+// servedEnd is the end the last served answer line gives.
+func servedEnd(t testing.TB, log *lineLog) time.Time {
+	t.Helper()
+	answers := log.Lines(t, github.GrantLine, github.KindAnswer)
+	for i := len(answers) - 1; i >= 0; i-- {
+		if at, ok := answers[i]["expires_at"].(string); ok {
+			end, err := time.Parse(time.RFC3339Nano, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return end
+		}
+	}
+	t.Fatal("no answer line gives a served grant's end")
+	return time.Time{}
+}

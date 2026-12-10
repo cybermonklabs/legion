@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_library", "go_test")  # keep
 
 # Files the tests of other packages read, each named in the data of that test.
 # keep
@@ -22,3 +22,117 @@ filegroup(
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
+
+go_library(
+    name = "github",
+    srcs = [
+        "calls.go",
+        "client.go",
+        "dispatch.go",
+        "github.go",
+        "grants.go",
+        "live.go",
+        "reads.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/intake/github",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/intake/sweep",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/redirects",
+        "//packages/envoy/internal/serverwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "github_test",
+    srcs = [
+        "calls_test.go",
+        "client_test.go",
+        "grants_test.go",
+        "helpers_test.go",
+        "lines_test.go",
+        "reads_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":github",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/ciphertest",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/intake/sweep",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/redirects",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/intake/processor",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/intake/processor",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/intake/processor",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/intake/processor",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/intake/processor",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/intake/processor",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/intake/processor",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/intake/processor",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/intake/processor",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/intake/processor",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/intake/processor",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "//conditions:default": [],
+    }),
+)

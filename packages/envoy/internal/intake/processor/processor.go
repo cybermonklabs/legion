@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/intake/bodies"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/intake/github"
 	"github.com/sjawhar/envoy/internal/intake/handover"
 	"github.com/sjawhar/envoy/internal/intake/held"
 	"github.com/sjawhar/envoy/internal/intake/hooks"
@@ -129,10 +130,26 @@ type Config struct {
 	// Hooks is the hook list (ENVOY_INTAKE_HOOK_LIST): New refuses a list sweep.Plan refuses.
 	Hooks hooks.List
 	// GitHub carries each call of the sweep of the configured App's hook to GitHub's API at
-	// GitHubAPI: Cipher's proxy transport under the App's profile entry, which puts the App's
-	// token on the call. Where it is nil the processor sweeps no hook, and says so as it starts.
+	// GitHubAPI where the processor has no Cipher: a stand-in a test gives, each call recorded as
+	// Cipher's would be (github.Recorder). Where both it and Cipher are nil the processor sweeps no
+	// hook, and says so as it starts.
 	GitHub    http.RoundTripper
 	GitHubAPI string
+	// Cipher is the processor's route to Cipher for its grants (R13): the broker's session client
+	// and the signer of the enrollment its pod made. With it, the sweep of the configured App's
+	// hook calls GitHub through the grant of the App's profile entry, Cipher's proxy putting the
+	// App's token on each call, and starts once that grant is served; the processor holds no App
+	// key and no token.
+	Cipher *github.Cipher
+	// Installations is the configured App's installations, from each account's login to its
+	// installation id: an installation token's call names the installation of the account its
+	// path names, and a covered repository of an account they do not name gets no read grant.
+	Installations map[string]string
+	// ReadProfile is the Cipher profile entry of the read grants (ENVOY_INTAKE_GITHUB_READ_PROFILE),
+	// and Covered reads Dispatch's covered-repositories list they are asked for; with Cipher and
+	// both, the processor keeps its read grants (ReadGrants).
+	ReadProfile string
+	Covered     func(ctx context.Context) ([]string, error)
 	// Holder names this process in the leases it takes, the held records' timer's among them.
 	Holder string
 	// VerdictAppID and MentionTrigger are the listener's ENVOY_VERDICT_APP_ID and
@@ -169,8 +186,16 @@ type Processor struct {
 
 	processed, lateCopies, unlistedHooks, storeFull *metrics.Counter
 	legacyHeld                                      *metrics.Gauge
-	// sweeps is the sweep of each hook on the list (sweep.Plan), none where Config.GitHub is nil;
-	// handover is the hand-over they wait for.
+	// github counts the GitHub calls and the grants, recorder records each GitHub call, live reads
+	// the live grants, appGrant is the App entry's grant the sweep waits on and reads the read
+	// grants; live, appGrant and reads are nil without Config.Cipher.
+	github   *github.Metrics
+	recorder *github.Recorder
+	live     *github.Live
+	appGrant *github.Keeper
+	reads    *github.ReadGrants
+	// sweeps is the sweep of each hook on the list (sweep.Plan), none where the processor has no
+	// transport to GitHub; handover is the hand-over they wait for.
 	sweeps   []*sweep.Sweeper
 	handover *handover.Handover
 	// failures remembers the failures this process has logged at ERROR (failureLines).
@@ -285,7 +310,11 @@ func New(config Config) (*Processor, error) {
 	if err := p.openHeld(); err != nil {
 		return nil, err
 	}
-	if err := p.openSweeps(planned); err != nil {
+	sweepTransport, err := p.openGitHub(planned)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.openSweeps(planned, sweepTransport); err != nil {
 		return nil, err
 	}
 	if p.lane, err = pending.New(pending.Config{
@@ -338,6 +367,7 @@ func (p *Processor) Run(ctx context.Context) error {
 	pulls.Go(func() { p.runReclaim(pulling) })
 	pulls.Go(func() { p.lane.Run(pulling, ctx) })
 	pulls.Go(func() { p.runSweeps(pulling) })
+	pulls.Go(func() { p.runGrants(pulling) })
 	for _, route := range delivery.Routes() {
 		pulls.Go(func() { p.pull(pulling, ctx, route, ci, &handling) })
 	}

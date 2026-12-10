@@ -92,5 +92,11 @@ func WithGrantLifetime(lifetime time.Duration) Option {
 	return internal.WithGrantLifetime(lifetime)
 }
 
+// WithAnswerIDs forwards to internal/cipher/ciphertest.WithAnswerIDs: the broker's answer recorder
+// in front of the rig, so each answer carries its X-Broker-Answer-Id header as the broker's own do.
+func WithAnswerIDs() Option {
+	return internal.WithAnswerIDs()
+}
+
 // GitHubCall is one call's method, path, status and App/installation identity, never a credential.
 type GitHubCall = internal.GitHubCall

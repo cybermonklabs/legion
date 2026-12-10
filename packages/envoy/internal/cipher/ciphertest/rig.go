@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -228,7 +229,9 @@ type rigConfig struct {
 	airlock              bool
 	githubFixtures       string
 	grantLifetime        time.Duration
-	edge                 bool
+	// answerIDs puts cmd/cipherd's answer recorder in front of the broker (WithAnswerIDs).
+	answerIDs bool
+	edge      bool
 	// edgeDeviceLimit is the edge's bucket every caller of a device authorization shares
 	// (api.Edge.DeviceLimit); nil is api.DefaultEdgeDeviceLimit.
 	edgeDeviceLimit *ratelimit.Limit
@@ -315,6 +318,14 @@ func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 // launcher must renew a session within it.
 func WithLease(lease time.Duration) Option {
 	return func(c *rigConfig) { c.lease = lease }
+}
+
+// WithAnswerIDs puts cmd/cipherd's answer recorder (answer.Middleware) in front of the rig's
+// broker, so each answer carries its X-Broker-Answer-Id header as the broker's own do, and the
+// rig's Registry counts each answer (broker_answers_total), for a test of a client that names the
+// answers it read.
+func WithAnswerIDs() Option {
+	return func(c *rigConfig) { c.answerIDs = true }
 }
 
 // WithPoolMaxConns caps the broker's database pool at n connections (pgx's pool_max_conns), for a
@@ -420,8 +431,9 @@ func WithSecretStore(name string, store secretstore.Store, fields map[string]str
 // cmd/cipherd/main.go's own wiring), which is also what authenticates the listed caller of the
 // routes Dispatch's server calls, and mounts api.Register on an httptest.Server as
 // cmd/cipherd/main.go and api_test.go's newTestServer mount it, but with no answer recorder in
-// front (answer.Middleware): its answers carry no answer id, and its Registry counts none of
-// them. It skips t when BROKER_TEST_DATABASE_URL is unset (storetest.Open's own contract).
+// front (answer.Middleware) unless WithAnswerIDs puts it there: without it its answers carry no
+// answer id, and its Registry counts none of them. It skips t when BROKER_TEST_DATABASE_URL is
+// unset (storetest.Open's own contract).
 func NewRig(t *testing.T, options ...Option) *Rig {
 	t.Helper()
 	config := rigConfig{lease: time.Hour, accessLifetime: 15 * time.Minute}
@@ -501,6 +513,9 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
+	if config.answerIDs {
+		srv.Config.Handler = answer.Middleware(mux, answer.NewAnswers(registry))
+	}
 	// The edge's server, made before anything is built on its URL, as srv is for the Rig's own.
 	var edgeMux *http.ServeMux
 	var edgeURL string
