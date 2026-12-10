@@ -504,7 +504,7 @@ func TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands(t *testing.T) {
 	seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 2})
 	seedIssueAt(t, h, key, phase.Testing)
 	// The start of a's tester's step opened its run under the tester's claim, which the move into
-	// awaiting_children below ends: the run the tester's completion is of (record.Store.RunPhase).
+	// awaiting_children below ends: the run the tester's completion is of (record.Run.Phase).
 	// The task stood at that step before the seed, so the seed opened no run of its own there.
 	ranStep(t, h, key, "a", 2, freshSessionToken(t, key, claim.RoleTester), true)
 	// The move into awaiting_children writes a plan of one task's wait on the issue alone, holding

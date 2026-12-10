@@ -56,12 +56,15 @@ const BUILD = { name: "@sjawhar/pi-legion", version: "18.14.1", pluginContract: 
 const RECORD_ROUTE = /^\/legion\/v1\/issues\/([^/]+)\/record$/;
 
 /** The daemon's answer to the record route, over the issues of `state`: the issue's record, with
- * `completionPhase` where the daemon names one for the claim the read names, or the 404 the daemon
- * refuses an issue it records nothing of with. */
+ * the completion metadata (`completionPhase`, `completionRetroReport`) the daemon names for the
+ * claim the read names, or the 404 the daemon refuses an issue it records nothing of with. */
 function recordAnswer(
   key: string,
   state: Record<string, unknown>,
-  completionPhase?: LegionPhase
+  metadata: {
+    readonly completionPhase?: LegionPhase;
+    readonly completionRetroReport?: boolean;
+  } = {}
 ): Response {
   const issues = state.issues as Record<string, object> | undefined;
   const record = issues?.[key];
@@ -71,7 +74,7 @@ function recordAnswer(
       { status: 404 }
     );
   }
-  return Response.json(completionPhase === undefined ? record : { ...record, completionPhase });
+  return Response.json({ ...record, ...metadata });
 }
 
 /** What the implementer's retro reports in the pane: the commit alone, since a retro ends with no
@@ -86,7 +89,8 @@ type DaemonRefusal = { readonly status: number; readonly code: string; readonly 
  * the bytes it answered each read with, each body it is posted, and the claim each read of the
  * record route names (`claims`). `state` is what `GET /legion/v1/state` answers, and the record
  * route answers that state's issues, with the phase `completionPhases` names for the claim the
- * read names, by claim token; `ratingRefusal`, when given, is what the daemon answers a completion
+ * read names, by claim token, and whether `retroReports` says that claim serves a retro of no
+ * phase; `ratingRefusal`, when given, is what the daemon answers a completion
  * that carries `planRating`, and `report` what the pane reports for the phase it finds: `REPORT`,
  * or the commit alone that a phase with no handoff record reports (handoff-record's
  * standingReport). Each lookup is recorded as the issue's phase and the role, and the phase the
@@ -98,10 +102,12 @@ function runtime(
     ratingRefusal,
     report = REPORT,
     completionPhases = {},
+    retroReports = {},
   }: {
     ratingRefusal?: DaemonRefusal;
     report?: HandoffReport;
     completionPhases?: Readonly<Record<string, LegionPhase>>;
+    retroReports?: Readonly<Record<string, boolean>>;
   } = {}
 ) {
   const routes: string[] = [];
@@ -139,11 +145,12 @@ function runtime(
     } else {
       const asking = url.searchParams.get("claim");
       claims.push(asking);
-      answer = recordAnswer(
-        decodeURIComponent(named[1] ?? ""),
-        state,
-        asking === null ? undefined : completionPhases[asking]
-      );
+      const completionPhase = asking === null ? undefined : completionPhases[asking];
+      const completionRetroReport = asking === null ? undefined : retroReports[asking];
+      answer = recordAnswer(decodeURIComponent(named[1] ?? ""), state, {
+        ...(completionPhase === undefined ? {} : { completionPhase }),
+        ...(completionRetroReport === undefined ? {} : { completionRetroReport }),
+      });
     }
     bytes.push({ route, bytes: Buffer.byteLength(await answer.clone().text()) });
     return answer;
@@ -563,11 +570,13 @@ test("handoff_complete reads the issue's phase, finds the record and commit for 
 // rule), so the completion reaches the daemon at that head.
 test("handoff_complete posts the merged head an implementer stands on once GitHub deleted its branch, from the pull request the issue's record holds", async () => {
   const head = "d".repeat(40);
+  // The daemon's record names the phase of the implementer's run, implementing, for its claim.
   const { ops, posted } = runtime(
     implementer,
     stateAtPhase("implementing", {
       pullRequest: { repo: "acme/widgets", number: 1247, head, state: "merged" },
-    })
+    }),
+    { completionPhases: { [implementer.claimToken]: "implementing" } }
   );
   // The pane's jj: the workspace stands on the merged head, and `legion/LEGION-208` is not on
   // origin, so neither the read of whether it carries `@-` nor the read of the branch finds it.
@@ -597,10 +606,15 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
 
 // The agent that does the retro rates the plan the issue ran in the completion that ends the
 // retro. Which completion that is, is the daemon's to say (PLAN_RATING_UNEXPECTED,
-// PLAN_RATING_REQUIRED), so the tool sends the two fields as given, under the daemon's names.
+// PLAN_RATING_REQUIRED), so the tool sends the two fields as given, under the daemon's names. The
+// retro here is the phase retro, the phase of the implementer's run the daemon names, and the
+// claim serves no retro of no phase, so the call takes the step path and posts the commit the pane
+// reports for that phase.
 test("the retro's completion sends plan_rating and plan_reason as planRating and planReason", async () => {
   const { ops, routes, posted, lookups } = runtime(implementer, stateAtPhase("retro"), {
     report: RETRO_REPORT,
+    completionPhases: { [implementer.claimToken]: "retro" },
+    retroReports: { [implementer.claimToken]: false },
   });
   const reason = "The tester found the bug the plan had left out.";
   await expect(
@@ -611,7 +625,7 @@ test("the retro's completion sends plan_rating and plan_reason as planRating and
       plan_reason: reason,
     })
   ).resolves.toEqual(daemonFixture("handoff-complete.json"));
-  expect(lookups).toEqual(["retro implementer"]);
+  expect(lookups).toEqual(["retro implementer of retro"]);
   expect(routes).toEqual([
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/grants",
@@ -642,17 +656,20 @@ test("the retro's completion sends plan_rating and plan_reason as planRating and
 });
 
 // Which completion ends the retro is the daemon's to say from the claim's own assignment and the
-// phase of its run, never from the issue's phase alone: the implementer's completion with a rating
-// and no verdict while the issue stands in merging is the report of the retro beside the merge,
-// which the implementer does there as a task of no phase, so it is posted with no commit and no
-// handoff lookup, as the report of the retro after a close is on a done issue; and a completion of
-// implementing that carries one is the daemon's to refuse (PLAN_RATING_UNEXPECTED). So the tool
-// sends a rating on a completion at any phase, since a filter on the record's phase would drop a
-// rating the agent believes it gave.
+// phase of its run, never from the issue's phase or the role: the implementer's completion with a
+// rating and no verdict, whose record says its claim serves the retro beside the merge
+// (`completionRetroReport`), is that retro's report, a task of no phase, so it is posted with no
+// commit and no handoff lookup, as the report of the retro after a close is; and a completion of
+// implementing that carries one, whose record says the claim serves no such retro, is the
+// daemon's to refuse (PLAN_RATING_UNEXPECTED). So the tool sends a rating on a completion at any
+// phase, since a filter on the record's phase would drop a rating the agent believes it gave.
 test("a rating is sent on a completion at any phase: the retro beside the merge's at merging, with no commit, and one at implementing that the daemon refuses PLAN_RATING_UNEXPECTED", async () => {
   // The pane would report the commit the workspace stands on for the implementer in merging; the
   // retro beside the merge's report sends none, so the tool asks the pane nothing.
-  const besideMerge = runtime(implementer, stateAtPhase("merging"), { report: RETRO_REPORT });
+  const besideMerge = runtime(implementer, stateAtPhase("merging"), {
+    report: RETRO_REPORT,
+    retroReports: { [implementer.claimToken]: true },
+  });
   const besideReason = "The reviewer's two rounds were the test step the plan had left out.";
   await expect(
     executePhaseOp(besideMerge.ops, {
@@ -678,6 +695,8 @@ test("a rating is sent on a completion at any phase: the retro beside the merge'
       error:
         "this completion of phase implementing of LEGION-208 names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded",
     },
+    completionPhases: { [implementer.claimToken]: "implementing" },
+    retroReports: { [implementer.claimToken]: false },
   });
   const earlyReason = "The plan named every file this round changed.";
   await expect(
@@ -1291,15 +1310,20 @@ test("the daemon, not the record's last-look flag, decides whether a pending nee
 // completion that carries the rating of the plan with its reason and no verdict (INFRA-5602's
 // P12). The record shows the production check, not the retro, and the two can be open together:
 // a child whose pull request merged before its architect's done keeps the tester for the check
-// and the implementer for the retro. So a completion with a rating and no verdict is posted as the
-// retro's report whatever check the record shows, the check of the session's own role or of
-// another role's, with no verdict, no commit and no wake, and the daemon says from the claim's own
-// assignment whether it serves that retro. Nothing is looked up: a retro after a close writes no
-// handoff and pushes nothing.
+// and the implementer for the retro. So a completion with a rating and no verdict, whose record
+// says the claim serves a retro of no phase (`completionRetroReport`), is posted as the retro's
+// report whatever check the record shows, the check of the session's own role or of another
+// role's, with no verdict, no commit and no wake. The record names no `completionPhase` here, as
+// the daemon names none for the implementer, which runs no run on the closed issue: the descriptor
+// is read before any phase is asked for. Nothing is looked up: a retro after a close writes no
+// handoff and pushes nothing, and the daemon decides again from its own snapshot.
 test("a retro report on a done issue with an open check posts the rating and no verdict", async () => {
   const reason = "The plan named the tests the change needed.";
   for (const role of ["implementer", "tester"]) {
-    const { ops, posted } = closedRuntime(implementer, checkRecord({ role }));
+    const { ops, posted } = closedRuntime(implementer, {
+      ...checkRecord({ role }),
+      completionRetroReport: true,
+    });
     await expect(
       executePhaseOp(ops, {
         op: "handoff_complete",
@@ -1322,16 +1346,19 @@ test("a retro report on a done issue with an open check posts the rating and no 
 // merging, beside the merger, and goes on once the merge closes the issue. Its report is the
 // implementer's completion with the rating of the plan and its reason and no verdict, as the
 // report of the retro after a close is: the retro writes no handoff and pushes nothing, so the
-// tool looks nothing up and posts no commit, in merging and on the done issue alike, and the
-// daemon says from the claim's own assignment whether it serves that retro. The pane would report
-// the commit the workspace stands on for the implementer in merging (RETRO_REPORT), so a commit in
-// the post would be the pane's. The merger works merging, so its completion there with a rating
-// is no retro's report: it follows the step completion path.
+// tool looks nothing up and posts no commit, in merging and on the done issue alike, wherever the
+// daemon's record says the claim serves that retro (`completionRetroReport`), whatever phase it
+// names. The pane would report the commit the workspace stands on for the implementer's retro
+// (RETRO_REPORT), so a commit in the post would be the pane's. The merger's record says its claim
+// serves no retro and names merging, so its completion there with a rating is no retro's report:
+// it follows the step completion path.
 test("the report of a retro beside the merge posts the rating with no commit and no handoff lookup, in merging and on a done issue", async () => {
   const reason = "The plan named the tests the change needed.";
   for (const at of ["merging", "done"]) {
     const { ops, lookups, posted } = runtime(implementer, stateAtPhase(at), {
       report: RETRO_REPORT,
+      completionPhases: { [implementer.claimToken]: "retro" },
+      retroReports: { [implementer.claimToken]: true },
     });
     await expect(
       executePhaseOp(ops, {
@@ -1354,6 +1381,8 @@ test("the report of a retro beside the merge posts the rating with no commit and
 
   const merger = runtime({ ...implementer, role: "merger" }, stateAtPhase("merging"), {
     report: { commit: "d".repeat(40) },
+    completionPhases: { [implementer.claimToken]: "merging" },
+    retroReports: { [implementer.claimToken]: false },
   });
   await executePhaseOp(merger.ops, {
     op: "handoff_complete",
@@ -1361,22 +1390,25 @@ test("the report of a retro beside the merge posts the rating with no commit and
     plan_rating: 4,
     plan_reason: reason,
   });
-  expect(merger.lookups).toEqual(["merging merger"]);
+  expect(merger.lookups).toEqual(["merging merger of merging"]);
   expect(merger.posted.at(-1)).toMatchObject({ commit: "d".repeat(40), planRating: 4 });
 });
 
 // The retro beside the merge goes on while its issue is held from merging, here by an escalation:
-// the daemon still gives and fences its task there (record.RetroTaskHolds), and the record route
-// answers such an issue at `phase: held` with `heldFrom: merging`. Its report is the same report as
-// in merging, so the tool looks nothing up and posts no commit and no handoff record. On the step
-// path the tool would ask the pane for the report of the phase the daemon names for the claim, and
-// attach whatever record and head that report carries to the report of a retro, which writes no
-// handoff and pushes nothing.
+// the daemon still gives and fences its task there (record.RetroTaskHolds), and its record says
+// the claim serves that retro. Its report is the same report as in merging, so the tool looks
+// nothing up and posts no commit and no handoff record. On the step path the tool would ask the
+// pane for the report of the phase the daemon names for the claim, and attach whatever record and
+// head that report carries to the report of a retro, which writes no handoff and pushes nothing.
 test("the report of a retro beside the merge posts no handoff and no commit while its issue is held from merging", async () => {
   const reason = "The plan named the tests the change needed.";
   const { ops, lookups, posted } = runtime(
     implementer,
-    stateAtPhase("held", { heldFrom: "merging", holdReason: "escalated" })
+    stateAtPhase("held", { heldFrom: "merging", holdReason: "escalated" }),
+    {
+      completionPhases: { [implementer.claimToken]: "retro" },
+      retroReports: { [implementer.claimToken]: true },
+    }
   );
   await expect(
     executePhaseOp(ops, {
@@ -1398,10 +1430,10 @@ test("the report of a retro beside the merge posts no handoff and no commit whil
 
 // A parent held for its children waits before its merge and its retro, whatever its hold is from:
 // merging on the line of the retro beside the merge, retro where the run's row of run_retros holds
-// retro_beside_merge false. A rated completion from its implementer is no report of that retro on
-// either line: it takes a step's path, looks up the handoff of the phase the daemon names for its
-// run, its implementing, and is posted with that record and its commit, for the daemon's phase path
-// to judge.
+// retro_beside_merge false. Its record says the claim serves no retro of no phase, so a rated
+// completion from its implementer is no report of that retro on either line: it takes a step's
+// path, looks up the handoff of the phase the daemon names for its run, its implementing, and is
+// posted with that record and its commit, for the daemon's phase path to judge.
 test("the report of a retro beside the merge is no route for a parent held for its children, which takes a step's path from either hold", async () => {
   const reason = "The plan named the tests the change needed.";
   const sent = [];
@@ -1409,7 +1441,10 @@ test("the report of a retro beside the merge is no route for a parent held for i
     const { ops, lookups, posted } = runtime(
       implementer,
       stateAtPhase("held", { heldFrom, holdReason: "children" }),
-      { completionPhases: { [implementer.claimToken]: "implementing" } }
+      {
+        completionPhases: { [implementer.claimToken]: "implementing" },
+        retroReports: { [implementer.claimToken]: false },
+      }
     );
     await executePhaseOp(ops, {
       op: "handoff_complete",
@@ -1436,16 +1471,21 @@ test("the report of a retro beside the merge is no route for a parent held for i
 });
 
 // Without check_opened_at, a completion on a done issue with neither a verdict nor a rating is no
-// retro report and no check report: it follows the step completion path, looking up the handoff
-// report of the phase the daemon names for the claim's run and posting to the daemon, which
-// refuses it PLAN_RATING_REQUIRED from the agent of an open retro after the close and
-// CHECK_LOOK_NOT_SERVED from any other session.
+// retro report and no check report, even from a claim whose record says it serves the retro after
+// the close: only a rating with no verdict sends that report, and an unrated call after the report
+// takes the phase path. It follows the step completion path, looking up the handoff report of the
+// phase the daemon names for the claim's run and posting to the daemon, which refuses it
+// PLAN_RATING_REQUIRED from the agent of an open retro after the close and CHECK_LOOK_NOT_SERVED
+// from any other session.
 test("a completion with neither a verdict nor a rating on a done issue follows the step completion path", async () => {
   for (const role of ["implementer", "tester"] as const) {
     const { ops, lookups, posted } = runtime(
       implementer,
       stateAtPhase("done", checkRecord({ role })),
-      { completionPhases: { [implementer.claimToken]: "implementing" } }
+      {
+        completionPhases: { [implementer.claimToken]: "implementing" },
+        retroReports: { [implementer.claimToken]: true },
+      }
     );
     await expect(
       executePhaseOp(ops, { op: "handoff_complete", summary: "Retro after the close done." })
@@ -1456,6 +1496,41 @@ test("a completion with neither a verdict nor a rating on a done issue follows t
       summary: "Retro after the close done.",
       verdict: "",
       ...REPORT,
+    });
+  }
+});
+
+// The descriptor alone sends a rated completion with no verdict as a retro's report. A record that
+// says the claim serves no retro of no phase, and one from a daemon that says nothing of it, send
+// the same rated completion down the step path: on a done issue, where the issue's phase alone
+// once sent it as the retro's report, and on an issue in merging, where the implementer's role and
+// that phase once did. The daemon's phase path then judges its rating.
+test("a rated completion whose record does not say its claim serves a retro takes the step path, whatever the issue's phase and the role", async () => {
+  const reason = "The plan named the tests the change needed.";
+  for (const [at, served] of [
+    ["done", false],
+    ["done", undefined],
+    ["merging", false],
+    ["merging", undefined],
+  ] as const) {
+    const { ops, lookups, posted } = runtime(implementer, stateAtPhase(at), {
+      completionPhases: { [implementer.claimToken]: "implementing" },
+      retroReports: served === undefined ? {} : { [implementer.claimToken]: served },
+    });
+    await executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Retro done.",
+      plan_rating: 4,
+      plan_reason: reason,
+    });
+    expect(lookups, `${at} ${served}`).toEqual([`${at} implementer of implementing`]);
+    expect(posted.at(-1), `${at} ${served}`).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Retro done.",
+      verdict: "",
+      ...REPORT,
+      planRating: 4,
+      planReason: reason,
     });
   }
 });

@@ -927,7 +927,7 @@ func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testi
 			seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
 			// The reviewer's run of reviewing, step 4 of the default plan, which its request for
 			// changes ended when it moved the task back to its implementer's step: the run the
-			// late completion is of (record.Store.RunPhase).
+			// late completion is of (record.Run.Phase).
 			ranStep(t, h, "LEGION-208", plan.DefaultTask, 4, freshSessionToken(t, "LEGION-208", claim.RoleReviewer), false)
 			reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 			named := tc.record(h, reviewer)

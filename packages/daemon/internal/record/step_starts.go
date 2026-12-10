@@ -600,31 +600,21 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 	return run, found, nil
 }
 
-// RunPhase is the phase of the run of issue that token runs, or last ran, at generation
-// (RunOfClaim), and true: the phase of that run's place on its task's line, read from the role the
-// run stores (Run.Role, pods.RunPhase): retro at a retro, merging at a merge, and at a step the
-// phase its role runs as (plan.RunsAs, as PhaseAt reads it on the task's Line): planning,
-// implementing, testing, reviewing, accepting at the key owner's acceptance, and step at a step of a
-// role the deployment defines. A run keeps the role it started as, so a run whose place a later
-// version of the plan gave another role, or whose step it took off the task's line, is of the phase
-// it ran as. It is "" and false where token runs no such run, and for a run of a step no plan step
-// named when the store's upgrade filled it (store migration 20261207052831), whose role is "".
-// Run.Phase is the shared rule: the workflow's reportedRun and the completion route read that
-// rule on the run they resolved, and the record route reads it here through RunOfClaim.
-func (s *Postgres) RunPhase(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (phase.Phase, bool, error) {
-	run, ran, err := s.RunOfClaim(ctx, tx, issue, generation, token)
-	if err != nil || !ran {
-		return "", false, err
-	}
-	at, ok := run.Phase()
-	return at, ok, nil
-}
-
-// Phase is the phase of the run's stored role and place, independent of later plan changes.
+// Phase is the phase of the run's stored role and place, independent of later plan changes: the
+// phase of that run's place on its task's line, read from the role the run stores (Run.Role,
+// pods.RunPhase): retro at a retro, merging at a merge, and at a step the phase its role runs as
+// (plan.RunsAs, as PhaseAt reads it on the task's Line): planning, implementing, testing,
+// reviewing, accepting at the key owner's acceptance, and step at a step of a role the deployment
+// defines. A run keeps the role it started as, so a run whose place a later version of the plan
+// gave another role, or whose step it took off the task's line, is of the phase it ran as. It is
+// "" and false for a run of a step no plan step named when the store's upgrade filled it (store
+// migration 20261207052831), whose role is "". It is the shared rule of the phase a completion is
+// of: the workflow's reportedRun, the completion route and the claimed record each read it on the
+// run they resolved (RunOfClaim, RunOfEntry).
 func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Role) }
 
 // StepStands says whether token runs an open run of issue at generation whose place's phase is at
-// (pods.RunPhase, the phase RunPhase reads of a run, from the role it stores) and whose task is not
+// (pods.RunPhase, the phase Run.Phase reads of a run, from the role it stores) and whose task is not
 // held: its task row is neither held nor stopped (plan_tasks.state; a held task's run stays open
 // while its hold stands, and a stop ends its task's run), and a run with no plan rows has no task
 // row to hold. It is the one check of whether a delivery or a start queued for the phase at, on run

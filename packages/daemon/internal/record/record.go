@@ -4459,11 +4459,6 @@ type Store interface {
 	// RunOfEntry reads the run of the claim's reported entry at generation, even when a newer
 	// run of that claim has started.
 	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, entry int64) (Run, bool, error)
-	// RunPhase is the phase of the run of issue that token runs, or last ran, at generation
-	// (RunOfClaim): the phase of that run's place on its task's line, read from the role the run
-	// stores, the role it started as (Run.Role); false where token runs no such run
-	// (Postgres.RunPhase). It is the one function of the phase a completion is of.
-	RunPhase(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (phase.Phase, bool, error)
 	// StepStands says whether token runs an open run of issue at generation whose place's phase is
 	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
 	// start queued for at on that run is still its claim's work.
