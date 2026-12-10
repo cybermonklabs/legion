@@ -146,8 +146,8 @@ filegroup(
 filegroup(
     name = "reads_daemon_textcheck",
     srcs = [
-        # guide_and_skill_texts_test.go and operator_guides_code_test.go read these two, and
-        # way_back_doc_test.go reads the rollback index and its per-section pages.
+        # guide_and_skill_texts_test.go reads the example; operator_guides_code_test.go reads the README.
+        # way_back_doc_test.go and plan_guidance_rollback_doc_test.go read rollback and section-only pages.
         "deploy/kubernetes/daemon/legion.yaml.example",
         "deploy/kubernetes/operator-route/README.md",
     ] + glob(["docs/rollbacks/**/*.md"]),
@@ -159,8 +159,6 @@ filegroup(
     srcs = [
         # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
         ".github/workflows/dispatch-browser.yaml",
-        # e2e/__tests__/unit-repeat-budgets.test.ts and unit-repeat.test.ts read its budgets and steps.
-        ".github/workflows/dispatch-unit-repeat.yaml",
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
         # repository, including the testing index and its per-rule guides.
         "docs/testing.md",
@@ -678,6 +676,7 @@ filegroup(
         "//packages/daemon/internal/credential:all_files",
         "//packages/daemon/internal/daemon:all_files",
         "//packages/daemon/internal/dispatch:all_files",
+        "//packages/daemon/internal/dispatch/dispatchtest:all_files",
         "//packages/daemon/internal/envlisting:all_files",
         "//packages/daemon/internal/execfile:all_files",
         "//packages/daemon/internal/experiment:all_files",
@@ -952,6 +951,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/delivery/measures:all_files",
         "//packages/envoy/internal/dispatch/deliveryaudit:all_files",
         "//packages/envoy/internal/dispatch/deliveryrank:all_files",
+        "//packages/envoy/internal/dispatch/displaymodel:all_files",
         "//packages/envoy/internal/dispatch/docs:all_files",
         "//packages/envoy/internal/dispatch/docs/docspeer:all_files",
         "//packages/envoy/internal/dispatch/docs/docstest:all_files",
@@ -1026,6 +1026,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/specgraph/specgraphtest:all_files",
         "//packages/envoy/internal/dispatch/specreport:all_files",
         "//packages/envoy/internal/dispatch/specresults:all_files",
+        "//packages/envoy/internal/dispatch/specsource:all_files",
         "//packages/envoy/internal/dispatch/startup:all_files",
         "//packages/envoy/internal/dispatch/store:all_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:all_files",
