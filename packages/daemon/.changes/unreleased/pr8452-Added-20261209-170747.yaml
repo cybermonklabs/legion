@@ -1,7 +1,7 @@
 kind: Added
 body: |-
     The daemon's Dispatch client has three new canonical-work reads.
-    `WorkCapabilities` reads `GET /api/v2/work-capabilities`: Dispatch's canonical-work protocol version and entry setting.
+    `WorkCapability` reads `GET /api/v2/work-capability`: Dispatch's canonical-work protocol version and entry setting.
     `IssueWork` reads `GET /api/v2/issues/{key}/work`: the issue's work view.
     `WorkOperation` reads `GET /api/v2/work-operations/{operation}`: the operation's receipt.
     `HTTPClient` also has the raw writes of selections, reservations and transitions.
