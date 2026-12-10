@@ -21,7 +21,7 @@ func TestStagingDropsMembersHeldOrDraftAtTheNextStep(t *testing.T) {
 			if string(first.Verdict) != "not_ready" || len(first.Cancels) != 0 {
 				t.Fatalf("withdrawn readiness still authorized the old staging: %+v", first)
 			}
-			excluded, err := r.s.ExcludedHeads(t.Context(), stagingRepo)
+			excluded, err := r.s.ExcludedHeads(t.Context(), stagingRepo, first.Members)
 			if err != nil || len(excluded) != 0 {
 				t.Fatalf("readiness removal invented exclusions: %+v %v", excluded, err)
 			}

@@ -201,7 +201,7 @@ func (s *failGroupOnce) LastEndedStaging(ctx context.Context, repo string) (merg
 	return mergebot.Staging{}, false, errors.ErrUnsupported
 }
 
-func (s *failGroupOnce) ExcludedHeads(ctx context.Context, repo string) (map[int][]string, error) {
+func (s *failGroupOnce) ExcludedHeads(ctx context.Context, repo string, candidates []mergebot.Member) (map[int][]string, error) {
 	return nil, errors.ErrUnsupported
 }
 
@@ -297,7 +297,7 @@ func (s *outcomeWriteFailure) LastEndedStaging(ctx context.Context, repo string)
 	return mergebot.Staging{}, false, errors.ErrUnsupported
 }
 
-func (s *outcomeWriteFailure) ExcludedHeads(ctx context.Context, repo string) (map[int][]string, error) {
+func (s *outcomeWriteFailure) ExcludedHeads(ctx context.Context, repo string, candidates []mergebot.Member) (map[int][]string, error) {
 	return nil, errors.ErrUnsupported
 }
 
@@ -393,7 +393,7 @@ func (s failGroupRecords) LastEndedStaging(ctx context.Context, repo string) (me
 	return mergebot.Staging{}, false, errors.ErrUnsupported
 }
 
-func (s failGroupRecords) ExcludedHeads(ctx context.Context, repo string) (map[int][]string, error) {
+func (s failGroupRecords) ExcludedHeads(ctx context.Context, repo string, candidates []mergebot.Member) (map[int][]string, error) {
 	return nil, errors.ErrUnsupported
 }
 
@@ -489,7 +489,7 @@ func (s *failCauseOnce) LastEndedStaging(ctx context.Context, repo string) (merg
 	return mergebot.Staging{}, false, errors.ErrUnsupported
 }
 
-func (s *failCauseOnce) ExcludedHeads(ctx context.Context, repo string) (map[int][]string, error) {
+func (s *failCauseOnce) ExcludedHeads(ctx context.Context, repo string, candidates []mergebot.Member) (map[int][]string, error) {
 	return nil, errors.ErrUnsupported
 }
 

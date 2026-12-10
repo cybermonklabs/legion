@@ -89,7 +89,7 @@ func (s *finalReviewStore) LastEndedStaging(ctx context.Context, repo string) (S
 	return Staging{}, false, errors.ErrUnsupported
 }
 
-func (s *finalReviewStore) ExcludedHeads(ctx context.Context, repo string) (map[int][]string, error) {
+func (s *finalReviewStore) ExcludedHeads(ctx context.Context, repo string, candidates []Member) (map[int][]string, error) {
 	return nil, errors.ErrUnsupported
 }
 

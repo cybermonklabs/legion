@@ -109,7 +109,7 @@ type BotStore interface {
 	NextHalf(ctx context.Context, repo string) (split Staging, members []int, ok bool, err error)
 	LastEndedStaging(ctx context.Context, repo string) (Staging, bool, error)
 	LastAuthoritativeStaging(ctx context.Context, repo string) (Staging, bool, error)
-	ExcludedHeads(ctx context.Context, repo string) (map[int][]string, error)
+	ExcludedHeads(ctx context.Context, repo string, candidates []Member) (map[int][]string, error)
 	UntoldLeft(ctx context.Context, repo string, limit int) ([]StagingLeft, error)
 	StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]Staging, error)
 	RecordStagingRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error
@@ -440,7 +440,11 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	var excluded map[int][]string
 	mode := b.Modes.Of(repo)
 	if mode == ModeStage || mode == ModeLand {
-		excluded, err = b.Store.ExcludedHeads(ctx, repo)
+		candidates := make([]Member, len(seen.snapshot.PullRequests))
+		for i, pr := range seen.snapshot.PullRequests {
+			candidates[i] = Member{Number: pr.Number, Head: pr.Head}
+		}
+		excluded, err = b.Store.ExcludedHeads(ctx, repo, candidates)
 		if err != nil {
 			log.Error("dispatch: merge bot: read excluded heads", "error", err)
 			return false
