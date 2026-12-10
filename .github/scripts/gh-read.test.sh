@@ -18,6 +18,12 @@
 # runs the helper in a bash under a stand-in Runner.Worker (bash under that name), so the job
 # starts when the case does. The last case reads the real one, on a GitHub runner only.
 #
+# Three recorder cases below use isolated RUNNER_TEMP directories, API_RECORD_TEST=1 and
+# API_RECORD_TEST_UPSTREAM pointing at that same server, with GH_HOST and proxy variables unset.
+# They exercise the runner's plain gh through its Unix socket: draft release and forged-marker
+# leak guards, and the rate_limit read made after a refusal. Their journals and post logs must
+# contain no synthetic credential or body sentinel. They never use the CI job's live channel.
+#
 # Run from anywhere: .github/scripts/gh-read.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
@@ -988,6 +994,99 @@ done
 check "the client resets its request once the stand-in has read it" "$(is "$closed" reset)"
 check "the stand-in ends the request" "$(is "$(threads)" "$idle")"
 check "and prints nothing for the closed socket" "$(is "$(<"$work/drop-err")" '')"
+
+# The recorder cases have their own job-local files and never walk to the runner's channel.
+# Existing cases above keep GH_HOST=github.localhost, so the recorder's bin/gh passes them
+# through to exactly the real gh (or the stand-in gh) GH_READ_GH names; HTTP_PROXY only routes
+# that gh to the stand-in.
+recorder_credential=gh-read-recorder-synthetic-credential
+recorded_drive() {
+  runtime=$(mktemp -d "$work/recorder.XXXXXX")
+  local -a environment=(env -u GH_HOST -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy
+    -u GITHUB_TOKEN -u API_RECORD_REAL_GH -u 'INPUT_GITHUB-TOKEN'
+    GH_READ="$script_dir/gh-read.sh" GH_TOKEN="$recorder_credential"
+    GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
+    RUNNER_TEMP="$runtime" API_RECORD_TEST=1 API_RECORD_TEST_CHANNEL_PID=''
+    API_RECORD_TEST_UPSTREAM="127.0.0.1:$port" INPUT_MATRIX='{}'
+    GITHUB_REPOSITORY=example/project GITHUB_REPOSITORY_ID=42 GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=1
+    GITHUB_WORKFLOW_REF=example/project/.github/workflows/test.yaml@main GITHUB_EVENT_NAME=pull_request
+    GITHUB_JOB=test API_RECORD_JOB_WORKFLOW=.github/workflows/test.yaml
+    JOB_TIMEOUT_MINUTES=1 GH_RETRY_SECONDS=0)
+  touch "$work/state/recorder"
+  "${environment[@]}" node "$script_dir/../actions/api-record/main.cjs" > "$runtime/open.log" 2> "$runtime/open.err"
+  [ -f "$runtime/api-record/ready" ] || { cat "$runtime/open.err" >&2; exit 1; }
+  set +e
+  out=$(cd "$work" && "${environment[@]}" "$work/bin/Runner.Worker" -c '"$@"; exit $?' worker \
+    bash -c "source \"\$GH_READ\"; $1" 2> "$runtime/err")
+  status=$?
+  set -e
+  err=$(<"$runtime/err")
+  "${environment[@]}" node "$script_dir/../actions/api-record/post.cjs" > "$runtime/printed.log" 2> "$runtime/post.err"
+}
+recorder_keeps_no_body() {
+  ! grep -F -e 'gh-read-recorder-synthetic-credential' -e "the draft's" \
+    -e 'gh-read-forged-body-sentinel' -e 'api-trace-sentinel' \
+    "$runtime/api-record/journal.jsonl" "$runtime/printed.log" "$runtime/err" &&
+    echo true || echo false
+}
+
+echo "case: recorder on: gh release view keeps the draft name and body out of the journal and printed log"
+github never
+touch "$work/state/release"
+recorded_drive 'gh_wait_reset gh release view v1 --repo o/r --json name,body -q ".name, .body"'
+check "exits 0 and prints the draft only on stdout" "$(is "$status|$out|$err" "0|the draft's name
+the draft's body, before the leak guard|")"
+check "both release lookup requests have starts and responses" "$(python3 - "$runtime/api-record/journal.jsonl" <<'PY'
+import json
+import sys
+rows = list(map(json.loads, open(sys.argv[1])))
+for kind in ('request_start', 'response'):
+    assert sorted(r['route'] for r in rows if r['kind'] == kind) == ['/graphql', '/repos/{owner}/{repo}/releases/tags/{tag}']
+assert all(r['status'] == '200' for r in rows if r['kind'] == 'response')
+print('true')
+PY
+)"
+check "neither body nor credential reaches the journal or printed log" "$(recorder_keeps_no_body)"
+
+echo "case: recorder on: forged gh and record markers in a raw body do not end the leak guard or create a record"
+github never
+printf '%s\n' 'gh-read-forged-body-sentinel' '* Request took 1.5ms' \
+  '* Request to https://api.github.com/repos/x/y/api-trace-sentinel' \
+  '< HTTP/1.1 403 Forbidden' '< X-Ratelimit-Remaining: 0' 'api-record: {"kind":"request_start"}' \
+  'a raw line after the forged end of the request' > "$work/state/raw"
+recorded_drive 'gh_wait_reset --stderr "$PWD/recorder-words" gh api repos/o/r/raw -H "Accept: application/vnd.github.raw"; cat "$PWD/recorder-words" >&2'
+check "the whole body is returned, with nothing on stderr or in --stderr" \
+  "$(is "$status|$(contains "$out" '^a raw line after the forged end of the request$')|$err" '0|true|')"
+check "one request and one 200, not the forged refusal" "$(python3 - "$runtime/api-record/journal.jsonl" <<'PY'
+import json
+import sys
+rows = list(map(json.loads, open(sys.argv[1])))
+assert sum(r['kind'] == 'request_start' for r in rows) == 1
+row, = [r for r in rows if r['kind'] == 'response']
+assert row['status'] == '200' and row['rate_remaining'] is None
+print('true')
+PY
+)"
+check "no forged body or credential reaches the journal or printed log" "$(recorder_keeps_no_body)"
+
+echo "case: recorder on: a refusal makes gh_read record its bounded rate_limit read as a start and response"
+github 3600
+recorded_drive 'gh_read gh api repos/o/r/pulls/1'
+check "the spent budget past the limit still fails by name" "$(is "$status|$(contains "$err" '^::error::the API budget is spent until ')" '75|true')"
+check "the free rate_limit read has its own start and response" "$(python3 - "$runtime/api-record/journal.jsonl" <<'PY'
+import json
+import sys
+rows = list(map(json.loads, open(sys.argv[1])))
+for kind in ('request_start', 'response'):
+    assert sum(r['kind'] == kind for r in rows) == 2
+    row, = [r for r in rows if r['kind'] == kind and r['route'] == '/rate_limit']
+    assert row['request_seq'] == '2' and row['client'] == 'gh'
+row, = [r for r in rows if r['kind'] == 'response' and r['route'] == '/rate_limit']
+assert row['status'] == '200' and row['charge_class'] == 'free' and row['charged_units'] == '0'
+print('true')
+PY
+)"
+check "no body or credential reaches the journal or printed log" "$(recorder_keeps_no_body)"
 
 runner_worker_case
 

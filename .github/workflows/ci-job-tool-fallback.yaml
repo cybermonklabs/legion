@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 22
     env:
       JOB_TIMEOUT_MINUTES: 22 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # install-jj listens here; start-fault holds this exact port, not every loopback origin.
+      API_RECORD_FORWARD_LISTEN: 127.0.0.1:14237
       # The proof's one target is its step files' own, so ci.yaml's first job starts this job when
       # a change reaches them. No step runs that target: the proof runs actions, and the target
       # checks only that their files parse, which the steps prove by running.
@@ -29,6 +31,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-job-tool-fallback.yaml
+          github-token: ${{ github.token }}
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-merge-base-is-checked-out
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries

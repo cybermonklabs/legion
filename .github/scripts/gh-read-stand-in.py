@@ -41,16 +41,34 @@ the files a case writes to <state dir>, read at each request:
                release view and edit send that lookup and the REST read together and take the
                REST answer when the lookup finds no draft, so the REST answer closes second,
                after both requests opened.
+  draft        present: POST /repos/o/r/releases keeps the release it creates, id 2, in
+               draft-release and answers it 201. As GitHub answers for a draft, which has no
+               tag, GET .../releases/tags/<its tag> answers 404 and POST /graphql answers gh's
+               RepositoryReleaseByTag lookup of that tag with its databaseId and isDraft. GET and
+               PATCH .../releases/2 answer it, a PATCH's fields replacing its own, and POST
+               .../releases/2/assets keeps the uploaded asset in it and answers that asset 201.
   rate-limit-delay  seconds the rate_limit route holds its answer, read when it was asked.
   route-delay  seconds every other route holds its answer, read when it was asked.
   raw          present: GET /repos/o/r/raw answers this file's bytes as text/plain, a body gh's
                request trace prints as it came, line for line.
   redirect     present: GET /repos/o/r/moved answers a 301 to /repos/o/r/pulls/1, which gh
                follows, before any refusal, with the text of redirect-body as its body.
+  blob-redirect present: GET /repos/o/r/actions/artifacts/1/zip answers 302 to the synthetic
+               https://blob.example.invalid/blob, for the recorder's real-gh proxy regression.
   workflow     present: GET /repos/o/r/actions/workflows/ci.yaml answers that workflow, id 7, so
                gh workflow run goes on to its dispatch, which `answer` decides like any route.
+  recorder     present: recorder-only cases keep api.github.com and uploads.github.com in
+               release and redirect URLs and add the five rate headers to JSON answers.
+               Existing cases leave it absent and keep their original answers.
+  pages        N: GET /repos/o/r/pulls returns a one-item JSON list, with a Link to the next
+               page through N. Its Host is kept, so a recorder's socket handles every page.
+               Run/cache list cases use `body` for their normal JSON envelopes.
+  artifact-pages N: sanitized regression of run 47687637530's independently traced pagination
+               path switch: an owner/name first page, then numeric-repository Links. The
+               fixture's o/r, repository 42 and run 123 are synthetic, not captured identifiers.
 It appends `<epoch> <method> <path>` to `log` for every request it answers, and each request's
-body (gh sends one read from stdin chunked), a line of its own, to `bodies`.
+body (gh sends one read from stdin chunked), a line of its own, to `bodies`. A chunked body whose
+client goes before its last chunk is no complete request: it is neither logged nor answered.
 
 Its clock is the real one plus clock-offset, in whole seconds (0 while the file is absent). A case
 driven on the stand-in clock (gh-read.test.sh's drive_on_clock) runs the helper with a `sleep`
@@ -148,21 +166,75 @@ class Handler(http.server.BaseHTTPRequestHandler):
         data = json.dumps(body, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if os.path.exists(os.path.join(state, "recorder")):
+            resource = "graphql" if urllib.parse.urlsplit(self.path).path == "/graphql" else "core"
+            headers = list(headers)
+            supplied = {name.lower() for name, _ in headers}
+            for name, value in [("x-ratelimit-resource", resource), ("x-ratelimit-limit", "15000"),
+                                ("x-ratelimit-remaining", "14999"), ("x-ratelimit-used", "1"),
+                                ("x-ratelimit-reset", "1800000000")]:
+                if name not in supplied:
+                    headers.append((name, value))
         for name, value in headers:
             self.send_header(name, value)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
+    def answer_draft(self, path, data):
+        """The `draft` knob: the one release POST /repos/o/r/releases created, kept in draft-release."""
+        kept = read("draft-release")
+        release = json.loads(kept) if kept else None
+        own = f"/repos/o/r/releases/{release['id']}" if release else None
+        if path == "/graphql":
+            tag = json.loads(data or b"{}").get("variables", {}).get("tagName")
+            found = release if release and release["draft"] and tag == release["tag_name"] else None
+            self.answer(200, {"data": {"repository": {"release": found and {"databaseId": found["id"], "isDraft": True}}}})
+        elif self.command == "POST" and path == "/repos/o/r/releases":
+            asked = json.loads(data)
+            recorder = os.path.exists(os.path.join(state, "recorder"))
+            scheme, host = ("https", "github.com") if recorder else ("http", "github.localhost")
+            release = dict(RELEASE, id=2, tag_name=asked["tag_name"], name=asked.get("name", ""),
+                           body=asked.get("body", ""), draft=asked.get("draft", False),
+                           target_commitish=asked.get("target_commitish", "main"),
+                           url=f"{scheme}://api.{host}/repos/o/r/releases/2",
+                           html_url=f"{scheme}://{host}/o/r/releases/tag/{asked['tag_name']}",
+                           upload_url=f"{scheme}://uploads.{host}/repos/o/r/releases/2/assets{{?name,label}}")
+            write("draft-release", json.dumps(release))
+            self.answer(201, release)
+        elif release and self.command == "POST" and path == own + "/assets":
+            name = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("name", [""])[0]
+            asset = {"id": 3, "name": name, "label": "", "state": "uploaded", "size": len(data),
+                     "content_type": self.headers.get("Content-Type", ""),
+                     "url": f"{release['url']}/assets/3", "browser_download_url": f"{release['html_url']}/{name}"}
+            release["assets"] = release["assets"] + [asset]
+            write("draft-release", json.dumps(release))
+            self.answer(201, asset)
+        elif release and path == own and self.command in ("GET", "PATCH"):
+            if self.command == "PATCH":
+                release.update(json.loads(data))
+                write("draft-release", json.dumps(release))
+            self.answer(200, release)
+        else:
+            self.answer(404, {"message": "Not Found", "documentation_url": "https://docs.github.com/rest", "status": "404"})
+
     def handle_any(self):
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
             data = b""
             while True:
-                size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                line = self.rfile.readline()
+                if not line:
+                    self.close_connection = True
+                    return
+                size = int(line.split(b";")[0].strip() or b"0", 16)
                 if size == 0:
                     self.rfile.readline()
                     break
-                data += self.rfile.read(size)
+                chunk = self.rfile.read(size)
+                if len(chunk) < size:
+                    self.close_connection = True
+                    return
+                data += chunk
                 self.rfile.readline()
         else:
             length = int(self.headers.get("Content-Length") or 0)
@@ -219,11 +291,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif os.path.exists(os.path.join(state, "redirect")) and path == "/repos/o/r/moved":
             data = read("redirect-body").encode()
             self.send_response(301)
-            self.send_header("Location", "http://api.github.localhost/repos/o/r/pulls/1")
+            self.send_header("Location", "https://api.github.com/repos/o/r/pulls/1"
+                             if os.path.exists(os.path.join(state, "recorder"))
+                             else "http://api.github.localhost/repos/o/r/pulls/1")
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        elif os.path.exists(os.path.join(state, "blob-redirect")) and path == "/repos/o/r/actions/artifacts/1/zip":
+            self.answer(302, {}, [("Location", "https://blob.example.invalid/blob")])
         elif read("reply"):
             status, message = read("reply").split(" ", 1)
             self.answer(int(status), {"message": message, "documentation_url": "https://docs.github.com/rest",
@@ -256,14 +332,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         [("x-ratelimit-limit", "15000"), ("x-ratelimit-remaining", "0"),
                          ("x-ratelimit-used", "15000"), ("x-ratelimit-reset", str(spent_until)),
                          ("x-ratelimit-resource", "core")])
+        elif os.path.exists(os.path.join(state, "draft")) and (path == "/graphql" or path.startswith("/repos/o/r/releases")):
+            self.answer_draft(path, data)
         elif os.path.exists(os.path.join(state, "release")) and path == "/graphql":
             self.answer(200, {"data": {"repository": {"release": None}}})
         elif os.path.exists(os.path.join(state, "release")) and path.startswith("/repos/o/r/releases"):
             time.sleep(float(read("release-delay", "0.3")))
-            self.answer(200, RELEASE)
+            release = dict(RELEASE)
+            if os.path.exists(os.path.join(state, "recorder")):
+                for name in ("url", "html_url", "upload_url"):
+                    release[name] = release[name].replace("http://", "https://").replace("github.localhost", "github.com")
+            self.answer(200, release)
         elif os.path.exists(os.path.join(state, "workflow")) and path == "/repos/o/r/actions/workflows/ci.yaml":
             self.answer(200, {"id": 7, "node_id": "W_7", "name": "ci", "path": ".github/workflows/ci.yaml",
                               "state": "active"})
+        elif os.path.exists(os.path.join(state, "workflow")) and path == "/graphql":
+            self.answer(200, {"data": {"repository": {"defaultBranchRef": {"name": "main"}}}})
         elif os.path.exists(os.path.join(state, "raw")) and path == "/repos/o/r/raw":
             with open(os.path.join(state, "raw"), "rb") as handle:
                 data = handle.read()
@@ -272,6 +356,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        elif read("artifact-pages") and path in ("/repos/o/r/actions/runs/123/artifacts",
+                                                "/repositories/42/actions/runs/123/artifacts"):
+            page = int(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("page", ["1"])[0])
+            headers = []
+            if page < int(read("artifact-pages")):
+                headers.append(("Link", f'<https://api.github.com/repositories/42/actions/runs/123/artifacts?per_page=1&page={page + 1}>; rel="next"'))
+            self.answer(200, {"total_count": int(read("artifact-pages")), "artifacts": [{"id": page}]}, headers)
+        elif read("pages") and path == "/repos/o/r/pulls":
+            page = int(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("page", ["1"])[0])
+            headers = []
+            if page < int(read("pages")):
+                scheme = "https" if os.path.exists(os.path.join(state, "recorder")) else "http"
+                headers.append(("Link", f'<{scheme}://{self.headers["Host"]}{path}?page={page + 1}>; rel="next"'))
+            self.answer(200, [{"number": page}], headers)
         elif read("answer", "200") == "404":
             self.answer(404, {"message": "Not Found",
                               "documentation_url": "https://docs.github.com/rest", "status": "404"})

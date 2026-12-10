@@ -57,7 +57,26 @@ steps and not on the job alone, because a step the runner cancels at its own bud
 step and names it (`The action '<step name>' has timed out after <N> minutes.`), where a job
 budget cancels the job. So the `if: always()` and `if: failure()` upload steps still run and the
 report, the memory samples and the CPU samples still reach the run, which a cancelled job loses.
-A job budget is the backstop above the sum of its step budgets, so it never fires first.
+A job budget is intended to be the backstop above the sum of its step budgets.
+The historical censuses below predate the API recorder and do not establish that the current totals fit.
+For each recorded job j, add R(j) = max(recorder main duration in j) + max(recorder post duration in j), in seconds, to its pre-recorder total.
+Both recorder steps have no step timeout; neither duration has been measured by those censuses.
+The existing job limits are unchanged, not asserted sufficient without those measurements.
+
+| Job j | Total including recorder, seconds | Existing job limit, seconds | Recorder allowance left by that derivation |
+| --- | --- | --- | --- |
+| shard | 3306 + R(shard) | 3360 | 54 |
+| alone | 1068 + R(alone) | 1080 | 12 |
+| multiprocess | 1960 + R(multiprocess) | 1980 | 20 |
+| embedder | 1096 + R(embedder) | 1140 | 44 |
+| visual | 897 + R(visual) | 900 | 3 |
+| merge | 277 + R(merge) | 300 | 23 |
+
+The source for each baseline is its job's budget section below, not a recorder timing.
+Real-run evidence must supply separate main and post maxima for the container shard and alone legs, the x64 host multiprocess, embedder and visual jobs, and the arm64 merge job.
+The post measurement includes close/digest work at that job's observed request volume; a small no-request probe is not a measured browser-job post duration.
+Until those readings are inserted with run/job sources, the recorder terms and the sufficiency of each job limit remain unmeasured.
+The binaries and dashboard jobs have no recorder step and need no R term.
 
 One step follows another rule: the shard job's browser step, whose budget is a hang guard set
 from the runners' spread rather than from the maximum, because on that step the maximum was a
@@ -472,6 +491,7 @@ job of each (`run/job`):
   Set up job                                             2   44917241841/136888799637
   Initialize containers                                176   44495468251/135462529348   (counted at 355, below)
   actions/checkout                                      20   44341608906/134936405641
+  ./.github/actions/api-record                            -   not in this census; add main maximum
   actions/download-artifact, first attempt              31   44754421273/136353201422   (carries its own budget)
   actions/download-artifact, second attempt              0   never ran                  (carries its own budget)
   Place the binaries of the attempt that completed       1   44917240344/136887948691
@@ -490,6 +510,7 @@ job of each (`run/job`):
   upload-artifact, the record directory                  3   44318690162/134858314626
   upload-artifact, the failed rows' traces               8   44727905640/136261054321
   Post Run ./.github/actions/setup-bun                   6   44869329727/136741454057
+  Post Run ./.github/actions/api-record                   -   not in this census; add post maximum
   Post Run actions/checkout                              5   44759465127/136370617001
   Stop containers                                        5   44490607323/135446360115
   Complete job                                           1   44917238659/136889169686
@@ -665,6 +686,14 @@ own build's binaries. A re-run uploads them again under the same name, and the a
 of the run's artifacts of that name (run 45306887784 held three by its attempt 3, and the highest
 id was not the newest by `created_at`), so the script takes that same one and reads its address,
 size and digest from it.
+
+The list and each archive URL now run through `gh_read_curl`, which records each API attempt through the shared Unix-socket forwarder without replacing curl's retries.
+The list keeps `--retry 3 --retry-all-errors --max-time 30`: four attempts plus backoffs of 1, 2 and 4 seconds total 127 seconds, beyond the existing hard 120-second step timeout.
+That timeout can interrupt the fourth list attempt and leave no time for the archive; neither the retries nor the timeout changes here.
+Each download attempt reads the API's 302 with the mode-0600 token header file, then curls its Location without a credential.
+That blob read retains the same resume offset and low-speed bounds, and no blob byte passes through the recorder.
+The helper refuses `--location`; an HTTPS redirect cannot start TLS on its plain HTTP socket.
+The existing fetch harness retains its original cases and adds recorder-enabled clean, resumed and 503-then-200 cases, comparing journal rows with the server's separate API/blob trace.
 
 ## Binaries placement
 
@@ -1109,6 +1138,7 @@ nine legs, in seconds:
   Set up job                                             2
   Initialize containers                                 45
   actions/checkout                                       9
+  ./.github/actions/api-record                            -   not in this census; add main maximum
   actions/download-artifact                              5
   Make the downloaded binaries executable                0
   ./.github/actions/setup-bun                           20
@@ -1121,6 +1151,7 @@ nine legs, in seconds:
   upload-artifact, the record directory                  2
   upload-artifact, the failed rows' traces               1
   Post Run ./.github/actions/setup-bun                   1
+  Post Run ./.github/actions/api-record                   -   not in this census; add post maximum
   Post Run actions/checkout                              1
   Stop containers                                        1
   Complete job                                           1

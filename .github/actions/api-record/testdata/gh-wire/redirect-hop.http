@@ -1,0 +1,12 @@
+GET /repos/o/r/pulls/1 HTTP/1.1
+Host: api.github.com
+User-Agent: GitHub CLI 2.98.0
+Accept: */*
+Authorization: token <GH_TOKEN>
+Content-Type: application/json; charset=utf-8
+Referer: https://api.github.com/repos/o/r/moved
+Time-Zone: Etc/UTC
+X-Github-Api-Version: 2022-11-28
+Accept-Encoding: gzip
+Connection: close
+

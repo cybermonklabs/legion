@@ -217,8 +217,9 @@ Moving the repository to another owner or name therefore moves the image with it
 The build tags that image and pushes it on every run but a merge group's.
 The `attest` job attests its digest.
 
-The build job derives the name because the `attest` job holds `id-token` and `attestations: write`.
-That job runs no script at all (`.github/scripts/check-release-credentials.sh`).
+The build job derives the name, not the `attest` job, which holds `id-token` and `attestations: write`.
+That job's sparse checkout holds the request recorder, release-push.sh, gh-read.sh and the independent gh tap.
+It opens through the trusted helper before attesting and closes through that helper last, without deriving an image name under those grants.
 It reads the repository from the build's `image` output, or from the caller's `image` input when the build job skipped.
 `$GITHUB_ENV` gives later build steps the same `${IMAGE}` they always read.
 
@@ -278,6 +279,7 @@ Where this job's result decides the group, it posts the failing ci-ok at once ra
 `.github/actions/ci-ok-report` describes how.
 The router requires every called workflow's job to end with this step, and rule 16 of `check-workflow-files.sh` holds it there.
 The build checked out the run's own commit, whose `.github` holds the action, so no second checkout is needed.
+The request recorder opens right after that checkout ([its job class](api-record.md#job-classes-and-routes)), so the report's GitHub call is recorded.
 
 ## Why the image has a GitHub attestation
 
@@ -303,7 +305,7 @@ The verification command refuses it through `--repo cybermonklabs/legion`, `--ce
 `!cancelled()` lets it run past the build job an attest-only call skips.
 
 The subject's repository is the build job's `image` output, derived with `.github/scripts/repo-paths.sh`.
-The `attest` job holds `id-token` and `attestations: write`, so it runs no script of its own to derive the repository.
+The `attest` job's sparse checkout holds only the recorder it loads, and the job runs no script of its own to derive the repository.
 In an attest-only call the build job skipped and has no output.
 The caller passes the `image` its earlier build call reported, and that value wins here.
 The job `.github/workflows/release.yaml#worker_image_attest` passes `needs.worker_image.outputs.image`.
@@ -357,15 +359,17 @@ The dispatched run is left to build the new head.
 
 A dispatch made with a job's GITHUB_TOKEN starts a run, unlike most events that token causes (docs.github.com, "Triggering a workflow from a workflow").
 `actions: write` is the scope the dispatch needs, and only this job holds it.
-It runs one script of the branch's `.github/scripts` and builds and runs nothing else.
-That script reads nothing of the tree outside `.github/scripts`, so a sparse checkout of `.github` is the whole checkout the job needs.
-The proof job runs the branch's scripts, the binaries it builds and a kind cluster, so it keeps the workflow's `contents: read`, names no token in any step, and its checkout persists none.
+It runs the request recorder of `.github/actions/api-record` and one script of the branch's `.github/scripts`, and builds nothing.
+Neither reads the tree outside `.github`, so a sparse checkout of `.github` is the whole checkout the job needs.
+The recorder opens right after that checkout, so the script's reads and its dispatch are recorded.
+The proof job runs the branch's scripts, the binaries it builds and a kind cluster, so it keeps the workflow's `contents: read`, names no token in any step but its recorder's `github-token`, which the recorder only compares as a local SHA-256, and its checkout persists none.
 
 The step's limit is 42 minutes, set while the script waited for the whole run: worker-image.yaml's build job allows 30 and its attest job 10, which left 2 for runners when both jobs ran to their limits.
 The script now waits for the build job alone, so the limit leaves 12 for runners.
 A reused run was dispatched before the step started, so waiting on it takes no longer than waiting on a run the step dispatches.
 The dispatch that captured .github/scripts/testdata/dispatch-worker-image, run 47550988866, had completed when it was read 19 minutes after it was dispatched (17:59Z and 18:18Z on 2026-12-05).
 The job's 45 minutes add the checkout's 3.
+The recorder's main and post parts have no step timeout and are not yet measured, and the job's limit is unchanged.
 The job runs on ubuntu-24.04-arm, as the select job does, since it builds nothing and waits on GitHub's API.
 
 The build job's concurrency group is the built commit ([above](#why-the-build-is-grouped-by-commit-and-never-cancelled)), so a dispatch at a commit another run is building waits for that build.

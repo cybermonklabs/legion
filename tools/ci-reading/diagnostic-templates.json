@@ -1,0 +1,3983 @@
+{
+  "schema_version": 1,
+  "table_version": 1,
+  "slot_types": {
+    "integer": {
+      "regex": "0|-?[1-9][0-9]*",
+      "example": "1"
+    },
+    "count": {
+      "regex": "0|[1-9][0-9]*",
+      "example": "1"
+    },
+    "positive": {
+      "regex": "[1-9][0-9]*",
+      "example": "1"
+    },
+    "http_status": {
+      "regex": "[1-5][0-9]{2}",
+      "example": "503"
+    },
+    "nullable_status": {
+      "regex": "None|[1-5][0-9]{2}",
+      "example": "503"
+    },
+    "utc": {
+      "regex": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z",
+      "example": "2026-12-01T00:00:00Z"
+    },
+    "item_id": {
+      "regex": "item-[0-9]{1,6}",
+      "example": "item-1"
+    },
+    "hex64": {
+      "regex": "[0-9a-f]{64}",
+      "example": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "sha1_hex40": {
+      "regex": "[0-9a-f]{40}",
+      "example": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "job_id": {
+      "regex": "[1-9][0-9]*",
+      "example": "7001"
+    },
+    "run_id": {
+      "regex": "[1-9][0-9]*",
+      "example": "7001"
+    },
+    "attempt": {
+      "regex": "[1-9][0-9]*",
+      "example": "1"
+    },
+    "slice": {
+      "regex": "[1-8]",
+      "example": "1"
+    },
+    "resource": {
+      "enum": ["core", "graphql"],
+      "example": "core"
+    },
+    "uuid": {
+      "regex": "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+      "example": "00000000-0000-4000-8000-000000000001"
+    },
+    "observation_id": {
+      "regex": "[0-9a-fA-F-]{36}/(?:[1-9][0-9]*/(?:start|response)|open|close|error/[1-9][0-9]*)",
+      "example": "00000000-0000-4000-8000-000000000001/open"
+    },
+    "attempt_key": {
+      "regex": "[1-9][0-9]*/[1-9][0-9]*",
+      "example": "7001/1"
+    },
+    "request_seq": {
+      "regex": "[1-9][0-9]*",
+      "example": "1"
+    },
+    "timing_event": {
+      "enum": ["request_start", "response"],
+      "example": "response"
+    },
+    "anchor_field": {
+      "enum": [
+        "mono_clock",
+        "mono_ns",
+        "offset_origin_mono_ns",
+        "utc_ns",
+        "utc_source",
+        "utc_resolution_ns",
+        "sample_gap_ns"
+      ],
+      "example": "mono_ns"
+    },
+    "github": {
+      "retained_github": "exact text from this artifact's retained GitHub source values",
+      "example": "public-value"
+    },
+    "github_repr": {
+      "retained_github": "repr(value) of this artifact's retained GitHub source values",
+      "example": "'public-value'"
+    },
+    "github_keys": {
+      "retained_github": "comma-space joined keys of one retained GitHub source object",
+      "example": "public-value"
+    },
+    "github_uuids": {
+      "retained_github": "comma-space joined job_instance_id values from retained records",
+      "example": "00000000-0000-4000-8000-000000000001"
+    },
+    "github_ids": {
+      "regex": "[1-9][0-9]*(?:, [1-9][0-9]*)*",
+      "example": "7001"
+    },
+    "anchor_fields": {
+      "regex": "(?:mono_clock|mono_ns|offset_origin_mono_ns|utc_ns|utc_source|utc_resolution_ns|sample_gap_ns)(?:, (?:mono_clock|mono_ns|offset_origin_mono_ns|utc_ns|utc_source|utc_resolution_ns|sample_gap_ns))*",
+      "example": "mono_ns"
+    },
+    "runtime_path": {
+      "runtime_path": "exact artifact directory/member path supplied to the validator",
+      "example": "/runner/ci-reading/state"
+    },
+    "gh_error": {
+      "retained_stderr": {
+        "member": "own_requests[].error",
+        "identity": ["label", "route", "admission_id"],
+        "granularity": "Use the ApiError template's exact label and route, admission_id/n when supplied by its enclosing artifact. Exactly one call identity must remain; ambiguity fails even if one error value equals the text."
+      },
+      "example": "fixture gh failure"
+    },
+    "digest": {
+      "regex": "sha256:[0-9a-f]{64}",
+      "example": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "workflow_path": {
+      "regex": "\\.github/workflows/[A-Za-z0-9._-]+\\.ya?ml",
+      "example": ".github/workflows/ci.yaml"
+    },
+    "report_state": {
+      "enum": ["complete", "partial", "not_started"],
+      "example": "complete"
+    },
+    "python_type": {
+      "enum": ["dict", "list", "str", "int", "float", "bool", "NoneType"],
+      "example": "list"
+    },
+    "hex12": {
+      "regex": "[0-9a-f]{12}",
+      "example": "aaaaaaaaaaaa"
+    },
+    "job_filter": {
+      "enum": ["latest", "all"],
+      "example": "all"
+    },
+    "listing_key": {
+      "enum": ["jobs", "workflow_runs", "artifacts"],
+      "example": "jobs"
+    },
+    "github_json": {
+      "retained_github": "json.dumps(value, ensure_ascii=False) of one retained GitHub value",
+      "example": "\"public-value\""
+    },
+    "graphql_shape": {
+      "enum": [
+        "first_ready.batch/HEAD_FIELDS",
+        "merged_into_main.walk/MERGED",
+        "pr_numbers.walk/SEARCH",
+        "pushed_files/COMMITS",
+        "read_prs.batch/PR_FIELDS",
+        "read_prs/TL_MORE",
+        "workflow_graphs.blob",
+        "workflow_graphs.trees"
+      ],
+      "example": "pr_numbers.walk/SEARCH"
+    },
+    "list_slice_key": {
+      "regex": "(?:item|check):[0-9TZ:.-]+\\.\\.[0-9TZ:.-]+",
+      "example": "item:2026-12-01T00:00:00Z..2026-12-01T01:00:00Z"
+    },
+    "archive_exception": {
+      "enum": [
+        "BadZipFile",
+        "LargeZipFile",
+        "error",
+        "EOFError",
+        "OSError",
+        "ValueError",
+        "NotImplementedError",
+        "RuntimeError"
+      ],
+      "example": "BadZipFile"
+    },
+    "zip_error": {
+      "enum": [
+        "Bad magic number for central directory",
+        "Bad magic number for file header",
+        "Bad offset for central directory",
+        "Corrupt unicode path extra field (0x7075)",
+        "Corrupt unicode path extra field (0x7075): invalid utf-8 bytes",
+        "Corrupt zip64 end of central directory locator",
+        "Corrupt zip64 end of central directory record",
+        "File is not a zip file",
+        "Filesize would require ZIP64 extensions",
+        "Truncated central directory",
+        "Truncated file header",
+        "Zip64 end of central directory record not found",
+        "zipfiles that span multiple disks are not supported",
+        "Compressed file ended before the end-of-stream marker was reached"
+      ],
+      "example": "File is not a zip file"
+    },
+    "offline_reason": {
+      "enum": ["offline"],
+      "example": "offline"
+    },
+    "state_errors": {
+      "delimited": "; ",
+      "item": "api_error",
+      "example": "state.json does not match its manifest's sha256"
+    },
+    "job_reasons": {
+      "delimited": "; ",
+      "item": "detail.jobs[].reasons[]",
+      "example": "missing job_open"
+    },
+    "held_instances": {
+      "delimited": " and ",
+      "item": "held_instance",
+      "example": "00000000-0000-4000-8000-000000000001 (1 verified request)"
+    },
+    "repr_item_id": {
+      "repr": "item_id",
+      "example": "'item-1'"
+    }
+  },
+  "fields": {
+    "own_requests[].label": [
+      {
+        "template": "GET /rate_limit",
+        "slots": {},
+        "writer": "GitHub.rate_limit",
+        "expression": "'GET /rate_limit'"
+      },
+      {
+        "template": "GET /rate_limit ({s0})",
+        "slots": {
+          "s0": "probe_reason"
+        },
+        "writer": "GitHub.probe",
+        "expression": "f'GET /rate_limit ({why})'"
+      },
+      {
+        "template": "GET {s0} (try {s1})",
+        "slots": {
+          "s0": "route",
+          "s1": "attempt"
+        },
+        "writer": "GitHub.rest",
+        "expression": "f'GET {route}' + (f' (try {attempt + 1})' if attempt else '')"
+      },
+      {
+        "template": "GET {s0}",
+        "slots": {
+          "s0": "route"
+        },
+        "writer": "GitHub.rest",
+        "expression": "f'GET {route}' + (f' (try {attempt + 1})' if attempt else '')"
+      },
+      {
+        "template": "GET {s0}",
+        "slots": {
+          "s0": "route"
+        },
+        "writer": "GitHub.attempt_archive",
+        "expression": "f'GET {route}'"
+      },
+      {
+        "template": "GET {s0} ({s1})",
+        "slots": {
+          "s0": "route",
+          "s1": "action_label"
+        },
+        "writer": "GitHub.actions_get",
+        "expression": "f'GET {route} ({label})'"
+      },
+      {
+        "template": "GET {s0} ({s1})",
+        "slots": {
+          "s0": "route",
+          "s1": "action_label"
+        },
+        "writer": "GitHub.actions_download",
+        "expression": "f'GET {route} ({label})'"
+      },
+      {
+        "template": "GET {s0}",
+        "slots": {
+          "s0": "route"
+        },
+        "writer": "GitHub.own_log",
+        "expression": "f'GET {route}'"
+      },
+      {
+        "template": "POST /graphql {s0} (try {s1})",
+        "slots": {
+          "s0": "graphql_shape",
+          "s1": "attempt"
+        },
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      },
+      {
+        "template": "POST /graphql {s0}",
+        "slots": {
+          "s0": "graphql_shape"
+        },
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      },
+      {
+        "template": "POST /graphql (try {s0})",
+        "slots": {
+          "s0": "attempt"
+        },
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      },
+      {
+        "template": "POST /graphql",
+        "slots": {},
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      }
+    ],
+    "admission[].label": [
+      {
+        "template": "GET /rate_limit",
+        "slots": {},
+        "writer": "GitHub.rate_limit",
+        "expression": "'GET /rate_limit'"
+      },
+      {
+        "template": "GET /rate_limit ({s0})",
+        "slots": {
+          "s0": "probe_reason"
+        },
+        "writer": "GitHub.probe",
+        "expression": "f'GET /rate_limit ({why})'"
+      },
+      {
+        "template": "GET {s0} (try {s1})",
+        "slots": {
+          "s0": "route",
+          "s1": "attempt"
+        },
+        "writer": "GitHub.rest",
+        "expression": "f'GET {route}' + (f' (try {attempt + 1})' if attempt else '')"
+      },
+      {
+        "template": "GET {s0}",
+        "slots": {
+          "s0": "route"
+        },
+        "writer": "GitHub.rest",
+        "expression": "f'GET {route}' + (f' (try {attempt + 1})' if attempt else '')"
+      },
+      {
+        "template": "GET {s0}",
+        "slots": {
+          "s0": "route"
+        },
+        "writer": "GitHub.attempt_archive",
+        "expression": "f'GET {route}'"
+      },
+      {
+        "template": "GET {s0} ({s1})",
+        "slots": {
+          "s0": "route",
+          "s1": "action_label"
+        },
+        "writer": "GitHub.actions_get",
+        "expression": "f'GET {route} ({label})'"
+      },
+      {
+        "template": "GET {s0} ({s1})",
+        "slots": {
+          "s0": "route",
+          "s1": "action_label"
+        },
+        "writer": "GitHub.actions_download",
+        "expression": "f'GET {route} ({label})'"
+      },
+      {
+        "template": "GET {s0}",
+        "slots": {
+          "s0": "route"
+        },
+        "writer": "GitHub.own_log",
+        "expression": "f'GET {route}'"
+      },
+      {
+        "template": "POST /graphql {s0} (try {s1})",
+        "slots": {
+          "s0": "graphql_shape",
+          "s1": "attempt"
+        },
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      },
+      {
+        "template": "POST /graphql {s0}",
+        "slots": {
+          "s0": "graphql_shape"
+        },
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      },
+      {
+        "template": "POST /graphql (try {s0})",
+        "slots": {
+          "s0": "attempt"
+        },
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      },
+      {
+        "template": "POST /graphql",
+        "slots": {},
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      }
+    ],
+    "admission[].outcome": [
+      {
+        "template": "answered {s0}",
+        "slots": {
+          "s0": "nullable_status"
+        },
+        "writer": "GitHub._settle",
+        "expression": "f'answered {status}' if status is not None else 'answered' if p.returncode == 0 else f'no HTTP status (gh exit {p.returncode})'"
+      },
+      {
+        "template": "answered",
+        "slots": {},
+        "writer": "GitHub._settle",
+        "expression": "f'answered {status}' if status is not None else 'answered' if p.returncode == 0 else f'no HTTP status (gh exit {p.returncode})'"
+      },
+      {
+        "template": "no HTTP status (gh exit {s0})",
+        "slots": {
+          "s0": "integer"
+        },
+        "writer": "GitHub._settle",
+        "expression": "f'answered {status}' if status is not None else 'answered' if p.returncode == 0 else f'no HTTP status (gh exit {p.returncode})'"
+      },
+      {
+        "template": "refused: api-ceiling",
+        "slots": {},
+        "writer": "GitHub._request",
+        "expression": "'refused: api-ceiling'"
+      },
+      {
+        "template": "admitted",
+        "slots": {},
+        "writer": "Admission.admit",
+        "expression": "'admitted'"
+      },
+      {
+        "template": "{s0}",
+        "slots": {
+          "s0": "outcome_base"
+        },
+        "writer": "Admission.finish",
+        "expression": "outcome"
+      },
+      {
+        "template": "cost_bound_breach: cost {s0} above the {s1} reserved",
+        "slots": {
+          "s0": "count",
+          "s1": "count"
+        },
+        "writer": "Admission.finish",
+        "expression": "f\"cost_bound_breach: cost {cost} above the {entry['reserved_units']} reserved\""
+      },
+      {
+        "template": "{s0}; cost unavailable: the reservation is kept",
+        "slots": {
+          "s0": "outcome_base"
+        },
+        "writer": "Admission.finish",
+        "expression": "outcome + '; cost unavailable: the reservation is kept'"
+      }
+    ],
+    "waits[].cause": [
+      {
+        "template": "a refusal's reset or Retry-After until {s0}",
+        "slots": {
+          "s0": "utc"
+        },
+        "writer": "RatePace.blocked",
+        "expression": "f\"a refusal's reset or Retry-After until {utc_text(until)}\""
+      },
+      {
+        "template": "x-ratelimit-remaining 0 (answer of {s0}) until reset {s1}",
+        "slots": {
+          "s0": "utc",
+          "s1": "utc"
+        },
+        "writer": "RatePace.blocked",
+        "expression": "f\"x-ratelimit-remaining 0 (answer of {utc_text(o['observed_ns'])}) until reset {utc_text(end)}\""
+      },
+      {
+        "template": "x-ratelimit-used {s0} at or above {s1}, {s2}% of x-ratelimit-limit {s3} (answer of {s4}), until reset {s5}",
+        "slots": {
+          "s0": "count",
+          "s1": "count",
+          "s2": "positive",
+          "s3": "positive",
+          "s4": "utc",
+          "s5": "utc"
+        },
+        "writer": "RatePace.blocked",
+        "expression": "f\"x-ratelimit-used {o['used']} at or above {self.threshold(o['limit'])}, {self.percent}% of x-ratelimit-limit {o['limit']} (answer of {utc_text(o['observed_ns'])}), until reset {utc_text(end)}\""
+      },
+      {
+        "template": "rolling hour",
+        "slots": {},
+        "writer": "Admission.room",
+        "expression": "'rolling hour'"
+      }
+    ],
+    "waits[].label": [
+      {
+        "template": "GET /rate_limit",
+        "slots": {},
+        "writer": "GitHub.rate_limit",
+        "expression": "'GET /rate_limit'"
+      },
+      {
+        "template": "GET /rate_limit ({s0})",
+        "slots": {
+          "s0": "probe_reason"
+        },
+        "writer": "GitHub.probe",
+        "expression": "f'GET /rate_limit ({why})'"
+      },
+      {
+        "template": "GET {s0} (try {s1})",
+        "slots": {
+          "s0": "route",
+          "s1": "attempt"
+        },
+        "writer": "GitHub.rest",
+        "expression": "f'GET {route}' + (f' (try {attempt + 1})' if attempt else '')"
+      },
+      {
+        "template": "GET {s0}",
+        "slots": {
+          "s0": "route"
+        },
+        "writer": "GitHub.rest",
+        "expression": "f'GET {route}' + (f' (try {attempt + 1})' if attempt else '')"
+      },
+      {
+        "template": "GET {s0}",
+        "slots": {
+          "s0": "route"
+        },
+        "writer": "GitHub.attempt_archive",
+        "expression": "f'GET {route}'"
+      },
+      {
+        "template": "GET {s0} ({s1})",
+        "slots": {
+          "s0": "route",
+          "s1": "action_label"
+        },
+        "writer": "GitHub.actions_get",
+        "expression": "f'GET {route} ({label})'"
+      },
+      {
+        "template": "GET {s0} ({s1})",
+        "slots": {
+          "s0": "route",
+          "s1": "action_label"
+        },
+        "writer": "GitHub.actions_download",
+        "expression": "f'GET {route} ({label})'"
+      },
+      {
+        "template": "GET {s0}",
+        "slots": {
+          "s0": "route"
+        },
+        "writer": "GitHub.own_log",
+        "expression": "f'GET {route}'"
+      },
+      {
+        "template": "POST /graphql {s0} (try {s1})",
+        "slots": {
+          "s0": "graphql_shape",
+          "s1": "attempt"
+        },
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      },
+      {
+        "template": "POST /graphql {s0}",
+        "slots": {
+          "s0": "graphql_shape"
+        },
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      },
+      {
+        "template": "POST /graphql (try {s0})",
+        "slots": {
+          "s0": "attempt"
+        },
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      },
+      {
+        "template": "POST /graphql",
+        "slots": {},
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      }
+    ],
+    "parts[].notes[][1]": [
+      {
+        "template": "{s0} is unreadable (cut record prefix)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (cut record prefix)'"
+      },
+      {
+        "template": "{s0} is unreadable (4,096 bytes or more with its newline)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (4,096 bytes or more with its newline)'"
+      },
+      {
+        "template": "{s0} is unreadable (masked by the runner)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (masked by the runner)'"
+      },
+      {
+        "template": "{s0} is unreadable (cut or not an api-ceiling line)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (cut or not an api-ceiling line)'"
+      },
+      {
+        "template": "{s0} is unreadable (cut or not a contract observation)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (cut or not a contract observation)'"
+      },
+      {
+        "template": "UNKNOWN job {s0}: ambiguous archive join: job_open instance(s) {s1} match two or more inventoried jobs; no fallback may select a side",
+        "slots": {
+          "s0": "job_id",
+          "s1": "github_uuids"
+        },
+        "writer": "api_archive_entries",
+        "expression": "f'UNKNOWN job {jid}: ambiguous archive join: job_open instance(s) ' + ', '.join(instances) + ' match two or more inventoried jobs; no fallback may select a side'"
+      },
+      {
+        "template": "UNKNOWN job {s0}: log unreadable ({s1})",
+        "slots": {
+          "s0": "job_id",
+          "s1": "api_error"
+        },
+        "writer": "read_attempt",
+        "expression": "f'UNKNOWN job {jid}: ' + (f\"log unreadable ({fb['error']})\" if fb['error'] else 'log unavailable')"
+      },
+      {
+        "template": "UNKNOWN job {s0}: log unavailable",
+        "slots": {
+          "s0": "job_id"
+        },
+        "writer": "read_attempt",
+        "expression": "f'UNKNOWN job {jid}: ' + (f\"log unreadable ({fb['error']})\" if fb['error'] else 'log unavailable')"
+      },
+      {
+        "template": "UNKNOWN {s0}: its job inventory did not close: {s1}",
+        "slots": {
+          "s0": "attempt_label",
+          "s1": "api_error"
+        },
+        "writer": "read_attempt",
+        "expression": "f'UNKNOWN {label}: its job inventory did not close: {error}'"
+      },
+      {
+        "template": "UNKNOWN attempt {s0}: its slice was interrupted; it stays unread in this report generation",
+        "slots": {
+          "s0": "attempt_key"
+        },
+        "writer": "window_evidence",
+        "expression": "f'UNKNOWN attempt {key}: its slice was interrupted; it stays unread in this report generation'"
+      }
+    ],
+    "detail.jobs[].reasons[]": [
+      {
+        "template": "invalid: conflicting logical rows under one observation_id",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'invalid: conflicting logical rows under one observation_id'"
+      },
+      {
+        "template": "{s0} has conflicting observation content",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_analyze",
+        "expression": "line + ' has conflicting observation content'"
+      },
+      {
+        "template": "UNKNOWN: ambiguous archive join (inventory job(s) {s0}); attributed to no job",
+        "slots": {
+          "s0": "github_ids"
+        },
+        "writer": "api_analyze",
+        "expression": "'UNKNOWN: ambiguous archive join (inventory job(s) ' + (', '.join((str(k[2]) for k, _ in candidates)) or 'none') + '); attributed to no job' if unattributed else 'UNKNOWN: no unambiguous inventory join'"
+      },
+      {
+        "template": "UNKNOWN: ambiguous archive join (inventory job(s) none); attributed to no job",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'UNKNOWN: ambiguous archive join (inventory job(s) ' + (', '.join((str(k[2]) for k, _ in candidates)) or 'none') + '); attributed to no job' if unattributed else 'UNKNOWN: no unambiguous inventory join'"
+      },
+      {
+        "template": "UNKNOWN: no unambiguous inventory join",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'UNKNOWN: ambiguous archive join (inventory job(s) ' + (', '.join((str(k[2]) for k, _ in candidates)) or 'none') + '); attributed to no job' if unattributed else 'UNKNOWN: no unambiguous inventory join'"
+      },
+      {
+        "template": "invalid: job context changes between observations",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'invalid: job context changes between observations'"
+      },
+      {
+        "template": "repository_id missing",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'repository_id missing'"
+      },
+      {
+        "template": "invalid: log belongs to another inventory job",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'invalid: log belongs to another inventory job'"
+      },
+      {
+        "template": "listener unmeasured; no api-inline observation",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'listener unmeasured; no api-inline observation'"
+      },
+      {
+        "template": "missing or multiple job_close",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'missing or multiple job_close'"
+      },
+      {
+        "template": "{s0} is not covered by job_close",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_analyze",
+        "expression": "line + ' is not covered by job_close'"
+      },
+      {
+        "template": "job_close observation_digest differs",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'job_close observation_digest differs'"
+      },
+      {
+        "template": "{s0} is not verified by job_close",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_analyze",
+        "expression": "line + ' is not verified by job_close'"
+      },
+      {
+        "template": "job_close counts differ",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'job_close counts differ'"
+      },
+      {
+        "template": "sequence gap or last_request_seq differs",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'sequence gap or last_request_seq differs'"
+      },
+      {
+        "template": "job_close has unacknowledged_ids",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'job_close has unacknowledged_ids'"
+      },
+      {
+        "template": "missing job_open",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'missing job_open'"
+      },
+      {
+        "template": "collection_error {s0}: {s1}, refused {s2}, {s3} bytes",
+        "slots": {
+          "s0": "observation_id",
+          "s1": "github",
+          "s2": "observation_id",
+          "s3": "count"
+        },
+        "writer": "api_analyze",
+        "expression": "f\"collection_error {r['observation_id']}: {reason}\" + (f', refused {refused}' if refused else '') + (f\", {error['bytes']} bytes\" if error.get('bytes') is not None else '')"
+      },
+      {
+        "template": "collection_error {s0}: {s1}, refused {s2}",
+        "slots": {
+          "s0": "observation_id",
+          "s1": "github",
+          "s2": "observation_id"
+        },
+        "writer": "api_analyze",
+        "expression": "f\"collection_error {r['observation_id']}: {reason}\" + (f', refused {refused}' if refused else '') + (f\", {error['bytes']} bytes\" if error.get('bytes') is not None else '')"
+      },
+      {
+        "template": "collection_error {s0}: {s1}, {s2} bytes",
+        "slots": {
+          "s0": "observation_id",
+          "s1": "github",
+          "s2": "count"
+        },
+        "writer": "api_analyze",
+        "expression": "f\"collection_error {r['observation_id']}: {reason}\" + (f', refused {refused}' if refused else '') + (f\", {error['bytes']} bytes\" if error.get('bytes') is not None else '')"
+      },
+      {
+        "template": "collection_error {s0}: {s1}",
+        "slots": {
+          "s0": "observation_id",
+          "s1": "github"
+        },
+        "writer": "api_analyze",
+        "expression": "f\"collection_error {r['observation_id']}: {reason}\" + (f', refused {refused}' if refused else '') + (f\", {error['bytes']} bytes\" if error.get('bytes') is not None else '')"
+      },
+      {
+        "template": "response {s0} has no start",
+        "slots": {
+          "s0": "request_seq"
+        },
+        "writer": "api_analyze",
+        "expression": "f'response {seq} has no start'"
+      },
+      {
+        "template": "start {s0} has no response",
+        "slots": {
+          "s0": "request_seq"
+        },
+        "writer": "api_analyze",
+        "expression": "f'start {seq} has no response'"
+      },
+      {
+        "template": "invalid: response {s0} differs from its start",
+        "slots": {
+          "s0": "request_seq"
+        },
+        "writer": "api_analyze",
+        "expression": "f'invalid: response {seq} differs from its start'"
+      },
+      {
+        "template": "request {s0} has no HTTP response",
+        "slots": {
+          "s0": "request_seq"
+        },
+        "writer": "api_analyze",
+        "expression": "f'request {seq} has no HTTP response'"
+      },
+      {
+        "template": "UNKNOWN: multiple job instances join one inventory job",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'UNKNOWN: multiple job instances join one inventory job'"
+      },
+      {
+        "template": "replay origin I UNKNOWN: several job instances join one inventory job",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'replay origin I UNKNOWN: several job instances join one inventory job'"
+      },
+      {
+        "template": "no observation",
+        "slots": {},
+        "writer": "api_job_timing",
+        "expression": "'no observation'"
+      },
+      {
+        "template": "conflicting clock_anchor objects under one job_open",
+        "slots": {},
+        "writer": "api_job_timing",
+        "expression": "'conflicting clock_anchor objects under one job_open'"
+      },
+      {
+        "template": "conflicting logical rows under one observation_id",
+        "slots": {},
+        "writer": "api_job_timing",
+        "expression": "'conflicting logical rows under one observation_id'"
+      },
+      {
+        "template": "replay origin I UNKNOWN: ambiguous inventory join ({s0} candidate jobs)",
+        "slots": {
+          "s0": "count"
+        },
+        "writer": "api_job_timing",
+        "expression": "'replay origin I UNKNOWN: ' + (f'ambiguous inventory join ({len(candidates)} candidate jobs)' if len(candidates) > 1 else 'ambiguous archive join' if archive_ambiguous else 'no inventory job joins')"
+      },
+      {
+        "template": "replay origin I UNKNOWN: ambiguous archive join",
+        "slots": {},
+        "writer": "api_job_timing",
+        "expression": "'replay origin I UNKNOWN: ' + (f'ambiguous inventory join ({len(candidates)} candidate jobs)' if len(candidates) > 1 else 'ambiguous archive join' if archive_ambiguous else 'no inventory job joins')"
+      },
+      {
+        "template": "replay origin I UNKNOWN: no inventory job joins",
+        "slots": {},
+        "writer": "api_job_timing",
+        "expression": "'replay origin I UNKNOWN: ' + (f'ambiguous inventory join ({len(candidates)} candidate jobs)' if len(candidates) > 1 else 'ambiguous archive join' if archive_ambiguous else 'no inventory job joins')"
+      },
+      {
+        "template": "replay origin I UNKNOWN: inventory job {s0} has no start",
+        "slots": {
+          "s0": "job_id"
+        },
+        "writer": "api_job_timing",
+        "expression": "f'replay origin I UNKNOWN: inventory job {match[2]} has no start'"
+      },
+      {
+        "template": "{s0}: {s1} offset present without its UTC time; its timing stays absent",
+        "slots": {
+          "s0": "observation_id",
+          "s1": "timing_event"
+        },
+        "writer": "api_job_timing",
+        "expression": "f\"{row['observation_id']}: {kind} offset present without its UTC time; its timing stays absent\""
+      },
+      {
+        "template": "{s0}: stored {s1} time {s2} is not {s3}, floor-to-microsecond of its anchor mapping",
+        "slots": {
+          "s0": "observation_id",
+          "s1": "timing_event",
+          "s2": "utc",
+          "s3": "expected_time"
+        },
+        "writer": "api_job_timing",
+        "expression": "f\"{row['observation_id']}: stored {kind} time {utc} is not {expected}, floor-to-microsecond of its anchor mapping\""
+      },
+      {
+        "template": "present monotonic offsets with no clock_anchor",
+        "slots": {},
+        "writer": "api_job_timing",
+        "expression": "'present monotonic offsets with no clock_anchor'"
+      },
+      {
+        "template": "{s0}: translated offset is outside signed INT64",
+        "slots": {
+          "s0": "observation_id"
+        },
+        "writer": "api_job_timing",
+        "expression": "f\"{event['observation_id']}: translated offset is outside signed INT64\""
+      },
+      {
+        "template": "clock_anchor lacks {s0}",
+        "slots": {
+          "s0": "anchor_fields"
+        },
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor lacks ' + ', '.join(missing)"
+      },
+      {
+        "template": "clock_anchor holds fields outside contract v8: {s0}",
+        "slots": {
+          "s0": "github_keys"
+        },
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor holds fields outside contract v8: ' + ', '.join(extra)"
+      },
+      {
+        "template": "clock_anchor mono_clock is {s0}, not CLOCK_MONOTONIC",
+        "slots": {
+          "s0": "github_repr"
+        },
+        "writer": "api_clock_anchor",
+        "expression": "f\"clock_anchor mono_clock is {anchor['mono_clock']!r}, not CLOCK_MONOTONIC\""
+      },
+      {
+        "template": "clock_anchor utc_source names no timestamp source",
+        "slots": {},
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor utc_source names no timestamp source'"
+      },
+      {
+        "template": "clock_anchor {s0} is not a decimal INT64 string",
+        "slots": {
+          "s0": "anchor_field"
+        },
+        "writer": "api_clock_anchor",
+        "expression": "f'clock_anchor {f} is not a decimal INT64 string'"
+      },
+      {
+        "template": "clock_anchor utc_resolution_ns is not positive",
+        "slots": {},
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor utc_resolution_ns is not positive'"
+      },
+      {
+        "template": "clock_anchor Date.now source cannot have resolution finer than 1000000 ns",
+        "slots": {},
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor Date.now source cannot have resolution finer than 1000000 ns'"
+      },
+      {
+        "template": "clock_anchor Date.now UTC sample is not integer milliseconds converted to nanoseconds",
+        "slots": {},
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor Date.now UTC sample is not integer milliseconds converted to nanoseconds'"
+      },
+      {
+        "template": "clock_anchor sample_gap_ns is negative",
+        "slots": {},
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor sample_gap_ns is negative'"
+      },
+      {
+        "template": "UNKNOWN job {s0}: a job_open matches it and another inventoried job; the records of job_open instance(s) {s1}, which match it, are read and attributed to no job",
+        "slots": {
+          "s0": "job_id",
+          "s1": "held_instances"
+        },
+        "writer": "api_analyze",
+        "expression": "f'UNKNOWN job {key[2]}: a job_open matches it and another inventoried job; the records of job_open instance(s) {held}, which match it, are read and attributed to no job'"
+      },
+      {
+        "template": "UNKNOWN job {s0}: listener unmeasured; no api-inline observation",
+        "slots": {
+          "s0": "job_id"
+        },
+        "writer": "api_analyze",
+        "expression": "f'UNKNOWN job {key[2]}: ' + ('listener unmeasured; no api-inline observation' if listener else 'no readable record')"
+      },
+      {
+        "template": "UNKNOWN job {s0}: no readable record",
+        "slots": {
+          "s0": "job_id"
+        },
+        "writer": "api_analyze",
+        "expression": "f'UNKNOWN job {key[2]}: ' + ('listener unmeasured; no api-inline observation' if listener else 'no readable record')"
+      },
+      {
+        "template": "clock_anchor is not an object",
+        "slots": {},
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor is not an object'"
+      },
+      {
+        "template": "{s0} is unreadable (cut record prefix)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (cut record prefix)'"
+      },
+      {
+        "template": "{s0} is unreadable (4,096 bytes or more with its newline)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (4,096 bytes or more with its newline)'"
+      },
+      {
+        "template": "{s0} is unreadable (masked by the runner)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (masked by the runner)'"
+      },
+      {
+        "template": "{s0} is unreadable (cut or not an api-ceiling line)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (cut or not an api-ceiling line)'"
+      },
+      {
+        "template": "{s0} is unreadable (cut or not a contract observation)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (cut or not a contract observation)'"
+      },
+      {
+        "template": "UNKNOWN job {s0}: ambiguous archive join: job_open instance(s) {s1} match two or more inventoried jobs; no fallback may select a side",
+        "slots": {
+          "s0": "job_id",
+          "s1": "github_uuids"
+        },
+        "writer": "api_archive_entries",
+        "expression": "f'UNKNOWN job {jid}: ambiguous archive join: job_open instance(s) ' + ', '.join(instances) + ' match two or more inventoried jobs; no fallback may select a side'"
+      },
+      {
+        "template": "UNKNOWN job {s0}: log unreadable ({s1})",
+        "slots": {
+          "s0": "job_id",
+          "s1": "api_error"
+        },
+        "writer": "read_attempt",
+        "expression": "f'UNKNOWN job {jid}: ' + (f\"log unreadable ({fb['error']})\" if fb['error'] else 'log unavailable')"
+      },
+      {
+        "template": "UNKNOWN job {s0}: log unavailable",
+        "slots": {
+          "s0": "job_id"
+        },
+        "writer": "read_attempt",
+        "expression": "f'UNKNOWN job {jid}: ' + (f\"log unreadable ({fb['error']})\" if fb['error'] else 'log unavailable')"
+      },
+      {
+        "template": "UNKNOWN {s0}: its job inventory did not close: {s1}",
+        "slots": {
+          "s0": "attempt_label",
+          "s1": "api_error"
+        },
+        "writer": "read_attempt",
+        "expression": "f'UNKNOWN {label}: its job inventory did not close: {error}'"
+      },
+      {
+        "template": "UNKNOWN attempt {s0}: its slice was interrupted; it stays unread in this report generation",
+        "slots": {
+          "s0": "attempt_key"
+        },
+        "writer": "window_evidence",
+        "expression": "f'UNKNOWN attempt {key}: its slice was interrupted; it stays unread in this report generation'"
+      }
+    ],
+    "coverage.unknown[]": [
+      {
+        "template": "UNKNOWN job {s0}: ambiguous archive join: job_open instance(s) {s1} match two or more inventoried jobs; no fallback may select a side",
+        "slots": {
+          "s0": "job_id",
+          "s1": "github_uuids"
+        },
+        "writer": "api_archive_entries",
+        "expression": "f'UNKNOWN job {jid}: ambiguous archive join: job_open instance(s) ' + ', '.join(instances) + ' match two or more inventoried jobs; no fallback may select a side'"
+      },
+      {
+        "template": "UNKNOWN job {s0}: log unreadable ({s1})",
+        "slots": {
+          "s0": "job_id",
+          "s1": "api_error"
+        },
+        "writer": "read_attempt",
+        "expression": "f'UNKNOWN job {jid}: ' + (f\"log unreadable ({fb['error']})\" if fb['error'] else 'log unavailable')"
+      },
+      {
+        "template": "UNKNOWN job {s0}: log unavailable",
+        "slots": {
+          "s0": "job_id"
+        },
+        "writer": "read_attempt",
+        "expression": "f'UNKNOWN job {jid}: ' + (f\"log unreadable ({fb['error']})\" if fb['error'] else 'log unavailable')"
+      },
+      {
+        "template": "UNKNOWN {s0}: its job inventory did not close: {s1}",
+        "slots": {
+          "s0": "attempt_label",
+          "s1": "api_error"
+        },
+        "writer": "read_attempt",
+        "expression": "f'UNKNOWN {label}: its job inventory did not close: {error}'"
+      },
+      {
+        "template": "UNKNOWN attempt {s0}: its slice was interrupted; it stays unread in this report generation",
+        "slots": {
+          "s0": "attempt_key"
+        },
+        "writer": "window_evidence",
+        "expression": "f'UNKNOWN attempt {key}: its slice was interrupted; it stays unread in this report generation'"
+      },
+      {
+        "template": "UNKNOWN merged-change denominator: {s0}",
+        "slots": {
+          "s0": "merge_reason"
+        },
+        "writer": "render_window",
+        "expression": "f\"UNKNOWN merged-change denominator: {census['why']}\""
+      },
+      {
+        "template": "UNKNOWN list slice {s0}: {s1}",
+        "slots": {
+          "s0": "list_slice_key",
+          "s1": "api_error"
+        },
+        "writer": "render_window",
+        "expression": "f'UNKNOWN list slice {k}: {v}'"
+      }
+    ],
+    "recovery.unknown[].why": [
+      {
+        "template": "the retained run listing did not close: {s0}",
+        "slots": {
+          "s0": "api_error"
+        },
+        "writer": "recover_registry",
+        "expression": "f'the retained run listing did not close: {error}'"
+      },
+      {
+        "template": "UNKNOWN checkpoint coverage: {s0}",
+        "slots": {
+          "s0": "api_error"
+        },
+        "writer": "recover_registry",
+        "expression": "f'UNKNOWN checkpoint coverage: {e}'"
+      },
+      {
+        "template": "{s0}",
+        "slots": {
+          "s0": "report_error"
+        },
+        "writer": "recover_registry",
+        "expression": "problem"
+      },
+      {
+        "template": "an unfinished window has no checkpoint in the retained horizon",
+        "slots": {},
+        "writer": "recover_registry",
+        "expression": "'an unfinished window has no checkpoint in the retained horizon'"
+      }
+    ],
+    "state.terminal_ceiling": [
+      {
+        "template": "{s0}",
+        "slots": {
+          "s0": "gh_error"
+        },
+        "writer": "GitHub._request",
+        "expression": "next(line for line in said.splitlines() if 'api-ceiling: ' in line)",
+        "call_binding": {
+          "outcome": "refused: api-ceiling"
+        }
+      }
+    ],
+    "state.windows[].list_errors[]": [
+      {
+        "template": "{s0}",
+        "slots": {
+          "s0": "api_error"
+        },
+        "writer": "prepare_listing",
+        "expression": "str(error)"
+      }
+    ],
+    "state.windows[].merge_path.detail": [
+      {
+        "template": "",
+        "slots": {},
+        "writer": "register_windows",
+        "expression": "''"
+      },
+      {
+        "template": "fewer than {s0} merges after {s1}",
+        "slots": {
+          "s0": "positive",
+          "s1": "utc"
+        },
+        "writer": "prepare_listing",
+        "expression": "f\"fewer than {w['check']['merges']} merges after {w['check']['start']}\""
+      }
+    ],
+    "state.windows[].merged_changes.why": [
+      {
+        "template": "the merge census did not close: {s0}",
+        "slots": {
+          "s0": "api_error"
+        },
+        "writer": "window_census",
+        "expression": "f'the merge census did not close: {error}'"
+      }
+    ],
+    "state.windows[].merged_changes.source": [
+      {
+        "template": "pull requests merged into main in this interval, read by this run",
+        "slots": {},
+        "writer": "window_census",
+        "expression": "'pull requests merged into main in this interval, read by this run'"
+      }
+    ],
+    "recovery.not_run[].why": [
+      {
+        "template": "no job started",
+        "slots": {},
+        "writer": "recover_registry",
+        "expression": "'no job started'"
+      }
+    ],
+    "recovery.coverage.source": [
+      {
+        "template": "full retained horizon (no acceleration cache)",
+        "slots": {},
+        "writer": "recover_registry",
+        "expression": "'full retained horizon (no acceleration cache)'"
+      }
+    ],
+    "parts[].attempt_started_at_source": [
+      {
+        "template": "actions/runs/{s0}:run_started_at",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "read_attempt",
+        "expression": "f'actions/runs/{run_id}:run_started_at'"
+      },
+      {
+        "template": "actions/runs/{s0}/attempts/{s1}:run_started_at",
+        "slots": {
+          "s0": "run_id",
+          "s1": "attempt"
+        },
+        "writer": "read_attempt",
+        "expression": "f'actions/runs/{run_id}/attempts/{attempt}:run_started_at'"
+      }
+    ],
+    "parts[].archive.detail": [
+      {
+        "template": "{s0}",
+        "slots": {
+          "s0": "api_error"
+        },
+        "writer": "ArchiveSource.attempt",
+        "expression": "str(error)"
+      },
+      {
+        "template": "{s0}",
+        "slots": {
+          "s0": "corrupt_archive"
+        },
+        "writer": "ArchiveSource.attempt",
+        "expression": "str(error)"
+      },
+      {
+        "template": "",
+        "slots": {},
+        "writer": "ArchiveSource.attempt",
+        "expression": "''"
+      },
+      {
+        "template": "read by an earlier slice of this report generation",
+        "slots": {},
+        "writer": "ArchiveSource.attempt",
+        "expression": "'read by an earlier slice of this report generation'"
+      },
+      {
+        "template": "GitHub holds no archive (HTTP 404 or 410, or storage's BlobNotFound)",
+        "slots": {},
+        "writer": "ArchiveSource.attempt",
+        "expression": "\"GitHub holds no archive (HTTP 404 or 410, or storage's BlobNotFound)\""
+      }
+    ],
+    "parts[].fallbacks[].error": [
+      {
+        "template": "{s0}",
+        "slots": {
+          "s0": "api_error"
+        },
+        "writer": "ArchiveSource.fallback",
+        "expression": "str(error)"
+      }
+    ],
+    "parts[kind=merge_path].unknown[][1]": [
+      {
+        "template": "its jobs could not be read ({s0})",
+        "slots": {
+          "s0": "api_error"
+        },
+        "writer": "summarize",
+        "expression": "f'its jobs could not be read ({e})'"
+      },
+      {
+        "template": "its workflow files could not be read; its critical path went by timestamps and main 6fe28d84's CI_OK_EXEMPT",
+        "slots": {},
+        "writer": "summarize",
+        "expression": "\"its workflow files could not be read; its critical path went by timestamps and main 6fe28d84's CI_OK_EXEMPT\""
+      },
+      {
+        "template": "failed_checks at {s0}: {s1}",
+        "slots": {
+          "s0": "utc",
+          "s1": "api_error"
+        },
+        "writer": "classify_failed_checks",
+        "expression": "f\"failed_checks at {iso(r['t'])}: {sg}\""
+      },
+      {
+        "template": "failed_checks at {s0}: the log of job {s1} is gone (GitHub answers 404)",
+        "slots": {
+          "s0": "utc",
+          "s1": "job_id"
+        },
+        "writer": "classify_failed_checks",
+        "expression": "f\"failed_checks at {iso(r['t'])}: the log of job {j.id} is gone (GitHub answers 404)\""
+      },
+      {
+        "template": "cannot be read: {s0}",
+        "slots": {
+          "s0": "pr_error"
+        },
+        "writer": "read_prs",
+        "expression": "f'cannot be read: {v}'"
+      },
+      {
+        "template": "merged, left out of the split: {s0}",
+        "slots": {
+          "s0": "merged_split_why"
+        },
+        "writer": "merged_split",
+        "expression": "f'merged, left out of the split: {why}'"
+      },
+      {
+        "template": "explicit subject metadata unavailable ({s0})",
+        "slots": {
+          "s0": "api_error"
+        },
+        "writer": "reading",
+        "expression": "f'explicit subject metadata unavailable ({error})'"
+      },
+      {
+        "template": "no `ci-ok` job that ran after another: no critical path",
+        "slots": {},
+        "writer": "reading",
+        "expression": "f'no `{VERDICT}` job that ran after another: no critical path'"
+      }
+    ],
+    "index.why": [
+      {
+        "template": "{s0}",
+        "slots": {
+          "s0": "state_errors"
+        },
+        "writer": "actions_report",
+        "expression": "handoff"
+      },
+      {
+        "template": "no closed state was uploaded by any slice",
+        "slots": {},
+        "writer": "actions_report",
+        "expression": "'no closed state was uploaded by any slice'"
+      }
+    ],
+    "index.windows[].unread_reason": [
+      {
+        "template": "invalid or missing handoff",
+        "slots": {},
+        "writer": "actions_report",
+        "expression": "'invalid or missing handoff'"
+      }
+    ],
+    "detail.merged_changes.why": [
+      {
+        "template": "the merge census did not close: {s0}",
+        "slots": {
+          "s0": "api_error"
+        },
+        "writer": "window_census",
+        "expression": "f'the merge census did not close: {error}'"
+      },
+      {
+        "template": "this interval's merge census is not read yet",
+        "slots": {},
+        "writer": "render_window",
+        "expression": "\"this interval's merge census is not read yet\""
+      },
+      {
+        "template": "the window's own reading gave no count",
+        "slots": {},
+        "writer": "render_window",
+        "expression": "None if merge.get('merged_changes') is not None else \"the window's own reading gave no count\""
+      },
+      {
+        "template": "the window's own reading is not complete",
+        "slots": {},
+        "writer": "render_window",
+        "expression": "\"the window's own reading is not complete\""
+      }
+    ],
+    "detail.merged_changes.source": [
+      {
+        "template": "pull requests merged into main in this interval, read by this run",
+        "slots": {},
+        "writer": "window_census",
+        "expression": "'pull requests merged into main in this interval, read by this run'"
+      },
+      {
+        "template": "the window's own reading",
+        "slots": {},
+        "writer": "render_window",
+        "expression": "\"the window's own reading\""
+      }
+    ],
+    "coverage.scope": [
+      {
+        "template": "independent job inventory: the Actions jobs endpoint of each selected attempt",
+        "slots": {},
+        "writer": "render_window",
+        "expression": "'independent job inventory: the Actions jobs endpoint of each selected attempt'"
+      }
+    ],
+    "bindings.jobs[].coverage": [
+      {
+        "template": "complete",
+        "slots": {},
+        "writer": "api_replay_binding",
+        "expression": "'complete'"
+      },
+      {
+        "template": "{s0}",
+        "slots": {
+          "s0": "job_reasons"
+        },
+        "writer": "api_replay_binding",
+        "expression": "'; '.join(job['reasons'])"
+      }
+    ],
+    "bindings.jobs[].timing.reasons[]": [
+      {
+        "template": "no observation",
+        "slots": {},
+        "writer": "api_job_timing",
+        "expression": "'no observation'"
+      },
+      {
+        "template": "conflicting clock_anchor objects under one job_open",
+        "slots": {},
+        "writer": "api_job_timing",
+        "expression": "'conflicting clock_anchor objects under one job_open'"
+      },
+      {
+        "template": "conflicting logical rows under one observation_id",
+        "slots": {},
+        "writer": "api_job_timing",
+        "expression": "'conflicting logical rows under one observation_id'"
+      },
+      {
+        "template": "replay origin I UNKNOWN: ambiguous inventory join ({s0} candidate jobs)",
+        "slots": {
+          "s0": "count"
+        },
+        "writer": "api_job_timing",
+        "expression": "'replay origin I UNKNOWN: ' + (f'ambiguous inventory join ({len(candidates)} candidate jobs)' if len(candidates) > 1 else 'ambiguous archive join' if archive_ambiguous else 'no inventory job joins')"
+      },
+      {
+        "template": "replay origin I UNKNOWN: ambiguous archive join",
+        "slots": {},
+        "writer": "api_job_timing",
+        "expression": "'replay origin I UNKNOWN: ' + (f'ambiguous inventory join ({len(candidates)} candidate jobs)' if len(candidates) > 1 else 'ambiguous archive join' if archive_ambiguous else 'no inventory job joins')"
+      },
+      {
+        "template": "replay origin I UNKNOWN: no inventory job joins",
+        "slots": {},
+        "writer": "api_job_timing",
+        "expression": "'replay origin I UNKNOWN: ' + (f'ambiguous inventory join ({len(candidates)} candidate jobs)' if len(candidates) > 1 else 'ambiguous archive join' if archive_ambiguous else 'no inventory job joins')"
+      },
+      {
+        "template": "replay origin I UNKNOWN: inventory job {s0} has no start",
+        "slots": {
+          "s0": "job_id"
+        },
+        "writer": "api_job_timing",
+        "expression": "f'replay origin I UNKNOWN: inventory job {match[2]} has no start'"
+      },
+      {
+        "template": "{s0}: {s1} offset present without its UTC time; its timing stays absent",
+        "slots": {
+          "s0": "observation_id",
+          "s1": "timing_event"
+        },
+        "writer": "api_job_timing",
+        "expression": "f\"{row['observation_id']}: {kind} offset present without its UTC time; its timing stays absent\""
+      },
+      {
+        "template": "{s0}: stored {s1} time {s2} is not {s3}, floor-to-microsecond of its anchor mapping",
+        "slots": {
+          "s0": "observation_id",
+          "s1": "timing_event",
+          "s2": "utc",
+          "s3": "expected_time"
+        },
+        "writer": "api_job_timing",
+        "expression": "f\"{row['observation_id']}: stored {kind} time {utc} is not {expected}, floor-to-microsecond of its anchor mapping\""
+      },
+      {
+        "template": "present monotonic offsets with no clock_anchor",
+        "slots": {},
+        "writer": "api_job_timing",
+        "expression": "'present monotonic offsets with no clock_anchor'"
+      },
+      {
+        "template": "{s0}: translated offset is outside signed INT64",
+        "slots": {
+          "s0": "observation_id"
+        },
+        "writer": "api_job_timing",
+        "expression": "f\"{event['observation_id']}: translated offset is outside signed INT64\""
+      },
+      {
+        "template": "clock_anchor lacks {s0}",
+        "slots": {
+          "s0": "anchor_fields"
+        },
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor lacks ' + ', '.join(missing)"
+      },
+      {
+        "template": "clock_anchor holds fields outside contract v8: {s0}",
+        "slots": {
+          "s0": "github_keys"
+        },
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor holds fields outside contract v8: ' + ', '.join(extra)"
+      },
+      {
+        "template": "clock_anchor mono_clock is {s0}, not CLOCK_MONOTONIC",
+        "slots": {
+          "s0": "github_repr"
+        },
+        "writer": "api_clock_anchor",
+        "expression": "f\"clock_anchor mono_clock is {anchor['mono_clock']!r}, not CLOCK_MONOTONIC\""
+      },
+      {
+        "template": "clock_anchor utc_source names no timestamp source",
+        "slots": {},
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor utc_source names no timestamp source'"
+      },
+      {
+        "template": "clock_anchor {s0} is not a decimal INT64 string",
+        "slots": {
+          "s0": "anchor_field"
+        },
+        "writer": "api_clock_anchor",
+        "expression": "f'clock_anchor {f} is not a decimal INT64 string'"
+      },
+      {
+        "template": "clock_anchor utc_resolution_ns is not positive",
+        "slots": {},
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor utc_resolution_ns is not positive'"
+      },
+      {
+        "template": "clock_anchor Date.now source cannot have resolution finer than 1000000 ns",
+        "slots": {},
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor Date.now source cannot have resolution finer than 1000000 ns'"
+      },
+      {
+        "template": "clock_anchor Date.now UTC sample is not integer milliseconds converted to nanoseconds",
+        "slots": {},
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor Date.now UTC sample is not integer milliseconds converted to nanoseconds'"
+      },
+      {
+        "template": "clock_anchor sample_gap_ns is negative",
+        "slots": {},
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor sample_gap_ns is negative'"
+      },
+      {
+        "template": "replay origin I UNKNOWN: several job instances join one inventory job",
+        "slots": {},
+        "writer": "api_analyze",
+        "expression": "'replay origin I UNKNOWN: several job instances join one inventory job'"
+      },
+      {
+        "template": "clock_anchor is not an object",
+        "slots": {},
+        "writer": "api_clock_anchor",
+        "expression": "'clock_anchor is not an object'"
+      }
+    ],
+    "reference.scope.inventory_capture": [
+      {
+        "template": "jobs inventory (filter=all) of {s0} run(s), {s1} started job(s), sha256 {s2}",
+        "slots": {
+          "s0": "count",
+          "s1": "count",
+          "s2": "hex64"
+        },
+        "writer": "api_replay_source",
+        "expression": "f\"jobs inventory (filter=all) of {len(analysis['inventoried_runs'])} run(s), {len(listing)} started job(s), sha256 {hashlib.sha256(canonical(listing)).hexdigest()}\""
+      }
+    ]
+  },
+  "sub_grammars": {
+    "label": [
+      {
+        "template": "GET /rate_limit",
+        "slots": {},
+        "writer": "GitHub.rate_limit",
+        "expression": "'GET /rate_limit'"
+      },
+      {
+        "template": "GET /rate_limit ({s0})",
+        "slots": {
+          "s0": "probe_reason"
+        },
+        "writer": "GitHub.probe",
+        "expression": "f'GET /rate_limit ({why})'"
+      },
+      {
+        "template": "GET {s0} (try {s1})",
+        "slots": {
+          "s0": "route",
+          "s1": "attempt"
+        },
+        "writer": "GitHub.rest",
+        "expression": "f'GET {route}' + (f' (try {attempt + 1})' if attempt else '')"
+      },
+      {
+        "template": "GET {s0}",
+        "slots": {
+          "s0": "route"
+        },
+        "writer": "GitHub.rest",
+        "expression": "f'GET {route}' + (f' (try {attempt + 1})' if attempt else '')"
+      },
+      {
+        "template": "GET {s0}",
+        "slots": {
+          "s0": "route"
+        },
+        "writer": "GitHub.attempt_archive",
+        "expression": "f'GET {route}'"
+      },
+      {
+        "template": "GET {s0} ({s1})",
+        "slots": {
+          "s0": "route",
+          "s1": "action_label"
+        },
+        "writer": "GitHub.actions_get",
+        "expression": "f'GET {route} ({label})'"
+      },
+      {
+        "template": "GET {s0} ({s1})",
+        "slots": {
+          "s0": "route",
+          "s1": "action_label"
+        },
+        "writer": "GitHub.actions_download",
+        "expression": "f'GET {route} ({label})'"
+      },
+      {
+        "template": "GET {s0}",
+        "slots": {
+          "s0": "route"
+        },
+        "writer": "GitHub.own_log",
+        "expression": "f'GET {route}'"
+      },
+      {
+        "template": "POST /graphql {s0} (try {s1})",
+        "slots": {
+          "s0": "graphql_shape",
+          "s1": "attempt"
+        },
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      },
+      {
+        "template": "POST /graphql {s0}",
+        "slots": {
+          "s0": "graphql_shape"
+        },
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      },
+      {
+        "template": "POST /graphql (try {s0})",
+        "slots": {
+          "s0": "attempt"
+        },
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      },
+      {
+        "template": "POST /graphql",
+        "slots": {},
+        "writer": "GitHub._graphql",
+        "expression": "' '.join((x for x in ('POST /graphql', bound['shape'] if bound else '', f'(try {attempt + 1})' if attempt else '') if x))"
+      }
+    ],
+    "probe_reason": [
+      {
+        "template": "the reading's budget read",
+        "slots": {},
+        "writer": "GitHub.rate_limit",
+        "expression": "\"the reading's budget read\""
+      },
+      {
+        "template": "before {s0}",
+        "slots": {
+          "s0": "label"
+        },
+        "writer": "GitHub._ready",
+        "expression": "f'before {label}'"
+      },
+      {
+        "template": "after the wait, before {s0}",
+        "slots": {
+          "s0": "label"
+        },
+        "writer": "GitHub._ready",
+        "expression": "f'after the wait, before {label}'"
+      }
+    ],
+    "action_label": [
+      {
+        "template": "{s0}",
+        "slots": {
+          "s0": "listing_label"
+        },
+        "writer": "list_runs_slice.page",
+        "expression": "label"
+      },
+      {
+        "template": "the start of {s0}",
+        "slots": {
+          "s0": "attempt_label"
+        },
+        "writer": "read_attempt",
+        "expression": "f'the start of {label}'"
+      },
+      {
+        "template": "recovery step 1: the current run",
+        "slots": {},
+        "writer": "recover_registry",
+        "expression": "'recovery step 1: the current run'"
+      },
+      {
+        "template": "recovery step 2: the reading workflow's runs",
+        "slots": {},
+        "writer": "recover_registry.runs_page",
+        "expression": "\"recovery step 2: the reading workflow's runs\""
+      },
+      {
+        "template": "recovery step 3: run {s0}'s artifacts",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "recover_registry.artifacts_page",
+        "expression": "f\"recovery step 3: run {rid}'s artifacts\""
+      },
+      {
+        "template": "recovery: did a job start in run {s0}?",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "attempt_started.page_of",
+        "expression": "f\"recovery: did a job start in run {run['id']}?\""
+      },
+      {
+        "template": "artifact {s0}",
+        "slots": {
+          "s0": "positive"
+        },
+        "writer": "fetch_artifact",
+        "expression": "f'artifact {artifact_id}'"
+      },
+      {
+        "template": "the state of run {s0}",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "actions_slice",
+        "expression": "f\"the state of run {run['id']}\""
+      }
+    ],
+    "outcome_base": [
+      {
+        "template": "answered {s0}",
+        "slots": {
+          "s0": "nullable_status"
+        },
+        "writer": "GitHub._settle",
+        "expression": "f'answered {status}' if status is not None else 'answered' if p.returncode == 0 else f'no HTTP status (gh exit {p.returncode})'"
+      },
+      {
+        "template": "answered",
+        "slots": {},
+        "writer": "GitHub._settle",
+        "expression": "f'answered {status}' if status is not None else 'answered' if p.returncode == 0 else f'no HTTP status (gh exit {p.returncode})'"
+      },
+      {
+        "template": "no HTTP status (gh exit {s0})",
+        "slots": {
+          "s0": "integer"
+        },
+        "writer": "GitHub._settle",
+        "expression": "f'answered {status}' if status is not None else 'answered' if p.returncode == 0 else f'no HTTP status (gh exit {p.returncode})'"
+      },
+      {
+        "template": "refused: api-ceiling",
+        "slots": {},
+        "writer": "GitHub._request",
+        "expression": "'refused: api-ceiling'"
+      }
+    ],
+    "pace_cause": [
+      {
+        "template": "a refusal's reset or Retry-After until {s0}",
+        "slots": {
+          "s0": "utc"
+        },
+        "writer": "RatePace.blocked",
+        "expression": "f\"a refusal's reset or Retry-After until {utc_text(until)}\""
+      },
+      {
+        "template": "x-ratelimit-remaining 0 (answer of {s0}) until reset {s1}",
+        "slots": {
+          "s0": "utc",
+          "s1": "utc"
+        },
+        "writer": "RatePace.blocked",
+        "expression": "f\"x-ratelimit-remaining 0 (answer of {utc_text(o['observed_ns'])}) until reset {utc_text(end)}\""
+      },
+      {
+        "template": "x-ratelimit-used {s0} at or above {s1}, {s2}% of x-ratelimit-limit {s3} (answer of {s4}), until reset {s5}",
+        "slots": {
+          "s0": "count",
+          "s1": "count",
+          "s2": "positive",
+          "s3": "positive",
+          "s4": "utc",
+          "s5": "utc"
+        },
+        "writer": "RatePace.blocked",
+        "expression": "f\"x-ratelimit-used {o['used']} at or above {self.threshold(o['limit'])}, {self.percent}% of x-ratelimit-limit {o['limit']} (answer of {utc_text(o['observed_ns'])}), until reset {utc_text(end)}\""
+      }
+    ],
+    "note": [
+      {
+        "template": "{s0} is unreadable (cut record prefix)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (cut record prefix)'"
+      },
+      {
+        "template": "{s0} is unreadable (4,096 bytes or more with its newline)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (4,096 bytes or more with its newline)'"
+      },
+      {
+        "template": "{s0} is unreadable (masked by the runner)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (masked by the runner)'"
+      },
+      {
+        "template": "{s0} is unreadable (cut or not an api-ceiling line)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (cut or not an api-ceiling line)'"
+      },
+      {
+        "template": "{s0} is unreadable (cut or not a contract observation)",
+        "slots": {
+          "s0": "log_location"
+        },
+        "writer": "api_log_rows",
+        "expression": "where + ' is unreadable (cut or not a contract observation)'"
+      },
+      {
+        "template": "UNKNOWN job {s0}: ambiguous archive join: job_open instance(s) {s1} match two or more inventoried jobs; no fallback may select a side",
+        "slots": {
+          "s0": "job_id",
+          "s1": "github_uuids"
+        },
+        "writer": "api_archive_entries",
+        "expression": "f'UNKNOWN job {jid}: ambiguous archive join: job_open instance(s) ' + ', '.join(instances) + ' match two or more inventoried jobs; no fallback may select a side'"
+      },
+      {
+        "template": "UNKNOWN job {s0}: log unreadable ({s1})",
+        "slots": {
+          "s0": "job_id",
+          "s1": "api_error"
+        },
+        "writer": "read_attempt",
+        "expression": "f'UNKNOWN job {jid}: ' + (f\"log unreadable ({fb['error']})\" if fb['error'] else 'log unavailable')"
+      },
+      {
+        "template": "UNKNOWN job {s0}: log unavailable",
+        "slots": {
+          "s0": "job_id"
+        },
+        "writer": "read_attempt",
+        "expression": "f'UNKNOWN job {jid}: ' + (f\"log unreadable ({fb['error']})\" if fb['error'] else 'log unavailable')"
+      },
+      {
+        "template": "UNKNOWN {s0}: its job inventory did not close: {s1}",
+        "slots": {
+          "s0": "attempt_label",
+          "s1": "api_error"
+        },
+        "writer": "read_attempt",
+        "expression": "f'UNKNOWN {label}: its job inventory did not close: {error}'"
+      },
+      {
+        "template": "UNKNOWN attempt {s0}: its slice was interrupted; it stays unread in this report generation",
+        "slots": {
+          "s0": "attempt_key"
+        },
+        "writer": "window_evidence",
+        "expression": "f'UNKNOWN attempt {key}: its slice was interrupted; it stays unread in this report generation'"
+      }
+    ],
+    "report_error": [
+      {
+        "template": "the report is not exactly {{schema_version, run_id, run_attempt, part_digest, part, continues, items}}",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "'the report is not exactly {schema_version, run_id, run_attempt, part_digest, part, continues, items}'"
+      },
+      {
+        "template": "the report's assigned part is not a well-formed execution part",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "\"the report's assigned part is not a well-formed execution part\""
+      },
+      {
+        "template": "schema_version is not 1",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "'schema_version is not 1'"
+      },
+      {
+        "template": "run_id is no run ID string",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "'run_id is no run ID string'"
+      },
+      {
+        "template": "run_attempt is no attempt of 1 or more",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "'run_attempt is no attempt of 1 or more'"
+      },
+      {
+        "template": "the report's part or part_digest is not its record's",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "\"the report's part or part_digest is not its record's\""
+      },
+      {
+        "template": "continues is neither null nor exactly {{run_id, run_attempt}} with a run ID and positive attempt",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "'continues is neither null nor exactly {run_id, run_attempt} with a run ID and positive attempt'"
+      },
+      {
+        "template": "the report's items are not the part's items, once each, in part order",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "\"the report's items are not the part's items, once each, in part order\""
+      },
+      {
+        "template": "{s0}: an item is not exactly its six members",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: an item is not exactly its six members\""
+      },
+      {
+        "template": "{s0}: read_window is not its part item's",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: read_window is not its part item's\""
+      },
+      {
+        "template": "{s0}: slices is empty",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: slices is empty\""
+      },
+      {
+        "template": "{s0}: a slice is not exactly {{start, end, state, unreadable_jobs}}",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: a slice is not exactly {{start, end, state, unreadable_jobs}}\""
+      },
+      {
+        "template": "{s0}: an unreadable slice names no unreadable job",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: an unreadable slice names no unreadable job\""
+      },
+      {
+        "template": "{s0}: a fixed-cost item has exactly one slice with null start and end",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: a fixed-cost item has exactly one slice with null start and end\""
+      },
+      {
+        "template": "{s0}: a slice bound is no UTC time",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: a slice bound is no UTC time\""
+      },
+      {
+        "template": "{s0}: the slices leave a gap or overlap in read_window",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: the slices leave a gap or overlap in read_window\""
+      },
+      {
+        "template": "{s0}: state or unreadable_jobs is not its slices'",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: state or unreadable_jobs is not its slices'\""
+      },
+      {
+        "template": "{s0}: unread_reason does not fit state {s1}",
+        "slots": {
+          "s0": "item_id",
+          "s1": "report_state"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: unread_reason does not fit state {state}\""
+      },
+      {
+        "template": "a report is not an object",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'a report is not an object'"
+      },
+      {
+        "template": "a report has no run/attempt identity",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'a report has no run/attempt identity'"
+      },
+      {
+        "template": "two reports share a run_id and run_attempt",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'two reports share a run_id and run_attempt'"
+      },
+      {
+        "template": "the part's reports have no single root",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "\"the part's reports have no single root\""
+      },
+      {
+        "template": "a continuation has no run/attempt identity",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'a continuation has no run/attempt identity'"
+      },
+      {
+        "template": "a report continues another part or a missing report",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'a report continues another part or a missing report'"
+      },
+      {
+        "template": "two reports continue one report (a fork)",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'two reports continue one report (a fork)'"
+      },
+      {
+        "template": "the chain of continues loops",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'the chain of continues loops'"
+      },
+      {
+        "template": "a continuation reopens a complete slice",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'a continuation reopens a complete slice'"
+      },
+      {
+        "template": "a report is outside the chain from the root",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'a report is outside the chain from the root'"
+      },
+      {
+        "template": "a part item is not exactly {{item_id, read_mode, selection, page_sizes, read_window}}",
+        "slots": {},
+        "writer": "check_part_item",
+        "expression": "'a part item is not exactly {item_id, read_mode, selection, page_sizes, read_window}'"
+      },
+      {
+        "template": "item_id {s0} is no item-<n>",
+        "slots": {
+          "s0": "repr_item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"item_id {item['item_id']!r} is no item-<n>\""
+      },
+      {
+        "template": "{s0}: read_mode is neither full nor skip_archives",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: read_mode is neither full nor skip_archives\""
+      },
+      {
+        "template": "{s0}: read_window, selection and page_sizes are all null or none is",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: read_window, selection and page_sizes are all null or none is\""
+      },
+      {
+        "template": "{s0}: read_window is not exactly {{start, end}}",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: read_window is not exactly {{start, end}}\""
+      },
+      {
+        "template": "{s0}: read_window does not end after it starts",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: read_window does not end after it starts\""
+      },
+      {
+        "template": "{s0}: {s1}",
+        "slots": {
+          "s0": "item_id",
+          "s1": "api_error"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: {e}\""
+      },
+      {
+        "template": "{s0}: page_sizes is not exactly {{jobs, runs, cohort}} of positive integers",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: page_sizes is not exactly {{jobs, runs, cohort}} of positive integers\""
+      },
+      {
+        "template": "{s0}: selection is not exactly {{list_partition_seconds, classes}}",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: selection is not exactly {{list_partition_seconds, classes}}\""
+      },
+      {
+        "template": "{s0}: a selection class is not exactly {{class_id, events, workflow_paths, attempts, take}}",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: a selection class is not exactly {{class_id, events, workflow_paths, attempts, take}}\""
+      }
+    ],
+    "api_error": [
+      {
+        "template": "{s0}: {s1}; no request is sent",
+        "slots": {
+          "s0": "label",
+          "s1": "offline_reason"
+        },
+        "writer": "GitHub._request",
+        "expression": "f'{label}: {self.offline}; no request is sent'"
+      },
+      {
+        "template": "HTTP {s0} on {s1}",
+        "slots": {
+          "s0": "nullable_status",
+          "s1": "request_path"
+        },
+        "writer": "GitHub.rest",
+        "expression": "f'HTTP {status} on {path}'"
+      },
+      {
+        "template": "HTTP {s0} on {s1} after 4 tries: {s2}",
+        "slots": {
+          "s0": "nullable_status",
+          "s1": "request_path",
+          "s2": "gh_error"
+        },
+        "writer": "GitHub.rest",
+        "expression": "f'HTTP {status} on {path} after 4 tries: {err}'",
+        "call_binding": {
+          "route_from_path_slot": "s1",
+          "label_prefix": "GET ",
+          "label_suffix": " (try 4)"
+        }
+      },
+      {
+        "template": "the log archive of run {s0} attempt {s1} was refused: {s2}",
+        "slots": {
+          "s0": "run_id",
+          "s1": "attempt",
+          "s2": "gh_error"
+        },
+        "writer": "GitHub.attempt_archive",
+        "expression": "f'the log archive of run {run_id} attempt {attempt} was refused: ' + gh_cause(said)",
+        "call_binding": {
+          "route": "/repos/cybermonklabs/legion/actions/runs/{s0}/attempts/{s1}/logs",
+          "label_prefix": "GET ",
+          "label_suffix": ""
+        }
+      },
+      {
+        "template": "the log of job {s0} was refused: {s1}",
+        "slots": {
+          "s0": "job_id",
+          "s1": "gh_error"
+        },
+        "writer": "GitHub.own_log",
+        "expression": "f'the log of job {job_id} was refused: ' + gh_cause(said.decode(errors='replace'))",
+        "call_binding": {
+          "route": "/repos/cybermonklabs/legion/actions/jobs/{s0}/logs",
+          "label_prefix": "GET ",
+          "label_suffix": ""
+        }
+      },
+      {
+        "template": "GraphQL failed after 4 tries: {s0}",
+        "slots": {
+          "s0": "gh_error"
+        },
+        "writer": "GitHub._graphql",
+        "expression": "f\"GraphQL failed after 4 tries: {gh_cause(p.stderr or '')}\"",
+        "call_binding": {
+          "route": "/graphql",
+          "label_grammar": "graphql_retry4"
+        }
+      },
+      {
+        "template": "the {s0} of {s1}: page {s2} is no {s3} page (an integer total_count and a list of {s4} with integer ids)",
+        "slots": {
+          "s0": "listing_key",
+          "s1": "listing_subject",
+          "s2": "positive",
+          "s3": "listing_key",
+          "s4": "listing_key"
+        },
+        "writer": "listing_pages",
+        "expression": "f'the {key} of {what}: page {page} is no {key} page (an integer total_count and a list of {key} with integer ids)'"
+      },
+      {
+        "template": "the {s0} of {s1}: total_count is {s2} on page {s3} and {s4} on page 1",
+        "slots": {
+          "s0": "listing_key",
+          "s1": "listing_subject",
+          "s2": "count",
+          "s3": "positive",
+          "s4": "count"
+        },
+        "writer": "listing_pages",
+        "expression": "f\"the {key} of {what}: total_count is {answer['total_count']} on page {page} and {total} on page 1\""
+      },
+      {
+        "template": "the {s0} of {s1}: page {s2} holds {s3} {s4}, more than its {s5}",
+        "slots": {
+          "s0": "listing_key",
+          "s1": "listing_subject",
+          "s2": "positive",
+          "s3": "count",
+          "s4": "listing_key",
+          "s5": "positive"
+        },
+        "writer": "listing_pages",
+        "expression": "f'the {key} of {what}: page {page} holds {len(items)} {key}, more than its {per}'"
+      },
+      {
+        "template": "the {s0} of {s1}: {s2} again on page {s3}, so the listing repeats itself",
+        "slots": {
+          "s0": "listing_key",
+          "s1": "listing_subject",
+          "s2": "job_id",
+          "s3": "positive"
+        },
+        "writer": "listing_pages",
+        "expression": "f\"the {key} of {what}: {j['id']} again on page {page}, so the listing repeats itself\""
+      },
+      {
+        "template": "the {s0} of {s1}: {s2} {s3} by page {s4}, more than total_count {s5}",
+        "slots": {
+          "s0": "listing_key",
+          "s1": "listing_subject",
+          "s2": "count",
+          "s3": "listing_key",
+          "s4": "positive",
+          "s5": "count"
+        },
+        "writer": "listing_pages",
+        "expression": "f'the {key} of {what}: {len(out)} {key} by page {page}, more than total_count {total}'"
+      },
+      {
+        "template": "the {s0} of {s1}: page {s2} holds {s3} of {s4} {s5} with {s6} of total_count {s7} read, so the listing ended before its count",
+        "slots": {
+          "s0": "listing_key",
+          "s1": "listing_subject",
+          "s2": "positive",
+          "s3": "count",
+          "s4": "positive",
+          "s5": "listing_key",
+          "s6": "count",
+          "s7": "count"
+        },
+        "writer": "listing_pages",
+        "expression": "f'the {key} of {what}: page {page} holds {len(items)} of {per} {key} with {len(out)} of total_count {total} read, so the listing ended before its count'"
+      },
+      {
+        "template": "the runs created {s0}..{s1}: total_count {s2} is above the 1,000 a search lists, and the interval cannot be split into two smaller queries",
+        "slots": {
+          "s0": "utc",
+          "s1": "utc",
+          "s2": "count"
+        },
+        "writer": "list_runs.walk",
+        "expression": "f'the runs created {iso(s)}..{iso(e)}: total_count {total} is above the 1,000 a search lists, and the interval cannot be split into two smaller queries'"
+      },
+      {
+        "template": "HTTP {s0} listing runs created {s1}..{s2}",
+        "slots": {
+          "s0": "nullable_status",
+          "s1": "utc",
+          "s2": "utc"
+        },
+        "writer": "list_runs_slice.page",
+        "expression": "f'HTTP {ans.status} listing runs created {utc_text(a)}..{utc_text(b)}'"
+      },
+      {
+        "template": "runs created {s0}..{s1}: {s2} runs in an interval too short to halve, beyond the 1,000 GitHub lists",
+        "slots": {
+          "s0": "utc",
+          "s1": "utc",
+          "s2": "count"
+        },
+        "writer": "list_runs_slice.walk",
+        "expression": "f'runs created {utc_text(a)}..{utc_text(b)}: {total} runs in an interval too short to halve, beyond the 1,000 GitHub lists'"
+      },
+      {
+        "template": "pull requests merged into main {s0}..{s1}: {s2} merged nodes of {s3} read, for issueCount {s4}",
+        "slots": {
+          "s0": "utc",
+          "s1": "utc",
+          "s2": "count",
+          "s3": "count",
+          "s4": "count"
+        },
+        "writer": "merged_into_main.walk",
+        "expression": "f\"pull requests merged into main {iso(a)}..{iso(b)}: {len(got)} merged nodes of {seen} read, for issueCount {s['issueCount']}\""
+      },
+      {
+        "template": "job {s0}: ambiguous archive join; its fallback is refused",
+        "slots": {
+          "s0": "job_id"
+        },
+        "writer": "ArchiveSource.lines",
+        "expression": "f'job {job_id}: ambiguous archive join; its fallback is refused'"
+      },
+      {
+        "template": "the log of job {s0} was refused: {s1}",
+        "slots": {
+          "s0": "job_id",
+          "s1": "api_error"
+        },
+        "writer": "ArchiveSource.lines",
+        "expression": "f\"the log of job {job_id} was refused: {result['error']}\""
+      },
+      {
+        "template": "recovery step 1 answered HTTP {s0}",
+        "slots": {
+          "s0": "nullable_status"
+        },
+        "writer": "recover_registry",
+        "expression": "f'recovery step 1 answered HTTP {cur.status}'"
+      },
+      {
+        "template": "the run is outside the requested retained horizon",
+        "slots": {},
+        "writer": "recover_registry",
+        "expression": "'the run is outside the requested retained horizon'"
+      },
+      {
+        "template": "the artifact list did not close: {s0}",
+        "slots": {
+          "s0": "api_error"
+        },
+        "writer": "recover_registry",
+        "expression": "f'the artifact list did not close: {error}'"
+      },
+      {
+        "template": "the run report is invalid: {s0}",
+        "slots": {
+          "s0": "report_error"
+        },
+        "writer": "recover_registry",
+        "expression": "f'the run report is invalid: {problem}'"
+      },
+      {
+        "template": "two run-report artifacts name the same run attempt",
+        "slots": {},
+        "writer": "recover_registry",
+        "expression": "'two run-report artifacts name the same run attempt'"
+      },
+      {
+        "template": "a reading job started but left no durable checkpoint",
+        "slots": {},
+        "writer": "recover_registry",
+        "expression": "'a reading job started but left no durable checkpoint'"
+      },
+      {
+        "template": "a checkpoint artifact expired",
+        "slots": {},
+        "writer": "recover_registry",
+        "expression": "'a checkpoint artifact expired'"
+      },
+      {
+        "template": "the checkpoint omits an earlier closed slice",
+        "slots": {},
+        "writer": "recover_registry",
+        "expression": "'the checkpoint omits an earlier closed slice'"
+      },
+      {
+        "template": "the lease has a diagnostic outside the template table",
+        "slots": {},
+        "writer": "recover_registry",
+        "expression": "'the lease has a diagnostic outside the template table'"
+      },
+      {
+        "template": "a lease refers to acknowledged parts whose checkpoint is missing",
+        "slots": {},
+        "writer": "recover_registry",
+        "expression": "'a lease refers to acknowledged parts whose checkpoint is missing'"
+      },
+      {
+        "template": "the run report and checkpoint name different parts",
+        "slots": {},
+        "writer": "recover_registry",
+        "expression": "'the run report and checkpoint name different parts'"
+      },
+      {
+        "template": "the registered part has no reading-run-report.json continuation ledger",
+        "slots": {},
+        "writer": "recover_registry",
+        "expression": "'the registered part has no reading-run-report.json continuation ledger'"
+      },
+      {
+        "template": "the reading workflow's retained runs: page {s0} answered HTTP {s1}",
+        "slots": {
+          "s0": "positive",
+          "s1": "nullable_status"
+        },
+        "writer": "recover_registry.runs_page",
+        "expression": "f\"the reading workflow's retained runs: page {n} answered HTTP {ans.status}\""
+      },
+      {
+        "template": "artifact list answered HTTP {s0}",
+        "slots": {
+          "s0": "nullable_status"
+        },
+        "writer": "recover_registry.artifacts_page",
+        "expression": "f'artifact list answered HTTP {ans.status}'"
+      },
+      {
+        "template": "the run names another repository/workflow or has no revision/attempt",
+        "slots": {},
+        "writer": "run_identity",
+        "expression": "'the run names another repository/workflow or has no revision/attempt'"
+      },
+      {
+        "template": "the job-start inventory did not close: {s0}",
+        "slots": {
+          "s0": "api_error"
+        },
+        "writer": "attempt_started",
+        "expression": "f'the job-start inventory did not close: {error}'"
+      },
+      {
+        "template": "the job-start inventory answered HTTP {s0}",
+        "slots": {
+          "s0": "nullable_status"
+        },
+        "writer": "attempt_started.page_of",
+        "expression": "f'the job-start inventory answered HTTP {ans.status}'"
+      },
+      {
+        "template": "the lease's identity or input checkpoint digest does not match",
+        "slots": {},
+        "writer": "check_lease",
+        "expression": "\"the lease's identity or input checkpoint digest does not match\""
+      },
+      {
+        "template": "the lease has no concrete run-attempt set",
+        "slots": {},
+        "writer": "check_lease",
+        "expression": "'the lease has no concrete run-attempt set'"
+      },
+      {
+        "template": "the lease declares an attempt outside its checkpoint",
+        "slots": {},
+        "writer": "check_lease",
+        "expression": "'the lease declares an attempt outside its checkpoint'"
+      },
+      {
+        "template": "the checkpoint names another schema, repository, workflow, run/attempt or source revision",
+        "slots": {},
+        "writer": "checkpoint_identity",
+        "expression": "'the checkpoint names another schema, repository, workflow, run/attempt or source revision'"
+      },
+      {
+        "template": "the checkpoint's execution part digest does not match",
+        "slots": {},
+        "writer": "checkpoint_identity",
+        "expression": "\"the checkpoint's execution part digest does not match\""
+      },
+      {
+        "template": "the checkpoint omits or changes a requested window",
+        "slots": {},
+        "writer": "checkpoint_identity",
+        "expression": "'the checkpoint omits or changes a requested window'"
+      },
+      {
+        "template": "the checkpoint changes a requested window's bounds, selection or read mode",
+        "slots": {},
+        "writer": "checkpoint_identity",
+        "expression": "\"the checkpoint changes a requested window's bounds, selection or read mode\""
+      },
+      {
+        "template": "the state artifact holds no manifest.json and state.json",
+        "slots": {},
+        "writer": "verify_artifact_state",
+        "expression": "'the state artifact holds no manifest.json and state.json'"
+      },
+      {
+        "template": "state.json does not match its manifest's identity, schema or sha256",
+        "slots": {},
+        "writer": "verify_artifact_state",
+        "expression": "\"state.json does not match its manifest's identity, schema or sha256\""
+      },
+      {
+        "template": "the manifest and checkpoint name different parts",
+        "slots": {},
+        "writer": "verify_artifact_state",
+        "expression": "'the manifest and checkpoint name different parts'"
+      },
+      {
+        "template": "part {s0} is missing or does not match its digest",
+        "slots": {
+          "s0": "digest"
+        },
+        "writer": "verify_artifact_state",
+        "expression": "f'part {digest} is missing or does not match its digest'"
+      },
+      {
+        "template": "the checkpoint has a diagnostic outside the template table",
+        "slots": {},
+        "writer": "verify_artifact_state",
+        "expression": "'the checkpoint has a diagnostic outside the template table'"
+      },
+      {
+        "template": "the artifact has a name outside the template table",
+        "slots": {},
+        "writer": "artifact_files",
+        "expression": "'the artifact has a name outside the template table'"
+      },
+      {
+        "template": "the closed state in {s0} cannot be read: {s1}",
+        "slots": {
+          "s0": "runtime_path",
+          "s1": "api_error"
+        },
+        "writer": "load_closed",
+        "expression": "f'the closed state in {directory} cannot be read: {e}'"
+      },
+      {
+        "template": "state.json does not match its manifest's sha256",
+        "slots": {},
+        "writer": "load_closed",
+        "expression": "\"state.json does not match its manifest's sha256\""
+      },
+      {
+        "template": "the state is of another format, repository or workflow",
+        "slots": {},
+        "writer": "load_closed",
+        "expression": "'the state is of another format, repository or workflow'"
+      },
+      {
+        "template": "the state is run {s0} attempt {s1}'s, not this run's",
+        "slots": {
+          "s0": "run_id",
+          "s1": "attempt"
+        },
+        "writer": "load_closed",
+        "expression": "f\"the state is run {state['run_id']} attempt {state['run_attempt']}'s, not this run's\""
+      },
+      {
+        "template": "the manifest names another schema, format or run attempt",
+        "slots": {},
+        "writer": "load_closed",
+        "expression": "'the manifest names another schema, format or run attempt'"
+      },
+      {
+        "template": "the manifest and the state name different parts",
+        "slots": {},
+        "writer": "load_closed",
+        "expression": "'the manifest and the state name different parts'"
+      },
+      {
+        "template": "a manifest part has a noncanonical name",
+        "slots": {},
+        "writer": "load_closed",
+        "expression": "'a manifest part has a noncanonical name'"
+      },
+      {
+        "template": "part {s0} is missing or does not match its digest",
+        "slots": {
+          "s0": "digest"
+        },
+        "writer": "load_closed",
+        "expression": "f'part {digest} is missing or does not match its digest'"
+      },
+      {
+        "template": "the checkpoint has a diagnostic or member name outside the template table",
+        "slots": {},
+        "writer": "load_closed",
+        "expression": "'the checkpoint has a diagnostic or member name outside the template table'"
+      },
+      {
+        "template": "part {s0} does not match its digest",
+        "slots": {
+          "s0": "digest"
+        },
+        "writer": "get_part",
+        "expression": "f'part {digest} does not match its digest'"
+      },
+      {
+        "template": "the lease names a different source revision",
+        "slots": {},
+        "writer": "actions_report",
+        "expression": "'the lease names a different source revision'"
+      },
+      {
+        "template": "the checkpoint names a different source revision",
+        "slots": {},
+        "writer": "actions_report",
+        "expression": "'the checkpoint names a different source revision'"
+      },
+      {
+        "template": "the final job does not declare all eight slice outcomes",
+        "slots": {},
+        "writer": "actions_report",
+        "expression": "'the final job does not declare all eight slice outcomes'"
+      },
+      {
+        "template": "the last closed state omits an earlier slice",
+        "slots": {},
+        "writer": "actions_report",
+        "expression": "'the last closed state omits an earlier slice'"
+      },
+      {
+        "template": "a successful slice has no closed handoff",
+        "slots": {},
+        "writer": "actions_report",
+        "expression": "'a successful slice has no closed handoff'"
+      },
+      {
+        "template": "a closed slice is declared skipped",
+        "slots": {},
+        "writer": "actions_report",
+        "expression": "'a closed slice is declared skipped'"
+      },
+      {
+        "template": "the rendered window has a diagnostic outside the template table",
+        "slots": {},
+        "writer": "actions_report",
+        "expression": "'the rendered window has a diagnostic outside the template table'"
+      },
+      {
+        "template": "the report index has a diagnostic outside the template table",
+        "slots": {},
+        "writer": "actions_report",
+        "expression": "'the report index has a diagnostic outside the template table'"
+      },
+      {
+        "template": "a declared export file is missing",
+        "slots": {},
+        "writer": "actions_report",
+        "expression": "'a declared export file is missing'"
+      },
+      {
+        "template": "the report is not exactly {{schema_version, run_id, run_attempt, part_digest, part, continues, items}}",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "'the report is not exactly {schema_version, run_id, run_attempt, part_digest, part, continues, items}'"
+      },
+      {
+        "template": "the report's assigned part is not a well-formed execution part",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "\"the report's assigned part is not a well-formed execution part\""
+      },
+      {
+        "template": "schema_version is not 1",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "'schema_version is not 1'"
+      },
+      {
+        "template": "run_id is no run ID string",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "'run_id is no run ID string'"
+      },
+      {
+        "template": "run_attempt is no attempt of 1 or more",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "'run_attempt is no attempt of 1 or more'"
+      },
+      {
+        "template": "the report's part or part_digest is not its record's",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "\"the report's part or part_digest is not its record's\""
+      },
+      {
+        "template": "continues is neither null nor exactly {{run_id, run_attempt}} with a run ID and positive attempt",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "'continues is neither null nor exactly {run_id, run_attempt} with a run ID and positive attempt'"
+      },
+      {
+        "template": "the report's items are not the part's items, once each, in part order",
+        "slots": {},
+        "writer": "check_report",
+        "expression": "\"the report's items are not the part's items, once each, in part order\""
+      },
+      {
+        "template": "{s0}: an item is not exactly its six members",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: an item is not exactly its six members\""
+      },
+      {
+        "template": "{s0}: read_window is not its part item's",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: read_window is not its part item's\""
+      },
+      {
+        "template": "{s0}: slices is empty",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: slices is empty\""
+      },
+      {
+        "template": "{s0}: a slice is not exactly {{start, end, state, unreadable_jobs}}",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: a slice is not exactly {{start, end, state, unreadable_jobs}}\""
+      },
+      {
+        "template": "{s0}: an unreadable slice names no unreadable job",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: an unreadable slice names no unreadable job\""
+      },
+      {
+        "template": "{s0}: a fixed-cost item has exactly one slice with null start and end",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: a fixed-cost item has exactly one slice with null start and end\""
+      },
+      {
+        "template": "{s0}: a slice bound is no UTC time",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: a slice bound is no UTC time\""
+      },
+      {
+        "template": "{s0}: the slices leave a gap or overlap in read_window",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: the slices leave a gap or overlap in read_window\""
+      },
+      {
+        "template": "{s0}: state or unreadable_jobs is not its slices'",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: state or unreadable_jobs is not its slices'\""
+      },
+      {
+        "template": "{s0}: unread_reason does not fit state {s1}",
+        "slots": {
+          "s0": "item_id",
+          "s1": "report_state"
+        },
+        "writer": "check_report",
+        "expression": "f\"{entry['item_id']}: unread_reason does not fit state {state}\""
+      },
+      {
+        "template": "a report is not an object",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'a report is not an object'"
+      },
+      {
+        "template": "a report has no run/attempt identity",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'a report has no run/attempt identity'"
+      },
+      {
+        "template": "two reports share a run_id and run_attempt",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'two reports share a run_id and run_attempt'"
+      },
+      {
+        "template": "the part's reports have no single root",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "\"the part's reports have no single root\""
+      },
+      {
+        "template": "a continuation has no run/attempt identity",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'a continuation has no run/attempt identity'"
+      },
+      {
+        "template": "a report continues another part or a missing report",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'a report continues another part or a missing report'"
+      },
+      {
+        "template": "two reports continue one report (a fork)",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'two reports continue one report (a fork)'"
+      },
+      {
+        "template": "the chain of continues loops",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'the chain of continues loops'"
+      },
+      {
+        "template": "a continuation reopens a complete slice",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'a continuation reopens a complete slice'"
+      },
+      {
+        "template": "a report is outside the chain from the root",
+        "slots": {},
+        "writer": "report_chain",
+        "expression": "'a report is outside the chain from the root'"
+      },
+      {
+        "template": "a part item is not exactly {{item_id, read_mode, selection, page_sizes, read_window}}",
+        "slots": {},
+        "writer": "check_part_item",
+        "expression": "'a part item is not exactly {item_id, read_mode, selection, page_sizes, read_window}'"
+      },
+      {
+        "template": "item_id {s0} is no item-<n>",
+        "slots": {
+          "s0": "repr_item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"item_id {item['item_id']!r} is no item-<n>\""
+      },
+      {
+        "template": "{s0}: read_mode is neither full nor skip_archives",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: read_mode is neither full nor skip_archives\""
+      },
+      {
+        "template": "{s0}: read_window, selection and page_sizes are all null or none is",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: read_window, selection and page_sizes are all null or none is\""
+      },
+      {
+        "template": "{s0}: read_window is not exactly {{start, end}}",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: read_window is not exactly {{start, end}}\""
+      },
+      {
+        "template": "{s0}: read_window does not end after it starts",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: read_window does not end after it starts\""
+      },
+      {
+        "template": "{s0}: {s1}",
+        "slots": {
+          "s0": "item_id",
+          "s1": "api_error"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: {e}\""
+      },
+      {
+        "template": "{s0}: page_sizes is not exactly {{jobs, runs, cohort}} of positive integers",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: page_sizes is not exactly {{jobs, runs, cohort}} of positive integers\""
+      },
+      {
+        "template": "{s0}: selection is not exactly {{list_partition_seconds, classes}}",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: selection is not exactly {{list_partition_seconds, classes}}\""
+      },
+      {
+        "template": "{s0}: a selection class is not exactly {{class_id, events, workflow_paths, attempts, take}}",
+        "slots": {
+          "s0": "item_id"
+        },
+        "writer": "check_part_item",
+        "expression": "f\"{item['item_id']}: a selection class is not exactly {{class_id, events, workflow_paths, attempts, take}}\""
+      }
+    ],
+    "corrupt_archive": [
+      {
+        "template": "corrupt archive: {s0}: {s1}",
+        "slots": {
+          "s0": "archive_exception",
+          "s1": "zip_error"
+        },
+        "writer": "api_archive_members",
+        "expression": "f'corrupt archive: {type(error).__name__}: {error}'"
+      }
+    ],
+    "pr_error": [
+      {
+        "template": "GitHub returned no pull request",
+        "slots": {},
+        "writer": "read_prs.batch",
+        "expression": "'GitHub returned no pull request'"
+      },
+      {
+        "template": "{s0}",
+        "slots": {
+          "s0": "github"
+        },
+        "writer": "read_prs.batch",
+        "expression": "errs.get(f'p{n}')"
+      }
+    ],
+    "merged_split_why": [
+      {
+        "template": "no pull_request run on its final head",
+        "slots": {},
+        "writer": "merged_split",
+        "expression": "'no pull_request run on its final head'"
+      },
+      {
+        "template": "no green ci-ok on its final head",
+        "slots": {},
+        "writer": "merged_split",
+        "expression": "'no green ci-ok on its final head'"
+      },
+      {
+        "template": "no enqueue before its merge",
+        "slots": {},
+        "writer": "merged_split",
+        "expression": "'no enqueue before its merge'"
+      },
+      {
+        "template": "no merge-group run whose head is its merge commit",
+        "slots": {},
+        "writer": "merged_split",
+        "expression": "'no merge-group run whose head is its merge commit'"
+      },
+      {
+        "template": "the ci-ok of its merging run {s0} was not read",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "merged_split",
+        "expression": "f'the ci-ok of its merging run {run.id} was not read'"
+      }
+    ],
+    "merge_reason": [
+      {
+        "template": "the merge census did not close: {s0}",
+        "slots": {
+          "s0": "api_error"
+        },
+        "writer": "window_census",
+        "expression": "f'the merge census did not close: {error}'"
+      },
+      {
+        "template": "this interval's merge census is not read yet",
+        "slots": {},
+        "writer": "render_window",
+        "expression": "\"this interval's merge census is not read yet\""
+      },
+      {
+        "template": "the window's own reading gave no count",
+        "slots": {},
+        "writer": "render_window",
+        "expression": "None if merge.get('merged_changes') is not None else \"the window's own reading gave no count\""
+      },
+      {
+        "template": "the window's own reading is not complete",
+        "slots": {},
+        "writer": "render_window",
+        "expression": "\"the window's own reading is not complete\""
+      }
+    ],
+    "attempt_label": [
+      {
+        "template": "run {s0} attempt {s1}",
+        "slots": {
+          "s0": "run_id",
+          "s1": "attempt"
+        },
+        "writer": "read_attempt",
+        "expression": "f'run {run_id} attempt {attempt}'"
+      }
+    ],
+    "held_instance": [
+      {
+        "template": "{s0} ({s1} verified request)",
+        "slots": {
+          "s0": "github_uuids",
+          "s1": "count"
+        },
+        "writer": "api_analyze",
+        "expression": "f\"{jobs[i]['instance']} ({len(jobs[i]['requests'])} verified request{('' if len(jobs[i]['requests']) == 1 else 's')})\""
+      },
+      {
+        "template": "{s0} ({s1} verified requests)",
+        "slots": {
+          "s0": "github_uuids",
+          "s1": "count"
+        },
+        "writer": "api_analyze",
+        "expression": "f\"{jobs[i]['instance']} ({len(jobs[i]['requests'])} verified request{('' if len(jobs[i]['requests']) == 1 else 's')})\""
+      }
+    ],
+    "log_place": [
+      {
+        "template": "job {s0} log",
+        "slots": {
+          "s0": "job_id"
+        },
+        "writer": "api_log_rows",
+        "expression": "f'job {job_id} log'"
+      },
+      {
+        "template": "archive file {s0} ({s1})",
+        "slots": {
+          "s0": "count",
+          "s1": "github_json"
+        },
+        "writer": "api_archive_members",
+        "expression": "f'archive file {index} ({json.dumps(info.filename, ensure_ascii=False)})'"
+      }
+    ],
+    "log_location": [
+      {
+        "template": "{s0} line {s1}",
+        "slots": {
+          "s0": "log_place",
+          "s1": "positive"
+        },
+        "writer": "api_log_rows",
+        "expression": "f'{place} line {n}'"
+      }
+    ],
+    "listing_subject": [
+      {
+        "template": "the runs created {s0}..{s1}",
+        "slots": {
+          "s0": "utc",
+          "s1": "utc"
+        },
+        "writer": "list_runs.walk",
+        "expression": "f'the runs created {iso(s)}..{iso(e)}'"
+      },
+      {
+        "template": "the ci.yaml merge-group runs created {s0}..{s1}",
+        "slots": {
+          "s0": "utc",
+          "s1": "utc"
+        },
+        "writer": "list_mg_lookback.walk",
+        "expression": "f'the ci.yaml merge-group runs created {iso(a)}..{iso(b)}'"
+      },
+      {
+        "template": "run {s0}",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "jobs_all.read",
+        "expression": "f'run {run.id}'"
+      },
+      {
+        "template": "run {s0}",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "jobs_of",
+        "expression": "f'run {run.id}'"
+      },
+      {
+        "template": "runs created {s0}..{s1}",
+        "slots": {
+          "s0": "utc",
+          "s1": "utc"
+        },
+        "writer": "list_runs_slice.walk",
+        "expression": "f'runs created {utc_text(a)}..{utc_text(b)}'"
+      },
+      {
+        "template": "the reading workflow's retained runs",
+        "slots": {},
+        "writer": "recover_registry",
+        "expression": "\"the reading workflow's retained runs\""
+      },
+      {
+        "template": "run {s0}",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "recover_registry",
+        "expression": "f\"run {r['id']}\""
+      },
+      {
+        "template": "run {s0} attempt {s1}",
+        "slots": {
+          "s0": "run_id",
+          "s1": "attempt"
+        },
+        "writer": "attempt_started",
+        "expression": "f\"run {run['id']} attempt {run['run_attempt']}\""
+      }
+    ],
+    "listing_label": [
+      {
+        "template": "runs of window {s0}",
+        "slots": {
+          "s0": "hex12"
+        },
+        "writer": "prepare_listing",
+        "expression": "f\"runs of window {w['window_id'][:12]}\""
+      }
+    ],
+    "request_path": [
+      {
+        "template": "repos/cybermonklabs/legion/actions/runs?created={s0}..{s1}&per_page=100&page={s2}",
+        "slots": {
+          "s0": "utc",
+          "s1": "utc",
+          "s2": "positive"
+        },
+        "writer": "list_runs.page",
+        "expression": "path"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=merge_group&created={s0}..{s1}&per_page=100&page={s2}",
+        "slots": {
+          "s0": "utc",
+          "s1": "utc",
+          "s2": "positive"
+        },
+        "writer": "list_mg_lookback.walk",
+        "expression": "f'{R}/workflows/ci.yaml/runs?event=merge_group&created={iso(a)}..{iso(b)}&per_page=100&page={n}'"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/actions/runs/{s0}/jobs?filter=all&per_page={s1}&page={s2}",
+        "slots": {
+          "s0": "run_id",
+          "s1": "positive",
+          "s2": "positive"
+        },
+        "writer": "jobs_all.read",
+        "expression": "f'{R}/runs/{run.id}/jobs?filter=all&per_page={per}&page={page}'"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/actions/runs/{s0}/jobs?filter={s1}&per_page={s2}&page={s3}",
+        "slots": {
+          "s0": "run_id",
+          "s1": "job_filter",
+          "s2": "positive",
+          "s3": "positive"
+        },
+        "writer": "jobs_of",
+        "expression": "f'{R}/runs/{run.id}/jobs?filter={filt}&per_page={per}&page={page}'"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/pulls/{s0}/files?per_page=100&page={s1}",
+        "slots": {
+          "s0": "positive",
+          "s1": "positive"
+        },
+        "writer": "pushed_files",
+        "expression": "f'repos/{REPO}/pulls/{n}/files?per_page=100&page={page}'"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/compare/{s0}...{s1}",
+        "slots": {
+          "s0": "sha1_hex40",
+          "s1": "sha1_hex40"
+        },
+        "writer": "pushed_files",
+        "expression": "f'repos/{REPO}/compare/{h}...{target}'"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/commits/{s0}?page={s1}",
+        "slots": {
+          "s0": "sha1_hex40",
+          "s1": "positive"
+        },
+        "writer": "commit_files",
+        "expression": "f'repos/{REPO}/commits/{oid}?page={page}'"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/actions/runs/{s0}/attempts/{s1}",
+        "slots": {
+          "s0": "run_id",
+          "s1": "attempt"
+        },
+        "writer": "api_inventory",
+        "expression": "f'{R}/runs/{run.id}/attempts/{attempt}'"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/actions/runs?created={s0}..{s1}&per_page={s2}&page={s3}",
+        "slots": {
+          "s0": "utc",
+          "s1": "utc",
+          "s2": "positive",
+          "s3": "positive"
+        },
+        "writer": "list_runs_slice.page",
+        "expression": "f'repos/{REPO}/actions/runs?created={utc_text(a)}..{utc_text(b - 1)}&per_page={per_page}&page={n}'"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/actions/runs/{s0}/attempts/{s1}",
+        "slots": {
+          "s0": "run_id",
+          "s1": "attempt"
+        },
+        "writer": "read_attempt",
+        "expression": "f'repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}'"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/actions/runs/{s0}",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "recover_registry",
+        "expression": "f'repos/{REPO}/actions/runs/{run_id}'"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/actions/workflows/{s0}/runs?created=%3E%3D{s1}&per_page=100&page={s2}",
+        "slots": {
+          "s0": "positive",
+          "s1": "utc",
+          "s2": "positive"
+        },
+        "writer": "recover_registry.runs_page",
+        "expression": "route"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/actions/runs/{s0}/artifacts?per_page=100&page={s1}",
+        "slots": {
+          "s0": "run_id",
+          "s1": "positive"
+        },
+        "writer": "recover_registry.artifacts_page",
+        "expression": "f'repos/{REPO}/actions/runs/{rid}/artifacts?per_page=100&page={page}'"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/actions/runs/{s0}/attempts/{s1}/jobs?per_page=100&page={s2}",
+        "slots": {
+          "s0": "run_id",
+          "s1": "attempt",
+          "s2": "positive"
+        },
+        "writer": "attempt_started.page_of",
+        "expression": "f\"repos/{REPO}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100&page={page}\""
+      },
+      {
+        "template": "repos/cybermonklabs/legion/actions/artifacts/{s0}/zip",
+        "slots": {
+          "s0": "positive"
+        },
+        "writer": "fetch_artifact",
+        "expression": "f'repos/{REPO}/actions/artifacts/{artifact_id}/zip'"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/actions/runs/{s0}",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "actions_slice",
+        "expression": "f\"repos/{REPO}/actions/runs/{run['id']}\""
+      },
+      {
+        "template": "repos/cybermonklabs/legion/actions/runs/{s0}",
+        "slots": {
+          "s0": "positive"
+        },
+        "writer": "reading",
+        "expression": "f'{R}/runs/{i}'"
+      },
+      {
+        "template": "repos/cybermonklabs/legion/actions/runs/{s0}",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "reading.read_subject",
+        "expression": "f'{R}/runs/{rid}'"
+      },
+      {
+        "template": "/rate_limit",
+        "slots": {},
+        "writer": "GitHub.rate_limit",
+        "expression": "'/rate_limit'"
+      },
+      {
+        "template": "/rate_limit",
+        "slots": {},
+        "writer": "GitHub.probe",
+        "expression": "'/rate_limit'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/runs/{s0}/attempts/{s1}/logs",
+        "slots": {
+          "s0": "run_id",
+          "s1": "attempt"
+        },
+        "writer": "GitHub.attempt_archive",
+        "expression": "f'/{R}/runs/{run_id}/attempts/{attempt}/logs'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/jobs/{s0}/logs",
+        "slots": {
+          "s0": "job_id"
+        },
+        "writer": "GitHub.own_log",
+        "expression": "f'/{R}/jobs/{job_id}/logs'"
+      }
+    ],
+    "route": [
+      {
+        "template": "/repos/cybermonklabs/legion/actions/runs",
+        "slots": {},
+        "writer": "list_runs.page",
+        "expression": "path"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs",
+        "slots": {},
+        "writer": "list_mg_lookback.walk",
+        "expression": "f'{R}/workflows/ci.yaml/runs?event=merge_group&created={iso(a)}..{iso(b)}&per_page=100&page={n}'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/runs/{s0}/jobs",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "jobs_all.read",
+        "expression": "f'{R}/runs/{run.id}/jobs?filter=all&per_page={per}&page={page}'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/runs/{s0}/jobs",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "jobs_of",
+        "expression": "f'{R}/runs/{run.id}/jobs?filter={filt}&per_page={per}&page={page}'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/pulls/{s0}/files",
+        "slots": {
+          "s0": "positive"
+        },
+        "writer": "pushed_files",
+        "expression": "f'repos/{REPO}/pulls/{n}/files?per_page=100&page={page}'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/compare/{s0}...{s1}",
+        "slots": {
+          "s0": "sha1_hex40",
+          "s1": "sha1_hex40"
+        },
+        "writer": "pushed_files",
+        "expression": "f'repos/{REPO}/compare/{h}...{target}'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/commits/{s0}",
+        "slots": {
+          "s0": "sha1_hex40"
+        },
+        "writer": "commit_files",
+        "expression": "f'repos/{REPO}/commits/{oid}?page={page}'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/runs/{s0}/attempts/{s1}",
+        "slots": {
+          "s0": "run_id",
+          "s1": "attempt"
+        },
+        "writer": "api_inventory",
+        "expression": "f'{R}/runs/{run.id}/attempts/{attempt}'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/runs",
+        "slots": {},
+        "writer": "list_runs_slice.page",
+        "expression": "f'repos/{REPO}/actions/runs?created={utc_text(a)}..{utc_text(b - 1)}&per_page={per_page}&page={n}'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/runs/{s0}/attempts/{s1}",
+        "slots": {
+          "s0": "run_id",
+          "s1": "attempt"
+        },
+        "writer": "read_attempt",
+        "expression": "f'repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/runs/{s0}",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "recover_registry",
+        "expression": "f'repos/{REPO}/actions/runs/{run_id}'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/workflows/{s0}/runs",
+        "slots": {
+          "s0": "positive"
+        },
+        "writer": "recover_registry.runs_page",
+        "expression": "route"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/runs/{s0}/artifacts",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "recover_registry.artifacts_page",
+        "expression": "f'repos/{REPO}/actions/runs/{rid}/artifacts?per_page=100&page={page}'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/runs/{s0}/attempts/{s1}/jobs",
+        "slots": {
+          "s0": "run_id",
+          "s1": "attempt"
+        },
+        "writer": "attempt_started.page_of",
+        "expression": "f\"repos/{REPO}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100&page={page}\""
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/artifacts/{s0}/zip",
+        "slots": {
+          "s0": "positive"
+        },
+        "writer": "fetch_artifact",
+        "expression": "f'repos/{REPO}/actions/artifacts/{artifact_id}/zip'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/runs/{s0}",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "actions_slice",
+        "expression": "f\"repos/{REPO}/actions/runs/{run['id']}\""
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/runs/{s0}",
+        "slots": {
+          "s0": "positive"
+        },
+        "writer": "reading",
+        "expression": "f'{R}/runs/{i}'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/runs/{s0}",
+        "slots": {
+          "s0": "run_id"
+        },
+        "writer": "reading.read_subject",
+        "expression": "f'{R}/runs/{rid}'"
+      },
+      {
+        "template": "/rate_limit",
+        "slots": {},
+        "writer": "GitHub.rate_limit",
+        "expression": "'/rate_limit'"
+      },
+      {
+        "template": "/rate_limit",
+        "slots": {},
+        "writer": "GitHub.probe",
+        "expression": "'/rate_limit'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/runs/{s0}/attempts/{s1}/logs",
+        "slots": {
+          "s0": "run_id",
+          "s1": "attempt"
+        },
+        "writer": "GitHub.attempt_archive",
+        "expression": "f'/{R}/runs/{run_id}/attempts/{attempt}/logs'"
+      },
+      {
+        "template": "/repos/cybermonklabs/legion/actions/jobs/{s0}/logs",
+        "slots": {
+          "s0": "job_id"
+        },
+        "writer": "GitHub.own_log",
+        "expression": "f'/{R}/jobs/{job_id}/logs'"
+      },
+      {
+        "template": "/graphql",
+        "slots": {},
+        "writer": "GitHub._graphql",
+        "expression": "'/graphql'"
+      }
+    ],
+    "expected_time": [
+      {
+        "template": "{s0}",
+        "slots": {
+          "s0": "utc"
+        },
+        "writer": "api_job_timing",
+        "expression": "api_utc_text(instant // 1000)"
+      },
+      {
+        "template": "{s0} epoch microseconds (outside timestamp range)",
+        "slots": {
+          "s0": "integer"
+        },
+        "writer": "api_job_timing",
+        "expression": "f'{instant // 1000} epoch microseconds (outside timestamp range)'"
+      }
+    ],
+    "graphql_retry4": [
+      {
+        "template": "POST /graphql {s0} (try 4)",
+        "slots": {
+          "s0": "graphql_shape"
+        },
+        "writer": "GitHub._graphql",
+        "expression": "label for the final retry"
+      }
+    ]
+  },
+  "artifacts": [
+    {
+      "template": "ci-reading-lease-a{attempt}-s{slice}",
+      "members": ["lease.json"],
+      "member_fields": {
+        "lease.json": {
+          "admission[].label": "admission[].label",
+          "admission[].outcome": "admission[].outcome",
+          "checkpoint.own_requests[].label": "own_requests[].label",
+          "checkpoint.admission[].label": "admission[].label",
+          "checkpoint.admission[].outcome": "admission[].outcome",
+          "checkpoint.waits[].cause": "waits[].cause",
+          "checkpoint.waits[].label": "waits[].label",
+          "checkpoint.recovery.unknown[].why": "recovery.unknown[].why",
+          "checkpoint.recovery.not_run[].why": "recovery.not_run[].why",
+          "checkpoint.recovery.coverage.source": "recovery.coverage.source",
+          "checkpoint.terminal_ceiling": "state.terminal_ceiling",
+          "checkpoint.windows[].list_errors[]": "state.windows[].list_errors[]",
+          "checkpoint.windows[].merge_path.detail": "state.windows[].merge_path.detail",
+          "checkpoint.windows[].merged_changes.why": "state.windows[].merged_changes.why",
+          "checkpoint.windows[].merged_changes.source": "state.windows[].merged_changes.source"
+        }
+      },
+      "whole_renderings": [],
+      "member_writers": [
+        {
+          "template": "lease.json",
+          "writer": "actions_prepare",
+          "expression": "os.path.join(lease_dir, 'lease.json')"
+        }
+      ]
+    },
+    {
+      "template": "ci-reading-state-a{attempt}-s{slice}",
+      "members": [
+        "parts/{hex64}.json",
+        "state.json",
+        "manifest.json",
+        "gh-cache/{sha1_hex40}.json",
+        "logs/{job_id}.log.gz",
+        "logs/{job_id}.err"
+      ],
+      "member_fields": {
+        "state.json": {
+          "own_requests[].label": "own_requests[].label",
+          "admission[].label": "admission[].label",
+          "admission[].outcome": "admission[].outcome",
+          "waits[].cause": "waits[].cause",
+          "waits[].label": "waits[].label",
+          "recovery.unknown[].why": "recovery.unknown[].why",
+          "recovery.not_run[].why": "recovery.not_run[].why",
+          "recovery.coverage.source": "recovery.coverage.source",
+          "terminal_ceiling": "state.terminal_ceiling",
+          "windows[].list_errors[]": "state.windows[].list_errors[]",
+          "windows[].merge_path.detail": "state.windows[].merge_path.detail",
+          "windows[].merged_changes.why": "state.windows[].merged_changes.why",
+          "windows[].merged_changes.source": "state.windows[].merged_changes.source"
+        },
+        "parts/{hex64}.json": {
+          "notes[][1]": "parts[].notes[][1]",
+          "attempt_started_at_source": "parts[].attempt_started_at_source",
+          "archive.detail": "parts[].archive.detail",
+          "fallbacks[].error": "parts[].fallbacks[].error",
+          "unknown[][1]": "parts[kind=merge_path].unknown[][1]"
+        }
+      },
+      "whole_renderings": [
+        {
+          "member": "parts/{hex64}.json",
+          "field": "markdown",
+          "when": {
+            "kind": "merge_path"
+          },
+          "render_functions": ["run_merge_path", "reading"],
+          "status": "blocked_missing_artifact_inputs"
+        }
+      ],
+      "member_writers": [
+        {
+          "template": "parts/{hex64}.json",
+          "writer": "save_closed",
+          "expression": "os.path.join(out, 'parts', name)"
+        },
+        {
+          "template": "state.json",
+          "writer": "save_closed",
+          "expression": "os.path.join(out, 'state.json')"
+        },
+        {
+          "template": "manifest.json",
+          "writer": "save_closed",
+          "expression": "os.path.join(out, 'manifest.json')"
+        },
+        {
+          "template": "gh-cache/{sha1_hex40}.json",
+          "writer": "GitHub._file",
+          "expression": "os.path.join(self.cache_dir, hashlib.sha1(key.encode()).hexdigest() + '.json')"
+        },
+        {
+          "template": "logs/{job_id}.log.gz",
+          "writer": "GitHub.own_log",
+          "expression": "os.path.join(log_dir, f'{job_id}.log.gz')"
+        },
+        {
+          "template": "logs/{job_id}.err",
+          "writer": "GitHub.own_log",
+          "expression": "f[:-7] + '.err'"
+        }
+      ]
+    },
+    {
+      "template": "ci-reading-report",
+      "members": [
+        "index.json",
+        "windows/{hex64}/reading.md",
+        "windows/{hex64}/detail.json",
+        "windows/{hex64}/coverage.json",
+        "windows/{hex64}/execution-part.json",
+        "windows/{hex64}/own-requests.jsonl"
+      ],
+      "member_fields": {
+        "index.json": {
+          "why": "index.why",
+          "windows[].unread_reason": "index.windows[].unread_reason",
+          "recovery.unknown[].why": "recovery.unknown[].why",
+          "recovery.not_run[].why": "recovery.not_run[].why",
+          "recovery.coverage.source": "recovery.coverage.source",
+          "waits[].cause": "waits[].cause",
+          "waits[].label": "waits[].label"
+        },
+        "windows/{hex64}/own-requests.jsonl": {
+          "label": "own_requests[].label"
+        },
+        "windows/{hex64}/detail.json": {
+          "jobs[].reasons[]": "detail.jobs[].reasons[]",
+          "merged_changes.why": "detail.merged_changes.why",
+          "merged_changes.source": "detail.merged_changes.source"
+        },
+        "windows/{hex64}/coverage.json": {
+          "unknown[]": "coverage.unknown[]",
+          "scope": "coverage.scope"
+        }
+      },
+      "whole_renderings": [
+        {
+          "member": "windows/{hex64}/reading.md",
+          "field": null,
+          "render_functions": ["render_window", "api_render"],
+          "status": "blocked_missing_artifact_inputs"
+        }
+      ],
+      "member_writers": [
+        {
+          "template": "index.json",
+          "writer": "actions_report",
+          "expression": "os.path.join(report_dir, 'index.json')"
+        },
+        {
+          "template": "windows/{hex64}/reading.md",
+          "writer": "actions_report",
+          "expression": "os.path.join(d, 'reading.md')"
+        },
+        {
+          "template": "windows/{hex64}/detail.json",
+          "writer": "actions_report",
+          "expression": "os.path.join(d, 'detail.json')"
+        },
+        {
+          "template": "windows/{hex64}/coverage.json",
+          "writer": "actions_report",
+          "expression": "os.path.join(d, 'coverage.json')"
+        },
+        {
+          "template": "windows/{hex64}/execution-part.json",
+          "writer": "actions_report",
+          "expression": "os.path.join(d, 'execution-part.json')"
+        },
+        {
+          "template": "windows/{hex64}/own-requests.jsonl",
+          "writer": "actions_report",
+          "expression": "os.path.join(d, 'own-requests.jsonl')"
+        }
+      ]
+    },
+    {
+      "template": "reading-run-report",
+      "members": [
+        "reading-run-report.json",
+        "api-replay/traces.json",
+        "api-replay/bindings.json",
+        "api-replay/reference.jsonl"
+      ],
+      "member_fields": {
+        "api-replay/bindings.json": {
+          "jobs[].coverage": "bindings.jobs[].coverage",
+          "jobs[].timing.reasons[]": "bindings.jobs[].timing.reasons[]"
+        },
+        "api-replay/reference.jsonl": {
+          "scope.inventory_capture": "reference.scope.inventory_capture"
+        }
+      },
+      "whole_renderings": [],
+      "member_writers": [
+        {
+          "template": "reading-run-report.json",
+          "writer": "module",
+          "expression": "RUN_REPORT = 'reading-run-report.json'"
+        },
+        {
+          "template": "api-replay/traces.json",
+          "writer": "module",
+          "expression": "('api-replay/traces.json', 'api-replay/bindings.json', 'api-replay/reference.jsonl')"
+        },
+        {
+          "template": "api-replay/bindings.json",
+          "writer": "module",
+          "expression": "('api-replay/traces.json', 'api-replay/bindings.json', 'api-replay/reference.jsonl')"
+        },
+        {
+          "template": "api-replay/reference.jsonl",
+          "writer": "module",
+          "expression": "('api-replay/traces.json', 'api-replay/bindings.json', 'api-replay/reference.jsonl')"
+        }
+      ]
+    }
+  ],
+  "pending_owner_fields": []
+}

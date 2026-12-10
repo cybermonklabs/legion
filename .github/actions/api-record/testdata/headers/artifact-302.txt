@@ -1,0 +1,34 @@
+# GitHub's answer headers to an artifact archive read: 302 to blob storage, on the core budget.
+# Captured on 2026-12-07 at 07:34:12Z (its Date header) from a Legion issue pod, by
+#   curl -sS -D - -o /dev/null --max-redirs 0 \
+#     https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16039820224/zip
+# with the token's header, run under `agent-secrets GITHUB_READ --target cybermonklabs/legion`,
+# whose proxy carried the request. Three things of the capture are left out: the proxy's own
+# `HTTP/1.1 200 Connection established` block that came first, the two header lines the proxy
+# added to GitHub's block (`Cipher-Proxy-Forwarded` and `X-Broker-Answer-Id`), which no runner
+# sees, and the Location value, a signed blob URL, replaced by the placeholder below. curl printed
+# every line with CRLF; every line here ends in LF. No line holds a credential.
+# test/recorder.test.cjs reads it: the response row's status and five x-ratelimit-* fields.
+HTTP/1.1 302 Found
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+Content-Length: 0
+Content-Security-Policy: default-src 'none'
+Content-Type: text/html;charset=utf-8
+Date: Mon, 07 Dec 2026 07:34:12 GMT
+Location: <removed: a signed blob URL>
+Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+Server: github.com
+Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+Vary: Accept-Encoding, Accept, X-Requested-With
+X-Content-Type-Options: nosniff
+X-Frame-Options: deny
+X-Github-Api-Version-Selected: 2022-11-28
+X-Github-Edge-Region: westus2
+X-Github-Request-Id: 7E03:25F4B8:FE2BDB:19CBBDC:6B166172
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 14080
+X-Ratelimit-Reset: 1796631789
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 920
+X-Xss-Protection: 0

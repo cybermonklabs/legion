@@ -11,9 +11,10 @@
 # release_publish stays in its concurrency group; a job condition downstream of a skippable job
 # calls `always()` and tests the result of every job whose outputs it reads; and a job of the
 # workflow_run promoter checks out nothing and admits only another branch's run of this repository
-# from a dispatch. The check is a tripwire over named patterns (the commands,
-# actions and paths its lists hold), not a proof that no other code runs, and these cases exercise
-# those patterns, on each side of each line.
+# from a dispatch, which the repository's own image-candidate.yaml passes as it stands, with no
+# action the credentialed list did not hold before its inline reads. The check is a tripwire over
+# named patterns (the commands, actions and paths its lists hold), not a proof that no other code
+# runs, and these cases exercise those patterns, on each side of each line.
 #
 # Each case builds a miniature repository under a temporary directory, with the real script and
 # the shell_commands.py and workflow_conditions.py modules it imports symlinked into it and the five
@@ -410,7 +411,7 @@ jobs:
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
-      - uses: actions/attest-build-provenance@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d
         with:
           subject-path: assets/*.tar.gz
       - name: Create GitHub release
@@ -546,6 +547,105 @@ run_check "$root"
 check "a render job holding contents: write: exits 1" "$(is "$status" 1)"
 check "names the job and the scope at its permissions" \
   "$(contains "$out" "^::error::$BACKFILL:$(line_of "$root/$BACKFILL" '^    permissions:$'): job 'render' runs dependency code (step .*), but holds 'contents: write'")"
+
+echo "case: a credentialed job records only through the checkout's release-push.sh"
+root=$(fixture release-recorder)
+add_publish_step "$root" $'      - name: Open API recorder\n        env:\n          GH_TOKEN: ${{ github.token }}\n          API_RECORD_MATRIX: ${{ toJSON(matrix) }}\n          API_RECORD_JOB_WORKFLOW: .github/workflows/release.yaml\n        run: \'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open\'\n      - name: Close API recorder\n        if: ${{ always() }}\n        run: \'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close\'\n'
+run_check "$root"
+check "the approved shell entrypoints pass without a new exemption" "$(is "$status" 0)"
+add_publish_step "$root" $'      - uses: ./.github/actions/api-record\n'
+run_check "$root"
+check "a local recorder action beside the same credential remains refused" "$(is "$status" 1)"
+check "the refusal names the action" "$(contains "$out" "uses './.github/actions/api-record'")"
+root=$(fixture release-recorder-node)
+add_publish_step "$root" $'      - name: Open API recorder\n        run: node .github/actions/api-record/main.cjs\n'
+run_check "$root"
+check "a direct node command remains refused" "$(is "$status" 1)"
+check "the refusal names node" "$(contains "$out" "step 'Open API recorder' runs 'node'")"
+
+echo "case: the provenance composite's pinned actions/attest step is credential-safe"
+root=$(fixture release-attest)
+add_publish_step "$root" $'      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d\n        env:\n          NODE_OPTIONS: "--max-http-header-size=32768 --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs"\n        with:\n          subject-path: archives/*\n          push-to-registry: false\n          create-storage-record: true\n          show-summary: true\n          github-token: ${{ github.token }}\n'
+run_check "$root"
+check "actions/attest passes the existing credential rules" "$(is "$status" 0)"
+
+echo "case: all seven direct attest calls preserve the pinned composite's effective inputs and recorder helpers"
+equivalence_status=0
+python3 - "$script_dir/../workflows" <<'PY' || equivalence_status=$?
+from pathlib import Path
+import sys
+import yaml
+
+root = Path(sys.argv[1])
+# The eleven inputs forwarded by the pinned provenance composite. Its seven unset string
+# inputs are empty, and its four declared defaults are the values below.
+defaults = dict.fromkeys(("subject-path", "subject-digest", "subject-name", "subject-checksums",
+                          "predicate-type", "predicate", "predicate-path"), "")
+defaults.update({"push-to-registry": False, "create-storage-record": True,
+                 "show-summary": True, "github-token": "${{ github.token }}"})
+expected = {
+    ("ci-image-build.yaml", "attest"): {
+        "subject-name": "${{ needs.prepare.outputs.registry }}",
+        "subject-digest": "${{ needs.publish.outputs.digest }}"},
+    ("release-envoy-infra.yaml", "publish"): {
+        "subject-path": "${{ steps.assets.outputs.subjects }}"},
+    ("release-envoy-listener.yaml", "attest"): {
+        "subject-name": "${{ needs.targets.outputs.envoy_image }}",
+        "subject-digest": "${{ needs.image_index.outputs.digest }}"},
+    ("release-envoy-listener.yaml", "merge_window_attest"): {
+        "subject-name": "${{ needs.targets.outputs.envoy_image }}-merge-window",
+        "subject-digest": "${{ needs.merge_window_index.outputs.digest }}"},
+    ("release-envoy-listener.yaml", "release_publish"): {
+        "subject-path": "${{ steps.assets.outputs.subjects }}"},
+    ("release.yaml", "publish"): {
+        "subject-path": "${{ steps.legion_assets.outputs.subjects }}"},
+    ("worker-image.yaml", "attest"): {
+        "subject-name": "${{ inputs.image || needs.build.outputs.image }}",
+        "subject-digest": "${{ inputs.attest_digest || needs.build.outputs.digest }}"},
+}
+conditions = {
+    ("release.yaml", "publish"): "${{ !cancelled() && steps.legion_tag.outcome == 'success' }}",
+    ("release-envoy-listener.yaml", "release_publish"): "steps.confirm.outputs.release == 'true'",
+}
+pin = "actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d"
+preload = "--max-http-header-size=32768 --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs"
+opening = '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open'
+closing = '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close'
+seen = set()
+for filename in sorted({key[0] for key in expected}):
+    document = yaml.safe_load((root / filename).read_text())
+    for job_name, job in document["jobs"].items():
+        steps = job.get("steps", [])
+        for step in steps:
+            uses = str(step.get("uses", ""))
+            assert not uses.startswith("actions/attest-build-provenance@"), (filename, job_name, "old composite")
+            if not uses.startswith("actions/attest@"):
+                continue
+            key = (filename, job_name)
+            assert key in expected and key not in seen, key
+            seen.add(key)
+            assert uses == pin, (key, "inner SHA")
+            inputs = step.get("with", {})
+            assert set(inputs) <= set(defaults), (key, "extra input")
+            assert {**defaults, **inputs} == {**defaults, **expected[key]}, (key, "effective inputs")
+            assert step.get("env", {}).get("NODE_OPTIONS") == preload, (key, "header option and preload")
+            assert step.get("if") == conditions.get(key), (key, "step condition")
+            # The same inner executable supplies bundle-path, attestation-id, attestation-url
+            # and storage-record-ids. Keep the outer id where their callers can address it.
+            assert step.get("id") == ("legion_attest" if key == ("release.yaml", "publish") else None), (key, "output identity")
+            checkouts = [i for i, item in enumerate(steps) if str(item.get("uses", "")).startswith("actions/checkout@")]
+            opens = [i for i, item in enumerate(steps) if item.get("run") == opening]
+            closes = [i for i, item in enumerate(steps) if item.get("run") == closing]
+            assert checkouts and opens == [checkouts[0] + 1] and opens[0] < steps.index(step), (key, "open helper")
+            assert closes == [len(steps) - 1] and steps[-1].get("if") == "${{ always() }}", (key, "close helper")
+            env = steps[opens[0]].get("env", {})
+            assert env.get("GH_TOKEN") == "${{ github.token }}", (key, "credential expression")
+            assert env.get("API_RECORD_MATRIX") == "${{ toJSON(matrix) }}", (key, "matrix")
+            assert env.get("API_RECORD_JOB_WORKFLOW") == ".github/workflows/" + filename, (key, "workflow identity")
+            print(f"{filename}#{job_name}: eleven inputs, output identity, condition, preload and helper pair match")
+assert seen == set(expected), ("missing callers", set(expected) - seen)
+PY
+check "all seven actual direct calls match the source-equivalence fixture" "$(is "$equivalence_status" 0)"
 
 echo "case: the notes names job runs bun beside the term list"
 root=$(fixture names-job-bun)
@@ -1094,6 +1194,16 @@ mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{\n'
 mutate "$root/$CANDIDATE" "$candidate_events" $'      \'${{\' != \'\' &&\n'"${candidate_events%$'\n'}"$' }}\n'
 run_check "$root"
 check "exits 0: inside the one expression, the quoted \${{ is literal text" "$(is "$status" 0)"
+
+echo "case: the listener as changed passes rules 1, 3 and 9 with no CREDENTIALED_USES entry added for it"
+# The repository's own image-candidate.yaml in place of the promoter above: its inline step makes
+# the job's GitHub requests with gh, curl and jq, which hold no dependency code, and it keeps no
+# checkout and its if: terms.
+root=$(fixture candidate-as-changed)
+cp "$script_dir/../workflows/image-candidate.yaml" "$root/$CANDIDATE"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "reports no problem" "$(is "$(grep -c '^::error::' <<<"$out" || true)" 0)"
 
 envoy_if=$'    if: always() && needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 legion_if=$'    if: always() && needs.pi_legion_build.result == \'success\' && needs.pi_legion_build.outputs.skip != \'true\' && (needs.pi_envoy_publish.result == \'success\' || needs.pi_envoy_publish.result == \'skipped\')\n'

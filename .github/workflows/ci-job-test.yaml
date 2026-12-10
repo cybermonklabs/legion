@@ -21,9 +21,10 @@ name: CI job test
 # its build-input list, the changelog fold, the guides' layout, and the lint and typecheck of the
 # script directories that are no workspace. Those are build, lint and typecheck checks, which run
 # on a pull request whatever their time. test runs the tests: the `*.test.sh` harness of each
-# script under .github/scripts (and of scripts/daemon-contract-order.sh and scripts/red-at-base.sh),
-# the Bun suites of scripts/ and the live proofs' libraries. Its `test` output is held back on a
-# pull request without the label lane:test, so it runs in the merge queue
+# script under .github/scripts (and of scripts/daemon-contract-order.sh, scripts/red-at-base.sh and
+# tools/ci-reading/ci-reading.py), the Bun suites of scripts/, the Python unittest modules of
+# scripts/search-measure and tools/ci-reading, and the live proofs' libraries. Its `test` output is
+# held back on a pull request without the label lane:test, so it runs in the merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
 # The daemon's Go tests, which the test job used to carry, are
@@ -75,11 +76,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - &api-record
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-job-test.yaml
+          github-token: ${{ github.token }}
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - uses: ./.github/actions/install-changie
+
+      - name: Set up Node24 for the API recorder and independent traces
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          token: ''
 
       # These three harnesses run on the step's shell before the pool starts any other work.
       # The first reads Runner.Worker among its parents; the first two judge real-clock waits.
@@ -89,17 +102,29 @@ jobs:
         run: .github/scripts/dispatch-browser-run-reads.test.sh
       - name: Test the harness pool
         run: .github/scripts/harness-pool.test.sh
+      - name: Test the independent HTTP API trace (a stand-in GitHub)
+        run: bash .github/scripts/api-trace-tap.test.sh
+      - name: Test the independent Node API trace
+        run: node --test .github/scripts/api-trace-preload.test.cjs
 
       # Every surviving native harness keeps its command and runs on every admitted call.
       # The pool's final wait is the verdict, not the queueing step.
       - name: Test release scripts
         run: .github/scripts/harness-pool.sh start .github/scripts/release-push.test.sh .github/scripts/release-push.test.sh
+      - name: Test gh request recording through the unix socket
+        run: .github/scripts/harness-pool.sh start .github/scripts/api-record-gh.test.sh .github/scripts/api-record-gh.test.sh
+      - name: Test curl request recording through the unix socket
+        run: .github/scripts/harness-pool.sh start .github/scripts/api-record-curl.test.sh .github/scripts/api-record-curl.test.sh
+      - name: Test the native jj recorder routes
+        run: .github/scripts/harness-pool.sh start .github/actions/install-jj/install-jj.test.sh .github/actions/install-jj/install-jj.test.sh
       - name: Test the release version bump
         run: .github/scripts/harness-pool.sh start .github/scripts/release-bump.test.sh .github/scripts/release-bump.test.sh
       - name: Test the harness case time reader
         run: .github/scripts/harness-pool.sh start .github/scripts/harness_case_times.test.sh .github/scripts/harness_case_times.test.sh
       - name: Test the Go CPU record's reader
         run: .github/scripts/harness-pool.sh start .github/scripts/go_cpu_record.test.sh .github/scripts/go_cpu_record.test.sh
+      - name: Test the CI reading's reader
+        run: .github/scripts/harness-pool.sh start tools/ci-reading/ci-reading.test.sh tools/ci-reading/ci-reading.test.sh
       - name: Test third-party notices
         run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
       - name: Test the semantic line-break checker
@@ -164,6 +189,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/check-daemon-api-contract.test.sh .github/scripts/check-daemon-api-contract.test.sh
       - name: Test the release credential check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-release-credentials.test.sh .github/scripts/check-release-credentials.test.sh
+      - name: Test the image candidate's inline archive reads (a stand-in GitHub)
+        run: .github/scripts/harness-pool.sh start .github/scripts/image-candidate-listener.test.sh .github/scripts/image-candidate-listener.test.sh
       - name: Test the private-names sweep
         run: .github/scripts/harness-pool.sh start .github/scripts/private-names-sweep.test.sh .github/scripts/private-names-sweep.test.sh
       - name: Test the repository path derivation
@@ -234,6 +261,9 @@ jobs:
       - name: Test the search-measure helpers
         run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test quality_candidates_test dispatch_read_test
         working-directory: scripts/search-measure
+      - name: Test the CI reading's reader inventory
+        run: python3 -m unittest -v test_reader_inventory
+        working-directory: tools/ci-reading
 
       # Native fixture builds and the live-proof library's held-port test use this Go toolchain.
       - id: setup-go
@@ -346,6 +376,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *api-record
 
       # The fragment fold renders this checkout's own fragments with changie.
       - uses: ./.github/actions/install-changie

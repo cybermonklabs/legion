@@ -19,6 +19,7 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
+        "//.github/actions/api-record:all_files",
         "//.github/actions/architecture-check:all_files",
         "//.github/actions/bazel-test:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",

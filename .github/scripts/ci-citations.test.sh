@@ -36,6 +36,8 @@
 #   the arm's usage line or the root's file name in another string, still holds;
 # - each spelling of a line number beside a path word is refused, and so is a token whose name
 #   is a line number;
+# - a YAML run-step selector's positive occurrence number is no source line, but a numeric
+#   citation to the same script, beside the selector included, is still refused;
 # - a backticked text that is no token, right after a path word (a possessive, a parenthesis or
 #   a line break between them included), is refused with the message that names the token to
 #   write, and so is a backticked text before in and a path; one further on in the sentence is
@@ -651,6 +653,39 @@ done
 check "names the path a file name resolves to" \
   "$(refused 39 "cites ${bt}.github/docker/browser.Dockerfile${bt} by a line number; write it as $(tok .github/docker/browser.Dockerfile Name)")"
 check "and every kind of path word" "$(is "$(grep -c "notes.md${c}39: " <<<"$out")" 3)"
+
+echo "case: a run-step selector counts command occurrences, not source lines"
+root=$(fixture run-selectors)
+script=packages/app/run.sh
+notes "$root" <<EOF
+step: 'run:$script${h}1'
+step: "run:$script${h}12"
+step: run:$script${h}2
+- {step: 'run:$script${h}3', evidence: "$(tok "$script" held_after_hash)"}
+EOF
+track "$root"
+run_check "$root"
+check "accepts quoted, plain and inline machine selectors" "$(is "$status" 0)"
+cat >> "$root/.github/ci-notes/notes.md" <<EOF
+$script${h}4
+$script${c}4
+$script line 4
+$(tok "$script" 4)
+- {step: 'run:$script${h}1', evidence: '$script${h}4'}
+step: 'run:$script${h}0'
+step: 'run:$script${h}01'
+step: 'run:$script${h}1 trailing prose'
+other: 'run:$script${h}1'
+EOF
+run_check "$root"
+check "still fails on actual citations and non-selectors" "$(is "$status" 1)"
+for line in 1 2 3 4; do
+  check "keeps selector $line accepted" "$(clean "$line")"
+done
+for line in 5 6 7 8 9 10 11 12 13; do
+  check "refuses the numeric citation or non-selector at $line" \
+    "$(refused "$line" 'by a line number; write it as')"
+done
 
 echo "case: a backticked text that is no token, right beside a path word, is refused"
 root=$(fixture nontoken)

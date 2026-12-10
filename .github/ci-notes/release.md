@@ -25,11 +25,10 @@ claude_envoy_names), between it and publish, checks what that build hands publis
 names with the deployment's term list, which no build job holds: the changelog entries publish
 writes into the release's body, and claude_envoy_names the plugin's packed build too. A names
 job runs no dependency code, and publish runs a package's release only when its names job
-succeeded. The publish job holds the credentials and runs no dependency code: only
-release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed tarball) and the
-pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest-build-provenance), with no cache restored (`cache-mode: none`) and the deploy key in the env
-of the steps that push. release-push.sh handed checks what each build job handed over before
-anything acts on it.
+succeeded.
+The publish job holds the credentials and runs no dependency code: only release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed tarball) and the pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest), with no cache restored (`cache-mode: none`) and the deploy key in the env of the steps that push.
+Through release-push.sh it also runs the checkout's stdlib-only API recorder and independent trace with the nearest `Runner.Worker`'s `externals/node24/bin/node`, never Node from `PATH`.
+release-push.sh handed checks what each build job handed over before anything acts on it.
 
 So a release waits for a runner six times: for the ref job, which decides whether the run is on
 main; for the four build jobs together; for their names
@@ -349,13 +348,11 @@ The Environment and its branch policy are repository settings.
 
 ## What the publish job runs, and why one job publishes all four packages
 
-Publishes what the four build jobs made, in one job for all four packages, so their release
-waits for a runner once: pi-envoy, pi-legion, claude-envoy, then legion, which links the two
-Oh My Pi plugins and so goes only once both are on npm. It runs no bun, no node, no Go,
-nothing a build job made and no scripts/
-program, only release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed
-tarball) and the pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest-build-provenance), so the scopes and the deploy key it holds never meet the
-code the build jobs ran. release-push.sh itself also runs curl, tar and one binary of its own:
+Publishes what the four build jobs made, in one job for all four packages, so their release waits for a runner once: pi-envoy, pi-legion, claude-envoy, then legion, which links the two Oh My Pi plugins and so goes only once both are on npm.
+It runs no bun, no Go, nothing a build job made and no scripts/ program, only release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed tarball) and the pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest).
+The only additional Node code it runs is the checkout's stdlib-only API recorder and independent trace through release-push.sh, using the nearest `Runner.Worker`'s `externals/node24/bin/node`, never Node from `PATH`.
+The scopes and the deploy key it holds therefore never meet the code the build jobs ran.
+release-push.sh itself also runs curl, tar and one binary of its own:
 the gitleaks release it fetches and holds to a pinned sha256, which runs this repository's
 private-name rules (.github/private-names.toml, from this checkout)
 over every write this job's steps make to a public repository and refuses the write when they match. That
@@ -585,3 +582,101 @@ the job unless the tag names exactly the digest the release note and the attesta
 The release's body gets one "## Worker image" section, naming the digest the version tag
 points at now. release-section replaces a section that heading already holds, which is what
 a whole-run rerun of this image needs, and says there why the write is a replace.
+
+## How release jobs record GitHub API requests
+
+The credentialed `publish` and `worker_image_release` jobs open the log-mode recorder immediately
+after checkout through `"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open`.
+The opener walks to the nearest `Runner.Worker` and uses its `externals/node24/bin/node`, never
+a runtime from `PATH`. It hashes the step's `GH_TOKEN` once through the recorder's main entrypoint;
+only the SHA-256 comparison value is stored. `API_RECORD_MATRIX` and `API_RECORD_JOB_WORKFLOW`
+identify the job. An unavailable runner runtime gives one warning, writes nothing and leaves
+the job's request count UNKNOWN.
+
+The final step always calls `api-record-close`. It uses the linked runner runtime to run
+`post.cjs`, which prints observations not already sent through the step's output pipe and the
+contract close. It then prints the independent gh trace, each line prefixed `api-trace: `.
+The recorder's counts and close never come from that trace.
+The opener sets `API_RECORD_TRACE=1`, so the shared action's main part writes both recorder-local
+markers: `trace-on` enables the gh tap and `trace-post` gives post ownership of printing the root
+`$RUNNER_TEMP/api-trace.tsv` file. Release close therefore prints it only through post.
+An action step can request this same lifecycle with `API_RECORD_TRACE: '1'`.
+Jobs with a dedicated final trace-printing step keep post ownership off; writing only `trace-on`
+after opening enables the tap without printing that job's trace twice.
+
+The opener creates `$RUNNER_TEMP/api-record/trace-on`. For each recorded gh command,
+`recorder.cjs` first binds its forwarder, then starts the independent `api-trace-tap.cjs` child
+with the running recorder's executable. The tap's bound socket is its readiness signal; no
+fixed sleep starts the client. gh connects to the tap, which relays every request through the
+same recorder forwarder. The command drains the forwarder, stops and flushes the tap, waits for
+its exit and removes its private sockets before returning gh's unchanged status. Only the tap
+child receives `API_TRACE_ECHO`; its `NODE_OPTIONS` is cleared to keep the two parsers independent.
+If the tap cannot start, gh still uses the recorder forwarder, and an
+`independent_trace_start_failed` collection error explicitly marks the missing independent evidence.
+An abnormal tap shutdown is `independent_trace_stop_failed`, not a successful trace claim.
+
+Each provenance step calls `actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d`, the exact
+JavaScript action in the former pinned composite. Its subject inputs, default token, false
+registry push, true storage-record setting and true summary setting are unchanged.
+Its step-local `NODE_OPTIONS` retains `--max-http-header-size=32768` and adds the checkout's
+recorder preload. No credential gate, permission, cache rule or deploy-key placement changes.
+All seven direct calls open the recorder through `release-push.sh api-record-open` and close through `api-record-close` under `always()`.
+This includes `.github/workflows/ci-image-build.yaml#attest`, the worker-image attest job, both standalone listener attest jobs, listener release_publish, infrastructure publish and this workflow's archive attestation.
+Their sparse checkouts include the complete recorder action and the trusted helpers, not candidate code.
+The direct action supplies the same bundle-path, attestation-id, attestation-url and storage-record-ids output names; existing outer step ids and conditions are unchanged.
+The release-credential harness checks all seven calls, and check-action-pins.sh refuses an inner SHA other than the reviewed composite's exact child.
+
+## Packed manifests
+
+For pi_envoy_build's extension manifest:
+
+The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts
+(dev sessions) load the source without a build. The published tarball ships only the
+self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other
+omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job
+commits a version, so the committed manifest keeps whatever it last held.
+
+For pi_envoy_build's packed repository check:
+
+Read repository.url back out of the tarball the publish job will hand npm, not out of
+the working tree the step above wrote: npm refuses a publish with provenance whose url
+is not the publishing repository's, so this is the check that catches a regression at
+the moment it would refuse the publish, here in the build job rather than in the job
+holding the credentials.
+
+For pi_legion_build's version step:
+
+The committed manifest declares no contract number: the pack writes the one of this tree
+(scripts/daemon-contract.sh), which the prepack's bundle inlines with the rest of the
+manifest, as it writes the version.
+
+For pi_legion_build's repository rewrite:
+
+As in pi_envoy_build, and for the reason .github/scripts/release-pi-envoy-manifest-repository.sh
+gives: npm refuses a publish with
+provenance whose repository.url is not the publishing repository's, case for case, and
+the publish job packs nothing of its own. The committed manifest keeps today's
+repository; this writes whichever one the job runs in, and this job's tree is
+discarded.
+
+## Publish handover
+
+For publish's first checkout:
+
+For release-push.sh and the tags, with every tag (legion's existing-tag check reads them).
+No credential is left in the checkout: the deploy key reaches the push steps alone.
+
+For publish's first artifact download:
+
+Each artifact goes under the runner's temporary directory, outside the checkout, so no
+package's reset of the checkout removes it and no git command sees it.
+
+For publish's pi-envoy notes download:
+
+The entries pi_envoy_build rendered from this release's fragments, under the runner's
+temporary directory as the tarball is, outside the checkout.
+
+For claude_envoy_build's extract step:
+
+What it writes: release-push.sh extract-built. The package tracks neither directory, so
+this is what puts the checked build where `bun pm pack` finds it.

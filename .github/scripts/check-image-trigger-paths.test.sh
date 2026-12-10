@@ -138,6 +138,17 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it checked" "$(contains "$out" 'docker/Dockerfile: checked 5 inputs (7 files) against .github/workflows/image.yaml on.push.paths')"
 
+echo "case: actions/attest signs an existing image and builds none"
+root=$(fixture attest)
+cat >> "$root/.github/workflows/image.yaml" <<'YAML'
+      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d
+        with:
+          subject-name: ghcr.io/example/image
+          subject-digest: sha256:0123456789abcdef
+YAML
+run_check "$root"
+check "actions/attest is on the non-building list" "$(is "$status" 0)"
+
 echo "case: a file the .dockerignore drops needs no filter, and one it keeps does"
 root=$(fixture dockerignore-applied)
 sed -i 's|      - "packages/app/\*\*"|      - "packages/app/package.json"\n      - "packages/app/src/**"|' \
@@ -1517,6 +1528,44 @@ open(path, "w").write(text.replace(
 PYEOF
 run_check "$root"
 check "an action known to build nothing passes" "$(is "$status" 0)"
+
+echo "case: the repository's Node API recorder builds no image and retains its post callback"
+root=$(fixture uses-api-recorder)
+mkdir -p "$root/.github/actions/api-record"
+cp "$script_dir/../actions/api-record/action.yml" "$root/.github/actions/api-record/action.yml"
+python3 - "$root/.github/workflows/image.yaml" <<'PYEOF'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+open(path, "w").write(text.replace(
+    "      - uses: docker/build-push-action@v6\n",
+    "      - uses: ./.github/actions/api-record\n      - uses: docker/build-push-action@v6\n",
+))
+PYEOF
+run_check "$root"
+check "the exact normal recorder path is admitted" "$(is "$status" 0)"
+check "the image build is still read" "$(contains "$out" '(1 image build(s))')"
+
+echo "case: the trusted-main Node recorder has its own exact non-building classification"
+root=$(fixture uses-trusted-api-recorder)
+mkdir -p "$root/.github/actions/api-record"
+cp "$script_dir/../actions/api-record/action.yml" "$root/.github/actions/api-record/action.yml"
+cat >> "$root/.github/workflows/image.yaml" <<'YAML'
+      - uses: actions/checkout@v5
+        with:
+          path: trusted
+      - uses: ./trusted/.github/actions/api-record
+YAML
+run_check "$root"
+check "the exact trusted-main recorder path is admitted" "$(is "$status" 0)"
+check "only the original image inputs are checked" "$(contains "$out" 'docker/Dockerfile: checked 5 inputs (7 files)')"
+
+sed -i 's|path: trusted|path: candidate|; s|./trusted/.github/actions/api-record|./candidate/.github/actions/api-record|' \
+  "$root/.github/workflows/image.yaml"
+run_check "$root"
+check "a recorder under another checkout is not on the non-building list" "$(is "$status" 1)"
+check "the paired control is refused as an opaque Node action" \
+  "$(contains "$out" 'uses ./candidate/.github/actions/api-record, a local `using: node24`')"
 
 # The cache's restore and save halves are separate actions, so the list names each one.
 root=$(fixture uses-cache-halves)

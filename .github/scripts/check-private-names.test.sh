@@ -788,6 +788,22 @@ check "two lists with a second page each fail on both pages' items" \
   "$(is "$(contains "$out" 'comment:5101:1: names the company')$(contains "$out" 'review:6101:1: names the private')" truetrue)"
 check "read in one second round for both" "$(is "$(grep -c '^graphql PrText ' "$work/calls")" 2)"
 
+echo "case: both PrText and ThreadComments ask for cost and their records hold graphql_cost"
+clean_pr
+jq -nc --argjson author "$app" '[[range(1; 102) | {id: (7000 + .), body: "fine"} + $author]]' \
+  > "$work/review-comments.1"
+export API_RECORD_GRAPHQL_TEST_DIR="$work/graphql-cost"
+export API_RECORD_GRAPHQL_TEST_HELPER="$script_dir/../actions/api-record/test/record-graphql.cjs"
+run_pr_text
+unset API_RECORD_GRAPHQL_TEST_DIR API_RECORD_GRAPHQL_TEST_HELPER
+check "the clean pull request passes" "$(is "$status" 0)"
+check "it sent PrText and ThreadComments" \
+  "$(is "$(jq -r '.operation' "$work/queries" | uniq | paste -sd' ')" 'PrText ThreadComments')"
+check "every sent query asks for cost" \
+  "$(is "$(jq '.query | test("rateLimit *[{] *cost *[}]")' "$work/queries" | sort -u)" true)"
+check "every GraphQL response record holds its observed cost" \
+  "$(is "$(jq -s '[.[] | select(.kind == "response") | .graphql_cost] | length > 1 and all(. == "1")' "$work/graphql-cost/api-record/journal.jsonl")" true)"
+
 echo "case: a list GitHub's GraphQL API answers short of its total is refused by name"
 clean_pr
 jq -nc --argjson author "$app" '[range(1; 101) | {id: (1000 + .), body: "fine"} + $author]' > "$work/comments.1"

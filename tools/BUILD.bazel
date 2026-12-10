@@ -75,6 +75,7 @@ filegroup(
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/s3record:all_files",
         "//tools/ci-reading:all_files",
+        "//tools/internal/apirecord:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",

@@ -13,12 +13,13 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # ci-bazel-jobs.test.sh, which asks Bazel about the tree it runs in.
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
-# 10 and 12 to 19 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
+# 10, 12 to 19 and 20 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
 # ci_ok_classes.py with the jq program it runs, which rule 16 imports when the tree holds a
-# router), the modules they read, and rule 7's command line (postgres-service-settings.sh). Every
-# target that runs the check names this one list, so a module the check imports later is declared
-# for all of them at once.
+# router, and api_caller_steps.py with the shell lexer shell_commands.py), the modules they read,
+# and rule 7's command line (postgres-service-settings.sh). Every target that runs the check names
+# this one list, so a module the check imports later is declared for all of them at once.
 _WORKFLOW_CHECK_MODULES = [
+    "api_caller_steps.py",
     "bun_test_record.py",
     "bun_test_steps.py",
     "ci-ok-classes.jq",
@@ -27,6 +28,7 @@ _WORKFLOW_CHECK_MODULES = [
     "ci_workflow_rules.py",
     "postgres-service-settings.sh",
     "postgres_service_steps.py",
+    "shell_commands.py",
     "workflow_paths.py",
     "//:github_workflows",
     "//bazel:cache-fill.sh",
@@ -46,10 +48,60 @@ harness_test(
         "gh-read.sh",
         "gh-read-stand-in.py",
         "test-lib.sh",
+        "//.github/actions/api-record:all_files",
     ],
     tags = [
         "exclusive",
         "no-sandbox",
+    ],
+)
+
+# Job test: the independent HTTP API trace, real curl (and, on a runner, the runner's gh) through
+# api-trace-tap.cjs to a stand-in GitHub.
+harness_test(
+    name = "api_trace_tap_test",
+    src = "api-trace-tap.test.sh",
+    data = [
+        "api-trace-tap.cjs",
+        "gh-read-stand-in.py",
+    ],
+)
+
+# Job test: gh request recording through the recorder's unix-socket forwarder: the recorder's
+# node tests, then the real gh on PATH against a stand-in GitHub, through gh-read.sh and bin/gh.
+harness_test(
+    name = "api_record_gh_test",
+    src = "api-record-gh.test.sh",
+    data = [
+        "api-trace-tap.cjs",
+        "ci-fault-proxy.py",
+        "gh-read.sh",
+        "gh-read-stand-in.py",
+        "test-lib.sh",
+        "//.github/actions/api-record:all_files",
+    ],
+)
+
+# Job test: curl request recording through gh_read_curl and the recorder's forwarder, the curl
+# cases of the recorder's forward test.
+harness_test(
+    name = "api_record_curl_test",
+    src = "api-record-curl.test.sh",
+    data = [
+        "gh-read.sh",
+        "//.github/actions/api-record:all_files",
+    ],
+)
+
+# Job test: the image candidate's inline archive reads, the listener's own step text against a
+# stand-in GitHub, its records held to the recorder's canonical fixtures.
+harness_test(
+    name = "image_candidate_listener_test",
+    src = "image-candidate-listener.test.sh",
+    data = [
+        "test-lib.sh",
+        "//:.github/workflows/image-candidate.yaml",
+        "//.github/actions/api-record:all_files",
     ],
 )
 
@@ -73,12 +125,14 @@ harness_test(
 
 # Job test: the release scripts. The fold-notes cases run the changie that the job's
 # install-changie step puts on PATH (and print SKIP without one), so the action and the pin it
-# installs from are inputs too.
+# installs from are inputs too; the recorder cases open and close the API recorder through
+# release-push.sh, which runs the recorder action and its independent tap.
 harness_test(
     name = "release_push_test",
     timeout = "long",
     src = "release-push.test.sh",
     data = [
+        "api-trace-tap.cjs",
         "ci-tools.sh",
         "gh-read.sh",
         "go-release-notices.sh",
@@ -91,6 +145,7 @@ harness_test(
         "//:.github/private-names.toml",
         "//:.github/workflows/release.yaml",
         "//:.github/workflows/release-envoy-listener.yaml",
+        "//.github/actions/api-record:all_files",
         "//.github/actions/install-changie:all_files",
         "//packages/pi-legion:.changie.yaml",
     ],
@@ -225,6 +280,7 @@ harness_test(
         "check-image-trigger-paths.sh",
         "test-lib.sh",
         "workflow_paths.py",
+        "//.github/actions/api-record:all_files",
         "//bazel:bazel_patterns.py",
     ],
 )
@@ -312,14 +368,16 @@ harness_test(
     ],
 )
 
-# Job test: the tool fallback rig.
+# Job test: the tool fallback rig, the proxy's host:port boundary and the recorded forwarder.
 harness_test(
     name = "ci_tools_proof_test",
     src = "ci-tools-proof.test.sh",
     data = [
+        "ci-fault-proxy.py",
         "ci-tools.sh",
         "ci-tools-proof.sh",
         "test-lib.sh",
+        "//.github/actions/api-record:all_files",
     ],
 )
 
@@ -354,6 +412,7 @@ harness_test(
     src = "check-workflow-files.test.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
+        "release-push.sh",
         "test-lib.sh",
     ],
 )
@@ -399,6 +458,7 @@ harness_test(
         "merge-group-entries.sh",
         "pr-title-check.sh",
         "test-lib.sh",
+        "//.github/actions/api-record:all_files",
     ],
 )
 
@@ -545,6 +605,12 @@ harness_test(
         "shell_commands.py",
         "test-lib.sh",
         "workflow_conditions.py",
+        "//:.github/workflows/ci-image-build.yaml",
+        "//:.github/workflows/image-candidate.yaml",
+        "//:.github/workflows/release-envoy-infra.yaml",
+        "//:.github/workflows/release-envoy-listener.yaml",
+        "//:.github/workflows/release.yaml",
+        "//:.github/workflows/worker-image.yaml",
     ],
 )
 
@@ -671,6 +737,7 @@ harness_test(
         "gh-read.sh",
         "merge-group-entries.sh",
         "test-lib.sh",
+        "//.github/actions/api-record:all_files",
     ],
 )
 
@@ -687,6 +754,7 @@ harness_test(
         "merge-group-entries.sh",
         "priority-conflicts.sh",
         "test-lib.sh",
+        "//.github/actions/api-record:all_files",
     ],
 )
 
@@ -803,7 +871,9 @@ harness_test(
     src = "dispatch-browser-fetch-binaries.test.sh",
     data = [
         "dispatch-browser-fetch-artifact.sh",
+        "gh-read.sh",
         "test-lib.sh",
+        "//.github/actions/api-record:all_files",
     ],
 )
 
@@ -1122,14 +1192,19 @@ harness_test(
 # reads each spec file for rule 19 (m)'s program checks (ci_workflow_rules.py, program_checks),
 # and imports the modules beside it, each declared, so its copy of the runfiles holds every file
 # it reads; a workflow added later is in //:github_workflows' glob, an action in
-# //.github/actions:tree, a script in :all_files, and a spec file in //:dispatch_spec.
+# //.github/actions:tree, a script in :all_files, and a spec file in //:dispatch_spec. Rule 20
+# reads the API census and, for its shell reach, the hosted e2e proofs .github/e2e-scripts.json
+# lists (//scripts:e2e_proofs).
 harness_test(
     name = "check_workflow_files",
     src = "check-workflow-files.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         ":all_files",
+        "//:.github/api-callers.yaml",
+        "//:.github/e2e-scripts.json",
         "//:dispatch_spec",
         "//.github/actions:tree",
+        "//scripts:e2e_proofs",
     ],
 )
 
@@ -1224,6 +1299,9 @@ exports_files(
 # ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
 exports_files(
     [
+        # The test job's step runs it with node --test, on the step's shell.
+        "api-trace-preload.test.cjs",
+        "api-trace-tap.cjs",
         "build-envoy-command.sh",
         "bun_test_record.py",
         "bun_test_run.py",
@@ -1314,6 +1392,7 @@ exports_files(
     ["test-lib.sh"],
     visibility = [
         "//.github/actions/architecture-check:__pkg__",
+        "//.github/actions/install-jj:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
     ],

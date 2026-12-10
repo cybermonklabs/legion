@@ -10,6 +10,8 @@
 # hex characters — a tag, a branch, a short SHA, or an upper-case SHA all fail, so a pin cannot
 # half-drift back toward a moving ref. .github/dependabot.yml is what keeps a passing pin current;
 # this script only refuses a pin that has already drifted or was never made.
+# actions/attest must use the provenance composite's exact reviewed inner executable,
+# 508db95dd578ae2727ebd6217d5ba78e4fbda05d, not merely any full commit SHA.
 #
 # One call is admitted at a ref that is no commit SHA: in .github/workflows/ci-results-push.yaml, a
 # job's `uses:` of exactly cybermonklabs/legion/.github/workflows/ci-results.yaml@main. Dispatch
@@ -136,6 +138,9 @@ GO_DEV = "https://go.dev/dl"
 buildx_problems: list[str] = []
 buildx_steps = 0
 BUILDX = "docker/setup-buildx-action"
+ATTEST = "actions/attest"
+ATTEST_SHA = "508db95dd578ae2727ebd6217d5ba78e4fbda05d"
+attest_problems: list[str] = []
 # The strings core.getBooleanInput reads as false, once getInput has trimmed them: YAML 1.2's false
 # reaches the action as 'false', and a quoted one as the string it quotes.
 FALSE_INPUTS = {"false", "False", "FALSE"}
@@ -171,6 +176,18 @@ def uses_action(uses: object, action: str) -> bool:
     regard to case, as GitHub resolves them (`Actions/Setup-Go@<sha>` runs the same action) and as
     check-release-credentials.sh and check-bun-version.sh compare theirs."""
     return isinstance(uses, str) and uses.split("@", 1)[0].strip().lower() == action
+
+
+def check_attest(path: Path, step: Mapping) -> None:
+    uses = step["uses"]
+    if not uses_action(uses, ATTEST):
+        return
+    ref = uses.rpartition("@")[2]
+    # Floating and malformed refs already have their ordinary pin refusal.
+    if SHA.fullmatch(ref) and ref != ATTEST_SHA:
+        attest_problems.append(
+            f"{path}:{step.lines.get('uses', 0)}: actions/attest must use the reviewed inner SHA {ATTEST_SHA}"
+        )
 
 
 def check_setup_go(path: Path, step: Mapping) -> None:
@@ -231,6 +248,7 @@ def walk_steps(path: Path, steps: object, job: str | None = None) -> None:
             check_uses(path, step.lines.get("uses", 0), step["uses"])
             check_setup_go(path, step)
             check_buildx(path, job, step)
+            check_attest(path, step)
 
 
 for path in targets:
@@ -261,14 +279,16 @@ for path in targets:
                 check_uses(path, job.lines.get("uses", 0), job["uses"])
         walk_steps(path, job.get("steps"), str(job_id))
 
-if problems or setup_go_problems or buildx_problems:
-    for problem in problems + setup_go_problems + buildx_problems:
+if problems or setup_go_problems or buildx_problems or attest_problems:
+    for problem in problems + setup_go_problems + buildx_problems + attest_problems:
         print(f"::error::{problem}")
     print(
         f"{len(problems)} remote action(s) not pinned to a commit SHA, "
         f"{len(setup_go_problems)} of {setup_go_steps} {SETUP_GO} step(s) not reading Go from "
         f"go.dev, and {len(buildx_problems)} of {buildx_steps} {BUILDX} step(s) not setting "
-        f"cleanup: false",
+        f"cleanup: false"
+        + (f", and {len(attest_problems)} actions/attest step(s) not using the reviewed inner SHA"
+           if attest_problems else ""),
         file=sys.stderr,
     )
     sys.exit(1)

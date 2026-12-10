@@ -7,8 +7,14 @@ go_library(
     visibility = ["//tools/quality:__subpackages__"],
 )
 
+# The pagination test opens the real recorder (../../../../.github/actions/api-record/recorder.cjs)
+# with the node first on the PATH the test runs with (.bazelrc's --test_env=PATH).
 go_test(
     name = "busy_test",
     srcs = ["busy_test.go"],
+    data = [
+        "//.github/actions/api-record:all_files",  # keep
+    ],
     embed = [":busy"],
+    deps = ["//tools/internal/apirecord"],
 )

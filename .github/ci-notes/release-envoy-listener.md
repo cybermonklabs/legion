@@ -438,8 +438,8 @@ workflow run ci.yaml --ref <the tag it pushed> -f two-builds-previous=<that rele
 run is at the release's own commit, the job runs whole, and nothing else of
 ci.yaml runs but the jobs every dispatch runs. A workflow_dispatch made with release_publish's
 GITHUB_TOKEN creates a run, and actions: write lets the token make it, as for ci-caches.yaml
-above. It is the job's last step and runs once the release step succeeded, also when the
-changelog step after that failed: a refused dispatch fails the step, naming the command a person
+above. It is the job's last release operation, followed only by the always-run recorder close.
+It runs once the release step succeeded, also when the changelog step after that failed: a refused dispatch fails the step, naming the command a person
 runs, since no other run will hold the proof for this release, and the release it published stays
 whole. The first release has no release before it, so the step only warns there.
 
@@ -465,3 +465,26 @@ release_build's entries become the release body's one "## Changelog" section, be
 sentence the release step writes. release-section replaces a section that heading already holds, and
 says there why the write is a replace and not an append. The artifact holds the one file fold-notes
 wrote, under the name release_build gave it, `envoy-release-notes`.
+
+## How the credentialed jobs record GitHub API requests
+
+`release_publish`, `attest` and `merge_window_attest` open and always close the recorder only
+through `"$GITHUB_WORKSPACE/.github/scripts/release-push.sh"`.
+The opener uses the nearest Runner.Worker's own runtime and hashes the step's job token.
+The standalone attest jobs check out their own commit with credentials not persisted and
+non-cone sparse paths for the recorder action, release-push.sh, gh-read.sh and api-trace-tap.cjs.
+No permission changes, cache restoration or local recorder action accompanies their credentials.
+
+All three direct gh calls of release_publish use `release-push.sh gh`; existing helper calls
+still use gh-read.sh's recorder bridge and keep their rate-limit and leak guards.
+Each recorded gh command starts the independent head-only tap after its recorder forwarder
+listens, waits for the tap socket to bind, and stops and flushes the child before it returns.
+The close prints independent TSV lines after the recorder close with `api-trace: ` prefixes.
+The trace supplies no recorder count. A tap startup failure leaves gh using the forwarder and
+records `independent_trace_start_failed`, so missing evidence is explicit.
+.github/ci-notes/release.md#how-release-jobs-record-github-api-requests describes this shared lifecycle.
+
+The three provenance steps use the former composite's exact `actions/attest` pin and inputs,
+including its defaults. Their own `NODE_OPTIONS` keeps `--max-http-header-size=32768` and loads
+the checkout's recorder preload; the composite can no longer overwrite that preload.
+

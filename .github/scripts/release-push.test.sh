@@ -33,6 +33,10 @@
 # release.yaml's worker_image_release step, which needs the checkout this
 # change gives its job, and its gate: it names a version only once the image's
 # attestation verifies.
+# The recorder cases use an actual copied bash executable named Runner.Worker, with
+# the runner-owned runtime beside its root, and a hostile PATH node. They check log
+# mode, token hashing, missing/nearest runtime behavior, gh argv/status passthrough,
+# and the always-close output order without contacting GitHub.
 #
 # The `tagged`, `version` and `tag` cases each build a bare origin holding one
 # seed commit (packages/pkg at 1.0.0, a bun.lock whose workspace entries hold
@@ -975,13 +979,31 @@ case "$1 $2" in
       echo "gh: API rate limit already exceeded for installation ID 1." >&2
       exit 1
     else
+      query='' filter=.
+      while [ $# -gt 0 ]; do
+        case $1 in
+          -f) [[ ${2:-} != query=* ]] || query=${2#query=}; shift ;;
+          --jq) filter=${2:-.}; shift ;;
+        esac
+        shift
+      done
       case $GH_TEST_RELEASE in
-        none) echo none ;;
-        draft) echo true ;;
-        published) echo false ;;
-        odd) echo null ;;
+        none) release=null ;;
+        draft) release='{"isDraft": true}' ;;
+        published) release='{"isDraft": false}' ;;
+        odd) release='{"isDraft": null}' ;;
         *) echo "unknown GH_TEST_RELEASE $GH_TEST_RELEASE" >&2; exit 3 ;;
       esac
+      answer() {
+        jq -n --argjson release "$release" --arg query "$query" \
+          '{data: ({repository: {release: $release}}
+            + if $query | test("rateLimit *[{] *cost *[}]") then {rateLimit: {cost: 1}} else {} end)}'
+      }
+      if [ -n "${API_RECORD_GRAPHQL_TEST_DIR:-}" ]; then
+        answer | node "$API_RECORD_GRAPHQL_TEST_HELPER" "$API_RECORD_GRAPHQL_TEST_DIR" "$query" | jq -r "$filter"
+      else
+        answer | jq -r "$filter"
+      fi
     fi ;;
   "release view")
     if [[ " $* " == *" --json name,body "* ]]; then
@@ -1033,7 +1055,7 @@ release_run() {
   calls=$(<"$work/calls")
 }
 argv() { printf '[%s]' "$@"; }
-lookup_query='query($owner: String!, $name: String!, $tag: String!) { repository(owner: $owner, name: $name) { release(tagName: $tag) { isDraft } } }'
+lookup_query='query($owner: String!, $name: String!, $tag: String!) { rateLimit { cost } repository(owner: $owner, name: $name) { release(tagName: $tag) { isDraft } } }'
 lookup_jq='.data.repository.release | if . == null then "none" else .isDraft end'
 rest_view=$(argv api repos/example/repo/releases/tags/pkg-v1.0.1 --jq .draft)
 view=$rest_view$'\n'$(argv api graphql -f "query=$lookup_query" -f owner=example -f name=repo -f tag=pkg-v1.0.1 --jq "$lookup_jq")
@@ -1054,6 +1076,16 @@ release_run none "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
 check "none: exits 0" "$(is "$rc" 0)"
 check "none: creates it from the pushed tag, with generated notes" "$(is "$calls" "$view"$'\n'"$(argv release create pkg-v1.0.1 a.tgz b.tgz --repo example/repo --title "Pkg v1.0.1" --generate-notes --verify-tag)")"
 check "none: the title reaches gh as one argument" "$(contains "$calls" '\[--title\]\[Pkg v1\.0\.1\]\[')"
+echo "Case: the release lookup asks for cost and its record holds graphql_cost"
+export API_RECORD_GRAPHQL_TEST_DIR="$work/graphql-cost"
+export API_RECORD_GRAPHQL_TEST_HELPER="$script_dir/../actions/api-record/test/record-graphql.cjs"
+release_run none "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
+unset API_RECORD_GRAPHQL_TEST_DIR API_RECORD_GRAPHQL_TEST_HELPER
+check "the release still succeeds" "$(is "$rc" 0)"
+check "the query sent to the stand-in asks for cost" \
+  "$(contains "$calls" '^\[api\]\[graphql\]\[-f\]\[query=.*rateLimit *{ *cost *}')"
+check "the response record holds its observed cost" \
+  "$(is "$(jq -r 'select(.kind == "response") | .graphql_cost' "$work/graphql-cost/api-record/journal.jsonl")" 1)"
 # A re-run of a published release while the graphql budget is spent (another job spent it): the
 # REST tag route answers it on the core budget, so the release is reused with no GraphQL call and
 # no rate_limit read. A GraphQL lookup alone was refused there and read the spent budget.
@@ -1458,10 +1490,17 @@ tag_at=$(step_at "Tag the worker image with the legion version")
 name_at=$(step_at "Name the worker image on the legion release")
 check "the verify step comes before the step that tags the image with the version and the one that names it on the release" \
   "$([ -n "$verify_at" ] && [ -n "$tag_at" ] && [ -n "$name_at" ] && [ "$verify_at" -lt "$tag_at" ] && [ "$verify_at" -lt "$name_at" ] && echo true || echo false)"
-step_ifs=$(contains "$release_job" '^      [- ] if:')
+# The API recorder's close, the job's last step, runs on always() and writes nothing: the steps
+# before it are the ones a failed verify must skip.
+close_at=$(step_at "Close API recorder")
+before_close=$(head -n "$(( ${close_at:-1} - 1 ))" <<<"$release_job")
+step_ifs=$(contains "$before_close" '^      [- ] if:')
 tolerated_errors=$(contains "$release_job" '^  *\(- \)\{0,1\}continue-on-error:')
-check "no step of that job carries an if:, and nothing in it a continue-on-error:, so a failed verify skips every step after it" \
+check "no step before the recorder's close carries an if:, and nothing in the job a continue-on-error:, so a failed verify skips every step after it" \
   "$(is "$step_ifs|$tolerated_errors" "false|false")"
+check "the recorder's close is the job's last step, on always() alone" \
+  "$([ -n "$close_at" ] && [ "$(tail -n +"$close_at" <<<"$release_job" | grep -c '^      - ')" = 1 ] &&
+    [ "$(tail -n +"$close_at" <<<"$release_job" | grep -c '^        if: \${{ always() }}$')" = 1 ] && echo true || echo false)"
 verify_step=$(workflow_step_run worker_image_release "Verify the image's attestation")
 mkdir -p "$work/verify-bin"
 cat > "$work/verify-bin/gh" <<'GH'
@@ -1476,11 +1515,13 @@ verify_digest=sha256:22222222222222222222222222222222222222222222222222222222222
 verify_sha=3333333333333333333333333333333333333333
 # run_verify_step <ok|refused>: that step's body, under `bash -e` as run_name_step runs one, and
 # with the environment worker_image_release and the runner give it; leaves rc, out (combined) and
-# calls.
+# calls. The step's gh goes through the checkout's release-push.sh, whose bridge runs the gh on
+# PATH while no recorder of this case is open (no RUNNER_TEMP).
 run_verify_step() {
   : > "$work/calls"
   set +e
-  out=$(cd "$work" && env GITHUB_REPOSITORY=example/repo GITHUB_SERVER_URL=https://github.com \
+  out=$(cd "$work" && env -u RUNNER_TEMP GITHUB_WORKSPACE="$script_dir/../.." \
+    GITHUB_REPOSITORY=example/repo GITHUB_SERVER_URL=https://github.com \
     GITHUB_SHA="$verify_sha" GH_TEST_DIR="$work" GH_TEST_VERIFY="$1" IMAGE="$verify_image" \
     DIGEST="$verify_digest" PATH="$work/verify-bin:$PATH" bash -e -c "$verify_step" 2>&1)
   rc=$?
@@ -3175,5 +3216,168 @@ check "a refusal quoting another request's 404: the step fails, showing buildx's
 latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
+
+echo
+echo "Case: release recorder uses only the nearest Runner.Worker's runtime"
+record_work="$work/release-recorder"
+runner="$record_work/runner"
+real_node=$(node -p process.execPath)
+mkdir -p "$runner/bin" "$runner/externals/node24/bin" "$record_work/path" "$record_work/runtime"
+cp "$BASH" "$runner/bin/Runner.Worker"
+ln -s "$real_node" "$runner/externals/node24/bin/node"
+cat > "$record_work/path/node" <<'SH'
+#!/usr/bin/env bash
+echo hostile-path-node-was-run >&2
+exit 99
+SH
+chmod +x "$record_work/path/node"
+release_credential=release-recorder-synthetic-token
+record_env=(env -u NODE_OPTIONS
+  PATH="$record_work/path:$PATH" GITHUB_WORKSPACE="$script_dir/../.."
+  RUNNER_TEMP="$record_work/runtime" API_RECORD_TEST=1 API_RECORD_TEST_CHANNEL_PID=
+  GITHUB_REPOSITORY=example/project GITHUB_REPOSITORY_ID=42
+  GITHUB_WORKFLOW_REF=example/project/.github/workflows/release.yaml@main
+  GITHUB_EVENT_NAME=push GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=1 GITHUB_JOB=publish
+  API_RECORD_MATRIX='{"arch":"arm64"}' API_RECORD_JOB_WORKFLOW=.github/workflows/release.yaml
+  GH_TOKEN="$release_credential" INPUT_GITHUB-TOKEN=wrong-action-token
+  INPUT_MATRIX=wrong-action-matrix)
+# The open runs as a step does, its standard output a pipe: the recorder's channel, named here
+# by the step process's pid, which the exec keeps through env and the stand-in Runner.Worker.
+set +e
+( exec "${record_env[@]}" API_RECORD_TEST_CHANNEL_PID="$BASHPID" "$runner/bin/Runner.Worker" -c '"$@"; exit $?' worker \
+  "$release_push" api-record-open 2> "$record_work/open.err" ) | cat > "$record_work/open"
+rc=${PIPESTATUS[0]}
+set -e
+check "api-record-open succeeds under the runner stand-in" "$(is "$rc" 0)"
+check "api-record-open runs no PATH node and prints only its job_open line, to the step's output pipe" \
+  "$(is "$(sed -n 's/^api-record: //p' "$record_work/open" | jq -r .kind)|$(grep -vc '^api-record: ' "$record_work/open" || true)|$(<"$record_work/open.err")" 'job_open|0|')"
+check "the recorder is ready and the independent trace is enabled" \
+  "$([ -f "$record_work/runtime/api-record/ready" ] && [ -f "$record_work/runtime/api-record/trace-on" ] && echo true || echo false)"
+check "the node link names the executable that the runner-owned path runs" \
+  "$(is "$(readlink "$record_work/runtime/api-record/node")" "$real_node")"
+check "the step token is hashed, action inputs cannot override it, and the API_RECORD context wins" \
+  "$("$real_node" - "$record_work/runtime/api-record" <<'JS'
+const fs=require('node:fs'),crypto=require('node:crypto'),assert=require('node:assert/strict');
+const d=process.argv[2],context=JSON.parse(fs.readFileSync(d+'/context.json','utf8'));
+assert.equal(fs.readFileSync(d+'/credential.sha256','utf8'),crypto.createHash('sha256').update('release-recorder-synthetic-token').digest('hex'));
+assert.deepEqual(Object.keys(context).sort(),['anchor','context']);
+assert.deepEqual(context.context.matrix,{arch:'arm64'});
+assert.equal(context.context.job_key,'.github/workflows/release.yaml:publish');
+for(const name of fs.readdirSync(d)) if(fs.statSync(d+'/'+name).isFile() && !['node','recorder.cjs','api-trace-tap.cjs'].includes(name))
+  assert.equal(fs.readFileSync(d+'/'+name,'utf8').includes('release-recorder-synthetic-token'),false,name);
+console.log('true');
+JS
+)"
+
+# A nearer worker with no runtime must not borrow the outer worker's executable.
+near="$record_work/near"
+mkdir -p "$near/bin" "$record_work/absent"
+cp "$BASH" "$near/bin/Runner.Worker"
+set +e
+"${record_env[@]}" RUNNER_TEMP="$record_work/absent" "$runner/bin/Runner.Worker" \
+  -c '"$@"; exit $?' worker "$near/bin/Runner.Worker" -c '"$@"; exit $?' worker \
+  "$release_push" api-record-open > "$record_work/missing" 2> "$record_work/missing.err"
+rc=$?
+set -e
+check "no runtime on the nearest worker warns once, exits 0 and writes no recorder state" \
+  "$(is "$rc|$(<"$record_work/missing")|$(grep -c '^::warning::' "$record_work/missing.err")|$(find "$record_work/absent" -mindepth 1 -print)" '0||1|')"
+check "the missing-runtime warning explains that requests are unrecorded" \
+  "$(contains "$(<"$record_work/missing.err")" 'nearest Runner.Worker.*externals/node24/bin/node is unavailable; requests are unrecorded')"
+
+echo "Case: release-push gh preserves argv, stdin, output and status with and without its wrapper"
+cat > "$record_work/path/gh" <<'SH'
+#!/usr/bin/env bash
+printf 'argv'; printf '<%s>' "$@"; printf '\n'
+cat
+printf 'own-gh-stderr\n' >&2
+exit 23
+SH
+chmod +x "$record_work/path/gh"
+mkdir -p "$record_work/passthrough/api-record/bin"
+cp "$record_work/path/gh" "$record_work/passthrough/api-record/bin/gh"
+for runtime in "$record_work/passthrough" "$record_work/absent"; do
+  set +e
+  out=$(printf 'stdin-bytes\n' | env PATH="$record_work/path:$PATH" RUNNER_TEMP="$runtime" \
+    "$release_push" gh api 'two words' '' --header=x:y 2> "$record_work/gh.err")
+  rc=$?
+  set -e
+  check "gh through $runtime: unchanged argv, stdin, stdout, stderr and status" \
+    "$(is "$rc|$out|$(<"$record_work/gh.err")" $'23|argv<api><two words><><--header=x:y>\nstdin-bytes|own-gh-stderr')"
+done
+
+echo "Case: release-push close prints post records and close before independent trace, even after a command failed"
+printf 'trace-fixture-one\ntrace-fixture-two\n' > "$record_work/runtime/api-trace.tsv"
+set +e
+"${record_env[@]}" API_RECORD_REAL_GH="$record_work/path/gh" GH_HOST=github.localhost \
+  "$release_push" gh api > "$record_work/failed-gh" 2> "$record_work/failed-gh.err"
+failed_rc=$?
+check "the command before always-close really failed with the client's status" "$(is "$failed_rc" 23)"
+"${record_env[@]}" "$release_push" api-record-close > "$record_work/close" 2> "$record_work/close.err"
+rc=$?
+set -e
+check "close succeeds without running PATH node or printing diagnostics" "$(is "$rc|$(<"$record_work/close.err")" '0|')"
+check "post records and close precede exactly prefixed independent trace lines, with no fabricated counts" \
+  "$("$real_node" - "$record_work/close" <<'JS'
+const fs=require('node:fs'),assert=require('node:assert/strict');
+const lines=fs.readFileSync(process.argv[2],'utf8').trimEnd().split('\n');
+assert.deepEqual(lines.slice(-2),['api-trace: trace-fixture-one','api-trace: trace-fixture-two']);
+const rows=lines.slice(0,-2).map(line=>{assert.ok(line.startsWith('api-record: '));return JSON.parse(line.slice(12));});
+assert.equal(rows.at(-1).kind,'job_close');
+assert.equal(rows.at(-1).summary.expected_request_count,'0');
+assert.equal(rows.at(-1).summary.response_count,'0');
+assert.equal(JSON.stringify(rows).includes('release-recorder-synthetic-token'),false);
+console.log('true');
+JS
+)"
+out=$(env RUNNER_TEMP="$record_work/absent" "$release_push" api-record-close)
+check "close without an opener is silent" "$(is "$out" '')"
+
+echo "Case: api-record-close keeps failed streaming ids unacknowledged with a writable final pipe"
+stream="$record_work/streaming"
+mkdir -p "$stream/runtime"
+stream_env=("${record_env[@]}" RUNNER_TEMP="$stream/runtime")
+set +e
+( exec "${stream_env[@]}" API_RECORD_TEST_CHANNEL_PID="$BASHPID" "$runner/bin/Runner.Worker" -c '"$@"; exit $?' worker \
+  "$release_push" api-record-open 2> "$stream/open.err" ) | cat > "$stream/open"
+open_rc=${PIPESTATUS[0]}
+( exec "${stream_env[@]}" API_RECORD_TEST_CHANNEL_PID="$BASHPID" "$stream/runtime/api-record/node" \
+  "$stream/runtime/api-record/cli.cjs" start <<< "{\"method\":\"GET\",\"url\":\"https://api.github.com/rate_limit\",\"client\":\"gh\",\"authorization\":\"token $release_credential\"}" ) \
+  > "$stream/redirected" 2> "$stream/start.err"
+start_rc=$?
+read -r mono wall < <("$real_node" -e 'console.log(process.hrtime.bigint().toString(), new Date().toISOString())')
+( exec "${stream_env[@]}" API_RECORD_TEST_CHANNEL_PID="$BASHPID" "$stream/runtime/api-record/node" \
+  "$stream/runtime/api-record/cli.cjs" response --seq 1 --mono-ns "$mono" <<< "{\"status\":200,\"response_at\":\"$wall\",\"headers\":{\"x-ratelimit-resource\":\"core\",\"x-ratelimit-limit\":\"15000\",\"x-ratelimit-remaining\":\"14999\",\"x-ratelimit-used\":\"1\",\"x-ratelimit-reset\":\"1800000000\"}}" \
+  2> "$stream/response.err" ) | cat > "$stream/response"
+response_rc=${PIPESTATUS[0]}
+( exec "${stream_env[@]}" API_RECORD_TEST_CHANNEL_PID="$BASHPID" "$release_push" api-record-close \
+  2> "$stream/close.err" ) | cat > "$stream/close"
+close_rc=${PIPESTATUS[0]}
+set -e
+check "the open, redirected start, piped response and close each exit 0" \
+  "$(is "$open_rc|$start_rc|$response_rc|$close_rc" '0|0|0|0')"
+check "the start's streaming write failed and wrote no record to the redirected file" \
+  "$(is "$(<"$stream/start.err")|$(<"$stream/redirected")" $'::warning::API recorder: channel_write_failed|1')"
+check "the response and close print no diagnostic" \
+  "$(is "$(<"$stream/response.err")|$(<"$stream/close.err")" '|')"
+check "late printing acknowledges nothing, and the digest covers only streaming successes" \
+  "$("$real_node" - "$stream" "$script_dir/../actions/api-record/recorder.cjs" "$release_credential" 2> "$stream/assert.err" <<'JS'
+const fs=require('node:fs'),assert=require('node:assert/strict');
+const [dir,recorder,credential]=process.argv.slice(2),api=require(recorder);
+const read=name=>fs.readFileSync(`${dir}/${name}`,'utf8').split('\n').filter(Boolean).map(line=>{assert.ok(line.startsWith('api-record: '));return JSON.parse(line.slice(12));});
+const journal=fs.readFileSync(`${dir}/runtime/api-record/journal.jsonl`,'utf8').split('\n').filter(Boolean).map(text=>JSON.parse(text));
+assert.deepEqual(journal.map(row=>row.kind),['job_open','request_start','collection_error','response','job_close']);
+const [open,start,error,response,close]=journal;
+assert.deepEqual([error.summary.reason,error.summary.observation_id],['channel_write_failed',start.observation_id]);
+assert.deepEqual(read('open'),[open]);
+assert.deepEqual(read('response'),[response]);
+assert.deepEqual(read('close'),[start,error,close]);
+assert.deepEqual(close.summary.unacknowledged_ids,[start.observation_id,error.observation_id].sort((a,b)=>Buffer.compare(Buffer.from(a),Buffer.from(b))));
+assert.equal(close.summary.observation_digest,api.digest([open,response]));
+assert.deepEqual([close.summary.expected_request_count,close.summary.response_count],['1','1']);
+assert.deepEqual(fs.readFileSync(`${dir}/runtime/api-record/printed.txt`,'utf8').trim().split('\n'),[open.observation_id,response.observation_id,close.observation_id]);
+for(const name of ['open','response','close','redirected']) assert.equal(fs.readFileSync(`${dir}/${name}`,'utf8').includes(credential),false,name);
+console.log('true');
+JS
+)"
 
 summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"

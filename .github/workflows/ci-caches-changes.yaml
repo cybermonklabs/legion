@@ -68,6 +68,11 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-caches-changes.yaml
+          github-token: ${{ github.token }}
       - name: Delete this ref's changes-git entries created before the new one
         env:
           GH_TOKEN: ${{ github.token }}

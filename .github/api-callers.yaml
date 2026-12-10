@@ -1,0 +1,807 @@
+# GitHub API callers and token grants of the working tree, not a URL search.
+# Each callers entry is a complete row after YAML merges; templates are not rows.
+# A row identifies an outer workflow step even when its grant is in a composite action.
+# Step keys: id first, then uses (without its pin) plus occurrence, then name or first run line.
+# Events include inherited events for reusable workflows; a caller's own condition narrows them.
+# The temporary proof workflows are not on this head; a proof branch adds them with the named
+# temporary-api-record-proofs exclusion (`.github/scripts/api_caller_steps.py#PROOF_EXCLUSION`).
+# Every recorded job writes its records to its own job log, the only transport.
+version: 1
+# Evidence for remote actions names the exact pin and the source file/line at that pin.
+# The local pin check separately refuses changes to setup-go's no-API inputs.
+templates:
+  base: &base
+    budget_owner_kind: actions_repository
+    proof_route: pull_request
+  checkout: &checkout
+    <<: *base
+    client: none
+    recorder: none
+    route: git with installed git and own-repository SHA; stale-merge telemetry before instrumentation is unobserved setup
+    evidence: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1/src/github-api-helper.ts:137
+    additional_evidence: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1/src/ref-helper.ts:206
+  setup_go: &setup_go
+    <<: *base
+    client: none
+    recorder: none
+    route: go.dev downloads; empty token and custom base skip the GitHub manifest
+    evidence: "`.github/scripts/check-action-pins.sh#check_setup_go`"
+    research_rows: [38]
+  setup_node: &setup_node
+    <<: *base
+    client: none
+    recorder: none
+    route: Node 24 in runner tool cache; no manifest read at these inputs
+    evidence: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020/src/distributions/official_builds/official_builds.ts:188
+  setup_bun: &setup_bun
+    <<: *base
+    client: none
+    recorder: none
+    route: exact .bun-version uses the release asset directly, not a tag lookup
+    evidence: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6/src/download-url.ts:23
+  docker_build: &docker_build
+    <<: *base
+    client: none
+    recorder: none
+    route: path context; no GIT_AUTH_TOKEN use, no ghtoken cache option, build summary disabled
+    evidence: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc/src/context.ts:191
+  buildx: &buildx
+    <<: *base
+    client: none
+    recorder: none
+    route: installed buildx and no version input; no download or version lookup
+    evidence: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069/src/main.ts:53
+  artifact: &artifact
+    <<: *base
+    client: none
+    recorder: none
+    route: this run's artifacts through the Actions runtime service, without github-token
+    evidence: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c/src/download-artifact.ts:66
+  registry: &registry
+    <<: *base
+    client: none
+    recorder: none
+    route: ghcr.io registry only, not a GitHub API request
+    evidence: docker/login-action@dbcb813823bdd20940b903addbd779551569679f/src/docker.ts:65
+  gh: &gh
+    <<: *base
+    client: gh
+    recorder: action
+    route: gh_read or gh_wait_reset through gh-read.sh and the recorder unix-socket forwarder
+    evidence: "`.github/scripts/gh-read.sh#_gh_read_gh`"
+    proof_route: proof_push
+    research_rows: [3, 4, 5, 6, 7, 8, 9, 10, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 39, 40, 41, 44, 45, 46, 47, 48, 49]
+  report: &report
+    <<: *gh
+    evidence: "`.github/actions/ci-ok-report/action.yml#Post the failing ci-ok when this job's result decides a merge-group run`"
+    events: [merge_group]
+    proof_route: 'after_merge: ci-ok-report only calls for a failing merge-group verdict'
+    research_rows: [12, 13, 14, 15, 16]
+  mise: &mise
+    <<: *base
+    client: mise
+    recorder: action
+    route: recorder forward at API_RECORD_FORWARD_LISTEN in native tool-fallback jobs, otherwise --listen-env API_RECORD_FORWARD_URL; step-local MISE_URL_REPLACEMENTS on mise install and mise x; default api_url retains token and attestation check; release lookup and attestation request both recorded
+    evidence: "`.github/actions/install-jj/action.yml#Install the worker image's jj`"
+    additional_evidence: "`.github/actions/install-jj/action.yml#mise_api`"
+    proof_route: proof_push
+    research_rows: [2]
+    # The same exact read set as the forwarder's stdlib-only JSON copy; rule 20 holds them equal.
+    forward_routes:
+      - {method: GET, route: '/repos/{owner}/{repo}/releases/tags/{tag}'}
+      - {method: GET, route: '/repos/{owner}/{repo}/attestations/{subject_digest}'}
+  curl: &curl
+    <<: *base
+    client: curl
+    recorder: action
+    route: gh_read_curl through the recorder unix-socket forwarder; --unix-socket and https to http, keeping curl retries and connect-timeout
+    evidence: "`.github/scripts/dispatch-browser-fetch-artifact.sh#Authorization: Bearer`"
+    proof_route: proof_push
+    research_rows: [35]
+  quality: &quality
+    <<: *base
+    client: go
+    recorder: action
+    route: tools/internal/apirecord recording RoundTripper
+    evidence: "`tools/quality/cmd/quality/report.go#newReport`"
+    research_rows: [36]
+  codeql: &codeql
+    <<: *base
+    client: node
+    recorder: action
+    route: step-local NODE_OPTIONS preload.cjs, including the action's post process
+    evidence: "`.github/workflows/codeql.yaml#Initialize CodeQL`"
+    research_rows: [1]
+  attest: &attest
+    <<: *base
+    client: node
+    recorder: action
+    route: pinned actions/attest in place of the composite, step-local preload and --max-http-header-size=32768
+    evidence: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8/action.yml:90
+    proof_route: proof_push
+    research_rows: [33]
+  pages: &pages
+    <<: *base
+    client: node
+    recorder: action
+    route: step-local NODE_OPTIONS preload.cjs
+    evidence: "`.github/workflows/docs-pages.yaml#deploy`"
+    proof_route: 'after_merge: the real deployment is a production check, not a proof deployment'
+    research_rows: [34]
+  artifact_api: &artifact_api
+    <<: *base
+    client: curl
+    recorder: inline
+    route: listener inline call, curl -D with --max-redirs 0 for each archive's 302, start and response objects and EXIT close; the blob read after it carries no token and is no API request
+    evidence: "`.github/workflows/image-candidate.yaml#call`"
+    proof_route: proof_push
+    research_rows: [43]
+  bazel_test: &bazel_test
+    <<: *base
+    client: none
+    recorder: none
+    route: the composite's download-artifact of this run's bazel-reached artifact through the Actions runtime service, without github-token, and its upload-artifact; no GitHub API request
+    evidence: "`.github/actions/bazel-test/action.yml#bazel-reached`"
+  bazel_upload: &bazel_upload
+    <<: *base
+    client: go
+    recorder: action
+    route: tools/internal/apirecord recording RoundTripper in tools/bazelci/github's NewClient; each request to the API host, a download's blob hop passing unrecorded
+    evidence: "`tools/bazelci/github/github.go#NewClient`"
+    additional_evidence: "`tools/bazelci/cmd/bazel-cache/upload.go#NewClient`"
+    proof_route: 'after_merge: the upload runs on workflow_run of a finished CI run'
+  bazel_sweep: &bazel_sweep
+    <<: *bazel_upload
+    additional_evidence: "`tools/bazelci/cmd/bazel-sweep/sweep.go#NewClient`"
+    proof_route: 'after_merge: the sweep runs on the schedule of main'
+  standin: &standin
+    <<: *base
+    client: none
+    recorder: none
+    route: fault proxy refuses CONNECT by design; nothing is sent to GitHub
+    evidence: "`.github/workflows/ci-job-proof-sdk-offline.yaml#Probe the proxy before the installs`"
+  compare_cache: &compare_cache
+    <<: *curl
+    budget_owner_kind: unknown
+    budget_owner_label: anonymous
+    route: gh_read_curl through the recorder unix-socket forwarder, without an Authorization header
+    events: [workflow_dispatch]
+    evidence: "`scripts/e2e/cache-remake-kind.sh#compare=`"
+    research_rows: [37]
+  compare_issue: &compare_issue
+    <<: *compare_cache
+    evidence: "`scripts/e2e/issue-pod-start-kind.sh#compare=`"
+    additional_evidence: "`scripts/e2e/issue-pod-start-small-kind.sh#exec bash`"
+  # The reading admits each call, then sends it through the job's recorded gh client.
+  reading_gh: &reading_gh
+    <<: *base
+    client: gh
+    recorder: action
+    route: the reader's gh client runs $RUNNER_TEMP/api-record/bin/gh, named by --gh, through the recorder unix-socket forwarder, one gh call per request; the reader admits and paces each request before it sends it, and refuses live work when the recorder is not ready
+    evidence: "`.github/workflows/ci-reading.yaml#Prepare the slice and write its lease`"
+    additional_evidence: "`.github/workflows/ci-reading.yaml#Read the lease's attempts`"
+    proof_route: proof_push
+callers:
+  - &w70 {<<: [*checkout, *base], workflow: .github/workflows/cache-sweep.yaml, events: [schedule, workflow_dispatch], job: sweep, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w70], job: sweep, step: 'uses:actions/setup-go#1'}
+  - {<<: [*bazel_sweep, *w70], job: sweep, step: 'name:Bring each upload that did not succeed to the bucket'}
+  - &w69 {<<: [*checkout, *base], workflow: .github/workflows/cache-upload.yaml, events: [workflow_run, workflow_dispatch], job: upload, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w69], job: upload, step: 'uses:actions/setup-go#1'}
+  - {<<: [*bazel_upload, *w69], job: upload, step: "name:Upload the run's cache entries"}
+  - &w2 {<<: [*checkout, *base], workflow: .github/workflows/ci-caches-changes.yaml, events: [push, workflow_dispatch], job: fill, step: 'uses:actions/checkout#1'}
+  - {<<: [*checkout, *w2], job: superseded, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w2], job: superseded, step: "name:Delete this ref's changes-git entries created before the new one", evidence: "`.github/workflows/ci-caches-changes.yaml#Delete this ref's changes-git entries created before the new one`", research_rows: [40, 41]}
+  - &w3 {<<: [*checkout, *base], workflow: .github/workflows/ci-caches.yaml, events: [push, workflow_dispatch], job: daemon, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w3], job: daemon, step: 'id:setup-go'}
+  - {<<: [*checkout, *w3], job: notices, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w3], job: notices, step: 'id:setup-go'}
+  - {<<: [*checkout, *w3], job: envoy, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w3], job: envoy, step: 'id:setup-go'}
+  - {<<: [*checkout, *w3], job: envoy-test, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w3], job: envoy-test, step: 'id:setup-go'}
+  - {<<: [*checkout, *w3], job: envoy-smoke, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w3], job: envoy-smoke, step: 'id:setup-go'}
+  - {<<: [*checkout, *w3], job: envoy-race, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w3], job: envoy-race, step: 'id:setup-go'}
+  - {<<: [*checkout, *w3], job: envoy-darwin-vet, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w3], job: envoy-darwin-vet, step: 'id:setup-go'}
+  - {<<: [*checkout, *w3], job: browser-binaries, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w3], job: browser-binaries, step: 'id:setup-go'}
+  - {<<: [*checkout, *w3], job: refill-superseded, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w3], job: refill-superseded, step: "name:Delete this ref's entries of the family that the new one supersedes", evidence: "`.github/workflows/ci-caches.yaml#Delete this ref's entries of the family that the new one supersedes`", research_rows: [40, 41]}
+  - {<<: [*checkout, *w3], job: architecture-check, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w3], job: architecture-check, step: 'uses:./.github/actions/architecture-check#1'}
+  - {<<: [*checkout, *w3], job: spec-check, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w3], job: spec-check, step: 'uses:./.github/actions/spec-check#1'}
+  - {<<: [*checkout, *w3], job: envoy-infra, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w3], job: envoy-infra, step: 'id:setup-go'}
+  - {<<: [*checkout, *w3], job: envoy-infra-superseded, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w3], job: envoy-infra-superseded, step: "name:Delete this ref's go-envoy-infra entries the new one supersedes", evidence: "`.github/workflows/ci-caches.yaml#Delete this ref's go-envoy-infra entries the new one supersedes`", research_rows: [40, 41]}
+  - {<<: [*checkout, *w3], job: dispatch-builds, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w3], job: dispatch-builds, step: 'uses:actions/setup-go#1'}
+  - {<<: [*setup_bun, *w3], job: dispatch-builds, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*checkout, *w3], job: dispatch-builds-superseded, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w3], job: dispatch-builds-superseded, step: "name:Delete this Dispatch build's entries older than main's, and every other ref's", evidence: "`.github/workflows/ci-caches.yaml#Delete this Dispatch build's entries older than main's, and every other ref's`", research_rows: [40, 41]}
+  - {<<: [*checkout, *w3], job: elan, step: 'uses:actions/checkout#1'}
+  - {<<: [*checkout, *w3], job: bazel-units, step: 'uses:actions/checkout#1'}
+  - {<<: [*checkout, *w3], job: bazel-repository, step: 'uses:actions/checkout#1'}
+  - {<<: [*checkout, *w3], job: bazel, step: 'uses:actions/checkout#1'}
+  - {<<: [*checkout, *w3], job: bazel-superseded, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w3], job: bazel-superseded, step: "name:Delete this ref's Bazel entries of each platform and pair that its new ones supersede", route: 'gh cache list and gh cache delete through gh_wait_reset in cache-superseded.sh and the recorder unix-socket forwarder', evidence: "`.github/workflows/ci-caches.yaml#Delete this ref's Bazel entries of each platform and pair that its new ones supersede`", additional_evidence: '`.github/scripts/cache-superseded.sh#gh_wait_reset`', research_rows: []}
+  - &w71 {<<: [*checkout, *base], workflow: .github/workflows/ci-image-build.yaml, events: [pull_request, merge_group, workflow_dispatch, schedule, pull_request_review], job: prepare, step: 'uses:actions/checkout#1'}
+  - {<<: [*checkout, *w71], job: prepare, step: 'uses:actions/checkout#2'}
+  - {<<: [*report, *w71], job: prepare, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w71], job: build, step: 'uses:actions/checkout#1'}
+  - {<<: [*buildx, *w71], job: build, step: 'uses:docker/setup-buildx-action#1'}
+  - {<<: [*registry, *w71], job: build, step: 'uses:docker/login-action#1'}
+  - {<<: [*docker_build, *w71], job: build, step: 'id:build'}
+  - {<<: [*checkout, *w71], job: build, step: 'uses:actions/checkout#2'}
+  - {<<: [*report, *w71], job: build, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w71], job: publish, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w71], job: publish, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*registry, *w71], job: publish, step: 'uses:docker/login-action#1'}
+  - {<<: [*checkout, *w71], job: publish, step: 'uses:actions/checkout#2'}
+  - {<<: [*report, *w71], job: publish, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w71], job: attest, step: 'uses:actions/checkout#1'}
+  - {<<: [*attest, *w71], job: attest, step: 'uses:actions/attest#1', recorder: release-push}
+  - &w5 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-broker-client.yaml, events: &ci_events [pull_request, merge_group, workflow_dispatch, schedule, pull_request_review], job: broker-client, step: 'uses:actions/checkout#1'}
+  - {<<: [*report, *w5], job: broker-client, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w5], job: broker-client, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w6 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-broker-multiprocess.yaml, events: *ci_events, job: broker-multiprocess, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w6], job: broker-multiprocess, step: 'uses:actions/setup-go#1'}
+  - {<<: [*report, *w6], job: broker-multiprocess, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w6], job: broker-multiprocess, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w7 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-ci-filters.yaml, events: *ci_events, job: ci-filters, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w7], job: ci-filters, step: 'uses:actions/setup-go#1'}
+  - {<<: [*report, *w7], job: ci-filters, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w7], job: ci-filters, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w8 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-ci-images.yaml, events: *ci_events, job: ci-images, step: 'uses:actions/checkout#1'}
+  - {<<: [*registry, *w8], job: ci-images, step: 'uses:docker/login-action#1'}
+  - {<<: [*registry, *w8], job: ci-images, step: 'name:Fill the copy of every tool asset the package does not hold', evidence: "`.github/scripts/mirror-ci-tools.sh#ci_tools_ghcr_token`"}
+  - {<<: [*report, *w8], job: ci-images, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w8], job: ci-images, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w9 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-claude-envoy.yaml, events: *ci_events, job: claude-envoy, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w9], job: claude-envoy, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*artifact, *w9], job: claude-envoy, step: 'uses:./.github/actions/private-names-packed-plugin#1', route: directory input reads the locally packed tarball; the artifact download is skipped, evidence: "`.github/actions/private-names-packed-plugin/action.yml#if: inputs.artifact != ''`"}
+  - {<<: [*report, *w9], job: claude-envoy, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w9], job: claude-envoy, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w10 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-conflicts-script.yaml, events: *ci_events, job: conflicts-script, step: 'uses:actions/checkout#1'}
+  - {<<: [*report, *w10], job: conflicts-script, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w10], job: conflicts-script, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w11 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-contracts.yaml, events: *ci_events, job: contracts, step: 'uses:actions/checkout#1'}
+  - {<<: [*mise, *w11], job: contracts, step: 'uses:./.github/actions/install-jj#1'}
+  - {<<: [*report, *w11], job: contracts, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w11], job: contracts, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w12 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-daemon-go.yaml, events: *ci_events, job: daemon-go-legs, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w12], job: daemon-go-legs, step: 'id:setup-go'}
+  - {<<: [*mise, *w12], job: daemon-go-legs, step: 'uses:./.github/actions/install-jj#1'}
+  - {<<: [*report, *w12], job: daemon-go-legs, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w12], job: daemon-go-race-legs, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w12], job: daemon-go-race-legs, step: 'id:setup-go'}
+  - {<<: [*mise, *w12], job: daemon-go-race-legs, step: 'uses:./.github/actions/install-jj#1'}
+  - {<<: [*report, *w12], job: daemon-go-race-legs, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w12], job: daemon-go-race-rest, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w12], job: daemon-go-race-rest, step: 'id:setup-go'}
+  - {<<: [*mise, *w12], job: daemon-go-race-rest, step: 'uses:./.github/actions/install-jj#1'}
+  - {<<: [*report, *w12], job: daemon-go-race-rest, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w12], job: daemon-go-legs, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w12], job: daemon-go-race-legs, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w12], job: daemon-go-race-rest, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w12], job: daemon-go-race-rest, step: 'uses:./.github/actions/bazel-test#2'}
+  - &w13 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-dispatch-memory.yaml, events: *ci_events, job: dispatch-memory, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w13], job: dispatch-memory, step: 'id:setup-go'}
+  - {<<: [*report, *w13], job: dispatch-memory, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w13], job: dispatch-memory-cistore, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w13], job: dispatch-memory-cistore, step: 'uses:actions/setup-go#1'}
+  - {<<: [*report, *w13], job: dispatch-memory-cistore, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w13], job: dispatch-memory, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w13], job: dispatch-memory-cistore, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w14 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-dispatch-multiprocess.yaml, events: *ci_events, job: dispatch-multiprocess, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w14], job: dispatch-multiprocess, step: 'id:setup-go'}
+  - {<<: [*report, *w14], job: dispatch-multiprocess, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w14], job: dispatch-multiprocess, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w15 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-dispatch-two-builds.yaml, events: *ci_events, job: dispatch-two-builds, step: 'id:checkout'}
+  - {<<: [*checkout, *w15], job: dispatch-two-builds, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w15], job: dispatch-two-builds, step: 'id:setup-go'}
+  - {<<: [*setup_bun, *w15], job: dispatch-two-builds, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*report, *w15], job: dispatch-two-builds, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w15], job: dispatch-two-builds-same, step: 'id:checkout'}
+  - {<<: [*checkout, *w15], job: dispatch-two-builds-same, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w15], job: dispatch-two-builds-same, step: 'id:setup-go'}
+  - {<<: [*setup_bun, *w15], job: dispatch-two-builds-same, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*report, *w15], job: dispatch-two-builds-same, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w15], job: dispatch-two-builds, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w15], job: dispatch-two-builds, step: 'uses:./.github/actions/bazel-test#2'}
+  - {<<: [*bazel_test, *w15], job: dispatch-two-builds, step: 'uses:./.github/actions/bazel-test#3'}
+  - {<<: [*bazel_test, *w15], job: dispatch-two-builds-same, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w16 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-dispatch-ui.yaml, events: *ci_events, job: dispatch-ui, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w16], job: dispatch-ui, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*report, *w16], job: dispatch-ui, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w16], job: dispatch-ui-harness, step: 'uses:actions/checkout#1'}
+  - {<<: [*report, *w16], job: dispatch-ui-harness, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w16], job: dispatch-ui, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w16], job: dispatch-ui-harness, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w17 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-envoy-client.yaml, events: *ci_events, job: envoy-client, step: 'uses:actions/checkout#1'}
+  - {<<: [*report, *w17], job: envoy-client, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w17], job: envoy-client, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w18 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-envoy-e2e-local.yaml, events: *ci_events, job: envoy-e2e-local, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w18], job: envoy-e2e-local, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*setup_go, *w18], job: envoy-e2e-local, step: 'id:setup-go'}
+  - {<<: [*report, *w18], job: envoy-e2e-local, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w18], job: envoy-refill, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w18], job: envoy-refill, step: 'id:setup-go'}
+  - {<<: [*report, *w18], job: envoy-refill, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w18], job: envoy-e2e-local, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w18], job: envoy-refill, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w19 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-envoy-go-build.yaml, events: *ci_events, job: envoy-go-build, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w19], job: envoy-go-build, step: 'id:architecture-notes'}
+  - {<<: [*setup_go, *w19], job: envoy-go-build, step: 'id:spec-files'}
+  - {<<: [*setup_bun, *w19], job: envoy-go-build, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*setup_go, *w19], job: envoy-go-build, step: 'id:setup-go'}
+  - {<<: [*report, *w19], job: envoy-go-build, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w19], job: envoy-go-build, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w19], job: envoy-go-build, step: 'uses:./.github/actions/bazel-test#2'}
+  - {<<: [*bazel_test, *w19], job: envoy-go-build, step: 'uses:./.github/actions/bazel-test#3'}
+  - &w20 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-envoy-go-checks.yaml, events: *ci_events, job: envoy-go-checks, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w20], job: envoy-go-checks, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*setup_go, *w20], job: envoy-go-checks, step: 'id:setup-go'}
+  - {<<: [*report, *w20], job: envoy-go-checks, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w20], job: envoy-go-checks, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w21 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-envoy-go-claim-model.yaml, events: *ci_events, job: envoy-go-claim-model, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w21], job: envoy-go-claim-model, step: 'uses:actions/setup-go#1'}
+  - {<<: [*report, *w21], job: envoy-go-claim-model, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w21], job: envoy-go-claim-model, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w22 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-envoy-go-race-api.yaml, events: *ci_events, job: envoy-go-race-api-legs, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w22], job: envoy-go-race-api-legs, step: 'id:setup-go'}
+  - {<<: [*setup_bun, *w22], job: envoy-go-race-api-legs, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*report, *w22], job: envoy-go-race-api-legs, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w22], job: envoy-go-race-api-legs, step: 'id:leg'}
+  - {<<: [*checkout, *w22], job: envoy-go-race-api-database-skips, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w22], job: envoy-go-race-api-database-skips, step: 'uses:actions/setup-go#1'}
+  - {<<: [*artifact, *w22], job: envoy-go-race-api-database-skips, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*report, *w22], job: envoy-go-race-api-database-skips, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w22], job: envoy-go-race-api-legs, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w23 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-envoy-go-race-docs.yaml, events: *ci_events, job: envoy-go-race-docs-legs, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w23], job: envoy-go-race-docs-legs, step: 'id:setup-go'}
+  - {<<: [*report, *w23], job: envoy-go-race-docs-legs, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - &w24 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-envoy-go-race.yaml, events: *ci_events, job: envoy-go-race-legs, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w24], job: envoy-go-race-legs, step: 'id:setup-go'}
+  - {<<: [*report, *w24], job: envoy-go-race-legs, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w24], job: envoy-go-race-packages, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w24], job: envoy-go-race-packages, step: 'id:setup-go'}
+  - {<<: [*report, *w24], job: envoy-go-race-packages, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w24], job: envoy-go-race-store, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w24], job: envoy-go-race-store, step: 'id:setup-go'}
+  - {<<: [*report, *w24], job: envoy-go-race-store, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w24], job: envoy-go-race-forced-order, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w24], job: envoy-go-race-forced-order, step: 'id:setup-go'}
+  - {<<: [*report, *w24], job: envoy-go-race-forced-order, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w24], job: envoy-go-race-legs, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w24], job: envoy-go-race-packages, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w24], job: envoy-go-race-store, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w24], job: envoy-go-race-forced-order, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w25 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-envoy-go.yaml, events: *ci_events, job: envoy-go-legs, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w25], job: envoy-go-legs, step: 'id:setup-go'}
+  - {<<: [*report, *w25], job: envoy-go-legs, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w25], job: envoy-go-alone, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w25], job: envoy-go-alone, step: 'id:setup-go'}
+  - {<<: [*report, *w25], job: envoy-go-alone, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w25], job: envoy-go-race-impossible, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w25], job: envoy-go-race-impossible, step: 'id:setup-go'}
+  - {<<: [*report, *w25], job: envoy-go-race-impossible, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w25], job: envoy-go-skips, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w25], job: envoy-go-skips, step: 'id:setup-go'}
+  - {<<: [*mise, *w25], job: envoy-go-skips, step: 'uses:./.github/actions/install-jj#1'}
+  - {<<: [*report, *w25], job: envoy-go-skips, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w25], job: envoy-go-natslive, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w25], job: envoy-go-natslive, step: 'id:setup-go'}
+  - {<<: [*report, *w25], job: envoy-go-natslive, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w25], job: envoy-go-alone, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w25], job: envoy-go-race-impossible, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w25], job: envoy-go-skips, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w25], job: envoy-go-natslive, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w25], job: envoy-go-natslive, step: 'uses:./.github/actions/bazel-test#2'}
+  - &w26 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-envoy-infra-go.yaml, events: *ci_events, job: envoy-infra-go, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w26], job: envoy-infra-go, step: 'id:setup-go'}
+  - {<<: [*report, *w26], job: envoy-infra-go, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w26], job: envoy-infra-build, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w26], job: envoy-infra-build, step: 'id:setup-go'}
+  - {<<: [*report, *w26], job: envoy-infra-build, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w26], job: envoy-infra-go, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w26], job: envoy-infra-build, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w27 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-envoy-session-stall.yaml, events: *ci_events, job: envoy-session-stall, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w27], job: envoy-session-stall, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*setup_go, *w27], job: envoy-session-stall, step: 'id:setup-go'}
+  - {<<: [*report, *w27], job: envoy-session-stall, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w27], job: envoy-session-stall, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w28 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-envoy-smoke.yaml, events: *ci_events, job: envoy-smoke, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w28], job: envoy-smoke, step: 'id:setup-go'}
+  - {<<: [*report, *w28], job: envoy-smoke, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w28], job: envoy-smoke, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w28], job: envoy-smoke, step: 'uses:./.github/actions/bazel-test#2'}
+  - {<<: [*bazel_test, *w28], job: envoy-smoke, step: 'uses:./.github/actions/bazel-test#3'}
+  - {<<: [*bazel_test, *w28], job: envoy-smoke, step: 'uses:./.github/actions/bazel-test#4'}
+  - &w68 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-formal-models.yaml, events: *ci_events, job: formal-models, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w68], job: formal-models, step: 'uses:actions/setup-go#1'}
+  - {<<: [*report, *w68], job: formal-models, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w68], job: formal-models-legs, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w68], job: formal-models-legs, step: 'uses:actions/setup-go#1'}
+  - {<<: [*setup_bun, *w68], job: formal-models-legs, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*report, *w68], job: formal-models-legs, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - &w29 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-lint.yaml, events: *ci_events, job: lint, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w29], job: lint, step: 'id:setup-go'}
+  - {<<: [*setup_bun, *w29], job: lint, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*quality, *w29], job: lint, step: 'id:quality-report'}
+  - {<<: [*gh, *w29], job: lint, step: "name:Post the quality-report check on the pull request's head", evidence: "`.github/scripts/post-check-run.sh#posted=`", research_rows: [39]}
+  - {<<: [*report, *w29], job: lint, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w29], job: private-names, step: 'uses:actions/checkout#1'}
+  - {<<: [*report, *w29], job: private-names, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - &w30 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-listener-server-change.yaml, events: *ci_events, job: listener-server-change, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w30], job: listener-server-change, step: 'id:setup-go'}
+  - {<<: [*report, *w30], job: listener-server-change, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w30], job: listener-server-change, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w31 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-merge-window-image.yaml, events: *ci_events, job: merge-window-image, step: 'uses:actions/checkout#1'}
+  - {<<: [*report, *w31], job: merge-window-image, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w31], job: merge-window-image, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w32 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-pi-envoy.yaml, events: *ci_events, job: pi-envoy, step: 'uses:actions/checkout#1'}
+  - {<<: [*report, *w32], job: pi-envoy, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w32], job: pi-envoy, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w33 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-pi-legion.yaml, events: *ci_events, job: pi-legion, step: 'uses:actions/checkout#1'}
+  - {<<: [*mise, *w33], job: pi-legion, step: 'uses:./.github/actions/install-jj#1'}
+  - {<<: [*setup_go, *w33], job: pi-legion, step: 'id:setup-go'}
+  - {<<: [*report, *w33], job: pi-legion, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w33], job: pi-legion-build, step: 'uses:actions/checkout#1'}
+  - {<<: [*report, *w33], job: pi-legion-build, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w33], job: pi-legion, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w33], job: pi-legion-build, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w34 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-pi-shared.yaml, events: *ci_events, job: pi-shared, step: 'uses:actions/checkout#1'}
+  - {<<: [*mise, *w34], job: pi-shared, step: 'uses:./.github/actions/install-jj#1'}
+  - {<<: [*report, *w34], job: pi-shared, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w34], job: pi-shared, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w35 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-plugin-pack.yaml, events: *ci_events, job: plugin-pack, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w35], job: plugin-pack, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*setup_go, *w35], job: plugin-pack, step: 'id:setup-go'}
+  - {<<: [*report, *w35], job: plugin-pack, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w35], job: step-models-chain, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w35], job: step-models-chain, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*setup_go, *w35], job: step-models-chain, step: 'id:setup-go'}
+  - {<<: [*mise, *w35], job: step-models-chain, step: 'uses:./.github/actions/install-jj#1'}
+  - {<<: [*report, *w35], job: step-models-chain, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w35], job: plugin-pack, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w35], job: step-models-chain, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w36 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-private-names-port.yaml, events: *ci_events, job: private-names-port, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w36], job: private-names-port, step: 'uses:actions/setup-go#1'}
+  - {<<: [*report, *w36], job: private-names-port, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w36], job: private-names-port, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w37 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-proof-sdk-offline.yaml, events: *ci_events, job: proof-sdk-offline, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w37], job: proof-sdk-offline, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*standin, *w37], job: proof-sdk-offline, step: 'id:probe'}
+  - {<<: [*report, *w37], job: proof-sdk-offline, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - &w38 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-sessions-script.yaml, events: *ci_events, job: sessions-script, step: 'uses:actions/checkout#1'}
+  - {<<: [*report, *w38], job: sessions-script, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w38], job: sessions-script, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w39 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-test-fixtures.yaml, events: *ci_events, job: test-fixtures, step: 'uses:actions/checkout#1'}
+  - {<<: [*report, *w39], job: test-fixtures, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w39], job: test-fixtures, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w40 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-test.yaml, events: *ci_events, job: test, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w40], job: test, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*setup_node, *w40], job: test, step: 'uses:actions/setup-node#1'}
+  - {<<: [*setup_go, *w40], job: test, step: 'id:setup-go'}
+  - {<<: [*report, *w40], job: test, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w40], job: tooling-checks, step: 'uses:actions/checkout#1'}
+  - {<<: [*report, *w40], job: tooling-checks, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w40], job: tooling-checks, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w41 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-text-checks.yaml, events: *ci_events, job: text-checks, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w41], job: text-checks, step: 'uses:actions/setup-go#1'}
+  - {<<: [*mise, *w41], job: text-checks, step: 'uses:./.github/actions/install-jj#1'}
+  - {<<: [*report, *w41], job: text-checks, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*setup_bun, *w41], job: text-checks, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*bazel_test, *w41], job: text-checks, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w42 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-tool-fallback-arm.yaml, events: *ci_events, job: tool-fallback-arm, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w42], job: tool-fallback-arm, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*mise, *w42], job: tool-fallback-arm, step: 'uses:./.github/actions/install-jj#1'}
+  - {<<: [*setup_bun, *w42], job: tool-fallback-arm, step: 'uses:./.github/actions/setup-bun#2'}
+  - {<<: [*mise, *w42], job: tool-fallback-arm, step: 'uses:./.github/actions/install-jj#2'}
+  - {<<: [*report, *w42], job: tool-fallback-arm, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w42], job: tool-fallback-arm-bazel, step: 'uses:actions/checkout#1'}
+  - {<<: [*report, *w42], job: tool-fallback-arm-bazel, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - &w43 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-tool-fallback.yaml, events: *ci_events, job: tool-fallback, step: 'uses:actions/checkout#1'}
+  - {<<: [*checkout, *w43], job: tool-fallback, step: 'uses:actions/checkout#2'}
+  - {<<: [*mise, *w43], job: tool-fallback, step: 'id:jj-primary'}
+  - {<<: [*mise, *w43], job: tool-fallback, step: 'id:base-jj'}
+  - {<<: [*setup_bun, *w43], job: tool-fallback, step: 'id:base-bun'}
+  - {<<: [*mise, *w43], job: tool-fallback, step: 'uses:./.github/actions/install-jj#1'}
+  - {<<: [*setup_bun, *w43], job: tool-fallback, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*mise, *w43], job: tool-fallback, step: 'id:jj-second-source'}
+  - {<<: [*setup_bun, *w43], job: tool-fallback, step: 'id:bun-primary'}
+  - {<<: [*setup_bun, *w43], job: tool-fallback, step: 'id:bun-second-source'}
+  - {<<: [*report, *w43], job: tool-fallback, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - &w44 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-typecheck.yaml, events: *ci_events, job: typecheck, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w44], job: typecheck, step: 'id:setup-go'}
+  - {<<: [*report, *w44], job: typecheck, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w44], job: typecheck, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w73 {<<: [*checkout, *base], workflow: .github/workflows/ci-reading.yaml, events: [push, schedule, workflow_dispatch], job: slice-1, step: 'uses:actions/checkout#1'}
+  - {<<: [*reading_gh, *w73], job: slice-1, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-1, step: 'id:slice'}
+  - &reading_upload {<<: *w73, job: slice-1, step: 'id:lease_guard', client: none, recorder: none, route: exact held-credential byte comparison of local artifact files only; no subprocess or network request, evidence: "`.github/ci-notes/ci-reading.md#Held credentials stay out of artifacts`"}
+  - {<<: *reading_upload, job: slice-1, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: slice-2, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: slice-2, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*reading_gh, *w73], job: slice-2, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-2, step: 'id:slice'}
+  - {<<: *reading_upload, job: slice-2, step: 'id:lease_guard'}
+  - {<<: *reading_upload, job: slice-2, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: slice-3, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: slice-3, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*reading_gh, *w73], job: slice-3, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-3, step: 'id:slice'}
+  - {<<: *reading_upload, job: slice-3, step: 'id:lease_guard'}
+  - {<<: *reading_upload, job: slice-3, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: slice-4, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: slice-4, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*reading_gh, *w73], job: slice-4, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-4, step: 'id:slice'}
+  - {<<: *reading_upload, job: slice-4, step: 'id:lease_guard'}
+  - {<<: *reading_upload, job: slice-4, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: slice-5, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: slice-5, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*reading_gh, *w73], job: slice-5, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-5, step: 'id:slice'}
+  - {<<: *reading_upload, job: slice-5, step: 'id:lease_guard'}
+  - {<<: *reading_upload, job: slice-5, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: slice-6, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: slice-6, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*reading_gh, *w73], job: slice-6, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-6, step: 'id:slice'}
+  - {<<: *reading_upload, job: slice-6, step: 'id:lease_guard'}
+  - {<<: *reading_upload, job: slice-6, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: slice-7, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: slice-7, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*reading_gh, *w73], job: slice-7, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-7, step: 'id:slice'}
+  - {<<: *reading_upload, job: slice-7, step: 'id:lease_guard'}
+  - {<<: *reading_upload, job: slice-7, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: slice-8, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: slice-8, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*reading_gh, *w73], job: slice-8, step: 'id:prepare'}
+  - {<<: [*reading_gh, *w73], job: slice-8, step: 'id:slice'}
+  - {<<: *reading_upload, job: slice-8, step: 'id:lease_guard'}
+  - {<<: *reading_upload, job: slice-8, step: 'id:state_guard'}
+  - {<<: [*checkout, *w73], job: read, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*artifact, *w73], job: read, step: 'uses:actions/download-artifact#2'}
+  - {<<: *reading_upload, job: read, step: 'id:run_report_guard'}
+  - {<<: *reading_upload, job: read, step: 'id:report_guard'}
+  - &w46 {<<: [*checkout, *base], workflow: .github/workflows/ci-results.yaml, events: [push, schedule], job: go-checks, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w46], job: go-checks, step: 'id:setup-go'}
+  - {<<: [*checkout, *w46], job: formal-models, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w46], job: formal-models, step: 'id:setup-go'}
+  - &w47 {<<: [*checkout, *base], workflow: .github/workflows/ci.yaml, events: *ci_events, job: changes, step: 'uses:actions/checkout#1'}
+  - {<<: [*checkout, *w47], job: priority-conflicts, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w47], job: priority-conflicts, step: 'name:Check this change against every approved or queued priority pull request', evidence: "`.github/workflows/ci.yaml#Check this change against every approved or queued priority pull request`", research_rows: [10]}
+  - {<<: [*report, *w47], job: priority-conflicts, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w47], job: pr-title, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w47], job: pr-title, step: "name:Check the pull request's title, body, branch name, commits, comments and reviews", evidence: "`.github/workflows/ci.yaml#Check the pull request's title, body, branch name, commits, comments and reviews`", research_rows: [3, 4, 5, 6, 7, 8, 9]}
+  - {<<: [*checkout, *w47], job: private-names, step: 'uses:actions/checkout#1'}
+  - {<<: [*checkout, *w47], job: changelog-fragments, step: 'uses:actions/checkout#1'}
+  - {<<: [*checkout, *w47], job: cancel-started, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w47], job: cancel-started, step: 'run:.github/scripts/cancel-started-act.sh#1', evidence: "`.github/workflows/ci.yaml#cancel-started`", research_rows: [20, 21], proof_route: 'after_merge: observe the unchanged cancel job'}
+  - {<<: [*checkout, *w47], job: ci-ok, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w47], job: ci-ok, step: 'id:verdict', evidence: "`.github/workflows/ci.yaml#Judge every job of this run`", research_rows: [14, 15, 16]}
+  - {<<: [*gh, *w47], job: ci-ok, step: 'name:Hold a failing verdict until this group is the front of the queue', evidence: "`.github/workflows/ci.yaml#Hold a failing verdict until this group is the front of the queue`", research_rows: [17]}
+  - {<<: [*gh, *w47], job: ci-ok, step: "name:Set every other ci-ok on this head to this job's conclusion", evidence: "`.github/workflows/ci.yaml#Set every other ci-ok on this head to this job's conclusion`", research_rows: [18, 19]}
+  - {<<: [*checkout, *w47], job: bazel-disk-superseded, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w47], job: bazel-disk-superseded, step: "name:Delete this pull request's Bazel disk entries that its new ones supersede", route: 'gh cache list and gh cache delete through gh_wait_reset in cache-superseded.sh and the recorder unix-socket forwarder', evidence: "`.github/workflows/ci.yaml#Delete this pull request's Bazel disk entries that its new ones supersede`", additional_evidence: '`.github/scripts/cache-superseded.sh#gh_wait_reset`', research_rows: []}
+  - &w48 {<<: [*checkout, *base], workflow: .github/workflows/codeql.yaml, events: [push, schedule], job: analyze, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w48], job: analyze, step: 'id:setup-go'}
+  - {<<: [*codeql, *w48], job: analyze, step: 'uses:github/codeql-action/init#1'}
+  - {<<: [*codeql, *w48], job: analyze, step: 'uses:github/codeql-action/analyze#1'}
+  - {<<: [*codeql, *w48], job: analyze, step: 'uses:github/codeql-action/upload-sarif#1'}
+  - {<<: [*codeql, *w48], job: analyze, step: 'uses:github/codeql-action/upload-sarif#2'}
+  - {<<: [*codeql, *w48], job: analyze, step: 'uses:github/codeql-action/upload-sarif#3'}
+  - {<<: [*codeql, *w48], job: analyze, step: 'uses:github/codeql-action/upload-sarif#4'}
+  - {<<: [*checkout, *w48], job: gomod-superseded, step: 'uses:actions/checkout#1', events: [push]}
+  - {<<: [*gh, *w48], job: gomod-superseded, step: "name:Delete this ref's codeql-gomod entries the new one supersedes", events: [push], evidence: "`.github/workflows/codeql.yaml#Delete this ref's codeql-gomod entries the new one supersedes`", research_rows: []}
+  - &w49 {<<: [*checkout, *base], workflow: .github/workflows/dispatch-browser-nightly.yaml, events: [schedule, workflow_dispatch], job: re-record, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w49], job: re-record, step: 'id:setup-go'}
+  - {<<: [*setup_bun, *w49], job: re-record, step: 'uses:./.github/actions/setup-bun#1'}
+  - &w50 {<<: [*checkout, *base], workflow: .github/workflows/dispatch-browser.yaml, events: *ci_events, job: binaries, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w50], job: binaries, step: 'id:setup-go'}
+  - {<<: [*checkout, *w50], job: dashboard, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w50], job: dashboard, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*checkout, *w50], job: shard, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w50], job: shard, step: 'id:binaries'}
+  - {<<: [*curl, *w50], job: shard, step: 'name:Download the binaries again, after a first attempt that did not complete'}
+  - {<<: [*setup_bun, *w50], job: shard, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*artifact, *w50], job: shard, step: 'id:dashboard'}
+  - {<<: [*curl, *w50], job: shard, step: 'name:Download the dashboard again, after a first attempt that did not complete'}
+  - {<<: [*checkout, *w50], job: alone, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w50], job: alone, step: 'id:binaries'}
+  - {<<: [*curl, *w50], job: alone, step: 'name:Download the binaries again, after a first attempt that did not complete'}
+  - {<<: [*setup_bun, *w50], job: alone, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*artifact, *w50], job: alone, step: 'id:dashboard'}
+  - {<<: [*curl, *w50], job: alone, step: 'name:Download the dashboard again, after a first attempt that did not complete'}
+  - {<<: [*checkout, *w50], job: multiprocess, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w50], job: multiprocess, step: 'id:setup-go'}
+  - {<<: [*setup_bun, *w50], job: multiprocess, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*artifact, *w50], job: multiprocess, step: 'id:dashboard'}
+  - {<<: [*curl, *w50], job: multiprocess, step: 'name:Download the dashboard again, after a first attempt that did not complete'}
+  - {<<: [*checkout, *w50], job: embedder, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w50], job: embedder, step: 'id:setup-go'}
+  - {<<: [*setup_bun, *w50], job: embedder, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*artifact, *w50], job: embedder, step: 'id:dashboard'}
+  - {<<: [*curl, *w50], job: embedder, step: 'name:Download the dashboard again, after a first attempt that did not complete'}
+  - {<<: [*checkout, *w50], job: visual, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w50], job: visual, step: 'id:setup-go'}
+  - {<<: [*setup_bun, *w50], job: visual, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*artifact, *w50], job: visual, step: 'id:dashboard'}
+  - {<<: [*curl, *w50], job: visual, step: 'name:Download the dashboard again, after a first attempt that did not complete'}
+  - {<<: [*checkout, *w50], job: merge, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w50], job: merge, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*artifact, *w50], job: merge, step: 'id:download-blobs'}
+  - {<<: [*gh, *w50], job: merge, step: 'name:Reading one, the rows', evidence: "`.github/workflows/dispatch-browser.yaml#Reading one, the rows`", research_rows: [32]}
+  - {<<: [*report, *w50], job: merge, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w50], job: shard, step: 'id:references'}
+  - {<<: [*checkout, *w50], job: ask-card, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w50], job: ask-card, step: 'id:setup-go'}
+  - {<<: [*setup_bun, *w50], job: ask-card, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*artifact, *w50], job: ask-card, step: 'id:dashboard'}
+  - {<<: [*curl, *w50], job: ask-card, step: 'name:Download the dashboard again, after a first attempt that did not complete'}
+  - {<<: [*checkout, *w50], job: merge-references, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w50], job: merge-references, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*artifact, *w50], job: merge-references, step: 'id:download-blobs'}
+  - {<<: [*gh, *w50], job: merge-references, step: 'name:Reading one, the reference rows', evidence: '`.github/workflows/dispatch-browser.yaml#Reading one, the reference rows`', research_rows: [32]}
+  - {<<: [*bazel_test, *w50], job: shard, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w50], job: shard, step: 'uses:./.github/actions/bazel-test#2'}
+  - {<<: [*bazel_test, *w50], job: alone, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w50], job: multiprocess, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w50], job: embedder, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w50], job: visual, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w72 {<<: [*checkout, *base], workflow: .github/workflows/dispatch-grant-backfill.yaml, events: [workflow_dispatch], job: render, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w72], job: render, step: 'id:list', route: 'the recorder bin/gh wrapper, which runs gh through the recorder unix-socket forwarder', evidence: '`.github/workflows/dispatch-grant-backfill.yaml#List the releases that lack the document`', research_rows: [], proof_route: 'after_merge: a person runs the backfill on main'}
+  - {<<: [*setup_go, *w72], job: render, step: 'uses:actions/setup-go#1'}
+  - {<<: [*checkout, *w72], job: upload, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w72], job: upload, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*gh, *w72], job: upload, step: 'name:Put each document on its release', recorder: release-push, route: 'release-push.sh gh and release-push.sh add-asset through gh-read.sh and the recorder unix-socket forwarder', evidence: '`.github/workflows/dispatch-grant-backfill.yaml#Put each document on its release`', research_rows: [], proof_route: 'after_merge: a person runs the backfill on main'}
+  - &w51 {<<: [*checkout, *base], workflow: .github/workflows/dispatch-unit-repeat.yaml, events: [schedule, workflow_dispatch], job: repeat, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w51], job: repeat, step: 'uses:./.github/actions/setup-bun#1'}
+  - &w52 {<<: [*checkout, *base], workflow: .github/workflows/docs-pages.yaml, events: [push, workflow_dispatch], job: site_names, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w52], job: site_names, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*checkout, *w52], job: deploy, step: 'uses:actions/checkout#1'}
+  - {<<: [*pages, *w52], job: deploy, step: 'uses:actions/configure-pages#1'}
+  - {<<: [*pages, *w52], job: deploy, step: 'id:deployment'}
+  - &w53 {<<: [*checkout, *base], workflow: .github/workflows/docs-site.yaml, events: [pull_request, merge_group, workflow_dispatch, schedule, pull_request_review, push], job: build, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w53], job: build, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*setup_node, *w53], job: build, step: 'uses:actions/setup-node#1'}
+  - {<<: [*setup_go, *w53], job: build, step: 'id:setup-go'}
+  - {<<: [*report, *w53], job: build, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*bazel_test, *w53], job: build, step: 'uses:./.github/actions/bazel-test#1'}
+  - {<<: [*bazel_test, *w53], job: build, step: 'uses:./.github/actions/bazel-test#2'}
+  - &w54 {<<: [*checkout, *base], workflow: .github/workflows/e2e.yaml, events: [workflow_dispatch, pull_request, schedule], job: select, step: 'uses:actions/checkout#1'}
+  - {<<: [*checkout, *w54], job: head-worker-image, step: 'uses:actions/checkout#1', events: [workflow_dispatch]}
+  - {<<: [*gh, *w54], job: head-worker-image, step: "name:Build this head's worker image", events: [workflow_dispatch], evidence: "`.github/workflows/e2e.yaml#Build this head's worker image`", additional_evidence: "`.github/scripts/dispatch-worker-image.sh#gh_wait_reset`", research_rows: []}
+  - {<<: [*checkout, *w54], job: proof, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w54], job: proof, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*mise, *w54], job: proof, step: 'uses:./.github/actions/install-jj#1'}
+  - {<<: [*setup_go, *w54], job: proof, step: 'uses:actions/setup-go#1'}
+  - {<<: [*compare_cache, *w54], job: proof, step: 'name:Run the proof'}
+  - {<<: [*compare_issue, *w54], job: proof, step: 'name:Run the proof'}
+  - &w55 {<<: [*gh, *base], workflow: .github/workflows/image-candidate.yaml, events: [workflow_run], job: listener, step: 'id:archives', recorder: inline, route: 'listener inline call, gh api -i for each list page, start and response objects and EXIT close', evidence: "`.github/workflows/image-candidate.yaml#Fetch the run's archives`", proof_route: proof_push, research_rows: [42]}
+  - {<<: [*artifact_api, *w55], job: listener, step: 'id:archives', recorder: inline}
+  - {<<: [*registry, *w55], job: listener, step: 'uses:docker/login-action#1'}
+  - &w56 {<<: [*checkout, *base], workflow: .github/workflows/large-pr-label.yaml, events: [pull_request], job: label, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w56], job: label, step: 'name:Label the pull request large-pr when it is large, and take the label off when it is not', evidence: "`.github/workflows/large-pr-label.yaml#Label the pull request large-pr when it is large, and take the label off when it is not`", research_rows: [28, 29]}
+  - &w57 {<<: [*checkout, *base], workflow: .github/workflows/large-pr-lanes.yaml, events: [pull_request_review], job: ci-ok, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w57], job: ci-ok, step: "name:Wait for the approval-time run's verdict and conclude as it did", evidence: "`.github/workflows/large-pr-lanes.yaml#Wait for the approval-time run's verdict and conclude as it did`", research_rows: [30, 31]}
+  - {<<: [*checkout, *w57], job: lead, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w57], job: lead, step: 'id:lead', evidence: "`.github/workflows/large-pr-lanes.yaml#Run the suites, or follow the approval-time run already at this head`", research_rows: [30]}
+  - &w58 {<<: [*checkout, *base], workflow: .github/workflows/main-bypass-check.yaml, events: [push], job: bypass-check, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w58], job: bypass-check, step: "name:Start ci.yaml when this push's head was never tested", evidence: "`.github/workflows/main-bypass-check.yaml#Start ci.yaml when this push's head was never tested`", research_rows: [25, 26, 27], proof_route: 'after_merge: observe the main-push bypass check'}
+  - &w59 {<<: [*checkout, *base], workflow: .github/workflows/merge-group-removed.yaml, events: [delete], job: cancel-removed-group, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w59], job: cancel-removed-group, step: "name:Cancel the removed group's ci.yaml run", evidence: "`.github/workflows/merge-group-removed.yaml#Cancel the removed group's ci.yaml run`", research_rows: [22, 23, 24], proof_route: 'after_merge: observe the unchanged removal cancel job'}
+  - &w60 {<<: [*checkout, *base], workflow: .github/workflows/pr-title.yaml, events: [pull_request], job: pr-title, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w60], job: pr-title, step: 'name:Check the title, body, branch name, commits, comments and reviews', evidence: "`.github/workflows/pr-title.yaml#Check the title, body, branch name, commits, comments and reviews`", research_rows: [3, 4, 5, 6, 7, 8]}
+  - &w61 {<<: [*checkout, *base], workflow: .github/workflows/private-names.yaml, events: [pull_request_target], job: private-names, step: 'uses:actions/checkout#1', proof_route: 'after_merge: only trusted main code may read the private term list'}
+  - {<<: [*checkout, *w61], job: private-names, step: 'uses:actions/checkout#2', proof_route: 'after_merge: only trusted main code may read the private term list'}
+  - {<<: [*gh, *w61], job: private-names, step: 'name:Check the title, body, branch name, commits, comments and reviews', evidence: "`.github/workflows/private-names.yaml#Check the title, body, branch name, commits, comments and reviews`", research_rows: [3, 4, 5, 6, 7, 8], proof_route: 'after_merge: only trusted main code may read the private term list'}
+  - &w62 {<<: [*checkout, *base], workflow: .github/workflows/release-envoy-infra.yaml, events: [push, workflow_dispatch], job: build, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w62], job: build, step: 'id:setup-go'}
+  - {<<: [*checkout, *w62], job: publish, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w62], job: publish, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*attest, *w62], job: publish, step: 'uses:actions/attest#1', recorder: release-push}
+  - {<<: [*gh, *w62], job: publish, step: 'name:Create GitHub release', recorder: release-push, route: 'release-push.sh gh through gh-read.sh and the unix-socket forwarder', evidence: "`.github/workflows/release-envoy-infra.yaml#Create GitHub release`", research_rows: [48], proof_route: 'after_merge: real release publication has an independent body-free client trace'}
+  - &w63 {<<: [*checkout, *base], workflow: .github/workflows/release-envoy-listener.yaml, events: [push, workflow_dispatch], job: targets, step: 'uses:actions/checkout#1'}
+  - {<<: [*checkout, *w63], job: build, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w63], job: build, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*setup_go, *w63], job: build, step: 'uses:actions/setup-go#1'}
+  - {<<: [*checkout, *w63], job: docker, step: 'uses:actions/checkout#1'}
+  - {<<: [*buildx, *w63], job: docker, step: 'uses:docker/setup-buildx-action#1'}
+  - {<<: [*setup_go, *w63], job: docker, step: 'uses:actions/setup-go#1'}
+  - {<<: [*setup_bun, *w63], job: docker, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*docker_build, *w63], job: docker, step: 'uses:docker/build-push-action#1'}
+  - {<<: [*docker_build, *w63], job: docker, step: 'id:build'}
+  - {<<: [*artifact, *w63], job: docker_push, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*artifact, *w63], job: docker_push, step: 'uses:actions/download-artifact#2'}
+  - {<<: [*registry, *w63], job: docker_push, step: 'uses:docker/login-action#1'}
+  - {<<: [*checkout, *w63], job: merge_window_docker, step: 'uses:actions/checkout#1'}
+  - {<<: [*buildx, *w63], job: merge_window_docker, step: 'uses:docker/setup-buildx-action#1'}
+  - {<<: [*docker_build, *w63], job: merge_window_docker, step: 'uses:docker/build-push-action#1'}
+  - {<<: [*artifact, *w63], job: merge_window_push, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*artifact, *w63], job: merge_window_push, step: 'uses:actions/download-artifact#2'}
+  - {<<: [*registry, *w63], job: merge_window_push, step: 'uses:docker/login-action#1'}
+  - {<<: [*artifact, *w63], job: image_index, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*registry, *w63], job: image_index, step: 'uses:docker/login-action#1'}
+  - {<<: [*artifact, *w63], job: merge_window_index, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*registry, *w63], job: merge_window_index, step: 'uses:docker/login-action#1'}
+  - {<<: [*checkout, *w63], job: attest, step: 'uses:actions/checkout#1'}
+  - {<<: [*attest, *w63], job: attest, step: 'uses:actions/attest#1', recorder: release-push}
+  - {<<: [*checkout, *w63], job: merge_window_attest, step: 'uses:actions/checkout#1'}
+  - {<<: [*attest, *w63], job: merge_window_attest, step: 'uses:actions/attest#1', recorder: release-push}
+  - {<<: [*checkout, *w63], job: release_build, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w63], job: release_build, step: 'uses:actions/setup-go#1'}
+  - {<<: [*checkout, *w63], job: release_names, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w63], job: release_names, step: 'uses:./.github/actions/private-names-release-notes#1'}
+  - {<<: [*checkout, *w63], job: release_publish, step: 'uses:actions/checkout#1'}
+  - {<<: [*gh, *w63], job: release_publish, step: 'id:latest', recorder: release-push, route: 'release-push.sh gh and recorder unix-socket forwarder', evidence: "`.github/workflows/release-envoy-listener.yaml#Determine latest`", research_rows: [44], proof_route: proof_push}
+  - {<<: [*registry, *w63], job: release_publish, step: 'uses:docker/login-action#1'}
+  - {<<: [*gh, *w63], job: release_publish, step: 'id:confirm', recorder: release-push, evidence: "`.github/workflows/release-envoy-listener.yaml#Confirm the version`", research_rows: [47]}
+  - {<<: [*artifact, *w63], job: release_publish, step: 'uses:actions/download-artifact#1'}
+  - {<<: [*artifact, *w63], job: release_publish, step: 'uses:actions/download-artifact#2'}
+  - {<<: [*gh, *w63], job: release_publish, step: 'name:Fill the cache of the earlier Dispatch builds with this release', recorder: release-push, route: 'release-push.sh gh and recorder unix-socket forwarder', evidence: "`.github/workflows/release-envoy-listener.yaml#Fill the cache of the earlier Dispatch builds with this release`", research_rows: [45], proof_route: proof_push}
+  - {<<: [*attest, *w63], job: release_publish, step: 'uses:actions/attest#1', recorder: release-push}
+  - {<<: [*gh, *w63], job: release_publish, step: 'id:release', recorder: release-push, evidence: "`.github/workflows/release-envoy-listener.yaml#Create or update GitHub release`", research_rows: [48], proof_route: 'after_merge: real release publication has an independent body-free client trace'}
+  - {<<: [*artifact, *w63], job: release_publish, step: 'id:notes'}
+  - {<<: [*gh, *w63], job: release_publish, step: 'name:Write the changelog into the release body', recorder: release-push, evidence: "`.github/workflows/release-envoy-listener.yaml#Write the changelog into the release body`", research_rows: [49], proof_route: proof_push}
+  - {<<: [*gh, *w63], job: release_publish, step: 'name:Run the two-build job at this release, beside the release before it', recorder: release-push, route: 'release-push.sh gh and recorder unix-socket forwarder', evidence: "`.github/workflows/release-envoy-listener.yaml#Run the two-build job at this release, beside the release before it`", research_rows: [46], proof_route: proof_push}
+  - {<<: [*checkout, *w63], job: dispatch_grant, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w63], job: dispatch_grant, step: 'uses:actions/setup-go#1'}
+  - &w64 {<<: [*checkout, *base], workflow: .github/workflows/release.yaml, events: [push, workflow_dispatch], job: legion_build, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_go, *w64], job: legion_build, step: 'id:setup-go'}
+  - {<<: [*checkout, *w64], job: legion_names, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w64], job: legion_names, step: 'uses:./.github/actions/private-names-release-notes#1'}
+  - {<<: [*checkout, *w64], job: pi_envoy_build, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w64], job: pi_envoy_build, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*checkout, *w64], job: pi_envoy_names, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w64], job: pi_envoy_names, step: 'uses:./.github/actions/private-names-release-notes#1'}
+  - {<<: [*checkout, *w64], job: pi_legion_build, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w64], job: pi_legion_build, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*checkout, *w64], job: pi_legion_names, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w64], job: pi_legion_names, step: 'uses:./.github/actions/private-names-release-notes#1'}
+  - {<<: [*checkout, *w64], job: claude_envoy_build, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_bun, *w64], job: claude_envoy_build, step: 'uses:./.github/actions/setup-bun#1'}
+  - {<<: [*checkout, *w64], job: claude_envoy_names, step: 'uses:actions/checkout#1'}
+  - {<<: [*artifact, *w64], job: claude_envoy_names, step: 'uses:./.github/actions/private-names-packed-plugin#1'}
+  - {<<: [*artifact, *w64], job: claude_envoy_names, step: 'uses:./.github/actions/private-names-release-notes#1'}
+  - {<<: [*checkout, *w64], job: publish, step: 'uses:actions/checkout#1'}
+  - {<<: [*setup_node, *w64], job: publish, step: 'uses:actions/setup-node#1'}
+  - {<<: [*artifact, *w64], job: publish, step: 'id:pi_envoy_download'}
+  - {<<: [*gh, *w64], job: publish, step: 'id:pi_envoy_release', recorder: release-push, evidence: "`.github/workflows/release.yaml#pi-envoy: Create GitHub release`", research_rows: [48], proof_route: 'after_merge: real release publication has an independent body-free client trace'}
+  - {<<: [*artifact, *w64], job: publish, step: 'id:pi_envoy_notes'}
+  - {<<: [*gh, *w64], job: publish, step: 'name:pi-envoy: Write the changelog into the release body', recorder: release-push, evidence: "`.github/workflows/release.yaml#pi-envoy: Write the changelog into the release body`", research_rows: [49], proof_route: proof_push}
+  - {<<: [*artifact, *w64], job: publish, step: 'id:pi_legion_download'}
+  - {<<: [*gh, *w64], job: publish, step: 'id:pi_legion_release', recorder: release-push, evidence: "`.github/workflows/release.yaml#pi-legion: Create GitHub release`", research_rows: [48], proof_route: 'after_merge: real release publication has an independent body-free client trace'}
+  - {<<: [*artifact, *w64], job: publish, step: 'id:pi_legion_notes'}
+  - {<<: [*gh, *w64], job: publish, step: 'name:pi-legion: Write the changelog into the release body', recorder: release-push, evidence: "`.github/workflows/release.yaml#pi-legion: Write the changelog into the release body`", research_rows: [49], proof_route: proof_push}
+  - {<<: [*artifact, *w64], job: publish, step: 'id:claude_envoy_download'}
+  - {<<: [*gh, *w64], job: publish, step: 'id:claude_envoy_release', recorder: release-push, evidence: "`.github/workflows/release.yaml#claude-envoy: Create GitHub release`", research_rows: [48], proof_route: 'after_merge: real release publication has an independent body-free client trace'}
+  - {<<: [*artifact, *w64], job: publish, step: 'id:claude_envoy_notes'}
+  - {<<: [*gh, *w64], job: publish, step: 'name:claude-envoy: Write the changelog into the release body', recorder: release-push, evidence: "`.github/workflows/release.yaml#claude-envoy: Write the changelog into the release body`", research_rows: [49], proof_route: proof_push}
+  - {<<: [*artifact, *w64], job: publish, step: 'id:codex_envoy_download'}
+  - {<<: [*artifact, *w64], job: publish, step: 'id:legion_download'}
+  - {<<: [*attest, *w64], job: publish, step: 'id:legion_attest', recorder: release-push}
+  - {<<: [*gh, *w64], job: publish, step: 'id:legion_release', recorder: release-push, evidence: "`.github/workflows/release.yaml#legion: Create GitHub release`", research_rows: [48], proof_route: 'after_merge: real release publication has an independent body-free client trace'}
+  - {<<: [*artifact, *w64], job: publish, step: 'id:legion_notes'}
+  - {<<: [*gh, *w64], job: publish, step: 'name:legion: Write the changelog into the release body', recorder: release-push, evidence: "`.github/workflows/release.yaml#legion: Write the changelog into the release body`", research_rows: [49], proof_route: proof_push}
+  - {<<: [*checkout, *w64], job: worker_image_release, step: 'uses:actions/checkout#1'}
+  - {<<: [*registry, *w64], job: worker_image_release, step: 'uses:docker/login-action#1'}
+  - {<<: [*gh, *w64], job: worker_image_release, step: 'name:Name the worker image on the legion release', recorder: release-push, evidence: "`.github/workflows/release.yaml#Name the worker image on the legion release`", research_rows: [49], proof_route: proof_push}
+  - {<<: [*gh, *w64], job: worker_image_release, step: "name:Verify the image's attestation", recorder: release-push, route: 'release-push.sh gh attestation verify through gh-read.sh and the recorder unix-socket forwarder', evidence: "`.github/workflows/release.yaml#Verify the image's attestation`", research_rows: [], proof_route: 'after_merge: the release names its worker image after a published release'}
+  - &w66 {<<: [*checkout, *base], workflow: .github/workflows/worker-image.yaml, events: [workflow_dispatch, push, merge_group], job: build, step: 'uses:actions/checkout#1'}
+  - {<<: [*buildx, *w66], job: build, step: 'uses:docker/setup-buildx-action#1'}
+  - {<<: [*registry, *w66], job: build, step: 'uses:docker/login-action#1'}
+  - {<<: [*docker_build, *w66], job: build, step: 'id:build'}
+  - {<<: [*report, *w66], job: build, step: 'uses:./.github/actions/ci-ok-report#1'}
+  - {<<: [*checkout, *w66], job: attest, step: 'uses:actions/checkout#1', events: [workflow_dispatch, push]}
+  - {<<: [*attest, *w66], job: attest, step: 'uses:actions/attest#1', events: [workflow_dispatch, push], recorder: release-push}
+  - {<<: [*bazel_test, *w66], job: build, step: 'uses:./.github/actions/bazel-test#1'}
+  - &w67 {<<: [*checkout, *base], workflow: .github/workflows/workflow-files.yaml, events: [pull_request], job: workflow-files, step: 'uses:actions/checkout#1'}

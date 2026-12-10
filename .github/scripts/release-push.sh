@@ -10,6 +10,17 @@
 # `tag`, `tagged`, `pair-version`, `handed` and `legion-targets` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
+# api-record-open: initialize the checkout's API recorder, which writes to the job log, with
+#            the step's GH_TOKEN and API_RECORD_MATRIX/API_RECORD_JOB_WORKFLOW. Find the nearest
+#            Runner.Worker's externals/node24/bin/node through /proc, never PATH's node.
+#            If unavailable, warn once and write nothing; the reading stays UNKNOWN.
+# gh:        run the recorder's bin/gh when present, else gh, with unchanged arguments
+#            and status, and no added wait or retry.
+# api-record-close: run post.cjs with the linked runner node, then print the independent
+#            gh trace as api-trace: lines. The trace never supplies recorder counts.
+# These commands run the runner's own node, readlink and the shell. The recorder runs
+#            gh and its independent tap child, stopped and flushed before gh returns.
+#
 # version:   the one version step every build job calls: print the release
 #            this checkout gets, as the three lines `version=`, `tag=` and
 #            `skip=` the caller appends to $GITHUB_OUTPUT (on skip, version
@@ -170,8 +181,9 @@
 #            `release-section` goes through gh_wait_reset of gh-read.sh,
 #            beside this file, which waits out a spent API budget within the
 #            step's JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh,
-#            the shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk
-#            and getconf, reads /proc, and sources nothing. A `release` create
+#            the runner's own node when the recorder is ready, the shell,
+#            mktemp, cat, rm, grep, head, date, sleep, timeout, awk and
+#            getconf, reads /proc, and sources nothing. A `release` create
 #            GitHub refuses after gh created the draft leaves the draft, which
 #            the step's re-run publishes, as any other failed upload does.
 # push-tag:  push the local tag <tag> to $GITHUB_REPOSITORY on GitHub over SSH
@@ -1008,6 +1020,49 @@ version_args() {
 }
 
 case "$command" in
+  api-record-open)
+    [ $# -eq 1 ] || fail_error "usage: release-push.sh api-record-open"
+    pid=$$ runner_node=''
+    while [ "$pid" -gt 1 ] && read -r line 2>/dev/null < "/proc/$pid/stat"; do
+      comm=${line#*\(}
+      comm=${comm%)*}
+      read -ra fields <<< "${line##*) }"
+      if [ "$comm" = Runner.Worker ]; then
+        runner_exe=$(readlink -f "/proc/$pid/exe") || runner_exe=''
+        runner_root=${runner_exe%/*}
+        runner_root=${runner_root%/*}
+        candidate="$runner_root/externals/node24/bin/node"
+        if [ -f "$candidate" ] && [ -x "$candidate" ]; then runner_node=$candidate; fi
+        break
+      fi
+      pid=${fields[1]}
+    done
+    if [ -z "$runner_node" ]; then
+      echo "::warning::API recorder: nearest Runner.Worker's externals/node24/bin/node is unavailable; requests are unrecorded" >&2
+      exit 0
+    fi
+    env -u INPUT_GITHUB-TOKEN \
+      API_RECORD_TRACE=1 \
+      INPUT_MATRIX="${API_RECORD_MATRIX:-null}" \
+      INPUT_JOB-WORKFLOW="${API_RECORD_JOB_WORKFLOW:-}" \
+      "$runner_node" "$GITHUB_WORKSPACE/.github/actions/api-record/main.cjs"
+    if [ -f "$RUNNER_TEMP/api-record/ready" ]; then
+      : > "$RUNNER_TEMP/api-record/trace-on"
+    fi
+    ;;
+  gh)
+    shift
+    if [ -n "${RUNNER_TEMP:-}" ] && [ -x "$RUNNER_TEMP/api-record/bin/gh" ]; then
+      exec "$RUNNER_TEMP/api-record/bin/gh" "$@"
+    fi
+    exec gh "$@"
+    ;;
+  api-record-close)
+    [ $# -eq 1 ] || fail_error "usage: release-push.sh api-record-close"
+    if [ -n "${RUNNER_TEMP:-}" ] && [ -x "$RUNNER_TEMP/api-record/node" ]; then
+      "$RUNNER_TEMP/api-record/node" "$GITHUB_WORKSPACE/.github/actions/api-record/post.cjs"
+    fi
+    ;;
   tag)
     version=${2:?version}
     tag=${3:?tag}
@@ -1264,7 +1319,7 @@ case "$command" in
     [ "$viewed" -ne 75 ] || exit 1
     if [ "$viewed" -ne 0 ]; then
       is_draft=$(gh_wait_reset --stderr /dev/null gh api graphql \
-        -f query='query($owner: String!, $name: String!, $tag: String!) { repository(owner: $owner, name: $name) { release(tagName: $tag) { isDraft } } }' \
+        -f query='query($owner: String!, $name: String!, $tag: String!) { rateLimit { cost } repository(owner: $owner, name: $name) { release(tagName: $tag) { isDraft } } }' \
         -f owner="${repo%%/*}" -f name="${repo#*/}" -f tag="$tag" \
         --jq '.data.repository.release | if . == null then "none" else .isDraft end') && viewed=0 || viewed=$?
       [ "$viewed" -ne 75 ] || exit 1

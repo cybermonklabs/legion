@@ -152,6 +152,25 @@
 #  19. ci-results.yaml and ci-results-push.yaml, and the program checks of .dispatch/spec, off the
 #      shape Dispatch takes a run of, letter by letter.
 #
+# Rule 20 is .github/scripts/api_caller_steps.py's, whose cases are in this check's own harness:
+#  20. a GitHub token grant or default-token action absent from .github/api-callers.yaml, a
+#      census row naming no step, or an API caller without its recorder route: the action once
+#      after its own-commit checkout (a ref read from env counts where that env holds
+#      github.sha) with literal job-workflow and matrix inputs; both are unconditional except in
+#      ci-image-build.yaml's jobs, which copy their checkout's condition; a Node caller without its
+#      step-local preload, or the attest-build-provenance composite, which replaces it; a bare gh
+#      outside
+#      gh-read's bridge; a credentialed release job without release-push.sh's open/close pair;
+#      image-candidate's isolated listener without its inline observations; or a literal
+#      `api-record: ` or `api-inline: ` in a run text of a recorded job or of a composite action
+#      it runs, which GitHub prints in the log where the reading takes it for a record.
+#      .github/scripts/api_caller_steps.py reuses rule 6's shell reachability. Each refusal names
+#      the workflow file, job, step and line; .github/ci-notes/api-record.md describes the routes.
+#      A tree with neither .github/actions/api-record/action.yml nor the census is outside rule 20;
+#      a tree with that action and no census is refused, naming .github/api-callers.yaml.
+#      A mise caller's forward_routes must equal .github/actions/api-record/forward-routes.json
+#      and contain only GET/HEAD reads. Native tool-fallback jobs name a fixed loopback listener.
+#
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
 # faults; rules 12 to 19 pass over a tree that holds one.
 #
@@ -185,6 +204,7 @@ from pathlib import Path
 
 import yaml
 import ci_workflow_rules
+from api_caller_steps import ApiCallerCheck
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
 from postgres_service_steps import SETTINGS, check_postgres_services, service_command
 from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, KeyMarkLoader, events,
@@ -811,6 +831,7 @@ def check_action(path: Path) -> None:
 
 
 REACHERS = helper_reachers()
+api_callers = ApiCallerCheck(problem, runs_any, REACHERS)
 COMMAND = service_command(Path(os.environ["WORKFLOW_CHECK_SCRIPTS"]), problem)
 # Rule 10 of the header (.github/scripts/bun_test_steps.py) reads ci.yaml and every workflow of
 # this repository it reaches through its calls, or nothing when the directory holds no ci.yaml.
@@ -861,6 +882,7 @@ for path in targets:
     if check_folded_keys(path, node):
         bad_workflow_yaml = True
     check_timeout_variables(path, node, REACHERS)
+    api_callers.check(path, node, loaded(path))
     check_postgres_services(path, node, COMMAND, problem, runs_any)
     if path in SCOPE:
         check_bun_test_steps(path, node, problem, census)
@@ -911,6 +933,8 @@ for annotation in router_problems:
     location = f" file={escape_property(annotation.file)}" if annotation.file else ""
     problems.append(f"::{annotation.severity}{location}::{escape_message(annotation.message)}")
 
+api_callers.finish()
+
 if problems:
     for annotation in problems:
         print(annotation)
@@ -951,4 +975,5 @@ print(
     f"texts; no other workflow runs on a merge group; " + "; ".join(router_report)
     + "; and the results workflows hold rule 19"
 )
+print(api_callers.report())
 PY

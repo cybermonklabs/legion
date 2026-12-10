@@ -99,12 +99,14 @@
 #
 # WHY THE BUN AND jj ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
 # `oven-sh/setup-bun` at the commit .github/actions/setup-bun pins verifies no checksum at all,
-# and .github/actions/install-jj verifies the mise archive and nothing of the jj binary mise then
-# builds or downloads.
+# and install-jj delegates the jj download to mise. These installers still need this repository's
+# check of the installed binary, not just of the archive that carried an installer.
 # A GitHub zip and an npm tarball are different archives of the same program, so the only literal
 # both can be held to is the digest of the binary that ends up installed.
 # That is what those rows pin, and the check runs on the primary path too: an install that got its
 # bytes from the third party verifies the same digest as one that got them from the second source.
+# install-jj's command-local API forwarder changes no tool spec or digest: the default mise
+# api_url, job token and attestation request stay, and ci_tools_verify runs in the same place.
 
 # WHY A DECLINE IS AN ENTRY UNDER `no_second_source:` AND NOT A ROW.
 # Some bytes CI installs are published in one place and nowhere else, and the manifest must be

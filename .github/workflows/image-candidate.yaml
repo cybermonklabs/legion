@@ -52,29 +52,179 @@ jobs:
       LEGS: ${{ matrix.legs }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
-      # The optional row's leg pushes nothing for a run that holds no archive of its artifact.
-      # why: .github/ci-notes/image-candidate.md#which-leg-may-find-no-archive
-      - name: Look for the run's archives
+      # Each leg lists the run's artifacts and reads its row's archives, each GitHub request through
+      # one function that prints the request's start and its response in the job's log; the
+      # optional row's leg pushes nothing for a run that holds no archive of its artifact.
+      # why: .github/ci-notes/image-candidate.md#how-a-leg-reads-the-runs-archives
+      - name: Fetch the run's archives
         id: archives
-        if: matrix.optional
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           ARTIFACT: ${{ matrix.artifact }}
+          OPTIONAL: ${{ matrix.optional }}
+          MATRIX: ${{ toJSON(matrix) }}
         run: |
-          names=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" --jq '.artifacts[].name')
-          if [[ $'\n'$names == *$'\n'"$ARTIFACT"-* ]]; then
+          digest() { jq -sjcS 'unique_by(.observation_id)' "$1" | sha256sum | cut -d' ' -f1; }
+          if [ -n "${API_INLINE_DIGEST_OF:-}" ]; then
+            digest "$API_INLINE_DIGEST_OF"
             exit 0
           fi
-          echo "absent=true" >> "$GITHUB_OUTPUT"
-          echo "The run held no archive of $ARTIFACT, so $IMAGE:$HEAD_SHA is not pushed." | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: steps.archives.outputs.absent != 'true'
-        with:
-          pattern: ${{ matrix.artifact }}-*
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/oci
+          exec 3>&1
+          # Integer epoch microseconds of bash's own clock, and their UTC timestamp. The job has no
+          # anchor, so every offset and its job start stay null.
+          us() { echo "${EPOCHREALTIME//[^0-9]/}"; }
+          utc() { printf '%s.%06dZ' "$(date -u -d "@$(($1 / 1000000))" +%Y-%m-%dT%H:%M:%S)" "$(($1 % 1000000))"; }
+          # One observation: the job's context with the columns of the jq object given first.
+          obs() { local columns=$1; shift; emit "$(jq -cnS --argjson c "$ctx" "$@" "\$c + $columns")"; }
+          # A line of fewer than 4,096 bytes is written whole by one printf; a longer one is not
+          # printed, and a collection_error naming it stands in its place. The marker is a variable:
+          # GitHub prints this text in the log, where a literal marker would read as a record.
+          emit() {
+            local LC_ALL=C marker=api-inline line refused
+            line="$marker: $1"
+            if [ $((${#line} + 1)) -lt 4096 ]; then
+              printf '%s\n' "$line" >&3
+              printf '%s\n' "$1" >> "$dir/printed"
+              return
+            fi
+            refused=$(jq -r .observation_id <<< "$1")
+            echo "$refused" >> "$dir/refused"
+            if [[ $1 != *'"kind":"collection_error"'* ]]; then
+              errors=$((errors + 1))
+              obs '{kind: "collection_error", observation_id: "\($c.job_instance_id)/error/\($k)",
+                summary: {reason: "record_too_long", observation_id: $o, bytes: $b}}' \
+                --arg k "$errors" --arg o "$refused" --arg b $((${#line} + 1))
+            fi
+          }
+          # call <gh|curl> <route> <path>: one GitHub request a try, tried again after no answer or
+          # a 5xx, three tries at most.
+          call() {
+            local try start first before
+            for try in 1 2 3; do
+              seq=$((seq + 1))
+              start=$(jq -cnS --argjson c "$ctx" --arg n "$seq" --arg l "$1" --arg r "$2" --arg h "$host" \
+                --arg t "$(utc "$(us)")" '$c + {kind: "request_start",
+                  observation_id: "\($c.job_instance_id)/\($n)/start", step_key: env.GITHUB_ACTION,
+                  client: $l, request_seq: $n, method: "GET", api_host: $h, route: $r,
+                  request_started_at: $t, budget_owner_kind: "actions_repository",
+                  budget_owner_id: $c.repository_id, content_creation: false}')
+              emit "$start"
+              : > "$dir/head"
+              : > "$dir/at"
+              if [ "$1" = gh ]; then
+                # gh writes the status line and headers before it copies the body: the time the blank
+                # line ending them is read is the header block's arrival. The body goes on into the file.
+                { gh api -i "$3" 2> "$dir/error" || true; } | {
+                  while IFS= read -r line; do
+                    printf '%s\n' "$line" >> "$dir/head"
+                    if [ -z "${line%$'\r'}" ]; then
+                      us > "$dir/at"
+                      break
+                    fi
+                  done
+                  cat
+                } > "$dir/answer"
+              else
+                # curl's time from its own start to the first byte of the answer, which begins its
+                # header block, after the wall time read just before curl starts.
+                before=$(us)
+                first=$(curl -sS -D "$dir/head" -o /dev/null --max-redirs 0 -w '%{time_starttransfer}' \
+                  -H @"$dir/auth" "$GITHUB_API_URL/$3" 2> "$dir/error") || true
+                if [[ $first =~ ^([0-9]+)[.,]([0-9]{1,6}) ]]; then
+                  first=${BASH_REMATCH[2]}000000
+                  echo "$((before + 10#${BASH_REMATCH[1]} * 1000000 + 10#${first:0:6}))" > "$dir/at"
+                fi
+              fi
+              status=$(sed -n '1s/^HTTP\/[^ ]* \([0-9]\{3\}\).*/\1/p' "$dir/head")
+              # The line is written once the answer's body has ended, with the time of its headers.
+              emit "$(jq -cnSR --argjson s "$start" --arg st "$status" --arg t "$(if [ -s "$dir/at" ]; then utc "$(<"$dir/at")"; fi)" '
+                ([inputs | capture("^(?<k>[^:]+): *(?<v>.*?)\r?$") | {(.k | ascii_downcase): .v}] | add) as $h
+                | ($st != "") as $a
+                | $s + {kind: "response", observation_id: ($s.observation_id | sub("start$"; "response")),
+                  status: (if $a then $st else null end), response_at: (if $a and $t != "" then $t else null end),
+                  rate_resource: $h["x-ratelimit-resource"], rate_limit: $h["x-ratelimit-limit"],
+                  rate_remaining: $h["x-ratelimit-remaining"], rate_used: $h["x-ratelimit-used"],
+                  rate_reset: $h["x-ratelimit-reset"], charge_class: "unknown",
+                  charge_upper_bound: (if $a then "1" else null end),
+                  charge_basis: (if $a then "https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-authenticated-users (one primary unit per REST request; endpoint charge unproven)" else null end)}' \
+                < "$dir/head")"
+              responses=$((responses + 1))
+              if [[ $status =~ ^[1-4] ]]; then
+                return
+              fi
+              echo "try $try of $2 ended with ${status:-no answer}"
+              [ "$try" = 3 ] || sleep "$try"
+            done
+            echo "::error::$2 answered three tries with a 5xx or not at all"
+            exit 1
+          }
+          close() {
+            obs '{kind: "job_close", observation_id: "\($c.job_instance_id)/close", summary: {
+              expected_request_count: $n, response_count: $r, last_request_seq: $n, observation_digest: $d,
+              unacknowledged_ids: ($u | split("\n") | map(select(. != "")) | sort)}}' \
+              --arg n "$seq" --arg r "$responses" --arg d "$(digest "$dir/printed")" --rawfile u "$dir/refused"
+          }
+          dir=$(mktemp -d "$RUNNER_TEMP/archives.XXXXXX")
+          (umask 077 && printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$dir/auth")
+          : > "$dir/printed"
+          : > "$dir/refused"
+          seq=0 responses=0 errors=0 status='' host=${GITHUB_API_URL#*://}
+          host=${host%%/*}
+          read -r uuid < /proc/sys/kernel/random/uuid
+          ctx=$(jq -cnS --arg i "$uuid" --argjson m "$MATRIX" '
+            ([("step_key client request_seq method api_host route request_started_at request_offset_ns
+              response_at response_offset_ns status budget_owner_kind budget_owner_id rate_resource rate_limit
+              rate_remaining rate_used rate_reset graphql_cost charge_class charged_units charge_upper_bound
+              charge_basis content_creation summary" | splits("\\s+")) | select(. != "") | {(.): null}] | add)
+            + {schema_version: "1", job_instance_id: $i, repository: env.GITHUB_REPOSITORY,
+              repository_id: env.GITHUB_REPOSITORY_ID,
+              workflow_path: (env.GITHUB_WORKFLOW_REF | sub("@.*"; "") | sub("^[^/]*/[^/]*/"; "")),
+              workflow_revision: env.GITHUB_WORKFLOW_SHA, event_name: env.GITHUB_EVENT_NAME,
+              run_id: env.GITHUB_RUN_ID, run_attempt: env.GITHUB_RUN_ATTEMPT, run_attempt_started_at: null,
+              job_key: "\((env.GITHUB_WORKFLOW_REF | sub("@.*"; "") | sub("^[^/]*/[^/]*/"; ""))):\(env.GITHUB_JOB)", job_name: null,
+              matrix: ($m // {}), runner_name: env.RUNNER_NAME, job_started_at: null}')
+          obs '{kind: "job_open", observation_id: "\($c.job_instance_id)/open"}'
+          trap close EXIT
+          page=0
+          while :; do
+            page=$((page + 1))
+            call gh '/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts' "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100&page=$page"
+            if [ "$status" != 200 ]; then
+              echo "::error::page $page of the run's artifact list answered HTTP $status"
+              exit 1
+            fi
+            cp "$dir/answer" "$dir/page-$page.json"
+            if [ "$(jq '.artifacts | length' "$dir/page-$page.json")" -lt 100 ]; then
+              break
+            fi
+          done
+          # The newest artifact of each name the row's download pattern, <artifact>-*, matches.
+          jq -rs --arg a "$ARTIFACT-" '[.[].artifacts[] | select(.name | startswith($a))] | group_by(.name)[] | max_by(.id) | "\(.id) \(.name) \(.digest)"' "$dir"/page-*.json > "$dir/matched"
+          if [ ! -s "$dir/matched" ] && [ "$OPTIONAL" = true ]; then
+            echo "absent=true" >> "$GITHUB_OUTPUT"
+            echo "The run held no archive of $ARTIFACT, so $IMAGE:$HEAD_SHA is not pushed." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          while read -r -u 4 id name digest; do
+            if ! [[ $id =~ ^[0-9]+$ && $name =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ && $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::an archive of $ARTIFACT has no plain id, name and sha256 digest in the list, so none is read"
+              exit 1
+            fi
+            call curl '/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip' "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+            if [ "$status" != 302 ]; then
+              echo "::error::$name's archive answered HTTP $status, not a redirect to its blob"
+              exit 1
+            fi
+            # The blob store's own address carries its grant, so the token stays with the API.
+            curl -sS --fail --retry 2 -o "$dir/$name.zip" "$(sed -n 's/^location: *//Ip' "$dir/head" | tr -d '\r')"
+            if [ "sha256:$(sha256sum < "$dir/$name.zip" | cut -d' ' -f1)" != "$digest" ]; then
+              echo "::error::$name's archive does not hash to its digest in the list, $digest"
+              exit 1
+            fi
+            mkdir -p "$RUNNER_TEMP/oci"
+            unzip -q -d "$RUNNER_TEMP/oci/$name" "$dir/$name.zip"
+            echo "$name: read, its digest checked, and unzipped"
+          done 4< "$dir/matched"
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         if: steps.archives.outputs.absent != 'true'
         with:

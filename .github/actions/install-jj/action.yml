@@ -23,6 +23,12 @@ description: >-
   A refusal leaves no tool behind: the check runs on the binary where mise or the second source
   put it, and ~/.local/bin/jj — which is on PATH for every later step of the job — is written
   only after it passes.
+
+  The jj step alone maps https://api.github.com through the recorder's loopback forwarder.
+  mise keeps its default api_url, the job token and its attestation check; release assets keep
+  their own hosts. The runtime port replaces the step-local template only in each mise child.
+  Tool-fallback jobs set API_RECORD_FORWARD_LISTEN to one fixed loopback address, which
+  ci-tools-proof.sh faults by host and port without faulting the rig's origin on another port.
 runs:
   using: composite
   steps:
@@ -56,6 +62,8 @@ runs:
       shell: bash
       env:
         MISE_GITHUB_TOKEN: ${{ github.token }}
+        # forward expands this template from its runtime URL, only for the wrapped command.
+        MISE_URL_REPLACEMENTS: '{"https://api.github.com":"${API_RECORD_FORWARD_URL}"}'
       run: |
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
@@ -71,14 +79,35 @@ runs:
           x86_64) jj_row=jj ;;
           *) jj_row=jj-aarch64 ;;
         esac
-        if "$HOME/.local/bin/mise" install "$jj_tool"; then
+        if [ -n "${API_RECORD_FORWARD_LISTEN:-}" ] && [[ ! $API_RECORD_FORWARD_LISTEN =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
+          echo "API_RECORD_FORWARD_LISTEN is no 127.0.0.1:<port> address" >&2
+          exit 1
+        fi
+        mise_api() {
+          if [ -f "$RUNNER_TEMP/api-record/ready" ]; then
+            if [ -n "${API_RECORD_FORWARD_LISTEN:-}" ]; then
+              "$RUNNER_TEMP/api-record/node" "$RUNNER_TEMP/api-record/cli.cjs" forward \
+                --listen "$API_RECORD_FORWARD_LISTEN" --env API_RECORD_FORWARD_URL -- "$HOME/.local/bin/mise" "$@"
+            else
+              "$RUNNER_TEMP/api-record/node" "$RUNNER_TEMP/api-record/cli.cjs" forward \
+                --listen-env API_RECORD_FORWARD_URL -- "$HOME/.local/bin/mise" "$@"
+            fi
+          else
+            if [ "${API_ALLOCATION+x}" = x ]; then
+              echo "mise: API_ALLOCATION requires a ready API recorder; refusing the command" >&2
+              return 1
+            fi
+            env -u MISE_URL_REPLACEMENTS "$HOME/.local/bin/mise" "$@"
+          fi
+        }
+        if mise_api install "$jj_tool"; then
           # mise fetched the bytes from the GitHub release asset, so that is the source named.
           source=$(ci_tools_source_name "$jj_row" primary)
           # The binary is held to the row where mise put it, and copied to ~/.local/bin/jj only
           # after that passes. ~/.local/bin is on $GITHUB_PATH from the step above, so a binary
           # written there before the check is one a later step of this job runs whatever this
           # step then exits with.
-          installed=$("$HOME/.local/bin/mise" x "$jj_tool" -- sh -c 'command -v jj')
+          installed=$(mise_api x "$jj_tool" -- sh -c 'command -v jj')
           echo "mise installed $jj_tool at $installed"
           ci_tools_verify "$jj_row" "$installed" "$source"
           install -m 0755 "$installed" "$HOME/.local/bin/jj"

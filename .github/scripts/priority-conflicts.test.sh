@@ -223,11 +223,21 @@ cat > "$work/bin/gh" <<GH
 set -euo pipefail
 [ "\$1 \$2 \$3" = "api graphql --input" ] && [ \$# -eq 4 ] || { echo "unexpected gh \$*" >&2; exit 2; }
 echo "graphql \$(jq -r '.operationName' "\$4") \$(jq -c '.variables' "\$4")" >> "$work/gh-calls"
+jq -r '.query' "\$4" >> "$work/gh-queries"
 if [ -e "$work/gh-refuses" ]; then
   echo 'HTTP 502: Bad Gateway (https://api.github.com/graphql)' >&2
   exit 1
 fi
-cat "$work/answer-\$(jq -r '.variables.after // "first"' "\$4").json"
+answer() {
+  jq --argjson cost "\$(jq '.query | test("rateLimit *[{] *cost *[}]")' "\$1")" \
+    'if \$cost and (.data | type) == "object" then .data.rateLimit = {cost: 1} else . end' \
+    "$work/answer-\$(jq -r '.variables.after // "first"' "\$1").json"
+}
+if [ -n "\${API_RECORD_GRAPHQL_TEST_DIR:-}" ]; then
+  answer "\$4" | node "\$API_RECORD_GRAPHQL_TEST_HELPER" "\$API_RECORD_GRAPHQL_TEST_DIR" "\$(jq -r .query "\$4")"
+else
+  answer "\$4"
+fi
 GH
 chmod +x "$work/bin/gh"
 
@@ -263,7 +273,7 @@ answer "${standard[@]}"
 # its case instead of hanging the job. Git runs on its defaults here too, with the file protocol
 # allowed to the fetches git merge-tree makes.
 run_check() {
-  rm -rf "$work/gh-calls" "$work/temp"/*
+  rm -rf "$work/gh-calls" "$work/gh-queries" "$work/temp"/*
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GH_RETRY_SECONDS=0 GITHUB_REPOSITORY=o/r \
     GITHUB_SERVER_URL="file://$server" RUNNER_TEMP="$work/temp" GITHUB_EVENT_NAME="$1" \
@@ -322,6 +332,16 @@ check "it says the stale one already conflicts with the base" \
 check "and that it is no conflict of the pull request's" "$(contains "$out" "$(clean_line 12 "pull request #20")")"
 check "it does not check the one that is neither approved nor queued" "$(is "$(contains "$out$err" "#13")" false)"
 check "it writes no title on stdout" "$(is "$(contains "$out" "priority work")" false)"
+
+echo "case: PriorityPulls asks for cost and its record holds graphql_cost"
+export API_RECORD_GRAPHQL_TEST_DIR="$work/graphql-cost"
+export API_RECORD_GRAPHQL_TEST_HELPER="$script_dir/../actions/api-record/test/record-graphql.cjs"
+run_pr "$m_new"
+unset API_RECORD_GRAPHQL_TEST_DIR API_RECORD_GRAPHQL_TEST_HELPER
+check "the verdict still passes" "$(is "$status" 0)"
+check "the sent query asks for cost" "$(contains "$(<"$work/gh-queries")" 'rateLimit *{ *cost *}')"
+check "the response record holds its observed cost" \
+  "$(is "$(jq -r 'select(.kind == "response") | .graphql_cost' "$work/graphql-cost/api-record/journal.jsonl")" 1)"
 
 echo "case: a pull request that edits no file a priority pull request edits passes"
 run_pr "$m_new"

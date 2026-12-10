@@ -1,0 +1,4 @@
+[
+  {"method": "GET", "route": "/repos/{owner}/{repo}/releases/tags/{tag}"},
+  {"method": "GET", "route": "/repos/{owner}/{repo}/attestations/{subject_digest}"}
+]

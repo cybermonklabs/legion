@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "github",
@@ -8,4 +8,16 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/github",
     visibility = ["//visibility:public"],
+    deps = ["//tools/internal/apirecord"],
+)
+
+# The test opens the real recorder with Node and reads GitHub's captured answers.
+go_test(
+    name = "github_test",
+    srcs = ["github_test.go"],
+    data = [
+        "//.github/actions/api-record:all_files",  # keep
+        "//tools:bazelci_testdata",  # keep
+    ],
+    embed = [":github"],
 )

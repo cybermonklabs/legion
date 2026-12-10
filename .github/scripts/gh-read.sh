@@ -65,6 +65,13 @@
 # remains: such a command that fails for its own reason (a 404, say) while its budget is at 0, as
 # when its own call spent the last unit, or, for those that may send both, while the other budget
 # is. A command that ran no gh by name (git, say) spends no budget, and its failure is its own.
+# Where this job's recorder is ready, _gh_read_gh runs $RUNNER_TEMP/api-record/bin/gh with
+# API_RECORD_REAL_GH naming that same real gh, on both the traced and unread paths. Its socket
+# forwarder writes each request's start before connecting upstream and its response at answer
+# end, including each page, retry, GraphQL lookup and redirect to an API host. The rate_limit
+# read below uses that route too. The forwarder reads HTTP heads, not this helper's mixed trace;
+# neither leak guard, the classifier, the answer file nor --stderr changes. A non-GitHub GH_HOST
+# or a configured HTTP(S) proxy passes straight to the real gh and records no stand-in request.
 #
 # Where the limit comes from. GitHub enforces a job's timeout-minutes from the job's start, and
 # a step's from the step's, and the runner exposes neither the limit nor the start to a step.
@@ -100,6 +107,15 @@
 # dispatch-browser-run-reads.sh, which bounds each attempt with `timeout 30`. GitHub
 # refuses a call now and then (a 502), and ci-ok, the check main's ruleset requires, is posted
 # from what one call answered.
+#
+# gh_read_curl <header file> -- <curl arguments> <URL>: runs curl with those arguments and
+# -H @<header file> (an empty file name means no credential). With a ready recorder, each API
+# attempt uses its Unix socket with https:// written as http://; other hosts run unchanged.
+# Curl owns retries, backoff, Retry-After and --max-time, and --connect-timeout also bounds the
+# forwarder's upstream TLS connect. A caller with --retry must use --retry-all-errors: a refused
+# or timed-out upstream connect becomes an empty reply (curl 52), not curl's usual 7 or 28.
+# --location (and -L) is refused: read the API's Location, then curl the blob without a token.
+# Standard input, output, error and curl's status pass through without capture.
 
 # Seconds the deadline must leave after the reset: the repeated call and what the step does after
 # it run in that time. A gh call takes about a second and a paginated read a few.
@@ -107,6 +123,45 @@ GH_WAIT_MARGIN=30
 # This file's absolute path, for the gh the helper puts first on PATH, which sources it: a caller
 # may change directory after sourcing it by a relative path.
 _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
+
+gh_read_curl() {
+  local header=${1:-} arg record=${RUNNER_TEMP:-}/api-record url host
+  local -a auth=()
+  [ "$#" -ge 3 ] && [ "$2" = -- ] || {
+    printf '%s\n' 'gh_read_curl: expected <header file> -- <curl arguments> <URL>' >&2
+    return 2
+  }
+  shift 2
+  for arg in "$@"; do
+    case "$arg" in
+      --location | --location=* | --location-trusted | --location-trusted=* | -[^-]*L* | -L*)
+        printf '%s\n' 'gh_read_curl: --location is not supported; read the redirect Location separately' >&2
+        return 2
+        ;;
+    esac
+  done
+  if [ -n "${RUNNER_TEMP:-}" ] && [ -f "$record/ready" ] &&
+    [ -x "$record/node" ] && [ -f "$record/cli.cjs" ]; then
+    "$record/node" "$record/cli.cjs" forward --curl --header-file "$header" -- "$@"
+    return $?
+  fi
+  if [ "${API_ALLOCATION+x}" = x ]; then
+    # The last argument is the URL, as in cli.cjs forward --curl. Only HTTP(S)
+    # requests to the two covered API hosts require a ready recorder.
+    url=${!#}
+    host=${url#*://}
+    host=${host%%[/?#]*}
+    host=${host##*@}
+    host=${host%%:*}
+    if [[ ( ${url,,} == http://* || ${url,,} == https://* ) &&
+          ( ${host,,} == api.github.com || ${host,,} == uploads.github.com ) ]]; then
+      printf '%s\n' 'gh_read_curl: API_ALLOCATION requires a ready API recorder; refusing the request' >&2
+      return 1
+    fi
+  fi
+  [ -z "$header" ] || auth=(-H "@$header")
+  curl "${auth[@]}" "$@"
+}
 
 # Every status is taken with `|| status=$?` and every test sits in an `if`, so a caller under
 # `set -e` (and inherit_errexit) reaches the decision below rather than leaving at the first
@@ -260,9 +315,16 @@ _gh_read_run() {
 # (measured with bash 5.2.21; gh-read.test.sh holds it). The subshell hands gh this process's
 # stdin (`gh api --input -` reads it), or none where the caller closed it.
 _gh_read_gh() {
-  local answer=$1 status=0 arg traced='' trace pid='' pending='' stdin='' budgets
+  local answer=$1 status=0 arg traced='' trace pid='' pending='' stdin='' budgets gh=$GH_READ_GH
   shift
   PATH=${PATH#"${answer%/answer}/bin:"}
+  if [ -n "${RUNNER_TEMP:-}" ] && [ -x "$RUNNER_TEMP/api-record/bin/gh" ]; then
+    export API_RECORD_REAL_GH="$GH_READ_GH"
+    gh=$RUNNER_TEMP/api-record/bin/gh
+  elif [ "${API_ALLOCATION+x}" = x ] && { [ -z "${GH_HOST:-}" ] || [ "${GH_HOST,,}" = github.com ]; }; then
+    printf '%s\n' 'gh_read: API_ALLOCATION requires the recorder gh shim; refusing an unrecorded GitHub command' >&2
+    return 1
+  fi
   budgets=$(_gh_read_budgets "$@")
   if [ "${1:-}" = api ]; then
     traced=yes
@@ -272,7 +334,7 @@ _gh_read_gh() {
   fi
   if [ -z "$traced" ] || ! trace=$(mktemp "$answer.trace.XXXXXX"); then
     echo "unread $budgets" > "$answer"
-    exec "$GH_READ_GH" "$@"
+    exec "$gh" "$@"
   fi
   { exec {stdin}<&0; } 2> /dev/null || stdin=''
   trap 'if [ -n "$pid" ]; then kill -s TERM "$pid" 2> /dev/null; else pending=TERM; fi' TERM
@@ -281,9 +343,9 @@ _gh_read_gh() {
   (
     export GH_DEBUG=api
     if [ -n "$stdin" ]; then
-      exec "$GH_READ_GH" "$@" <&"$stdin" {stdin}<&- 2> "$trace"
+      exec "$gh" "$@" <&"$stdin" {stdin}<&- 2> "$trace"
     fi
-    exec "$GH_READ_GH" "$@" <&- 2> "$trace"
+    exec "$gh" "$@" <&- 2> "$trace"
   ) &
   pid=$!
   [ -z "$pending" ] || kill -s "$pending" "$pid" 2> /dev/null
@@ -438,11 +500,20 @@ _gh_read_header() {
 # gh's words on stderr when the route does not answer, bounded like every read the ladder makes.
 _gh_read_reset() {
   local reset budget picks=''
+  local -a gh_command=(gh)
+  if [ -n "${RUNNER_TEMP:-}" ] && [ -x "$RUNNER_TEMP/api-record/bin/gh" ]; then
+    local real=${GH_READ_GH:-}
+    [ -n "$real" ] || real=$(type -P gh) || return 1
+    gh_command=(env API_RECORD_REAL_GH="$real" "$RUNNER_TEMP/api-record/bin/gh")
+  elif [ "${API_ALLOCATION+x}" = x ] && { [ -z "${GH_HOST:-}" ] || [ "${GH_HOST,,}" = github.com ]; }; then
+    printf '%s\n' 'gh_read: API_ALLOCATION requires the recorder gh shim; refusing the rate_limit request' >&2
+    return 1
+  fi
   [ "$#" -gt 0 ] || set -- core graphql
   for budget in "$@"; do
     picks+="${picks:+, }.resources.$budget"
   done
-  reset=$(timeout 30 gh api rate_limit \
+  reset=$(timeout 30 "${gh_command[@]}" api rate_limit \
     --jq "[$picks | select(. != null and .remaining == 0) | .reset] | max // 0") ||
     return 1
   if ! [[ $reset =~ ^[0-9]+$ ]]; then

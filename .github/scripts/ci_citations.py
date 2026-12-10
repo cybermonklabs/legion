@@ -51,6 +51,9 @@ What this check claims, and all it claims:
   and an l. or a hash and a number in parentheses, and the word line run into its number. A
   spelling it does not know passes, such as a colon and a space before the number, an @ before
   it, "ln" or "around line": the rule is these spellings and no others.
+- A complete YAML step scalar shaped run:<path>#<positive occurrence> is a machine step
+  selector, not a citation: the number counts occurrences of the command. Only that scalar's
+  path is excluded; a citation beside it, or a numeric citation token, is still checked.
 - A backticked text that is no token fails only where it stands beside a path word, in one of
   two forms: right after the path word, with nothing between them or a possessive, a comma, a
   colon or an opening parenthesis, on the path's line or wrapped onto the next; or followed by
@@ -162,6 +165,12 @@ AFTER_PATH = re.compile(
     rf"|(?:'s|’s)?,?{GAP0}\(?[ \t]*(?:(?:at|on|in){GAP})?[Ll]ines?{GAP}\d)")
 BEFORE_PATH = re.compile(rf"\b[Ll]ines?{GAP}{NUMBERS}{GAP}(?:of|in){GAP}(?:the{GAP})?[\x60\"']?$")
 NEAR_PATH = re.compile(r"\(l\.\s*\d+\)|\(#\d+\)|\bline\d+\b|(?:\(|\bat\s+|\band\s+|,\s*):\d+\b")
+# The run key emitted by `.github/scripts/api_caller_steps.py#selectors`, as a complete YAML
+# step scalar, not a path and number in prose or a citation token.
+RUN_STEP_SELECTOR = re.compile(
+    r"""(?:^|[\n{,])[ \t]*(?:-[ \t]+)?step:[ \t]*"""
+    r"""(?P<quote>['"]?)run:(?P<path>[^\s#'"\x60]+)#[1-9]\d*(?P=quote)"""
+    r"""(?=[ \t]*(?:[,}\n]|$)|[ \t]+#)""")
 NAME_AFTER = re.compile(rf"(?:\"|'(?!s\b))?(?:'s|’s|,|:)?{GAP0}\(?[ \t]*")
 NAME_FIRST = re.compile(rf"{GAP}(?:in|of|from){GAP}(?:the{GAP})?[\"']?")
 
@@ -351,11 +360,13 @@ class Citing:
             masked[m.start():m.end()] = " " * (m.end() - m.start())
         self.text = "".join(masked)
         self.starts = [0] + [m.end() for m in re.finditer("\n", body)]
+        selectors = {m.span("path") for m in RUN_STEP_SELECTOR.finditer(self.text)}
         self.words = []
         for m in CANDIDATE.finditer(self.text):
             word = m.group(2).rstrip(".")
-            if word and repo.names(word):
-                self.words.append((m.start(), m.start(2) + len(word), word))
+            end = m.start(2) + len(word)
+            if word and repo.names(word) and (m.start(2), end) not in selectors:
+                self.words.append((m.start(), end, word))
         # (start, end, text with each line break joined to one space) of each code span that is no
         # token, and where the text of each starts, after its backticks.
         spans = [m for m in spans if m.start() not in at]

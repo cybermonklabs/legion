@@ -57,6 +57,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - &api-record
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/dispatch-grant-backfill.yaml
+          github-token: ${{ github.token }}
       # First, before setup-go: no dependency code has run when the releases are read.
       # why: .github/ci-notes/dispatch-grant-backfill.md#which-releases-render-lists-and-its-bound
       - name: List the releases that lack the document
@@ -77,7 +83,7 @@ jobs:
           count=0
           while IFS= read -r tag; do
             # GitHub's route for a tag answers a published release alone, and 404 for a draft or none.
-            if ! has=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
+            if ! has=$("$RUNNER_TEMP/api-record/bin/gh" api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
               --jq 'any(.assets[]; .name == "dispatch-grant.json")' 2> "$RUNNER_TEMP/gh-error"); then
               if grep -qF '(HTTP 404)' "$RUNNER_TEMP/gh-error"; then
                 echo "$tag has no published release"
@@ -162,6 +168,13 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      # why: .github/ci-notes/api-record.md#job-classes-and-routes
+      - name: Open API recorder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_RECORD_MATRIX: ${{ toJSON(matrix) }}
+          API_RECORD_JOB_WORKFLOW: .github/workflows/dispatch-grant-backfill.yaml
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: dispatch-grants
@@ -211,7 +224,7 @@ jobs:
           for dir in "${dirs[@]}"; do
             tag=${dir##*/}
             file=$dir/dispatch-grant.json
-            if ! names=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[].name' 2> "$RUNNER_TEMP/gh-error"); then
+            if ! names=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[].name' 2> "$RUNNER_TEMP/gh-error"); then
               cat "$RUNNER_TEMP/gh-error" >&2
               if grep -qF '(HTTP 404)' "$RUNNER_TEMP/gh-error"; then
                 echo "::error::$tag is no published release now, so nothing was put on it"
@@ -231,7 +244,7 @@ jobs:
               esac
             fi
             rm -rf "$RUNNER_TEMP/carried"
-            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern dispatch-grant.json --dir "$RUNNER_TEMP/carried"
+            "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern dispatch-grant.json --dir "$RUNNER_TEMP/carried"
             if cmp -s "$file" "$RUNNER_TEMP/carried/dispatch-grant.json"; then
               echo "$tag carries these bytes already"
             else
@@ -240,3 +253,6 @@ jobs:
             fi
           done
           exit "$status"
+      - name: Close API recorder
+        if: ${{ always() }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close'

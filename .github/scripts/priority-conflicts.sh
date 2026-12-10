@@ -170,6 +170,7 @@ work=$(mktemp -d "$temp/priority-conflicts.XXXXXX")
 # names no new cursor, fails the check.
 read -r -d '' query <<'GRAPHQL' || true
 query PriorityPulls($owner: String!, $repo: String!, $after: String) {
+  rateLimit { cost }
   repository(owner: $owner, name: $repo) {
     pullRequests(states: OPEN, labels: ["priority"], first: 100, after: $after) {
       pageInfo { hasNextPage endCursor }

@@ -1,14 +1,22 @@
 load("//bazel/sh:defs.bzl", "harness_test")
 
-# The public unittest modules of tools/ci-reading, over the committed neutral API42 catalogue
-# (testdata/api42-neutral-transforms.md says what it is). The test job of
-# .github/workflows/ci-job-test.yaml runs the same modules with the same inputs natively; this
-# target declares them for the test inventory and the text-checks unit.
+# The reader self-test uses its own stand-ins and a scratch git repository.
+harness_test(
+    name = "ci_reading_test",
+    src = "ci-reading.test.sh",
+    data = glob(
+        ["**"],
+        exclude = ["ci-reading.test.sh"],
+    ),
+)
+
+# Public unittest modules share the committed neutral catalogue and its exact bindings.
 harness_test(
     name = "unittest_test",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "tools/ci-reading",
+        "test_reader_inventory",
         "test_protocol_catalogue",
         "test_catalogue_neutral",
     ],

@@ -78,6 +78,8 @@
 #       lists to $GITHUB_ENV, printing each line as it wrote it, so a job routes its later steps
 #       through the fault by running this verb and nothing else.
 #       It takes no argument, as `stop-fault` does.
+#       API_RECORD_FORWARD_LISTEN adds only the fixed recorder address to that fault, never
+#       every port of 127.0.0.1, where this rig's own origin also listens.
 #       The proxy's own address goes to $RUNNER_TEMP/ci-tools-proof/fault.state, which is where
 #       `probe` and `installed-bun --expect-refused` read it from; neither job gives this step an
 #       id, so a step output would have no reader.
@@ -1055,6 +1057,20 @@ fault_env() {
   done
 }
 
+# The native tool-fallback jobs give install-jj this fixed address before any fault starts.
+# Fault that address too: forwarding its API traffic must not bypass the release-host fault.
+fault_hosts() {
+  local forwarder=${API_RECORD_FORWARD_LISTEN:-}
+  if [ -z "$forwarder" ]; then
+    printf '%s\n' "$FAULT_HOSTS"
+    return
+  fi
+  [[ $forwarder =~ ^127\.0\.0\.1:([0-9]{1,5})$ ]] &&
+    (( 10#${BASH_REMATCH[1]} >= 1 && 10#${BASH_REMATCH[1]} <= 65535 )) ||
+    die "API_RECORD_FORWARD_LISTEN is no 127.0.0.1:<port> address from 1 to 65535"
+  printf '%s,%s\n' "$FAULT_HOSTS" "$forwarder"
+}
+
 # start_fault: the proxy over FAULT_HOSTS, and every variable that routes this job's later steps
 # through it. The address it bound goes to the fault state file, the one thing the verbs after it
 # need of it: `probe` makes its two requests through that proxy and `installed-bun
@@ -1062,16 +1078,17 @@ fault_env() {
 start_fault() {
   [ "$#" -eq 0 ] || die "start-fault takes no argument, and this call gave $#"
   mkdir -p "$work"
-  local port_file="$work/fault.port"
+  local port_file="$work/fault.port" hosts
+  hosts=$(fault_hosts)
   rm -f "$port_file" "$fault_log"
   : > "$fault_log"
-  python3 "$root/.github/scripts/ci-fault-proxy.py" --mode fail --hosts "$FAULT_HOSTS" \
+  python3 "$root/.github/scripts/ci-fault-proxy.py" --mode fail --hosts "$hosts" \
     --port 0 --port-file "$port_file" > "$fault_log" 2>&1 &
   wait_for_file "$port_file" "the fault proxy"
   local proxy
   proxy="http://127.0.0.1:$(cat "$port_file")"
   echo "proxy=$proxy" > "$fault_state"
-  note "the fault proxy is $proxy, answering HTTP 504 for $FAULT_HOSTS and passing every other host on"
+  note "the fault proxy is $proxy, answering HTTP 504 for $hosts and passing every other host on"
   note "every later step of this job goes through it:"
   fault_env "$proxy"
 }

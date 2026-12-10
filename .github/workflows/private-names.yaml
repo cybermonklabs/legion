@@ -33,13 +33,19 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    # why: .github/ci-notes/private-names.md#the-four-steps-and-why-the-heads-files-are-only-read
+    # why: .github/ci-notes/private-names.md#the-steps-and-why-the-heads-files-are-only-read
     steps:
       - name: Check out main's commit, whose scripts run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: trusted
           persist-credentials: false
+      # why: .github/ci-notes/private-names.md#the-recorder-step-mains-copy
+      - uses: ./trusted/.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/private-names.yaml
+          github-token: ${{ github.token }}
 
       - name: Check out the pull request's head, which is read and never run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

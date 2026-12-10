@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# The job's gh: the caller's real gh, recorded only after this job's recorder is ready.
+# gh-read.sh names its own real gh in API_RECORD_REAL_GH, including a test's stand-in.
+root=${BASH_SOURCE[0]%/*}/..
+real=${API_RECORD_REAL_GH:-}
+if [ -z "$real" ] && [ -f "$root/real-gh" ]; then
+  real=$(<"$root/real-gh")
+fi
+if [ -z "$real" ]; then
+  printf 'gh: no executable was found when the API recorder opened\n' >&2
+  exit 127
+fi
+# A different GitHub installation is outside this recorder's API hosts.
+if [ -n "${GH_HOST:-}" ] && [ "${GH_HOST,,}" != github.com ]; then
+  exec "$real" "$@"
+fi
+if [ ! -f "$root/ready" ] || [ ! -x "$root/node" ] || [ ! -f "$root/cli.cjs" ]; then
+  if [ "${API_ALLOCATION+x}" = x ]; then
+    printf '%s\n' 'gh: API_ALLOCATION requires recording; refusing an unrecorded GitHub command' >&2
+    exit 1
+  fi
+  exec "$real" "$@"
+fi
+export API_RECORD_REAL_GH="$real"
+exec "$root/node" "$root/cli.cjs" gh -- "$@"

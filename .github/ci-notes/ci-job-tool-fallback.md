@@ -262,6 +262,11 @@ of this file, so a release host that moves again is one edit in one place.
 The runner resolves and downloads an action with its own environment rather than a
 step's, so every action this job uses is already on disk when the fault starts, and the
 fault is met only by what an action fetches.
+Both native tool-fallback jobs also set `API_RECORD_FORWARD_LISTEN` to the fixed loopback address install-jj listens on.
+The rig adds that exact host:port to the fault, because mise's API URL now reaches the recorder there instead of api.github.com.
+A faulted install therefore reaches neither the forwarder nor GitHub through it.
+The proxy never faults 127.0.0.1 as a whole: the rig's second-source origin uses another port on that host.
+The recorder's route and independent local tests are described in [the native-forwarding note](api-record.md#native-tool-fallback-forwarding).
 
 ## The negative control, and why it does not expire
 

@@ -76,6 +76,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-job-private-names-port.yaml
+          github-token: ${{ github.token }}
 
       # The Go the build runs under, from the module it builds in. No cache: the header says why,
       # and setup-go caches nothing in any job of ci.yaml.

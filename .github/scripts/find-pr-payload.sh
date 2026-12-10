@@ -77,7 +77,7 @@ while read -r -u 3 _ pull; do
   # shellcheck disable=SC2016 # $owner, $repo and $number are GraphQL's and jq's variables
   jq -n --arg owner "${repository%%/*}" --arg repo "${repository#*/}" --argjson number "$pull" '{
     operationName: "QueuedPull",
-    query: "query QueuedPull($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { number baseRefOid headRefOid } } }",
+    query: "query QueuedPull($owner: String!, $repo: String!, $number: Int!) { rateLimit { cost } repository(owner: $owner, name: $repo) { pullRequest(number: $number) { number baseRefOid headRefOid } } }",
     variables: {owner: $owner, repo: $repo, number: $number}}' > "$request"
   gh_wait_reset gh api graphql --input "$request" > "$answer"
   if ! jq -e --argjson number "$pull" '.data.repository.pullRequest

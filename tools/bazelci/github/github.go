@@ -2,7 +2,9 @@
 // It provides workflow runs, attempts, artifacts, downloads and commit comparisons, with shared
 // artifact metadata and name/time helpers for CI tools. Client.Source applies the shared rule
 // for refusing a source run or attempt before an upload.
-// tools/bazelci/testdata/github holds GitHub's own answers.
+// tools/bazelci/testdata/github holds GitHub's own answers. In a job whose API recorder is open,
+// tools/internal/apirecord records each of the client's requests to an API host; the blob hop a
+// download's redirect leads to is no API request and passes unrecorded.
 package github
 
 import (
@@ -19,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/tools/internal/apirecord"
 )
 
 // DefaultAPI is the REST API the job's GITHUB_API_URL names, else GitHub's own.
@@ -95,9 +99,11 @@ type Client struct {
 }
 
 // NewClient is a client of the repository repo (owner/name) at the REST API base, whose requests
-// carry token; an empty token sends none.
+// carry token; an empty token sends none. Its transport is Go's default one under the job's API
+// recorder (apirecord.New), with Go's default timeout, redirects and headers.
 func NewClient(base, repo, token string) *Client {
-	return &Client{base: strings.TrimSuffix(base, "/"), repo: repo, token: token, http: &http.Client{}}
+	return &Client{base: strings.TrimSuffix(base, "/"), repo: repo, token: token,
+		http: &http.Client{Transport: apirecord.New(http.DefaultTransport)}}
 }
 
 // newRequest is a request of the repository's path, with the API's headers.
