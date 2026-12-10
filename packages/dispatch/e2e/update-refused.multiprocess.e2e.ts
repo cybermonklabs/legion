@@ -916,7 +916,9 @@ test("a pending row the decoder cannot read (c-refuse's case 6) gets main's answ
         .toBeDefined();
       return status;
     };
-    /** The row is still the page's: in its store with the same bytes, and in its memory. */
+    /** The row is still the page's: in its store with the same bytes, and in the memory of its
+     *  editor, once one is mounted: the provider can restore the row, and the server answer it,
+     *  before the page mounts its editor. */
     const kept = async () => {
       const rows = await pendingEditRows(page, document.id);
       expect(
@@ -924,9 +926,13 @@ test("a pending row the decoder cannot read (c-refuse's case 6) gets main's answ
         "the store keeps the row's bytes"
       ).toBe(true);
       await expect
-        .poll(async () => memoryHolds(await editorMemory(page, document.id), row.range), {
-          message: "the page's memory keeps the row",
-        })
+        .poll(
+          async () => {
+            const memory = await editorMemory(page, document.id).catch(() => undefined);
+            return memory !== undefined && memoryHolds(memory, row.range);
+          },
+          { message: "the page's mounted editor keeps the row in its memory" }
+        )
         .toBe(true);
     };
 
