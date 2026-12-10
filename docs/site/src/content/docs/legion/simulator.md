@@ -761,11 +761,17 @@ Supply the independent release record with both flags:
   --release-record releases.json --release-record-sha256 <expected-sha256>
 ```
 
-The file is a JSON object whose `spans` array has the following shape; other top-level fields can hold the deployment audit.
+The file is a JSON object whose `spans` array has the following shape.
+The reader also reads the optional top-level `boots` array; other top-level fields can hold the deployment audit and are not read.
+Each `boots[].at` is the completed `legion daemon started` instant, not the process's first line or an apply start.
+A boot entry creates a checkpoint only when its `at` exactly matches a running span's `from`, including nanoseconds.
+`build` refuses a boot entry without its `at` timestamp.
+Without `boots`, only started lines in the window's log supply boot evidence; a running span's start alone proves no completed boot.
 Fields inside a span and its builds are checked strictly.
 
 ```json
 {
+  "boots": [{"at": "2001-03-05T06:00:00Z"}],
   "spans": [{
     "from": "2001-03-05T06:00:00Z",
     "to": "2001-03-05T09:00:00Z",
@@ -826,8 +832,10 @@ A slot inferred at the window's start that a ready mark or wait gave back before
 A slot read again from the end of an earlier one, the issue's own native release among them, meets a ready mark its visit to merging still holds there, and a wait that still stands there, at that end, asked of the builds in force there, so no slot is inferred from a release a build wrote at a mark it gives the slot back at.
 Such a slot is a take at that end: whether it stays in the phase of the visit that end falls in is asked there too, of the builds in force there, and whether it stays in a phase is never asked at that visit's entry or an earlier visit's, so no slot is inferred from a release a later build wrote in a phase it keeps no slot in, though an earlier build kept one there.
 A ready mark gives the slot back only under a build that reads marks, asked where the slot meets the mark, so a later build that keeps a slot in merging and reads no mark may take the slot again after a release, where a worker's turn shows it.
-A slot inferred at the reach was taken by its visit's entry and held to the reach, so it stands only under every build in force between: whether it stays in that phase is asked at the entry and at each later instant up to the reach where the build in force may change, the start of each record span but a stopped daemon's, the end of a span the record covers nothing after, and the start of each part.
-It stands where every answer keeps it, goes back at the first that keeps none, since that build gives the slot back at its first pass, which before the reach no line of the window shows, and is unknown where an answer cannot be read.
+Every standing phase, standing merger ready mark and standing wait of an inferred slot, from the reach or from a later start, is rechecked while it continues (up to its exit or end, bounded by the window's horizon when open) at each completed-boot checkpoint after its own instant, because the new build's boot admission reconcile runs before `legion daemon started` and releases any standing slot it does not keep.
+A checkpoint is a release-record running span's start that is a `legion daemon started` line (from the window's log or the release record's `boots`), or a window part's matched boot's `legion daemon started` instant (`boot.Started`, never its earlier first-line `part.From`), where the project is not paused there; an apply start with no started line and a paused boot prove no release.
+The pause check uses only pauses observed from the log reach onward; the release record supplies no earlier pause history.
+A build whose reconcile does not release that kind of standing slot (a roots-only build's reconcile does not release an already-held member slot), or whose candidate builds disagree on the question there, ends nothing there; disagreement leaves the slot unknown, and crossing an `unknown` daemon span or an uncovered gap before the first part still records its unread reason unless a later unambiguous give-back ends the slot before the window's start.
 For a slot inferred at the window's start, the rule at that start is read only where a wait that some rule gives the slot back for stands there; a rule the reader cannot read in the checks of whether the slot stands at that start and where it starts makes the slot unknown where it stands, and is no unreadable input where no slot stands.
 A slot inferred after a slot taken back for a wait was taken again at an instant the record does not show, before the worker's turn that shows it and so before the window's start: the return to the line it ended falls outside every measured span, so the line wait stays measured.
 Where no build can be read, from a missing span, an unknown or stopped daemon, an unread build, a build no frozen slot rule reads, a build whose code has no phase the question asks about, or candidate builds that answer the question differently, each reading that needs it is an unreadable input naming the instant and why.

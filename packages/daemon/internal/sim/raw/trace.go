@@ -352,6 +352,16 @@ func (r *slotReading) keeps(at time.Time, p Phase) bool {
 		unread: anySlot.phaseKeepsSlot(p)})
 }
 
+// keepsStanding says whether an already-held slot stays in phase p at a later completed-boot
+// checkpoint at at. Unlike keeps, it does not apply ruleSpec.rootsOnly: no roots-only build's boot
+// reconcile releases an already-held slot merely because its issue is a tree member
+// (9689e2c5 admit/admit.go:460,503,1037-1047; e614c109 admit/admit.go:277,319,696-700).
+func (r *slotReading) keepsStanding(at time.Time, p Phase) bool {
+	return r.ask(at, slotQuestion{what: "whether a slot stays in " + string(p), phase: p,
+		answer: func(rule ruleSpec) bool { return rule.phaseKeepsSlot(p) },
+		unread: anySlot.phaseKeepsSlot(p)})
+}
+
 // readsMark says whether the slot goes back at a merger's ready mark at at.
 func (r *slotReading) readsMark(at time.Time) bool {
 	return r.ask(at, slotQuestion{what: "whether the slot goes back at a merger's ready mark", phase: PhaseMerging,
@@ -554,11 +564,11 @@ func (b *traceBuilder) unreadStoppedReadings() {
 // window's first part. data's events are the trace's to take: the events of each issue are merged
 // into one list and the issue's own list is released as it is merged, so that the events of a
 // window of any size are held once and not twice.
-func buildTrace(data *rawDirData, parts []window.Part, releaseRecord []ReleaseSpan) traceResult {
+func buildTrace(data *rawDirData, parts []window.Part, releaseRecord []ReleaseSpan, releaseBoots ...time.Time) traceResult {
 	manifest, lines, carried, slots, phases, carry, rawEvents := data.manifest, data.logLines, data.carriedGates,
 		data.carriedSlots, data.carriedPhases, data.history, data.events
 	start := manifest.From.Add(-time.Duration(manifest.Before))
-	history := newReentryHistory(manifest, parts, rawEvents, lines, carried, slots, phases, carry, releaseRecord)
+	history := newReentryHistory(manifest, parts, rawEvents, lines, carried, slots, phases, carry, releaseRecord, releaseBoots)
 	// Catch-up can defer an issue's first saved observation until after the
 	// reach. It still identifies the issue whose earlier physical state is
 	// carried; deferring its status must not discard that state.
@@ -2195,27 +2205,37 @@ func (b *traceBuilder) endReachSlotsAtWaits() {
 	}
 }
 
+// pausedAt says whether a recorded project pause (traceResult.pauses) stands at at.
+func (b *traceBuilder) pausedAt(at time.Time) bool {
+	return slices.ContainsFunc(b.t.pauses, func(p window.PauseSpan) bool {
+		return !p.From.After(at) && (p.To.IsZero() || p.To.After(at))
+	})
+}
+
 // slotEnd is where the slot its issue holds from start, in its visit at from, goes back, and from
 // when the issue can hold one again after that, zero where nothing shows it can. It reads the
 // slot's give-backs in time order, each asked of the builds in force at its instant (read), and
-// stops at the first: a move into a phase the slot does not stay in (read.keeps); a merger's ready
-// mark the slot goes back at (read.readsMark), after which the issue holds none until its visit to
-// merging ends; or a wait the slot goes back for (read.givesBack), after which it holds none until
-// the wait ends; and failing those, the end of that run of moves. So it reads no answer the slot
-// would need only after it went back. The run of moves is the visit at from and each the issue
-// moves into after it, up to the first it reaches by no move, and its marks and waits count from
-// start on: a ready mark its visit to merging still holds at start, and a wait that stands there,
-// each from before start, are asked at start, of the builds in force there, since the slot that
-// start opens meets them there. A slot read again from the end of an earlier one (inferStartSlot),
-// such as the issue's own native release, so meets the mark that release gave it back at under
-// the build that wrote the release. Only a wait some frozen rule gives a slot back for
-// (everyGiveBack) is asked. Where taken, the slot is taken at start, so whether it stays in the
-// phase of the visit at from is asked at start too, where start is after that visit's entry. A slot
-// held from before start, as one inferred at the reach is, was taken by that entry at the latest and
-// held to start, so it stands only under every build in force between: a build that keeps no slot
-// in the phase gives it back at its first pass, which before the reach no line of the window shows.
-// The question is asked at the entry and again at each instant up to start where the build in force
-// may change (reentryHistory.inForceChanges), and the slot goes back at the first that keeps none.
+// stops at the first: a move into a phase the slot does not stay in (read.keeps), or a later
+// completed-boot checkpoint whose build does not keep that standing phase (read.keepsStanding); a
+// merger's ready mark the slot goes back at (read.readsMark), after which the issue holds none
+// until its visit to merging ends; or a wait the slot goes back for (read.givesBack), after which
+// it holds none until the wait ends; and failing those, the end of that run of moves. So it reads
+// no answer the slot would need only after it went back. The run of moves is the visit at from and
+// each the issue moves into after it, up to the first it reaches by no move, and its marks and
+// waits count from start on: a ready mark its visit to merging still holds at start, and a wait
+// that stands there, each from before start, are asked at start, of the builds in force there,
+// since the slot that start opens meets them there. A slot read again from the end of an earlier
+// one (inferStartSlot), such as the issue's own native release, so meets the mark that release
+// gave it back at under the build that wrote the release. Only a wait some frozen rule gives a
+// slot back for (everyGiveBack) is asked. Where taken, the slot is taken at start, so whether it
+// stays in the phase of the visit at from is asked at start too, where start is after that visit's
+// entry. Every standing phase, standing merger ready mark and standing wait is also rechecked
+// while it continues (up to its exit or end, bounded by the window's horizon when open) at each
+// completed-boot checkpoint after its own instant (reentryHistory.inForceCheckpoints), because the
+// new build's boot admission reconcile completes before `legion daemon started` and releases any
+// standing slot it does not keep; crossing an unknown daemon span or uncovered gap before the
+// first part still records its unread reason unless a later unambiguous give-back ends the slot
+// before the window's start.
 func (b *traceBuilder) slotEnd(read *slotReading, start time.Time, from int, taken bool) (end, resume time.Time) {
 	const (
 		moveIn = iota
@@ -2223,33 +2243,53 @@ func (b *traceBuilder) slotEnd(read *slotReading, start time.Time, from int, tak
 		wait
 	)
 	type giveBack struct {
-		at    time.Time
-		kind  int
-		visit *visit
-		wait  *window.Wait
+		at      time.Time
+		kind    int
+		recheck bool
+		visit   *visit
+		wait    *window.Wait
 	}
 	iss := read.iss
-	var steps []giveBack
 	last := from
-	for {
-		v := &iss.visits[last]
-		at := v.enter
-		switch {
-		case last == from && taken:
-			at = maxTime(at, start)
-		case last == from:
-			for _, change := range b.history.inForceChanges(v.enter, start) {
-				steps = append(steps, giveBack{at: change, kind: moveIn, visit: v})
-			}
-		}
-		steps = append(steps, giveBack{at: at, kind: moveIn, visit: v})
-		if iss.visits[last].exit.IsZero() || last+1 == len(iss.visits) || iss.visits[last+1].in == nil {
-			break
-		}
+	for !iss.visits[last].exit.IsZero() && last+1 < len(iss.visits) && iss.visits[last+1].in != nil {
 		last++
 	}
 	runEnd := iss.visits[last].exit
+	earliest := iss.visits[from].enter
+	if taken {
+		earliest = maxTime(earliest, start)
+	}
+	limit := b.history.end
+	if !runEnd.IsZero() && runEnd.Before(limit) {
+		limit = runEnd
+	}
+	checkpoints := b.history.inForceCheckpoints(earliest, limit, b.pausedAt)
+	continuing := func(until, cp time.Time) bool {
+		if !until.IsZero() && !cp.Before(until) {
+			return false
+		}
+		if !runEnd.IsZero() && !cp.Before(runEnd) {
+			return false
+		}
+		return !cp.After(b.history.end)
+	}
+	var steps []giveBack
+	for i := from; i <= last; i++ {
+		v := &iss.visits[i]
+		at := v.enter
+		if i == from && taken {
+			at = maxTime(at, start)
+		}
+		steps = append(steps, giveBack{at: at, kind: moveIn, visit: v})
+		for _, cp := range checkpoints {
+			if cp.After(at) && continuing(v.exit, cp) {
+				steps = append(steps, giveBack{at: cp, kind: moveIn, recheck: true, visit: v})
+			}
+		}
+	}
 	standing := false
+	var markedVisits []*visit
+	markAt := make(map[*visit]time.Time)
 	for _, mark := range iss.ready {
 		v := iss.visitAt(mark)
 		if v == nil || v.phase != PhaseMerging {
@@ -2264,6 +2304,18 @@ func (b *traceBuilder) slotEnd(read *slotReading, start time.Time, from int, tak
 		}
 		if standsAt(start, runEnd, at) {
 			steps = append(steps, giveBack{at: at, kind: readyMark, visit: v})
+			if _, seen := markAt[v]; !seen {
+				markAt[v] = at
+				markedVisits = append(markedVisits, v)
+			}
+		}
+	}
+	for _, v := range markedVisits {
+		at := markAt[v]
+		for _, cp := range checkpoints {
+			if cp.After(at) && continuing(v.exit, cp) {
+				steps = append(steps, giveBack{at: cp, kind: readyMark, visit: v})
+			}
 		}
 	}
 	for i := range iss.waits {
@@ -2271,13 +2323,20 @@ func (b *traceBuilder) slotEnd(read *slotReading, start time.Time, from int, tak
 		at := maxTime(w.Start, start)
 		if givesBackFor(*w, everyGiveBack) && (w.End.IsZero() || w.End.After(at)) && (runEnd.IsZero() || at.Before(runEnd)) {
 			steps = append(steps, giveBack{at: at, kind: wait, wait: w})
+			for _, cp := range checkpoints {
+				if cp.After(at) && continuing(w.End, cp) {
+					steps = append(steps, giveBack{at: cp, kind: wait, wait: w})
+				}
+			}
 		}
 	}
 	slices.SortStableFunc(steps, func(x, y giveBack) int { return cmp.Or(x.at.Compare(y.at), x.kind-y.kind) })
 	for _, step := range steps {
 		switch {
-		case step.kind == moveIn && !read.keeps(step.at, step.visit.phase):
+		case step.kind == moveIn && !step.recheck && !read.keeps(step.at, step.visit.phase):
 			return step.at, time.Time{}
+		case step.kind == moveIn && step.recheck && !read.keepsStanding(step.at, step.visit.phase):
+			return step.at, step.visit.exit
 		case step.kind == readyMark && read.readsMark(step.at):
 			return step.at, step.visit.exit
 		case step.kind == wait && read.givesBack(step.at, *step.wait):
@@ -2365,7 +2424,9 @@ func (b *traceBuilder) inferStartSlot(iss *issueTrace, r *startReading) bool {
 		}
 	}
 	takenIn := func(v visit) time.Time { return maxTime(v.enter, lastEnd) }
-	if !r.pre.keeps(takenIn(iss.visits[at]), iss.visits[at].phase) {
+	walk := slotReading{b: b, iss: iss}
+	if !walk.keeps(takenIn(iss.visits[at]), iss.visits[at].phase) {
+		r.discarded = append(r.discarded, walk.added...)
 		return false
 	}
 	waitGivesBack := func() bool {
@@ -2374,10 +2435,10 @@ func (b *traceBuilder) inferStartSlot(iss *issueTrace, r *startReading) bool {
 		})
 	}
 	if waitGivesBack() {
+		r.discarded = append(r.discarded, walk.added...)
 		return false
 	}
 	first := at
-	walk := slotReading{b: b, iss: iss}
 	for first > 0 && lastEnd.Before(iss.visits[first].enter) {
 		v, before := iss.visits[first], iss.visits[first-1]
 		if v.in == nil || !before.exit.Equal(v.enter) || before.phase == PhaseAdmitted ||
@@ -2409,7 +2470,7 @@ func (b *traceBuilder) inferStartSlot(iss *issueTrace, r *startReading) bool {
 		if end, resume = b.slotEnd(&r.final, start, s, true); end.IsZero() || end.After(from) {
 			break
 		}
-		if resume.IsZero() || !resume.Before(from) {
+		if resume.IsZero() || !resume.Before(from) || !resume.After(start) {
 			return false
 		}
 		start = resume

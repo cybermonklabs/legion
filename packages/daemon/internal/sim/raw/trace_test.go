@@ -226,9 +226,12 @@ func TestAWorkerTurnOfALaterLaunchOfItsClaimShowsTheSlotAtTheStart(t *testing.T)
 // Under a rule that gives the slot back at the merger's ready mark (legion-v19.57.3), an issue
 // that stands in merging at the window's start, holds a slot there by no line, and whose merger
 // marks it ready after the start gives its slot back at that mark: the slot the reader infers at
-// the start ends there. A mark that falls under a part whose rule does not read it, here
-// legion-v20.42.5 from a boot after the start, leaves the slot the end its run of phases gives
-// it, here none before the window's end.
+// the start ends there. When a later part whose rule keeps no slot in merging boots after the
+// start and before the mark, here legion-v20.42.5 starting at 10:20:05, its boot admission
+// reconcile ends the standing merging slot at that `legion daemon started` instant (never at the
+// earlier 10:20:00 first line, and never at the 10:30 mark).
+// No part rule both ignores ready marks and keeps a slot in merging, so a mark under such a part
+// cannot occur. The later-part row instead checks the boot's give-back for the standing phase.
 func TestASlotInferredAtTheStartEndsAtALaterReadyMarkItsRuleReads(t *testing.T) {
 	t.Parallel()
 	lines := []string{
@@ -247,13 +250,13 @@ func TestASlotInferredAtTheStartEndsAtALaterReadyMarkItsRuleReads(t *testing.T) 
 	mark := mustAt(t, "2001-03-05T10:30:00Z")
 	for _, row := range []struct {
 		name string
-		// restart boots a part under legion-v20.42.5 at 10:20, after the start and before the mark.
+		// restart boots a part under legion-v20.42.5 at 10:20:05, before the mark.
 		restart bool
 		rule    string
 		end     time.Time
 	}{
 		{name: "the rule reads the mark", rule: "legion-v19.57.3", end: mark},
-		{name: "the rule does not read the mark", restart: true, rule: "legion-v20.42.5"},
+		{name: "a later boot gives back the slot for its standing phase", restart: true, rule: "legion-v20.42.5", end: mustAt(t, "2001-03-05T10:20:05Z")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -26,9 +26,11 @@ type BuildOptions struct {
 	// RemovalReasonsPath is an optional path to a JSON array of RemovalReasonEntry objects
 	// read from GitHub's GraphQL API outside collection.
 	RemovalReasonsPath string
-	// ReleaseRecord supplies independently evidenced historical deployment spans.
+	// ReleaseRecord supplies independently evidenced historical deployment spans, and
+	// ReleaseRecordBoots their completed `legion daemon started` instants before the window's log.
 	// The optional file and its required digest are the CLI's form of that input.
 	ReleaseRecord       []ReleaseSpan
+	ReleaseRecordBoots  []time.Time
 	ReleaseRecordPath   string
 	ReleaseRecordSHA256 string
 }
@@ -38,11 +40,11 @@ type BuildOptions struct {
 // verdicts, and returns the resulting Window, of the format window.Format names.
 func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	if opts.ReleaseRecordPath != "" || opts.ReleaseRecordSHA256 != "" {
-		if len(opts.ReleaseRecord) > 0 {
+		if len(opts.ReleaseRecord) > 0 || len(opts.ReleaseRecordBoots) > 0 {
 			return window.Window{}, errors.New("raw.Build: release record supplied both as spans and a file")
 		}
 		var err error
-		opts.ReleaseRecord, err = readReleaseRecord(opts.ReleaseRecordPath, opts.ReleaseRecordSHA256)
+		opts.ReleaseRecord, opts.ReleaseRecordBoots, err = readReleaseRecord(opts.ReleaseRecordPath, opts.ReleaseRecordSHA256)
 		if err != nil {
 			return window.Window{}, fmt.Errorf("raw.Build: %w", err)
 		}
@@ -74,7 +76,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
 	}
 
-	trace := buildTrace(data, parts, opts.ReleaseRecord)
+	trace := buildTrace(data, parts, opts.ReleaseRecord, opts.ReleaseRecordBoots...)
 	data.events = nil // the trace took them
 	priorities := resolvePriorities(manifest.Project, manifest.From.UTC(), manifest.To.Add(time.Duration(manifest.After)).UTC(), trace.issues)
 
@@ -345,14 +347,13 @@ func readRemovalReasons(path string) ([]RemovalReasonEntry, string, error) {
 	return entries, hex.EncodeToString(sum[:]), nil
 }
 
-// resolveParts matches each configured RawPart to the first completed boot at or after its start
-// within the window's reach. Its boundary is the trace's Boot.At: the first ProcessStart or
-// prompts BootStage, before admission reconciliation, not DaemonStarted readiness. A boot with
-// no process-start marker keeps its readiness boundary. A part with no matching boot is refused.
-func resolveParts(manifest RawManifest, logLines []LogLine) ([]window.Part, error) {
-	if len(manifest.Parts) == 0 {
-		return nil, errors.New("raw.json names no parts")
-	}
+// partBoot is one completed boot within the window's reach: at is the process's first marker
+// (ProcessStart or prompts BootStage, or ready when none precedes it), and ready is its
+// `legion daemon started` instant, after boot admission reconcile has completed.
+type partBoot struct{ at, ready time.Time }
+
+// resolvedPartBoots finds every completed boot within manifest's reach in time order.
+func resolvedPartBoots(manifest RawManifest, logLines []LogLine) []partBoot {
 	reachStart := manifest.From.Add(-time.Duration(manifest.Before)).UTC()
 	reachEnd := manifest.To.Add(time.Duration(manifest.After)).UTC()
 
@@ -364,7 +365,6 @@ func resolveParts(manifest RawManifest, logLines []LogLine) ([]window.Part, erro
 	}
 	// A zero start distinguishes the trace's inferred first boot from a logged process start.
 	reader := traceBuilder{t: &traceResult{}}
-	type partBoot struct{ at, ready time.Time }
 	var boots []partBoot
 	matched := -1
 	for _, line := range ordered {
@@ -383,7 +383,20 @@ func resolveParts(manifest RawManifest, logLines []LogLine) ([]window.Part, erro
 			boots = append(boots, partBoot{at: at, ready: boot.Started.UTC()})
 		}
 	}
+	return boots
+}
 
+// resolveParts matches each configured RawPart to the first completed boot at or after its start
+// within the window's reach. Its boundary is the trace's Boot.At: the first ProcessStart or
+// prompts BootStage, before admission reconciliation, not DaemonStarted readiness. A boot with
+// no process-start marker keeps its readiness boundary. A part with no matching boot is refused.
+func resolveParts(manifest RawManifest, logLines []LogLine) ([]window.Part, error) {
+	if len(manifest.Parts) == 0 {
+		return nil, errors.New("raw.json names no parts")
+	}
+	reachStart := manifest.From.Add(-time.Duration(manifest.Before)).UTC()
+	reachEnd := manifest.To.Add(time.Duration(manifest.After)).UTC()
+	boots := resolvedPartBoots(manifest, logLines)
 	parts := make([]window.Part, len(manifest.Parts))
 	for i, rp := range manifest.Parts {
 		if rp.Rule == "" {

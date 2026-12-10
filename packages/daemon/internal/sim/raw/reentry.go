@@ -35,35 +35,45 @@ type ReleaseBuild struct {
 	Image   string `json:"image,omitempty"`
 }
 
-func readReleaseRecord(path, expected string) ([]ReleaseSpan, error) {
+func readReleaseRecord(path, expected string) ([]ReleaseSpan, []time.Time, error) {
 	if path == "" || len(expected) != 64 {
-		return nil, fmt.Errorf("--release-record and its 64-hex --release-record-sha256 are required together")
+		return nil, nil, fmt.Errorf("--release-record and its 64-hex --release-record-sha256 are required together")
 	}
 	if _, err := hex.DecodeString(expected); err != nil {
-		return nil, fmt.Errorf("invalid release-record SHA-256: %w", err)
+		return nil, nil, fmt.Errorf("invalid release-record SHA-256: %w", err)
 	}
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sum := sha256.Sum256(content)
 	if actual := hex.EncodeToString(sum[:]); !strings.EqualFold(actual, expected) {
-		return nil, fmt.Errorf("release-record SHA-256 mismatch: got %s, want %s", actual, expected)
+		return nil, nil, fmt.Errorf("release-record SHA-256 mismatch: got %s, want %s", actual, expected)
 	}
 	var record struct {
 		Spans json.RawMessage `json:"spans"`
+		Boots []struct {
+			At time.Time `json:"at"`
+		} `json:"boots"`
 	}
 	if err := json.Unmarshal(content, &record); err != nil {
-		return nil, fmt.Errorf("decode release record: %w", err)
+		return nil, nil, fmt.Errorf("decode release record: %w", err)
 	}
 	if len(record.Spans) == 0 || isNull(record.Spans) {
-		return nil, fmt.Errorf("release record has no spans array")
+		return nil, nil, fmt.Errorf("release record has no spans array")
 	}
 	var spans []ReleaseSpan
 	if err := decodeStrict(record.Spans, &spans); err != nil {
-		return nil, fmt.Errorf("decode release-record spans: %w", err)
+		return nil, nil, fmt.Errorf("decode release-record spans: %w", err)
 	}
-	return spans, nil
+	var boots []time.Time
+	for i, boot := range record.Boots {
+		if boot.At.IsZero() {
+			return nil, nil, fmt.Errorf("release-record boot %d has no at timestamp", i+1)
+		}
+		boots = append(boots, boot.At.UTC())
+	}
+	return spans, boots, nil
 }
 
 func validateReleaseRecord(spans []ReleaseSpan) error {
@@ -480,9 +490,14 @@ type reentryHistory struct {
 	// agreed is each reading two or more candidate builds decided by agreeing on its answer (agree).
 	agreed map[agreedReading]bool
 	// processes is each daemon process of the window's log by its own boundary lines
-	// (readProcesses); native is each instant a native line, logged or carried, falls at.
-	processes []process
-	native    map[time.Time]bool
+	// (readProcesses); native is each instant a native line, logged or carried, falls at;
+	// started is each completed `legion daemon started` instant (from the window's log and the
+	// release record's boots); and partStarted is each window part's matched boot's `started`
+	// instant (inForceCheckpoints).
+	processes   []process
+	native      map[time.Time]bool
+	started     map[time.Time]bool
+	partStarted []time.Time
 	// stopped is, for each native line inside a stopped span of the record that a reading asked a
 	// rule at, who may have written it (stoppedBuildsAt): "old", "new" or "running" for one
 	// process, "several" for more, "none" where no build can be read. stoppedAnswered is each such
@@ -504,7 +519,7 @@ type stoppedReading struct {
 	role   bool
 }
 
-func newReentryHistory(m RawManifest, parts []window.Part, events map[string][]readEvent, lines, carried []LogLine, slots []carriedSlot, phases []PhaseChanged, carry historyCarry, spans []ReleaseSpan) *reentryHistory {
+func newReentryHistory(m RawManifest, parts []window.Part, events map[string][]readEvent, lines, carried []LogLine, slots []carriedSlot, phases []PhaseChanged, carry historyCarry, spans []ReleaseSpan, releaseBoots []time.Time) *reentryHistory {
 	h := &reentryHistory{spans: spans, parts: parts, end: m.To.Add(time.Duration(m.After)), start: m.From.Add(-time.Duration(m.Before)),
 		previous: make(map[string]DispatchEvent),
 		next:     make(map[historicalEvent]time.Time), setBack: make(map[historicalEvent]bool),
@@ -513,7 +528,24 @@ func newReentryHistory(m RawManifest, parts []window.Part, events map[string][]r
 		numbers: make(map[entryRef]nativeRunNumber), edges: make(map[moveRef]bool), scoped: make(map[string]bool),
 		settled: make(map[historicalEvent]bool), unsettled: make(map[historicalEvent]string), unappliedLeave: make(map[leaveRef]bool),
 		agreed: make(map[agreedReading]bool), processes: readProcesses(lines), native: make(map[time.Time]bool),
+		started: make(map[time.Time]bool), partStarted: make([]time.Time, len(parts)),
 		stopped: make(map[time.Time]string), stoppedAnswered: make(map[time.Time]bool), stoppedUnread: make(map[time.Time]bool)}
+	for _, at := range releaseBoots {
+		if !at.IsZero() {
+			h.started[at.UTC()] = true
+		}
+	}
+	for _, line := range lines {
+		if _, ready := line.(DaemonStarted); ready {
+			h.started[line.Head().Time.UTC()] = true
+		}
+	}
+	partBoots := resolvedPartBoots(m, lines)
+	for i, part := range parts {
+		if idx := slices.IndexFunc(partBoots, func(b partBoot) bool { return b.at.Equal(part.From) }); idx >= 0 {
+			h.partStarted[i] = partBoots[idx].ready
+		}
+	}
 	for _, group := range [][]LogLine{lines, carried, carry.lines} {
 		for _, line := range group {
 			h.native[line.Head().Time] = true
@@ -1517,28 +1549,63 @@ func (h *reentryHistory) inForceAt(at time.Time, native bool) ([]buildInForce, *
 		at.Format(time.RFC3339Nano)
 }
 
-// inForceChanges is each instant after after and at or before through where the build in force
-// (inForceAt) may change: before the window's first part, the start of each record span the daemon
-// is not stopped in, and the end of a span no other span starts at, from where the record covers
-// nothing; and the start of each part. A stopped daemon gives no slot back, so its span's start is
-// no such instant: the build that takes over after it is asked at its own span's start.
-func (h *reentryHistory) inForceChanges(after, through time.Time) []time.Time {
-	var changes []time.Time
+// inForceCheckpoints is each instant in (after, through] where a standing slot must be rechecked
+// against the build in force (inForceAt):
+//   - before the window's first part, the start of a release-record running span where that instant
+//     is a `legion daemon started` line (h.started) and the project is not paused there, never an
+//     apply start or a reach split where no boot reconcile completed;
+//   - before the window's first part, the start of an `unknown` daemon span or an uncovered gap
+//     after a span, so crossing an unknown stretch still records its unread reason unless a later
+//     unambiguous give-back ends the slot before the window's start;
+//   - each window part's matched boot's `legion daemon started` instant (h.partStarted, never its
+//     earlier first-line part.From), where the project is not paused there.
+//
+// Each release whose boot reconcile releases standing slots runs that reconcile before logging
+// `legion daemon started` (and pauses skip promoteHolds in the builds that support project pause):
+//   - e9be5bb3: daemon/daemon.go:420,444,493, admit/admit.go:484,528,1106-1133,1182,1204,
+//     record/project.go:554-581 (releases done, out-of-workflow, awaiting_merge ready mark);
+//   - 9542c6fb: daemon/daemon.go:431,455,504, admit/admit.go:484,528,1127-1154,1203,1225,
+//     record/project.go:564-591 (same);
+//   - 52b3cf5c: daemon/daemon.go:485,521,573, admit/admit.go:809,853,1502,1560,1628,1650,1685,
+//     record/project.go:834-836 (releases past-review phases and waits);
+//   - 958173da: daemon/daemon.go:493,529,581, admit/admit.go:837,881,1534,1592-1610,1660,1682,1717,
+//     record/project.go:835-837, blockers/blockers.go:342-347 (releases past-review phases and
+//     link/children waits);
+//   - bafd3618: daemon/daemon.go:550,586,643, admit/admit.go:845,889,1548,1606,1675,1682-1685,1707,1742,
+//     record/project.go:836-838 (same; early return at :1682-1685 when paused);
+//   - 2d3d7333: daemon/daemon.go:550,586,643, admit/admit.go:852,897,1556,1614,1683,1690-1693,1715,1750,
+//     record/project.go:836-838 (same; early return at :1690-1693 when paused);
+//   - HEAD: daemon/daemon.go:977,1057, admit/admit.go:1426,1483,2534,2595,3054,3063-3068,3118,3159,
+//     record/project.go:1409-1411 (same; early return at :3063-3068 when paused);
+//   - 9689e2c5: daemon/daemon.go:396,420,469, admit/admit.go:460,503,507,1037-1047 (releases done,
+//     out-of-workflow and awaiting_person; does not release already-held member slots);
+//   - e614c109..3bab1a8a: admit/admit.go:277,319,696-700 (3bab1a8a :280,322; releases only done
+//     and out-of-workflow).
+func (h *reentryHistory) inForceCheckpoints(after, through time.Time, paused func(time.Time) bool) []time.Time {
+	var checkpoints []time.Time
 	within := func(at time.Time) bool { return at.After(after) && !at.After(through) }
 	for i, span := range h.spans {
-		if span.Daemon != "stopped" && within(span.From) && span.From.Before(h.parts[0].From) {
-			changes = append(changes, span.From)
+		if span.From.Before(h.parts[0].From) && within(span.From) {
+			switch span.Daemon {
+			case "running":
+				if h.started[span.From.UTC()] && (paused == nil || !paused(span.From)) {
+					checkpoints = append(checkpoints, span.From)
+				}
+			case "unknown":
+				checkpoints = append(checkpoints, span.From)
+			}
 		}
 		if within(span.To) && span.To.Before(h.parts[0].From) && (i+1 == len(h.spans) || !h.spans[i+1].From.Equal(span.To)) {
-			changes = append(changes, span.To)
+			checkpoints = append(checkpoints, span.To)
 		}
 	}
-	for _, part := range h.parts {
-		if within(part.From) {
-			changes = append(changes, part.From)
+	for _, ready := range h.partStarted {
+		if !ready.IsZero() && within(ready) && (paused == nil || !paused(ready)) {
+			checkpoints = append(checkpoints, ready)
 		}
 	}
-	return changes
+	slices.SortFunc(checkpoints, func(a, b time.Time) int { return a.Compare(b) })
+	return slices.CompactFunc(checkpoints, time.Time.Equal)
 }
 
 func inForceNames(builds []buildInForce) string {
