@@ -39,9 +39,11 @@ import (
 
 // searchBM25Index is the bm25 index of every search_items row's text, and searchBM25NameIndex the
 // partial one of every name, whose corpus statistics the read scores its candidates on, so the
-// scores of two kinds compare. No list scans either: each list reads one partial index a kind
-// (searchBM25KindIndex). store's searchIndexes holds each index's statement and why it is so, and
-// store.BuildSearchIndexes builds them after the boot's migrations.
+// scores of two kinds compare. No list scans either in score order: each ordered scan reads one
+// partial index a kind (searchBM25KindIndex), and the title list reads searchBM25NameIndex only by
+// the Boolean scan of the few names that hold every word (searchBM25EveryWordNames). store's
+// searchIndexes holds each index's statement and why it is so, and store.BuildSearchIndexes builds
+// them after the boot's migrations.
 const (
 	searchBM25Index     = "search_items_bm25"
 	searchBM25NameIndex = "search_items_name_bm25"
@@ -199,11 +201,13 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 
 // searchBM25ReadSQL is the bm25 read: the best matches of the words, after every narrowing the
 // search names and the reader's visibility, in two lists, the body list and the title list, each
-// in BM25 order across every kind. Its scans read one partial index a kind (searchBM25KindIndex,
-// searchBM25KindNameIndex), each scan one subquery of one union, so a kind few of a common word's
-// matches belong to keeps its own best contracts.SearchKindDepth matches rather than losing every
-// place to another kind's: a body scan for each kind the search asks for, and a title scan for each
-// of those that has a name (searchBM25RankedTitleScan). Each kind's index scores on its own kind's
+// in BM25 order across every kind. Its ordered scans read one partial index a kind
+// (searchBM25KindIndex, searchBM25KindNameIndex), each scan one subquery of one union, so a kind
+// few of a common word's matches belong to keeps its own best contracts.SearchKindDepth matches
+// rather than losing every place to another kind's: a body scan for each kind the search asks
+// for, and a title scan for each of those that has a name (searchBM25RankedTitleScan). Beside
+// them one scan reads the few names of those kinds that hold every word, through the name index
+// over every kind (searchBM25FewTitlesScan). Each kind's index scores on its own kind's
 // statistics, so the read scores every candidate the scans found on the indexes over every kind
 // (searchBM25Index, searchBM25NameIndex), which pg_textsearch computes for a row outside an index
 // scan from an index's statistics, and orders both lists on those scores. Scoring a text reads and

@@ -505,7 +505,7 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 // (searchBM25RankedTitleScan, searchBM25FewTitlesScan). Of three hundred issues whose titles hold
 // orrery, two hold gears too: a search for `orrery gears` answers those two as its title list, and
 // its title scans read those two names and hold back none, through the few names' Boolean scan. The
-// control is the read with its ordered title scans alone, as the read took them before: each reads
+// control is the read with its ordered title scans alone: each reads
 // the names that hold any of the words in score order and holds back each that lacks one, so it
 // reads all three hundred to answer two, and the check fails it. On production's shape that scan
 // read 25,907 document names for `write the spec for legion` to answer 3, 11.8 s from a cold cache.
@@ -589,9 +589,8 @@ func requireTitleScansHoldNoNameBack(tb testing.TB, name string, plan json.RawMe
 }
 
 // rankedTitleScansAlone is read, the text of a bm25 read, with its title list taken by the ordered
-// title scans alone (searchBM25RankedTitleScan), as the read took it before it read the few names
-// that hold every word through a Boolean scan: the test that runs the ordered scans true and the one
-// that runs the scan of the few names false (searchBM25FewNames).
+// title scans alone (searchBM25RankedTitleScan): the test that runs the ordered scans true and the
+// one that runs the scan of the few names false (searchBM25FewNames).
 func rankedTitleScansAlone(t testing.TB, read string) string {
 	t.Helper()
 	for _, window := range []searchWindow{searchSince, searchUntil} {

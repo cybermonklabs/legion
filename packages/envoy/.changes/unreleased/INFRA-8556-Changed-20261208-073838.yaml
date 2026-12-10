@@ -5,7 +5,11 @@ body: |-
   (`search_items_bm25_issue` to `search_items_bm25_message`) answers each asked kind's best 100
   matches of its text, and one a kind over issues' and documents' names
   (`search_items_name_bm25_issue`, `search_items_name_bm25_document`) the title list's, so a kind
-  few of a common word's matches belong to keeps its own best matches. Each list orders its
+  few of a common word's matches belong to keeps its own best matches. Where at most 100 names hold
+  every word of the query, the title list takes them from a Boolean scan of `search_items_name_bm25`
+  (pg_textsearch's `@@`) instead, since a kind's name index reads every name that holds any of the
+  words: on a copy of production's shape (701,617 items) it read 25,907 document names for `write
+  the spec for legion` to answer 3, 11.8 s from a cold cache. Each list orders its
   candidates across kinds by their scores on the index over every item's text or name
   (`search_items_bm25`, `search_items_name_bm25`), so scores compare
   across kinds; the title list reads the query's words apart at a dash, an underscore and a dot, as
