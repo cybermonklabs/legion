@@ -226,7 +226,7 @@ var (
 var headStarted = append(slices.Clone(phaseOrder), PhaseStep, "verifying")
 
 // mainRule is HEAD's, the reading of rule `main` at a commit the table does not read: its start
-// (headStarted), a production check that starts tester (checkRoleAt), TreeLive reading the
+// (headStarted), a production check that starts tester (checkCausedAt), TreeLive reading the
 // lifecycle (record/project.go:2067-2079) and readmit recording the tree the issue left
 // (admit/admit.go:2096).
 var mainRule = historicalRule{checkRole: "tester", started: headStarted, opens: headStarted}
@@ -479,6 +479,29 @@ type reentryHistory struct {
 	unappliedLeave map[leaveRef]bool
 	// agreed is each reading two or more candidate builds decided by agreeing on its answer (agree).
 	agreed map[agreedReading]bool
+	// processes is each daemon process of the window's log by its own boundary lines
+	// (readProcesses); native is each instant a native line, logged or carried, falls at.
+	processes []process
+	native    map[time.Time]bool
+	// stopped is, for each native line inside a stopped span of the record that a reading asked a
+	// rule at, who may have written it (stoppedBuildsAt): "old", "new" or "running" for one
+	// process, "several" for more, "none" where no build can be read. stoppedAnswered is each such
+	// instant where a reading answered its question, kept or discarded; stoppedUnread each one
+	// where the window keeps an unreadable input carrying a reading's reason there; and
+	// stoppedReadings each start or role reading left unread there, until the window's inputs settle.
+	stopped         map[time.Time]string
+	stoppedAnswered map[time.Time]bool
+	stoppedUnread   map[time.Time]bool
+	stoppedReadings []stoppedReading
+}
+
+// stoppedReading is a reading of a run's start, or of whether a line or open turn is the production
+// check's (role), left unread at a native line inside a stopped span: its instant, its reason and
+// which reading it was.
+type stoppedReading struct {
+	at     time.Time
+	reason string
+	role   bool
 }
 
 func newReentryHistory(m RawManifest, parts []window.Part, events map[string][]readEvent, lines, carried []LogLine, slots []carriedSlot, phases []PhaseChanged, carry historyCarry, spans []ReleaseSpan) *reentryHistory {
@@ -489,7 +512,19 @@ func newReentryHistory(m RawManifest, parts []window.Part, events map[string][]r
 		leaves: make(map[string][]LeftWorkflow), closed: make(map[string]bool), uncertain: make(map[string][]time.Time),
 		numbers: make(map[entryRef]nativeRunNumber), edges: make(map[moveRef]bool), scoped: make(map[string]bool),
 		settled: make(map[historicalEvent]bool), unsettled: make(map[historicalEvent]string), unappliedLeave: make(map[leaveRef]bool),
-		agreed: make(map[agreedReading]bool)}
+		agreed: make(map[agreedReading]bool), processes: readProcesses(lines), native: make(map[time.Time]bool),
+		stopped: make(map[time.Time]string), stoppedAnswered: make(map[time.Time]bool), stoppedUnread: make(map[time.Time]bool)}
+	for _, group := range [][]LogLine{lines, carried, carry.lines} {
+		for _, line := range group {
+			h.native[line.Head().Time] = true
+		}
+	}
+	for _, slot := range slots {
+		h.native[slot.at] = true
+	}
+	for _, phase := range phases {
+		h.native[phase.Time] = true
+	}
 	for key := range carry.scoped {
 		if len(events[key]) > 0 {
 			h.scoped[key] = true
@@ -731,6 +766,216 @@ func (h *reentryHistory) recordedBuildsAt(at time.Time) ([]ReleaseBuild, string)
 	return builds, ""
 }
 
+// process is one daemon process of the window's log by its own boundary lines: its first line (a
+// ProcessStart or the prompts BootStage, the boundary resolveParts reads; zero for the process the
+// log opens with), and its `legion daemon started`, `legion daemon stopping` and `legion daemon
+// stopped` lines, each zero where the log holds none.
+type process struct {
+	first, started, stopping, stopped time.Time
+}
+
+// readProcesses reads each daemon process of lines in time order, by the boundary readBoot keeps. A
+// started line is the newest process's. A stop line names no process any more than another line
+// does, so it is credited only where exactly one process can have written it: one whose first line
+// is at or before it, that has not stopped before it, and that has no line of that kind yet.
+// Where several can, it is credited to none of them, and each stays a possible writer of later
+// lines (stoppedBuildsAt).
+func readProcesses(lines []LogLine) []process {
+	ordered := slices.Clone(lines)
+	slices.SortStableFunc(ordered, func(a, b LogLine) int { return a.Head().Time.Compare(b.Head().Time) })
+	reader := traceBuilder{t: &traceResult{}}
+	var out []process
+	for _, line := range ordered {
+		reader.readBoot(line)
+		for len(out) < len(reader.t.boots) {
+			out = append(out, process{first: reader.t.boots[len(out)].At})
+		}
+		if len(out) == 0 {
+			continue
+		}
+		at := line.Head().Time
+		switch l := line.(type) {
+		case DaemonStarted:
+			if p := &out[len(out)-1]; p.started.IsZero() {
+				p.started = at
+			}
+		case ProcessStop:
+			mark := func(p *process) *time.Time {
+				if l.Msg == "legion daemon stopped" {
+					return &p.stopped
+				}
+				return &p.stopping
+			}
+			var only *time.Time
+			candidates := 0
+			for i := range out {
+				p := &out[i]
+				if p.first.After(at) || !p.stopped.IsZero() && p.stopped.Before(at) || !mark(p).IsZero() {
+					continue
+				}
+				candidates, only = candidates+1, mark(p)
+			}
+			if candidates == 1 {
+				*only = at
+			}
+		}
+	}
+	return out
+}
+
+// nativeAt says whether a native line, logged or carried, falls at at: only such an instant inside
+// a stopped span of the record is read by the processes that may have written it (stoppedBuildsAt).
+// A Dispatch event's instant never is.
+func (h *reentryHistory) nativeAt(at time.Time) bool {
+	return h.native[at]
+}
+
+// stoppedBuildsAt is the builds of every daemon process that may have written the native line at at,
+// inside a stopped span of the record, and why none can be read, "" where they can. A process may
+// have written it where its first line is at or before at and its own `stopped` line, if any, is
+// not before at: a process with no `stopped` line may run on after its pod is gone, and a line
+// inside a new process's startup interval is not that process's for that reason alone. Each one's
+// builds are the record's for the running span it ran in: an old process, whose `stopping` line is
+// at or before at, the one before that line, unless its started line names it; any other the one
+// that holds its started line, which for a new process, whose started line comes after at, is the
+// one that line opens. A span's candidate builds are all the process's. Each build's name says which
+// process it is, so a disagreement names the instant, the writers and the builds. A carried line
+// before the reach has no process boundaries in the window's log, so it stays unread. It records who
+// may have written the line (stopped), "none" where no build can be read; the reading that keeps
+// the line unread marks it so (unreadStopped).
+func (h *reentryHistory) stoppedBuildsAt(at time.Time) ([]buildInForce, string) {
+	stamp := at.Format(time.RFC3339Nano)
+	unread := func(reason string) ([]buildInForce, string) {
+		h.stopped[at] = "none"
+		return nil, reason
+	}
+	if at.Before(h.start) {
+		return unread("the carried line at " + stamp + " inside a stopped span has no process boundaries in the window's log")
+	}
+	var builds []buildInForce
+	var kinds []string
+	for _, p := range h.processes {
+		if p.first.After(at) || !p.stopped.IsZero() && p.stopped.Before(at) {
+			continue
+		}
+		kind, ranIn := "running", p.started
+		switch {
+		case !p.stopping.IsZero() && !p.stopping.After(at):
+			kind = "old"
+			if ranIn.IsZero() {
+				ranIn = p.stopping.Add(-time.Nanosecond)
+			}
+		case p.started.After(at):
+			kind = "new"
+		}
+		writer := "the process the log opens with"
+		if !p.first.IsZero() {
+			writer = "the process that began at " + p.first.Format(time.RFC3339Nano)
+		}
+		i := -1
+		if !ranIn.IsZero() {
+			i = h.spanAt(ranIn)
+		}
+		if i < 0 || h.spans[i].Daemon != "running" || len(h.spans[i].Builds) == 0 {
+			return unread("no recorded build of " + writer + ", which may have written the line at " + stamp)
+		}
+		for _, build := range h.spans[i].Builds {
+			if _, read := historicalReleases[build.Commit]; !read {
+				return unread("unread build " + build.Commit + " of " + writer + ", which may have written the line at " + stamp)
+			}
+			builds = append(builds, buildInForce{name: build.Commit + " (" + kind + ", " + writer + ")", commit: build.Commit,
+				rule: historicalReleases[build.Commit]})
+		}
+		kinds = append(kinds, kind)
+	}
+	switch len(kinds) {
+	case 0:
+		return unread("no daemon process of the window's log may have written the line at " + stamp)
+	case 1:
+		h.stopped[at] = kinds[0]
+	default:
+		h.stopped[at] = "several"
+	}
+	return builds, ""
+}
+
+// stoppedAt says whether a reading asked a rule at a native line inside a stopped span at at.
+func (h *reentryHistory) stoppedAt(at time.Time) bool {
+	_, asked := h.stopped[at]
+	return asked
+}
+
+// answerStopped records a native line inside a stopped span at which a reading answered its question,
+// whether or not the window keeps that reading.
+func (h *reentryHistory) answerStopped(at time.Time) {
+	if h.stoppedAt(at) {
+		h.stoppedAnswered[at] = true
+	}
+}
+
+// unreadStopped records a native line inside a stopped span where the window keeps an unreadable
+// input carrying a reading's reason there.
+func (h *reentryHistory) unreadStopped(at time.Time) {
+	if h.stoppedAt(at) {
+		h.stoppedUnread[at] = true
+	}
+}
+
+// leaveStopped keeps a start or role reading left unread at a native line inside a stopped span
+// until the window's inputs settle: the instant counts as unread only where a kept input carries
+// the reason (traceBuilder.unreadStoppedReadings, keepStartUnread, keepRoleUnread).
+func (h *reentryHistory) leaveStopped(at time.Time, reason string, role bool) {
+	if h.stoppedAt(at) {
+		h.stoppedReadings = append(h.stoppedReadings, stoppedReading{at: at, reason: reason, role: role})
+	}
+}
+
+// keepStartUnread marks unread each native line inside a stopped span whose run-start reading was
+// left unread for reason, where a kept workflow-start input rests on it (traceBuilder.segments).
+func (h *reentryHistory) keepStartUnread(reason string) {
+	for _, read := range h.stoppedReadings {
+		if !read.role && read.reason == reason {
+			h.unreadStopped(read.at)
+		}
+	}
+}
+
+// keepRoleUnread marks unread a native line inside a stopped span where whether it was the
+// production check's was left unread (checkCausedAt), where an exit's contrary-native-activity input
+// rests on that reading, and returns its reason, "" where none was left unread there.
+func (h *reentryHistory) keepRoleUnread(at time.Time) string {
+	i := slices.IndexFunc(h.stoppedReadings, func(r stoppedReading) bool { return r.role && r.at.Equal(at) })
+	if i < 0 {
+		return ""
+	}
+	h.unreadStopped(at)
+	return h.stoppedReadings[i].reason
+}
+
+// stoppedLines counts the instants of native lines inside the record's stopped spans that readings
+// asked a rule at (window.StoppedSpanLines): unread where the window keeps an unreadable input
+// carrying a reading's reason there; else in its writers' bucket where a reading answered there,
+// kept or discarded; else nowhere.
+func (h *reentryHistory) stoppedLines() window.StoppedSpanLines {
+	var counts window.StoppedSpanLines
+	for at, kind := range h.stopped {
+		switch {
+		case h.stoppedUnread[at]:
+			counts.Unread++
+		case !h.stoppedAnswered[at]:
+		case kind == "old":
+			counts.Old++
+		case kind == "new":
+			counts.New++
+		case kind == "running":
+			counts.Running++
+		case kind == "several":
+			counts.Several++
+		}
+	}
+	return counts
+}
+
 // prepareCatchUp changes application time, not saved Dispatch history. The
 // applySummary paths at a4/e54/968 admit/admit.go:605-720, v19:626-747,
 // v20.42.5:1011-1132 and v22.16.2:1035-1148 act on one boot observation.
@@ -883,12 +1128,24 @@ func (b *traceBuilder) beforeReach(iss *issueTrace, ev DispatchEvent, read readE
 			// The root's done leave opens its production check, which runs while the tree
 			// lingers (v22.14.1 workflow/linger.go:91-100; a4afc224 :60-66). Its own work
 			// cannot refute that exit. Other statuses and carried snapshots get no exception.
-			if activity[i].checkCaused && ev.Issue.Status == "done" {
-				if entry := iss.entry(); entry != nil && entry.TreeAt(ev.At) == iss.key {
-					continue
-				}
+			excusable := false
+			if ev.Issue.Status == "done" {
+				entry := iss.entry()
+				excusable = entry != nil && entry.TreeAt(ev.At) == iss.key
+			}
+			if activity[i].checkCaused && excusable {
+				continue
 			}
 			b.unreadReentry(iss, ev.At, "contrary native activity after the Dispatch exit; the run stays open")
+			// Only there could the line be excused as the check's, so only there does the input rest
+			// on a reading of that left unread at it.
+			if excusable {
+				if reason := b.history.keepRoleUnread(activity[i].at); reason != "" {
+					input := &b.t.unplaced[len(b.t.unplaced)-1]
+					input.Detail += "; the line at " + activity[i].at.Format(time.RFC3339Nano) +
+						" may be the production check's, which cannot be read: " + reason
+				}
+			}
 			return true
 		}
 		leave := b.exitRun(iss, ev.At, ev.Issue.Status)
@@ -1151,26 +1408,86 @@ func (h *reentryHistory) checkCaused(line LogLine) bool {
 	default:
 		return false
 	}
-	checkRole, _ := h.checkRoleAt(line.Head().Time)
-	return checkRole != "" && (role == "" || role == checkRole)
+	caused, _ := h.checkCausedAt(line.Head().Time, role)
+	return caused
 }
 
-// buildInForce is one build in force at an instant: its commit, or `main` for HEAD, and its rule.
+// checkCausedAt says whether a line of role at at is the production check's, and why that cannot be
+// read, "" where it can. It poses that question to every build in force there (inForceAt): each
+// answers whether it starts a check and starts it as role, or, for the check's own lines (role ""),
+// whether it starts one. The answer is read where all give the same one, whatever roles they start
+// the check as, so a planner's turn under a tester-check build and an implementer-check build is
+// read as no check's. Where they answer differently the line is read as no check's activity, and
+// the reading is left unread (leaveStopped). A check's close asks it of each open turn's role, the
+// question of whether the close retires that turn (traceBuilder.checkClosed).
+// v19.49.1/v19.57.3/v20.25.1/v20.42.5 start check.Role (workflow/check.go:111); v22.14.1/v22.16.2
+// do at :114. Config permits only tester or off (config/stage3.go: v19:280-292, v20.25.1:254-266,
+// v20.42.5:256-268, v22:252-264). HEAD does the same (mainRule): lookStart starts check.Role
+// (workflow/check.go:371) from openCheck's checkRole (:50, :75), the project's production_check
+// (daemon/workflow.go:1620), which config permits only as tester or off (config/stage3.go:370-385).
+// Earlier builds hard-code implementer: a4afc224/e54a89b1/9689e2c5/99675809/d44d3a69/
+// d9aee5bf/39b51494/b0cc910f/d86f8de8 workflow/check.go:107; 8109a38d/571f729b/cc5dd886
+// :109; 59214edf/7d025708/3bab1a8a :102; 356d642d/8298fc71 :107. e614c109 has no check.go.
+func (h *reentryHistory) checkCausedAt(at time.Time, role Role) (bool, string) {
+	builds, _, reason := h.inForceAt(at, h.nativeAt(at))
+	what := "whether a line of the " + string(role) + " is the production check's"
+	if role == "" {
+		what = "whether a production check wrote its line"
+	}
+	answer := func(build buildInForce) bool {
+		return build.rule.checkRole != "" && (role == "" || role == build.rule.checkRole)
+	}
+	if reason == "" {
+		for _, build := range builds[1:] {
+			if answer(build) != answer(builds[0]) {
+				reason = "candidate builds in force at " + at.Format(time.RFC3339Nano) + " disagree on " + what + ": " + inForceNames(builds)
+				break
+			}
+		}
+	}
+	if reason != "" {
+		h.leaveStopped(at, reason, true)
+		return false, reason
+	}
+	h.answerStopped(at)
+	h.agree("", at, what, distinctBuilds(builds))
+	return answer(builds[0]), ""
+}
+
+// buildInForce is one build in force at an instant: its name, its commit or `main` for HEAD, and its
+// rule. commit is set where the name says more, as the process that may have written a line inside
+// a stopped span (stoppedBuildsAt).
 type buildInForce struct {
-	name string
-	rule historicalRule
+	name, commit string
+	rule         historicalRule
+}
+
+// distinctBuilds is how many different commits builds name: two processes that ran one commit give
+// one answer, so they decide no reading by agreement (agree).
+func distinctBuilds(builds []buildInForce) int {
+	commits := make(map[string]bool, len(builds))
+	for _, build := range builds {
+		commits[cmp.Or(build.commit, build.name)] = true
+	}
+	return len(commits)
 }
 
 // inForceAt is each build in force at at, the part in force, nil before the window's first part,
 // and why no build can be read, "" where one can. An instant before the first part, before the
 // reach or inside it, is read from the release record's candidate builds (recordedBuildsAt): the
-// first part is never extended back. From the first part on, the part in force names the build:
-// its commit where the table reads it, else its release's tag (releaseCommits), else HEAD
-// (mainRule) where its rule is `main`, with or without `+` parameters. checkRoleAt, provesStartAt,
-// storedTreeLiveAt, noFormerTreeAt and slotCandidatesAt all read the build in force here, each
-// posing its own question to every candidate build.
-func (h *reentryHistory) inForceAt(at time.Time) ([]buildInForce, *window.Part, string) {
+// first part is never extended back. Where the record's daemon is stopped there and native says a
+// native line falls at at (nativeAt), the builds are those of every process that may have written
+// it (stoppedBuildsAt); a Dispatch event's instant there stays unread. From the first part on, the
+// part in force names the build: its commit where the table reads it, else its release's tag
+// (releaseCommits), else HEAD (mainRule) where its rule is `main`, with or without `+` parameters.
+// checkCausedAt, provesStartAt, storedTreeLiveAt, noFormerTreeAt and slotCandidatesAt all read the
+// build in force here, each posing its own question to every candidate build.
+func (h *reentryHistory) inForceAt(at time.Time, native bool) ([]buildInForce, *window.Part, string) {
 	if at.Before(h.parts[0].From) {
+		if i := h.spanAt(at); native && i >= 0 && h.spans[i].Daemon == "stopped" {
+			builds, reason := h.stoppedBuildsAt(at)
+			return builds, nil, reason
+		}
 		builds, reason := h.recordedBuildsAt(at)
 		if reason != "" {
 			return nil, nil, reason
@@ -1208,43 +1525,24 @@ func inForceNames(builds []buildInForce) string {
 	return strings.Join(names, ", ")
 }
 
-// checkRoleAt is the role the build in force at at (inForceAt) starts a production check's looks
-// as, "" for a build with no check, and why the role cannot be read, "" where it can: no release
-// recorded in force, an unread build, or candidate builds that disagree.
-// v19.49.1/v19.57.3/v20.25.1/v20.42.5 start check.Role (workflow/check.go:111); v22.14.1/v22.16.2
-// do at :114. Config permits only tester or off (config/stage3.go: v19:280-292, v20.25.1:254-266,
-// v20.42.5:256-268, v22:252-264). HEAD does the same (mainRule): lookStart starts check.Role
-// (workflow/check.go:371) from openCheck's checkRole (:50, :75), the project's production_check
-// (daemon/workflow.go:1620), which config permits only as tester or off (config/stage3.go:370-385).
-// Earlier builds hard-code implementer: a4afc224/e54a89b1/9689e2c5/99675809/d44d3a69/
-// d9aee5bf/39b51494/b0cc910f/d86f8de8 workflow/check.go:107; 8109a38d/571f729b/cc5dd886
-// :109; 59214edf/7d025708/3bab1a8a :102; 356d642d/8298fc71 :107. e614c109 has no check.go.
-func (h *reentryHistory) checkRoleAt(at time.Time) (Role, string) {
-	builds, _, reason := h.inForceAt(at)
-	if reason != "" {
-		return "", reason
-	}
-	for _, build := range builds[1:] {
-		if build.rule.checkRole != builds[0].rule.checkRole {
-			return "", "candidate builds disagree on the production check's role: " + inForceNames(builds)
-		}
-	}
-	h.agree("", at, "the production check's role", len(builds))
-	return builds[0].rule.checkRole, ""
-}
-
 // provesStartAt says whether a native move from from to to at at proves that its run had started,
 // under every build in force there (inForceAt), and why that cannot be read, "" where it can: no
 // release recorded in force, an unread build, or the builds' own answers (startAnswer). An answer
-// two or more builds agreed on is a reading decided by agreement.
+// two or more builds agreed on is a reading decided by agreement. Its instant is a native line's
+// where a native move, logged or carried, falls at it (nativeAt): not where a visit stands from the
+// reach or opens at a Dispatch event.
 func (h *reentryHistory) provesStartAt(at time.Time, from, to Phase) (bool, string) {
-	builds, part, reason := h.inForceAt(at)
+	builds, part, reason := h.inForceAt(at, h.nativeAt(at))
 	if reason != "" {
+		h.leaveStopped(at, reason, false)
 		return false, reason
 	}
 	proves, what, reason := startAnswer(builds, part == nil, at, from, to)
 	if reason == "" {
-		h.agree("", at, what, len(builds))
+		h.answerStopped(at)
+		h.agree("", at, what, distinctBuilds(builds))
+	} else {
+		h.leaveStopped(at, reason, false)
 	}
 	return proves, reason
 }
@@ -1994,7 +2292,7 @@ func (b *traceBuilder) storedTree(iss *issueTrace, until time.Time, path []strin
 		if ev == nil || !ev.At.Equal(from) || ev.Issue.Status != "todo" {
 			return "", "missing recording observation of " + iss.key
 		}
-		if _, _, reason := b.history.inForceAt(from); reason != "" {
+		if _, _, reason := b.history.inForceAt(from, false); reason != "" {
 			return "", reason
 		}
 		if ev.Issue.Parent != "" {
@@ -2092,9 +2390,9 @@ func (b *traceBuilder) storedTreeSince(iss *issueTrace, tree string, from, until
 			}
 			if ev.Issue.Parent != "" && (previous == nil || previous.Issue.Parent != ev.Issue.Parent ||
 				tree == iss.key && ev.Issue.Status == "todo") {
-				none, split, reason := b.noFormerTreeAt(iss.key, ev.At)
-				if reason != "" && !split {
-					return "", reason
+				none, split, disagreement := b.noFormerTreeAt(iss.key, ev.At)
+				if disagreement != "" && !split {
+					return "", disagreement
 				}
 				// The six noFormerTree builds also predate adoption (no workflow/adopt.go). Where
 				// candidates differ there (split), the stored tree stays tree under both only where
@@ -2102,7 +2400,11 @@ func (b *traceBuilder) storedTreeSince(iss *issueTrace, tree string, from, until
 				if !none {
 					parentTree, reason := b.storedTree(b.t.issues[ev.Issue.Parent], ev.At, path)
 					if reason != "" || parentTree != tree {
-						return "", "unresolved adoption candidate in stored-tree history of " + iss.key
+						unresolved := "unresolved adoption candidate in stored-tree history of " + iss.key
+						if split {
+							unresolved += ": " + disagreement
+						}
+						return "", unresolved
 					}
 				}
 			}
@@ -2159,9 +2461,10 @@ func (b *traceBuilder) storedTreeLive(tree string, at time.Time, rule historical
 // storedTreeLiveAt asks every build in force at at (inForceAt) whether tree was live there when the
 // daemon recorded issue under it, each under its own TreeLive (storedTreeLive), and says why the
 // answer cannot be read, "" where it can: no build read, a liveness some build cannot know, or
-// builds whose answers differ. Their whole rules need not agree.
+// builds whose answers differ. Their whole rules need not agree. Its instant is a Dispatch
+// observation's, the child's record, never a native line's.
 func (b *traceBuilder) storedTreeLiveAt(issue, tree string, at time.Time) (bool, string) {
-	builds, _, reason := b.history.inForceAt(at)
+	builds, _, reason := b.history.inForceAt(at, false)
 	if reason != "" {
 		return false, reason
 	}
@@ -2177,16 +2480,17 @@ func (b *traceBuilder) storedTreeLiveAt(issue, tree string, at time.Time) (bool,
 	if !known {
 		return false, "missing tree liveness at the child record of " + issue
 	}
-	b.history.agree(issue, at, what, len(builds))
+	b.history.agree(issue, at, what, distinctBuilds(builds))
 	return live, ""
 }
 
 // noFormerTreeAt asks every build in force at at (inForceAt) whether its record keeps no tree an
 // issue left (historicalRule.noFormerTree; those builds also predate adoption), and says why the
 // answer cannot be read, "" where it can: no build read, or builds whose answers differ, which
-// split also reports. Their whole rules need not agree.
+// split also reports. Their whole rules need not agree. Its instant is a Dispatch observation's, a
+// re-entry's or a reparent's, never a native line's.
 func (b *traceBuilder) noFormerTreeAt(issue string, at time.Time) (none, split bool, reason string) {
-	builds, _, reason := b.history.inForceAt(at)
+	builds, _, reason := b.history.inForceAt(at, false)
 	if reason != "" {
 		return false, false, reason
 	}
@@ -2197,6 +2501,6 @@ func (b *traceBuilder) noFormerTreeAt(issue string, at time.Time) (none, split b
 				inForceNames(builds)
 		}
 	}
-	b.history.agree(issue, at, "whether readmit records no former tree", len(builds))
+	b.history.agree(issue, at, "whether readmit records no former tree", distinctBuilds(builds))
 	return none, false, ""
 }

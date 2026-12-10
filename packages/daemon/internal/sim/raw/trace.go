@@ -110,7 +110,10 @@ type visit struct {
 	workerStart time.Time
 	// startUnread is why no build in force can say whether the run had started by workerStart,
 	// "" where one can (workerStart): the segment stays, and its start is an unreadable input.
+	// startRests is every reason that start rested on, one for each unproved visit of the run, the
+	// first of them startUnread.
 	startUnread string
+	startRests  []string
 	segment     *window.WorkSegment
 	workerless  bool
 	merge       *move
@@ -202,15 +205,18 @@ type traceResult struct {
 	// agreedReadings is how many readings two or more candidate builds decided by agreeing on the
 	// answer (reentryHistory.agree).
 	agreedReadings int
+	// stoppedSpanLines counts the native lines inside the record's stopped spans readings asked a
+	// rule of (reentryHistory.stoppedLines).
+	stoppedSpanLines window.StoppedSpanLines
 }
 
 // slotCandidate is a build in force at an instant with the slot rule the reader holds for it: its
 // name, its rule, and the phases of its code, about each of which alone it answers a question, nil
 // for a part's rule, which its name gives for every phase (ruleSpecFor).
 type slotCandidate struct {
-	name   string
-	rule   ruleSpec
-	phases []Phase
+	name, commit string
+	rule         ruleSpec
+	phases       []Phase
 }
 
 // slotCandidatesAt is each build in force at at (inForceAt) with its slot rule, and why one cannot
@@ -218,9 +224,12 @@ type slotCandidate struct {
 // that part, before the reach or inside it, each candidate build the release record names there with
 // its frozen slot rule (historicalRule.slot). The first part is never extended back. A missing
 // release, a stopped or unknown daemon, an unread build and a read build with no frozen slot rule
-// leave the instant with none, so a rule is never guessed.
+// leave the instant with none, so a rule is never guessed; inside a stopped span, an instant a
+// native line falls at (nativeAt: a move, a ready mark or a wait a native line opens) takes the
+// builds of the processes that may have written it, while an instant no native line falls at, such
+// as a Dispatch event's, does not.
 func (b *traceBuilder) slotCandidatesAt(at time.Time) ([]slotCandidate, string) {
-	builds, part, reason := b.history.inForceAt(at)
+	builds, part, reason := b.history.inForceAt(at, b.history.nativeAt(at))
 	switch {
 	case part != nil:
 		return []slotCandidate{{name: part.Rule, rule: ruleSpecFor(part.Rule)}}, ""
@@ -232,7 +241,7 @@ func (b *traceBuilder) slotCandidatesAt(at time.Time) ([]slotCandidate, string) 
 		if build.rule.slot == nil {
 			return nil, "no frozen slot rule reads build " + build.name + " in force at " + at.Format(time.RFC3339Nano)
 		}
-		candidates[i] = slotCandidate{name: build.name, rule: *build.rule.slot, phases: build.rule.phases}
+		candidates[i] = slotCandidate{name: build.name, commit: cmp.Or(build.commit, build.name), rule: *build.rule.slot, phases: build.rule.phases}
 	}
 	return candidates, ""
 }
@@ -293,6 +302,9 @@ func (r *slotReading) ask(at time.Time, q slotQuestion) bool {
 	}
 	if reason != "" {
 		reason = "slot rule unread: " + reason
+		if r.b.history.stoppedAt(at) {
+			r.b.stoppedSlots = append(r.b.stoppedSlots, stoppedSlot{issue: r.iss.key, reason: reason, at: at})
+		}
 		if seen := [2]string{r.iss.key, reason}; !r.b.slotUnread[seen] {
 			r.b.slotUnread[seen] = true
 			r.b.unplaced("slot", r.iss.key, "%s", reason)
@@ -301,7 +313,12 @@ func (r *slotReading) ask(at time.Time, q slotQuestion) bool {
 		r.carry(reason)
 		return q.unread
 	}
-	r.b.history.agree(r.iss.key, at, q.what, len(candidates))
+	commits := make(map[string]bool, len(candidates))
+	for _, c := range candidates {
+		commits[c.commit] = true
+	}
+	r.b.history.answerStopped(at)
+	r.b.history.agree(r.iss.key, at, q.what, len(commits))
 	return answer
 }
 
@@ -481,6 +498,38 @@ type traceBuilder struct {
 	// the reach recorded (inferSlots); its second inference drops each it no longer needs
 	// (endReachSlotsAtWaits).
 	reachAdded map[string][]string
+	// stoppedSlots is each slot rule a reading left unread at a native line inside a stopped span:
+	// its issue, its reason and its instant. The instant counts as unread only where the window
+	// keeps that reason's unreadable input (unreadStoppedReadings), never where forgetSlotUnreads
+	// dropped it with a discarded reading.
+	stoppedSlots []stoppedSlot
+}
+
+// stoppedSlot is one slot rule a reading left unread at a native line inside a stopped span.
+type stoppedSlot struct {
+	issue, reason string
+	at            time.Time
+}
+
+// unreadStoppedReadings marks unread each stopped-span instant where the window keeps an unreadable
+// input carrying a reading's reason there (reentryHistory.unreadStopped): a slot reason the window
+// still holds, and a production check role's reason a kept turn-end input gives. A run start's
+// reasons are marked where its workflow-start input is kept (segments), and a role an exit's
+// contrary-activity input rests on where that input is raised (keepRoleUnread). A reason no kept
+// input carries marks nothing.
+func (b *traceBuilder) unreadStoppedReadings() {
+	for _, slot := range b.stoppedSlots {
+		if b.slotUnread[[2]string{slot.issue, slot.reason}] {
+			b.history.unreadStopped(slot.at)
+		}
+	}
+	for _, read := range b.history.stoppedReadings {
+		if read.role && slices.ContainsFunc(b.t.unplaced, func(u window.UnreadableInput) bool {
+			return u.Kind == window.TurnEndInput && u.Reason == "unread production-check role: "+read.reason
+		}) {
+			b.history.unreadStopped(read.at)
+		}
+	}
 }
 
 // buildTrace reads the window's parts, data's daemon lines, carries and each issue's Dispatch
@@ -625,6 +674,8 @@ func buildTrace(data *rawDirData, parts []window.Part, releaseRecord []ReleaseSp
 	b.unreadGateHistory()
 	b.unreadHandoverHistory()
 	b.t.agreedReadings = len(b.history.agreed)
+	b.unreadStoppedReadings()
+	b.t.stoppedSpanLines = b.history.stoppedLines()
 	return *b.t
 }
 
@@ -1879,23 +1930,23 @@ func (b *traceBuilder) left(iss *issueTrace, at time.Time, status string) {
 	}
 }
 
-// checkClosed ends what a production check's close retires: the open turns of the left issue in
-// the role the build in force starts the check's looks as (checkRoleAt). Where that role cannot be
-// read, each open turn of the issue may be the check's and so may end here, or may run on: its end
-// is unknown (window.Turn.EndUnknown) unless the turn's own end line follows (turnEnds), and the
-// trace reports it.
+// checkClosed ends what a production check's close retires: each open turn of the left issue whose
+// role is the one the builds in force start the check's looks as, asked of that turn's role at the
+// close (checkCausedAt). Where that cannot be read, the turn may be the check's and so may end
+// here, or may run on: its end is unknown (window.Turn.EndUnknown) unless the turn's own end line
+// follows (turnEnds), and the trace reports it. A turn every build reads as no check's stays open.
 func (b *traceBuilder) checkClosed(iss *issueTrace, at time.Time) {
 	if iss.openVisit() != nil {
 		return
 	}
-	role, unread := b.history.checkRoleAt(at)
 	for _, open := range b.turns {
 		if open.issue != iss.key {
 			continue
 		}
 		claim := iss.turnClaims[open.index]
+		retires, unread := b.history.checkCausedAt(at, claim.Role)
 		switch {
-		case unread == "" && role != "" && claim.Role == role:
+		case unread == "" && retires:
 			b.turnEnds(claim, at, "retired", false)
 		case unread != "":
 			turn := &iss.turns[open.index]
@@ -2644,6 +2695,10 @@ func (b *traceBuilder) segments(iss *issueTrace) {
 		if v.startUnread != "" {
 			b.t.unplaced = append(b.t.unplaced, window.UnreadableInput{Kind: "workflow-start", Subject: iss.key, Reason: "unread-build",
 				Detail: fmt.Sprintf("whether the run had started by the %s work at %s: %s", v.phase, v.workerStart.Format(time.RFC3339Nano), v.startUnread)})
+			// The input rests on every unproved visit of the run, not only the first it names.
+			for _, reason := range v.startRests {
+				b.history.keepStartUnread(reason)
+			}
 		}
 		if v.workerStart.IsZero() {
 			continue
@@ -2755,15 +2810,20 @@ func (b *traceBuilder) workerStart(iss *issueTrace, v *visit) (time.Time, string
 		return iss.unknownSlotIn(v)
 	}
 	since, unread := runFrom(iss, v.enter), ""
+	var rests []string
 	for i := range iss.visits {
 		u := &iss.visits[i]
 		if !u.enter.Before(since) {
 			proved, reason := b.provesStarted(u)
 			if proved {
+				v.startRests = nil
 				return v.enter, ""
 			}
 			if unread == "" {
 				unread = reason
+			}
+			if reason != "" {
+				rests = append(rests, reason)
 			}
 		}
 		if u == v {
@@ -2771,8 +2831,10 @@ func (b *traceBuilder) workerStart(iss *issueTrace, v *visit) (time.Time, string
 		}
 	}
 	if unread != "" {
+		v.startRests = rests
 		return v.enter, unread
 	}
+	v.startRests = nil
 	return iss.unknownSlotIn(v)
 }
 

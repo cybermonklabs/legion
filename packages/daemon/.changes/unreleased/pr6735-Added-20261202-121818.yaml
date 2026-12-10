@@ -266,9 +266,10 @@ body: |-
     claim or start failures. The build in force selects the check role: tester from v19.49.1 on,
     and for rule `main` at a commit the table does not read, implementer under the a4afc224 family
     and five early builds; e614c109 has no check. Unread or disagreeing builds prove no check-role
-    exception, and a check's close there leaves each open turn of the issue `endUnknown`, reported
-    as a `turn-end` input, until the turn's own end line; a run refuses to read its length, a
-    scorecard withholds it, and `fit` leaves out every segment it may reach. The same check lines
+    exception, and a check's close there leaves `endUnknown` each open turn of the issue whose
+    retirement there cannot be read, reported as a `turn-end` input, until the turn's own end
+    line; a run refuses to read its length, a scorecard withholds it, and `fit` leaves out every
+    segment it may reach. A turn every build reads as no check's stays open. The same check lines
     do not refute a merged root's pre-reach done exit. A carried phase of its run still refutes
     it. An orphan takes its former tree from the native leave of the run directly before it, at
     that leave's instant, and stays incomplete where a native line names a tree that no entry or
@@ -306,15 +307,22 @@ body: |-
     whose writer defines them as the issue's run, adoption among them; hand-over and orphan lines
     number nothing. No line's absence proves anything, and a line also in the gate or phase carry
     is read once. Every instant before the window's first part reads its build from the release
-    record, never from the first part extended back: each question there, the slot rule, check
-    role, a tree's liveness at a child's record or re-entry, whether readmit records an orphan's
-    former tree, and the start, goes to every candidate build the record names, and is read only
+    record, never from the first part extended back: each question there, the slot rule, whether
+    a line, or a turn open at a check's close, is the check's (asked of its own role), a tree's
+    liveness at a child's record or re-entry, whether readmit records an orphan's former tree, and
+    the start, goes to every candidate build the record names, and is read only
     where the reader holds each build's rule, each build's code has the phase asked about, and all
     give the same answer, whatever their whole rules; the window's `agreedReadings` counts the
-    readings two or more builds decided so, each issue, instant and question once. A record
-    build's slot rule is the frozen rule that reads its admission code: untagged 9689e2c5 its own,
-    which eleven untagged builds with its slot code share; four untagged builds, e614c109 among
-    them, keep the slot in every phase they have but done; 356d642d and 8298fc71 have none. A
+    readings two or more builds decided so, each issue, instant and question once, over distinct
+    commits. A native line inside a stopped span is read under the builds of every process its log
+    may show writing it, by the processes' own boundary lines, a stop line counting as one
+    process's only where no other can have written it, and only where those builds agree;
+    `stoppedSpanLines` counts the instants of such lines a reading asked a rule at: unread where a
+    kept input rests on a reading left unread there, else under an old, a new or a running process
+    or under several where some reading answered there, even one later discarded, else nowhere. A
+    record build's slot rule is the frozen rule that reads its admission code: untagged 9689e2c5
+    its own, which eleven untagged builds with its slot code share; four untagged builds, e614c109
+    among them, keep the slot in every phase they have but done; 356d642d and 8298fc71 have none. A
     question whose input is a reading the reader could not read stays unread, and where no build
     can be read each such reading is an unreadable input, a work start keeping its segment with
     its start unread. A slot some rule would infer there stays an `unknown` slot span with an

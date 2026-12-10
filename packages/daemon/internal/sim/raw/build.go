@@ -115,6 +115,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		Collectors:      slices.Clone(manifest.Collectors),
 		AgreedReadings:  trace.agreedReadings,
 	}
+	w.StoppedSpanLines = trace.stoppedSpanLines
 	if removalReasonsSum != "" {
 		if w.RawFiles == nil {
 			w.RawFiles = make(map[string]string, 1)

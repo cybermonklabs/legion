@@ -76,11 +76,17 @@ type Window struct {
 	// AgreedReadings is how many readings before the window's first part two or more candidate
 	// builds of the release record decided by agreeing on the answer to the question asked there:
 	// whether a slot stays in a phase, goes back at a merger's ready mark or goes back for a wait,
-	// whether a move proves its run started, the production check's role, whether a tree is live
-	// when a child is recorded under it or re-enters, and whether readmit records the tree an orphan
-	// left, each issue, instant and question once. Their whole rules need not agree. It is 0 where
-	// no such reading was made, and in a window built before the field.
+	// whether a move proves its run started, whether a line, or a turn open at the check's close,
+	// is the production check's, whether a tree is live when a child is recorded under it or
+	// re-enters, and whether readmit records the tree an orphan left, each issue, instant and
+	// question once. Their whole rules need not agree. It is 0 where no such reading was made, and
+	// in a window built before the field.
 	AgreedReadings int `json:"agreedReadings,omitempty"`
+	// StoppedSpanLines counts the instants of native lines inside the release record's stopped
+	// spans before the window's first part that a reading asked a rule at, each instant once, by
+	// who may have written the line (StoppedSpanLines). It is zero where no such instant was asked
+	// at, and in a window built before the field.
+	StoppedSpanLines StoppedSpanLines `json:"stoppedSpanLines,omitzero"`
 	// RawFiles is the sha256 of every input the window was built from: each file of the raw
 	// directory by its slash-separated path in it, and each input beside it by the name of the
 	// flag that gave it (raw.RemovalReasonsInput).
@@ -137,6 +143,24 @@ type BoundAt struct {
 type AssigneeAt struct {
 	At       time.Time `json:"at"`
 	Assignee string    `json:"assignee"`
+}
+
+// StoppedSpanLines counts instants of native lines inside the release record's stopped spans, each
+// once. Unread is each instant where the window keeps an unreadable input that rests on a reading
+// left unread there: a slot rule's input; a run start's workflow-start input, for every unproved
+// visit that start rests on; a turn's turn-end input; or the contrary-activity input of a
+// root's done exit, whose detail names the line and why whether it is the check's cannot be read.
+// Otherwise an instant where some reading answered its question, even one the reader later
+// discarded, counts by the daemon processes that may have written its line: one that was shutting
+// down (Old), one that was starting (New), one with neither boundary at the line (Running), or
+// several whose builds agreed (Several). An instant that neither answered nor left a kept input,
+// and a line that asks no rule, count nowhere.
+type StoppedSpanLines struct {
+	Old     int `json:"old,omitempty"`
+	New     int `json:"new,omitempty"`
+	Running int `json:"running,omitempty"`
+	Several int `json:"several,omitempty"`
+	Unread  int `json:"unread,omitempty"`
 }
 
 // Boot is one daemon process lifetime observed in the log.
@@ -538,10 +562,11 @@ type Turn struct {
 	End        time.Time `json:"end,omitzero"`
 	EndedBy    string    `json:"endedBy"`
 	// EndUnknown says the record cannot show where the turn ended: it stood open at a production
-	// check's close under a build whose check role the reader cannot read, an unread build or
-	// candidate builds that disagree, so that close may have retired it. End stays zero, and every
-	// reader of the turn's length or end refuses or withholds what needs it, rather than running
-	// the turn to the window's end. False in a window built before the field.
+	// check's close where the reader cannot read whether that close retires it, under an unread
+	// build or candidate builds that disagree on whether the check runs as the turn's role, so that
+	// close may have retired it. End stays zero, and every reader of the turn's length or end
+	// refuses or withholds what needs it, rather than running the turn to the window's end. False
+	// in a window built before the field.
 	EndUnknown bool `json:"endUnknown,omitempty"`
 }
 

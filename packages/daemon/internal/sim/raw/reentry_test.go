@@ -1988,8 +1988,9 @@ func TestReadWorkReadsEveryStretchEndBuildReadsBeforeTheFirstPart(t *testing.T) 
 	}
 }
 
-// A production check's close before the window's first part retires the check's turn by the role
-// of the build the release record names in force there (checkRoleAt), and the turn ends normally.
+// A production check's close before the window's first part retires the check's turn where the
+// build the release record names in force there runs the check as that turn's role
+// (checkCausedAt), and the turn ends normally.
 func TestAProductionCheckCloseBeforeTheFirstPartReadsTheRecordedRole(t *testing.T) {
 	t.Parallel()
 	v20 := reentryCommits["legion-v20.42.5"]
@@ -2055,6 +2056,261 @@ func TestAStoredTreeBeforeTheFirstPartReadsTheRecordedBuild(t *testing.T) {
 	}
 }
 
+// A native line inside a stopped span of the release record is read under the builds of every
+// daemon process that may have written it, by the processes' own boundary lines, and only where
+// they give the same answer to the question asked; the window counts each such line by its writers
+// (window.Window.StoppedSpanLines). The record runs 9542c6fb until the stop, then 958173da from the
+// boot after it; the process the log opens with is the old one.
+//   - A phase move between the old process's stopping and stopped lines is its line alone, read
+//     under 9542c6fb.
+//   - An admitted→planning move between the new process's first line and its started line is the
+//     new process's alone, read under 958173da.
+//   - A move where the old process is still stopping and the new one is already starting has two
+//     writers: their builds disagree on whether a slot stays in accepting, so it stays unread,
+//     naming the instant, both processes and their builds.
+//   - An old process with no stopped line stays a possible writer of a line in the new process's
+//     startup interval: read where both builds agree on keeping planning, unread where they
+//     disagree on accepting.
+//   - A Dispatch event's instant inside the stopped span stays unread, as before.
+func TestANativeLineInsideAStoppedSpanIsReadByTheProcessesThatMayHaveWrittenIt(t *testing.T) {
+	t.Parallel()
+	v20, v19 := reentryCommits["legion-v20.42.5"], reentryCommits["legion-v19.57.3"]
+	line := func(clock, msg string) string {
+		return `{"time":"2001-03-05T` + clock + `Z","level":"INFO","msg":"` + msg + `","project":"ACME","admissionCap":4}`
+	}
+	stopping := func(clock string) string { return line(clock, "legion daemon stopping") }
+	stopped := func(clock string) string { return line(clock, "legion daemon stopped") }
+	started := func(clock string) string { return line(clock, "legion daemon started") }
+	begins := func(clock string) string {
+		return `{"time":"2001-03-05T` + clock + `Z","msg":"daemon: opening the store; a connection error that the next attempt can clear is tried again"}`
+	}
+	for _, row := range []struct {
+		name, stop, start, asked, unread string
+		lines                            []string
+		events                           map[string]string
+		want                             window.StoppedSpanLines
+		// sameBuild runs 958173da before the stop as after it, and wants no reading decided by
+		// agreement: two processes that ran one commit give one answer. swapped runs 958173da
+		// before the stop and 9542c6fb after it.
+		sameBuild, swapped bool
+		// only is every kind of unreadable input the window may hold, where the row names them.
+		only []string
+		// implementerCheck runs a4afc224, whose production check runs as the implementer, after the
+		// stop instead of 958173da, whose check runs as the tester; agreed is the number of readings
+		// the window must count as decided by agreement, where it is not 0.
+		implementerCheck bool
+		agreed           int
+		// openTurn is the role of a turn the row wants left open at the check's close: not retired
+		// there and with its end known.
+		openTurn string
+	}{
+		{name: "a shutdown line", stop: "09:10:00", start: "09:25:00", asked: "09:10:30",
+			lines: []string{stopping("09:10:00"), moved("09:10:30", "implementing", "testing", "implementation_ready"),
+				stopped("09:11:00"), begins("09:20:00"), started("09:25:00")},
+			want: window.StoppedSpanLines{Old: 1}},
+		{name: "a boot line", stop: "09:05:00", start: "09:25:00", asked: "09:22:00",
+			lines: []string{stopping("09:05:00"), stopped("09:06:00"), begins("09:20:00"),
+				moved("09:22:00", "admitted", "planning", "gate_opened"), started("09:25:00")},
+			want: window.StoppedSpanLines{New: 1}},
+		{name: "an overlap whose builds disagree", stop: "09:10:00", start: "09:25:00", asked: "09:13:00",
+			lines: []string{stopping("09:10:00"), begins("09:12:00"), moved("09:13:00", "reviewing", "accepting", "review_approved"),
+				stopped("09:14:00"), started("09:25:00")},
+			unread: "candidate builds in force at 2001-03-05T09:13:00Z disagree on whether a slot stays in accepting: " +
+				v19 + " (old, the process the log opens with), " + v20 + " (new, the process that began at 2001-03-05T09:12:00Z)",
+			want: window.StoppedSpanLines{Unread: 1}},
+		{name: "an earlier process with no stopped line whose build agrees", stop: "09:05:00", start: "09:25:00", asked: "09:22:00",
+			lines: []string{stopping("09:05:00"), begins("09:20:00"), moved("09:22:00", "admitted", "planning", "gate_opened"), started("09:25:00")},
+			want:  window.StoppedSpanLines{Several: 1}},
+		{name: "an earlier process with no stopped line whose build disagrees", stop: "09:05:00", start: "09:25:00", asked: "09:22:00",
+			lines: []string{stopping("09:05:00"), begins("09:20:00"), moved("09:22:00", "reviewing", "accepting", "review_approved"), started("09:25:00")},
+			unread: "candidate builds in force at 2001-03-05T09:22:00Z disagree on whether a slot stays in accepting: " +
+				v19 + " (old, the process the log opens with), " + v20 + " (new, the process that began at 2001-03-05T09:20:00Z)",
+			want: window.StoppedSpanLines{Unread: 1}},
+		{name: "a Dispatch event", stop: "09:10:00", start: "09:25:00", asked: "09:10:30",
+			lines: []string{stopping("09:10:00"), stopped("09:11:00"), begins("09:20:00"), started("09:25:00"),
+				moved("10:45:00", "implementing", "testing", "implementation_ready")},
+			events: map[string]string{
+				RawEventsDir + "/ACME-1.jsonl": stateEvent("ACME-1", 1, "08:00:00", "todo", "", nil) +
+					stateEvent("ACME-1", 2, "09:10:30", "in_progress", "", []string{"ACME-2"}),
+				RawEventsDir + "/ACME-2.jsonl": stateEvent("ACME-2", 1, "07:00:00", "todo", "", nil)},
+			unread: "slot rule unread: missing release in force at 2001-03-05T09:10:30Z"},
+		{name: "a stop line after the new process's first line", stop: "09:10:00", start: "09:25:00", asked: "09:20:00",
+			lines: []string{stopping("09:10:00"), begins("09:12:00"), stopped("09:14:00"),
+				moved("09:20:00", "reviewing", "accepting", "review_approved"), started("09:25:00")},
+			unread: "candidate builds in force at 2001-03-05T09:20:00Z disagree on whether a slot stays in accepting: " +
+				v19 + " (old, the process the log opens with), " + v20 + " (new, the process that began at 2001-03-05T09:12:00Z)",
+			want: window.StoppedSpanLines{Unread: 1}},
+		// 958173da runs before the stop and gives the slot back for ACME-1's link wait from 09:05, and
+		// 9542c6fb after it: the first reading from the reach, which reads no link wait, leaves the
+		// move into accepting at 09:13 unread, since the two processes' builds disagree there, but
+		// the second, which reads the wait (endReachSlotsAtWaits), ends the slot at 09:05 and never
+		// asks at 09:13, so the window drops that unreadable input. No reading answered at 09:13,
+		// and no kept input names it, so it counts nowhere.
+		{name: "an instant unread only in a discarded reading", stop: "09:10:00", start: "09:25:00", asked: "09:13:00",
+			lines: []string{stopping("09:10:00"), begins("09:12:00"), moved("09:13:00", "reviewing", "accepting", "review_approved"),
+				stopped("09:14:00"), started("09:25:00")},
+			events: map[string]string{
+				RawEventsDir + "/ACME-1.jsonl": stateEvent("ACME-1", 1, "08:00:00", "todo", "", nil) +
+					stateEvent("ACME-1", 2, "09:05:00", "in_progress", "", []string{"ACME-2"}),
+				RawEventsDir + "/ACME-2.jsonl": stateEvent("ACME-2", 1, "07:00:00", "todo", "", nil)},
+			swapped: true,
+			want:    window.StoppedSpanLines{}},
+		{name: "a restart on the same build after a process with no stopped line", stop: "09:05:00", start: "09:25:00", asked: "09:22:00",
+			lines:     []string{stopping("09:05:00"), begins("09:20:00"), moved("09:22:00", "admitted", "planning", "gate_opened"), started("09:25:00")},
+			want:      window.StoppedSpanLines{Several: 1},
+			sameBuild: true},
+		// In the next three rows the process the log opens with logs no stop line and no started line,
+		// so a line at 09:15 has no build to be read by, and each reading there leaves it unread; but
+		// no input the window keeps carries that reason, so the line counts nowhere.
+		{name: "a start no build would count", stop: "09:10:00", start: "09:25:00", asked: "09:15:00",
+			lines: []string{moved("09:15:00", "admitted", "held", "gate_opened"), begins("09:20:00"), started("09:25:00"),
+				moved("09:40:00", "held", "merging", "gate_opened")},
+			only: []string{"gate-history"}},
+		{name: "a start a later visit proves", stop: "09:10:00", start: "09:25:00", asked: "09:15:00",
+			lines: []string{`{"time":"2001-03-05T09:05:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
+				moved("09:15:00", "admitted", "implementing", "gate_opened"), begins("09:20:00"), started("09:25:00"),
+				`{"time":"2001-03-05T09:30:00Z","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`,
+				moved("09:40:00", "implementing", "testing", "implementation_ready")}},
+		{name: "a turn's line whose check role no input needs", stop: "09:10:00", start: "09:25:00", asked: "09:15:00",
+			lines: []string{`{"time":"2001-03-05T09:15:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}`,
+				begins("09:20:00"), started("09:25:00")}},
+		// In the next three rows the line at 09:15 or 09:30 has no build to be read by either, and a
+		// kept input carries the reason, so the line counts as unread: the run's start at a move no
+		// later visit proves (workflow-start), a production check's close with an open turn
+		// (turn-end), and a turn line after an exit before the reach (contrary native activity).
+		{name: "a start kept unread by its work's input", stop: "09:10:00", start: "09:25:00", asked: "09:15:00",
+			lines: []string{moved("09:15:00", "admitted", "implementing", "gate_opened"), begins("09:20:00"), started("09:25:00"),
+				moved("09:40:00", "implementing", "merging", "implementation_ready")},
+			unread: "whether the run had started by the implementing work at 2001-03-05T09:15:00Z: no recorded build of the process " +
+				"the log opens with, which may have written the line at 2001-03-05T09:15:00Z",
+			want: window.StoppedSpanLines{Unread: 1}},
+		{name: "a production check's close whose role is unread", stop: "09:10:00", start: "09:45:00", asked: "09:30:00",
+			events: map[string]string{RawEventsDir + "/ACME-1.jsonl": reentryState(1, "08:00:00", "todo") + reentryState(2, "09:20:00", "done")},
+			lines: []string{`{"time":"2001-03-05T09:20:05Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"done"}`,
+				`{"time":"2001-03-05T09:25:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-tester","generation":1}`,
+				`{"time":"2001-03-05T09:30:00Z","msg":"workflow: production check closed","issue":"ACME-1","mergeCommit":"abc","outcome":"recorded","looks":1}`,
+				begins("09:40:00"), started("09:45:00")},
+			unread: "unread production-check role: no recorded build of the process the log opens with, which may have written the line at " +
+				"2001-03-05T09:30:00Z",
+			want: window.StoppedSpanLines{Unread: 1}},
+		// At a close where the old process's 9542c6fb runs the check as the tester and the new one's
+		// a4afc224 as the implementer, each open turn is asked whether this close retires it. A
+		// planner's turn is retired by neither, so it stays open with no input; its 09:25 line, the
+		// close line itself and the question at the close are three readings decided by agreement,
+		// at the two instants both processes may have written. An implementer's turn is retired by
+		// a4afc224 alone, so its end is unknown, with a turn-end input naming that disagreement.
+		{name: "a planner's turn open at a close under builds whose check roles differ", stop: "09:10:00", start: "09:45:00", asked: "09:30:00",
+			events: map[string]string{RawEventsDir + "/ACME-1.jsonl": reentryState(1, "08:00:00", "todo") + reentryState(2, "09:20:00", "done")},
+			lines: []string{stopping("09:10:00"), begins("09:12:00"),
+				`{"time":"2001-03-05T09:20:05Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"done"}`,
+				`{"time":"2001-03-05T09:25:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-planner","generation":1}`,
+				`{"time":"2001-03-05T09:30:00Z","msg":"workflow: production check closed","issue":"ACME-1","mergeCommit":"abc","outcome":"recorded","looks":1}`,
+				stopped("09:35:00"), started("09:45:00")},
+			implementerCheck: true, agreed: 3, openTurn: "planner",
+			want: window.StoppedSpanLines{Several: 2}},
+		{name: "an implementer's turn open at a close under builds whose check roles differ", stop: "09:10:00", start: "09:45:00", asked: "09:30:00",
+			events: map[string]string{RawEventsDir + "/ACME-1.jsonl": reentryState(1, "08:00:00", "todo") + reentryState(2, "09:20:00", "done")},
+			lines: []string{stopping("09:10:00"), begins("09:12:00"),
+				`{"time":"2001-03-05T09:20:05Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"done"}`,
+				`{"time":"2001-03-05T09:25:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}`,
+				`{"time":"2001-03-05T09:30:00Z","msg":"workflow: production check closed","issue":"ACME-1","mergeCommit":"abc","outcome":"recorded","looks":1}`,
+				stopped("09:35:00"), started("09:45:00")},
+			implementerCheck: true,
+			unread: "unread production-check role: candidate builds in force at 2001-03-05T09:30:00Z disagree on whether a line of the " +
+				"implementer is the production check's: " + v19 + " (old, the process the log opens with), " +
+				"a4afc2242b0c126fe578487d9f277bc9fdf4b7cf (new, the process that began at 2001-03-05T09:12:00Z)",
+			want: window.StoppedSpanLines{Unread: 1}},
+		{name: "a turn line an exit's contrary activity rests on", stop: "09:10:00", start: "09:45:00", asked: "09:15:00",
+			events: map[string]string{RawEventsDir + "/ACME-1.jsonl": reentryState(1, "07:00:00", "todo") + reentryState(2, "08:50:00", "done")},
+			lines: []string{`{"time":"2001-03-05T09:15:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}`,
+				begins("09:40:00"), started("09:45:00")},
+			unread: "transition at 2001-03-05T08:50:00Z; the line at 2001-03-05T09:15:00Z may be the production check's, which cannot " +
+				"be read: no recorded build of the process the log opens with, which may have written the line at 2001-03-05T09:15:00Z",
+			want: window.StoppedSpanLines{Unread: 1}},
+		// The old process's 9542c6fb runs the production check as the tester and the new one's
+		// a4afc224 as the implementer. Each is asked only whether the turn line at 09:13 is the
+		// check's: a planner's turn is no check's under both, so the line is read and decided by
+		// agreement; an implementer's turn is the check's under a4afc224 alone, so it stays unread,
+		// and the root's done exit before the reach rests on it.
+		{name: "a planner's turn under builds whose check roles differ", stop: "09:10:00", start: "09:25:00", asked: "09:13:00",
+			lines: []string{stopping("09:10:00"), begins("09:12:00"),
+				`{"time":"2001-03-05T09:13:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-planner","generation":1}`,
+				stopped("09:14:00"), started("09:25:00")},
+			implementerCheck: true, agreed: 1,
+			want: window.StoppedSpanLines{Several: 1}},
+		{name: "an implementer's turn under builds whose check roles differ", stop: "09:10:00", start: "09:25:00", asked: "09:13:00",
+			events: map[string]string{RawEventsDir + "/ACME-1.jsonl": reentryState(1, "07:00:00", "todo") + reentryState(2, "08:50:00", "done")},
+			lines: []string{stopping("09:10:00"), begins("09:12:00"),
+				`{"time":"2001-03-05T09:13:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}`,
+				stopped("09:14:00"), started("09:25:00")},
+			implementerCheck: true,
+			unread: "the line at 2001-03-05T09:13:00Z may be the production check's, which cannot be read: candidate builds in force at " +
+				"2001-03-05T09:13:00Z disagree on whether a line of the implementer is the production check's: " + v19 +
+				" (old, the process the log opens with), a4afc2242b0c126fe578487d9f277bc9fdf4b7cf (new, the process that began at 2001-03-05T09:12:00Z)",
+			want: window.StoppedSpanLines{Unread: 1}},
+		// A backlog exit is no check's leave, so the turn line refutes it whatever the role: the
+		// exit's input rests on no role, and the line counts nowhere.
+		{name: "a turn line after a backlog exit", stop: "09:10:00", start: "09:45:00", asked: "09:15:00",
+			events: map[string]string{RawEventsDir + "/ACME-1.jsonl": reentryState(1, "07:00:00", "todo") + reentryState(2, "08:50:00", "backlog")},
+			lines: []string{`{"time":"2001-03-05T09:15:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}`,
+				begins("09:40:00"), started("09:45:00")}},
+		// The testing work's start rests on both unproved visits of the run, the implementing one at
+		// 09:15 and its own at 09:18, so its kept input leaves both lines unread.
+		{name: "two unproved visits one start rests on", stop: "09:10:00", start: "09:25:00", asked: "09:15:00",
+			lines: []string{moved("09:15:00", "admitted", "implementing", "gate_opened"), moved("09:18:00", "implementing", "testing", "implementation_ready"),
+				begins("09:20:00"), started("09:25:00"), moved("09:40:00", "testing", "merging", "tester_passed")},
+			unread: "whether the run had started by the testing work at 2001-03-05T09:18:00Z: no recorded build of the process " +
+				"the log opens with, which may have written the line at 2001-03-05T09:15:00Z",
+			want: window.StoppedSpanLines{Unread: 2}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, boot := lateFirstPart(t, "legion-v20.42.5", v20, "10:30:00")
+			before, after := v19, v20
+			switch {
+			case row.sameBuild:
+				before = v20
+			case row.swapped:
+				before, after = v20, v19
+			case row.implementerCheck:
+				after = "a4afc2242b0c126fe578487d9f277bc9fdf4b7cf"
+			}
+			record := reentryOptions(t, `[`+
+				`{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T`+row.stop+`Z","daemon":"running","builds":[{"commit":"`+before+`"}],"evidence":["synthetic deployment record"]},`+
+				`{"from":"2001-03-05T`+row.stop+`Z","to":"2001-03-05T`+row.start+`Z","daemon":"stopped","catchUp":"replay","builds":[],"evidence":["synthetic stop"]},`+
+				`{"from":"2001-03-05T`+row.start+`Z","to":"2001-03-05T10:30:00Z","daemon":"running","builds":[{"commit":"`+after+`"}],"evidence":["synthetic deployment record"]}]`)
+			files := map[string]string{
+				RawLogFile:                     jsonLines(append(row.lines, boot)...),
+				RawEventsDir + "/ACME-1.jsonl": reentryState(1, "08:00:00", "todo"),
+			}
+			for name, content := range row.events {
+				files[name] = content
+			}
+			w := lateBuild(t, m, record, files)
+			stamp := "2001-03-05T" + row.asked + "Z"
+			names := func(u window.UnreadableInput) bool {
+				return strings.Contains(u.Reason, stamp) || strings.Contains(u.Detail, stamp)
+			}
+			if row.unread == "" && slices.ContainsFunc(w.Unreadable, names) ||
+				row.unread != "" && !slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+					return strings.Contains(u.Reason, row.unread) || strings.Contains(u.Detail, row.unread)
+				}) || w.StoppedSpanLines != row.want || row.sameBuild && w.AgreedReadings != 0 || row.agreed != 0 && w.AgreedReadings != row.agreed ||
+				row.only != nil && slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool { return !slices.Contains(row.only, u.Kind) }) {
+				t.Fatalf("stopped span lines = %+v, agreed readings = %d, unreadable = %+v; want %+v and the line at %s %s",
+					w.StoppedSpanLines, w.AgreedReadings, w.Unreadable, row.want, row.asked, cmp.Or(row.unread, "read"))
+			}
+			if row.openTurn != "" {
+				turns := w.Issues["ACME-1"].Timeline.Turns
+				if !slices.ContainsFunc(turns, func(turn window.Turn) bool {
+					return turn.Role == row.openTurn && turn.EndedBy == "open" && !turn.EndUnknown
+				}) {
+					t.Fatalf("turns = %+v; want the %s turn left open at the check's close", turns, row.openTurn)
+				}
+			}
+		})
+	}
+}
+
 // A reparent after the child's record asks every candidate whether readmit records no former tree
 // (noFormerTreeAt), since only a build that records one can adopt. ACME-1, recorded under ACME-9 at
 // 09:40, moves under ACME-8 at 09:41. Where ACME-8 is a child of ACME-9:
@@ -2084,7 +2340,8 @@ func TestAReparentAfterTheRecordAsksEveryCandidateWhetherReadmitRecordsAFormerTr
 		// frozen slot rule, so no slot question is read.
 		{name: "builds that differ", parent: "ACME-9", builds: []string{noFrozenSlotRule, lateUntagged}, agreed: 2},
 		{name: "builds that differ where the new parent is stored under another tree", parent: "ACME-7",
-			builds: []string{noFrozenSlotRule, lateUntagged}, refused: "unresolved adoption candidate in stored-tree history of ACME-1"},
+			builds: []string{noFrozenSlotRule, lateUntagged}, refused: "unresolved adoption candidate in stored-tree history of ACME-1: " +
+				"candidate builds disagree on whether readmit records no former tree of ACME-1: " + noFrozenSlotRule + ", " + lateUntagged},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
