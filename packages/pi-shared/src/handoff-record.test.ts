@@ -813,6 +813,7 @@ test("a task's deleted branch uses its own merged pull request, not the issue's 
     const { latestHandoff } = recordingDispatch(PUSHED_RECORD);
     const report = findHandoffReport({
       phase: record.phase,
+      completionPhase: "implementing",
       role: "implementer",
       env: pane,
       step,
@@ -867,6 +868,7 @@ test("a task beyond its deleted branch's merged head is told to preserve and mov
   const { latestHandoff } = recordingDispatch(PUSHED_RECORD);
   const error = await findHandoffReport({
     phase: "planning",
+    completionPhase: "implementing",
     role: "implementer",
     env: pane,
     step,

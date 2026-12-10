@@ -94,7 +94,7 @@ func deploymentRoles(t *testing.T) []config.Role {
 func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	t.Parallel()
 	r := newEarlierReleaseRig(t)
-	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
 	if kind, position := r.taskPlace(); kind != "step" || position != 3 {
 		t.Fatalf("after the tester's pass %s's task a stands at %s %d, want step 3", r.key, kind, position)
 	}

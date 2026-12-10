@@ -227,6 +227,22 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	applyFact(r.t, r.pool, "github", "approved-"+key, intake.PullRequestReview{Repo: "acme/widgets", Number: number,
 		State: "approved", CommitID: head, HeadSHA: head, Author: reviewReadApp,
 		Body: "ship it" + legionFooter("ses-reviewer", head)}, engine)
+	// The real outbox verifies the last own-step head before the merge gate opens.
+	var reviewed record.Run
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		var err error
+		reviewed, found, err = r.records.LatestRun(ctx, tx, key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 3})
+		if err == nil && !found {
+			return fmt.Errorf("the reviewer's run of %s is missing", key)
+		}
+		return err
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	applyFact(r.t, r.pool, "outbox", "verified-head-"+key, intake.TaskJoined{Issue: key, Generation: 1, Task: "a",
+		Branch: claim.IssueBranch(key), Head: head, Inputs: map[string]string{"head:a": head}, SourceHeads: map[string]string{},
+		ReadAttestations: true, AttestationPosition: 3, AttestationEntry: reviewed.Entry.Entry}, engine)
 	applyFact(r.t, r.pool, "api", "reviewed-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
 		Role: claim.RoleReviewer, Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Summary: "approved",
 		Commit: head, HandoffRecord: "review-" + key, HandoffVersion: 1}, engine)

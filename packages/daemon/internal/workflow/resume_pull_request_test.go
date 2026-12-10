@@ -25,18 +25,21 @@ type exampleStand struct {
 // where stands places it: a needs nothing and runs `implementer reviewer`, b needs nothing and runs
 // `planner implementer reviewer`, c needs b and d needs a and c, each running `implementer
 // reviewer`, and e needs d and runs `implementer tester`, so e is the task that merges. The steps
-// of a role share one key and one agent in every task. Each task works on the branch the starts of
-// a plan give it, a on the issue's own legion/LEGION-208 and each other task on
-// legion/LEGION-208.<id>, where its own pull request is open at head-<id>: #1 for a (which takes
-// the place of stepRoot's #42 on that branch) to #5 for e, in task order.
+// of a role share one key and one agent in every task, and each key's agent holds the name
+// record.NameAgents gives the first agent of its role, the role's own (claim.RoleAgentName), so
+// each step starts on that name's claim and that agent's completion is the run's worker's. Each
+// task works on the branch the starts of a plan give it, a on the issue's own legion/LEGION-208
+// and each other task on legion/LEGION-208.<id>, where its own pull request is open at
+// head-<id>: #1 for a (which takes the place of stepRoot's #42 on that branch) to #5 for e, in
+// task order.
 func seedExamplePlan(t *testing.T, pool *pgxpool.Pool, at phase.Phase, stands map[string]exampleStand) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, at)
 	task := func(id string, needs []string, steps ...string) planTask {
 		agents := make([]claim.Agent, len(steps))
 		for i, step := range steps {
-			role, key, _ := strings.Cut(step, ":")
-			agents[i] = claim.Agent(role + "-" + key)
+			role, _, _ := strings.Cut(step, ":")
+			agents[i] = claim.RoleAgentName(claim.Role(role))
 		}
 		return planTask{id: id, steps: steps, agents: agents, needs: needs, state: stands[id].state, place: stands[id].place}
 	}
@@ -147,7 +150,7 @@ func TestAResumedStepNamesItsTasksPullRequest(t *testing.T) {
 		})
 
 		mustTake(t, "the implementer's completion of c", applyFacts(t, pool, engine)("implement-c",
-			completedBy(t, root.Key, claim.RoleImplementer, "implementer-i", "c", "")))
+			completedBy(t, root.Key, claim.RoleImplementer, "implementer", "c", "")))
 
 		reviewer := lastStart(t, pool, root.Key, claim.RoleReviewer)
 		if !strings.Contains(reviewer, " Task: c. Step 2 of 2: reviewer:r.") {
@@ -301,7 +304,7 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 		reads := countsPullReads(engine, root.Key)
 
 		mustTake(t, "the implementer's completion of c", applyFacts(t, pool, engine)("implement-c",
-			completedBy(t, root.Key, claim.RoleImplementer, "implementer-i", "c", "")))
+			completedBy(t, root.Key, claim.RoleImplementer, "implementer", "c", "")))
 
 		reviewer := lastStart(t, pool, root.Key, claim.RoleReviewer)
 		if !strings.Contains(reviewer, " Task: c. Step 2 of 2: reviewer:r.") {

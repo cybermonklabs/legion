@@ -298,20 +298,21 @@ const legionPendingTaskView = z.object({
   lastSendError: nonEmptyString.optional(),
 });
 
-/** A declaration on one stored step run, with the work the session had taken. */
-export const LegionWaitView = z.object({
+/** A declaration on one stored step run. Only its id is read by plugin code; the other fields
+ * are passed to the agent and remain optional, as the other answer views do. */
+const legionWaitView = z.object({
   id: nonEmptyString,
-  issue: issueKey,
-  generation: z.number().int().nonnegative(),
-  task: nonEmptyString,
-  kind: z.string(),
-  position: z.number().int().nonnegative(),
-  attempt: z.number().int().nonnegative(),
-  claim: nonEmptyString,
-  waitingOn: nonEmptyString,
-  wakeAt: timestamp,
-  declaredAt: timestamp,
-  takenEntry: z.number().int().nonnegative(),
+  issue: issueKey.optional(),
+  generation: z.number().int().nonnegative().optional(),
+  task: nonEmptyString.optional(),
+  kind: z.string().optional(),
+  position: z.number().int().nonnegative().optional(),
+  attempt: z.number().int().nonnegative().optional(),
+  claim: nonEmptyString.optional(),
+  waitingOn: nonEmptyString.optional(),
+  wakeAt: timestamp.optional(),
+  declaredAt: timestamp.optional(),
+  takenEntry: z.number().int().nonnegative().optional(),
   takenDelivery: nonEmptyString.optional(),
 });
 
@@ -1145,7 +1146,7 @@ const legionIssue = z.object({
    * member of a tree. A root under an unreleased child of a live tree waits for no slot while
    * any live root stands on its chain, and this is the only surface that chain reaches. */
   ancestry: z.array(issueKey).optional(),
-  waits: z.array(LegionWaitView).optional(),
+  waits: z.array(legionWaitView).optional(),
   architect: legionClaimView.optional(),
   /** The issue's own Dispatch priority, 0 for P0 to 3 for P3, or null for an issue with none
    * (contract 250): the priority Dispatch sends on the issue itself. Admission reads
@@ -2425,7 +2426,7 @@ export const LegionWaitRequest = z.strictObject({
   wakeAt: LegionInstant,
 });
 
-export const LegionWaitResponse = z.object({ wait: LegionWaitView });
+export const LegionWaitResponse = z.object({ wait: legionWaitView });
 
 export const LegionWaitNewsRequest = z.strictObject({
   claimToken: nonEmptyString,
@@ -2465,7 +2466,7 @@ export const LegionOwedResponse = z
     owes: z.boolean(),
     work: z.string(),
     architect: nonEmptyString.optional(),
-    wait: LegionWaitView.optional(),
+    wait: legionWaitView.optional(),
   })
   .refine((body) => body.owes === (body.work !== ""), {
     message: "work names the owed work exactly when owes is true",
@@ -3582,6 +3583,8 @@ export const LegionDefectWithdrawResponse = z.object({
 const ISSUE_RECORD_READS = [
   "phase",
   "completionPhase",
+  // The same wait view is read by id in the owed and declare_wait answers.
+  "waits[].id",
   "tasks",
   "tasks[].agent",
   "tasks[].state",
@@ -3863,7 +3866,7 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   // `pi-shared/src/phase-reminder.ts` decides whether a due reminder goes out by `owes`, names
   // the work it gives by `work`, and sends the architect notice to `architect`, as the stall
   // watch's notice does (`pi-legion/src/stall-evidence.ts`, contract entry 20261125181104).
-  LegionOwedResponse: ["owes", "work", "architect", "wait"],
-  LegionWaitResponse: ["wait"],
+  LegionOwedResponse: ["owes", "work", "architect", "wait", "wait.id"],
+  LegionWaitResponse: ["wait", "wait.id"],
   LegionWaitNewsResponse: ["ended", "updateAsk"],
 };

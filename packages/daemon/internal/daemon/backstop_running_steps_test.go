@@ -74,7 +74,7 @@ func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 		}
 		for _, task := range stored.Tasks {
 			step, _ := record.StepOfPlace(stored.Steps[task.Task], task.Place)
-			token, err := record.StepRunClaim("legion", issue.Key, claim.Role(step.Role), step, true)
+			token, err := claim.AgentToken("legion", issue.Key, step.AgentName())
 			if err != nil {
 				return err
 			}
@@ -150,8 +150,7 @@ func TestABackstopUsesTheServingRoleEntryOfAKeyedClaim(t *testing.T) {
 			t.Parallel()
 			r := newPauseRig(t)
 			issue := podIssueRecord()
-			issue.Phase, issue.Generation = phase.Step, tc.issueGeneration
-			putOutboxIssue(t, r.pool, r.pauses.records, issue)
+			issue.Phase, issue.Generation = phase.Reviewing, tc.issueGeneration
 			token := mustClaimToken(t, pauseIssue, claim.RoleImplementer)
 			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				version := record.PlanVersion{Issue: pauseIssue, Generation: issue.Generation, Version: 1,
@@ -166,7 +165,10 @@ func TestABackstopUsesTheServingRoleEntryOfAKeyedClaim(t *testing.T) {
 					{Issue: pauseIssue, Generation: issue.Generation, Task: "a", Position: 1, Role: "reviewer", Type: "review", Agent: "implementer"},
 					{Issue: pauseIssue, Generation: issue.Generation, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
 				}
-				if err := r.pauses.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+				// The keyed claim works the reviewer's step: its stored run names it, the claim every
+				// reader after the start reads, whatever claim a start of that step would choose.
+				if err := seedRunningPlan(ctx, tx, r.pauses.records, version, tasks, steps,
+					map[string]record.RunEntry{"a": {Entry: 2}}, map[string]claim.Token{"a": token}); err != nil {
 					return err
 				}
 				return r.pauses.records.PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleReviewer,
@@ -174,6 +176,7 @@ func TestABackstopUsesTheServingRoleEntryOfAKeyedClaim(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			putOutboxIssue(t, r.pool, r.pauses.records, issue)
 			c := r.claim(claim.RoleImplementer, supervise.StateSuspended)
 			c.ServingGeneration, c.GivenEntry, c.ServedEntry = tc.generation, 99, 99
 			c.RoleEntries = supervise.RoleEntries{claim.RoleReviewer: {Given: tc.entry, Served: tc.entry}}

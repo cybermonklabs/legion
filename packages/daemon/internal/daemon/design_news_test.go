@@ -816,6 +816,9 @@ func TestANewsOnlyStartForAMemberWhosePhaseMovedFinishesWithoutActing(t *testing
 
 	root.Phase = phase.Reviewing
 	putOutboxIssue(t, r.pool, r.records, root)
+	// The reviewer's entry into reviewing raises entry 1 on the run the seed opened there, as the
+	// workflow's enter does: the entry its claim was given.
+	seedEntryRun(t, r.pool, reconcileRoot, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "Work the phase."}, time.Time{})
 	if err := r.runner.execute(r.ctx, row); err != nil {
 		t.Fatalf("run the news-only start once the member stands in reviewing: %v", err)
 	}

@@ -981,8 +981,10 @@ export default function legionExtension(pi: PiApi): void {
     ) {
       const details = "details" in message ? message.details : undefined;
       const key =
-        typeof details === "object" && details !== null &&
-        "dedupe_key" in details && typeof details.dedupe_key === "string"
+        typeof details === "object" &&
+        details !== null &&
+        "dedupe_key" in details &&
+        typeof details.dedupe_key === "string"
           ? details.dedupe_key
           : undefined;
       await phaseReminder.news(key);

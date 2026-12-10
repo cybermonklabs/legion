@@ -112,13 +112,13 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 	if got, want := rowsAsText(t, st, queued), []string{"issue_branch"}; !slices.Equal(got, want) {
 		t.Fatalf("the rows of the three kinds after the way back = %v, want %v: the rows of the two new kinds deleted, which the release before cannot run, and every other row kept", got, want)
 	}
-	if got, want := rowsAsText(t, st, `select kind from outbox_kinds order by kind`), known; !slices.Equal(got, want) {
-		t.Fatalf("outbox_kinds after the way back holds %v, want the kinds the release before holds: %v", got, want)
-	}
 	for _, kind := range taskPullRequestKinds {
 		if err := queueRowOfKind(st, kind); !refusedForItsKind(err) {
 			t.Fatalf("queueing a %s row after the way back = %v, want the foreign key to refuse it (23503), as the release before's does", kind, err)
 		}
+	}
+	if got, want := rowsAsText(t, st, `select kind from outbox_kinds order by kind`), known; !slices.Equal(got, want) {
+		t.Fatalf("outbox_kinds after the way back holds %v, want the kinds the release before holds: %v", got, want)
 	}
 	if got := timesRecorded(t, st, taskPullRequestKindsVersion); got != 0 {
 		t.Fatalf("the version rows after the way back = %d, want none", got)

@@ -8,7 +8,12 @@ import {
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
-import { createFailureLogGate, type OwedInput, type WaitNewsInput, withBound } from "./daemon-client";
+import {
+  createFailureLogGate,
+  type OwedInput,
+  type WaitNewsInput,
+  withBound,
+} from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
 import {
   LAST_MESSAGE_LIMIT,
@@ -385,13 +390,17 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       if (report === undefined) return;
       try {
         const result = await withBound(
-          (signal) => deps.reportNews({
-            claimToken: claim.claimToken,
-            sessionId: claim.sessionID,
-            secret: claim.secret,
-            waitId: report.waitId,
-            ...(report.deliveryKey === undefined ? {} : { deliveryKey: report.deliveryKey }),
-          }, signal),
+          (signal) =>
+            deps.reportNews(
+              {
+                claimToken: claim.claimToken,
+                sessionId: claim.sessionID,
+                secret: claim.secret,
+                waitId: report.waitId,
+                ...(report.deliveryKey === undefined ? {} : { deliveryKey: report.deliveryKey }),
+              },
+              signal
+            ),
           boundMs
         );
         unsent = unsent.filter((pending) => pending !== report);
@@ -412,7 +421,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   };
 
   const sendNews = (): Promise<void> => {
-    sendingNews ??= sendUnsent().finally(() => { sendingNews = undefined; });
+    sendingNews ??= sendUnsent().finally(() => {
+      sendingNews = undefined;
+    });
     return sendingNews;
   };
 
@@ -481,7 +492,8 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     return {
       reminds: true,
       work: answer.work,
-      quiet: standing !== undefined &&
+      quiet:
+        standing !== undefined &&
         !answered.has(standing) &&
         !unsent.some((report) => report.waitId === standing),
     };
@@ -619,7 +631,10 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     writeEntry();
   };
 
-  const deliver = async (lastText: string, check: Extract<OwedCheck, { reminds: true }>): Promise<void> => {
+  const deliver = async (
+    lastText: string,
+    check: Extract<OwedCheck, { reminds: true }>
+  ): Promise<void> => {
     const text = check.quiet ? quietReminderText(lastText) : reminderText(lastText, check.work);
     if (text === undefined) return;
     // Counted before it is sent, so a reminder the worker was given is never uncounted: a host
@@ -720,8 +735,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       advance(turn);
       continued = false;
       if (stall.state !== "awaiting-update") {
-        const check = await owedCheck();
-        if (!check.reminds || !check.quiet) armReminder("", deps.limits.reminderMs);
+        // The timer's own read decides a reminder, so this settle reads only a wait it knows:
+        // that copy may name a wait the daemon has ended, as the prompt that a wait's time came
+        // ends it, and this refused turn is then all that would have armed the next reminder.
+        const check = standing === undefined ? undefined : await owedCheck();
+        if (!check?.reminds || !check.quiet) armReminder("", deps.limits.reminderMs);
       }
       return undefined;
     }
@@ -732,8 +750,13 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     // Every outcome but the continuation ends the run here, so the next one may continue again.
 
     if (stall.state === "awaiting-update") return undefined;
-    const check = await owedCheck();
-    if (check.reminds && check.quiet) {
+    // Read only for a reminder due now or a known declaration. A delayed reminder checks when
+    // its timer fires, so arming one neither duplicates that read nor delays the activity report.
+    const check =
+      standing === undefined && (!remind || before !== 0 || continued)
+        ? undefined
+        : await owedCheck();
+    if (check?.reminds && check.quiet) {
       if (quietReminderText(text) === undefined) {
         continued = false;
         return undefined;
@@ -762,7 +785,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       return undefined;
     }
     // The same owed read decides the reminder text and the architect notice's cause.
-    if (!check.reminds) {
+    if (check === undefined || !check.reminds) {
       continued = false;
       return undefined;
     }
@@ -789,8 +812,16 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     },
     armResumeReminder: async () => {
       const startedAt = generation;
-      const check = await owedCheck();
-      if (startedAt !== generation || turnRunning || (check.reminds && check.quiet)) return;
+      // A wait this process restored or declared is its copy of the daemon's, which may have
+      // ended while the process was away, so only the daemon's answer keeps the timer off. With
+      // no wait known, the timer's own read is the only one, and any kept news goes now.
+      let quiet = false;
+      if (standing === undefined) await sendNews();
+      else {
+        const check = await owedCheck();
+        quiet = check.reminds && check.quiet;
+      }
+      if (startedAt !== generation || turnRunning || quiet) return;
       armReminder("", deps.limits.resumeMs);
     },
     turnStarted: () => {
@@ -804,7 +835,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       advance({ kind: "inbound" });
       const waitId = standing;
       if (waitId === undefined || answered.has(waitId)) return;
-      if (!unsent.some((report) => report.waitId === waitId && report.deliveryKey === deliveryKey)) {
+      if (
+        !unsent.some((report) => report.waitId === waitId && report.deliveryKey === deliveryKey)
+      ) {
         unsent = [...unsent, { waitId, ...(deliveryKey === undefined ? {} : { deliveryKey }) }];
         writeEntry();
       }

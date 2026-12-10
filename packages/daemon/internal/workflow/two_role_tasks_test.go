@@ -620,11 +620,12 @@ func TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart(t *testi
 
 // Two tasks of one issue keep their own counts of returns, whatever the roles of their steps: of
 // tasks a, `implementer reviewer`, at its review, and b, `implementer tester`, at its test, b's
-// test fails once and a's review requests changes three times. a counts 3 rounds and 3 passes, b 1
-// pass; the owner is told review_round_cap once, in a notice that names task a. With the hook a
-// deployment runs that names none (config.DefaultHooks: implementer, tester and reviewer), a's
-// fifth return prompts the implementer and the reviewer, each prompt naming task a, and no tester:
-// a has no tester step.
+// test fails once and a's review requests changes three times. b's implementer is the role's
+// second agent, implementer-2 (claim.AgentOfRole), so it starts on a claim of its own and a's
+// implementer does not wait for it. a counts 3 rounds and 3 passes, b 1 pass; the owner is told
+// review_round_cap once, in a notice that names task a. With the hook a deployment runs that names
+// none (config.DefaultHooks: implementer, tester and reviewer), a's fifth return prompts the
+// implementer and the reviewer, each prompt naming task a, and no tester: a has no tester step.
 //
 // The fault it catches is counts that one task shares with another (its control: the counts read
 // and written for the plan's first task whatever the task, which raises a's passes to 4 with b's
@@ -637,7 +638,7 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	root := stepRoot(t, pool, phase.Testing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-b", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerTesterFailed, "the widget breaks")

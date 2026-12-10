@@ -28,6 +28,7 @@
     "state": "idle",
     "since": "2126-11-22T08:00:00Z"
   },
+  "phaseEntry": 1,
   "treeMovedAt": "2126-11-22T09:00:00Z",
   "quietHours": 0,
   "tasks": [

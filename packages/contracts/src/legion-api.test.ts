@@ -79,6 +79,8 @@ import {
   LegionStateResponse,
   LegionTaskStopRequest,
   LegionTurnOutcomeResponse,
+  LegionWaitNewsResponse,
+  LegionWaitResponse,
   LegionWaveReleaseRequest,
   LegionWaveReleaseResponse,
   legionStateMessage,
@@ -258,6 +260,8 @@ const schemas: Record<string, z.ZodType> = {
   // What a session reads at the end of its turn of what its claim owes now (`api.OwedResponse`):
   // the reminder renders the `work` phrase and names no work of its own.
   "owed.json": LegionOwedResponse,
+  "wait.json": LegionWaitResponse,
+  "wait-news.json": LegionWaitNewsResponse,
   "register-controller.json": LegionControllerRegisterResponse,
   "controller-secret.json": LegionControllerSecretResponse,
   "controller-github-credential.json": LegionControllerCredentialResponse,
@@ -724,6 +728,8 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "defect-report": [LegionDefectReportResponse],
   "defect-withdraw": [LegionDefectWithdrawResponse],
   owed: [LegionOwedResponse],
+  wait: [LegionWaitResponse],
+  "wait-news": [LegionWaitNewsResponse],
 };
 
 /** The reason the refusal's `reasons` is named by no schema of this module. */

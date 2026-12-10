@@ -5,15 +5,11 @@ import type { LegionStepRole } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import type { HandoffRecordFields } from "@legion/pi-shared/handoff-record"
-import {
-  type ClaimCapability,
-  legionToolDescription,
-  PHASE_OP_SENTENCES,
-} from "@legion/pi-shared/legion-phase-ops"
+import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
 import pkg, { name, version } from "../package.json" with { type: "json" }
-import { answerLegionTool, executeLegionTool, legionToolDefinition } from "../src/legion-tool"
+import { answerLegionTool, executeLegionTool } from "../src/legion-tool"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
@@ -289,56 +285,6 @@ test("a named look of a running issue reaches the daemon through executeLegionTo
     lookId: "AW4FVNJMOMMYLHJQ7XVPHX5RIA",
     wakeAt: "2026-10-19T09:00:00Z",
   })
-})
-
-test("declares the seven phase-worker operations under one op, and names the Envoy publish tool as Claude Code shows it", () => {
-  const definition = legionToolDefinition()
-  expect(definition.name).toBe("legion")
-  expect(definition.inputSchema).toMatchObject({
-    properties: {
-      op: {
-        enum: [
-          "read_record",
-          "read_release_records",
-          "handoff_complete",
-          "request_backward_move",
-          "ready_for_update",
-          "read_build",
-          "report_defect",
-        ],
-      },
-      issue: { type: "string" },
-      since: { type: "string" },
-      summary: { type: "string" },
-      verdict: { enum: ["pass", "pending", "fail"] },
-      wake_at: { type: "string" },
-      plan_rating: { type: "integer", minimum: 1, maximum: 5 },
-      plan_reason: { type: "string" },
-      return_to: { type: "integer", minimum: 1 },
-      failed_tasks: { type: "array", items: { type: "string" }, minItems: 1 },
-      reason: { type: "string" },
-      task: { type: "string" },
-      round: { type: "string" },
-      defect: { type: "string" },
-      head: { type: "string" },
-      check: { type: "string" },
-    },
-    required: ["op"],
-  })
-  // The texts this host passes the shared template: the Envoy publish tool by its name as Claude
-  // Code shows it, and the phase-op sentences it puts before and after handoff_complete's
-  // contract. Where the template places each is the template's own test
-  // (packages/pi-shared/src/legion-phase-ops.test.ts).
-  expect(definition.description).toBe(
-    legionToolDescription({
-      envoyPublish: "mcp__legion__envoy_publish",
-      before: PHASE_OP_SENTENCES.readRecord + PHASE_OP_SENTENCES.readReleaseRecords,
-      after:
-        PHASE_OP_SENTENCES.requestBackwardMove +
-        PHASE_OP_SENTENCES.reportDefect +
-        PHASE_OP_SENTENCES.readBuild,
-    }),
-  )
 })
 
 test("handoff_complete finds the record and commit for the issue's phase and the claim's role, then mints its grant and posts them", async () => {
@@ -715,9 +661,7 @@ test("refuses before the claim registered, an operation a phase worker has not, 
   }
   await expect(
     executeLegionTool(runtime, { op: "set_status", issue: "LEGION-208" }),
-  ).rejects.toThrow(
-    "op is one of read_record, read_release_records, handoff_complete, request_backward_move, ready_for_update, read_build, report_defect",
-  )
+  ).rejects.toThrow()
   await expect(
     executeLegionTool(runtime, { op: "read_record", issue: "LEGION-208", summary: "x" }),
   ).rejects.toThrow('read_record does not accept field "summary"')

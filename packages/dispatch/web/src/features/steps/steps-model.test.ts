@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
 
 import type { IssueSteps, StepRecord } from "../../api/types";
+import laterVersionAddsTask from "./fixtures/later-version-adds-task.json";
+import nodeWithoutNeeds from "./fixtures/node-without-needs.json";
+import planBeforeAnyRun from "./fixtures/plan-before-any-run.json";
+import returnAndNewAttempt from "./fixtures/return-and-new-attempt.json";
+import stoppedWhileOtherAdvances from "./fixtures/stopped-while-other-advances.json";
+import twoRunning from "./fixtures/two-running.json";
+import waitsForJoinAndForAgent from "./fixtures/waits-for-join-and-for-agent.json";
 import { taskNeedsLine } from "./StepsTab";
 import { defaultRuns, stepRecord as record } from "./step-record-fixture";
 import { type AnsweredState, type StepTaskRows, stepTasks, stepVariant } from "./steps-model";
-import laterVersionAddsTask from "./testdata/later-version-adds-task.json";
-import nodeWithoutNeeds from "./testdata/node-without-needs.json";
-import planBeforeAnyRun from "./testdata/plan-before-any-run.json";
-import returnAndNewAttempt from "./testdata/return-and-new-attempt.json";
-import stoppedWhileOtherAdvances from "./testdata/stopped-while-other-advances.json";
-import twoRunning from "./testdata/two-running.json";
-import waitsForJoinAndForAgent from "./testdata/waits-for-join-and-for-agent.json";
 
 // What the tab draws, without a DOM: the server's tasks in the server's order, each task's runs
 // in the order the read listed them, a retro and a merge named by their kind, and a run that has

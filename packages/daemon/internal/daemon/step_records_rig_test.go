@@ -459,13 +459,15 @@ func (r *stepRecordsRig) implement() {
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 }
 
-// testCompletion is the tester's completion of a round it passes.
-var testCompletion = api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass"}
+// testCompletion is the tester's passing completion at the implementation head it read.
+func testCompletion(head string) api.HandoffCompleteRequest {
+	return api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: head}
+}
 
 // test is one round of the tester, which passes.
 func (r *stepRecordsRig) test() {
 	r.t.Helper()
-	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
 }
 
 // retro is the implementer's retro rating the plan 4 (rate, stepRecordsRating).

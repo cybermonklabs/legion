@@ -492,7 +492,8 @@ export function phaseStallEntryFrom(data: object | undefined): PhaseStallEntry |
         !("waitId" in report) ||
         typeof report.waitId !== "string" ||
         report.waitId === ""
-      ) continue;
+      )
+        continue;
       const deliveryKey =
         "deliveryKey" in report && typeof report.deliveryKey === "string"
           ? report.deliveryKey

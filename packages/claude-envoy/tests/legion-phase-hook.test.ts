@@ -484,6 +484,27 @@ test("a relaunch whose record holds the background work of the launch before it 
   }
 })
 
+test("a restored declared wait reports the launch's background work at boot without a reminder wake", async () => {
+  const waitId = "wait-restored"
+  const { reports, inbox, boot, close } = await harness({
+    record: recorded("active", 0, { ...backgroundReading(true, false), waitId }),
+    claim: implementer,
+    owed: () => Response.json({ owes: true, work: WORK, wait: { id: waitId } }),
+  })
+  try {
+    boot()
+    await waitFor(async () => reports.length === 1, "the restored wait's boot activity report")
+    expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
+    expect(reports[0]?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+    expect(inbox).toEqual([])
+  } finally {
+    await close()
+  }
+})
+
 test("a timer that clears the wake after a Stop repeats the background work that Stop saw", async () => {
   const { endpoint, record, reports, close } = await harness({
     record: recorded("active", 0),

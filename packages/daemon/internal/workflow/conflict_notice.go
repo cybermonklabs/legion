@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -78,7 +79,7 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 	owner := addressed[0]
 	notice := conflictNoticePayload(issue, pr)
 	pr.ConflictNotice = &record.ConflictNoticeState{Generation: notice.Generation, Head: notice.Head, Phase: at, Owner: owner.token}
-	if err := e.store.PutConflictNotice(ctx, tx, issue.Key, pr.Number, *pr.ConflictNotice); err != nil {
+	if err := e.store.PutConflictNotice(ctx, tx, issue.Key, pr.Repo, pr.Number, *pr.ConflictNotice); err != nil {
 		return err
 	}
 	if queued, err := e.store.QueuedConflictNotice(ctx, tx, owner.issue, owner.token, notice); err != nil || queued {
@@ -93,16 +94,33 @@ func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDeliver
 		state != nil && state.Phase == notice.Phase && state.Owner == token
 }
 
+// conflictNoticePullRequest is the pull request of issue key a conflict notice is about: the
+// issue's row of the repository and number the notice names (record.ConflictDelivery.Repo and
+// Number) among each task's (record.Store.TaskPullRequestRows), nil for none. The number alone
+// does not name the row, since two repositories of one issue can each hold a pull request of one
+// number at one head. The repository is compared as the row spells it, since the notice copied it
+// from the row (conflictNoticePayload).
+func conflictNoticePullRequest(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery) (*record.PullRequest, error) {
+	prs, err := records.TaskPullRequestRows(ctx, tx, key)
+	if err != nil {
+		return nil, err
+	}
+	if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Repo == notice.Repo && pr.Number == notice.Number }); at >= 0 {
+		return &prs[at], nil
+	}
+	return nil, nil
+}
+
 // ConflictNoticeAt fences a queued notice against the issue and pull request on each attempt. The
-// pull request is the row of the number the notice names among each task's
-// (record.ConflictDelivery.Number, mergeForwardPullRequest), so the notice of a task that does not
-// merge is judged against its own task's pull request.
+// pull request is the row of the repository and number the notice names among each task's
+// (conflictNoticePullRequest), so the notice of a task that does not merge is judged against its
+// own task's pull request, and the notice of one repository's pull request against that one.
 func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery, token claim.Token) (*record.Issue, *record.PullRequest, error) {
 	issue, err := records.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Generation != notice.Generation {
 		return nil, nil, err
 	}
-	pr, err := mergeForwardPullRequest(ctx, tx, records.TaskPullRequestRows, key, notice.Number)
+	pr, err := conflictNoticePullRequest(ctx, records, tx, key, notice)
 	if err != nil || pr == nil {
 		return nil, nil, err
 	}
@@ -234,8 +252,8 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 
 // ConflictNoticeEnded records the confirmed recipient and catches a ready that arrived while
 // the old row was still queued. The caller finishes the leased row under the same fact lock. The
-// pull request is the row of the number the notice names among each task's, as ConflictNoticeAt
-// reads it.
+// pull request is the row of the repository and number the notice names among each task's, as
+// ConflictNoticeAt reads it (conflictNoticePullRequest).
 func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery,
 	token claim.Token, delivered bool, told, current uint64, now time.Time,
 ) error {
@@ -243,8 +261,8 @@ func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, k
 	if err != nil || issue == nil || issue.Generation != notice.Generation {
 		return err
 	}
-	pr, err := mergeForwardPullRequest(ctx, tx, records.TaskPullRequestRows, key, notice.Number)
-	if err != nil || pr == nil || pr.Repo != notice.Repo || pr.Number != notice.Number || pr.HeadSHA != notice.Head {
+	pr, err := conflictNoticePullRequest(ctx, records, tx, key, notice)
+	if err != nil || pr == nil || pr.HeadSHA != notice.Head {
 		return err
 	}
 	state := conflictNoticeOf(pr, notice.Generation)
@@ -257,7 +275,7 @@ func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, k
 			// Only the assignment whose owner first received it remains eligible.
 			pr.ConflictNotice = &record.ConflictNoticeState{Head: notice.Head, Generation: notice.Generation,
 				Phase: notice.Phase, Owner: token, Delivered: true, SentLaunch: reached}
-			if err := records.PutConflictNotice(ctx, tx, key, pr.Number, *pr.ConflictNotice); err != nil {
+			if err := records.PutConflictNotice(ctx, tx, key, pr.Repo, pr.Number, *pr.ConflictNotice); err != nil {
 				return err
 			}
 		}

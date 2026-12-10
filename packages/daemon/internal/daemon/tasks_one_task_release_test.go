@@ -114,15 +114,16 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 	}
 }
 
-// composedTask waits for the phases row of role at the left task's place to hold the task this
-// release composed for that step's start (record.PhaseRow.EntryTask), which the claim's delivery
-// keeps and sends, and answers it.
+// composedTask waits for the latest run of role's step at the left task's place, at the issue's
+// generation, to hold the task this release composed for that step's start (record.RunEntry.Task,
+// step_starts.entry_task), which the claim's delivery keeps and sends, and answers it.
 func (r *leftIssueRig) composedTask(role claim.Role, place int) string {
 	r.t.Helper()
 	var task string
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		err := r.st.Pool().QueryRow(context.Background(), `select entry_task from phases where issue = $1 and role = $2
-			and step_task = $3 and step_place = $4`, r.key, string(role), r.left.task, place).Scan(&task)
+		err := r.st.Pool().QueryRow(context.Background(), `select entry_task from step_starts where issue = $1
+			and generation = (select generation from issues where key = $1) and task = $2 and kind = $3 and place = $4
+			and role = $5 order by starts desc limit 1`, r.key, r.left.task, record.PlaceStep, place, string(role)).Scan(&task)
 		return err == nil && task != ""
 	}) {
 		r.t.Fatalf("within %s the store held no task of the %s's step %d of task %s of %s", stepRecordsWait, role, place, r.left.task, r.key)

@@ -139,28 +139,89 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 	}
 }
 
-// A task that does not merge is done when its last step passes: with task a, `implementer
-// reviewer`, at its review and task b, `implementer`, needing it, so b is the plan's one task that
-// merges, a's approved review leaves a done at step 2 and starts no retro of a's, since a does not
-// merge. The issue does not leave the workflow: b, whose need is done, starts at its first step in
-// the same transaction (startReady), the issue stands in implementing, and Legion writes no status
-// of done and begins no linger.
-//
-// The fault it catches is a task that does not merge running a retro and a merge of its own, or an
-// issue that leaves the workflow when one of its tasks is done (its control: the transition's leave
-// on its row's done rather than on the phase its tasks put the issue in).
-func TestATaskThatPassesItsLastStepIsDoneAndTheIssueGoesOn(t *testing.T) {
+// A's last-step pass queues C's join in the same transaction, before A is attested. C starts
+// testing only when its join ends. Even a verified head and A's own approved review leave A
+// passed until C attests it. That attestation makes A done without a retro of its own, while the
+// issue stays in the workflow with no done status and no linger.
+func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Reviewing)
-	seedTasks(t, pool, root.Key, root.Generation,
+	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: []string{"a"}, state: record.TaskWaiting})
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
+	pool, engine, root := f.pool, f.engine, f.issue
+	// A's implementer already passed at the head its reviewer now reads.
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return engine.store.SetPassedHead(t.Context(), tx, root.Key, root.Generation, "a", "head-a")
+	})
+	deliverStart(t, pool, root.Key, "a", claim.RoleReviewer)
+	mustTake(t, "A's completed review", f.complete("a", claim.RoleReviewer, "reviewer", "", "a-reviewed"))
 
-	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")
+	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
+		row.Decision = &record.ReviewDecision{State: "approved", Head: "head-a"}
+		if err := engine.store.PutPhase(ctx, tx, row); err != nil {
+			return err
+		}
+		pr, err := engine.scopePullRequestRow(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+		moved, err := engine.settleRound(ctx, tx, s, row, pr, round{}, "the reviewer")
+		if err != nil {
+			return err
+		}
+		if !moved {
+			t.Fatal("A's approved last step did not pass")
+		}
+		// Read before this transaction settles or commits, and before any TaskJoined fact.
+		stored, err := engine.store.Plan(ctx, tx, root.Key, root.Generation)
+		if err != nil {
+			return err
+		}
+		tasks := tasksIn(stored)
+		assertTask(t, tasks, "a", record.TaskPassed, stepPlace(2))
+		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitJoin)
+		queued, err := engine.store.TaskBranchQueued(ctx, tx, root.Key, root.Generation, "c", tasks["c"].JoinAttempt)
+		if err != nil {
+			return err
+		}
+		if !queued {
+			t.Fatal("A's pass did not queue C's join in its own transaction")
+		}
+		evidence, err := engine.store.Attestations(ctx, tx, root.Key, root.Generation)
+		if err != nil {
+			return err
+		}
+		if _, attested := evidenceOf(evidence, "a", "c", 1); attested {
+			t.Fatal("C attested A before its first step started")
+		}
+		return nil
+	})
+
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPassed, stepPlace(2))
+	assertNothingStarted(t, pool, root.Key, "c", stepPlace(1))
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 0 {
+		t.Fatalf("C's tester started before its join ended: %+v", starts)
+	}
+	// Supply the verified ancestry fact first: it cannot replace C's missing attestation.
+	proveTaskHead(t, pool, engine, root.Key, "a")
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPassed, stepPlace(2))
+
+	joinEnds(t, pool, engine, root.Key, "c")
 
 	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskPassed, stepPlace(2))
+	assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 1 {
+		t.Fatalf("C's tester starts after TaskJoined = %+v, want one", starts)
+	}
+	deliverStart(t, pool, root.Key, "c", claim.RoleTester)
+	mustTake(t, "C's passing attestation of A", f.complete("c", claim.RoleTester, "tester", "pass", "c-tested-a"))
+
+	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
 	if starts, rows := retroStarts(t, pool, root.Key); starts != 0 || rows != 0 {
 		t.Fatalf("the retro of %s counts %d starts on %d rows, want none: task a does not merge", root.Key, starts, rows)
@@ -168,10 +229,10 @@ func TestATaskThatPassesItsLastStepIsDoneAndTheIssueGoesOn(t *testing.T) {
 	if retro := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(retro) != 0 {
 		t.Fatalf("the starts of the implementer in retro = %+v, want none: task a does not merge", retro)
 	}
-	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(1))
 	issue := issueOf(t, pool, engine, root.Key)
-	if issue.Phase != phase.Implementing || issue.Hold != nil || issue.Status == "done" || issue.Lingers() {
-		t.Fatalf("%s after task a is done stands in %s (hold %+v), status %q, lingering %t; want implementing, where task b starts, with no done and no linger",
+	if issue.Phase != phase.Testing || issue.Hold != nil || issue.Status == "done" || issue.Lingers() {
+		t.Fatalf("%s after task a is done stands in %s (hold %+v), status %q, lingering %t; want testing, where task c waits for its final-head read, with no done and no linger",
 			root.Key, issue.Phase, issue.Hold, issue.Status, issue.Lingers())
 	}
 	for _, write := range statusWrites(t, pool, root.Key) {

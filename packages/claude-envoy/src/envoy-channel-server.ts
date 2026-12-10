@@ -1737,7 +1737,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     let outcome: ChannelDeliveryOutcome | RelaySettlement
     try {
       const queued = delivery.enqueue(
-        { subject: frame.subject, raw: frame.data, late: frame.late, frame, deliveryKey: identityOf?.dedupe_key },
+        {
+          subject: frame.subject,
+          raw: frame.data,
+          late: frame.late,
+          frame,
+          deliveryKey: identityOf?.dedupe_key,
+        },
         {
           isOpen: () => relayOpen(owner),
           started: () => {
@@ -3697,12 +3703,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
       state,
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       // A pane's person message is a line of the bridge's inbox, which makes it a user turn.
-      ...(inbox === undefined ? {} : {
-        inbox: (input) => {
-          void phaseHook?.news()
-          return inbox.notification(input)
-        },
-      }),
+      ...(inbox === undefined
+        ? {}
+        : {
+            inbox: (input) => {
+              void phaseHook?.news()
+              return inbox.notification(input)
+            },
+          }),
     }
     return createUserTurnRouter(options)
   }
@@ -3799,9 +3807,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
         },
         capabilities,
         router,
-        ...(phaseHook === undefined ? {} : {
-          deliveryWritten: (key: string | undefined) => void phaseHook.news(key),
-        }),
+        ...(phaseHook === undefined
+          ? {}
+          : {
+              deliveryWritten: (key: string | undefined) => void phaseHook.news(key),
+            }),
         client,
         heartbeatMs: envoy.heartbeatMs,
         configFile,

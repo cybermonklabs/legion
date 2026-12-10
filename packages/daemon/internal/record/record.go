@@ -1287,13 +1287,13 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 // A step has two names of the agent that works it, which PlaceAgents gives from one plan step, so
 // the two never name two steps. Agent is the plan's name of that agent (PlaceAgent), under which a
 // keyed agent is one agent across the tasks of its key. RunsAsAgent is the name of the agent whose
-// claim a start runs the step on (PlaceAgents' claimAgent): the step's stored name, a second agent
-// of a role on its own numbered claim and a keyed agent on its key's one name in every role it
-// works, and none for a step whose row holds no name, whose stored run names its worker once its
-// start (StepRunClaim) has run it on its role's own claim. A read that goes from a claim
-// to its step reads neither name but the claim's run (Store.RunOfClaim), since a run names the
-// claim it runs on; a read that asks whether an agent is busy or waits for it reads Agent —
-// workflow's waitForAgent, agentBusyIn and handOn, and the agent waiters (Store.AgentWaiters).
+// claim a start runs the step on (PlaceAgents' claimAgent): the step's stored name
+// where it is a name of the step's own role, a numbered name among them, and the role's own name
+// otherwise. The owner's step and a step whose row holds no name name none; the latter starts on
+// its role's own claim. A reader that goes from a claim to its step reads neither name but the
+// claim's run (Store.RunOfClaim), since a run names the claim it runs on. Busy-agent readers check
+// both the logical agent and the actual claim — workflow's waitForAgent, agentBusyIn and handOn,
+// and the agent waiters (Store.AgentWaiters).
 // The design news is kept under RunsAsAgent (DesignTold.Agent), so it follows the claim and its
 // session: the holder of an agent's news (PhaseHolder, NewsClaims.HoldsRecord), the records
 // OwedNews weighs (newsRecords), the opening a gate's move settles (workflow's tellGateMoved and
@@ -1423,28 +1423,39 @@ func PlaceAgent(step PlanStep, planned bool, role claim.Role) claim.Agent {
 	return claim.Agent(role)
 }
 
-// PlaceAgents reads the logical agent and the claim name assigned to a place before its run starts.
-// A planned step uses its stored name, including a key shared across roles.
-// The owner's step names no issue agent. After insertion, the run's claim identifies its worker.
+// PlaceAgents is the two names of the agent that works a place of a task: agent, the plan's name
+// of it (PlaceAgent), and claimAgent, the name of the claim a start runs the place on, under which
+// the record of what that agent took of the design is kept (DesignTold.Agent). For a planned step
+// claimAgent is the stored name where it is the step's role's own name or a numbered name of it
+// (claim.AgentOfRole), else the role's own name: the same rule for Legion's own roles and roles
+// the deployment defines. A keyed agent keeps the name of its first step's role (NameAgents), so
+// its step of another role starts on that role's own claim. The owner's step and a planned step
+// whose row holds no name give both names none; StepRunClaim supplies their canonical role claim,
+// while their news record stays empty. Every place no plan step works gives both the name of role.
+// The claim a start runs a planned step on is built from claimAgent (StepRunClaim), so the claim
+// and the record never name two agents. After the start, the run's claim identifies its worker.
 func PlaceAgents(step PlanStep, planned bool, role claim.Role) (agent, claimAgent claim.Agent) {
 	agent = PlaceAgent(step, planned, role)
-	return agent, agent
+	if !planned || agent == "" || claim.AgentOfRole(agent, claim.Role(step.Role)) {
+		return agent, agent
+	}
+	return agent, claim.RoleAgentName(claim.Role(step.Role))
 }
 
-// StepRunClaim selects the claim for a new run. A planned step uses its stored agent name.
-// The owner's step and a place without a plan step use their canonical role's claim, and so does a
-// planned step whose row holds no name: released rows hold none, since a release before
-// plan_steps.agent leaves the column's default, the empty string, on every row it writes (store
-// migration 20261128145833_plan_step_agent), and that release ran such a step on its role's own
-// claim. The fallback is the start's alone: a reader of a running step's worker reads the claim
-// the step's stored run names (RunsAsAgent is none for such a step). Existing runs keep the claim
-// they stored, including runs admitted by an earlier release.
+// StepRunClaim selects the claim for a new run: the token of the name PlaceAgents gives the claim
+// of a planned step (its claimAgent), and role's own token where that name is none (the owner's
+// step, and a planned step whose row holds no name: a release before plan_steps.agent leaves the
+// column's default, the empty string, on every row it writes, store migration
+// 20261128145833_plan_step_agent, and that release ran such a step on its role's own claim) and
+// for a place no plan step works. It is the start's rule alone: a reader of a running step's worker
+// reads the claim the step's stored run names. Existing runs keep the claim they stored, including
+// runs admitted by an earlier release.
 func StepRunClaim(project, issue string, role claim.Role, step PlanStep, planned bool) (claim.Token, error) {
 	project, err := claim.ProjectToken(project)
 	if err != nil {
 		return "", err
 	}
-	if agent := step.AgentName(); planned && !step.PlanAgent().Owner() && agent != "" {
+	if _, agent := PlaceAgents(step, planned, role); planned && agent != "" {
 		return claim.AgentToken(project, issue, agent)
 	}
 	return claim.NewToken(project, issue, role)
@@ -3438,11 +3449,12 @@ type Store interface {
 	// launch, so a row any launch was sent leaves a later send to that row (workflow's
 	// tellConflictAgain), as QueuedMergeForwardAsk does for an ask.
 	QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error)
-	// PutConflictNotice writes the delivery state on issue's pull request numbered number at the
-	// recorded head under the fact lock, without reading or replacing the rest of the pull request
-	// or writing any other pull request of the issue. The number names the row, since two task rows
-	// of an issue can stand at the same head.
-	PutConflictNotice(ctx context.Context, tx pgx.Tx, issue string, number int, notice ConflictNoticeState) error
+	// PutConflictNotice writes the delivery state on issue's pull request of repo numbered number
+	// at the recorded head under the fact lock, without reading or replacing the rest of the pull
+	// request or writing any other pull request of the issue. The repository and the number name
+	// the row: two task rows of an issue can stand at the same head, and two repositories can each
+	// hold a pull request of one number. repo is the row's own spelling, as its caller read it.
+	PutConflictNotice(ctx context.Context, tx pgx.Tx, issue, repo string, number int, notice ConflictNoticeState) error
 	// SlottedIssues is the record of each issue of project that holds an admission slot, in slot
 	// order, in one read: another project's slot in the shared table, and every issue holding no
 	// slot, are left out of the read rather than of the caller's loop.

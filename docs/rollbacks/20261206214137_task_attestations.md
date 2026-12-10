@@ -1,4 +1,5 @@
-20261206214137_task_attestations adds the immutable run mode, passed implementation and join heads, per-input evidence, the task state `passed` and the step wait `attestation`; it changes none of the phase-entry columns, so the phase-entry block holds over it. [Rolling back task attestation](#rolling-back-task-attestation) runs this migration's header transaction before the earlier daemon starts.
+20261206214137_task_attestations adds the immutable run mode, passed implementation and join heads, per-input evidence, the task state `passed` and the step wait `attestation`; it changes none of the phase-entry columns, so the phase-entry block holds over it.
+[Rolling back task attestation](#rolling-back-task-attestation) runs this migration's header transaction before the earlier daemon starts.
 
 ## Rolling back task attestation
 

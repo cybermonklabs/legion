@@ -13,8 +13,11 @@ import (
 )
 
 // A new start and every reader of that stored run agree, with one task or several. Reports from
-// another task do not change the worker. Empty legacy plan names are covered by the record's
-// TestStepWorkerOfRunningMatchesTheClaimOfItsPlace: they cannot start new work, but keep a run.
+// another task do not change the worker. A planned name that is no name of its step's role
+// (claim.AgentOfRole), a keyed name such as impl-x or another role's numbered name, starts on the
+// step role's own claim, and every reader then reads that claim from the run. A legacy plan row
+// that holds no name starts on its role's own claim too, and its stored run keeps the claim it
+// names: the record's TestStepWorkerOfRunningMatchesTheClaimOfItsPlace covers it.
 func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -27,10 +30,10 @@ func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 	}{
 		{"role-owned", []string{"implementer"}, []claim.Agent{"implementer"}, stepPlace(1), claim.RoleImplementer, "implementer"},
 		{"numbered", []string{"implementer"}, []claim.Agent{"implementer-2"}, stepPlace(1), claim.RoleImplementer, "implementer-2"},
-		{"keyed", []string{"implementer:x"}, []claim.Agent{"impl-x"}, stepPlace(1), claim.RoleImplementer, "impl-x"},
-		{"cross-role keyed", []string{"tester:x"}, []claim.Agent{"implementer-2"}, stepPlace(1), claim.RoleTester, "implementer-2"},
+		{"keyed", []string{"implementer:x"}, []claim.Agent{"impl-x"}, stepPlace(1), claim.RoleImplementer, "implementer"},
+		{"cross-role keyed", []string{"tester:x"}, []claim.Agent{"implementer-2"}, stepPlace(1), claim.RoleTester, "tester"},
 		{"owner acceptance", []string{"acceptance:owner"}, []claim.Agent{""}, stepPlace(1), claim.RoleArchitect, "architect"},
-		{"keyed retro", []string{"implementer:x", "reviewer"}, []claim.Agent{"impl-x", "reviewer"}, record.TaskPlace{Kind: record.PlaceRetro}, claim.RoleImplementer, "impl-x"},
+		{"keyed retro", []string{"implementer:x", "reviewer"}, []claim.Agent{"impl-x", "reviewer"}, record.TaskPlace{Kind: record.PlaceRetro}, claim.RoleImplementer, "implementer"},
 		{"owner retro", []string{"reviewer"}, []claim.Agent{"reviewer"}, record.TaskPlace{Kind: record.PlaceRetro}, claim.RoleArchitect, "architect"},
 	} {
 		for _, count := range []int{1, 2} {
@@ -109,8 +112,8 @@ func TestAStoredRunKeepsItsClaimWhenThePlanAndReportsNameOthers(t *testing.T) {
 		}
 		plannedStep, planned := stepOf(s.walk, stepPlace(1))
 		future, err := record.StepRunClaim(s.issue.Project, s.issue.Key, claim.RoleImplementer, plannedStep, planned)
-		if err == nil && future != agentClaim(t, root.Key, "impl-x") {
-			t.Fatalf("a future start names %s, want the stored plan's impl-x", future)
+		if err == nil && future != agentClaim(t, root.Key, "implementer") {
+			t.Fatalf("a future start names %s, want the implementer's own claim: the stored plan's impl-x is no name of the implementer role", future)
 		}
 		return err
 	})

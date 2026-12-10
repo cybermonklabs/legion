@@ -106,7 +106,8 @@ func twoClaimView(t *testing.T, issue string, second claim.Token) (pods.IdleView
 			{Token: second, Role: claim.RoleImplementer, State: supervise.StateIdle},
 		}}
 	pool, records := isolatedOutboxPool(t), record.NewStore()
-	putOutboxIssue(t, pool, records, record.Issue{Key: issue, Project: "LEGION", Tree: issue, Generation: 1,
+	putOutboxIssue(t, pool, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: issue, Generation: 1,
 		Phase: phase.Implementing, Status: "in_progress"})
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		runs, err := records.OpenRuns(ctx, tx, []string{issue})

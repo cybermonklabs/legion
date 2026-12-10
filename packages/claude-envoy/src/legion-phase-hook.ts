@@ -509,10 +509,10 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
    * INFRA-945: what this session is doing, reported to the daemon so the idle rule can decide
    * whether the pane's pod may be released. Of the hooks this host runs, Claude Code shows the
    * session's background tasks to `Stop` alone (`${background_tasks}`), so this host reports at
-   * each `Stop`, saying what that `Stop` read, and between turns only when a timer's check cleared
-   * the reminder wake (`wakeChanged`), repeating the launch's reading of what its last turn end
-   * left running (`readingOf`), since nothing between turns can read the tasks again. The one kind
-   * it can name is a Claude Code background task.
+   * each `Stop`, saying what that `Stop` read, and between turns when a timer's check cleared the
+   * reminder wake (`wakeChanged`) or a restored wait suppresses the boot timer. Those reports repeat
+   * the launch's reading of what its last turn end left running (`readingOf`), since nothing
+   * between turns can read the tasks again. The one kind it can name is a Claude Code background task.
    *
    * A report that does not reach the daemon is logged and dropped: the turn's reminder is what
    * the hook owes its worker, and a claim with no report after its last turn is held rather than
@@ -582,7 +582,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     // re-sending an interrupted task arrives as a `UserPromptSubmit`.
     if (claim.role !== "architect") {
       await reminder.armResumeReminder()
-      if (turnEvents === 0 && !closed) {
+      // An armed timer reports when its owed check clears the wake. Only a wait that leaves no
+      // timer needs a boot report of its own, so a quiet claim is not left unreported.
+      if (turnEvents === 0 && !closed && reminder.phaseWake().nextReminderAt === null) {
         await sendActivity(claim, readingOf(claim).backgroundWork, reportActivityBetweenTurns)
       }
     }
