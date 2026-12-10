@@ -138,8 +138,8 @@ func (r *SentStatements) blindTo(what string) {
 // sent: the pool's connections, and the lease and listener connections opened from its
 // configuration (store.Pool.Leases, store.Pool.Listener). It opens no encrypted connection, since
 // sent could not read one: a server that requires encryption refuses the connection, and the test
-// fails rather than reading nothing. The store takes t's give-up as its migrations' deadline
-// (withTestDeadline).
+// fails rather than reading nothing. The store ends the settings restore and the lock-holder
+// diagnosis of its migrations at t's give-up (withTestDeadline).
 func SentStore(t testing.TB, database *store.Store, sent *SentStatements) *store.Store {
 	t.Helper()
 	sending := &store.Store{Pool: reopenedPool(t, database.Pool, func(config *pgxpool.Config) {

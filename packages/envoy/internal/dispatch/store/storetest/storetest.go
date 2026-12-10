@@ -160,8 +160,7 @@ func migrateWith(databaseURL string, set fs.FS) error {
 // throughStore runs write on a store opened on the database databaseURL names, and closes the
 // store's pool before it returns, so write leaves the database with no connection of the store's:
 // a template's migrate (migrateWith), and a Filled's Fill, which runs on a second store
-// opened beside this one (fillThroughStore). The store takes a build's deadline for its
-// migrations (withBuildDeadline).
+// opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
@@ -182,8 +181,7 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 //
 // Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open builds the
 // production configuration and takes no hook, so the store fill is given is a second pool opened
-// from the configuration of throughStore's, with the record added, and the store takes a build's
-// migration deadline, as throughStore's does (withBuildDeadline). The pools the given store
+// from the configuration of throughStore's, with the record added. The pools the given store
 // opens on demand (store.Pool.Rooms and the rest) copy its configuration, record included, as does
 // a pool fill opens from database.Pool.Config(); a pool fill leaves open closes nothing, so its
 // connections are in no record. throughStore's own pool holds only the connection store.Open
@@ -434,7 +432,8 @@ func serverFromEnv() (raw string, set bool, err error) {
 // or -json, or where t failed: which test of a process opened a database first, and what one
 // clone cost. The store's pool closes before the drop runs (closeThroughTheSharedWait), and the
 // drop, which runs after it, ends the connections still held (dropDatabase's forced drop). The
-// store takes t's give-up as the deadline of each later Migrate (withTestDeadline).
+// store ends the settings restore and the lock-holder diagnosis of its migrations at t's give-up
+// (withTestDeadline).
 //
 // again, where not nil, answers template once more, for Open's template, the server's: where the
 // clone fails because template does not exist (SQLSTATE 3D000), clone has again resolve it, once,
