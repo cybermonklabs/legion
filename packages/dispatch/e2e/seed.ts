@@ -583,13 +583,13 @@ export async function restoreRetiredBuilds(): Promise<void> {
 // The wait has no bound of its own (`lock_timeout` 0 for the block): a table that is never let go
 // ends the row at the row's own deadline, and the line naming its holders is the reset's last.
 //
-// A reset its row gave up on is still running. At the row's deadline Playwright ends the worker,
-// psql goes with it (the exit handler in e2e/psql.ts),
-// and PostgreSQL does not see a client that left while one of its statements runs, so that
-// statement - the reset's own DO block - runs on, holding every table it locked, and the next
-// row's reset meets those locks. So each reset first ends every other backend of its database
-// that a harness psql opened (`harnessApplicationName`, e2e/psql.ts): a worker runs one row at a
-// time and the reset is its row's first statement, so each such backend is one an earlier row left
+// A reset its row gave up on can still be running. At the row's deadline Playwright ends the
+// worker and psql goes with it (the exit handler in e2e/psql.ts). PostgreSQL need not notice the
+// lost client while a statement runs, so the reset's DO block or its later VACUUM can run on,
+// holding its table locks, and the next row's reset meets those locks. So each reset first ends
+// every other backend of its database that a harness psql opened (`harnessApplicationName`,
+// e2e/psql.ts): a worker runs one row at a time and the reset is its row's first statement, so each
+// such backend is one an earlier row left
 // running. A backend under any other name - the Dispatch server's, a person's session - is not
 // the reset's to end. A terminate returns once its signal is sent, before the backend has ended.
 // The lock loop after it is what waits for it: a backend lets go of its locks only as it ends, so
@@ -608,14 +608,11 @@ export async function restoreRetiredBuilds(): Promise<void> {
 // block first discards the plans the session keeps (DISCARD PLANS), and each check is planned
 // again for the tables as the reset finds them.
 //
-// The store deletes leave dead row versions until a vacuum reclaims them. The block's ACCESS
-// EXCLUSIVE locks keep autovacuum out, and repeated large copies can leave dead versions faster
-// than autovacuum clears them between blocks. Later store deletes then scan those versions, and
-// the next seed's writes slow down too. So after the block commits, the reset vacuums the two
-// tables of `storeDeletes`: their delete times grew with repeated copies, while the closure's
-// delete pass stayed flat. VACUUM runs as a separate statement, outside the block's transaction.
+// The store deletes leave dead row versions until VACUUM can reclaim them. The block's ACCESS
+// EXCLUSIVE locks exclude autovacuum, so the reset vacuums the two store tables after committing.
+// VACUUM cannot run inside a transaction block, so it has its own SQL statement.
 // It waits for ShareUpdateExclusiveLock rather than using SKIP_LOCKED: autovacuum takes that same
-// conflicting lock, and skipping a table would leave its dead versions for the next reset.
+// conflicting lock, and skipping a table leaves its deleted row versions for the next reset.
 //
 // The block keeps a record of itself, which nothing but the shard record reads back
 // (.github/scripts/dispatch-browser-shard-record.sh). Each phase ends with a line of its own,
