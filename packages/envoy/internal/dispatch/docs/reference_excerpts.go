@@ -268,7 +268,7 @@ func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []mode
 	read, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		logTo(logger).Warn("dispatch: a document version's block pointers and typed nodes are not indexed: its markdown does not read back",
-			"artifact", artifactID, "error", err)
+			"artifact", artifactID, "error", LoggedError(err))
 		return nil
 	}
 	return read
@@ -889,15 +889,15 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			return documents, false, ctx.Err()
 		case errors.Is(err, ErrDocNewerContent):
 			s.log().Warn("dispatch: reference excerpt reconciliation deferred a document holding an element this build cannot read; its mentions stay owed for a build that reads it",
-				"artifact", document.FromID, "version", document.Version, "error", err)
+				"artifact", document.FromID, "version", document.Version, "error", LoggedError(err))
 			deferDocument(document)
 			continue
 		case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 			s.log().Warn("dispatch: reference excerpt reconciliation cannot read the document; its mentions keep the document's name",
-				"artifact", document.FromID, "error", err)
+				"artifact", document.FromID, "error", LoggedError(err))
 		case err != nil:
 			s.log().Error("dispatch: reference excerpt reconciliation deferred a document it could not read",
-				"artifact", document.FromID, "error", err)
+				"artifact", document.FromID, "error", LoggedError(err))
 			deferDocument(document)
 			continue
 		default:
