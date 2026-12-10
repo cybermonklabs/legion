@@ -265,7 +265,8 @@ A seam of the daemon's boot goes on `rigOptions`, as an optional field that leav
 | The relay's hold of the daemon's prompts to a claim's shims | dispatch://INFRA-6995 |
 | The front's hold of every request unanswered and its answer of them, its hang of a session's next registration, and the record of each registration as it reached the front | dispatch://INFRA-6997 |
 | The session plugin's heartbeat stopped after a time, and its registration watchdog shortened, which is production plugin code (`packages/pi-envoy`) | dispatch://INFRA-6997 |
-| The supervisor each boot builds, handed to a proof that posts an event to a claim's machine as the daemon's own passes post one: `rigOptions.supervising`, which `r.overrides()` sets as `overrides.supervising` | `message_refused_live_test.go`, the driver of `scripts/e2e/message-refused-rig.sh` |
+| The supervisor each boot builds, with the function that applies a fact, handed to a proof that posts an event to a claim's machine as the daemon's own passes post one: `rigOptions.supervising`, of `overrides.supervising`'s own type, which `r.overrides()` sets as `overrides.supervising` | `message_refused_live_test.go`, the driver of `scripts/e2e/message-refused-rig.sh` |
+| A claim of a second role on a seeded issue, admitted mid-launch with its prompt written as `seed` admits its own worker's: `r.admitLaunching(issue, role)`, which `seed` calls too | `message_refused_live_test.go` |
 | The front's record of every publish and the real listener's answer to it: a pass-through `http.RoundTripper` (`rigPublishes`) the proof sets as `r.front.proxy.Transport` before `boot`, since no request reaches the front before the boot | `message_refused_live_test.go` |
 | The daemon's log with each record's level: a JSON handler beside the rig's recording log (`slog.NewMultiHandler` over `r.daemon.inner`), which the proof sets as `r.daemon` before `boot` | `message_refused_live_test.go` |
 

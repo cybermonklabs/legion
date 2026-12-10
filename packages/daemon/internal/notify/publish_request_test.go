@@ -135,10 +135,10 @@ const (
 	readRetried
 )
 
-// endsParksOrHolds names the four typed answers this test distinguishes from ErrNotDelivered,
+// typedRefusal names the four typed answers this test distinguishes from ErrNotDelivered,
 // ErrMessageRefused and plain failures. It does not decide the row's fate: noticeAnswered and
 // settle do.
-func endsParksOrHolds(err error) string {
+func typedRefusal(err error) string {
 	var refused ErrRefusedByHolder
 	var denied ErrPublishDenied
 	switch {
@@ -160,7 +160,7 @@ func endsParksOrHolds(err error) string {
 // 403-publish-denied, ErrNotDelivered with its reason and holder, and ErrMessageRefused with the
 // answer's status. A plain error, the 503s that say the message may be stored among them, matches
 // none of those typed answers. ErrNotDelivered and ErrMessageRefused also match none of the four
-// answers endsParksOrHolds names: their own assertions check their reason and holder, or status.
+// answers typedRefusal names: their own assertions check their reason and holder, or status.
 // The daemon's noticeAnswered handles an ErrNotDelivered by its reason; permanentRefusal and
 // finishRefused end an ErrMessageRefused. Each fixture is replayed by a stand-in listener as it
 // was captured.
@@ -210,12 +210,12 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 				}
 				return
 			case readRefusedByHolder:
-				if !errors.As(err, &refused) || refused.Holder != answer.Holder || endsParksOrHolds(err) != "ErrRefusedByHolder" {
+				if !errors.As(err, &refused) || refused.Holder != answer.Holder || typedRefusal(err) != "ErrRefusedByHolder" {
 					t.Fatalf("Publish answered %v, want ErrRefusedByHolder naming %q", err, answer.Holder)
 				}
 				return
 			case readPublishDenied:
-				if endsParksOrHolds(err) != "ErrPublishDenied" {
+				if typedRefusal(err) != "ErrPublishDenied" {
 					t.Fatalf("Publish answered %v, want ErrPublishDenied", err)
 				}
 				return
@@ -232,8 +232,8 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 					t.Fatalf("Publish answered %v, want a plain refusal", err)
 				}
 			}
-			if named := endsParksOrHolds(err); named != "" {
-				t.Fatalf("Publish answered %v, read as %s, which ends, parks or holds the row; want it published again under its key", err, named)
+			if named := typedRefusal(err); named != "" {
+				t.Fatalf("Publish answered %v, read as %s; want none of ErrNoHolder, ErrHolderUnresponsive, ErrRefusedByHolder and ErrPublishDenied", err, named)
 			}
 		})
 	}

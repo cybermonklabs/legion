@@ -661,6 +661,11 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 	return nil
 }
 
+// messageRefusedLine is the one line, at Error, that finishRefused writes once it has finished a
+// row of a kind that publishes to one role whose message the listener refused for the message
+// itself (messageRefused).
+const messageRefusedLine = "outbox row's message refused by the listener and dropped; no retry of the same message is taken, since the listener refuses it however often it is sent"
+
 // finishRefused finishes a row whose failure no retry repairs (permanentRefusal), its follow-up in
 // the same transaction and only while the row's lease still holds (endRefused, FinishLeasedOutbox),
 // so a worker whose lease expired commits nothing beside the one that holds the row now.
@@ -721,8 +726,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			return err
 		}
 		return r.endRefused(ctx, row, noReader, func() {
-			r.log.Error("outbox row's message refused by the listener and dropped; no retry of the same message is taken, since the listener refuses it however often it is sent",
-				"row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
+			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
 			unrecorded()
 		}, false)
 	}

@@ -305,6 +305,11 @@ func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, 
 	return r.noReaderRecordEnded(ctx, row.Issue, cmp.Or(notice.ResendOf, row.ID), notice, recipient, "", outcome)
 }
 
+// refusedNoReaderOutcome starts the outcome refusedNoReaderEnd writes on the store's record of a
+// read of a pod no path can read, for a notice whose message the listener refused for the message
+// itself; the refusal, as the row keeps it, follows it.
+const refusedNoReaderOutcome = "not delivered: the listener refused the message itself: "
+
 // refusedNoReaderEnd is what the finish of a row the listener refused for the message itself
 // (messageRefused, finishRefused) writes beside its delete when the row is a notice of a pod no path
 // can read: how the notice ended, on the store's record of that read (store.EndNoReaderNoticeTx),
@@ -341,7 +346,7 @@ func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (follow f
 	if notice.Kind != record.WorkspaceNoReaderNotice {
 		return nil, func() {}, nil
 	}
-	observed, outcome := cmp.Or(notice.ResendOf, row.ID), "not delivered: the listener refused the message itself: "+kept
+	observed, outcome := cmp.Or(notice.ResendOf, row.ID), refusedNoReaderOutcome+kept
 	recorded := false
 	follow = func(ctx context.Context, tx pgx.Tx) (err error) {
 		recorded, err = store.EndNoReaderNoticeTx(ctx, tx, recipient, observed, outcome, time.Time{})

@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -136,8 +137,7 @@ func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) 
 
 // refusalProof is one run of the proof: the rig, the issue and its three claims, the supervisor
 // the latest boot handed it (rigOptions.supervising), the front's record of every publish, the
-// daemon's log as JSON, the max payload the steps pad past and the large rows they put on the
-// outbox.
+// daemon's log as JSON and the large rows the steps put on the outbox.
 type refusalProof struct {
 	*rig
 	key                           string
@@ -148,22 +148,21 @@ type refusalProof struct {
 	mu  sync.Mutex
 	sup *supervisor
 
-	maxPayload int64
-	rows       []refusedRow
+	rows []refusedRow
 }
 
-// refusedRow is one large row the proof put on the outbox: its id, its kind, the topic its publish
-// goes to, and the bytes of its padded field.
+// refusedRow is one large row the proof put on the outbox: its id, its kind and the topic its
+// publish goes to.
 type refusedRow struct {
-	id     int64
-	kind   record.OutboxKind
-	topic  string
-	padded int
+	id    int64
+	kind  record.OutboxKind
+	topic string
 }
 
-// supervising keeps the supervisor a boot hands the proof (rigOptions.supervising); a boot hands
-// it from the daemon's own goroutine, so it is kept under the proof's lock.
-func (p *refusalProof) supervising(sup *supervisor) {
+// supervising keeps the supervisor a boot hands the proof (rigOptions.supervising), and not the
+// function that applies a fact, since the proof applies none; a boot hands it from the daemon's own
+// goroutine, so it is kept under the proof's lock.
+func (p *refusalProof) supervising(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.sup = sup
@@ -176,21 +175,14 @@ func (p *refusalProof) heldSupervisor() *supervisor {
 	return p.sup
 }
 
-// seedArchitect records the root's architect mid-launch, as seed records the merger, with the
-// claim's prompt written and no task pending, since an architect's start leaves none
-// (busy_relaunch_live_test.go's seed records its architect the same way): the boot launches it
-// again, and its session holds the architect's role the notice goes to.
+// seedArchitect records the root's architect mid-launch, as seed records the merger
+// (admitLaunching), with the claim's prompt written and no task pending, since an architect's start
+// leaves none (busy_relaunch_live_test.go's seed records its architect the same way): the boot
+// launches it again, and its session holds the architect's role the notice goes to.
 func (p *refusalProof) seedArchitect() {
 	t := p.t
 	t.Helper()
-	if _, err := p.st.AdmitClaim(context.Background(), supervise.Claim{
-		Token: p.architect, Project: p.project, Tree: p.key, Issue: p.key, Role: claim.RoleArchitect,
-		Generation: 1, State: supervise.StateLaunching,
-		BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
-	}); err != nil {
-		t.Fatalf("record the unfinished launch of %s: %v", p.architect, err)
-	}
-	writePrompt(t, p.cfg, p.architect)
+	writePrompt(t, p.cfg, p.admitLaunching(p.key, claim.RoleArchitect))
 	p.note("seeded %s's architect %s mid-launch, with no task pending", p.key, p.architect)
 }
 
@@ -244,17 +236,18 @@ func (p *refusalProof) rolesHeld() {
 // The nine rows go on in one transaction, due at once. The padding stays under the listener's
 // body bound, so the 413 each meets is NATS's.
 func (p *refusalProof) setUp() {
-	p.maxPayload = p.nats.js.Conn().MaxPayload()
-	if p.maxPayload <= 0 {
-		p.fails("max-payload", "the rig's nats-server answers a max payload of %d bytes", p.maxPayload)
+	maxPayload := p.nats.js.Conn().MaxPayload()
+	if maxPayload <= 0 {
+		p.fails("max-payload", "the rig's nats-server answers a max payload of %d bytes", maxPayload)
 	}
-	pad := strings.Repeat("x", int(p.maxPayload)+refusedPadMargin)
-	if request := 2 * (len(pad) + refusedTextSlack); request >= listenerBodyLimit {
+	pad := strings.Repeat("x", int(maxPayload)+refusedPadMargin)
+	request := 2 * (len(pad) + refusedTextSlack)
+	if request >= listenerBodyLimit {
 		p.fails("http-limit", "a message past the max payload of %d bytes makes a request of up to %d bytes, which the listener's body bound of %d bytes refuses before NATS is asked",
-			p.maxPayload, request, listenerBodyLimit)
+			maxPayload, request, listenerBodyLimit)
 	}
 	p.note("the rig's nats-server takes a message of at most %d bytes whole; each large row's padded field is %d bytes, and its request at most %d of the listener's %d",
-		p.maxPayload, len(pad), 2*(len(pad)+refusedTextSlack), listenerBodyLimit)
+		maxPayload, len(pad), request, listenerBodyLimit)
 
 	sup := p.heldSupervisor()
 	if sup == nil {
@@ -345,7 +338,7 @@ func (p *refusalProof) setUp() {
 	}
 	p.rows = p.rows[:0]
 	for at, row := range rows {
-		p.rows = append(p.rows, refusedRow{id: ids[at], kind: row.Kind, topic: large[at].topic, padded: large[at].padded})
+		p.rows = append(p.rows, refusedRow{id: ids[at], kind: row.Kind, topic: large[at].topic})
 		p.note("row %d (%s), its padded field %d bytes, publishes to %s", ids[at], row.Kind, large[at].padded, large[at].topic)
 	}
 }

@@ -1438,9 +1438,10 @@ func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 // role. That 413, and the listener's own 400, refuse the message itself (notify.ErrMessageRefused),
 // which the listener answers the same way however often the message is sent, so the row ends
 // (permanentRefusal) rather than retrying it on its backoff for ever. Each answer comes from a
-// listener answering as the real one does and is read by the real publisher, and the row's fate
-// is what settle does with execute's answer. The controls: the 404 of a role nobody holds still
-// ends the row, finished rather than refused, and a 503 the bus did not answer is still retried.
+// listener answering as the real one does (listenerStandIn) and is read by the real publisher
+// (notify.HTTPPublisher), and the row's fate is what settle does with execute's answer. The
+// controls: the 404 of a role nobody holds still ends the row, finished rather than refused, and a
+// 503 the bus did not answer is still retried.
 func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 	t.Parallel()
 	row := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
@@ -1462,24 +1463,14 @@ func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 		body   string
 		want   string
 	}{
-		{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge,
-			`{"error":"too large to publish whole: a message of 2097331 bytes, its headers included, against the server's max payload of 1048576 bytes"}`,
-			"finished refused"},
-		{"the listener's 400 for a required field", http.StatusBadRequest,
-			`{"error":"message is required","expected":["message"]}`, "finished refused"},
-		{"control: the 404 of a role nobody holds", http.StatusNotFound,
-			`{"error":"no holder for role implementer","reason":"unclaimed","claim_revision":0}`, "finished"},
-		{"control: the 503 of a bus that did not answer", http.StatusServiceUnavailable,
-			`{"error":"envoy: the message bus did not answer: context deadline exceeded"}`, "retried"},
+		{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge, "finished refused"},
+		{"the listener's 400 for a required field", http.StatusBadRequest, listenerFieldRequired, "finished refused"},
+		{"control: the 404 of a role nobody holds", http.StatusNotFound, listenerNoHolder, "finished"},
+		{"control: the 503 of a bus that did not answer", http.StatusServiceUnavailable, listenerBusDown, "retried"},
 	} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(tc.status)
-			_, _ = io.WriteString(w, tc.body)
-		}))
-		runner := &outbox{log: quietLogger(), notices: notify.New(server.URL, ""), dispatch: &outboxDispatch{}}
+		listener := newListenerStandIn(t, tc.status, tc.body)
+		runner := &outbox{log: quietLogger(), notices: listener.publisher, dispatch: &outboxDispatch{}}
 		err := runner.execute(context.Background(), row)
-		server.Close()
 		if got := fate(err); got != tc.want {
 			t.Errorf("a role message answered %s: %s (%v), want %s", tc.name, got, err, tc.want)
 		}
@@ -1686,7 +1677,6 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice, ""},
 		{"an update round's ask", record.OutboxKindUpdateAsk, queueUpdateAsk, ""},
 	}
-	const tooLarge = "too large to publish whole: a message of 2097331 bytes, its headers included, against the server's max payload of 1048576 bytes"
 	answers := []struct {
 		name    string
 		status  int
@@ -1696,9 +1686,9 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		// path can read until the row's first run has ended, for a row that writes one.
 		refusesRecord bool
 	}{
-		{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge, tooLarge, false},
-		{"the listener's 400 for a field it requires", http.StatusBadRequest, listenerFieldRequired, "message is required", false},
-		{"the listener's 413, the store refusing the record of the read", http.StatusRequestEntityTooLarge, listenerTooLarge, tooLarge, true},
+		{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge, listenerTooLargeError, false},
+		{"the listener's 400 for a field it requires", http.StatusBadRequest, listenerFieldRequired, listenerFieldRequiredError, false},
+		{"the listener's 413, the store refusing the record of the read", http.StatusRequestEntityTooLarge, listenerTooLarge, listenerTooLargeError, true},
 		{"control: the listener's 503 of a bus that did not answer", http.StatusServiceUnavailable, listenerBusDown, "", false},
 	}
 	for _, kind := range rows {
@@ -1738,10 +1728,9 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 						t.Fatalf("%s: the %s's outcome = %q, want it to say the listener's refusal %q", when, kind.recipient, mine.Outcome, answer.refusal)
 					}
 				}
-				const refusedOutcome = "not delivered: the listener refused the message itself: "
 				var lift func()
 				if answer.refusesRecord {
-					lift = refuseNoReaderRecords(t, runner.pool)
+					lift = refuseWrites(t, runner.pool, "workspace_no_reader_observations", "true")
 				}
 
 				if err := runner.runRow(ctx, queued); err != nil {
@@ -1785,7 +1774,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 					if refused := loggedLines(t, logs.String(), messageRefusedLine); len(refused) != 1 || refused[0]["row"] != float64(id) {
 						t.Fatalf("the refusal lines are %v, want the one line of the run that finished row %d", refused, id)
 					}
-					recordIs("after the run once the store takes the record", refusedOutcome)
+					recordIs("after the run once the store takes the record", refusedNoReaderOutcome)
 					return
 				}
 				want := slices.DeleteFunc(slices.Clone(before), func(row string) bool { return strings.HasPrefix(row, fmt.Sprintf("%d ", id)) })
@@ -1809,7 +1798,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 				if failed := loggedLines(t, logs.String(), `"msg":"outbox row failed"`); len(failed) != 0 {
 					t.Errorf("logged %v, want no failed row: the refusal line is the row's one line", failed)
 				}
-				recordIs("after the refusal", refusedOutcome)
+				recordIs("after the refusal", refusedNoReaderOutcome)
 			})
 		}
 	}
@@ -1826,23 +1815,22 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 	}
 }
 
-// messageRefusedLine is the one line, at Error, that finishRefused writes once it has finished a
-// row of a kind that publishes to one role whose message the listener refused for the message
-// itself (messageRefused).
-const messageRefusedLine = "outbox row's message refused by the listener and dropped; no retry of the same message is taken, since the listener refuses it however often it is sent"
-
 // The bodies of the listener's answers these tests send, each as the real listener writes it
-// (packages/envoy/cmd/listener): its 413 for a message past the server's max payload and its 400 for
-// a field it requires, each an error of its own it writes before it stores anything
-// (notify.ErrMessageRefused); its 404 for a role nobody claims (notify.ErrNoHolder); its 504 for a
-// holder that sent no receipt in time (notify.ErrNotDelivered, receipt_timeout); and the 503 of a
-// bus that did not answer, a plain failure.
+// (packages/envoy/cmd/listener): its 413 for a message past the server's max payload, in the words
+// notify/testdata/publish/413-forward-too-large.json captured, and its 400 for a field it requires,
+// each an error of its own it writes before it stores anything (notify.ErrMessageRefused), whose
+// bare text the publisher's refusal quotes (listenerTooLargeError, listenerFieldRequiredError); its
+// 404 for a role nobody claims (notify.ErrNoHolder); its 504 for a holder that sent no receipt in
+// time (notify.ErrNotDelivered, receipt_timeout); and the 503 of a bus that did not answer, a plain
+// failure.
 const (
-	listenerTooLarge       = `{"error":"too large to publish whole: a message of 2097331 bytes, its headers included, against the server's max payload of 1048576 bytes"}`
-	listenerFieldRequired  = `{"error":"message is required","expected":["message"]}`
-	listenerNoHolder       = `{"error":"no holder for the role","reason":"unclaimed","claim_revision":0}`
-	listenerReceiptTimeout = `{"error":"event evt-1 was not confirmed by its holder within 4s (receipt_timeout)","reason":"receipt_timeout","event_id":"evt-1","dedupe_key":"legion-outbox:1","holder":"ses_live","attempts":2}`
-	listenerBusDown        = `{"error":"envoy: the message bus did not answer: context deadline exceeded"}`
+	listenerTooLargeError      = "too large to publish whole: an envelope of 1573391 bytes against the server's max payload of 1048576 bytes"
+	listenerFieldRequiredError = "message is required"
+	listenerTooLarge           = `{"error":"` + listenerTooLargeError + `"}`
+	listenerFieldRequired      = `{"error":"` + listenerFieldRequiredError + `","expected":["message"]}`
+	listenerNoHolder           = `{"error":"no holder for the role","reason":"unclaimed","claim_revision":0}`
+	listenerReceiptTimeout     = `{"error":"event evt-1 was not confirmed by its holder within 4s (receipt_timeout)","reason":"receipt_timeout","event_id":"evt-1","dedupe_key":"legion-outbox:1","holder":"ses_live","attempts":2}`
+	listenerBusDown            = `{"error":"envoy: the message bus did not answer: context deadline exceeded"}`
 )
 
 // listenerStandIn is the Envoy listener as the daemon's own publisher (publisher, a
@@ -2212,31 +2200,6 @@ func noReaderEnds(observation store.NoReaderObservation, recipient store.NoReade
 		return observation.Controller, observation.Architect
 	}
 	return observation.Architect, observation.Controller
-}
-
-// refuseNoReaderRecords has pool's database refuse every write of the records of reads of pods no
-// path can read (workspace_no_reader_observations), as a store that fails the write does, until the
-// func it answers lifts the refusal. pool must be a database of the test's own
-// (isolatedOutboxPool), since the trigger stays on it.
-func refuseNoReaderRecords(t *testing.T, pool *store.Pool) (lift func()) {
-	t.Helper()
-	ctx := context.Background()
-	for _, statement := range []string{
-		`create function refuse_no_reader_records() returns trigger language plpgsql as $$
-		begin raise exception 'the store refuses the record of the read'; end $$`,
-		`create trigger refuse_no_reader_records before update on workspace_no_reader_observations
-		for each row execute function refuse_no_reader_records()`,
-	} {
-		if _, err := pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("make the store refuse the record of the read: %v", err)
-		}
-	}
-	return func() {
-		t.Helper()
-		if _, err := pool.Exec(ctx, `drop trigger refuse_no_reader_records on workspace_no_reader_observations`); err != nil {
-			t.Fatalf("lift the store's refusal of the record of the read: %v", err)
-		}
-	}
 }
 
 // Every kind the lanes run is decided here as a message to one role or as no such message: the
