@@ -46,9 +46,11 @@ filegroup(
 filegroup(
     name = "action_bazel_test",
     srcs = [
+        ":action_dispatch_results",
         "//:.github/ci-images.yaml",
         "//:.github/ci-tools.yaml",
         "//.github/actions/bazel-test:all_files",
+        "//.github/scripts:bazel-target-capture.sh",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
         "//.github/scripts:ci_router_outputs.py",
@@ -73,11 +75,14 @@ filegroup(
 )
 
 # The results action builds spec-check and ci-report in the root Go workspace and runs the
-# dispatch command under Bun; setup-bun owns the tool install's files.
+# dispatch command under Bun; setup-bun owns the tool install's files. Its plan step sends a target
+# report only from the two entry workflows it names, ci.yaml and large-pr-lanes.yaml.
 filegroup(
     name = "action_dispatch_results",
     srcs = [
         ":action_setup_bun",
+        "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/large-pr-lanes.yaml",
         "//:bun_install_inputs",
         "//.github/actions/dispatch-results:all_files",
         "//:go_work",
@@ -262,6 +267,17 @@ filegroup(
         "//.github/scripts:build-envoy-command.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
+    ],
+)
+
+# .github/scripts/bazel-test-direct.sh (runs bazel-target-capture.sh from its own directory, which
+# imports bazel/bazel_patterns.py).
+filegroup(
+    name = "bazel_test_direct",
+    srcs = [
+        "//.github/scripts:bazel-target-capture.sh",
+        "//.github/scripts:bazel-test-direct.sh",
+        "//bazel:bazel_patterns.py",
     ],
 )
 
@@ -562,8 +578,10 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_setup_bazel",
         ":action_setup_bun",
+        ":bazel_test_direct",
         ":dispatch_browser_latest_blobs",
         ":dispatch_browser_reading_rows",
         ":dispatch_browser_run_reads",
@@ -574,6 +592,7 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-alone-suite.sh",
         "//.github/scripts:dispatch-browser-fetch-artifact.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
+        "//.github/scripts:dispatch-browser-place-artifact.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
@@ -601,8 +620,10 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_setup_bazel",
         ":action_setup_bun",
+        ":bazel_test_direct",
         ":dispatch_browser_latest_blobs",
         ":dispatch_browser_reading_rows",
         ":dispatch_browser_run_reads",
@@ -611,6 +632,7 @@ job_steps_test(
         "//:.github/workflows/dispatch-browser.yaml",
         "//.github/scripts:dispatch-browser-fetch-artifact.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
+        "//.github/scripts:dispatch-browser-place-artifact.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
@@ -665,6 +687,7 @@ job_steps_test(
         ":action_dispatch_results",
         ":action_setup_bazel",
         ":action_setup_bun",
+        ":bazel_test_direct",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
         "//.github/scripts:fetch-main-history.sh",
@@ -706,8 +729,10 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_results",
         ":action_setup_bazel",
         ":action_setup_bun",
+        ":bazel_test_direct",
         ":postgres_service_settings",
         "//:.github/workflows/docs-site.yaml",
         "//:.github/workflows/private-names.yaml",
@@ -987,6 +1012,7 @@ job_steps_test(
         ":action_install_pulumi",
         ":action_pull_test_images",
         ":action_setup_bazel",
+        ":bazel_test_direct",
         "//:.github/workflows/ci-job-envoy-smoke.yaml",
         "//.github/scripts:disk_watch.py",
         "//.github/scripts:repo-paths.sh",

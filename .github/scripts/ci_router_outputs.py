@@ -38,8 +38,9 @@ bazel/bazel-select.sh event-fields, says whether the run selects as a pull reque
 labels by the script's own reading of that payload. The steps that read
 the repository, Bazel or the network it models instead of running (MODELLED_STEPS): the `select`
 step's outputs are the answer given; the `base` step's `sha` is the --base given, since that step
-fetches main's history to find it; and the `plan` step and the Bazel steps after it write nothing
-(--step-outputs gives what one wrote, the plan's `query` among them). Each step's
+fetches main's history to find it; and the `plan` step, the Bazel steps after it and the
+`selection` step, which reads the files those wrote (bazel/bazel-select.sh report-selection),
+write nothing (--step-outputs gives what one wrote, the plan's `query` among them). Each step's
 `outcome` is `success` where it ran and `skipped` where it did not. One reader, runs(), decides
 whether each job and step runs, here and under --steps, --jobs and --ci-jobs. It evaluates the
 subset of GitHub's expression language those use:
@@ -686,8 +687,10 @@ def evaluated_env(step, evaluator):
 
 # The steps of the changes job this reader models rather than runs: each reads the repository,
 # Bazel or the network. `select` writes the tool's answer (the --verdict values), `base` the --base
-# given, and `plan` and the Bazel steps nothing that an output reads.
-MODELLED_STEPS = ("select", "base", "plan", "setup", "affected")
+# given, and `plan`, the Bazel steps and `selection`, whose report-selection reads the plan, the
+# answer, the base's comparison and the tested graph those steps leave in RUNNER_TEMP, nothing
+# that an output reads. Each is still started or skipped by its own `if:`.
+MODELLED_STEPS = ("select", "base", "plan", "setup", "affected", "selection")
 
 
 def run_steps(job, context, answer, base, given):

@@ -908,8 +908,10 @@ and find-pr-payload.sh read, and neither of the two above, since it posts nothin
 priority-conflicts (its read of the priority pull requests beside the ci-ok-report step's two),
 ci-images (the ghcr.io push its copy makes), worker-image (the image
 push and its attestation's scopes) and the Go test jobs (`id-token: write` beside the three
-scopes, for the results step's token: the next section). docs-pages.yaml publishes the site to
-GitHub Pages.
+scopes, for the results step's token: the next section). The calling jobs that need exactly this
+block's three scopes (lint, test, tool-fallback, tool-fallback-arm, formal-models and
+proof-sdk-offline) name it by its anchor, `router_permissions`, so a scope added here reaches them
+too. docs-pages.yaml publishes the site to GitHub Pages.
 
 ## Why each Go test job ends by reporting the results of its spec checks
 
@@ -1371,9 +1373,10 @@ The [lane-label section](#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
 
 ## The changes job's timeout
 
-The changes job's `timeout-minutes` of 40 is above its steps' timeouts, 32 minutes:
-the query's 10 (bazel-diff's bound), 3 each for the cache restore, checkout, base and answer,
-2 for Bazel setup, and 1 for each other step.
+The changes job's `timeout-minutes` of 41 covers its steps' timeouts, 41 minutes:
+the query's 10 (bazel-diff's bound), 5 for the report of the run's target selection, 3 each for
+the cache restore, checkout, base, answer and selection capture, 2 for Bazel setup, and 1 for each
+other step.
 
 ## The changes job says what decided each slow suite
 
@@ -3956,10 +3959,10 @@ queue's refs needs no token at all.
 
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh and
 
-The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq,
-ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), and
-the gh-read.sh and runner-shutdown.sh they source, so the .github cone is the whole checkout
-it needs.
+The job reads nothing of the tree but ci-ok-refuse.sh, ci-ok.sh, ci-ok.jq, ci-ok-classes.sh,
+ci-ok-classes.jq, ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are
+read off), and the gh-read.sh and runner-shutdown.sh they source, so the .github cone is the whole
+checkout it needs.
 
 ## Why a draft pull request is refused in a step
 
@@ -3988,8 +3991,9 @@ The refusal is a step and not a term of this job's `if:` because a job an `if:` 
 back is skipped, and a skipped job's check run is a passing required check: the group
 would read a ci-ok nothing judged and merge on it. An `if:` can only take the job away,
 and what a dead group must get is a verdict, so the job runs and a step of it fails.
-It comes after the checkout because the reconciliation step, "Set every other ci-ok on this head to this job's conclusion", runs under `always()`
-and reads ci-ok-reconcile.sh out of the tree.
+It comes after the checkout because its text is ci-ok-refuse.sh's, as the draft refusal's is, and
+because the reconciliation step, "Set every other ci-ok on this head to this job's conclusion", runs
+under `always()` and reads ci-ok-reconcile.sh out of the tree.
 
 ## NEEDS is `toJSON(needs)`: `changes`' result and outputs with every other job's result
 

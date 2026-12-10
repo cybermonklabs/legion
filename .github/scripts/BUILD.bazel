@@ -1021,7 +1021,7 @@ harness_test(
 # ci-ok-classes.sh beside them, on copies of those files where a case changes one. One case reads
 # every workflow ci.yaml calls, for any gate that reads the event's pull request. The worker-image
 # cases run ci-ok.sh over each run as ci.yaml's verdict step runs it, with a stand-in gh.
-# The interpolation case also reads bazel-test's real Go-event step environment.
+# The interpolation case also reads the environment of bazel-test's real capture step.
 harness_test(
     name = "ci_router_outputs_test",
     timeout = "long",
@@ -1212,6 +1212,8 @@ exports_files(
 # ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
 exports_files(
     [
+        "bazel-target-capture.sh",
+        "bazel-test-direct.sh",
         "build-envoy-command.sh",
         "bun_test_record.py",
         "bun_test_run.py",
@@ -1239,6 +1241,7 @@ exports_files(
         "dispatch-browser-fetch-artifact.sh",
         "dispatch-browser-latest-blobs.sh",
         "dispatch-browser-merge-reports.sh",
+        "dispatch-browser-place-artifact.sh",
         "dispatch-browser-postgres.sh",
         "dispatch-browser-reading-flake-rate.sh",
         "dispatch-browser-reading-leg-exits.sh",

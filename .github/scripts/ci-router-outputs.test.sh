@@ -683,6 +683,25 @@ broken=$(copy_with "$work/bazel-step-no-scope" ci.yaml \
         if: \${{ steps.plan.outputs.query == 'true' }}")
 check "a query step without the scope terms runs on a scheduled run the plan said to query" \
   "$(is "$(step_runs "$broken" "$query_step" --event schedule --step-outputs plan="$work/plan-query.out")" runs)"
+# The selection capture reads what the query and the answer left in RUNNER_TEMP
+# (bazel/bazel-select.sh report-selection), which ci_router_outputs.py models as it models them, so
+# its own `if:` decides here: it runs only after a query that ran and an answer that did not fail
+# open, and the report runs only once the capture wrote one.
+selection_step="Capture the complete target-selection observation"
+check "$selection_step: runs on a merge group the plan queries" \
+  "$(is "$(step_runs "$ci" "$selection_step" --event merge_group --step-outputs plan="$work/plan-query.out")" runs)"
+check "$selection_step: skipped on a scheduled run" \
+  "$(is "$(step_runs "$ci" "$selection_step" --event schedule --step-outputs plan="$work/plan-query.out")" skipped)"
+check "$selection_step: skipped where the plan does not query" \
+  "$(is "$(step_runs "$ci" "$selection_step" --event merge_group)" skipped)"
+check "$selection_step: skipped where the selector failed open" \
+  "$(is "$(step_runs "$ci" "$selection_step" --event merge_group --step-outputs plan="$work/plan-query.out" --verdict selector_failed=true)" skipped)"
+printf 'selection_report=%s\n' /home/runner/work/_temp/bazel-select/selection.json > "$work/selection.out"
+report_step="Report this run's explicit target selection"
+check "$report_step: runs once the capture wrote its report" \
+  "$(is "$(step_runs "$ci" "$report_step" --event merge_group --step-outputs plan="$work/plan-query.out" --step-outputs selection="$work/selection.out")" runs)"
+check "$report_step: skipped where the capture wrote none" \
+  "$(is "$(step_runs "$ci" "$report_step" --event merge_group --step-outputs plan="$work/plan-query.out")" skipped)"
 
 echo "case: the answer step is told how each step it reads ended"
 got=$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --step-outputs plan="$work/plan-query.out" \
@@ -810,8 +829,8 @@ check "  one that names none hands it nothing, so the script takes the merge bas
 check "  a pull request hands it nothing, so the script takes the merge commit's first parent" \
   "$(is "$(base_env_of "$ci" --event pull_request)" "MIGRATION_BASE=")"
 broken=$(copy_with "$work/base-no-migration-base" ci.yaml \
-  $'        env:\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n        run: |\n          sha=$(.github/scripts/edited-migrations-base.sh)' \
-  $'        run: |\n          sha=$(.github/scripts/edited-migrations-base.sh)')
+  $'          MIGRATION_BASE: ${{ inputs.migration-base }}\n          BAZEL_COMPARISON_FILE:' \
+  $'          BAZEL_COMPARISON_FILE:')
 check "a base step that passes no MIGRATION_BASE fails it: the named commit never reaches the script" \
   "$(is "$(base_env_of "$broken" --event workflow_dispatch --ref refs/heads/feature --input migration-base="$named_base")" "MIGRATION_BASE=<unset>")"
 
@@ -987,6 +1006,7 @@ base_step=$(cat <<YAML
         timeout-minutes: 3
         env:
           MIGRATION_BASE: \${{ inputs.migration-base }}
+          BAZEL_COMPARISON_FILE: \${{ runner.temp }}/bazel-select/comparison.json
         run: |
           sha=\$(.github/scripts/edited-migrations-base.sh)
           echo "sha=\$sha" >> "\$GITHUB_OUTPUT"
@@ -1028,11 +1048,13 @@ from ci_router_outputs import Evaluator, Refused, evaluated_env, interpolate
 
 evaluator = Evaluator({
     "runner": {"temp": "/runner/temp"},
-    "inputs": {"job": "daemon-go", "unit": "legs", "leg": "2"},
+    "inputs": {"job": "daemon-go", "unit": "legs", "leg": "2", "command": "test", "flags": "--config=ci"},
 })
 action = yaml.safe_load(Path(sys.argv[2]).read_text())
+# The step that keeps each target's evidence and converts its Go test events
+# (.github/scripts/bazel-target-capture.sh).
 step = next(step for step in action["runs"]["steps"]
-            if step.get("name") == "Keep each Go test target's test2json events")
+            if step.get("name") == "Keep each target's test.xml, test.log and outputs beside the BEP file")
 values = {
     "env": evaluated_env(step, evaluator),
     "adjacent": interpolate("${{ false }}${{ 0 }}${{ null }}", evaluator),
@@ -1058,8 +1080,8 @@ for name, result in values.items():
     print(name + "=" + json.dumps(result, separators=(",", ":"), sort_keys=True))
 PY
 )
-check "the real Go-event step receives its complete OUT, UNIT and LEG" \
-  "$(is "$(value "$interpolated" env)" '{"LEG":"2","OUT":"/runner/temp/bazel-test/daemon-go-legs-2","UNIT":"legs"}')"
+check "the real capture step, which converts the Go test events, receives its complete OUT, COMMAND and FLAGS" \
+  "$(is "$(value "$interpolated" env)" '{"COMMAND":"test","FLAGS":"--config=ci","OUT":"/runner/temp/bazel-test/daemon-go-legs-2"}')"
 check "adjacent expressions use GitHub's boolean, number and null text" "$(is "$(value "$interpolated" adjacent)" '"false0"')"
 check "mixed text preserves quoted closing delimiters and doubled quotes" "$(is "$(value "$interpolated" mixed)" "\"before-a}}'b-true-after\"")"
 check "literal closing braces stay literal" "$(is "$(value "$interpolated" literal)" '"literal }} text"')"

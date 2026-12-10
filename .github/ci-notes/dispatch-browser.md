@@ -335,7 +335,8 @@ the thirteen reads took 0–3 seconds each. That run does not measure the rate o
 If the first read fails, the job has two minutes to read the same caller's artifact from the
 same run with `.github/scripts/dispatch-browser-fetch-artifact.sh`. The first attempt writes
 outside the served directory: a process that outlives its timeout cannot alter the fallback's
-files. The job moves only the successful attempt's directory into `web/dist`. Its budget
+files. The job moves only the successful attempt's directory into `web/dist`, through
+.github/scripts/dispatch-browser-place-artifact.sh. Its budget
 allows one second for the move, using the shard census's binary placement as a reference.
 No fallback rebuilds the dashboard. If neither read completes, the job fails before the tests.
 
@@ -672,6 +673,8 @@ size and digest from it.
 The census the job's budget is read from counts this step, at its maximum of 1 s (the
 shard job's measured steps above); it copies the five binaries on the runner's disk (141 ms
 for the 106 MB artifact of the unstripped build on a pod, measured when the artifact held four).
+The copy is the binaries arm of .github/scripts/dispatch-browser-place-artifact.sh, given the
+first read's outcome; the dashboard steps run its dashboard arm.
 
 ## Shard executable bits
 

@@ -93,7 +93,7 @@ A missing or empty field of `config` fails the step with an error that names the
 - `outcomes`: one line for each check, `<check id>=<step outcome>`, in place of `report`.
   Success gives pass, failure gives fail, and any other outcome gives `could_not_run`.
 
-- `bazel-results`: one captured invocation directory with `bep.json`, `test-results.jsonl`, declared-flag metadata `configs.json` and referenced test logs.
+- `bazel-results`: one captured invocation directory with the build-event file `bep.json`, the per-result record `test-results.jsonl`, declared-flag metadata `configs.json` and referenced test logs.
   Go results also need `go-cases.jsonl` and the associated streams in `cases/`.
   The association retains the complete Bazel result identity.
   Each case stream has a bounded SHA-256 basename derived from that identity and the invocation, not a truncated label or configuration ID.
