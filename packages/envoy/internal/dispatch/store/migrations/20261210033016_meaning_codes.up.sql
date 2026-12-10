@@ -47,23 +47,39 @@
 -- session's document), has no owner and no code. No route moves an item between projects or
 -- issues, and no write changes an author, so the facts a row is written with stay true.
 --
--- The triggers. On the current set's source:
+-- The triggers. On the current set's source, each once a statement, over the statement's
+-- transition tables:
 --
---   meaning_codes_a_insert   after insert of a window row with a vector
---   meaning_codes_b_vector   after update of embedding, model, kind, id or embedded_at
---   meaning_codes_c_covers   after update of covers that changes them, on a row with a vector
---   meaning_codes_d_delete   after delete of a window row
+--   meaning_codes_a_insert   after insert: writes the inserted window rows with a vector
+--   meaning_codes_b_update   after update: forgets the keys that left, writes the rows whose
+--                            vector, model or embedded_at changed or that came under a new key,
+--                            and moves changed covers alone, writing the whole row of a window
+--                            that has none yet, so one whose covers change before the fill
+--                            reaches it is coded at once
+--   meaning_codes_d_delete   after delete: forgets the deleted window rows' keys
 --   meaning_codes_e_truncate after truncate
 --
--- meaning_codes_sync forgets the old key on a delete or a changed (kind, id), and writes the new
--- row: a code and a half-precision row where the row holds a vector, a model, an embedded_at and an
--- owner, each upsert guarded by `is distinct from`, and the key forgotten otherwise. A set of
--- embedding_set_rows forgets the old key only where the old row was its own (old.set_id), so a row
--- moved into it from another set under another key takes no code of the row at that key.
--- meaning_codes_covers moves the covers alone, and writes the whole row where the window has none
--- yet, so a window whose covers change before the fill reaches it is coded at once. The queue's
--- claims and retries (next_attempt_at, attempt_count, dead) fire none of them. Each runs inside the
--- writing transaction, after its source row is locked, whichever build wrote it.
+-- meaning_codes_write(kinds, ids) writes a batch of keys in one statement: a code and a
+-- half-precision row for each whose row holds a vector, a model, an embedded_at and an owner, each
+-- upsert guarded by `is distinct from`, and the key forgotten otherwise; meaning_codes_forget(kinds,
+-- ids) deletes a batch's codes and half-precision rows. Once a statement rather than once a row,
+-- because the work for a batch is one statement's where a row trigger ran three for each row: in a
+-- commit of 3,000 vectors through embedqueue's commitEmbeddings the row triggers' functions took
+-- 1.06 to 1.31 s and these 0.51 to 0.59 s, measured side by side on one database (INFRA-8556's
+-- review of c49b480eedf7). The rows old and new are matched by `except`, a hashed or sorted set
+-- operation, never by a join: a transition table has no statistics, and a join of two read as one
+-- row each was planned as a nested loop that took 5.8 s for 3,000 rows.
+--
+-- A vector changed is told from one kept without reading either: an update that does not set the
+-- vector keeps its TOAST pointer, so pg_column_toast_chunk_id (PostgreSQL 17, which
+-- 20261210033015 requires) answers the same chunk, and an update that sets it stores a new one; a
+-- vector small enough to stay in the row (a set of few dimensions) is compared by value. So the
+-- queue's claims and retries (next_attempt_at, attempt_count, dead) write no code, and a vector
+-- written again is written again, a no-op under the `is distinct from` guards. A set of
+-- embedding_set_rows reads only its own rows of each transition table (set_id), so a row moved
+-- into it from another set under another key takes no code of the row at that key. Each trigger
+-- runs inside the writing transaction, after the statement has locked its source rows, whichever
+-- build wrote them.
 --
 -- meaning_owner_removed, after delete of a doc artifact, deletes that document's windows from the
 -- sources of every set, so every build's removal of a document takes its codes with it: the
@@ -141,11 +157,14 @@ declare
   v_document text := 'meaning_codes_document' || p_suffix;
   v_halfvecs text := 'meaning_halfvecs' || p_suffix;
   v_prefix text := 'meaning_codes' || p_suffix;
+  v_source text;
   v_model text;
-  v_new_set text := '';
-  v_old_set text := '';
-  v_moved text := '';
-  v_columns text;
+  v_kept text;
+  v_in_e text := '';
+  v_in_n text := '';
+  v_in_o text := '';
+  v_model_n text := 'null::text';
+  v_model_o text := 'null::text';
   v_table text;
   v_any boolean;
 begin
@@ -156,17 +175,21 @@ begin
     if p_suffix <> '' or p_identity is not null or p_dimension <> 1536 then
       raise exception 'meaning_codes_create_set: the embeddings store holds the current set alone, with the empty suffix, no identity and 1536 dimensions';
     end if;
-    v_model := 'new.model';
-    v_columns := 'embedding, model, kind, id, embedded_at';
+    v_source := 'embeddings';
+    v_model := 'e.model';
+    v_kept := 'e.embedding is not null and e.model is not null and e.embedded_at is not null';
+    v_model_n := 'n.model';
+    v_model_o := 'o.model';
   elsif p_store = 'embedding_set_rows' then
     if p_set_id is null or p_suffix <> '_s' || p_set_id or p_identity is null or p_identity = '' then
       raise exception 'meaning_codes_create_set: a set of embedding_set_rows has an id, the suffix _s and that id, and an identity';
     end if;
-    v_model := pg_catalog.quote_literal(p_identity);
-    v_columns := 'embedding, kind, id, embedded_at, set_id';
-    v_new_set := pg_catalog.format('new.set_id = %s and ', p_set_id);
-    v_old_set := pg_catalog.format('old.set_id = %s and ', p_set_id);
-    v_moved := ' or old.set_id is distinct from new.set_id';
+    v_source := 'embedding_set_rows';
+    v_model := pg_catalog.quote_literal(p_identity) || '::text';
+    v_kept := 'e.embedding is not null and e.embedded_at is not null';
+    v_in_e := pg_catalog.format('e.set_id = %s and ', p_set_id);
+    v_in_n := pg_catalog.format('n.set_id = %s and ', p_set_id);
+    v_in_o := pg_catalog.format('o.set_id = %s and ', p_set_id);
   else
     raise exception 'meaning_codes_create_set: % is no vector store (embeddings or embedding_set_rows)', pg_catalog.quote_literal(p_store);
   end if;
@@ -200,92 +223,138 @@ begin
   primary key (kind, id)
 )$f$, v_halfvecs, p_dimension);
 
-  execute pg_catalog.format($f$create function public.%I(p_kind text, p_id text) returns void
-language plpgsql as $body$
-begin
-  if p_kind = 'comment_block' then
-    delete from public.%I where id = p_id;
-  elsif p_kind = 'document_block' then
-    delete from public.%I where id = p_id;
-  end if;
-  delete from public.%I where kind = p_kind and id = p_id;
-end;
+  execute pg_catalog.format($f$create function public.%I(p_kinds text[], p_ids text[]) returns void
+language sql as $body$
+  with keys as (select distinct k.kind, k.id from unnest(p_kinds, p_ids) as k (kind, id)),
+  comments as (delete from public.%I c using keys k where k.kind = 'comment_block' and c.id = k.id),
+  documents as (delete from public.%I c using keys k where k.kind = 'document_block' and c.id = k.id)
+  delete from public.%I h using keys k where h.kind = k.kind and h.id = k.id;
 $body$$f$, v_prefix || '_forget', v_comment, v_document, v_halfvecs);
 
-  execute pg_catalog.format($f$create function public.%I(p_kind text, p_id text, p_model text, p_embedded_at timestamptz,
-  p_embedding public.vector, p_covers text[]) returns void
-language plpgsql as $body$
-declare
-  v_owner record;
-begin
-  if p_embedding is null or p_model is null or p_embedded_at is null then
-    perform public.%I(p_kind, p_id);
-    return;
-  end if;
-  select o.owner_id, o.issue_key, o.project_key, o.author_id into v_owner
-    from public.meaning_code_owner(p_kind, p_id) o;
-  if not found then
-    perform public.%I(p_kind, p_id);
-    return;
-  end if;
-  if p_kind = 'comment_block' then
+  execute pg_catalog.format($f$create function public.%I(p_kinds text[], p_ids text[]) returns void
+language sql as $body$
+  with keys as (
+    select distinct k.kind, k.id from unnest(p_kinds, p_ids) as k (kind, id)
+     where k.kind in ('comment_block', 'document_block')
+  ), owned as materialized (
+    select e.kind, e.id, %s as model, e.embedded_at, e.covers, e.embedding,
+           o.owner_id, o.issue_key, o.project_key, o.author_id
+      from keys k
+      join public.%I e on %se.kind = k.kind and e.id = k.id
+      cross join lateral public.meaning_code_owner(e.kind, e.id) o
+     where %s
+  ), unowned as materialized (
+    select k.kind, k.id from keys k where not exists (select 1 from owned w where w.kind = k.kind and w.id = k.id)
+  ), forget_comments as (
+    delete from public.%I c using unowned u where u.kind = 'comment_block' and c.id = u.id
+  ), forget_documents as (
+    delete from public.%I c using unowned u where u.kind = 'document_block' and c.id = u.id
+  ), forget_halves as (
+    delete from public.%I h using unowned u where h.kind = u.kind and h.id = u.id
+  ), code_comments as (
     insert into public.%I as c (id, owner_id, issue_key, project_key, author_id, model, embedded_at, bits)
-    values (p_id, v_owner.owner_id, v_owner.issue_key, v_owner.project_key, v_owner.author_id, p_model, p_embedded_at,
-            public.binary_quantize(p_embedding)::bit(%s))
+    select id, owner_id, issue_key, project_key, author_id, model, embedded_at, public.binary_quantize(embedding)::bit(%s)
+      from owned where kind = 'comment_block'
     on conflict (id) do update
       set owner_id = excluded.owner_id, issue_key = excluded.issue_key, project_key = excluded.project_key,
           author_id = excluded.author_id, model = excluded.model, embedded_at = excluded.embedded_at, bits = excluded.bits
       where (c.owner_id, c.issue_key, c.project_key, c.author_id, c.model, c.embedded_at, c.bits)
             is distinct from (excluded.owner_id, excluded.issue_key, excluded.project_key, excluded.author_id,
-                              excluded.model, excluded.embedded_at, excluded.bits);
-  else
+                              excluded.model, excluded.embedded_at, excluded.bits)
+  ), code_documents as (
     insert into public.%I as c (id, owner_id, issue_key, project_key, author_id, model, embedded_at, bits)
-    values (p_id, v_owner.owner_id, v_owner.issue_key, v_owner.project_key, v_owner.author_id, p_model, p_embedded_at,
-            public.binary_quantize(p_embedding)::bit(%s))
+    select id, owner_id, issue_key, project_key, author_id, model, embedded_at, public.binary_quantize(embedding)::bit(%s)
+      from owned where kind = 'document_block'
     on conflict (id) do update
       set owner_id = excluded.owner_id, issue_key = excluded.issue_key, project_key = excluded.project_key,
           author_id = excluded.author_id, model = excluded.model, embedded_at = excluded.embedded_at, bits = excluded.bits
       where (c.owner_id, c.issue_key, c.project_key, c.author_id, c.model, c.embedded_at, c.bits)
             is distinct from (excluded.owner_id, excluded.issue_key, excluded.project_key, excluded.author_id,
-                              excluded.model, excluded.embedded_at, excluded.bits);
-  end if;
+                              excluded.model, excluded.embedded_at, excluded.bits)
+  )
   insert into public.%I as h (kind, id, embedding, covers)
-  values (p_kind, p_id, p_embedding::public.halfvec(%s), p_covers)
+  select kind, id, embedding::public.halfvec(%s), covers from owned
   on conflict (kind, id) do update
     set embedding = excluded.embedding, covers = excluded.covers
     where (h.embedding, h.covers) is distinct from (excluded.embedding, excluded.covers);
-end;
-$body$$f$, v_prefix || '_write', v_prefix || '_forget', v_prefix || '_forget',
+$body$$f$, v_prefix || '_write', v_model, v_source, v_in_e, v_kept, v_comment, v_document, v_halfvecs,
      v_comment, p_dimension, v_document, p_dimension, v_halfvecs, p_dimension);
 
   execute pg_catalog.format($f$create function public.%I() returns trigger
 language plpgsql as $body$
+declare
+  v_kinds text[];
+  v_ids text[];
 begin
-  if tg_op = 'DELETE' or (tg_op = 'UPDATE' and %s((old.kind, old.id) is distinct from (new.kind, new.id)%s)) then
-    perform public.%I(old.kind, old.id);
-  end if;
-  if tg_op <> 'DELETE' and %snew.kind in ('comment_block', 'document_block') then
-    perform public.%I(new.kind, new.id, %s, new.embedded_at, new.embedding, new.covers);
+  select array_agg(n.kind), array_agg(n.id) into v_kinds, v_ids
+    from new_rows n
+   where %sn.kind in ('comment_block', 'document_block') and n.embedding is not null;
+  if v_kinds is not null then
+    perform public.%I(v_kinds, v_ids);
   end if;
   return null;
 end;
-$body$$f$, v_prefix || '_sync', v_old_set, v_moved, v_prefix || '_forget', v_new_set, v_prefix || '_write', v_model);
+$body$$f$, v_prefix || '_inserted', v_in_n, v_prefix || '_write');
 
   execute pg_catalog.format($f$create function public.%I() returns trigger
 language plpgsql as $body$
+declare
+  v_kinds text[];
+  v_ids text[];
 begin
-  update public.%I h set covers = new.covers
-   where h.kind = new.kind and h.id = new.id and h.covers is distinct from new.covers;
-  if found then
-    return null;
+  select array_agg(g.kind), array_agg(g.id) into v_kinds, v_ids
+    from (select o.kind, o.id from old_rows o where %so.kind in ('comment_block', 'document_block')
+          except
+          select n.kind, n.id from new_rows n where %sn.kind in ('comment_block', 'document_block')) g;
+  if v_kinds is not null then
+    perform public.%I(v_kinds, v_ids);
   end if;
-  perform 1 from public.%I h where h.kind = new.kind and h.id = new.id;
-  if not found then
-    perform public.%I(new.kind, new.id, %s, new.embedded_at, new.embedding, new.covers);
+  select array_agg(c.kind), array_agg(c.id) into v_kinds, v_ids
+    from (select n.kind, n.id, %s, n.embedded_at, pg_catalog.pg_column_toast_chunk_id(n.embedding),
+                 case when pg_catalog.pg_column_toast_chunk_id(n.embedding) is null then n.embedding::text end
+            from new_rows n where %sn.kind in ('comment_block', 'document_block')
+          except
+          select o.kind, o.id, %s, o.embedded_at, pg_catalog.pg_column_toast_chunk_id(o.embedding),
+                 case when pg_catalog.pg_column_toast_chunk_id(o.embedding) is null then o.embedding::text end
+            from old_rows o where %so.kind in ('comment_block', 'document_block')) c;
+  if v_kinds is not null then
+    perform public.%I(v_kinds, v_ids);
+  end if;
+  update public.%I h set covers = c.covers
+    from (select n.kind, n.id, n.covers from new_rows n
+           where %sn.kind in ('comment_block', 'document_block') and n.embedding is not null
+          except
+          select o.kind, o.id, o.covers from old_rows o where %so.kind in ('comment_block', 'document_block')) c
+   where h.kind = c.kind and h.id = c.id and h.covers is distinct from c.covers;
+  select array_agg(c.kind), array_agg(c.id) into v_kinds, v_ids
+    from (select n.kind, n.id, n.covers from new_rows n
+           where %sn.kind in ('comment_block', 'document_block') and n.embedding is not null
+          except
+          select o.kind, o.id, o.covers from old_rows o where %so.kind in ('comment_block', 'document_block')) c
+   where not exists (select 1 from public.%I h where h.kind = c.kind and h.id = c.id);
+  if v_kinds is not null then
+    perform public.%I(v_kinds, v_ids);
   end if;
   return null;
 end;
-$body$$f$, v_prefix || '_covers', v_halfvecs, v_halfvecs, v_prefix || '_write', v_model);
+$body$$f$, v_prefix || '_updated', v_in_o, v_in_n, v_prefix || '_forget', v_model_n, v_in_n, v_model_o, v_in_o,
+     v_prefix || '_write', v_halfvecs, v_in_n, v_in_o, v_in_n, v_in_o, v_halfvecs, v_prefix || '_write');
+
+  execute pg_catalog.format($f$create function public.%I() returns trigger
+language plpgsql as $body$
+declare
+  v_kinds text[];
+  v_ids text[];
+begin
+  select array_agg(o.kind), array_agg(o.id) into v_kinds, v_ids
+    from old_rows o
+   where %so.kind in ('comment_block', 'document_block');
+  if v_kinds is not null then
+    perform public.%I(v_kinds, v_ids);
+  end if;
+  return null;
+end;
+$body$$f$, v_prefix || '_deleted', v_in_o, v_prefix || '_forget');
 
   execute pg_catalog.format($f$create function public.%I() returns trigger
 language plpgsql as $body$
@@ -295,23 +364,20 @@ begin
 end;
 $body$$f$, v_prefix || '_truncated', v_comment, v_document, v_halfvecs);
 
-  execute pg_catalog.format($f$create trigger %I after insert on public.%I for each row
-  when (%snew.kind in ('comment_block', 'document_block') and new.embedding is not null)
-  execute function public.%I()$f$, v_prefix || '_a_insert', p_store, v_new_set, v_prefix || '_sync');
-  execute pg_catalog.format($f$create trigger %I after update of %s on public.%I for each row
-  when ((%sold.kind in ('comment_block', 'document_block')) or (%snew.kind in ('comment_block', 'document_block')))
-  execute function public.%I()$f$, v_prefix || '_b_vector', v_columns, p_store, v_old_set, v_new_set, v_prefix || '_sync');
-  execute pg_catalog.format($f$create trigger %I after update of covers on public.%I for each row
-  when (%snew.kind in ('comment_block', 'document_block') and new.embedding is not null and old.covers is distinct from new.covers)
-  execute function public.%I()$f$, v_prefix || '_c_covers', p_store, v_new_set, v_prefix || '_covers');
-  execute pg_catalog.format($f$create trigger %I after delete on public.%I for each row
-  when (%sold.kind in ('comment_block', 'document_block'))
-  execute function public.%I()$f$, v_prefix || '_d_delete', p_store, v_old_set, v_prefix || '_sync');
+  execute pg_catalog.format($f$create trigger %I after insert on public.%I
+  referencing new table as new_rows for each statement execute function public.%I()$f$,
+    v_prefix || '_a_insert', p_store, v_prefix || '_inserted');
+  execute pg_catalog.format($f$create trigger %I after update on public.%I
+  referencing old table as old_rows new table as new_rows for each statement execute function public.%I()$f$,
+    v_prefix || '_b_update', p_store, v_prefix || '_updated');
+  execute pg_catalog.format($f$create trigger %I after delete on public.%I
+  referencing old table as old_rows for each statement execute function public.%I()$f$,
+    v_prefix || '_d_delete', p_store, v_prefix || '_deleted');
   execute pg_catalog.format($f$create trigger %I after truncate on public.%I
   for each statement execute function public.%I()$f$, v_prefix || '_e_truncate', p_store, v_prefix || '_truncated');
 
   execute pg_catalog.format('select exists (select 1 from public.%I e where %se.kind in (''comment_block'', ''document_block'') and e.embedding is not null)',
-    p_store, replace(v_new_set, 'new.', 'e.')) into v_any;
+    p_store, v_in_e) into v_any;
   insert into public.meaning_codes_sets (suffix, set_id, store, identity, dimension, phase, paused, requires_backup)
   values (p_suffix, p_set_id, p_store, p_identity, p_dimension, case when v_any then 'fill' else 'done' end,
           p_store = 'embeddings' and v_any, p_store = 'embeddings' and v_any);
@@ -333,14 +399,14 @@ begin
     raise exception 'meaning_codes_drop_set: % is no set suffix (the current set''s is empty, another set''s is _s and its id)', pg_catalog.quote_literal(p_suffix);
   end if;
   if pg_catalog.to_regclass('public.' || v_store) is not null then
-    foreach v_trigger in array array['_a_insert', '_b_vector', '_c_covers', '_d_delete', '_e_truncate'] loop
+    foreach v_trigger in array array['_a_insert', '_b_update', '_d_delete', '_e_truncate'] loop
       execute pg_catalog.format('drop trigger if exists %I on public.%I', v_prefix || v_trigger, v_store);
     end loop;
   end if;
-  execute pg_catalog.format('drop function if exists public.%I(), public.%I(), public.%I()',
-    v_prefix || '_sync', v_prefix || '_covers', v_prefix || '_truncated');
-  execute pg_catalog.format('drop function if exists public.%I(text, text, text, timestamptz, public.vector, text[])', v_prefix || '_write');
-  execute pg_catalog.format('drop function if exists public.%I(text, text)', v_prefix || '_forget');
+  execute pg_catalog.format('drop function if exists public.%I(), public.%I(), public.%I(), public.%I()',
+    v_prefix || '_inserted', v_prefix || '_updated', v_prefix || '_deleted', v_prefix || '_truncated');
+  execute pg_catalog.format('drop function if exists public.%I(text[], text[]), public.%I(text[], text[])',
+    v_prefix || '_write', v_prefix || '_forget');
   execute pg_catalog.format('drop table if exists public.%I, public.%I, public.%I',
     'meaning_codes_comment' || p_suffix, 'meaning_codes_document' || p_suffix, 'meaning_halfvecs' || p_suffix);
   delete from public.meaning_codes_sets where suffix = p_suffix;
@@ -391,87 +457,132 @@ create table public.meaning_halfvecs (
   primary key (kind, id)
 );
 
-create function public.meaning_codes_forget(p_kind text, p_id text) returns void
-language plpgsql as $body$
-begin
-  if p_kind = 'comment_block' then
-    delete from public.meaning_codes_comment where id = p_id;
-  elsif p_kind = 'document_block' then
-    delete from public.meaning_codes_document where id = p_id;
-  end if;
-  delete from public.meaning_halfvecs where kind = p_kind and id = p_id;
-end;
+create function public.meaning_codes_forget(p_kinds text[], p_ids text[]) returns void
+language sql as $body$
+  with keys as (select distinct k.kind, k.id from unnest(p_kinds, p_ids) as k (kind, id)),
+  comments as (delete from public.meaning_codes_comment c using keys k where k.kind = 'comment_block' and c.id = k.id),
+  documents as (delete from public.meaning_codes_document c using keys k where k.kind = 'document_block' and c.id = k.id)
+  delete from public.meaning_halfvecs h using keys k where h.kind = k.kind and h.id = k.id;
 $body$;
 
-create function public.meaning_codes_write(p_kind text, p_id text, p_model text, p_embedded_at timestamptz,
-  p_embedding public.vector, p_covers text[]) returns void
-language plpgsql as $body$
-declare
-  v_owner record;
-begin
-  if p_embedding is null or p_model is null or p_embedded_at is null then
-    perform public.meaning_codes_forget(p_kind, p_id);
-    return;
-  end if;
-  select o.owner_id, o.issue_key, o.project_key, o.author_id into v_owner
-    from public.meaning_code_owner(p_kind, p_id) o;
-  if not found then
-    perform public.meaning_codes_forget(p_kind, p_id);
-    return;
-  end if;
-  if p_kind = 'comment_block' then
+create function public.meaning_codes_write(p_kinds text[], p_ids text[]) returns void
+language sql as $body$
+  with keys as (
+    select distinct k.kind, k.id from unnest(p_kinds, p_ids) as k (kind, id)
+     where k.kind in ('comment_block', 'document_block')
+  ), owned as materialized (
+    select e.kind, e.id, e.model as model, e.embedded_at, e.covers, e.embedding,
+           o.owner_id, o.issue_key, o.project_key, o.author_id
+      from keys k
+      join public.embeddings e on e.kind = k.kind and e.id = k.id
+      cross join lateral public.meaning_code_owner(e.kind, e.id) o
+     where e.embedding is not null and e.model is not null and e.embedded_at is not null
+  ), unowned as materialized (
+    select k.kind, k.id from keys k where not exists (select 1 from owned w where w.kind = k.kind and w.id = k.id)
+  ), forget_comments as (
+    delete from public.meaning_codes_comment c using unowned u where u.kind = 'comment_block' and c.id = u.id
+  ), forget_documents as (
+    delete from public.meaning_codes_document c using unowned u where u.kind = 'document_block' and c.id = u.id
+  ), forget_halves as (
+    delete from public.meaning_halfvecs h using unowned u where h.kind = u.kind and h.id = u.id
+  ), code_comments as (
     insert into public.meaning_codes_comment as c (id, owner_id, issue_key, project_key, author_id, model, embedded_at, bits)
-    values (p_id, v_owner.owner_id, v_owner.issue_key, v_owner.project_key, v_owner.author_id, p_model, p_embedded_at,
-            public.binary_quantize(p_embedding)::bit(1536))
+    select id, owner_id, issue_key, project_key, author_id, model, embedded_at, public.binary_quantize(embedding)::bit(1536)
+      from owned where kind = 'comment_block'
     on conflict (id) do update
       set owner_id = excluded.owner_id, issue_key = excluded.issue_key, project_key = excluded.project_key,
           author_id = excluded.author_id, model = excluded.model, embedded_at = excluded.embedded_at, bits = excluded.bits
       where (c.owner_id, c.issue_key, c.project_key, c.author_id, c.model, c.embedded_at, c.bits)
             is distinct from (excluded.owner_id, excluded.issue_key, excluded.project_key, excluded.author_id,
-                              excluded.model, excluded.embedded_at, excluded.bits);
-  else
+                              excluded.model, excluded.embedded_at, excluded.bits)
+  ), code_documents as (
     insert into public.meaning_codes_document as c (id, owner_id, issue_key, project_key, author_id, model, embedded_at, bits)
-    values (p_id, v_owner.owner_id, v_owner.issue_key, v_owner.project_key, v_owner.author_id, p_model, p_embedded_at,
-            public.binary_quantize(p_embedding)::bit(1536))
+    select id, owner_id, issue_key, project_key, author_id, model, embedded_at, public.binary_quantize(embedding)::bit(1536)
+      from owned where kind = 'document_block'
     on conflict (id) do update
       set owner_id = excluded.owner_id, issue_key = excluded.issue_key, project_key = excluded.project_key,
           author_id = excluded.author_id, model = excluded.model, embedded_at = excluded.embedded_at, bits = excluded.bits
       where (c.owner_id, c.issue_key, c.project_key, c.author_id, c.model, c.embedded_at, c.bits)
             is distinct from (excluded.owner_id, excluded.issue_key, excluded.project_key, excluded.author_id,
-                              excluded.model, excluded.embedded_at, excluded.bits);
-  end if;
+                              excluded.model, excluded.embedded_at, excluded.bits)
+  )
   insert into public.meaning_halfvecs as h (kind, id, embedding, covers)
-  values (p_kind, p_id, p_embedding::public.halfvec(1536), p_covers)
+  select kind, id, embedding::public.halfvec(1536), covers from owned
   on conflict (kind, id) do update
     set embedding = excluded.embedding, covers = excluded.covers
     where (h.embedding, h.covers) is distinct from (excluded.embedding, excluded.covers);
-end;
 $body$;
 
-create function public.meaning_codes_sync() returns trigger
+create function public.meaning_codes_inserted() returns trigger
 language plpgsql as $body$
+declare
+  v_kinds text[];
+  v_ids text[];
 begin
-  if tg_op = 'DELETE' or (tg_op = 'UPDATE' and ((old.kind, old.id) is distinct from (new.kind, new.id))) then
-    perform public.meaning_codes_forget(old.kind, old.id);
-  end if;
-  if tg_op <> 'DELETE' and new.kind in ('comment_block', 'document_block') then
-    perform public.meaning_codes_write(new.kind, new.id, new.model, new.embedded_at, new.embedding, new.covers);
+  select array_agg(n.kind), array_agg(n.id) into v_kinds, v_ids
+    from new_rows n
+   where n.kind in ('comment_block', 'document_block') and n.embedding is not null;
+  if v_kinds is not null then
+    perform public.meaning_codes_write(v_kinds, v_ids);
   end if;
   return null;
 end;
 $body$;
 
-create function public.meaning_codes_covers() returns trigger
+create function public.meaning_codes_updated() returns trigger
 language plpgsql as $body$
+declare
+  v_kinds text[];
+  v_ids text[];
 begin
-  update public.meaning_halfvecs h set covers = new.covers
-   where h.kind = new.kind and h.id = new.id and h.covers is distinct from new.covers;
-  if found then
-    return null;
+  select array_agg(g.kind), array_agg(g.id) into v_kinds, v_ids
+    from (select o.kind, o.id from old_rows o where o.kind in ('comment_block', 'document_block')
+          except
+          select n.kind, n.id from new_rows n where n.kind in ('comment_block', 'document_block')) g;
+  if v_kinds is not null then
+    perform public.meaning_codes_forget(v_kinds, v_ids);
   end if;
-  perform 1 from public.meaning_halfvecs h where h.kind = new.kind and h.id = new.id;
-  if not found then
-    perform public.meaning_codes_write(new.kind, new.id, new.model, new.embedded_at, new.embedding, new.covers);
+  select array_agg(c.kind), array_agg(c.id) into v_kinds, v_ids
+    from (select n.kind, n.id, n.model, n.embedded_at, pg_catalog.pg_column_toast_chunk_id(n.embedding),
+                 case when pg_catalog.pg_column_toast_chunk_id(n.embedding) is null then n.embedding::text end
+            from new_rows n where n.kind in ('comment_block', 'document_block')
+          except
+          select o.kind, o.id, o.model, o.embedded_at, pg_catalog.pg_column_toast_chunk_id(o.embedding),
+                 case when pg_catalog.pg_column_toast_chunk_id(o.embedding) is null then o.embedding::text end
+            from old_rows o where o.kind in ('comment_block', 'document_block')) c;
+  if v_kinds is not null then
+    perform public.meaning_codes_write(v_kinds, v_ids);
+  end if;
+  update public.meaning_halfvecs h set covers = c.covers
+    from (select n.kind, n.id, n.covers from new_rows n
+           where n.kind in ('comment_block', 'document_block') and n.embedding is not null
+          except
+          select o.kind, o.id, o.covers from old_rows o where o.kind in ('comment_block', 'document_block')) c
+   where h.kind = c.kind and h.id = c.id and h.covers is distinct from c.covers;
+  select array_agg(c.kind), array_agg(c.id) into v_kinds, v_ids
+    from (select n.kind, n.id, n.covers from new_rows n
+           where n.kind in ('comment_block', 'document_block') and n.embedding is not null
+          except
+          select o.kind, o.id, o.covers from old_rows o where o.kind in ('comment_block', 'document_block')) c
+   where not exists (select 1 from public.meaning_halfvecs h where h.kind = c.kind and h.id = c.id);
+  if v_kinds is not null then
+    perform public.meaning_codes_write(v_kinds, v_ids);
+  end if;
+  return null;
+end;
+$body$;
+
+create function public.meaning_codes_deleted() returns trigger
+language plpgsql as $body$
+declare
+  v_kinds text[];
+  v_ids text[];
+begin
+  select array_agg(o.kind), array_agg(o.id) into v_kinds, v_ids
+    from old_rows o
+   where o.kind in ('comment_block', 'document_block');
+  if v_kinds is not null then
+    perform public.meaning_codes_forget(v_kinds, v_ids);
   end if;
   return null;
 end;
@@ -571,17 +682,11 @@ $body$;
 create trigger meaning_owner_removed after delete on public.artifacts for each row
   when (old.kind = 'doc') execute function public.meaning_owner_removed();
 
-create trigger meaning_codes_a_insert after insert on public.embeddings for each row
-  when (new.kind in ('comment_block', 'document_block') and new.embedding is not null)
-  execute function public.meaning_codes_sync();
-create trigger meaning_codes_b_vector after update of embedding, model, kind, id, embedded_at on public.embeddings for each row
-  when ((old.kind in ('comment_block', 'document_block')) or (new.kind in ('comment_block', 'document_block')))
-  execute function public.meaning_codes_sync();
-create trigger meaning_codes_c_covers after update of covers on public.embeddings for each row
-  when (new.kind in ('comment_block', 'document_block') and new.embedding is not null and old.covers is distinct from new.covers)
-  execute function public.meaning_codes_covers();
-create trigger meaning_codes_d_delete after delete on public.embeddings for each row
-  when (old.kind in ('comment_block', 'document_block'))
-  execute function public.meaning_codes_sync();
+create trigger meaning_codes_a_insert after insert on public.embeddings
+  referencing new table as new_rows for each statement execute function public.meaning_codes_inserted();
+create trigger meaning_codes_b_update after update on public.embeddings
+  referencing old table as old_rows new table as new_rows for each statement execute function public.meaning_codes_updated();
+create trigger meaning_codes_d_delete after delete on public.embeddings
+  referencing old table as old_rows for each statement execute function public.meaning_codes_deleted();
 create trigger meaning_codes_e_truncate after truncate on public.embeddings
   for each statement execute function public.meaning_codes_truncated();

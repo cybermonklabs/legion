@@ -146,9 +146,9 @@ func execMeaning(t *testing.T, q interface {
 // its body, strictness, volatility, security, settings, cost and parallel safety) and trigger,
 // with whether the trigger is enabled, is the same.
 //
-// Negative controls: a function made STRICT - which leaves a window with no covers uncoded, as the
-// review of c49b480eedf7 showed - reads unlike the function's own, and so does a function body
-// changed by one word; seen failing so.
+// Negative controls: a function made STRICT - a property the review of c49b480eedf7 showed this
+// comparison blind to, where a strict row writer then left a window with no covers uncoded - reads
+// unlike the function's own, and so does a function body changed by one word; seen failing so.
 func TestTheCurrentSetIsWhatTheSetFunctionMakes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -178,7 +178,7 @@ func TestTheCurrentSetIsWhatTheSetFunctionMakes(t *testing.T) {
 	}
 
 	// The controls: a property that changes what the function does, and then one word of a body.
-	execMeaning(t, database.Pool, `alter function meaning_codes_write(text, text, text, timestamptz, public.vector, text[]) strict`)
+	execMeaning(t, database.Pool, `alter function meaning_codes_write(text[], text[]) strict`)
 	if changed := meaningCodeSetCatalog(t, database, ""); slices.Equal(made, changed) {
 		t.Error("a function made STRICT reads as the function's own, so this test's comparison proves nothing")
 	} else {
@@ -189,11 +189,11 @@ func TestTheCurrentSetIsWhatTheSetFunctionMakes(t *testing.T) {
 			}
 		}
 	}
-	execMeaning(t, database.Pool, `alter function meaning_codes_write(text, text, text, timestamptz, public.vector, text[]) called on null input`)
+	execMeaning(t, database.Pool, `alter function meaning_codes_write(text[], text[]) called on null input`)
 	if restored := meaningCodeSetCatalog(t, database, ""); !slices.Equal(made, restored) {
 		t.Fatalf("the function made STRICT and back reads unlike the function's own:\n%s", strings.Join(restored, "\n"))
 	}
-	execMeaning(t, database.Pool, strings.Replace(meaningCodesFunctionDef(t, database, "meaning_codes_covers"), "return null;", "return NULL;", 1))
+	execMeaning(t, database.Pool, strings.Replace(meaningCodesFunctionDef(t, database, "meaning_codes_updated"), "return null;", "return NULL;", 1))
 	if changed := meaningCodeSetCatalog(t, database, ""); slices.Equal(written, changed) {
 		t.Error("a function body changed by one word reads as the migration's, so this test's comparison proves nothing")
 	}
@@ -206,8 +206,8 @@ func meaningCodeSetCatalog(t *testing.T, database *Store, suffix string) []strin
 	t.Helper()
 	tables := []string{"meaning_codes_comment" + suffix, "meaning_codes_document" + suffix, "meaning_halfvecs" + suffix}
 	prefix := "meaning_codes" + suffix
-	functions := []string{prefix + "_forget", prefix + "_write", prefix + "_sync", prefix + "_covers", prefix + "_truncated"}
-	triggers := []string{prefix + "_a_insert", prefix + "_b_vector", prefix + "_c_covers", prefix + "_d_delete", prefix + "_e_truncate"}
+	functions := []string{prefix + "_forget", prefix + "_write", prefix + "_inserted", prefix + "_updated", prefix + "_deleted", prefix + "_truncated"}
+	triggers := []string{prefix + "_a_insert", prefix + "_b_update", prefix + "_d_delete", prefix + "_e_truncate"}
 	rows, err := database.Pool.Query(context.Background(), `
 		select 'column ' || c.relname || ' ' || a.attnum || ' ' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
 		       || ' not null ' || a.attnotnull || ' storage ' || a.attstorage::text
@@ -379,7 +379,7 @@ func fillMeaningCodesToDone(t *testing.T, database *Store, set MeaningCodeSet) [
 // half-precision row and leaves its key and its vector as they were, since its vector is the one
 // it had until the queue embeds the new text.
 //
-// Negative control: with meaning_codes_c_covers disabled, a covers change leaves the old covers,
+// Negative control: with meaning_codes_b_update disabled, a covers change leaves the old covers,
 // which the comparison with the source reports.
 func TestACoversChangeMovesOnlyTheCovers(t *testing.T) {
 	t.Parallel()
@@ -409,14 +409,16 @@ func TestACoversChangeMovesOnlyTheCovers(t *testing.T) {
 	requireMeaningCodesTrue(t, database, currentMeaningCodeSet, "after the covers change")
 
 	// The control.
-	execMeaning(t, database.Pool, `alter table embeddings disable trigger meaning_codes_c_covers`)
+	execMeaning(t, database.Pool, `alter table embeddings disable trigger meaning_codes_b_update`)
 	execMeaning(t, database.Pool, `select embeddings_enqueue_window('comment_block', $1, 'A remark, rewritten again', array['b3'])`, window)
 	differences, err := database.MeaningCodesDifferences(ctx, currentMeaningCodeSet)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(differences, []string{"comment_block " + window + ": differs in covers"}) {
-		t.Errorf("with c_covers disabled the comparison reports %v; want %s's covers alone", differences, window)
+		t.Errorf("with b_update disabled the comparison reports %v; want %s's covers alone", differences, window)
+	} else {
+		t.Logf("control: with b_update disabled the comparison reports %v", differences)
 	}
 }
 
@@ -577,10 +579,10 @@ func TestMeaningCodeOwnerProjectIsTheOwnersProject(t *testing.T) {
 }
 
 // T27a. A window whose covers change before the fill reaches it is coded at once: its
-// half-precision row is missing, so the covers trigger writes the whole row, code and vector with
+// half-precision row is missing, so the update trigger writes the whole row, code and vector with
 // the new covers, equal to its source, and the fill later writes nothing for it.
 //
-// Negative control: a covers function without the missing-row branch, put in place on this
+// Negative control: the update function without the missing-row branch, put in place on this
 // database alone, leaves no row for another uncoded window after the same change.
 func TestACoversChangeOnAnUncodedWindowWritesItsRow(t *testing.T) {
 	t.Parallel()
@@ -609,17 +611,18 @@ func TestACoversChangeOnAnUncodedWindowWritesItsRow(t *testing.T) {
 
 	// The control.
 	uncodeMeaningWindows(t, database)
-	execMeaning(t, database.Pool, `
-		create or replace function public.meaning_codes_covers() returns trigger language plpgsql as $$
-		begin
-		  update public.meaning_halfvecs h set covers = new.covers where h.kind = new.kind and h.id = new.id;
-		  return null;
-		end;
-		$$`)
+	updated := meaningCodesFunctionDef(t, database, "meaning_codes_updated")
+	const missingRow = "where not exists (select 1 from public.meaning_halfvecs h where h.kind = c.kind and h.id = c.id)"
+	if !strings.Contains(updated, missingRow) {
+		t.Fatal("meaning_codes_updated holds no missing-row branch for the control to take out")
+	}
+	execMeaning(t, database.Pool, strings.Replace(updated, missingRow, "where false", 1))
 	other := seeded.commentWindows[2]
 	execMeaning(t, database.Pool, `select embeddings_enqueue_window('comment_block', $1, 'Another remark, rewritten', array['b4'])`, other)
 	if rows := countMeaningRows(t, database, `select count(*) from meaning_halfvecs where kind = 'comment_block' and id = $1`, other); rows != 0 {
-		t.Errorf("a covers function without the missing-row branch wrote %d rows for %s; the control needs none", rows, other)
+		t.Errorf("an update function without the missing-row branch wrote %d rows for %s; the control needs none", rows, other)
+	} else {
+		t.Logf("control: the update function without the missing-row branch left %s with %d rows", other, rows)
 	}
 }
 

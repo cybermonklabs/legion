@@ -165,7 +165,7 @@ func writeDocumentWindows(t *testing.T, database *store.Store, document, markdow
 // no fold, fill or recount between: every write keeps them in its own transaction, through the
 // triggers.
 //
-// Negative control: with meaning_codes_b_vector disabled, the embed of a window leaves a
+// Negative control: with meaning_codes_b_update disabled, the embed of a window leaves a
 // difference the comparison reports.
 func TestMeaningCodesFollowEveryVectorWrite(t *testing.T) {
 	t.Parallel()
@@ -248,18 +248,18 @@ func TestMeaningCodesFollowEveryVectorWrite(t *testing.T) {
 
 	// The control.
 	enqueueWindow(t, database.Pool, "comment_block", "comment/"+fixture.comments[1], "b1", "A remark with words again", "b1")
-	mustExec(t, database.Pool, `alter table embeddings disable trigger meaning_codes_b_vector`)
+	mustExec(t, database.Pool, `alter table embeddings disable trigger meaning_codes_b_update`)
 	embedAllPending(t, database, other)
 	differences, err := database.MeaningCodesDifferences(ctx, currentCodes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(differences) != 1 || !strings.HasSuffix(differences[0], ": missing") {
-		t.Errorf("with meaning_codes_b_vector disabled the comparison reports %v; want the embedded window missing", differences)
+		t.Errorf("with meaning_codes_b_update disabled the comparison reports %v; want the embedded window missing", differences)
 	} else {
-		t.Logf("control: with meaning_codes_b_vector disabled the comparison reports %v", differences)
+		t.Logf("control: with meaning_codes_b_update disabled the comparison reports %v", differences)
 	}
-	mustExec(t, database.Pool, `alter table embeddings enable trigger meaning_codes_b_vector`)
+	mustExec(t, database.Pool, `alter table embeddings enable trigger meaning_codes_b_update`)
 
 	mustExec(t, database.Pool, `truncate embeddings`)
 	if differences, err := database.MeaningCodesDifferences(ctx, currentCodes); err != nil || len(differences) != 0 {
@@ -272,8 +272,9 @@ func TestMeaningCodesFollowEveryVectorWrite(t *testing.T) {
 }
 
 // T2. The queue's claims and retries move a row's next_attempt_at, attempt_count and failure
-// counts, none of which a code reads, so they fire no code trigger: each code row and
-// half-precision row keeps its xmin through scanPending's claim, extendClaim and retryRows.
+// counts, none of which a code reads, so they write no code: the update trigger finds each row's
+// vector kept under its TOAST chunk and writes nothing, and each code row and half-precision row
+// keeps its xmin through scanPending's claim, extendClaim and retryRows.
 //
 // Negative control: commitEmbeddings' write of a new vector moves the xmin of the row's code.
 func TestAQueueClaimWritesNoMeaningCode(t *testing.T) {

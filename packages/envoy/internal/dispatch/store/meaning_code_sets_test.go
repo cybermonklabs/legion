@@ -93,7 +93,7 @@ func TestASetOfAnotherStoreIsCodedFromItsOwnRows(t *testing.T) {
 	requireMeaningCodesTrue(t, database, set, "after the document's removal")
 
 	_, err = database.Pool.Exec(ctx, `create trigger named_model after update of embedding, model on public.embedding_set_rows
-		for each row execute function public.meaning_codes_s7_sync()`)
+		for each row execute function public.meaning_codes_s7_updated()`)
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "42703" {
 		t.Errorf("control: a trigger naming model on embedding_set_rows answered %v; want 42703", err)
@@ -115,13 +115,14 @@ func TestASetOfAnotherStoreIsCodedFromItsOwnRows(t *testing.T) {
 }
 
 // A row moved from one set into another under another key takes no code of the row the
-// destination set holds at the old key: the destination's trigger forgets the old key only where
-// the old row was its own. Sets 7 and 8 each hold a window at key K; set 7's row moves to set 8 at
-// key K2. Both sets' codes then equal their rows: set 7 holds none of it, set 8 holds K and K2.
+// destination set holds at the old key: each set's update trigger reads only its own rows of the
+// statement's old and new rows, so the destination forgets a key only where its own old row left
+// it. Sets 7 and 8 each hold a window at key K; set 7's row moves to set 8 at key K2. Both sets'
+// codes then equal their rows: set 7 holds none of it, set 8 holds K and K2.
 //
-// Negative control: set 8's trigger function written without the old set's guard, as the review of
-// c49b480eedf7 found it, forgets set 8's own code at K on the same move, which set 8's comparison
-// reports as missing.
+// Negative control: set 8's update function with its old rows read whatever their set, as the
+// review of c49b480eedf7 found the row trigger's forget, forgets set 8's own code at K on the same
+// move, which set 8's comparison reports as missing.
 func TestAMoveBetweenSetsForgetsNoCodeOfTheDestinationsRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -165,11 +166,13 @@ func TestAMoveBetweenSetsForgetsNoCodeOfTheDestinationsRow(t *testing.T) {
 		t.Errorf("set 8 holds %d codes after the move; want 2, its own row's and the moved row's", codes)
 	}
 
-	// The control: set 8's function without the old set's guard.
-	unguarded := strings.Replace(meaningCodesFunctionDef(t, database, "meaning_codes_s8_sync"), "old.set_id = 8 and ", "", 1)
-	if !strings.Contains(meaningCodesFunctionDef(t, database, "meaning_codes_s8_sync"), "old.set_id = 8 and ") {
-		t.Fatal("set 8's sync function holds no old set guard for the control to take out")
+	// The control: set 8's function reading the old rows of every set where it looks for the keys
+	// its rows left (its first read of old_rows).
+	updated := meaningCodesFunctionDef(t, database, "meaning_codes_s8_updated")
+	if !strings.Contains(updated, "o.set_id = 8 and ") {
+		t.Fatal("set 8's update function reads no set of its old rows for the control to take out")
 	}
+	unguarded := strings.Replace(updated, "o.set_id = 8 and ", "", 1)
 	execMeaning(t, database.Pool, unguarded)
 	moveInto8(seeded.documentWindows[1])
 	differences := differencesOf(8)

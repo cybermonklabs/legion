@@ -528,9 +528,9 @@ func TestReconcileAndAStoreCannotDeadlock(t *testing.T) {
 		a, b := seeded.commentWindows[0], seeded.commentWindows[1]
 		// Both codes stand with no vector at their source, as a vector dropped with the triggers
 		// off leaves them: reconcile's to delete.
-		execMeaning(t, database.Pool, `alter table embeddings disable trigger meaning_codes_b_vector`)
+		execMeaning(t, database.Pool, `alter table embeddings disable trigger meaning_codes_b_update`)
 		execMeaning(t, database.Pool, `update embeddings set embedding = null where kind = 'comment_block'`)
-		execMeaning(t, database.Pool, `alter table embeddings enable trigger meaning_codes_b_vector`)
+		execMeaning(t, database.Pool, `alter table embeddings enable trigger meaning_codes_b_update`)
 		execMeaning(t, database.Pool, `update meaning_codes_sets set phase = 'reconcile', kind = 'comment_block', id = '', sweeps = 0 where suffix = ''`)
 
 		writer := beginWriter(t, database)

@@ -7157,7 +7157,7 @@ Each comment and document window that holds a vector also has a binary key and a
 No search reads them in this release.
 A later release ranks the comment and document arms of meaning search by an exact Hamming scan of the keys, with every filter of the search applied below the scan's limit, and rescores the nearest few thousand by their half-precision vectors, since the arms today read every vector of their kind and cannot answer inside the search's bound.
 
-Triggers keep the tables in step with every write of a window's vector, in the writing transaction, whichever build writes it:
+Triggers keep the tables in step with every write of a window's vector, in the writing transaction, once a statement over its changed rows, whichever build writes it:
 the queue's embed, its settling of a window with nothing to embed, the window writer's drop of a window or change of its covers, an embedder's change of identity, a deleted comment's tombstone, the seed, a truncate.
 A document's removal deletes the document's windows too, through `meaning_owner_removed` on `artifacts`, so its codes go with it.
 The queue's claims and retries write no code.
