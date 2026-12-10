@@ -20,6 +20,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1337,6 +1338,22 @@ func (p *blockingProxy) forward(dst, src net.Conn, blocked <-chan struct{}) {
 	}
 }
 
+// leaseCallSpan is how long duty.LeaseCallOn gives one statement: the deadline it arms on a fake of
+// its own, less that fake's moment. It is read from a call of its own rather than written down
+// twice, so a test that expects that span follows a change of it in duty.
+func leaseCallSpan(t *testing.T) time.Duration {
+	t.Helper()
+	start := time.Unix(0, 0)
+	probe := clocktest.New(start)
+	_, cancel := duty.LeaseCallOn(probe)
+	defer cancel()
+	armed := probe.Armed()
+	if len(armed) != 1 {
+		t.Fatalf("duty.LeaseCallOn armed %d timers on its clock (%v), want its one deadline", len(armed), armed)
+	}
+	return armed[0].Sub(start)
+}
+
 // A room's append that returns before its commit rolls its transaction back on its own connection
 // before it gives the document's session lock back, and that rollback runs under duty.LeaseCallOn
 // with the store's clock. Unbounded, on a half-open connection it waits for the kernel's
@@ -1348,8 +1365,10 @@ func (p *blockingProxy) forward(dst, src net.Conn, blocked <-chan struct{}) {
 // Here the gate refuses a browser's update on an issue closed longer ago than closeMargin
 // (ErrIssueClosed), and the link under the append's connection stops forwarding just before the
 // rollback (beforeAppendRollback), so the rollback meets a connection whose sends draw neither an
-// answer nor an error. The test holds the rollback's bound on the store's clock, reads the held
-// room lock, then moves that clock to the armed deadline. The append must return, its connection
+// answer nor an error. The test waits for the rollback's bound on the store's clock, a fake that
+// nothing moves until the test does, and requires it due duty.LeaseCallOn's span (leaseCallSpan)
+// after the fake's moment, so a rollback under a bound of another span fails here. It reads the
+// held room lock, then moves the fake to that deadline. The append must return, its connection
 // must leave the room-appends pool rather than go back into it, and the room's next writer must
 // get past holdRoom - the room's in-process lock, then a connection of that pool.
 func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
@@ -1431,6 +1450,11 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 	}()
 
 	due := fake.AwaitArmed(t, "the refused append's rollback bound", 1)[0]
+	// The fake has not moved since it was made, so its moment is the one the bound was armed at.
+	if armedAt, span := fake.Now(), leaseCallSpan(t); !due.Equal(armedAt.Add(span)) {
+		t.Fatalf("the refused append's rollback bound is due at %v, %v after the store's clock armed it, want duty.LeaseCallOn's %v",
+			due, due.Sub(armedAt), span)
+	}
 	// The pending bound cannot fire until the fake moves, and the blocked proxy cannot answer
 	// the rollback. Count both lock users before reading either absence, so the next writer has
 	// reached holdRoom rather than merely waiting to be scheduled.

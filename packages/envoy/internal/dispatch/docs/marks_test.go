@@ -260,13 +260,18 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 			close(arm.fire)
 		}
 	})
+	// subscribed is the room instance the verification subscribed to, which the hook records on
+	// the verification's goroutine before its first look; the test reads it once that look has
+	// missed (misses).
 	var replaced atomic.Int32
+	var subscribed *crdt.Doc
 	service.afterReadWarm = func(room string) {
 		if room != artifactID || !replaced.CompareAndSwap(0, 1) {
 			return
 		}
 		// The verification subscribes to this instance as the hook returns, so evicting it here
 		// leaves the mark to land in the instance that replaces it, announced to nobody.
+		subscribed = service.srv.GetDoc(room)
 		if err := service.Evict(context.Background(), room); err != nil {
 			t.Errorf("evict the warm room: %v", err)
 		}
@@ -290,6 +295,13 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 		t.Fatalf("VerifyMark answered %q, %v before it had looked and missed the mark", got.anchored.Quote, got.err)
 	case <-waits.Done():
 		t.Fatal("VerifyMark never looked and missed the mark")
+	}
+	// The call reports its miss (afterMarkMiss) before it waits, so a call not yet waiting when the
+	// mark lands can find an update of the instance it subscribed to and the fire below both ready,
+	// and take either: the fire alone does not show that no update of that instance announced the
+	// mark. So that instance must be gone before the mark is written.
+	if subscribed == nil || service.srv.GetDoc(artifactID) == subscribed {
+		t.Fatalf("the room instance the verification subscribed to (%p) is still resident before the browser's mark: the eviction left it resident", subscribed)
 	}
 	browserMark(t, service, artifactID, "proofComment", "b1", "brown")
 	// The fire goes through only while the call still waits on it, so no update of the instance

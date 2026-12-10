@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -31,7 +32,7 @@ func TestAKeystrokeSentBeforeThePageDropsItsSocketIsStoredThoughTheRoomWritesToI
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	logs, logger := testLogger(slog.LevelWarn)
-	service := newTestServiceOnTo(t, database, logger)
+	service := newTestServiceOnDatabaseOnClock(t, database, logger, clocktest.Held())
 	// No settlement runs while the read loop is held (stagedAhead), so nothing but the peers writes
 	// to the room.
 	service.settle = stagedAhead

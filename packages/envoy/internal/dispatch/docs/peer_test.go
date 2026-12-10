@@ -52,7 +52,10 @@ func holdRoomsResident(t *testing.T, service *Service) {
 // no other room. ygo stamps a room a browser left once its teardown of that browser has run, after
 // the browser's socket closed, so the wait sweeps again until such a room is idle too. The
 // service's rooms are held resident (holdRoomsResident), so these passes alone expire idle rooms
-// during the package's CI deadlines.
+// during the package's CI deadlines. Each pass runs through testwait.Returns: an eviction waits
+// with no bound for the room's flush acknowledgement, the end of its persistence goroutine and
+// OnUnloadDocument (ygo's evictIdleRoom), and Until gives up only between reads, so a wedged
+// eviction fails naming the pass rather than holding the test binary to its timeout.
 func sweepIdleRoomsUntil[T any](t *testing.T, service *Service, what string, read func() (T, bool)) T {
 	t.Helper()
 	if timeout := service.srv.RoomIdleTimeout; timeout < heldRoomIdleTimeout {
@@ -60,7 +63,7 @@ func sweepIdleRoomsUntil[T any](t *testing.T, service *Service, what string, rea
 			"in the test's place once a run outlasts that; call holdRoomsResident(t, service) before its first room loads", timeout)
 	}
 	return testwait.Until(t, what, func() (T, bool) {
-		service.srv.SweepIdleRooms(pastEveryIdleWindow)
+		testwait.Returns(t, what+": one idle sweep pass", func() { service.srv.SweepIdleRooms(pastEveryIdleWindow) })
 		return read()
 	})
 }
