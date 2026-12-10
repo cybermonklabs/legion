@@ -429,20 +429,11 @@ func main() {
 	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
 	loader := policyLoader(cfg, secretStore, profiles, registry, groupReader)
 	loader.ProjectChecks = projectAccess != nil
-	// The broker's identity providers (internal/cipher/identity/boot), one registry built from the
-	// settings each provider reads: the issuers whose key sets it reads, once each, the pod
-	// verifiers, the API's and the NATS auth service's caller verifiers, the RFC 8693 exchange's
-	// token types and decisions, the readers of the subjects and principals enrollment and
-	// requests act on, and the listed identities the request machine reads the project an
-	// operator's entry maps a pod's or a machine's account to from, the same entries the exchange
-	// mints from (exchange.Set.MappedProjects), so a token and a release cannot disagree on a
-	// credential's project. Every issuer it trusts is read here, before the bind, so an issuer
-	// that cannot be discovered refuses the boot before a socket is bound.
-	//
-	// Discovery is bounded: an issuer that accepts the connection and never answers refuses the
-	// boot instead of hanging it with no health endpoint serving.
 	identities, err := identityboot.Open(ctx, cfg.Identity, issuerKeys)
 	fatal(err)
+	// The URL of the first issuer of BROKER_K8S_OIDC_ISSUER, written into each Kubernetes row that
+	// records no issuer before anything reads one (recordFirstIssuer).
+	fatal(recordFirstIssuer(ctx, st, identities.Issuers))
 	pod := identities.Pods
 	// config.Load parsed BROKER_NATS_SERVICES (cfg.NATS.Services); a broker that runs no NATS auth
 	// service still answers its edge listeners' entries at GET /v1/project-repositories.
@@ -548,7 +539,7 @@ func main() {
 	lease := time.Duration(cfg.LeaseSeconds) * cfg.TimeUnit()
 	exchangePolicy := identities.Registry.Policy()
 	enr := &enroll.Service{
-		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod,
+		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
 		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Projects: projectAccess,
 	}
@@ -561,6 +552,7 @@ func main() {
 	dispatch := judgeDispatch(cfg)
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
+	reqMachine.Issuers = identities.Issuers
 	// The model judge, on ctx rather than on serving: a run writes a grant, so an in-flight one
 	// has to end at the first SIGTERM, before the drain, leaving its request pending for the
 	// person who decides it today rather than approving it while the pod is going away.
@@ -620,12 +612,12 @@ func main() {
 		slog.Info("hold of refused people", "state", "off", "reason", "BROKER_PROJECT_ACCESS_URL is not set")
 	}
 	logPodRegistrars(cfg, identities)
-	// Every claim on a session name, the exchange's and an enrollment's alike, is BindSession's,
-	// and it reads two things off the store: the pairs of BROKER_SESSION_ACCOUNT_PAIRS, either of
-	// whose accounts takes a name the other holds, set here, and the names the exchange's entries
-	// fix, which no pair takes, set by oauth.New below from the policy it is composed with. Both
-	// are set before srv.Serve below hands the store its first request, and nothing writes them
-	// after, so the handlers read them with no lock.
+	// Every claim on a session name reads the store's account pairs and fixed names, which no
+	// pair takes. A token exchange also reads the declared handovers, matching the registrar its
+	// registration check proved; an enrollment carries no registrar and gets no handover. Set the
+	// pairs and handovers here, and oauth.New sets the fixed names from its composed policy below,
+	// before srv.Serve hands the store its first request. Nothing writes them after, so handlers
+	// read them with no lock.
 	paired := make([][2]string, len(cfg.SessionAccountPairs))
 	for i, pair := range cfg.SessionAccountPairs {
 		paired[i] = [2]string{identities.Registry.PodPrincipal(pair[0]), identities.Registry.PodPrincipal(pair[1])}
@@ -640,6 +632,17 @@ func main() {
 			written[i] = pair[0] + "=" + pair[1]
 		}
 		slog.Info("session account pairs", "state", "on", "pairs", strings.Join(written, " "))
+	}
+	oauthStore.SetSessionHandovers(cfg.SessionHandovers)
+	if len(cfg.SessionHandovers) == 0 {
+		slog.Info("session handovers", "state", "off",
+			"detail", "BROKER_SESSION_HANDOVERS declares no handover. Fixed-name and account-pair rules are unchanged")
+	} else {
+		sessions := make([]string, len(cfg.SessionHandovers))
+		for i, handover := range cfg.SessionHandovers {
+			sessions[i] = handover.Session
+		}
+		slog.Info("session handovers", "state", "on", "sessions", strings.Join(sessions, " "))
 	}
 	// verification_uri is Dispatch's machine-login page, where the person types the code. With
 	// no page (BROKER_MACHINE_LOGIN_URL unset) the provider composes no device grant at all:
@@ -1848,6 +1851,36 @@ func logPodRegistrars(cfg config.Config, identities identityboot.Boot) {
 	}
 }
 
+// issuerRecordedMessage is logged, at INFO, at each boot of a broker that trusts a Kubernetes
+// issuer, followed by name= (none for one bare URL) and url= of the first issuer of
+// BROKER_K8S_OIDC_ISSUER, and by credentials= and enrollments=, how many rows of each that issuer
+// was written into (recordFirstIssuer).
+const issuerRecordedMessage = "broker: kubernetes issuer recorded on rows that recorded none"
+
+// recordFirstIssuer writes the URL of the first of issuers, BROKER_K8S_OIDC_ISSUER's in its order,
+// into each Kubernetes row of st that records no issuer (store.Store.RecordFirstIssuer), and logs
+// issuerRecordedMessage. Such a row was written by a broker from before migration 0058: before
+// this build's first boot, or by an older pod still serving while this build rolls out. It is read
+// as the first issuer's (oidc.IssuerName), so writing that issuer's URL into it keeps the issuer
+// it is read as when the list is later reordered. A broker told about no cluster writes nothing
+// and logs nothing.
+func recordFirstIssuer(ctx context.Context, st *store.Store, issuers []oidc.NamedIssuer) error {
+	if len(issuers) == 0 {
+		return nil
+	}
+	first := issuers[0]
+	credentials, enrollments, err := st.RecordFirstIssuer(ctx, first.URL)
+	if err != nil {
+		return fmt.Errorf("record the first kubernetes issuer on the rows that record none: %w", err)
+	}
+	attrs := []any{"url", redact.URL(first.URL), "credentials", credentials, "enrollments", enrollments}
+	if first.Name != "" {
+		attrs = append([]any{"name", first.Name}, attrs...)
+	}
+	slog.Info(issuerRecordedMessage, attrs...)
+	return nil
+}
+
 // serviceNames is every registered service, sorted and each once: BROKER_SERVICES' and
 // BROKER_VM_SERVICES'. The policy loader serves a secret whose owner tag names one of them as that
 // service's, and refuses any other owner that is not a person.
@@ -1857,13 +1890,13 @@ func serviceNames(cfg config.Config) []string {
 	return slices.Compact(names)
 }
 
-// issuerKeys reads issuer's published signing keys: the source a token's own key is resolved
-// against, both for the verifier that answers whether a token verifies (a projected
-// service-account token) and for the RFC 8693 exchange, which
-// needs the key itself. It takes the same boot deadline
-// discovery does: an issuer that accepts the connection and never answers refuses the boot rather
-// than hanging it with no health endpoint serving. No key is fetched here; the first token read
-// reads the set.
+// issuerKeys reads issuer's published signing keys at boot, for Google's and GitHub's issuers: the
+// source a token's own key is resolved against, both for the verifier that answers whether a
+// token verifies and for the RFC 8693 exchange, which needs the key itself. It takes the same
+// boot deadline discovery does: an issuer that accepts the connection and never answers refuses
+// the boot rather than hanging it with no health endpoint serving. No key is fetched here; the
+// first token read reads the set. The Kubernetes provider reads the issuers BROKER_K8S_OIDC_ISSUER
+// names itself, in the background, so none of them refuses the boot.
 func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 	discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
 	defer cancel()

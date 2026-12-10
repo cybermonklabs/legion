@@ -59,6 +59,24 @@ NAME = re.compile(r"[^\s()!&|,]+")
 # A file whose constraint names more tags than this is refused rather than searched.
 MAX_FILE_TAGS = 6
 LISTED = ("GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles")
+# Every GO-prefixed uppercase/digit/underscore name, plus CGO_*, GIT_ALLOW_PROTOCOL
+# and the cgo toolchain names below.
+GO_VARIABLE = re.compile(
+    r"GO[A-Z0-9_]*|CGO_\w+|AR|CC|CXX|FC|GCCGO|GCCGOTOOLDIR|GIT_ALLOW_PROTOCOL|PKG_CONFIG")
+# Those of them that say only where the go command keeps files or fetches modules from.
+GO_LOCATIONS = frozenset({"GIT_ALLOW_PROTOCOL", "GOAUTH", "GOCACHE", "GOINSECURE", "GOMODCACHE",
+                          "GONOPROXY", "GONOSUMDB", "GOPATH", "GOPRIVATE", "GOPROXY", "GOSUMDB",
+                          "GOTMPDIR", "GOVCS"})
+
+
+def go_environment() -> dict:
+    """This process's environment less every variable GO_VARIABLE names but GO_LOCATIONS, so no
+    toolchain, platform or flag of the caller's reaches a go command run under it, and with
+    GOENV=off, since the go command reads the user's `go env -w` file where a variable is unset."""
+    env = {name: value for name, value in os.environ.items()
+           if name in GO_LOCATIONS or not GO_VARIABLE.fullmatch(name)}
+    env["GOENV"] = "off"
+    return env
 
 
 def go(module: Path, args: list, **env) -> str:
