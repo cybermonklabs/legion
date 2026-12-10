@@ -8497,7 +8497,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   - Each line of a drop, a catch-up or an `ended` frame names the subscription (`sub`) and `after`, the id it holds every event through, which a subscription that named no since and has not started lacks.
     A line whose catch-up or replay read the relay's cursor also names that cursor as `through`, so the gap it counted is `(after, through]`.
-    The group `lag` holds what the reads counted of that gap: `lag.events`, its events, and `lag.bytes`, the bytes of their encodings, which are the bytes its event frames carry.
+    The group `lag` holds what the reads counted of that gap: `lag.events`, its events, and `lag.bytes`, the bytes of the frames' `event` members (`encodeLiveEvent`, display trees included).
     Beside each, `lag.events_measure` or `lag.bytes_measure` says how far it is known.
     `exact` is the whole count.
     `at_least` is a lower bound, where a read stopped just past a bound: an event count of 3001, whose bytes are `unknown`, or the bytes encoded through the first event past 16 MiB, beside an exact event count.
