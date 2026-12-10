@@ -16,7 +16,8 @@ import (
 // keyset order over issues that runs one statement over each batch of issue keys, recorded in a
 // singleton progress row whose migration_xid the pass first waits past. The fills of
 // priority_members (PriorityMembersFill), of the issue fields priority_members stores
-// (PriorityMembersFieldsFill) and of issue_resolved (IssueResolvedFill) are its instances; each SQL
+// (PriorityMembersFieldsFill), of the rank and creation time it stores (PriorityMembersOrderFill)
+// and of issue_resolved (IssueResolvedFill) are its instances; each SQL
 // text, log line and error text of the pass is built here from the instance's fields, and api's
 // boot loop (runUnleasedFill) names the fill, its progress table and its sentinel from them too
 // (Name, Table, Gone), so the fills cannot come to differ in anything but what those fields name.

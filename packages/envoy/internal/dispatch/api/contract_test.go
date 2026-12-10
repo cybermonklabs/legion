@@ -58,7 +58,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // contractOther is a second allowed Dispatch login, neither any record's approver nor any
@@ -125,7 +127,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 
 	brokerMux := http.NewServeMux()
 	brokerServer := httptest.NewServer(brokerMux)
-	t.Cleanup(brokerServer.Close)
+	testcleanup.Add(t, brokerServer.Close)
 
 	issuer := oidctest.New(t)
 	issuerKey := contractIssuerKey(t)
@@ -133,9 +135,12 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	subjects := ciphertest.Identities(t)
 	// An enrollment's lease is a window a test needs open for its whole run, and the race job's
 	// 70-minute guard outlasts an hour, so the lease is pastTheRun: no slow run sees it close.
+	// Issuers is BROKER_K8S_OIDC_ISSUER naming the rig's one issuer, whose URL a token login's
+	// credential and a pod's enrollment record, as cmd/cipherd wires it.
 	enr := &enroll.Service{
 		Store: brokerStore, Lease: pastTheRun, Pod: ciphertest.ClusterPods(t, issuer.URL(), contractTokenAudience),
-		ServiceLogins: map[string]string{contractDaemonAccount: "legion-daemon"},
+		Issuers:       []oidc.NamedIssuer{{URL: issuer.URL()}},
+		ServiceLogins: map[string]enroll.ServiceLogin{contractDaemonAccount: {Service: "legion-daemon"}},
 		Subjects:      subjects, Policy: subjects.Policy(),
 	}
 	enr.Chain = enroll.NewChainVerifier(brokerStore, brokerServer.URL, time.Minute)
@@ -143,6 +148,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 		Store: brokerStore, Policy: cur, Secrets: local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   brokerServer.URL, Skew: time.Minute, Replay: enr.Replay, Clock: stamps,
+		Subjects: enr.Subjects, Issuers: enr.Issuers,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(brokerStore, brokerServer.URL, time.Minute, reqMachine.Policy)
 	provider := ciphertest.NewOAuthProvider(t, brokerStore, issuer)
@@ -197,7 +203,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	documentService := docs.New(docs.Deps{
 		Store: dispatchDB, Events: events.NewBroker(), Origins: testOrigins, Clock: clocktest.Held(),
 	})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -217,7 +223,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	}
 	dispatchMux := http.NewServeMux()
 	served := register(dispatchMux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 
 	return &contractRig{
 		Dispatch: dispatchMux, BrokerURL: brokerServer.URL, brokerStore: brokerStore, issuer: issuer, issuerKey: issuerKey,
