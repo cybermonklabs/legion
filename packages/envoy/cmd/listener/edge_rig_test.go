@@ -3,7 +3,7 @@ package main
 // edge_rig_test.go is the edge listener's test rig: the listener as an edge deployment runs it on
 // a real bus, with a stand-in for the broker's repository answer, and the helpers the edge rows
 // share (edge_mode_test.go, edge_roles_test.go, edge_repositories_test.go,
-// edge_repository_outage_test.go).
+// edge_notice_isolation_test.go, edge_repository_outage_test.go).
 
 import (
 	"context"
