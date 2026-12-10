@@ -482,6 +482,30 @@
           "text": "<time className={part} dateTime={takeableAt} {...page.authorText}>"
         }
       ]
+    },
+    {
+      "file": "features/issue/IssueHeader.tsx",
+      "part": "status",
+      "rule": "outside-the-set",
+      "reason": "The header's Status pick: MultiSelect uses statusText only for its own rows, search and trigger title. Its other props are literals, booleans, the status keys, a data attribute holding the shown key (statusMarks) and two handlers it calls with a boolean and with a picked key; its child is StatusSelectPill's own label.",
+      "elements": [
+        {
+          "kind": "JsxElement",
+          "text": "<MultiSelect ariaDisabled={statusHeld} chevron={false} emptyMessage=\"No status matches that.\" label=\"Status\" marks={statusMarks(shownStatus)} mode=\"single\" onOpenChange={(next) => setStatusOpen(next && !statusHeld)} onPick={(picked) => { if (!statusHeld && picked !== shownStatus) requestStatus(picked); }} open={statusOpen} optionLabel={statusText} options={selectableStatuses} searchLabel=\"Search statuses\" triggerClassName=\"flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50\" value={shownStatus} > {label} </MultiSelect>"
+        }
+      ]
+    },
+    {
+      "file": "features/search/SearchPalette.tsx",
+      "part": "status",
+      "rule": "outside-the-set",
+      "reason": "The search bar's Status list: MultiSelect uses statusText only for its own rows and search. Its other props are literals, the status keys, the nested panel's open flag and open handler, which it calls with a boolean, and a pick handler it calls with a picked key.",
+      "elements": [
+        {
+          "kind": "JsxSelfClosingElement",
+          "text": "<MultiSelect {...filterList(\"status\")} emptyMessage=\"No status matches that.\" label=\"Status\" mode=\"single\" onPick={(status) => set({ status })} optionLabel={statusText} options={issueStatuses} searchLabel=\"Search statuses\" />"
+        }
+      ]
     }
   ]
 }

@@ -1,4 +1,4 @@
-/** The syntax and traversal helpers shared by list-parts analysis and rule families. */
+/** The syntax and traversal helpers shared by list-parts rule families. */
 import ts from "typescript";
 
 export {
@@ -6,7 +6,6 @@ export {
   declared,
   expressionOf,
   fieldOf,
-  functionOf,
   intrinsic,
   literal,
   literalPieces,
@@ -78,10 +77,10 @@ function literal(node: ts.Node | undefined): string {
   return node && ts.isStringLiteralLike(node) ? node.text : "";
 }
 /** The field a property access, or an element access with a literal key, reads, or that a
- *  property name (`text` in `{text: …}` or `{text}`) names; undefined where the source computes
- *  it. */
+ *  property name (`text` in `{text: …}` or `{text}`, `#text` of a class) names; undefined where
+ *  the source computes it. */
 function fieldOf(node: ts.Node): string | undefined {
-  if (ts.isIdentifier(node)) return node.text;
+  if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) return node.text;
   if (ts.isPropertyAccessExpression(node)) return node.name.text;
   const key = ts.isElementAccessExpression(node)
     ? unwrapped(node.argumentExpression)
@@ -90,22 +89,17 @@ function fieldOf(node: ts.Node): string | undefined {
       : node;
   return ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) ? key.text : undefined;
 }
-/** The function a value is written as: an arrow or a function expression. */
-function functionOf(
-  node: ts.Node | undefined
-): ts.ArrowFunction | ts.FunctionExpression | undefined {
-  const inner = node && unwrapped(node);
-  return inner && (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) ? inner : undefined;
-}
 /** What a function returns: its expression body, or the expression of each `return` of its block
- *  body outside the functions nested there. */
+ *  body outside the functions nested there, and for a generator each `yield` and `yield*`
+ *  operand there. */
 function returned(fn: ts.FunctionLikeDeclaration): ts.Expression[] {
   if (!fn.body) return [];
   if (!ts.isBlock(fn.body)) return [fn.body];
   const found: ts.Expression[] = [];
   const returns = (child: ts.Node): void => {
     if (ts.isFunctionLike(child)) return;
-    if (ts.isReturnStatement(child) && child.expression) found.push(child.expression);
+    if ((ts.isReturnStatement(child) || ts.isYieldExpression(child)) && child.expression)
+      found.push(child.expression);
     ts.forEachChild(child, returns);
   };
   ts.forEachChild(fn.body, returns);

@@ -7,116 +7,69 @@
  *  It also refuses private urgency maps, claim.actor drawings, intrinsic time elements, private
  *  labels-array JSX maps, CappedGroup name="labels", data-header-label definitions and feature
  *  chip-shape props. Canonical labels composition and measurement selectors are not drawings.
- *  In an inventory member held to a part whose drawing names `words` (the status mark), it
- *  refuses that part's words where they reach displayed content outside the part's own subtree.
- *  They are drawn as the text of an element other than an <option>, whose words its native
- *  control draws (`drawn in <span>`), as a component's children (`<Pill>`), or in a component's
- *  prop other than `key`, `aria-*` and `data-*` (`<TruncatedText children>`). The climb from
- *  the words to such a place passes through expressions, transparent fragments and functions,
- *  and on from a `return` to the function it returns from. Fragments do not replace the value
- *  being judged. It draws nothing where it meets a tag, an intrinsic element's attribute or
- *  property other than `children` or `dangerouslySetInnerHTML.__html`, any other statement, or
- *  a component's prop after passing a function, which the component calls (a callback such as
- *  `optionLabel`). An intrinsic element's `children` prop draws text, except on an <option> or
- *  after passing a function or a
- *  property inside that prop. The `__html` of its dangerouslySetInnerHTML draws the words
- *  (`<div dangerouslySetInnerHTML>`), even after passing a function. Both props can be set as
- *  attributes or by a spread of an object written in place; a whole HTML payload is judged by
- *  its `__html` alone. A spread of any other value on an intrinsic element draws its `children`
- *  (except on <option>) and its `dangerouslySetInnerHTML.__html`, before passing a function,
- *  except a prop a later attribute of the element sets, and `children` where the element has
- *  JSX children (whitespace text holding a line break and an empty expression are none: JSX
- *  drops them). A node drawn in several such places has one hit per part. These selections
- *  apply only to the value being captured, never to an argument or method receiver inside a
- *  call producing it: a call producing a spread or a payload is judged as a whole value (its
- *  returns, receiver and arguments), besides the fields its same-file callees return at the
- *  selected path.
- *  Nothing is drawn inside the children of a component that resolves to one of the part's files,
- *  wrappers and render callbacks included. A value carries the words where it calls one of the
- *  part's words sources or a same-file function that returns them, including a call of a
- *  same-file function's result. Both callable readings follow lexical aliases and shorthand
- *  properties, wrappers, the last comma operand, conditional or logical choices, React's
- *  useCallback, and literal array/object fields and spreads, also through finite local aliases
- *  and destructuring. Field selection also reads what a same-file call returns at the selected
- *  path, besides the call itself, and reads `this` inside a method, getter or setter declared
- *  directly in an object literal as that literal; any other `this` stays unresolved. An object
- *  literal is read from its last property back: a data field, a getter's returns or a method
- *  (which carries nothing until called) at the selected key ends the read, and so does a
- *  setter, after which only the getter it pairs with, if that is the nearest earlier
- *  definition of the field, still yields. Callable choices visit each node once per search and
- *  keep each callable declaration once; a callee is read by a search of its own, and one
- *  already being read adds nothing more.
- *  Selected-container choices reuse route-independent field selections and deduplicate candidate
- *  nodes before callers read them. Root holder writes are memoized per symbol; field selection
- *  reads each distinct candidate once against all of its write paths. Holder traversals keep
- *  separate write and handed-call memos, storing and reusing a result only when none of the
- *  symbols whose route checks it depends on is active in the incoming route. Dependencies pass
- *  through cache hits and recomputes. Only equal value nodes or call/argument nodes at the same
- *  exact path coalesce, in first-seen order; distinct field paths and arguments stay separate.
- *  Selection cache entries keep the complete field path and read mode, and reuse requires that
- *  none of their route dependencies is active. A selection or bound-value read that a re-entry
- *  guard cut short (a call whose returns are already being selected, or a callee already being
- *  read) is not cached. Cyclic reads retain their opaque value, while shorter-path re-entry may
- *  still resolve a self-reference. This finite traversal claims no worst-case cost bound.
- *  A selected local arrow is the same callable whether invoked directly or handed to another
- *  call. Array rest selections may reach any source element, retaining later field keys;
- *  object rest keeps the selected key. Literal selectors otherwise keep their field or array
- *  position; unknown selectors may reach any field. Displayed values keep their complete
- *  selected field path, including a selected HTML payload followed by its `__html`. Callable
- *  field reads do not substitute sibling or deeper writes for the selected callable. A whole
- *  displayed field or method receiver carries writes inside that selected value, not its
- *  siblings. A method's receiver is judged separately from its callable field. A same-file
- *  function can be declared, bound to an arrow or function expression, returned by a same-file
- *  call, declared as an object-literal method, or selected through that finite field grammar,
- *  so a method is found through nested fields, choices, a receiver with other writes, a
- *  same-file call's result and `this`. React's useMemo runs its callback. A value also carries
- *  the words where it reads a local name bound to a value that carries them: what it starts
- *  with, what an assignment or a useState setter writes,
- *  or what is written inside its object by an assignment or Object.assign, also through another
- *  name holding that object or a field of it. A write through a holder reaches the value only
- *  inside the field holding it. Contributing expressions carry words outside blocks, JSX,
- *  functions and verdicts. Object-literal getters carry what they return when the whole object
- *  is displayed, and `this` of an object-literal method or accessor carries what its object
- *  does. A comma contributes only its last operand, and an element-access index selects a value
- *  but is not itself displayed. A function, written in place, named, made with useCallback or
- *  declared as an object-literal method, carries nothing until it is called; setters carry
- *  nothing either, so parameter defaults are not displayed words. A callback handed to a prop
- *  draws nothing. A comparison, `in`, `instanceof`, `!`, `typeof`, `void` or `delete` never
- *  returns the words it evaluates. These resolved non-rendering computations are not drawings
- *  merely because they mention vocabulary. Where the words may reach a drawing through a call
- *  it does not read, it refuses the drawing as an unread transfer and names the call
- *  (`may reach <span> through an unread call of useWords`):
- *  a call, followed or not, that is handed a words-source function or a function of its file
- *  whose returns carry the words (judged as any value is, JSX left to where it draws), since no
- *  parameter is bound to its argument. Finite argument spreads select the tuple's entries and
- *  apply the same transfer policy as ordinary arguments;
- *  an uncalled formatter reference is still no rendered text. It also refuses a call handed
- *  the drawn local name or an overlapping field as an argument (also inside an object or array
- *  literal) or as the receiver of a method, beside another argument that carries the words,
- *  where the root name's values are not all primitive literals and the call is neither React's
- *  nor Object.assign with the name as its target. A currently plain selected field does not
- *  erase this unread transfer into its mutable root, including inside a displayed composite,
- *  a projected inline literal, a call argument, a method receiver or the return of a displayed
- *  same-file call (including useMemo's callback). These drawing-only returns are memoized apart
- *  from ordinary bound-value snapshots. A copied primitive, including an earlier call result,
- *  still has no mutable-root fallback.
- *  A call of a function from the same call result as a local value is also an unread
- *  transfer into that value when an argument carries the words. The result is the call a
- *  variable starts with, reached from the value's own variable, or its pattern's, through each
- *  variable that starts with a name or a field read off one (`const shown = box.value`). A name
- *  holding part of that result counts: one its pattern binds at any depth, and one holding a
- *  part of such a name through an alias, a destructuring or a field read (`const {set} = box`).
- *  So do a call of such a name (`send(…)`) and a call of a method read off one, also through
- *  `!`, `as` and nested members (`box!.set(…)`, `box.api.set(…)`, `box[key](…)`); two calls are
- *  two results. These transfers are read whenever the value is read, including through an
- *  alias; a useReducer dispatch or a custom hook's updater counts whatever the hook is named.
- *  React's useState setter keeps its precise reading as a write of the argument's value, and
- *  proven words win over an unread transfer. It does not follow a function of another file, so
- *  words such a function returns are out of its view unless they reach a drawing in the
- *  member's own code; nor does it see a setter handed to another component, an imperative write
- *  to a DOM node, or a write through `this` or a call handed `this` that may change it: it
- *  resolves `this` only to read its object.
- *  It is no complete analysis of JavaScript.
+ *  In an inventory member held to a part whose drawing names `words` (the status mark), each
+ *  source of that part's words must stand in an accepted position. A source is a reference,
+ *  outside imports, type queries and the names declarations give, that resolves to one of the
+ *  words' functions: each call of one, and each such function not called. A field read off a
+ *  source is that source, not a second one. Every other source is one outside-the-set hit on
+ *  its own line. A call of a source is judged where its value stands, a source not called where
+ *  the reference stands, each up to parentheses. The accepted positions, and why each hands no
+ *  words on:
+ *  1. the whole value or child of an element of the part's mark: the mark's element is a module
+ *     of the part, and its values are the mark's wherever it hands them on;
+ *  2. a whole child of an <option>: its native control draws the text;
+ *  3. the whole value of an intrinsic element's attribute other than `children` and
+ *     `dangerouslySetInnerHTML`, for a call also as a piece of a template or concatenation that
+ *     is that value: an intrinsic element runs no code of the file and draws no other attribute
+ *     as text;
+ *  4. the whole child or prop of an element inside the mark's subtree (an element of the mark,
+ *     or one inside the children of one, through functions and statements, so a render callback
+ *     of the mark is the mark's) that is intrinsic, or of an imported component and handed no
+ *     value that could be a function of the file (no spread, and every other prop but `key` and
+ *     every child a literal, a template, an arithmetic or comparison result, JSX, a words call
+ *     or a `const` name holding one): the drawing is inside the subtree the mark owns, and
+ *     across the module boundary the component can hand a value back only to a function handed
+ *     at that element, of which there is none;
+ *  5. for a function not called, the whole value of a prop of an imported component at which
+ *     every other prop and every child (text is a literal) is a value the rule resolves locally:
+ *     a primitive literal, a template whose parts are such values, the result of an arithmetic
+ *     operator, a comparison, `in` or `instanceof`, a words call, or a `const` name holding one.
+ *     It is the component's choice-label callback. Such values hold no function and no object,
+ *     so across the module boundary the component can call the callback and draw its label but
+ *     holds no function or object of the file to hand either back to. A spread, a function,
+ *     JSX, a call result, a field read or any other value at that element could carry one, so
+ *     there the callback is a hit; an element whose other props are read by hand and carry none
+ *     back takes an exact exception, with its reason;
+ *  6. the whole initializer of a `const` simple name every reference of which stands in an
+ *     accepted position, recursively: a `const` cannot be written again, so its value reaches
+ *     only where its references stand;
+ *  7. a direct operand of `==`, `===`, `!=` or `!==`: the result is a boolean;
+ *  8. a direct operand of `<`, `<=`, `>` or `>=`: the result is a boolean;
+ *  9. a direct operand of `in`: the result is a boolean;
+ *  10. a direct operand of `instanceof`: the result is a boolean;
+ *  11. the operand of `!`: the result is a boolean;
+ *  12. the operand of `typeof`: the result is the name of a type;
+ *  13. the operand of `void`: the result is undefined;
+ *  14. a whole expression statement: the result is discarded.
+ *  A call of a source stands accepted in positions 1-4 and 6-14, a source not called in 3-14.
+ *  A hit names where its source stands. From the source the climb passes parentheses, `as`,
+ *  `satisfies` and non-null, template and concatenation pieces, conditional and logical
+ *  branches, transparent fragments, and the elements, spreads and property values of object and
+ *  array literals; it goes on from a callee to the value of its call, and from the whole
+ *  initializer of a `const` to the first of its references that is not accepted. It names the
+ *  first other parent: a child of an element, or a prop or spread of an intrinsic element, is
+ *  `drawn in <tag>` (`<tag dangerouslySetInnerHTML>` for that prop); a prop or spread of a
+ *  component is `through an unread render of <Name>`; an argument of a call, `new` or tagged
+ *  template, or the receiver of a called method, is `through an unread call of <callee>`; any
+ *  other place is `in <the place> at <file>:<line>`: an assignment, a return, a `let`
+ *  initializer, a literal a name holds (`in a literal in the initializer of box`), and so on.
+ *  It judges each source where it stands and reads no flow: no parameter, return, run, field,
+ *  write or class is followed. So a value that leaves the accepted positions is a hit even where
+ *  it would never be drawn (a field of a literal beside the field drawn, an argument of a
+ *  function that drops it), and a hit names where the source stands, not where it is drawn. It
+ *  sees only the sources it resolves: words another module's function returns, and a words
+ *  function read at a key it cannot name (`model[key]`), are out of its view. It is no complete
+ *  analysis of JavaScript.
  *  view-draws-frame refuses intrinsic overflow-auto/overflow-y-auto and ViewportAnchor in a
  *  view; view-draws-control refuses non-checkbox inputs, selects and picker/menu roles;
  *  view-draws-age-words refuses formatter calls in a view, even from the canonical age part.
@@ -133,7 +86,7 @@
  *  A copy under a new name, outside every view, with none of a part's private signals (for
  *  example a hand-written <span>P1</span>) is invisible to this census. The inventory names
  *  today's such drawings; the clone gate refuses a copy of 50 tokens and 5 lines.
- *  Helpers in ../list-parts own table validation, binding/value analysis and rule families. */
+ *  Helpers in ../list-parts own table validation, binding analysis and rule families. */
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -149,7 +102,6 @@ import { type Fault, type FaultSink, reportFaults } from "../list-parts/reportin
 import { statusWordRules } from "../list-parts/status-words";
 import { walk } from "../list-parts/syntax";
 import { production, sourceRoot, tableOf, tablePath } from "../list-parts/table";
-import { valueAnalysis } from "../list-parts/value-analysis";
 
 const group: CensusGroup = {
   name: "list-parts",
@@ -176,7 +128,6 @@ const group: CensusGroup = {
       table.parts.flatMap((part) => part.files.map((file) => [moduleKey(file), part.part] as const))
     );
     const identity = moduleIdentity({ sources, canonical: new Set(owner.keys()) });
-    const values = valueAnalysis(identity);
     const reachability = importReachability({ table, sources, owner });
     const hits: CensusHit[] = [];
     const faults: Fault[] = [];
@@ -189,7 +140,7 @@ const group: CensusGroup = {
       memberParts: reachability.memberParts,
       owner,
       origin: identity.origin,
-      values,
+      checker: identity.checker,
       add,
     });
     const rawBindings = rawBindingRules({
