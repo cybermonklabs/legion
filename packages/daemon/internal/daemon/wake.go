@@ -659,10 +659,9 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 // armBackstops arms the backstops of a release that completed: backstop_minutes from now, for the
 // worker of each of the pod's steps that take work (workflow.OpenWorkers, which reads the running
 // steps with the issue) while that worker gets one
-// (getsBackstop, handed the issue with its running steps), and for the owner of an acceptance, the
-// issue's own architect, while the issue stands in accepting (armOwnerBackstop). Any other
-// architect gets none — nothing of its own is due, and a sub-architect woken for nothing would
-// hold a pod open for the backstop period — and
+// (getsBackstop), and for the owner of an acceptance, the issue's own architect, while the issue
+// stands in accepting (armOwnerBackstop). Any other architect gets none — nothing of its own is
+// due, and a sub-architect woken for nothing would hold a pod open for the backstop period — and
 // neither does a held step or an issue with no step that takes work. Each row records now as its
 // arm time, the
 // instant its due time is computed from: the backstop of an issue the daemon records as waiting on
@@ -820,9 +819,9 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 // whose role works it at step,
 // gets a backstop when its pod is released or a pause stops it: it owes that phase its
 // completion, by the rule the owed answer and the idle release's reminder hold read
-// (record.PhaseOwed), or it is of one of the two kinds of claim that owe nothing and
-// still get one: a claim that holds a task of the issue's run and phase that no turn has
-// confirmed, of its row's entry, of an earlier one or of no entry, while it is behind its entry
+// (record.PhaseOwed), or it is of one of the two kinds of claim that owe nothing and still get
+// one: a claim that holds a task of the issue's run and phase that no turn has confirmed, of its
+// row's entry, of an earlier one or of no entry, while it is behind its entry
 // or still serves an earlier run of the issue (holdsUndeliveredEntryTask), and a claim that holds
 // a task of news alone of the issue's run and phase that no turn has confirmed, whatever it owes
 // and whatever entry it serves (holdsUndeliveredNewsTask). It is the one statement of that rule

@@ -196,6 +196,25 @@ func NewToken(project, issue string, role Role) (Token, error) {
 	return AgentToken(project, issue, Agent(role))
 }
 
+// ResolveSlot is the claim and pod slot a supervise row of role on issue acts on: named, else
+// the role's own claim (NewToken). A named claim must belong to project, already a ProjectToken.
+// The row's writer and decoder check a named claim's issue. The idle view, waiting-start record
+// and outbox share this rule, so none takes an invalid named claim as the role's own.
+func ResolveSlot(project, issue string, role Role, named Token) (Token, Agent, error) {
+	if named == "" {
+		token, err := NewToken(project, issue, role)
+		if err != nil {
+			return "", "", err
+		}
+		return token, Agent(role), nil
+	}
+	prefix, slot, ok := named.Cut()
+	if !ok || projectOfClaimPrefix(prefix) != project {
+		return "", "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", named, project)
+	}
+	return named, slot, nil
+}
+
 // AgentToken is the claim token of agent on issue: `legion-<project>-<issue project,
 // lowercased>-<number>-<agent>`. The token is the Envoy role the agent claims, so it has Envoy's
 // role-token shape, and a peer that derives it from the issue and the name in either language
@@ -263,6 +282,11 @@ func isAgentName(name Agent) bool {
 func (t Token) Project() (project string, ok bool) {
 	project, _, ok = t.issueParts()
 	return project, ok
+}
+
+func projectOfClaimPrefix(prefix string) string {
+	project, _, _ := strings.Cut(strings.TrimPrefix(prefix, "legion-"), "-")
+	return project
 }
 
 // Slot is the slot of its pod that the process of t's claim runs in: the name of the agent a claim

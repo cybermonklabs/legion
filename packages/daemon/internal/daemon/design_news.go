@@ -593,10 +593,11 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 }
 
 // startNews is what a start carries of news of the approved design (newsForStart): the task it
-// delivers — the start's own text, a blank line, then the news — the news itself as the delivery
+// delivers — the start's own text, a blank line, then the news, and the daemon's sentences of a
+// review round last where the task ends with them (renderNews) — the news itself as the delivery
 // carries it (record.DeliveryNews, encoded; nil where nothing is attached), whether the news says
-// anything a task of its own is worth (newsAtSend.says), and whether the task ends with the
-// daemon's two sentences of a reviewer's review round (roundNamed, which the delivery carries as
+// anything a task of its own is worth (newsAtSend.says), and whether the task is named with those
+// sentences as the workflow names it (roundNamed, which the delivery carries as
 // supervise.RequestDeliver.RoundNamed).
 type startNews struct {
 	task       string
@@ -616,8 +617,9 @@ type startNews struct {
 // with its review history unread carries that history's reason and time
 // (record.DeliveryNewsItem.HistoryUnread), so every later send of the task tells it as attached,
 // whatever a reconcile does before then (carriedChange). The task is the start's own text
-// (record.DeliveryNews.Task), a blank line, then the news; a start that carries nothing delivers
-// its own text.
+// (record.DeliveryNews.Task), a blank line, then the news, with the daemon's sentences of a review
+// round after the news where the task ends with them (renderNews); a start that carries nothing
+// delivers its own text.
 //
 // A start of the reviewer or of a role the deployment or the issue's plan defines
 // (workflow.NamesTheRound) queued for news alone carries no task, so the workflow's queue named no

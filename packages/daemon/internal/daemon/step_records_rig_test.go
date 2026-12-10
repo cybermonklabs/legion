@@ -1716,8 +1716,9 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 
 // answer is the agent's model (c.model, `<provider>/<model>`) answering, which Oh My Pi's
 // message_end names as message.provider and message.model. A model that names no provider, as a
-// role's `model` setting may (prober-model), is message.model alone, which the daemon records as
-// it is. It counts the call first, as the shim counts each frame before the daemon reads it.
+// role's `model` setting may (prober-model, checker-model), is message.model alone, which the
+// daemon records as it is (superviseEvent). It counts the call first, as the shim counts each
+// frame before the daemon reads it.
 func (c *stepClaimant) answer() {
 	t := c.r.t
 	t.Helper()

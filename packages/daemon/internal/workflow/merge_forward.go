@@ -1471,7 +1471,9 @@ func mergedForwardHead(pr record.PullRequest) bool {
 // completion names that commit: neither the replaced head nor the head the pull request stands at,
 // it passes. Refusing it would take the commit's ancestry, which the daemon does not hold: the
 // record keeps each merge forward's replaced head and the head it left, not a commit graph, and a
-// commit the role did not push is on no remote that GitHub could be asked about.
+// commit the role did not push is on no remote that GitHub could be asked about. Such a
+// completion is taken, and the troubleshooting guide's "The work loops or stops" says how an
+// operator finds it and sends the task back to the step.
 //
 // It answers false where it does not refuse.
 func mergedForwardRefusal(issue record.Issue, runs []record.Run, role claim.Role, reported phase.Phase, commit string, pr *record.PullRequest) (mergedForwardFence, bool) {

@@ -2328,7 +2328,7 @@ func asksWhereItStands(t *testing.T, pool *pgxpool.Pool, why record.ConflictWhy)
 func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 	t.Parallel()
 	told := func(role claim.Role, step record.MergeForwardStep) record.MergeForwardMessage {
-		return withChecks(record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Base: "main", Phase: phase.Step, PullRequest: 42,
+		return withChecks(record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Base: "main", Phase: phase.Step, Repo: "sjawhar/legion", PullRequest: 42,
 			Why: record.ConflictCheckNotGreen}, "ci")
 	}
 	coderDefined := map[string]plan.Type{"coder": plan.TypeImplementation}
@@ -2396,7 +2396,7 @@ func TestAKeyedAgentOfAPlansRoleIsAskedAgainAtTheReadyOfALegionRolesStep(t *test
 	// Supply the compatibility ask in testing without a required-check read.
 	// Current conflict confirmation defers to the testing round and creates no ask here.
 	asked := record.MergeForwardMessage{Role: "coder", Step: record.MergeForwardAsk, Head: conflictHead, Base: "main",
-		Phase: phase.Testing, PullRequest: 42, Why: record.ConflictCheckNotGreen}
+		Phase: phase.Testing, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictCheckNotGreen}
 	pool := seedConflictIssueOn(t, phase.Testing, "testing", settledGreen("lint"), func(pool *pgxpool.Pool) {
 		steps := []record.PlanStep{
 			{Issue: "LEGION-208", Generation: 1, Task: "a", Position: 1, Role: "coder", AgentKey: "a", Type: plan.TypeImplementation},

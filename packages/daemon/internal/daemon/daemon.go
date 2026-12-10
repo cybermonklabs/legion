@@ -308,7 +308,7 @@ type overrides struct {
 	// streamListen takes the worker stream's listener for the address the stream binds
 	// (stream.Options.Listen); nil, in production, binds it. A test whose two daemons must listen
 	// on one worker_stream_port hands over a socket it holds across both, so the port is never free
-	// between its pick and a bind (controllerSandboxRig).
+	// between its pick and a bind (controllerSandboxRig, idleWakeRig).
 	streamListen func(network, address string) (net.Listener, error)
 	// fleetAlerts is set only by a test. It receives the loaded writer once per boot.
 	// In production it is nil and does nothing.
@@ -2582,6 +2582,14 @@ type supervision struct {
 	// one goroutine all the same.
 	podUpdateEndedMu sync.Mutex
 	podUpdateEnded   map[string]string
+	// podWaitHeldTold is, by issue, what the walk last told the controller holds back the round
+	// that the starts and claims waiting on the issue's pod would open (a decline, a pause's hold,
+	// or the project's round limits), with the waits it named, each by its role and slot
+	// (podWaitKey, tellWaitOnce). Only the walk reads
+	// and writes it, under its turn (podUpdateWalkTurn), so it takes no mutex of its own; nil is
+	// nothing told. A restart forgets it, and a claim's wait begins again with it
+	// (supervise.Claim.AwaitsPodSince).
+	podWaitHeldTold map[string]podWaitHeld
 	// podUpdateBootMu guards podUpdateBootSwept, podUpdateBootRounds and podUpdateRestated: whether
 	// the daemon's first sweep has run, and the rounds that sweep found open, an older daemon's,
 	// whose pod's drift no sweep has read since (noteBootRounds). Such a round ends with no
@@ -2971,6 +2979,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, planGuidance: p.planGuidance, secrets: p.secrets, prompts: p.prompts,
 		roleOf:          cfg.RoleOf,
+		roles:           cfg.Roles,
 		rolePromptFiles: cfg.RolePromptFiles,
 		models:          cfg.ListedModels(), planRole: planRole,
 		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
@@ -3740,9 +3749,9 @@ func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 // noPluginInstall is c's launch installing no plugin at all, whatever contract the claim records:
 // the runtime is Kubernetes and the claim's role runs on Claude Code, whose plugin there is the
 // worker image's own claude-envoy. No install reaches it (specs.stalePluginInstall installs none
-// for that backend, and no workflow releases claude-envoy) and no relaunch moves it, because the
-// launch keeps the pod the claim already runs in: only a new image carries another claude-envoy,
-// which the pod its issue gets after its idle release brings.
+// for that backend, and no npm install reaches the image's own) and no relaunch moves it, because
+// the launch keeps the pod the claim already runs in: only a new image carries another
+// claude-envoy, which the pod its issue gets after its idle release brings.
 //
 // Under tmux a Claude Code role is exempt from nothing. Its pane loads the claude-envoy held at
 // LEGION_CLAUDE_PLUGIN_DIR (resolveClaude; tmux's ClaudeLaunch, whose MCP configuration and

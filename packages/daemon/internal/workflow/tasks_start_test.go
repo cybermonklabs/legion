@@ -184,3 +184,44 @@ func TestTheGatesOpeningStartsADeploymentRoleThatIsATasksFirstStep(t *testing.T)
 		t.Fatalf("the critic's starts after the gate opened = %+v, want one, of step, for task a", starts)
 	}
 }
+
+// A task of several whose first step names a role the deployment no longer defines stops where it
+// stands when its needs are done, as a move into such a step stops a task: task x's review passes,
+// which leaves x done and b, `checker`, ready, so b stops naming step 1 and the checker, the
+// checker is never started, and the owner is told once; a runs on, so the issue stands in
+// implementing with no hold. The engine's deployment is lostChecker's: Legion's own roles alone,
+// so it defines each role of the plan but the checker. A step is lost by its role alone
+// (lostRole), so the names of the plan's agents lose no step.
+//
+// The fault it catches is the start of a role nobody defines (its control: startReady without the
+// check of the lost role, which starts b's checker).
+func TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, needs: []string{"x"}, state: record.TaskWaiting},
+		planTask{id: "c", steps: []string{"tester:c"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting},
+		planTask{id: "x", steps: []string{"reviewer:x"}, agents: []claim.Agent{"rev-x"}, state: record.TaskRunning, place: stepPlace(1)})
+
+	taskMoves(t, pool, engine, root.Key, "x", TriggerReviewApproved, "")
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "x", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	const why = "step 1 names the role checker, which the deployment no longer defines"
+	if b := tasks["b"]; b.State != record.TaskStopped || b.StoppedReason != why {
+		t.Fatalf("task b = %s stopped for %q, want stopped for %q", b.State, b.StoppedReason, why)
+	}
+	if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 0 {
+		t.Fatalf("the checker's starts of %s = %+v, want none: the deployment no longer defines it", root.Key, starts)
+	}
+	if stopped := noticesOf(t, pool, root.Key, "task-stopped"); len(stopped) != 1 || stopped[0].Role != "checker" || stopped[0].Reason != "task b of LEGION-208 was stopped: "+why {
+		t.Fatalf("the task-stopped notices of %s = %+v, want exactly one, the checker's, with the reason", root.Key, stopped)
+	}
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
+		t.Fatalf("%s after b stopped stands in %s (hold %+v), want implementing with no hold: a runs", root.Key, issue.Phase, issue.Hold)
+	}
+}

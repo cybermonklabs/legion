@@ -4341,7 +4341,8 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // phase never runs again.
 //
 // The claims are enumerated as every other sweep of them does, over record.Store.IssueClaims (the
-// engine's one read of an issue's claims).
+// engine's one read of an issue's claims), so the claim of a role the deployment defines that has
+// run on the member comes back as a claim of Legion's roles does.
 //
 // A member at admitted is passed over: its first phase is the waiting line's to start. R9
 // (dispatch://INFRA-3320) holds a mid-phase member's start at the root's promotion or at the pass

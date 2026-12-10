@@ -1473,7 +1473,7 @@ func (e *Engine) returnToOf(s TaskScope, fact intake.HandoffComplete, reported p
 		place, _ := w.placeOfRole(fact.Role)
 		site = placeNamed(place, reported)
 	}
-	target, why := returnStep(issue, w, site, fact.ReturnTo)
+	target, why := returnStep(issue, w, site, fact.ReturnTo, failReport)
 	if why == "" {
 		return target, nil
 	}
@@ -1517,8 +1517,8 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// this lock (api's answerCompletion). An entry raised between that read and this transaction —
 	// a move back and the phase entered again, or a re-admission's promotion — would otherwise take
 	// the old turn's report as the new entry's: the transition below acts on the row as it stands
-	// now, a retro and a merge end with no record that says which entry's work a completion is
-	// (HANDOFF_NOT_NEW holds only the phases with one), a completion of a phase the role has left
+	// now, a step, a retro and a merge end with no record that says which entry's work a completion
+	// is (HANDOFF_NOT_NEW holds only the phases with one), a completion of a phase the role has left
 	// since would be recorded on the row over the run it stands on (leftItsPhase), and one of a task
 	// stopped since would be refused as late with its record written as the row's last one
 	// (spendLateHandoff). So the route's one rule (intake.EntryFence) is judged again here, after
@@ -3321,38 +3321,80 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 // (TaskScope.at). served is whether the table holds a backward row of at for the move's target.
 // two is, where the move names step and more than one earlier place of w's task runs as step, the
 // two of them nearest where the task stands, the lower first (Walk.backwardPlace): the move does
-// not say which, and the refusal names those two and the report that names one.
+// not say which, and the refusal names those two and who names one, with request_backward_move and
+// returnTo: the role of the running step of w's task at at, the one its own role check takes,
+// whether the task stands at a step, its retro or its merge. issue's running steps are every
+// task's (record.Issue.Running), so a step of another task at at is passed over: at step, where
+// every role the deployment defines runs, its role can be another one. A task stands at one place,
+// so this is one role at most. A run with no plan rows has the one step of the task default, w's
+// task (record.RunningOf).
 //
 // It is a function of the issue, its walk and the fact alone and reads no pull request, so the
 // rule that a merged change never moves back is none of its readings: backward, which holds the
 // transaction, reads the issue's pull request after this answers "" and refuses that move itself.
 func backwardRefusal(issue record.Issue, at phase.Phase, w Walk, fact intake.BackwardMove, served bool, two []record.TaskPlace) string {
-	roles := issue.RolesAt(at)
+	var roles []claim.Role
+	for _, step := range issue.Running {
+		if step.Task == w.Task && step.Phase == at {
+			roles = append(roles, step.Role)
+		}
+	}
 	switch {
 	case fact.To == "":
 		return fmt.Sprintf("a backward move names the phase it moves to; the %s's move of %s named none, so it changed nothing",
 			fact.Requester, issue.Key)
-	case len(two) == 2:
+	case len(two) == 2 && len(roles) > 0:
 		return fmt.Sprintf("task %s of %s has more than one earlier step that runs as step; the two nearest are %d (%s) and %d (%s), "+
-			"so a move back to step does not say which one the task returns to; this move changed nothing. The agent of a step names "+
-			"the place with handoff_complete, the verdict fail and returnTo.",
-			w.Task, issue.Key, two[0].Position, w.Steps[two[0].Position-1].Role, two[1].Position, w.Steps[two[1].Position-1].Role)
-	case !served:
-		return fmt.Sprintf("a backward move reaches an earlier phase, and no backward row of %s serves %s; the %s's move of %s changed nothing",
+			"so a move back to step does not say which one the task returns to; this move changed nothing. A move back from %s names "+
+			"the place with request_backward_move and returnTo, sent by %s.",
+			w.Task, issue.Key, two[0].Position, w.Steps[two[0].Position-1].Role, two[1].Position, w.Steps[two[1].Position-1].Role,
+			at, theRoles(roles))
+	case !served && len(two) != 2:
+		return fmt.Sprintf("a backward move reaches an earlier step of the task, at an earlier phase or at step, and no backward row of %s serves %s; the %s's move of %s changed nothing",
 			at, fact.To, fact.Requester, issue.Key)
 	case !slices.Contains(roles, fact.Requester):
 		owners := "no role's"
-		if len(roles) > 0 {
-			names := make([]string, len(roles))
-			for i, role := range roles {
-				names[i] = string(role)
-			}
-			owners = "the " + strings.Join(names, " and the ") + "'s"
+		if names := theRoles(roles); names != "" {
+			owners = names + "'s"
 		}
 		return fmt.Sprintf("a backward move is the role running the issue's phase: %s of %s is %s, so the %s's move to %s changed nothing",
 			at, issue.Key, owners, fact.Requester, fact.To)
 	}
 	return ""
+}
+
+// theRoles is roles as a refusal names them, "the implementer and the reviewer", and "" for none.
+func theRoles(roles []claim.Role) string {
+	if len(roles) == 0 {
+		return ""
+	}
+	names := make([]string, len(roles))
+	for i, role := range roles {
+		names[i] = string(role)
+	}
+	return "the " + strings.Join(names, " and the ")
+}
+
+// backwardReturn is the place a move back that names returnTo reaches, or why it is refused,
+// which changes nothing: returnTo is judged by the one judge of a named place, the one a failed
+// step's returnTo meets (returnStep, with the move's own words), against the place the task stands
+// at, a step, or its retro or its merge, which every step ranks below, and the move's to must be
+// the phase the named step runs as. A task at no act stands at no step and no later place, so a
+// move from there names none.
+func backwardReturn(issue record.Issue, w Walk, fact intake.BackwardMove) (record.TaskPlace, string) {
+	if w.Stored && !w.Place.Started() {
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s stands at no act, not at a step; send the move again without returnTo; nothing was recorded",
+			fact.ReturnTo, w.Task, issue.Key)
+	}
+	place, why := returnStep(issue, w, placeNamed(w.Place, issue.Phase), fact.ReturnTo, backwardMove)
+	if why != "" {
+		return record.TaskPlace{}, why
+	}
+	if runs := record.PhaseAt(w.Line, place, record.TaskRunning); runs != fact.To {
+		return record.TaskPlace{}, fmt.Sprintf("returnTo %d names step %d (%s) of task %s, which runs as %s, and to names %s; this move changed nothing.",
+			fact.ReturnTo, place.Position, w.Steps[place.Position-1].Role, w.Task, runs, fact.To)
+	}
+	return place, ""
 }
 
 // phaseNow is the phase issue stands in now, read back after a move wrote it (retryPhase, and
@@ -3395,9 +3437,10 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 		return e.waitingRefusal(ctx, tx, *issue, w, actBackwardMove, fact.Requester)
 	}
 	// The table is the guard, and it reads three things: the move names a target, a backward row
-	// of the task's phase serves that target - anything but an earlier phase has none - and the
-	// caller is the role running that phase. An empty target is read first, since the row lookup
-	// takes it to match any row.
+	// of the task's phase serves that target - anything but an earlier step of the task, at an
+	// earlier phase or at step, has none - and the caller is the role of the task's running step in
+	// that phase (backwardRefusal), not another task's. An empty target is read first, since the
+	// row lookup takes it to match any row.
 	//
 	// The refusal says which of the three failed, because the three are different mistakes and a
 	// sentence naming only the last had two readers of this file guess wrong on one day: a target
@@ -3408,7 +3451,20 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// hold is served by no row. The move reaches the one place of its task that runs as its target
 	// before where the task stands (backwardPlace); where the task stands at no place of that
 	// phase, or no earlier place or more than one runs as the target, no row serves it.
+	// A move that names its place (returnTo) goes there instead, judged by the one judge of a named
+	// place a failed step's returnTo meets (returnStep), on the issue at the task's own phase, at,
+	// and its target must be the phase that place runs as. A move that names no target is refused
+	// first, below, whatever it names.
 	target, found, two := w.backwardPlace(at, fact.To)
+	if fact.ReturnTo > 0 && fact.To != "" {
+		taskView := *issue
+		taskView.Phase = at
+		place, why := backwardReturn(taskView, w, fact)
+		if why != "" {
+			return refused("BACKWARD_REFUSED", why), nil
+		}
+		target, found, two = place, true, nil
+	}
 	served := false
 	if found {
 		_, served = w.row(at, TriggerBackward, target, Snapshot{Phase: at})
@@ -3431,7 +3487,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	}
 	// The move posts its reason on the issue, so a reason Dispatch would refuse there is refused
 	// here, before anything moves (backwardReasonRefusal).
-	if code, why := backwardReasonRefusal(at, fact.To, fact.Reason); code != "" {
+	if code, why := backwardReasonRefusal(at, fact.To, fact.Requester, fact.Reason); code != "" {
 		return refused(code, why), nil
 	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
@@ -4059,8 +4115,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// not written anew. The move's two phases go with the pass, because the move is counted under
 	// its own pair and a hook of the deployment stands on that pair (recordPass,
 	// fireWorkBackHooks), so a hook sees every way the work goes back and not the review's alone.
-	// The round is the review's alone — it counts the review rounds review_round_cap bounds, so
-	// only a review that requested changes moves it, and a send-back for anything else leaves it
+	// The round is the review's — it counts the review rounds review_round_cap bounds, so only a
+	// review that requested changes moves it, or the fail of a step of the type review whose agent
+	// is not the owner (Walk.reviewFails), and a send-back for anything else leaves it
 	// where it stands. An open, unwithdrawn merge request at the current head excuses both the
 	// cap's round and the pair's move (recordRound, recordPass), but not the task's pass. The
 	// counters live on the walk's plan task, or on the implementer's phase row without a plan
@@ -4106,7 +4163,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			}
 		}
 	}
-	if trigger == TriggerReviewRejected {
+	// The fail of a step of the type review that runs as step and whose agent is not the owner
+	// counts a review round too (Walk.reviewFails).
+	if trigger == TriggerReviewRejected || trigger == TriggerStepFailed && w.reviewFails() {
 		if err := e.recordRound(ctx, tx, issue, w, pr, open); err != nil {
 			return err
 		}
@@ -4405,7 +4464,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 		state = record.TaskDone
 	}
 	from := s.at()
-	said := moveReason(trigger, from, to, reason)
+	said := moveReason(trigger, from, to, w.endingRole(from), reason)
 	if err := e.nameMoveEnd(ctx, *s, trigger, placeNamed(place, to), handoff); err != nil {
 		return "", record.Issue{}, err
 	}

@@ -254,11 +254,11 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 // attempt, its released claim not woken: the boot stopped that role's task (the workflow's
 // stopLostRoles), so the message is no work of the issue's, and its wake would resume a claim
 // whose launch then fails for want of the role (specs' rolePromptPaths). The outbox judges the row
-// by the deployment its daemon's engine holds (attach, workflow.Engine.Deployment).
-// This executor fixture supplies the deployment directly from config.Config.Deployment;
-// the row is in the store from before the restart. The control is the
-// same row under the deployment the settings before the restart define, which holds the role: its
-// attempt wakes the released claim, as every held message does.
+// by the deployment its daemon's engine holds (attach, workflow.Engine.Deployment), alongside the
+// issue's stored plan; this fixture supplies the deployment from config.Config.Deployment, and the
+// row is in the store from before the restart. The control is the same row under the deployment
+// before the restart, which defines the role: its attempt wakes the released claim, as every held
+// message does.
 func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndelivered(t *testing.T) {
 	t.Parallel()
 	roles := deploymentRoles(t)

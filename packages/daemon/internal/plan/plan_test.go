@@ -176,6 +176,11 @@ func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	if got := Line(steps, true); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Line(implementer checker reviewer) = %v, want %v", got, want)
 	}
+	steps, _ = ParseSteps("implementer checker linter")
+	want = []phase.Phase{phase.Implementing, phase.Step, phase.Step, phase.Retro, phase.Merging}
+	if got := Line(steps, true); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Line(implementer checker linter) = %v, want %v", got, want)
+	}
 }
 
 // A deployment defines the roles its table holds and no other: Legion's own step roles, and a

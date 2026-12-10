@@ -26,9 +26,9 @@ const (
 	// open: it keeps none of the cap's slots while it waits (record.PhaseKeepsSlot leaves it out),
 	// shows in_progress in Dispatch (workflow's phaseStatus), and no worker of it is woken for its
 	// work. When no open child is left it comes back as the step its return takes (record's
-	// ReturnStep): the start it held, or for a held testing, reviewing or accepting the first step
-	// of its walk after the implementer's. It stands outside Order, so no move into or out of it is
-	// a move back. No role works it.
+	// ReturnStep): the start it held, or for a held testing, reviewing or accepting, or a held step
+	// after the implementer's, the first step of its walk after the implementer's. It stands outside
+	// Order, so no move into or out of it is a move back. No role works it.
 	AwaitingChildren Phase = "awaiting_children"
 	Planning         Phase = "planning"
 	Implementing     Phase = "implementing"
@@ -90,7 +90,8 @@ func MovesBack(from, to Phase) bool {
 }
 
 // MovesBackOn says whether to stands before from on line. Both must stand on it: a phase the line
-// does not hold is no part of it, so nothing moves back into or out of it.
+// does not hold is no part of it, so nothing moves back into or out of it. A phase the line holds
+// at two places, as step where a task names two roles the deployment defines, is read at its first.
 func MovesBackOn(line []Phase, from, to Phase) bool {
 	toIndex := slices.Index(line, to)
 	return toIndex >= 0 && toIndex < slices.Index(line, from)

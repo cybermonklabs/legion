@@ -108,8 +108,8 @@ func populatedPodLocator(token claim.Token, issue string, generation uint64) *ru
 //     first for GitHub's first answer, its architect suspended by the operator; the second held
 //     `behind` its base and told of it, its architect retired by the close of the run before.
 //   - LEGION-240, a root whose task runs the step of checker, a role the deployment defines
-//     (populatedDeployment), at work in a slot, with no claim of the checker yet; and LEGION-241,
-//     a root held from that step with the checker's failed claim nothing will wake.
+//     (populatedDeployment), at work in a slot, whose checker's start waits for its pod; and
+//     LEGION-241, a root held from that step with the checker's failed claim nothing will wake.
 func populatedRecord(s *seeding) {
 	issue := func(key, tree string, ph phase.Phase, status, repo string, generation uint64, seq int64) record.Issue {
 		branch := "main"
@@ -208,9 +208,11 @@ func populatedRecord(s *seeding) {
 	childAtWork.Parent = new("LEGION-208")
 
 	// LEGION-240: a root whose owner's plan `implementer checker` moved on to the checker's step, a
-	// role the deployment defines, which the phase alone does not name (record.Issue.ObservedStepRole, read
-	// from the open run of that step below). It holds a slot and is at work, and no claim of the checker exists
-	// yet.
+	// role the deployment defines, which the phase alone does not name
+	// (record.Issue.ObservedStepRole, read from the open run of that step below). It holds a slot
+	// and is at work, but its pod was built before the deployment defined the checker, so the
+	// checker's start waits for that pod's update round or its release (populatedOutbox): no claim
+	// of the checker exists yet.
 	stepAtWork := issue("LEGION-240", "LEGION-240", phase.Step, "in_progress", "acme/widgets", 1, 16)
 	// LEGION-241: the same plan at the same step, held from it when its architect escalated the
 	// checker's failed claim, as LEGION-210 was from implementing (workflow's retryOrEscalate). It
@@ -552,8 +554,8 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			Decision: &record.ReviewDecision{State: "approved", Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
 				ToldStuckHead: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", ToldStuckState: record.MergeStateBehind}},
 		// The move of LEGION-240's and LEGION-241's tasks into the checker's step raised the
-		// checker's entry, which LEGION-241's failed claim was given; LEGION-240 holds no claim of
-		// the checker yet, and its checker's entry is its run's (populatedRecord).
+		// checker's entry, which LEGION-240's waiting start carries and LEGION-241's failed claim was
+		// given; each worker's entry belongs to its stored run (populatedRecord).
 		{Issue: "LEGION-240", Role: populatedChecker},
 		{Issue: "LEGION-241", Role: populatedChecker, Claim: token("LEGION-241", populatedChecker)},
 	} {
@@ -724,9 +726,10 @@ type populatedRows struct {
 // implementer entry 4's task, and the sweep's start of its architect behind its entry came due two
 // and a half minutes ago and waits behind it (record.Store.HeldRows); LEGION-208's architect's
 // catch-up waits on its row for the moment the wake pacing reserved (the outbox's start writes it
-// in place of a launch, workflow.Config.Reserve); and a start of checker, a role the deployment
-// defined after LEGION-220's pod was built, tried once and waits on its backoff for that pod
-// (the outbox's roleWaitsForItsPod), which the state names on the issue (`startWaitsForPod`).
+// in place of a launch, workflow.Config.Reserve); a start of checker on LEGION-240 and a start of
+// checker on LEGION-220, a role the deployment defined after each issue's pod was built, each
+// tried once and waiting on its backoff for that pod (the outbox's roleWaitsForItsPod,
+// record.Store.RetryOutbox), which the state names on both issues (`startWaitsForPod`).
 func populatedOutbox(s *seeding) populatedRows {
 	started := s.enqueue("LEGION-211", record.SuperviseRequest{Op: "start", Tree: "LEGION-200", Role: claim.RoleImplementer,
 		Generation: 2, Phase: phase.Implementing, Entry: 1, Task: populatedTask}, at(22, 8, 54, 0))
@@ -741,15 +744,31 @@ func populatedOutbox(s *seeding) populatedRows {
 	s.enqueue("LEGION-208", record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, PacedAt: at(22, 9, 18, 3), PacedFrom: at(22, 9, 16, 58),
 		Reason:  "the tree of LEGION-208 at generation 3 as the daemon records it now; start or resume it as your role says",
 		CatchUp: &record.CatchUp{Generation: 3, Launch: 4, Gates: []record.CatchUpGate{}, Issues: []record.CatchUpIssue{}}}, at(22, 9, 18, 3))
-	checker := s.enqueue("LEGION-220", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: "checker", Generation: 1}, at(22, 9, 17, 40))
-	tried := s.lease(checker, at(22, 9, 17, 41), time.Minute)
-	waits := fmt.Errorf("%s%s of %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, "checker", "LEGION-220",
+	checker240 := s.enqueue("LEGION-240", record.SuperviseRequest{Op: "start", Tree: "LEGION-240", Role: populatedChecker,
+		Generation: 1, Phase: phase.Step, Entry: 1, Task: "Check the widget. Issue: LEGION-240. Phase: step."}, at(22, 8, 36, 9))
+	// The store dates a row's queue (created_at) by its own clock, and the slots reading dates a
+	// holder whose start is on its way by that queue (record.HolderClaim.StartQueuedAt): LEGION-240
+	// holds no claim, so its slot is working from this row, which is dated at its seeded queue.
+	s.in("the queue of LEGION-240's checker start", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update outbox set created_at = $1 where id = $2`, at(22, 8, 36, 9), checker240)
+		return err
+	})
+	tried240 := s.lease(checker240, at(22, 8, 36, 10), time.Minute)
+	waits240 := fmt.Errorf("%s%s of %s: the pod %s was built before the deployment defined %s; its update round or its release replaces it: %w",
+		pods.StartWaitsForPodPrefix, populatedChecker, "LEGION-240", "legion-legion-legion-240", populatedChecker, runtime.ErrAwaitsPodUpdate)
+	waited240 := at(22, 8, 36, 10)
+	s.in("the wait of LEGION-240's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
+		return s.records.RetryOutbox(ctx, tx, tried240.ID, tried240.LeaseToken, at(22, 9, 36, 10), waits240.Error(), &waited240)
+	})
+	checker220 := s.enqueue("LEGION-220", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: "checker", Generation: 1}, at(22, 9, 17, 40))
+	tried220 := s.lease(checker220, at(22, 9, 17, 41), time.Minute)
+	waits220 := fmt.Errorf("%s%s of %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, "checker", "LEGION-220",
 		"legion-legion-legion-220", runtime.ErrAwaitsPodUpdate)
 	// The try ended in the wait at the moment the lease was taken, by the outbox's clock, which is
 	// what the row keeps as the start of its wait (record.Store.RetryOutbox's awaitsPodAt).
-	waited := at(22, 9, 17, 41)
+	waited220 := at(22, 9, 17, 41)
 	s.in("the wait of LEGION-220's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.RetryOutbox(ctx, tx, tried.ID, tried.LeaseToken, at(22, 9, 18, 41), waits.Error(), &waited)
+		return s.records.RetryOutbox(ctx, tx, tried220.ID, tried220.LeaseToken, at(22, 9, 18, 41), waits220.Error(), &waited220)
 	})
 	return populatedRows{started211: started, running208: running, runningLease: lease.LeaseToken}
 }

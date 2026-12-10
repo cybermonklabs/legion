@@ -550,9 +550,9 @@ func wakesTheReviewerInRoundTwo(kind string) func(t *testing.T) (*pgxpool.Pool, 
 //
 // namingTheReviewRound gives each task of the reviewer those two sentences, in each phase, `none`
 // where its row holds no commit or its run no entry's task and `none` for both outside reviewing,
-// and gives them to no other role. The controls are its three other cases: a woken role that is
-// not the reviewer, given the wake's task alone; a woken reviewer whose row and run the
-// generation's clear left with no commit and no task (Engine.ClearGeneration); and a woken
+// and gives them to no other of Legion's roles. The controls are its three other cases: a woken
+// role that is not the reviewer, given the wake's task alone; a woken reviewer whose row and run
+// the generation's clear left with no commit and no task (Engine.ClearGeneration); and a woken
 // reviewer whose issue has left reviewing, whose row and run still hold both, whose wake is
 // delivered once the issue is back in reviewing. The last two end with ` Last reviewed commit:
 // none. Review entry: none.`, and the start row of each of the three carries the fact the claim's

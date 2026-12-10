@@ -37,13 +37,13 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 
 		issue, w := issueAndWalkOf(t, pool, engine, root.Key)
 		from := standingIn(issue.Phase)
-		got, why := returnStep(issue, w, from, 3)
+		got, why := returnStep(issue, w, from, 3, failReport)
 		if why != "" || got != stepPlace(3) {
 			t.Fatalf("returnStep(3) at step 4 = %+v, %q; want step 3 and no refusal", got, why)
 		}
 		const refusal = "returnTo is 4, and step 4 (critic) of task a of LEGION-208 is not before step 4 (critic), the step that failed; " +
 			"send the fail again naming an earlier step, or without returnTo; this report moved nothing"
-		if got, why := returnStep(issue, w, from, 4); why != refusal || got != (record.TaskPlace{}) {
+		if got, why := returnStep(issue, w, from, 4, failReport); why != refusal || got != (record.TaskPlace{}) {
 			t.Fatalf("returnStep(4) at step 4 = %+v, %q; want the refusal %q", got, why, refusal)
 		}
 
@@ -58,7 +58,7 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 		seedStepsAt(t, pool, root.Key, root.Generation, 3, types, "implementer", "checker", "linter")
 
 		issue, w := issueAndWalkOf(t, pool, engine, root.Key)
-		if got, why := returnStep(issue, w, standingIn(issue.Phase), 2); why != "" || got != stepPlace(2) {
+		if got, why := returnStep(issue, w, standingIn(issue.Phase), 2, failReport); why != "" || got != stepPlace(2) {
 			t.Fatalf("returnStep(2) at step 3 = %+v, %q; want step 2 and no refusal", got, why)
 		}
 	})
@@ -149,7 +149,7 @@ func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	if len(linters) != 1 || linters[0].Phase != phase.Step {
 		t.Fatalf("the linter's starts = %+v, want one of step", linters)
 	}
-	if want := "and starts step in place of the start of reviewing it held"; !strings.Contains(linters[0].Task, want) {
+	if want := "and starts the linter's step in place of the start of reviewing it held"; !strings.Contains(linters[0].Task, want) {
 		t.Fatalf("the linter's task %q does not say %q", linters[0].Task, want)
 	}
 	for _, role := range []claim.Role{"checker", claim.RoleReviewer} {

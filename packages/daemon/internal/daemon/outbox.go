@@ -181,14 +181,13 @@ type outbox struct {
 	// leaves them nil, and the row then fails with an error that names the missing read.
 	openPullRequestsOn func(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error)
 	heardSpelling      func(repo string) string
-	// deployment is the roles a step can name as the running workflow engine holds them
-	// (workflow.Engine.Deployment), which attach takes from the runtime's engine. It is read when
-	// judging merge-forward messages (workflow.MergeForwardAt): a row queued for a role of the
-	// deployment, by this daemon or by one before a restart, that the running engine's deployment
-	// does not define ends undelivered. The zero value, in an outbox a test builds by hand or
-	// attaches with no engine, defines no role of the deployment, so a row to a role of the
-	// deployment ends undelivered while a row to one of Legion's own roles is judged the same
-	// either way.
+	// deployment is the roles a step can name under the settings this daemon booted with
+	// (config.Config.Deployment), the deployment its workflow engine reads, set by attach after
+	// newOutbox. A merge forward's message reads it (mergeForwardMessage, workflow.MergeForwardAt):
+	// a row queued for a role of the deployment by a daemon before a restart whose settings no
+	// longer define that role ends undelivered. A test that builds the outbox by hand and leaves
+	// it zero defines no role of the deployment, and such a row to a role of the deployment ends
+	// undelivered there; a row to one of Legion's own roles is judged the same either way.
 	deployment stepplan.Deployment
 	// podEnded is what the end of an issue's pod runs, for the issues whose pod ended: the drop of
 	// a repository kept for each (workflowRuntime.dropLaunchedRepository) and this release's
@@ -3662,10 +3661,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return err
 	}
-	// The row's claim, read once here (record.SuperviseRequest.ClaimOf), so a claim of another
+	// The row's claim and slot, resolved once here (claim.ResolveSlot), so a claim of another
 	// project is refused before reservedTreeClose reserves the tree's cleanup. pauseStop, dispatched
 	// above, reads its own claim on the claim's issue (ClaimIssue).
-	token, err := payload.ClaimOf(r.project, row.Issue)
+	token, _, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}

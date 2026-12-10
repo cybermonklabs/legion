@@ -604,6 +604,9 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 			continue
 		}
 		listed := record.CatchUpIssue{Key: member.Key, Title: member.Title, Phase: member.Phase, Status: member.Status}
+		if member.Phase == phase.Step {
+			listed.StepRole = member.RunWorkerAt(nil, "", phase.Step)
+		}
 		if member.Parent != nil {
 			listed.Parent = *member.Parent
 		}

@@ -61,7 +61,7 @@ func capPromptWords(key, task, topics, writer string) string {
 		" each with its file, its line and what closes it." +
 		" Then " + writer + " records that list on " + key + " and closes it with one final patch, and every other agent reads that patch against the list." +
 		" An observation that is no correctness defect in the patch's own lines goes on the issue and starts no round." +
-		" This prompt moves no phase and holds no step: the round ends as every review round ends, with an approval or a request for changes."
+		" This prompt moves no phase and holds no step: the round ends as every review round ends."
 }
 
 // defaultCapPrompt is the prompt the review round cap of 3 sends each agent of key's task default,

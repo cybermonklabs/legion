@@ -771,7 +771,7 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 				paused  ReleaseCancelPause
 				missing []string
 			}{
-				{name: "no GetsBackstop", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: implementingWorkers},
+				{name: "no GetsBackstop", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: openWorkers},
 					missing: []string{getsBackstopRule}},
 				{name: "no OpenWorkers", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, GetsBackstop: getsBackstop},
 					missing: []string{openWorkerRule}},
@@ -811,7 +811,7 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 
 			// The control: the same act with both rules records the implementer stopped by the
 			// pause, holds the pod and arms the implementer's backstop an hour after the cancel.
-			cancelled, err := act.run(st, ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: implementingWorkers,
+			cancelled, err := act.run(st, ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: openWorkers,
 				GetsBackstop: getsBackstop})
 			if err != nil || cancelled.Pause != pause.ID || cancelled.Declined != act.declines ||
 				!slices.Equal(cancelled.Stopped, []claim.Role{claim.RoleImplementer}) {
@@ -1550,14 +1550,9 @@ func TestAStartWaitingForItsSlotHoldsNoPodUntilTheSlotComes(t *testing.T) {
 	})
 }
 
-// The store's rule for a start that waits for its admission slot (slotWaitingStart, read by the
-// idle view and by WaitsForItsSlot) repeats record's outboxInOrder, which holds such a start back
-// until the slot comes. The two must agree about one row encoded as the workflow writes it, or the
-// idle rule holds the pod of an issue waiting in the line again, or releases a pod under a start
-// that is due. For a start marked to wait: without a slot the outbox lists no due start, the idle
-// view reads nothing waiting, and the issue waits for its slot; with a slot the start is due, the
-// view reads it as waiting, and the issue no longer waits. An ordinary start, whose payload carries
-// no `needsSlot`, is due, holds the pod and makes no wait, whether a slot stands or not.
+// The outbox and idle view agree about needsSlot, and the slot-backstop fence reads the queued
+// start's actual open run. Without a slot it suppresses a backstop; once admitted, the row is due
+// and no longer a slot wait. An ordinary start is due and holds the pod in either case.
 func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1590,7 +1585,8 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 			}
 			check := func(slot bool) {
 				t.Helper()
-				var due, waits bool
+				var due bool
+				var waits bool
 				if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 					rows, err := record.NewStore().DueRows(ctx, tx, "LEGION", rootIssue, []record.OutboxKind{record.OutboxKindSupervise}, time.Now().Add(time.Minute))
 					if err != nil {
@@ -1605,7 +1601,7 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 				held := tc.needsSlot && !slot
 				view := idleViewOf(t, st, rootIssue)
 				if due == held || waits != held || view.Waiting == held {
-					t.Fatalf("with a slot %t: due %t, waits for its slot %t, the idle view waiting %t; want due %t, waits %t, waiting %t",
+					t.Fatalf("with a slot %t: due %t, waits for slot %t, idle waiting %t; want %t, %t, %t",
 						slot, due, waits, view.Waiting, !held, held, !held)
 				}
 			}
@@ -1617,6 +1613,75 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 			check(true)
 		})
 	}
+}
+
+// A slot-waiting start suppresses a backstop only while its claim runs the selected task at the
+// queued phase and generation. A queued checker's start does not stand at the later linter step.
+func TestOnlyTheStartOfTheRunningStepWaitsForItsSlot(t *testing.T) {
+	t.Parallel()
+	const checker, linter = claim.Role("checker"), claim.Role("linter")
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	issue := record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: rootIssue, Phase: phase.Step,
+		Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	inTx(t, st, func(tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: rootIssue, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: "legion-legion-legion-208-architect", GivenAt: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)}
+		task := record.PlanTask{Issue: rootIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: rootIssue, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+			{Issue: rootIssue, Generation: 1, Task: "a", Position: 2, Role: string(checker), Type: "testing"},
+			{Issue: rootIssue, Generation: 1, Task: "a", Position: 3, Role: string(linter), Type: "review"},
+		}
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		id := storedTaskID(t, tx, records, rootIssue, 1, "a")
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: 3}
+		if err := records.MoveTask(ctx, tx, id, place, record.TaskRunning); err != nil {
+			return err
+		}
+		const token claim.Token = "legion-legion-legion-208-linter"
+		at := time.Now().UTC()
+		if _, err := records.StartRun(ctx, tx, id, place, record.RunStart{Claim: token, StartedAt: at,
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(linter), Type: "review",
+					Agent: string(token), Generation: ref.Generation(), StartedAt: &at}
+			}}); err != nil {
+			return err
+		}
+		return records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Step})
+	})
+	slotRecords := podRecords(t, st)
+	check := func(want bool) {
+		t.Helper()
+		var got bool
+		inTx(t, st, func(tx pgx.Tx) error {
+			var err error
+			got, err = slotRecords.WaitsForItsSlot(ctx, tx, rootIssue)
+			return err
+		})
+		if got != want {
+			t.Fatalf("the task at its linter step waits for its slot %t, want %t", got, want)
+		}
+	}
+	queue := func(role claim.Role) {
+		t.Helper()
+		inTx(t, st, func(tx pgx.Tx) error {
+			row, err := record.NewOutboxRow(rootIssue, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: role,
+				Generation: 1, Phase: phase.Step, Task: "Continue.", NeedsSlot: true}, time.Now())
+			if err != nil {
+				return err
+			}
+			return records.Enqueue(ctx, tx, row)
+		})
+	}
+	queue(checker)
+	check(false)
+	queue(linter)
+	check(true)
 }
 
 // A step record is history: its row reaches no session of the pod, so a record Dispatch has not

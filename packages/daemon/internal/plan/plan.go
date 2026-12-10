@@ -31,7 +31,7 @@ import (
 // App for every other type or none), and for nothing else.
 type Type string
 
-// The types Legion's list starts with; a deployment adds its own in a later release.
+// The types Legion's list starts with; a deployment adds its own in its `role_types`.
 const (
 	TypeDesign         Type = "design"
 	TypePlanning       Type = "planning"
@@ -201,7 +201,8 @@ func neededIDs(tasks []Task) map[string]bool {
 
 // RoleDef is a role a step can name: its name, its type, the phase of today's line it runs as in
 // this release, where each step is a phase, and the model and the harness its agent starts on.
-// How a step of the role runs is decided by its name alone (RunsAs).
+// How a step of the role runs is decided by its name alone (RunsAs), so a role of the deployment
+// leaves Phase empty and runs as phase.Step.
 type RoleDef struct {
 	Name  string
 	Type  Type
@@ -348,7 +349,9 @@ func RolesOf(p Plan, d Deployment) map[string]RoleDef {
 }
 
 // Defines says whether a step of the deployment can name role: whether its table (Roles) holds
-// it.
+// it, one of Legion's own step roles or a role its settings define. A role it does not define is
+// one a daemon restarted without, whose step no role may start (the workflow's Walk.lostAt) and
+// whose claim no message reaches.
 func (d Deployment) Defines(role string) bool {
 	_, defined := d.Roles[role]
 	return defined
@@ -401,8 +404,21 @@ func BuiltinRoleNames() []string {
 	return names
 }
 
-// builtinRoles is BuiltinRoles, listed by name in byte order (BuiltinRoleNames). No other reader
-// reads the order: a task names its steps in any order (Supported).
+// BuiltinRolesInOrder is BuiltinRoles in the order of today's line (phase.Order), the order an
+// architect is told them in: builtinRoles lists them by name, so they are sorted by the phase each
+// runs as. The answer is a fresh slice, so a caller that changes it leaves the next caller's answer
+// whole.
+func BuiltinRolesInOrder() []RoleDef {
+	roles := slices.Clone(builtinRoles)
+	slices.SortFunc(roles, func(a, b RoleDef) int {
+		return slices.Index(phase.Order, a.Phase) - slices.Index(phase.Order, b.Phase)
+	})
+	return roles
+}
+
+// builtinRoles is BuiltinRoles, listed by name in byte order (BuiltinRoleNames); BuiltinRolesInOrder
+// gives them in the order of today's line. No other reader reads the order: a task names its steps
+// in any order (Supported).
 var builtinRoles = []RoleDef{
 	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting, Backend: planRoleBackend},
 	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing, Backend: planRoleBackend},

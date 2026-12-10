@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -211,7 +212,17 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 					records.RaiseTold(context.Background(), tx, child, record.AudienceHolder, "", []record.NewsItem{{Step: record.DesignStepSpec, To: 1}}, fixedNow),
 				}
 				if tc.reviewed != "" {
-					puts = append(puts, records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: "reviewer-claim", ReviewedHead: tc.reviewed}))
+					run, err := recordtest.SeedEntry(context.Background(), tx, records, child, claim.RoleReviewer,
+						record.RunEntry{Entry: 1, Task: "Review the child's change."}, fixedNow)
+					if err != nil {
+						t.Fatalf("seed the child's review run: %v", err)
+					}
+					puts = append(puts, records.PutPhase(context.Background(), tx, record.PhaseRow{
+						Issue: child, Role: claim.RoleReviewer, Claim: run.Claim, StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position(),
+						ReviewedHead: tc.reviewed, Reviews: map[claim.Token]record.ReviewRead{
+							run.Claim: {Head: tc.reviewed, Entry: run.Entry.Entry},
+						},
+					}))
 				}
 				for _, put := range puts {
 					if put != nil {
@@ -519,7 +530,7 @@ func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
 	}
 }
 
-// roleStarts is every start of role on issue the outbox holds, in order.
+// roleStarts is each start of role on issue that effects retains, in order.
 func roleStarts(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest

@@ -91,7 +91,7 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // mirror with its claims (DispatchIssuesOf, DispatchChildren), the plan rows each issue's
 // record reads its running steps from (issueColumns' last column, pods.RunningColumn,
 // Issue.Running), the step-run rows the record of an issue at step, or held from step, computes
-// its step role from (observedStepRoleColumn, pods.StepRoleSQL, Issue.ObservedStepRole), and the
+// its step role from (observedStepRoleColumn, pods.ObservedStepRoleSQL, Issue.ObservedStepRole), and the
 // delivery rank state the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
@@ -186,14 +186,14 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	pods.RunningColumn("issues.key", "issues.generation"))
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
-// computes it from the issue's step-run rows (pods.StepRoleSQL, the one function of it), where the
+// computes it from the issue's step-run rows (pods.ObservedStepRoleSQL, the one function of it), where the
 // issue stands at step, held from step or not (StandsAt), and the empty role at every other phase:
 // Issue.ObservedStepRole, which the state route serves. PutIssue writes issues.observed_step_role
 // from the same function, the copy a state event compares, so the route and the events answer
 // with one value.
 var observedStepRoleColumn = builtSQL(`case when issues.phase = '` + string(phase.Step) + `' or issues.phase = '` + string(phase.Held) +
 	`' and issues.held_from = '` + string(phase.Step) + `' and coalesce(issues.hold_reason, '') <> '` + string(HoldForChildren) +
-	`' then ` + pods.StepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
+	`' then ` + pods.ObservedStepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
 
 var issueByKeySQL builtSQL = "select " + issueColumns + " from issues where key = $1"
 
@@ -444,7 +444,7 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // (Issue.OwnState), never taken from the phase. observed_step_role is no value of the issue handed
 // in either: where the standing stands at step ($54, StandsAtOf), it is the one function of the
 // step role over the issue's step-run rows as they stand when the issue is written
-// (pods.StepRoleSQL over the key, $1, and the generation, $7), which a start of the step wrote
+// (pods.ObservedStepRoleSQL over the key, $1, and the generation, $7), which a start of the step wrote
 // first, and it is empty at every other phase. So each write of the copy records in the column the
 // role of the step the issue stands at as that write left it, the copy a state event compares; the
 // issue's read computes the same function (observedStepRoleColumn). The copy is written in the one
@@ -464,7 +464,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
 		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, $46, $47, $48, nullif($49::bigint, 0), nullif($50::integer, 0), $51, $52, $53,
 		coalesce(nullif($55::bigint, 0), $7),
-		case when $54::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59, nullif($61::text, ''),
+		case when $54::boolean then ` + pods.ObservedStepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59, nullif($61::text, ''),
 		nullif($62::integer, 0), case when $62::integer > 0 then nullif($63::text, '') end, case when $62::integer > 0 then nullif($64::text, '') end)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
 		parent = excluded.parent, phase = case when $60::boolean then excluded.phase else issues.phase end, generation = excluded.generation,
@@ -6191,8 +6191,8 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // admission cap counts the issues the daemon has started, and this row is the delivery that puts one to work, so
 // it is where the cap is applied. The store repeats this last rule (its slotWaitingStart, which
 // TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot holds to this one), so the idle release
-// keeps no pod for such a start; what the start means for a backstop is the store's
-// PodRecords.WaitsForItsSlot's to say. Supervise rows need no other such rule: a stop names the
+// keeps no pod for such a start; what the start means for a backstop is the workflow's
+// podBackstopDue's to say, by Issue.HoldsQueued. Supervise rows need no other such rule: a stop names the
 // run it ends through the claim's own record of the newest start run against it
 // (claims.last_start_row), so ordering them here would buy nothing that survives a retry the
 // runtime delayed. And a state row ($7 is the state lane's kinds) waits while an unfinished state
@@ -6256,7 +6256,7 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 
 // outboxLaneFree is the rule that a lifecycle row ($5 is the lifecycle lane's kinds) runs only while
 // no other lifecycle row of its issue is under a live lease. Each lifecycle row reads the issue and
-// its claims and then acts on what it read — a start launches the role the issue's phase names, a
+// its claims and then acts on what it read — a start launches the role of the issue's phase, or of its running step at step, a
 // suspend stops the roles a start launched, a workspace removal takes the workspace they used — and
 // they were written to run one after another, each in the state its predecessor leaves (OutboxLane).
 // A lifecycle lane runs its rows that way on its own, but a lane is one daemon's: with the rule in
@@ -6621,9 +6621,8 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 // issue's pod was built without the slot its claim runs in or the role of its step, or, for a start
 // on a task's own branch, by a daemon whose shim cannot adopt that branch
 // (pods.StartWaitsForPodSQL), one for each role, claim and task branch and in the order of its
-// oldest row, each with the claim it acts on (SuperviseRequest.ClaimOf: the claim its row names,
-// else the role's own), the slot that claim runs in (claim.Token.Slot), its branch, the row's task
-// branch, "" for the issue's own, and when its wait began: the oldest awaits_pod_since of its rows
+// oldest row, each with the claim and slot it acts on (claim.ResolveSlot), its task branch
+// ("" for the issue's own), and when its wait began: the oldest awaits_pod_since of its rows
 // that wait. RetryOutbox writes that column, by the daemon's clock, at the first try of a row that
 // ends in the wait and keeps it at each later one, so it is the moment the wait began; a row's
 // created_at is not, since a start may begin to wait long after its row was queued. It is the
@@ -6649,14 +6648,9 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Branch, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		if start.Token, err = (SuperviseRequest{Role: start.Role, Claim: claim.Token(claimed)}).ClaimOf(token, issue); err != nil {
+		if start.Token, start.Slot, err = claim.ResolveSlot(token, issue, start.Role, claim.Token(claimed)); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		slot, ok := start.Token.Slot()
-		if !ok {
-			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: the claim %s a start of %s acts on names no slot", project, start.Token, issue)
-		}
-		start.Slot = slot
 		// The rows come ordered by id; the starts that resolve to one (role, claim, branch) — an
 		// unnamed start and one naming the role's own token among them — are merged here, at the
 		// oldest row's place and the earliest wait, so this loop is the one statement of the

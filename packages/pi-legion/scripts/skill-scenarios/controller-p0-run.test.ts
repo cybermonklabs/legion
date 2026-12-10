@@ -15,6 +15,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
+import { runEvidenceDir } from "./scored-runs";
 import {
   ControllerP0Captured,
   ControllerP0Fixture,
@@ -217,7 +218,9 @@ test.skipIf(skip)(
       ).toBe(false);
       expect(read("envoy-sent.jsonl")).toBe("");
 
-      const daemon = readJsonLines<{ path: string; status: number }>(path.join(run, "daemon.log"));
+      const daemon = readJsonLines<{ path: string; status: number }>(
+        path.join(runEvidenceDir(run), "daemon.log")
+      );
       expect(daemon).toContainEqual(
         expect.objectContaining({ path: "/legion/v1/claims/register", status: 200 })
       );
@@ -382,6 +385,7 @@ done`,
           "stop_env_processes",
           "stop_panes",
           "stop_run",
+          "memory_cap_remove",
           "on_exit",
           "start_listener",
           "listener_up",

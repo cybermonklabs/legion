@@ -969,14 +969,16 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 
 // stalledTreeReason is what a stalled-tree notice tells the project's controller: the root, how
 // long the tree has been quiet, and, for each member of the tree (record.TreeMember), the phase
-// its record carries — `held` for a held issue — the role of each running step where that issue
-// stands (record.Issue.RolesAt over record.StandsAt, which is the phase a held issue was held
-// from, and which at step is the role of the running step), whose turn its standing is, or that
-// the phase has no role, and the state of its pull request. It ends by telling the controller to
-// read the tree and decide. An issue standing at admitted runs no step (record.RunningOf), so it
-// is told as a phase no role works, and an issue standing at accepting names the architect, whose
-// step the owner's acceptance is. A stopped task's step is no running step, and a member held
-// for its stopped task names the role of the step the stop ended all the same: stopped holds that
+// its record carries — `held` for a held issue — the role of each running step of that issue
+// (record.Issue.Running), of every task and not only of the task at the phase the issue stands
+// in, each role once, in task id order, whose turn its standing is, or that no role works it, and
+// the state of its pull request. At step that is the role of the running step, and a held issue's
+// steps are read at the phase it was held from (record.RunningOf). It ends by telling the
+// controller to read the tree and decide. An issue standing at admitted runs no step
+// (record.RunningOf), so it is told as a phase no role works, and an issue standing at accepting
+// names the architect, whose step the owner's acceptance is. A stopped task's step is no running
+// step, and a member held for its stopped task names the role of the step the stop ended all the
+// same, after the roles of its running steps where none of them is that role: stopped holds that
 // role by the member's key, which the caller reads from the plan rows (record.Store.StoppedStep).
 //
 // The membership is the measure's own and is read from the one predicate, so the notice names
@@ -999,8 +1001,13 @@ func stalledTreeReason(root string, measure record.TreeQuiet, members []record.I
 		root, measure.Quiet.Hours())
 	for _, member := range members {
 		fmt.Fprintf(&reason, "\n%s is in %s. ", member.Key, member.Phase)
-		roles := member.RolesAt(record.StandsAt(member))
-		if role, ok := stopped[member.Key]; ok && len(roles) == 0 {
+		var roles []claim.Role
+		for _, step := range member.Running {
+			if !slices.Contains(roles, step.Role) {
+				roles = append(roles, step.Role)
+			}
+		}
+		if role, ok := stopped[member.Key]; ok && !slices.Contains(roles, role) {
 			roles = append(roles, role)
 		}
 		if len(roles) == 0 {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -221,10 +222,23 @@ type IdleRoot struct {
 	Answered       bool
 }
 
+// PodWaitingStart is one start that waits for the issue's pod (StartWaitsForPodSQL), as the idle
+// view reads it: Role is the role of its step, Slot the slot its claim runs in (claim.Token.Slot),
+// the role's own where its row names no claim, and Branch the task branch it runs on, "" for the
+// issue's own. Two agents of one role (`implementer-2`, `implementer-3`) are two starts, and so are
+// two starts of one role on two task branches.
+type PodWaitingStart struct {
+	Role   claim.Role
+	Slot   claim.Agent
+	Branch string
+}
+
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (the outbox's
 // roleWaitsForItsPod), or because it is a start on a task's own branch and a daemon whose shim
 // cannot adopt that branch made the pod (taskBranchWaitsForItsPod), and operators read it there.
+// Every daemon reader of the wait tests the row's awaits_pod_since column (StartWaitsForPodSQL),
+// never this text.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
 // StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, built before the
@@ -236,7 +250,7 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 // says the row waits so, from when.
 //
 // It is the one statement of that rule, and every reader of it embeds this text: the store's idle
-// view, for its Waiting and its StartsWaitingForPod, and the release's boundary and teardown
+// view, for its Waiting and its WaitingStarts, and the release's boundary and teardown
 // (store's idleWaitingRow), and the record's read the served state's startWaitsForPod takes
 // (record.Postgres.StartsWaitingForPodSince). It lives here because store and record import neither
 // each other, and both import this package.
@@ -256,14 +270,42 @@ func StartWaitsForPodSQL(row string) string {
 // one row at most whatever the plan's count of tasks. A later version of the plan that puts
 // another role at the run's place, or takes its step off the line, leaves the run's role as it is.
 //
-// It is the one function of that role, and both its readers embed this text: the issue's own read,
+// It is the one function of that role over the stored runs. ObservedStepRoleSQL reads the same
+// runs with Legion's own roles left out, and both its readers embed that text: the issue's own read,
 // which computes the role the state route serves (record's observedStepRoleColumn,
 // record.Issue.ObservedStepRole), and each write of an issue, which records the same function's
 // answer in issues.observed_step_role (record.Postgres.PutIssue), the copy the state events
-// compare before and after a write, since a move writes the rows before the issue.
+// compare before and after a write, since a move writes the rows before the issue. No statement
+// judges a queued start by either: whether a start is the work of the step its task stands at is
+// whether its claim runs that step's open run (StepStandsSQL, QueuedStartStandsSQL).
 func StepRoleSQL(key, generation string) string {
+	return stepRoleSQL(key, generation, "")
+}
+
+// ObservedStepRoleSQL reads the role of the issue's custom step from stored runs.
+// It excludes built-in roles, whose steps run at other phases.
+// The issue's read and standing write use it only at step or held from step.
+func ObservedStepRoleSQL(key, generation string) string {
+	return stepRoleSQL(key, generation, ` and `+RunRoleSQL("r")+` not in (`+string(legionStepRoles)+`)`)
+}
+
+// legionStepRoles is Legion's own roles (claim.Roles) as an SQL list of literals: the roles whose
+// steps run as a phase of their own (plan.RunsAs, and the issue's own architect at the owner's
+// acceptance), which ObservedStepRoleSQL leaves out. Each name matches the role grammar, so none
+// needs an escape. Like the other init-time SQL fragments, its defined string type prevents a
+// linker -X flag from replacing it.
+var legionStepRoles = builtSQL(func() string {
+	quoted := make([]string, len(claim.Roles))
+	for i, role := range claim.Roles {
+		quoted[i] = "'" + string(role) + "'"
+	}
+	return strings.Join(quoted, ", ")
+}())
+
+func stepRoleSQL(key, generation, roleFilter string) string {
 	return `coalesce((select ` + RunRoleSQL("r") + ` from step_starts r
 		where r.issue = ` + key + ` and r.generation = ` + generation + ` and r.kind = 'step'
+		and ` + RunRoleSQL("r") + ` <> ''` + roleFilter + `
 		and (r.run = 'open' or exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
 			and t.task = r.task and t.state = 'stopped' and t.running_kind = 'step' and t.position = r.place))
 		order by r.run = 'open' desc, r.task, r.starts desc limit 1), '')`
@@ -283,7 +325,7 @@ func StepRoleSQL(key, generation string) string {
 //
 // Every reader of that role embeds this text: the record's run reads (record.Run.Role), its
 // rowRunEntry entry read, the run phase and standing reads (RunPhase, stepStandsSQL), the step role
-// of an issue (StepRoleSQL), and the store's idle view of the claims that work an issue's open runs
+// of an issue (StepRoleSQL and ObservedStepRoleSQL), and the store's idle view of its open-run workers
 // (store's runWorkers, IdleView.Runs). It lives here because store and record cannot import each
 // other, and both import this package.
 func RunRoleSQL(row string) string {
@@ -489,14 +531,18 @@ type IdleView struct {
 	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
 	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built
 	// before its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
-	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule
-	// reads only whether there is one, so the store reads only that.
+	// either: the pod cannot run it, so it is counted in WaitingStarts instead. The rule reads only
+	// whether there is one, so the store reads only that.
 	Waiting bool
-	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
-	// start waits for the issue's pod, built before the deployment defined them or, for a start on
-	// a task's own branch, by a daemon whose shim cannot adopt that branch (an outbox start row
-	// StartWaitsForPodSQL holds): only the pod's update round or its release lets them start.
-	StartsWaitingForPod []claim.Role
+	// WaitingStarts are the starts that wait for the issue's pod, each role, slot and task branch
+	// once, in the order their rows were queued (PodWaitingStart): built before the deployment
+	// defined their role or without their claim's slot, or, for a start on a task's own branch, by a
+	// daemon whose shim cannot adopt that branch (an outbox start row StartWaitsForPodSQL holds).
+	// Only the pod's update round or its release lets them start. The release of a pod no claim owns
+	// reads them for its notice of a held wait, which names what the pod lacks of each start, its
+	// role, its slot or its task branch, as the runtime reads the pod, and names no one cause of a
+	// start the runtime reads no lack of (internal/daemon's unownedPodWaiters).
+	WaitingStarts []PodWaitingStart
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in

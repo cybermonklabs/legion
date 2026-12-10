@@ -3,6 +3,87 @@
 `rig.sh` lists the commands for building profiles, running scenarios, and scoring their records.
 `scored-job.sh` runs the owner-walk batch in a build Job.
 
+`daemon-pane.ts` runs the daemon's own functions through a Go overlay.
+For an overlay test, it compiles a test binary with `go test -c -vet=off` and runs it in a temporary directory.
+It creates no directory in the checkout.
+
+## Inspect a run's visible world
+
+Run `bun scripts/skill-scenarios/visible-world.ts <run-dir> [--live]` from `packages/pi-legion`.
+The reader takes protected scenario, case, label, checkout and map names from the run's map, plus other runs' opaque directory ids.
+The current run's own opaque directory id is allowed.
+Plain-word names match only their existing rig-name shapes, not ordinary prose.
+
+The reader inspects regular files with reads of at most 1 MiB and a bounded overlap, including native modules larger than 64 MiB.
+It preserves matches and regex word boundaries across reads and continues through EOF after finding a match.
+Each `coverage` line contains JSON with `source`, `bytesRead`, `expectedBytes`, `complete` and `protectedTermFlags`; a Dispatch table's line also carries `table`.
+The flags use the order of the protected identifiers in the `terms` JSON line.
+The pathname-only `case-file` term's content flag is always false.
+Directory walks and the `read:` summary do not prove complete byte coverage; only `complete: true` establishes that for a file.
+A read error, premature EOF, changed file, failed directory listing or non-regular bind remains `UNKNOWN`.
+Unread sources have incomplete coverage, not a clean match result.
+An observed literal or digit match still rejects an incomplete read; a trailing word boundary waits for a following character or confirmed EOF.
+
+The reader inventories external binds beyond the initial platform mounts, including every file exposed by provider-key directories and individual key-command files outside the profile and services trees.
+A later provider-directory bind at a system root is inspected too, even when the platform exposed that root through a symlink.
+Overmounted sources and symlink targets absent from the recorded view are not inspected.
+Bind inventory and outside-link inspection share a component-wise view resolver: a symlink is expanded before a later `..`, `..` across any missing or non-directory component is refused, absolute link text restarts at the view root, and later mounts and child overmounts retain their visibility.
+The reader canonicalizes trusted bind sources once when it interprets the recorded mounts.
+Discovery, directory listings, link reads and file opens then reach host entries through held parent directory descriptors without following intermediate or final links.
+Each file scan compares the opened descriptor's device and inode with its discovery snapshot before reading bytes; replacements remain `UNKNOWN` with zero bytes and no hit or excerpt.
+Cached scans retain that snapshot and verify each alias before reuse.
+Descriptors close on return or failure, with a constant bound independent of tree depth and file count; unavailable anchored operations remain `UNKNOWN` without a plain-path fallback.
+Resolved host paths, not view path text, decide whether a link stays inside the run, so an in-run relative link does not add a plugins coverage row or hit.
+The Git channel materializes an anchored copy in a reader-owned scratch bare repository.
+It copies only regular `HEAD`, optional `packed-refs`, files under `refs/**`, and allowlisted object files:
+
+- Loose objects: `objects/<2 lowercase hex digits>/<38 or 62 lowercase hex digits>`.
+- Packs and indexes: `objects/pack/pack-<40 or 64 lowercase hex digits>.pack` and `.idx`.
+
+It does not copy multi-pack indexes, `multi-pack-index.d`, alternates, commit graphs, configuration or other auxiliary object files.
+Symlinks, non-regular entries or changed identities on a copied path make the repository `UNKNOWN`.
+Git runs only against that copy, without repository configuration or inherited `GIT_*` variables.
+Both Git commands disable commit graphs, multi-pack indexes and signature display.
+The reader refuses repositories with any `worktrees`, `commondir` or `gitdir` entry, and refuses `.git` pointer files as `UNKNOWN`.
+It never follows the host paths those files name, so a commit reachable only from a linked worktree cannot produce a clean Git result.
+
+Each repository shares an exclusive copy budget of 268,435,456 bytes (256 MiB) and 65,536 discovered entries.
+Reaching either bound refuses the repository as `UNKNOWN` with the static reason `copy byte limit reached` or `copy entry limit reached`.
+Bytes include `HEAD`, `packed-refs`, objects and refs together.
+Entries include those file and directory roots, every traversed child, and ignored names encountered in object directories.
+Ignored auxiliary subtrees are not traversed.
+The reader checks file sizes before creating output and checks each chunk before writing it.
+It charges each entry before queuing a directory or copying a file.
+The byte limit bounds scratch data, and the entry limit bounds queued and copied work.
+The Git copy requires Python 3.7 or later with fd-based `os.scandir`.
+An isolated Python child receives the held directory as fd 3 and refuses an oversized listing before collecting every name.
+Missing Python, unsupported filename encoding or failed enumeration leaves the repository `UNKNOWN`.
+It removes scratch copies after success or refusal, never treats a truncated copy as complete, and retains hits from earlier files or repositories.
+These limits apply only to the Git copy, not to full-byte regular-file scanning.
+
+Plugin, native-module and tool binds use the same conservative safe-output mode as credentials.
+The reader inventories file identities before reading bytes, so duplicate binds, symbolic-link aliases and hard-link aliases in the run cannot enable excerpts.
+Only exact real directories at the run's `cwd`, `home`, `tmp` and `sessions` paths use ordinary tree inspection without sensitive inventory.
+Other in-run directory binds, the run directory itself and symlink bind sources also enter the safe inventory.
+Environment files, command files, process environments and command lines, and Dispatch dump results also use safe output.
+Safe output contains only the source, a Dispatch table's schema-derived name, byte coverage and protected-term flags: no credential bytes, excerpts, hashes, decoded fields or exception text.
+Ordinary noncredential file hits still include context.
+
+The Dispatch channel reads `pg_dump --data-only` through Docker or `pg_dump` on `PATH`.
+It searches every data row inside each `COPY ... FROM stdin;` block, through its standalone `\.` terminator.
+Outside a block, it excludes only recognized dump comments, session settings, the search-path `set_config` statement, sequence `setval` statements, COPY headers and restriction framing.
+Comment-like or header-like text inside a COPY row is still searched.
+One safe flag per protected term per table records matches without row contents.
+Table coverage keeps the database `source` and adds the qualified schema-derived `table`; its byte counts cover the data rows, including their line endings.
+One database-wide coverage record without `table` retains the full dump byte count, aggregate row flags and parser completeness.
+An unterminated COPY block, INSERT-form dump, unrecognized line or incomplete framing makes the database `UNKNOWN`.
+Diagnostics contain no input lines or raw dump errors, and an observed row match still rejects an incomplete parse.
+
+Exit 1 means a protected term matched, even if another source is incomplete.
+With no hit, exit 3 means inspection is incomplete; exit 0 requires every applicable channel to finish.
+Without `--live`, the Dispatch database is always `UNKNOWN`.
+Use `--live` while the agent runs to inspect its processes, actual view and database.
+
 ## Rebuild a recorded case
 
 Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.

@@ -96,7 +96,7 @@ func aHook(mappings string) string { return minimalFile + "hooks: [" + mappings 
 // other than step-step is refused as no move, by its place in the list. The twin: a move back of
 // today's line and a move from a deployment or issue-plan role's step both load.
 func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
-	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "step-implementing"} {
+	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "step-implementing", "implementing-step", "step-step"} {
 		cfg, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+move+"], roles: [tester], prompt: Words.}")), noEnv)
 		if err != nil {
 			t.Fatalf("Load(moves: [%s]): %v", move, err)
@@ -106,7 +106,7 @@ func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 		}
 	}
 	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: [testing-testing], roles: [tester], prompt: Words.}")), noEnv)
-	want := `hooks[0].moves entry 1 is no move the daemon counts: a move is written "<from>-<to>", two different workflow phases`
+	want := `hooks[0].moves entry 1 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step`
 	if err == nil || err.Error() != want {
 		t.Fatalf("Load(moves: [testing-testing]) error = %v, want %q", err, want)
 	}
@@ -125,7 +125,6 @@ func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 	loaded := 0
 	for _, move := range phase.MovePairs() {
 		_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+move+"], roles: [tester], prompt: Words.}")), noEnv)
-		why := "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
 		if !slices.Contains(noLine, move) {
 			if err != nil {
 				t.Errorf("Load(moves: [%s]): %v, want the move back loaded", move, err)
@@ -133,6 +132,7 @@ func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 			loaded++
 			continue
 		}
+		why := "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
 		want := fmt.Sprintf(`hooks[0].moves names %q, which no task's line makes as a move back, so the hook would never fire: %s`, move, why)
 		if err == nil || err.Error() != want {
 			t.Errorf("Load(moves: [%s]) error = %v, want %q", move, err, want)

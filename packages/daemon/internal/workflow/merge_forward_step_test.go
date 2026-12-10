@@ -333,7 +333,7 @@ func coderThen(t *testing.T, pool *pgxpool.Pool, then string, place int) {
 // toldOf is the merge-forward message step to role about conflictHead onto main, with the issue in
 // at, for why.
 func toldOf(role claim.Role, step record.MergeForwardStep, at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
-	return record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Base: "main", Phase: at, PullRequest: 42, Why: why}
+	return record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Base: "main", Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 }
 
 // A confirmed conflict asked of while the task stands at its implementation step asks the agent of

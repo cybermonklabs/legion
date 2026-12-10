@@ -89,6 +89,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `REVIEW_RANGE_EVIDENCE_DIR`
 
+- `ROLES_EVIDENCE_DIR`
+
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
 
 - `SHARED_CLONE_EVIDENCE_DIR`

@@ -191,6 +191,113 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	}
 }
 
+// promoteMemberOfTasks promotes a member with the plan and standing put records, using the whole
+// stored plan and each worker's own task scope.
+func promoteMemberOfTasks(t *testing.T, pool *pgxpool.Pool, put func(*testing.T, *pgxpool.Pool, string), roles ...claim.Role) string {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Clock: func() time.Time { return fixedNow }}, log)
+	admission := New(records, engine, 1, testProject, log)
+	admission.now = func() time.Time { return fixedNow }
+	runningTree(t, pool, false)
+	const member = "LEGION-306"
+	parent := rmRoot
+	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
+	put(t, pool, member)
+	for _, role := range roles {
+		putClaimRow(t, pool, rmRoot, member, "", role, 1, "suspended")
+	}
+	promoteMembers(t, pool, admission, issue(t, pool, rmRoot))
+	return member
+}
+
+// enteredRoles reads the entries from their stored runs, never from worker phase-row copies.
+func enteredRoles(t *testing.T, pool *pgxpool.Pool, key string) ([]string, []record.Run) {
+	t.Helper()
+	var runs []record.Run
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		runs, err = record.NewStore().EntryRuns(context.Background(), tx, []string{key})
+		if err != nil {
+			t.Fatalf("read the entry runs of %s: %v", key, err)
+		}
+	})
+	var got []string
+	for _, run := range runs {
+		if run.Entry.Entry > 0 {
+			got = append(got, string(run.Role))
+		}
+	}
+	slices.Sort(got)
+	return got, runs
+}
+
+// putCheckerBesideImplementer writes key's plan at generation 1 of two tasks, each with the steps
+// `implementer checker` of agents of its own: a running at the implementer's step 1 and b at the
+// checker's step 2, so the store reads the implementer's step at implementing and the checker's at
+// step.
+func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := context.Background(), record.NewStore()
+		project, err := claim.ProjectToken(testProject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		architect, err := claim.NewToken(project, key, claim.RoleArchitect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: architect, GivenAt: fixedNow}
+		var tasks []record.PlanTask
+		var steps []record.PlanStep
+		for i, task := range []string{"a", "b"} {
+			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}})
+			steps = append(steps,
+				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 1, Role: string(claim.RoleImplementer), Type: plan.TypeImplementation,
+					Agent: claim.Agent("implementer-" + task)},
+				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 2, Role: string(checker), Type: plan.TypeTesting,
+					Agent: claim.Agent("checker-" + task)})
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			t.Fatalf("seed the plan of %s: %v", key, err)
+		}
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			t.Fatalf("read %s after its plan: %v", key, err)
+		}
+		if err := seedIssueAt(ctx, tx, records, *issue, phase.Implementing); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// A promotion starts the worker of a step of a role the deployment defines beside the worker of a
+// step of Legion's: LEGION-306, in implementing with task a at the implementer's step 1 and task b
+// at the checker's step 2 (putCheckerBesideImplementer), each worker's claim suspended by the
+// daemon, has both the implementer and the checker started (promoteMemberOfTasks). The member
+// stands in implementing, the phase of a's step, where no step of the checker runs.
+//
+// The fault it catches is a promotion that reads the owners at the member's own phase alone, so
+// the checker, the owner of b's step, is never started (its control: workflow.PromotedOwners
+// reading the steps at record.StandsAt(member) alone).
+func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	member := promoteMemberOfTasks(t, pool, putCheckerBesideImplementer, claim.RoleImplementer, checker)
+	got, rows := enteredRoles(t, pool, member)
+	if want := []string{string(checker), string(claim.RoleImplementer)}; !slices.Equal(got, want) {
+		t.Fatalf("the promotion of %s raised the entries of %v (rows %+v, starts %+v), want %v: the checker of b's step beside a's implementer",
+			member, got, rows, memberStarts(t, pool, member), want)
+	}
+}
+
 func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

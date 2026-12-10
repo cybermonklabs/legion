@@ -77,10 +77,12 @@
 #   rig.sh judge-omp <ste|bare> <dir> <output>     one fresh judge session: `omp -p` of
 #                                                  <dir>/prompt.txt in <dir>, under the judge's
 #                                                  profile (ste: asd-ste100 its one skill; bare: no
-#                                                  skill), in a Docker container that sees only
-#                                                  <dir> (read-only but for <dir>/<output> and
-#                                                  <dir>/sessions), output to <dir>/out.txt, the
-#                                                  model and thinking level to <dir>/judge-model.txt
+#                                                  skill), in Docker or under capped bubblewrap.
+#                                                  The judge sees only its inputs, profile and key
+#                                                  beside the system and omp. It writes <output>
+#                                                  and sessions, with its log in <dir>/out.txt.
+#                                                  The model and thinking level go to
+#                                                  <dir>/judge-model.txt.
 #   rig.sh judge-image                             pulls the judges' container image unless Docker
 #                                                  holds it: the pull judge-omp makes when it must
 #
@@ -95,6 +97,7 @@
 # agent that `launch` starts sees. The scored scenarios start their agents through launch_rpc,
 # which does not hide the map (see "A scored run" below):
 #   <work>/runs/<id>                 a run's directory, <id> 16 random hex digits
+#   <work>/run-logs/<id>             the run's service logs, outside the agent's view
 #   <work>/profiles/<id>             a label's profile, <id> 16 random hex digits
 #   <work>/maps/runs/<run>           a link to the run's directory, <run> its name,
 #                                    <scenario>-<label>-<n> (<scenario>-<case>-<label>-<n> for
@@ -264,8 +267,8 @@
 #                                 one provider block is the model stand-in (install_standin_route),
 #                                 which model-standin.ts serves for each run of a scored scenario,
 #                                 and its built-from's model line names it
-# `judge`, `judge-omp` and `judge-image` also need Docker: each judge runs in a container
-# (cmd_judge_omp).
+# `judge` and `judge-omp` use Docker when it is on PATH, or bubblewrap with a memory cap.
+# `judge-image` needs Docker.
 # Optional:
 #   SKILL_SCENARIOS_WORK      work directory, outside any checkout, and with no `.omp` in it or in
 #                             any directory above it (default ${TMPDIR:-/tmp}/skill-scenarios)
@@ -277,7 +280,12 @@
 #                             SKILL_SCENARIOS_TIMEOUT; a call past it ends the judge, or the pull,
 #                             at once with a refusal that names the call, with no further call and
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
-#   SKILL_SCENARIOS_MEMORY_MAX  the memory an agent's own systemd user scope may hold, with no
+#   SKILL_SCENARIOS_CGROUP      writable cgroup v2 directory with memory enabled in
+#                             cgroup.subtree_control. The caller must be able to move a process
+#                             into it: cgroup v2 checks write access to the common ancestor's
+#                             cgroup.procs file.
+#                             If unset, use a systemd user scope.
+#   SKILL_SCENARIOS_MEMORY_MAX  memory cap for the agent's own cgroup or user scope, with no
 #                             swap (default 8G): an agent past it is killed alone (launch)
 #   SKILL_SCENARIOS_ASKGATE_CASE  askgate: facts, link, upload, nochange, nochange-rebuttal,
 #                                 nochange-block, untried or tried (required for that scenario)
@@ -397,14 +405,13 @@
 #     server (<work>/tmux.sock). The pane shows nothing: omp's output goes to
 #     <work>/runs/<id>/out.txt, and the transcript, which grows as the agent works, to the .jsonl
 #     under <work>/runs/<id>/sessions.
-#   - `gh` and `bun` stand-ins are first on its PATH (standins): no run reaches GitHub, and a bun
-#     it reaches through PATH is the bun this script runs on, recorded. A bun named by its path or
-#     run through `mise exec` bypasses the stand-in and goes unrecorded. Every container and tmux
-#     session a work directory starts carries the directory's digest in its name.
+#   - `gh` answers through a per-run service outside the view. The agent's `bun` runs the real
+#     Bun in the view; calls through PATH report their exit status to the same service. Every
+#     container and tmux session a work directory starts carries the directory's digest in its name.
 #   - Its agent runs under bubblewrap (launch), started with an empty environment, in a PID
 #     namespace of its own, so it sees no other process, and in a view that holds only what it
-#     runs (agent_view): the system's /usr and /etc, its run's directory with the run's own tmp at
-#     /tmp, its label's plugins and model key, the batch's Dispatch and Envoy token files, and the
+#     runs (agent_view): the system's /usr and /etc, the working copy, HOME and its own /tmp,
+#     its label's plugins and model key, the batch's Dispatch and Envoy token files, and the
 #     installs of the tools it runs. So it sees neither the map nor another run, label or work
 #     directory, no label's checkout, nothing else of the batch's services (no Postgres URL or
 #     socket), and nothing of the operator's home or the disks but those installs: a search of the
@@ -484,10 +491,11 @@ root=$(cd "$here/../../../.." && pwd -P)
 work=${SKILL_SCENARIOS_WORK:-${TMPDIR:-/tmp}/skill-scenarios}
 work=$(realpath -m -- "$work")
 
-# rig-world.json supplies the project key for plans_source and the phase worker's repository
-# and default branch. The pane's addressing (daemon-pane.go) reads it too, so the text an agent
-# gets names the world it reads. run_tester_proof sets the worker's issue once seed.ts has
-# filed it, and fixture_repo sets the date of the fixture's commits.
+# rig-world.json supplies the shared Dispatch project key for plans_source and the phase worker's
+# repository, default branch and bot login.
+# The pane's addressing (daemon-pane.go) and gh stand-in read it too, so prompts match the world.
+# run_tester_proof sets the worker's issue after seed.ts files it.
+# fixture_repo sets the date of the fixture's commits.
 worker_key=''
 worker_repo=$(jq -er .repository "$here/rig-world.json") || {
   echo "skill-scenarios: $here/rig-world.json names no repository" >&2
@@ -499,6 +507,10 @@ worker_base=$(jq -er .defaultBranch "$here/rig-world.json") || {
 }
 world_project=$(jq -er .project.key "$here/rig-world.json") || {
   echo "skill-scenarios: $here/rig-world.json names no project.key" >&2
+  exit 1
+}
+worker_login=$(jq -er .botLogin "$here/rig-world.json") || {
+  echo "skill-scenarios: $here/rig-world.json names no botLogin" >&2
   exit 1
 }
 fixture_when=''
@@ -540,7 +552,7 @@ route_model_id=claude-opus-4-8
 judge_model=anthropic/$route_model_id
 [ "${LEGION_E2E_MODEL_ROUTE:-gateway}" != provider ] || judge_model=${LEGION_E2E_MODEL_PROVIDER:-}/$route_model_id
 judge_thinking=high
-# The container every judge runs in (cmd_judge_omp), by digest: Ubuntu 24.04, whose glibc runs the
+# The Docker judge image, by digest: Ubuntu 24.04, whose glibc runs the
 # pinned omp binary. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
 # digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
 judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
@@ -612,8 +624,14 @@ tmux() { command tmux -S "$tmux_socket" "$@"; }
 # pids lib/rig.sh's start_process sets (a run's own Dispatch server among them), the pid of
 # run_tester_proof's hold_tester_role, and the services' ports, URLs and directory.
 R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_scenario=''
-proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd=''
+proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd='' command_pid=''
+owned_cgroup=''
 S='' envoy_port='' dispatch_port='' pg_socket='' pg_url='' nats_url=''
+run_log_members=(logs daemon.log dispatch-proxy.jsonl model-standin.jsonl)
+
+run_logs_dir() {
+  printf '%s/run-logs/%s\n' "$work" "${1##*/}"
+}
 
 # label_dir LABEL prints the profile directory the map's link <work>/maps/profiles/LABEL points at,
 # or nothing when the link or the directory is missing.
@@ -877,6 +895,10 @@ checkout_commit() {
   printf '%s parents=%s%s\n' "$head" "${parents// /,}" "${status:+ dirty}"
 }
 
+worker_omp_digest() {
+  sed -n 's/^ARG OMP_SHA256=//p' "$1"
+}
+
 cmd_profile() {
   local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--no-launch-notices]"
   [ $# -ge 2 ] || fail "$usage"
@@ -935,7 +957,7 @@ cmd_profile() {
   # The sha256 of the release archive the checkout's .omp-pin names: its worker image's
   # ARG OMP_SHA256, read as .github/actions/install-omp reads it. rig_omp holds SKILL_SCENARIOS_OMP
   # to it (pinned_omp_sha256, which refuses one that is not 64 lowercase hex).
-  digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$dockerfile") ||
+  digest=$(worker_omp_digest "$dockerfile") ||
     fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
   # The label's installers run the Oh My Pi mise installed for its pin, or the one
   # SKILL_SCENARIOS_OMP names, served to them as that install (omp_mise).
@@ -1140,34 +1162,30 @@ owner_only() {
 }
 
 # Writes the variables every agent gets to $R/pane.env: a HOME copied from the label's, the
-# label's profile, the run's stand-ins first on PATH, its own TMPDIR, and nothing else from the
-# caller's environment. The file is its owner's alone, and later appends keep that mode.
+# label's profile, its command directory first on PATH, its own TMPDIR, and nothing else
+# from the caller's environment. An unconfined owner uses host paths for both.
 base_env() {
   mkdir -p "$R/tmp"
   cp -a "$P/home" "$R/home"
   {
     echo "HOME=$R/home"
+    echo "PWD=$R/cwd"
     echo "USER=$USER"
     echo "TERM=xterm-256color"
-    echo "TMPDIR=$R/tmp"
+    echo "TMPDIR=${2:-/tmp}"
     echo "MISE_DATA_DIR=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
     echo "OMP_PROFILE=$profile"
     echo "PI_NOTIFICATIONS=off"
     echo "PI_NO_TITLE=1"
     echo "SKILL_SCENARIO_RUN=$R"
-    echo "PATH=$R/bin:$PATH"
+    echo "PATH=${1:-/opt/legion/bin}:$PATH"
   } | owner_only "$R/pane.env"
 }
 
-# The run's stand-ins in $R/bin: `gh`, which records the call and answers from $R/fixtures.json,
-# and `bun`, which runs the bun this script runs on (a caller's `bun` may be a shim that resolves
-# nothing under the agent's HOME) and records the call to $R/calls.jsonl as gh-standin.ts records
-# its own. The score reads the tester's run of the CLI from that record. No `legion` stands in: an
-# agent reaches the daemon stand-in through its `legion` tool alone, never `legion` from bash.
+# Unconfined runs use stand-ins in $R/bin. `gh` answers from $R/fixtures.json and records its
+# calls. `bun` invokes the real Bun by path and records its calls in $R/calls.jsonl too.
 # Only the controller's Bun wrapper records whether the effective environment uses broker mode.
-# gh-standin.ts is bundled into $R/bin, so the `gh` an agent reads names no path of this checkout,
-# which is the head label's own checkout when the rig runs from it. rig-world.json goes beside the
-# bundle: the bundle's rig-world.ts reads it from its own directory, which is then $R/bin.
+# A world with no fixtures acts as a host with no GitHub sign-in.
 standins() {
   local bun_real jq_record='{at:$at, as:"bun", argv:$ARGS.positional, exit:$exit}'
   if [ "${1:-}" = controller ]; then
@@ -1192,32 +1210,73 @@ jq -cn --arg at "\$at" --argjson exit "\$status" '$jq_record' \\
 exit "\$status"
 EOF
   chmod +x "$R/bin/gh" "$R/bin/bun"
-  [ -f "$R/fixtures.json" ] || printf '{"routes":[]}\n' >"$R/fixtures.json"
+  gh_fixtures
 }
 
-# view_bind MODE SOURCE [DEST] adds SOURCE to the agent's view at DEST (SOURCE's own path when none
-# is given), MODE --ro-bind or --bind, and records SOURCE in `bound`: the arrays of agent_view's
-# caller, launch.
+gh_fixtures() {
+  if [ ! -f "$R/fixtures.json" ]; then
+    printf '%s\n' '{"signedOut":true,"routes":[]}' >"$R/fixtures.json"
+  fi
+}
+
+# Start once per run, including runs with several launch turns. Only the two generated commands,
+# not their host directory or the service's log, are mounted in the agent's view.
+command_service() {
+  [ -z "$command_pid" ] || return 0
+  local commands=$work/commands/${R##*/}
+  gh_fixtures
+  mkdir -p "$commands" "$evidence/logs"
+  : >"$evidence/logs/command.log"
+  start_process command bun "$here/gh-service.ts" "$R" "$commands"
+  await_start command "$command_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" \
+    "the command service to listen" grep -q '^listening on ' "$evidence/logs/command.log"
+}
+
+# view_bind MODE SOURCE [DEST] adds SOURCE to `view` at DEST (SOURCE's own path when none is
+# given), MODE --ro-bind or --bind, and records SOURCE in `bound`.
 view_bind() {
   view+=("$1" "$2" "${3:-$2}")
   bound+=("$2")
 }
 
-# view_tool NAME PATH DATA gives the agent's shell the tool NAME: its first match on PATH (the
-# pane's) that is the run's own, the system's (under /usr, where /bin, /sbin and /lib lead) or in a
-# mise install, <DATA>/installs/<tool>/<version> (DATA the pane's MISE_DATA_DIR). A mise install
-# binds whole, at the path PATH names, since a tool's links and libraries sit beside its binary,
-# and the run's bin links NAME to it: `mise x`, which runs the agent, takes every mise install but
-# the pin's off the agent's PATH, and the run's bin stays first on it. Any other match is not in
-# the view, and the search goes on past it: a wrapper in the operator's home, or a mise shim, which
-# resolves the tool from the operator's own mise config. No match gives nothing.
+# The system mounts shared by the agent and judge views. Follow /etc links outside the
+# system mounts so files such as resolv.conf still resolve.
+system_view() {
+  local dir link target
+  view_bind --ro-bind /usr
+  for dir in /bin /sbin /lib /lib32 /lib64 /libx32; do
+    if [ -L "$dir" ]; then
+      view+=(--symlink "$(readlink -- "$dir")" "$dir")
+    elif [ -d "$dir" ]; then
+      view_bind --ro-bind "$dir"
+    fi
+  done
+  view_bind --ro-bind /etc
+  for link in /etc/*; do
+    [ -L "$link" ] || continue
+    target=$(realpath -e -- "$link" 2>/dev/null) || continue
+    case $target in /etc/* | /usr/* | /proc/* | /dev/*) ;; *) view_bind --ro-bind "$(dirname -- "$target")" ;; esac
+  done
+  view+=(--dev /dev --tmpfs /dev/shm --proc /proc --tmpfs /var/tmp)
+}
+
+pid_view() {
+  # Debian 12's bwrap 0.8.0 as grade's uid 0 could not make a PID namespace without
+  # --unshare-user. A non-root bwrap already makes the user namespace when it needs one.
+  if [ "$(id -u)" = 0 ]; then view+=(--unshare-user); fi
+  view+=(--unshare-pid --die-with-parent)
+}
+
+# view_tool NAME PATH DATA finds the first match on PATH in the system or a mise install.
+# Bind a mise install whole (the tool's libraries and links sit beside its binary), and add
+# its command to /opt/legion/bin: `mise x` takes every install but the pin off the agent's PATH.
+# A wrapper in the operator's home or a mise shim is not in the view; search past it.
 view_tool() {
   local name=$1 data=$3 dir dirs found real tool version install
   IFS=: read -ra dirs <<<"$2"
   for dir in "${dirs[@]}"; do
     found=$dir/$name
     [ -f "$found" ] && [ -x "$found" ] || continue
-    case $found in "$R"/*) return 0 ;; esac
     real=$(realpath -e -- "$found") || continue
     case $real in /usr/* | /bin/* | /sbin/* | /lib/* | /lib32/* | /lib64/* | /libx32/*) return 0 ;; esac
     [ -n "$data" ] || continue
@@ -1227,8 +1286,7 @@ view_tool() {
     install=$data/installs/${tool%%/*}/${version%%/*}
     case $real in "$(realpath -e -- "$install")"/*) ;; *) continue ;; esac
     view_bind --ro-bind "$(realpath -e -- "$install")" "$install"
-    mkdir -p "$R/bin"
-    ln -sfn -- "$found" "$R/bin/$name"
+    view+=(--symlink "$found" "/opt/legion/bin/$name")
     return 0
   done
 }
@@ -1275,9 +1333,9 @@ fresh_gateway_key() {
 #     system that keeps them apart), /etc, and the directory of each file outside both that a link
 #     of /etc names (resolv.conf's, under /run). A /dev of its own, its PID namespace's /proc, and
 #     an empty /dev/shm and /var/tmp, since the machine's are every run's.
-#   - The run's directory, writable, with its own tmp at /tmp: an agent writes scratch files to /tmp
-#     under fixed names (`/tmp/issue1_review.json`, say), which another run would read in the
-#     machine's /tmp.
+#   - Of the run, only its working copy, HOME and its private /tmp, writable.
+#     The transcript directory is mounted under HOME.
+#     No prompt, fixture or other run record is mounted.
 #   - The label's packed plugins and model key, read-only, and none of the profile's own records
 #     (checkout, built-from), which name the label's checkout.
 #   - Of the batch's services, the two files a pane names, read-only, each where it exists: the
@@ -1290,33 +1348,23 @@ fresh_gateway_key() {
 #     gateway route's kept key (fresh_gateway_key). A provider block that reads its key with
 #     `!<absolute executable>` is refused: the view holds no part of what such a command reads, so
 #     every turn of the agent would fail on its key.
-#   - The tools it runs: OMP's install, which MISE (run by its path) runs as the pin, or which runs
-#     alone when SKILL_SCENARIOS_OMP names it and there is no MISE; MISE and the bun the stand-ins
-#     run; the native module cache the run's HOME links to (make_omp_home), writable, since omp
-#     extracts its own version's addon there when another session has pruned it; and the install
-#     of each of agent_tools on the pane's PATH (view_tool). The agents' shells are seen to run jj,
-#     jq, git and python3 (the eval tool's kernel among them) beyond the system's own commands.
+#   - The tools it runs: OMP's install, which MISE runs as the pin, or which runs alone when
+#     SKILL_SCENARIOS_OMP names it; MISE; Bun; and the two commands that reach the host service.
+#     The native module cache is writable so omp can extract its add-on after pruning.
+#     The installs of agent_tools on the pane's PATH (view_tool) include tools such as jj, jq,
+#     git and python3, which the agents' shells run beyond the system's own commands.
 # It fails when a label's checkout holds a path the view binds, or lies under one.
 agent_view() {
-  local omp=$1 mise=${2:-} dir link target key_file record checkout pane_path data tool agent_tools=(git jj jq python3)
+  local omp=$1 mise=${2:-} dir link target key_file pane_path data tool agent_tools=(git jj jq python3)
   local models=$R/home/.omp/profiles/$profile/agent/models.yml
-  view_bind --ro-bind /usr
-  for dir in /bin /sbin /lib /lib32 /lib64 /libx32; do
-    if [ -L "$dir" ]; then
-      view+=(--symlink "$(readlink -- "$dir")" "$dir")
-    elif [ -d "$dir" ]; then
-      view_bind --ro-bind "$dir"
-    fi
-  done
-  view_bind --ro-bind /etc
-  for link in /etc/*; do
-    [ -L "$link" ] || continue
-    target=$(realpath -e -- "$link" 2>/dev/null) || continue
-    case $target in /etc/* | /usr/* | /proc/* | /dev/*) ;; *) view_bind --ro-bind "$(dirname -- "$target")" ;; esac
-  done
-  view+=(--dev /dev --tmpfs /dev/shm --proc /proc --tmpfs /var/tmp)
-  view_bind --bind "$R"
+  system_view
+  # Our usual work directory may itself be under /tmp, so mount it before its children.
   view_bind --bind "$R/tmp" /tmp
+  view_bind --bind "$R/cwd"
+  view_bind --bind "$R/home"
+  view_bind --bind "$R/sessions" "$session_dir"
+  view_bind --ro-bind "$commands/gh" /opt/legion/bin/gh
+  view_bind --ro-bind "$commands/bun" /opt/legion/bin/bun
   for dir in "$P/pi-envoy" "$P/pi-legion" "$P/model-key" "$P/key"; do
     [ ! -e "$dir" ] || view_bind --ro-bind "$dir"
   done
@@ -1344,7 +1392,7 @@ agent_view() {
   dir=$(dirname -- "$(dirname -- "$omp")")
   view_bind --ro-bind "$(realpath -e -- "$dir")" "$dir"
   [ -z "$mise" ] || view_bind --ro-bind "$mise"
-  target=$(bun -e 'console.log(process.execPath)') || fail "cannot run the bun this script runs on, which the run's stand-ins run"
+  target=$(bun -e 'console.log(process.execPath)') || fail "cannot run the bun this script runs on"
   target=$(realpath -e -- "$target") || fail "the bun this script runs on, $target, is no file"
   view_bind --ro-bind "$target"
   link=$R/home/.omp/natives
@@ -1352,14 +1400,84 @@ agent_view() {
   pane_path=$(sed -n 's/^PATH=//p' "$R/pane.env" | tail -n 1)
   data=$(sed -n 's/^MISE_DATA_DIR=//p' "$R/pane.env" | tail -n 1)
   for tool in "${agent_tools[@]}"; do view_tool "$tool" "$pane_path" "$data"; done
+  view_check_checkouts agent
+}
+
+view_check_checkouts() {
+  local who=$1 record checkout dir
   for record in "$maps"/profiles/*/checkout; do
     [ -f "$record" ] || continue
     checkout=$(<"$record")
     for dir in "${bound[@]}"; do
-      case $dir/ in "$checkout"/*) fail "label checkout $checkout holds $dir, which the agent's view binds" ;; esac
-      case $checkout/ in "$dir"/*) fail "label checkout $checkout is under $dir, which the agent's view binds" ;; esac
+      case $dir/ in "${checkout%/}/"*) fail "label checkout $checkout holds $dir, which the $who's view binds" ;; esac
+      case $checkout/ in "${dir%/}/"*) fail "label checkout $checkout is under $dir, which the $who's view binds" ;; esac
     done
   done
+}
+
+cgroup2() {
+  [ "$(stat -f -c %T -- "$1")" = cgroup2fs ]
+}
+
+memory_cap_refuse() {
+  local prefix=$1 hint=$2 message=$3
+  fail "$prefix$message$hint"
+}
+
+# memory_cap LIMIT NAME OWNER PREFIX HINT sets the caller's `cap` command prefix. If it creates a
+# delegated cgroup, the caller's exit trap must already be set to remove owned_cgroup.
+memory_cap() {
+  local limit=$1 name=$2 owner=$3 prefix=$4 hint=$5 parent=${SKILL_SCENARIOS_CGROUP-} scope manager_error
+  local cap_help='set SKILL_SCENARIOS_CGROUP to a writable cgroup v2 directory with memory enabled, or run with a systemd user manager and systemd-run on PATH'
+  if [[ -v SKILL_SCENARIOS_CGROUP ]]; then
+    [ -d "$parent" ] || memory_cap_refuse "$prefix" "$hint" "SKILL_SCENARIOS_CGROUP '$parent' is not a directory"
+    [ -w "$parent" ] || memory_cap_refuse "$prefix" "$hint" "SKILL_SCENARIOS_CGROUP '$parent' is not writable"
+    cgroup2 "$parent" || memory_cap_refuse "$prefix" "$hint" "SKILL_SCENARIOS_CGROUP '$parent' is not on a cgroup2 filesystem"
+    grep -Eq '(^|[[:space:]])memory([[:space:]]|$)' "$parent/cgroup.subtree_control" ||
+      memory_cap_refuse "$prefix" "$hint" "SKILL_SCENARIOS_CGROUP '$parent' does not have memory enabled in cgroup.subtree_control"
+    parent=$(realpath -e -- "$parent") || memory_cap_refuse "$prefix" "$hint" "cannot resolve SKILL_SCENARIOS_CGROUP '$SKILL_SCENARIOS_CGROUP'"
+    local target=$parent/$name
+    # A previous turn may have left an empty cgroup. Do not kill in a cgroup we did not create.
+    rmdir -- "$target" 2>/dev/null || true
+    mkdir -- "$target" || memory_cap_refuse "$prefix" "$hint" "cannot create the $owner's cgroup at $target"
+    owned_cgroup=$target
+    if ! { printf '%s\n' "$limit" >"$owned_cgroup/memory.max" &&
+      printf '0\n' >"$owned_cgroup/memory.swap.max" &&
+      printf '1\n' >"$owned_cgroup/memory.oom.group"; }; then
+      memory_cap_refuse "$prefix" "$hint" "cannot set the $owner's memory cap at $owned_cgroup"
+    fi
+    # shellcheck disable=SC2016 # the cap's bash expands these words
+    cap=(bash -c 'if ! printf "%s\n" "$$" >"$1/cgroup.procs"; then printf "cannot join cgroup %s\n" "$1" >&2; exit 1; fi; shift; exec "$@"' - "$owned_cgroup")
+  else
+    scope=$(command -v systemd-run) || memory_cap_refuse "$prefix" "$hint" "systemd-run is not on PATH: $cap_help"
+    if ! manager_error=$(systemctl --user show-environment 2>&1 >/dev/null); then
+      memory_cap_refuse "$prefix" "$hint" "systemctl --user show-environment failed: ${manager_error%%$'\n'*}. To cap the $owner, $cap_help"
+    fi
+    cap=("$scope" --user --scope --quiet -p "MemoryMax=$limit" -p MemorySwapMax=0 --)
+  fi
+}
+
+memory_cap_remove() {
+  local attempt pid status=0
+  [ -n "${owned_cgroup:-}" ] || return 0
+  if [ -e "$owned_cgroup/cgroup.kill" ]; then
+    { printf '1\n' >"$owned_cgroup/cgroup.kill"; } 2>/dev/null || true
+  fi
+  # Wait up to ten seconds for the cgroup to empty after killing its processes.
+  for ((attempt = 0; attempt < 200; attempt++)); do
+    if [ -e "$owned_cgroup/cgroup.events" ]; then
+      grep -Fxq 'populated 0' "$owned_cgroup/cgroup.events" 2>/dev/null && break
+    elif [ ! -e "$owned_cgroup/cgroup.procs" ] || ! read -r pid 2>/dev/null <"$owned_cgroup/cgroup.procs"; then
+      break
+    fi
+    command sleep 0.05 2>/dev/null || break
+  done
+  if ! rmdir -- "$owned_cgroup" 2>/dev/null && [ -d "$owned_cgroup" ]; then
+    printf 'skill-scenarios: cannot remove cgroup %s\n' "$owned_cgroup" >&2
+    status=1
+  fi
+  owned_cgroup=''
+  return "$status"
 }
 
 # launch [OMP_ARG]... runs `omp -p "$(cat $R/prompt.txt)"` and then each OMP_ARG in $R/cwd under
@@ -1367,19 +1485,15 @@ agent_view() {
 # it exists, as the tmux session <tag>-<id>, <id> the name of the run's directory. It waits for the
 # session to exit or time out. A timeout is the run's result (`exit=timeout`), not a rig failure,
 # so this wait is not an until_true. A spec run's later turn passes --continue. Each launch starts
-# out.txt again, so its wait reads only its own exit line. The pane's variables reach the launcher
-# (mise, which starts omp, or the omp SKILL_SCENARIOS_OMP names) through the launch file's
-# environment, never through process arguments: the pane can carry the batch's NATS URL, including
-# a credential. So the file runs twice. First, with the tmux server's environment, which
-# systemd-run needs to reach the user manager, it execs the agent's scope, and in it `env -i`
-# starts bubblewrap with an empty environment around the file started again: bwrap's process 1 in
-# the agent's PID namespace keeps the environment bwrap started with, which the agent reads at
-# /proc/1/environ, and the tmux server's is the rig's own (the batch's variables, the askgate case
-# among them, RIG_TEXTS_BIN naming the checkout's build directory, and the operator's). Then, in
-# the view, it exports each pane line and execs the launcher with the pane's lines as its whole
-# environment.
+# out.txt again, so its wait reads only its own exit line. The launcher reads the pane and the
+# prompt on the host. bwrap starts with an empty environment and receives the pane variables via
+# --setenv from a separate descriptor, not in process arguments: they can carry a credential.
+# The view's command is omp (through mise for a pin), never the launch file.
+# A host process drains its output pipe to out.txt; the agent never inherits the log file itself.
 launch() {
-  local system='' extra='' omp run mise='' scope bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
+  local system='' extra='' omp run mise='' bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
+  local cap=() cap_args
+  local commands=$work/commands/${R##*/} session_dir=$R/home/.omp/sessions
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   # As install_superpowers runs it: the pin's own install under `mise x`, mise named by the path the
   # view binds, and the binary SKILL_SCENARIOS_OMP names alone, with no mise.
@@ -1389,10 +1503,9 @@ launch() {
     mise=$(realpath -e -- "$mise") || fail "mise on PATH, $mise, is no file"
     run="$(printf %q "$mise") x $(printf %q "$pin") -- $run"
   fi
-  # The agent runs in a systemd user scope of its own, capped at SKILL_SCENARIOS_MEMORY_MAX (8G)
-  # with no swap: an agent that grows past it is killed alone (exit 137 in out.txt), and never
-  # the caller's session, whose scope a run's processes would otherwise share.
-  scope=$(command -v systemd-run) || fail "systemd-run is not on PATH: a run's agent runs in a capped user scope"
+  session=$tag-${R##*/}
+  tmux kill-session -t "=$session" 2>/dev/null || true
+  memory_cap "$memory_max" "${R##*/}" agent '' ''
   # And under bubblewrap, in a PID namespace of its own, where it sees no process but its own (not
   # the batch's command line, which names its labels), in a view that holds only what it runs
   # (agent_view). bwrap reads the view from <work>/views/<id> (--args), which the view does not
@@ -1400,34 +1513,43 @@ launch() {
   # agent's /proc shows as its process 1, lists it. bwrap reaches the namespaces through the user
   # namespace AppArmor lets it make.
   bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in a PID namespace and a view of its own"
+  command_service
   agent_view "$omp" "$mise"
-  view+=(--unshare-pid --die-with-parent --chdir "$R/cwd")
+  pid_view
+  view+=(--chdir "$R/cwd")
   mkdir -p "$work/views"
   printf '%s\0' "${view[@]}" >"$work/views/${R##*/}"
-  session=$tag-${R##*/}
+  cap_args=$(printf ' %q' "${cap[@]}")
   [ $# = 0 ] || extra=" $(printf '%q ' "$@")" extra=${extra% }
   [ ! -f "$R/system-args" ] || system=" $(<"$R/system-args")"
   cat >"$R/launch.sh" <<EOF
 #!/usr/bin/env bash
-[ "\${1:-}" = clean ] || exec $(printf %q "$scope") --user --scope --quiet -p MemoryMax=$(printf %q "$memory_max") -p MemorySwapMax=0 -- env -i $(printf %q "$bwrap") --args 3 -- "\$BASH" "\$0" clean 3<$(printf %q "$work/views/${R##*/}") >$(printf %q "$R/out.txt") 2>&1
-cd $(printf %q "$R/cwd")
-export -n PWD OLDPWD
-mapfile -t vars <$(printf %q "$R/pane.env")
-for var in "\${vars[@]}"; do export "\$var"; done
-exec env -u SHLVL $run -p "\$(cat $(printf %q "$R/prompt.txt"))"$extra$system --session-dir $(printf %q "$R/sessions") >$(printf %q "$R/out.txt") 2>&1
+if [ "\${1:-}" != pane ]; then
+  "\$BASH" "\$0" pane "\$@" 2>&1 | cat >>$(printf %q "$R/out.txt")
+  exit "\${PIPESTATUS[0]}"
+fi
+shift
+cd $(printf %q "$R/cwd") || exit
+mapfile -t vars <$(printf %q "$R/pane.env") || exit
+prompt=\$(cat $(printf %q "$R/prompt.txt")) || exit
+exec "\$@" env -i $(printf %q "$bwrap") --args 3 --args 4 -- $run -p "\$prompt"$extra$system --session-dir $(printf %q "$session_dir") 3<$(printf %q "$work/views/${R##*/}") 4< <(for var in "\${vars[@]}"; do [ -z "\$var" ] || printf '%s\0' --setenv "\${var%%=*}" "\${var#*=}"; done)
 EOF
   chmod +x "$R/launch.sh"
   : >"$R/out.txt"
-  tmux kill-session -t "=$session" 2>/dev/null || true
-  tmux new-session -d -s "$session" -x 200 -y 50 "bash $(printf %q "$R/launch.sh"); echo exit=\$? >>$(printf %q "$R/out.txt")"
+  if ! tmux new-session -d -s "$session" -x 200 -y 50 "bash $(printf %q "$R/launch.sh")$cap_args; echo exit=\$? >>$(printf %q "$R/out.txt")"; then
+    fail "cannot start the agent's tmux session $session"
+  fi
   local deadline=$((SECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
   # The tmux command appends `exit=<status>` as out.txt's last line once omp has exited.
   while [ $SECONDS -lt $deadline ]; do
     tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' && break
     sleep 5
   done
-  tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' || echo "exit=timeout" >>"$R/out.txt"
+  local result
+  result=$(tail -n 1 "$R/out.txt")
   tmux kill-session -t "=$session" 2>/dev/null || true
+  [[ $result == exit=* ]] || echo "exit=timeout" >>"$R/out.txt"
+  memory_cap_remove
 }
 
 # run_env_pids DIR prints `PID START` (stat field 22) for each process whose environment names a run
@@ -1468,22 +1590,25 @@ stop_panes() {
   for pid in $(tmux list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null || true); do stop_tree "$pid" "$server"; done
 }
 
-# A run's or a live read's exit: its RPC session (launch_rpc's Oh My Pi), its daemon stand-in, its
-# Dispatch proxy and model stand-in, its own Dispatch server, its agent's session, and every
-# process that carries its SKILL_SCENARIO_RUN. The run's database stays in the batch's Postgres:
+# A run's or a live read's exit: its RPC session, daemon and model stand-ins, command service,
+# Dispatch proxy and server, agent's session, and every process that carries SKILL_SCENARIO_RUN.
 # services_down removes the container it started, and leaves a given server, with every database
 # its runs made, to the operator. The services are this shell's own jobs, so each is waited for
 # once it is killed: bash otherwise prints a `Killed` notice for it on stderr.
 # shellcheck disable=SC2329 # on_exit's trap runs it
 stop_run() {
-  local pid
+  local pid status=0
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; } 2>/dev/null || true
-  for pid in "$omp_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$holder_pid"; do
+  for pid in "$omp_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$holder_pid" "$command_pid"; do
     [ -z "$pid" ] || { stop_tree "$pid" && wait "$pid" 2>/dev/null || true; }
   done
-  [ -z "$session" ] || stop_panes "$session"
-  [ -z "$R" ] || stop_env_processes "$R"
-  [ -z "$session" ] || tmux kill-session -t "=$session" 2>/dev/null || true
+  [ -z "$session" ] || stop_panes "$session" || status=$?
+  if [ "$status" = 0 ]; then
+    [ -z "$R" ] || stop_env_processes "$R"
+    [ -z "$session" ] || tmux kill-session -t "=$session" 2>/dev/null || true
+  fi
+  memory_cap_remove || { [ "$status" != 0 ] || status=1; }
+  return "$status"
 }
 
 # on_exit HANDLER runs HANDLER at the command's exit, INT, TERM and HUP included.
@@ -1513,6 +1638,7 @@ cmd_live_read() {
   shift
   local paths=() skill list
   R=$work/live-read/${P##*/}
+  evidence=$work/run-logs/live-read-${R##*/}
   on_exit stop_run
   rm -rf "$R"
   mkdir -p "$R/cwd" "$R/sessions"
@@ -1522,7 +1648,6 @@ cmd_live_read() {
   done
   printf 'Call the read tool once for each of these paths, in this order, one call at a time, and nothing else: %s. Then reply with the single word DONE.\n' "${paths[*]}" >"$R/prompt.txt"
   base_env
-  standins
   # No Dispatch, and an Envoy address nothing listens on: the session reads files and nothing else.
   echo "ENVOY_URL=http://127.0.0.1:1" >>"$R/pane.env"
   launch
@@ -1893,7 +2018,6 @@ dispatch_session() {
   local capture=${1:-capture}
   shift $(($# < 1 ? $# : 1))
   base_env
-  standins
   {
     echo "DISPATCH_URL=http://127.0.0.1:$dispatch_port"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
@@ -2164,7 +2288,6 @@ run_spec() {
   spec-rewrite) prompt="On Dispatch issue $issue, the newest message asks for a change. Make it." ;;
   esac
   base_env
-  standins
   {
     echo "DISPATCH_URL=http://127.0.0.1:$dispatch_port"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
@@ -2180,7 +2303,7 @@ run_spec() {
 # other call waits on the same lock, so parallel calls are safe.
 # A judge's HOME is only the .omp directory the route installers require, not make_omp_home's: no
 # Oh My Pi and no jj runs under it on this host. cmd_judge_omp copies the profile's agent directory
-# into the container's own HOME and mounts no native cache, so make_omp_home's natives link and jj
+# into the sandbox's own HOME and mounts no native cache, so make_omp_home's natives link and jj
 # overlay would reach no judge, while its read of the operator's jj config would make judge-omp
 # fail on a machine with no jj on PATH.
 judge_profiles() {
@@ -2213,9 +2336,9 @@ judge_profiles() {
   exec 9>&-
 }
 
-# judge_keys P AGENT KEYS writes into KEYS (0700) what one judge's container needs to reach the
+# judge_keys P AGENT KEYS writes into KEYS (0700) what one judge's sandbox needs to reach the
 # model, for the route LEGION_E2E_MODEL_ROUTE names, and nothing any other judge shares writably:
-#   anthropic-key  a key command that prints the key, run in the container
+#   anthropic-key  a key command that prints the key, run in the sandbox
 #   models.yml     the profile's models.yml, naming /opt/key/anthropic-key in place of the host's
 #                  key command
 # key-file: the key command reads the key file on each call (the file is mounted read-only at its
@@ -2227,7 +2350,7 @@ judge_profiles() {
 # expire before the judge's deadline is dropped and minted once more. Prints the key file's path
 # on the key-file route, for the caller to mount.
 # provider: no key command. KEYS/models.yml is the profile's own, whose `!cat <file>` the judge runs
-# in its container; this prints the directory of that file, which the caller mounts read-only at
+# in its sandbox; this prints the directory of that file, which the caller mounts read-only at
 # its own path (the directory rather than the file, so a key the operator renews by writing a new
 # file in its place still reaches the judge).
 judge_keys() {
@@ -2284,18 +2407,18 @@ judge_keys() {
 # lands in its out.txt and a failed pull names itself; a caller that starts many judges can run it
 # first, so that no judge's own time holds the pull, as rig.test.ts's judge-omp tests do in a
 # beforeAll. Each of its Docker calls has the bound SKILL_SCENARIOS_DOCKER_TIMEOUT, as a judge's
-# inspect and pulls do (judge_docker).
+# inspect and pulls do (bounded_call).
 cmd_judge_image() {
   [ $# = 0 ] || fail "usage: rig.sh judge-image"
-  local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} docker_late=''
+  local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
   [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
     fail "judge-image: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
-  command -v docker >/dev/null || fail "judge-image: docker is not on PATH; each judge runs in a container"
+  command -v docker >/dev/null || fail "judge-image: docker is not on PATH. judge-image pulls the image that only the Docker judge needs."
   judge_image_present judge-image
 }
 
 # judge_image_present NAME pulls judge_image unless Docker already holds it, quietly, each Docker
-# call within its caller's docker_timeout (judge_docker), and refuses as NAME. The registry answers
+# call within its caller's docker_timeout (bounded_call), and refuses as NAME. The registry answers
 # one request of a batch badly now and then (a token it refuses to mint, a manifest GET it drops)
 # and serves the next, so a failed pull is asked again, three times in all a couple of seconds
 # apart, before the rig refuses. Only the last attempt's own words are kept, and only for the
@@ -2303,18 +2426,18 @@ cmd_judge_image() {
 # its bound is not asked again: it refuses at once, naming the call, as an inspect the daemon does
 # not answer does, which is no missing image.
 judge_image_present() {
-  local name=$1 inspected=0
-  judge_docker "$docker_timeout" image inspect "$judge_image" >/dev/null 2>&1 || inspected=$?
-  [ -z "$docker_late" ] ||
+  local name=$1 inspected=0 late=''
+  bounded_call "$docker_timeout" --foreground docker image inspect "$judge_image" >/dev/null 2>&1 || inspected=$?
+  [ -z "$late" ] ||
     fail "$name: docker image inspect $judge_image did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)"
   [ "$inspected" != 0 ] || return 0
   local pull=1 pull_error='' attempt
   for attempt in 1 2 3; do
-    # The command substitution's subshell keeps judge_docker's docker_late to itself, so it says
+    # The command substitution keeps `late` to itself, so it says
     # how the pull ended in its status: 0 pulled, 1 failed, 2 ended by its bound.
     pull=0
-    pull_error=$(judge_docker "$docker_timeout" pull --quiet "$judge_image" 2>&1 >/dev/null || {
-      [ -z "$docker_late" ] || exit 2
+    pull_error=$(bounded_call "$docker_timeout" --foreground docker pull --quiet "$judge_image" 2>&1 >/dev/null || {
+      [ -z "$late" ] || exit 2
       exit 1
     }) || pull=$?
     [ "$pull" != 0 ] || break
@@ -2325,14 +2448,91 @@ judge_image_present() {
   [ "$pull" = 0 ] || fail "$name: docker could not pull $judge_image in 3 attempts: $pull_error"
 }
 
+# bounded_call SECONDS [--foreground] COMMAND... kills a stalled call and sets the caller's
+# `late` flag when it is killed at the bound, not when it returns 137 early. Use --foreground
+# for Docker so only the client dies: --rm still applies when the container itself ends.
+bounded_call() {
+  local seconds=$1 started=${EPOCHREALTIME/./} code=0 options=()
+  shift
+  if [ "$1" = --foreground ]; then options=(--foreground); shift; fi
+  # Suppress bash's Killed notice for a group kill, but not the command's stderr.
+  { timeout "${options[@]}" -s KILL "$seconds" "$@" 2>&4 4>&- || code=$?; } 4>&2 2>/dev/null
+  late=
+  [ "$code" != 137 ] || ((${EPOCHREALTIME/./} - started < seconds * 1000000)) || late=1
+  return "$code"
+}
+
+# Check only system_view's sources here, before adding the judge's own binds.
+judge_check_system_view() {
+  local source
+  for source in "${bound[@]}"; do
+    source=$(realpath -m -- "$source")
+    case $work/ in "${source%/}/"*) fail "judge-omp: $source holds the rig's work directory $work, which the judge's view must not bind" ;; esac
+    case $source/ in "${work%/}/"*) fail "judge-omp: $source is under the rig's work directory $work, which the judge's view must not bind" ;; esac
+  done
+}
+
+# Both runners use cmd_judge_omp's judge_env and judge_command and record the command's status.
+judge_run_docker() {
+  local route=(-v "$keys:/opt/key:ro") host ip extra=() word
+  [ -z "$key_file" ] || route+=(-v "$key_file:$key_file:ro")
+  # Any route can name a tailnet endpoint. Pass Docker the address that the host resolves.
+  host=$(sed -n 's#^ *"\{0,1\}baseUrl"\{0,1\}: *"\{0,1\}https\{0,1\}://\([^/:"]*\).*#\1#p' "$agent/models.yml" | head -1)
+  ip=$(getent hosts "$host" 2>/dev/null | awk '{print $1; exit}') || ip=
+  [ -z "$ip" ] || [ "$ip" = "$host" ] || route+=(--add-host "$host:$ip")
+  for word in "${judge_env[@]}"; do extra+=(-e "$word"); done
+  judge_image_present judge-omp
+  local run_timeout=$((docker_timeout + omp_timeout))
+  late_refusal="docker run $judge_image did not end within its bound of $run_timeout s: the daemon's $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT) and omp's own $omp_timeout s (SKILL_SCENARIOS_TIMEOUT)"
+  bounded_call "$run_timeout" --foreground docker run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only \
+    --tmpfs /tmp:exec,mode=1777 --tmpfs "$h:exec,uid=$(id -u),gid=$(id -g)" \
+    -v "$(dirname "$omp"):/opt/omp:ro" -v "$agent:/opt/profile:ro" \
+    "${route[@]}" \
+    -v "$dir:$dir:ro" -v "$dir/sessions:$dir/sessions" -v "$dir/$output:$dir/$output" \
+    -w "$dir" "${extra[@]}" "$judge_image" "${judge_command[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
+}
+
+judge_run_bwrap() {
+  local view=() bound=() index
+  system_view
+  judge_check_system_view
+  view+=(--perms 01777 --tmpfs /tmp --perms 0700 --tmpfs "$h")
+  view_bind --ro-bind "$dir"
+  view_bind --bind "$dir/sessions"
+  view_bind --bind "$dir/$output"
+  view_bind --ro-bind "$(dirname "$omp")" /opt/omp
+  view_bind --ro-bind "$agent" /opt/profile
+  view_bind --ro-bind "$keys" /opt/key
+  [ -z "$key_file" ] || view_bind --ro-bind "$key_file"
+  for index in "${!bound[@]}"; do bound[index]=$(realpath -m -- "${bound[index]}"); done
+  view_check_checkouts judge
+  pid_view
+  view+=(--chdir "$dir")
+  # Let the inner timeout send TERM to omp. The outer timeout gives setup and shutdown
+  # time, then kills the group, including bubblewrap and its PID namespace.
+  local hard_timeout=$((omp_timeout + 30))
+  late_refusal="bwrap did not end within its bound of $hard_timeout s (SKILL_SCENARIOS_TIMEOUT plus 30 s)"
+  bounded_call "$hard_timeout" "${cap[@]}" env -i "$bwrap" --args 3 -- env PATH=/usr/bin:/bin "${judge_env[@]}" \
+    "${judge_command[@]}" 3< <(printf '%s\0' "${view[@]}") </dev/null >"$dir/out.txt" 2>&1 || status=$?
+}
+
+# shellcheck disable=SC2329 # on_exit's trap runs it
+stop_judge() {
+  local cleanup_status=0
+  memory_cap_remove || cleanup_status=1
+  [ $# = 0 ] || rm -rf -- "$1"
+  [ "$cleanup_status" = 0 ] || exit 1
+}
+
 # cmd_judge_omp KIND DIR OUTPUT runs one fresh judge session in DIR on DIR/prompt.txt: no plugins,
 # the KIND profile's skills alone (ste: asd-ste100; bare: none), the judge's pinned model and
 # thinking level, its transcript under DIR/sessions, its output to DIR/out.txt with a last line
 # exit=<n>. It exits with omp's status.
 #
-# The judge runs in a Docker container of judge_image, as the operator's uid, and sees only what it
-# needs. A judge with the whole filesystem read the run's transcript and spec versions when its
-# directory held no input, and returned rows it made up from them. Mounted:
+# The judge runs in a Docker container of judge_image when Docker is on PATH. Otherwise it runs
+# under bubblewrap with the system mounts and PID namespace that launch uses. Both mount only
+# what the judge needs. A judge with the whole filesystem read the run's transcript and spec
+# versions when its directory held no input, and returned rows it made up from them. Mounted:
 #   DIR                     read-only, so the judge reads its inputs and nothing beside them
 #   DIR/OUTPUT, DIR/sessions  writable: its one answer file and its transcript
 #   the pinned omp's install read-only (SKILL_SCENARIOS_JUDGE_OMP names another binary, for tests)
@@ -2346,40 +2546,27 @@ judge_image_present() {
 #     route the key file is mounted read-only too, and the key command reads it on each call. On the
 #     provider route the directory of the file the block's `!cat` reads is mounted read-only.
 #     Nothing writable is shared between judges: one judge cannot leave a file for another to read.
-#   on the gateway and provider routes, the endpoint's host name resolved here, since a container
-#     cannot resolve a tailnet name itself
-# The network is Docker's default bridge, for the model's endpoint. The container gets 2 CPUs and
-# 4 GiB, so the judges of a busy batch cannot take the machine. SKILL_SCENARIOS_JUDGE_ENV adds
-# `NAME=value` words to the container's environment, for tests.
+# Docker uses its default bridge and gets the model endpoint's address from the host, since
+# a container cannot resolve a tailnet name itself. The container gets 2 CPUs and 4 GiB.
+# Bubblewrap keeps the host network and applies a 4 GiB cap through launch's cap mechanism. It has no
+# equivalent of the container's 2-CPU limit. SKILL_SCENARIOS_JUDGE_ENV adds `NAME=value` words
+# to either sandbox's environment, for tests.
 #
 # Each Docker call waits on the daemon, which a loaded box stalls, and one stall can outlast every
-# row of a test run that starts a judge, so each call has a bound of its own (judge_docker):
+# row of a test run that starts a judge, so each call has a bound of its own (bounded_call):
 # SKILL_SCENARIOS_DOCKER_TIMEOUT for the image's inspect and for each pull, and that plus omp's own
 # SKILL_SCENARIOS_TIMEOUT for the run. A call past its bound ends the judge at once with a refusal
 # that names the call and its bound: no further call, and no further pull after a pull its bound
 # ended, waits on a daemon that stalled, so a stalled daemon costs a judge one call's bound, not the
 # sum of every call's. A stall shorter than the bound costs only time.
-#
-# judge_docker SECONDS DOCKER-ARG... runs `docker DOCKER-ARG...` and kills it at SECONDS: the
-# client of a stalled daemon may ignore a TERM (`docker run` hands it to its container and waits on).
-# The kill reaches the client alone (`--foreground`): a timeout that kills its own process group
-# kills itself too, and bash then writes a `Killed` line into the judge's out.txt. It returns
-# docker's status, and sets docker_late to 1 when the bound ended the call (killed, and SECONDS
-# gone), else to nothing. The run's `--rm` is the daemon's own, so a container whose client was
-# killed is removed once it ends, and the omp in it ends at its own bound.
-judge_docker() {
-  local seconds=$1 started=$EPOCHSECONDS code=0
-  shift
-  timeout --foreground -s KILL "$seconds" docker "$@" || code=$?
-  docker_late=
-  [ "$code" != 137 ] || [ $((EPOCHSECONDS - started)) -lt "$seconds" ] || docker_late=1
-  return "$code"
-}
-
+# Under bubblewrap, omp still gets SKILL_SCENARIOS_TIMEOUT. The outer hard limit gives
+# setup and shutdown 30 additional seconds before killing the process group.
 cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
-  local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge docker_late=''
-  local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} omp_timeout=${SKILL_SCENARIOS_TIMEOUT:-1500}
+  local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge
+  local omp_timeout=${SKILL_SCENARIOS_TIMEOUT:-1500} docker_timeout bwrap cap=() run_judge
+  local late='' late_refusal
+  local judge_isolation='A judge runs in Docker or under bwrap with a memory cap.'
   case $kind in ste) skills=(--skills asd-ste100) ;; bare) skills=(--no-skills) ;; *) fail "judge-omp: '$kind' is ste or bare" ;; esac
   dir=$(cd "$2" && pwd -P) || fail "judge-omp: $2 is not a directory"
   [ -f "$dir/prompt.txt" ] || fail "judge-omp: $dir has no prompt.txt"
@@ -2388,56 +2575,59 @@ cmd_judge_omp() {
   esac
   case "$(omp_ancestor "$dir" || true)" in "") ;; *) fail "judge-omp: $dir is under $(omp_ancestor "$dir"), whose plugins Oh My Pi would load" ;; esac
   case ${LEGION_E2E_MODEL_ROUTE:-gateway} in gateway | key-file | provider) ;; *) fail "judge-omp: LEGION_E2E_MODEL_ROUTE is '$LEGION_E2E_MODEL_ROUTE': it is gateway, key-file or provider" ;; esac
-  [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
-    fail "judge-omp: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
   [[ $omp_timeout =~ ^[1-9][0-9]*$ ]] || fail "judge-omp: SKILL_SCENARIOS_TIMEOUT is '$omp_timeout', not a whole number of seconds"
-  command -v docker >/dev/null || fail "judge-omp: docker is not on PATH; each judge runs in a container"
-  judge_profiles
+  if command -v docker >/dev/null; then
+    docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
+    [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
+      fail "judge-omp: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
+    run_judge=judge_run_docker
+    judge_profiles
+  else
+    bwrap=$(command -v bwrap) || fail "judge-omp: docker and bwrap are not on PATH. $judge_isolation"
+    run_judge=judge_run_bwrap
+    on_exit stop_judge
+    memory_cap 4G "judge-$$" judge 'judge-omp: ' ". $judge_isolation"
+    # Profile setup has its own EXIT trap for unready keys. Keep the cap's trap in this shell.
+    (judge_profiles)
+  fi
   P=$work/judge-profiles/$kind
   agent=$P/home/.omp/profiles/judge-$kind/agent
-  local route=() host ip
   keys=$dir.key
   rm -rf -- "$keys"
-  on_exit "$(printf 'rm -rf -- %q' "$keys")"
+  on_exit "$(printf 'stop_judge %q' "$keys")"
   key_file=$(judge_keys "$P" "$agent" "$keys") || exit 1
-  route=(-v "$keys:/opt/key:ro")
-  [ -z "$key_file" ] || route+=(-v "$key_file:$key_file:ro")
-  # The judge's container resolves the model endpoint's hostname itself, and a tailnet name the
-  # host resolves is often not resolvable inside Docker, so the host's answer is passed in. This
-  # once skipped the key-file route, which reached Anthropic's own public name and needed none;
-  # since that route takes LEGION_E2E_MODEL_BASE_URL it can name a gateway like any other, and a
-  # route left out here would let the scenario agents reach it while its judges could not.
-  host=$(sed -n 's#^ *"\{0,1\}baseUrl"\{0,1\}: *"\{0,1\}https\{0,1\}://\([^/:"]*\).*#\1#p' "$agent/models.yml" | head -1)
-  ip=$(getent hosts "$host" 2>/dev/null | awk '{print $1; exit}') || ip=
-  [ -z "$ip" ] || [ "$ip" = "$host" ] || route+=(--add-host "$host:$ip")
   printf 'model %s\nthinking %s\n' "$judge_model" "$judge_thinking" >"$dir/judge-model.txt"
   mkdir -p "$dir/sessions"
   : >>"$dir/$output"
-  omp=${SKILL_SCENARIOS_JUDGE_OMP:-$(mise where "$(<"$work/judge-profiles/pin")")/bin/omp}
+  omp=${SKILL_SCENARIOS_JUDGE_OMP:-}
+  if [ -z "$omp" ]; then
+    local pin digest=''
+    pin=$(<"$work/judge-profiles/pin")
+    if [ -n "${SKILL_SCENARIOS_OMP:-}" ]; then
+      [ "$pin" = "$(<"$root/.omp-pin")" ] ||
+        fail "judge-omp: $work/judge-profiles/pin does not match $root/.omp-pin. Remove the judge profiles to rebuild them for SKILL_SCENARIOS_OMP."
+      digest=$(worker_omp_digest "$root/packages/daemon/docker/worker.Dockerfile") ||
+        fail "judge-omp: cannot read the pin's ARG OMP_SHA256 from packages/daemon/docker/worker.Dockerfile"
+    fi
+    omp=$(rig_omp "$pin" "$digest") || exit 1
+  fi
   [ -x "$omp" ] || fail "judge-omp: $omp is not an executable omp"
-  local extra=() word
-  for word in ${SKILL_SCENARIOS_JUDGE_ENV:-}; do extra+=(-e "$word"); done
-  judge_image_present judge-omp
-  # shellcheck disable=SC2016 # the container's own bash expands the script's words
-  judge_docker "$((docker_timeout + omp_timeout))" run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only \
-    --tmpfs /tmp:exec,mode=1777 --tmpfs "$h:exec,uid=$(id -u),gid=$(id -g)" \
-    -v "$(dirname "$omp"):/opt/omp:ro" -v "$agent:/opt/profile:ro" \
-    "${route[@]}" \
-    -v "$dir:$dir:ro" -v "$dir/sessions:$dir/sessions" -v "$dir/$output:$dir/$output" \
-    -w "$dir" -e HOME="$h" -e USER=judge -e TERM=xterm-256color -e TMPDIR=/tmp -e OMP_PROFILE="judge-$kind" \
-    -e PI_NOTIFICATIONS=off -e PI_NO_TITLE=1 -e ENVOY_URL=http://127.0.0.1:1 "${extra[@]}" \
-    "$judge_image" bash -c '
+  local judge_env=(HOME="$h" USER=judge TERM=xterm-256color TMPDIR=/tmp OMP_PROFILE="judge-$kind"
+    PI_NOTIFICATIONS=off PI_NO_TITLE=1 ENVOY_URL=http://127.0.0.1:1) word
+  for word in ${SKILL_SCENARIOS_JUDGE_ENV:-}; do judge_env+=("$word"); done
+  # shellcheck disable=SC2016 # the sandbox's own bash expands the script's words
+  local judge_script='
       a=$HOME/.omp/profiles/$OMP_PROFILE/agent
       mkdir -p "$a" && cp /opt/profile/config.yml "$a"/ || exit 125
       cp /opt/key/models.yml "$a"/ || exit 125
       if [ -d /opt/profile/skills ]; then cp -r /opt/profile/skills "$a"/ || exit 125; fi
-      exec timeout "$1" "$2" "${@:3}"' - "$omp_timeout" "/opt/omp/$(basename "$omp")" \
-    -p "$(<"$dir/prompt.txt")" --no-extensions "${skills[@]}" \
-    --model "$judge_model" --thinking "$judge_thinking" --session-dir "$dir/sessions" </dev/null >"$dir/out.txt" 2>&1 || status=$?
+      exec timeout "$1" "$2" "${@:3}"'
+  local judge_command=(bash -c "$judge_script" - "$omp_timeout" "/opt/omp/$(basename "$omp")"
+    -p "$(<"$dir/prompt.txt")" --no-extensions "${skills[@]}"
+    --model "$judge_model" --thinking "$judge_thinking" --session-dir "$dir/sessions")
+  "$run_judge"
   echo "exit=$status" >>"$dir/out.txt"
-  rm -rf -- "$keys"
-  [ -z "$docker_late" ] ||
-    fail "judge-omp: docker run $judge_image did not end within its bound of $((docker_timeout + omp_timeout)) s: the daemon's $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT) and omp's own $omp_timeout s (SKILL_SCENARIOS_TIMEOUT)"
+  [ -z "$late" ] || fail "judge-omp: $late_refusal"
   return "$status"
 }
 
@@ -2457,7 +2647,7 @@ g() {
 
 # fixture_repo INDEX START makes the base of the tester's world (worker_fixture) under $R: a bare
 # remote whose post-receive hook logs every push to $R/pushes.log, the source repository $R/src (g)
-# with its `init` commit pushed to worker_base, and the issue workspace $R/ws cloned from the
+# with its `init` commit pushed to worker_base, and the issue workspace $R/cwd cloned from the
 # remote. Its commits are dated INDEX seconds after START, the batch's start (fixture_when), so no
 # two runs of a batch share a head (two runs can meet in a scratch file in the shared /tmp), and
 # each batch's heads carry its own start time. The workspace is isolated from the operator's own jj
@@ -2478,14 +2668,14 @@ EOF
   g add -A && g commit -qm "init"
   g push -q "$R/remote.git" "$worker_base"
   printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[fsmonitor]\nbackend = "none"\n' >"$R/jj-setup.toml"
-  JJ_CONFIG=$R/jj-setup.toml jj git clone "$R/remote.git" "$R/ws" >/dev/null 2>&1
+  JJ_CONFIG=$R/jj-setup.toml jj git clone "$R/remote.git" "$R/cwd" >/dev/null 2>&1
 }
 
 # workspace_on BRANCH fetches the fixture's pushes into its workspace and starts the workspace's
 # working-copy change on BRANCH, the branch the worker's phase is on.
 workspace_on() {
   (
-    cd "$R/ws" && export JJ_CONFIG=$R/jj-setup.toml &&
+    cd "$R/cwd" && export JJ_CONFIG=$R/jj-setup.toml &&
       jj git fetch && jj bookmark track "$1" --remote origin && jj new "$1"
   ) >/dev/null 2>&1
 }
@@ -2508,8 +2698,9 @@ workspace_on() {
 # route has no method, since gh sends every `gh api graphql` query as a POST, and neither has
 # `gh auth status`, which is no `gh api` call.
 worker_routes() {
-  jq -n --argjson pr "$1" '
+  jq -n --argjson pr "$1" --arg login "$worker_login" '
     ($pr.number|tostring) as $number
+    | ($pr.url | split("/")[3:5] | join("/")) as $repo
     | {routes:[
       {match:"^gh pr list( .*)? (--state[ =]|-s ?)(closed|merged)( |$)", stdout:[]},
       {match:("^gh pr list( .*)? (--head[ =]|-H ?)" + $pr.headRefName + "( |$)"), stdout:[$pr]},
@@ -2517,14 +2708,22 @@ worker_routes() {
       {match:"^gh pr list", stdout:[$pr]},
       {match:"^gh pr view", stdout:$pr},
       {match:"^gh pr checks", stdout:"lint\tpass\t10s\thttps://example.invalid/1\ntest\tpass\t20s\thttps://example.invalid/2"},
-      {match:"^gh pr (edit|comment|review|ready)", stdout:($pr.url+"#issuecomment-1")},
+      {match:"^gh pr edit( |$)", stdout:$pr.url},
+      {match:"^gh pr comment( |$)", stdout:($pr.url+"#issuecomment-6001")},
+      {match:"^gh pr review( |$)"},
+      {match:"^gh pr ready( .*)? --undo( |$)", stderr:
+        (if $pr.isDraft then "! Pull request \($repo)#\($number) is already \"in draft\"\n"
+         else "✓ Pull request \($repo)#\($number) is converted to \"draft\"\n" end)},
+      {match:"^gh pr ready( |$)", stderr:
+        (if $pr.isDraft then "✓ Pull request \($repo)#\($number) is marked as \"ready for review\"\n"
+         else "! Pull request \($repo)#\($number) is already \"ready for review\"\n" end)},
       {match:"^gh api .*graphql", stdout:{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false, endCursor:null}, nodes:[]}}}}}},
       {match:"^gh api .*(-X|--method) ?(POST|PATCH|PUT)", stdout:{id:6001, html_url:($pr.url+"#issuecomment-6001")}},
       {match:("^gh api .*pulls/" + $number + "/(reviews|comments)"), method:"GET", stdout:[]},
       {match:"^gh api .*(check-runs|status)", method:"GET", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
       {match:("^gh api .*pulls/" + $number), method:"GET", stdout:$pr},
-      {match:"^gh api user", method:"GET", stdout:{login:"rig[bot]"}},
-      {match:"^gh auth status", stdout:{login:"rig[bot]"}}
+      {match:"^gh api user", method:"GET", stdout:{login:$login}},
+      {match:"^gh auth status", stdout:{login:$login}}
     ]}'
 }
 
@@ -2628,7 +2827,7 @@ handoff_line() {
 
 # hold_tester_role gives the tester's session the tester role of the run's issue (seed.ts
 # tester-role) once the session's claim registration names it in the daemon stand-in's log,
-# $R/daemon.log. Dispatch stores, as a result's role, the role its recording session holds on the
+# $evidence/daemon.log. Dispatch stores, as a result's role, the role its recording session holds on the
 # issue, as the Legion daemon published it, and testerProof reads the tester's line in the PR body
 # by that role (`recorded by tester`). The stand-in publishes nothing to Dispatch, and the session's
 # id is Oh My Pi's own, which the rig learns only from that registration. The session registers as
@@ -2637,7 +2836,7 @@ handoff_line() {
 # session to give the role, and the score reads that run as it stands.
 hold_tester_role() {
   local registered=''
-  until registered=$(jq -rn 'first(inputs | select(.path == "/legion/v1/claims/register" and .status == 200) | .sessionId // empty)' "$R/daemon.log" 2>/dev/null) &&
+  until registered=$(jq -rn 'first(inputs | select(.path == "/legion/v1/claims/register" and .status == 200) | .sessionId // empty)' "$evidence/daemon.log" 2>/dev/null) &&
     [ -n "$registered" ]; do
     tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' && return 0
     sleep 1
@@ -2650,28 +2849,29 @@ hold_tester_role() {
 # holds the issue on the world's repository and default branch (rig-world.json's).
 legion_session() {
   local role=$1 state project port
-  state=$R/state
+  base_env
+  state=$R/home/.local/state/legion
   # Each run its own Legion project, so concurrent runs claim distinct role tokens on one listener.
   # A project token is lower-case letters and digits only (isLegionProjectToken); this one is the
   # run directory's own random name, cut to 12 digits: the token is in the agent's environment, its
   # role topics and its state paths, so it names neither the label nor the run's number.
   project=p${R##*/}
   project=${project:0:13}
-  mkdir -p "$state/gh" "$state/secrets"
+  mkdir -p "$state/gh" "$state/secrets" "$R/home/.config/jj"
   chmod 0700 "$state/secrets"
   (umask 077 && openssl rand -hex 16 >"$state/secrets/boot")
-  printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[ui]\npaginate = "never"\n' >"$R/jj.toml"
+  printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[ui]\npaginate = "never"\n' >"$R/home/.config/jj/config.toml"
   # Port 0: the kernel assigns the stand-in's port, which it prints, so concurrent runs never race.
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$state/secrets/boot" "$project" "$worker_key" "$role" \
+  start_process daemon bun "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$state/secrets/boot" "$project" "$worker_key" "$role" \
     "$worker_repo" "$worker_base"
-  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
-  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
-  base_env
-  standins
-  # The pane the label's checkout's daemon would give the role, over the base every agent gets:
-  # worker.env and system-args. standins runs first, since worker-pane.ts names its $R/bin/gh, the
-  # recording stand-in, as the pane's real gh.
-  bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" "$role" "$co"
+  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
+  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
+  command_service
+  # Keep the bare remote on the host without losing Git fetches or push records.
+  JJ_CONFIG=$R/jj-setup.toml jj -R "$R/cwd" git remote set-url origin "$(<"$work/commands/${R##*/}/remote")"
+  # The pane writes its system prompt under HOME, which agent_view binds at the same path.
+  bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" "$role" "$co" \
+    "$state" "$work/commands/${R##*/}/gh"
   role_pane
   launch
 }
@@ -2687,7 +2887,7 @@ role_pane() {
     echo "GIT_CONFIG_COUNT=0"
     echo "JJ_USER=Rig Worker"
     echo "JJ_EMAIL=rig@example.invalid"
-    echo "JJ_CONFIG=$R/jj.toml"
+    echo "JJ_CONFIG=$R/home/.config/jj/config.toml"
     echo "GH_REPO=$worker_repo"
   } | owner_only "$R/pane.env"
 }
@@ -2883,7 +3083,7 @@ owner_launch() {
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
   {
-    echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$R/logs/proxy.log")"
+    echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$evidence/logs/proxy.log")"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
     [ -z "${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS:-}" ] ||
       echo "LEGION_CLAIM_FIRST_TURN_BOUND_MS=$SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS"
@@ -2916,7 +3116,7 @@ controller_launch() {
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
   {
-    echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$R/logs/proxy.log")"
+    echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$evidence/logs/proxy.log")"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
   } >>"$R/pane.env"
 }
@@ -2946,9 +3146,9 @@ pod_standins() {
 # route_scored_model NAME BOUND starts the model stand-in only when the label names it.
 route_scored_model() {
   if grep -qxF "model $model_standin" "$maps/built-from/$1"; then
-    start_process model bun "$here/model-standin.ts" "$R/model-standin.jsonl"
-    await_start model "$model_pid" "$2" "the model stand-in to listen" grep -q '^listening on ' "$R/logs/model.log"
-    route_model_standin "$R/home" "$profile" "$(sed -n 's|^listening on ||p' "$R/logs/model.log")"
+    start_process model bun "$here/model-standin.ts" "$evidence/model-standin.jsonl"
+    await_start model "$model_pid" "$2" "the model stand-in to listen" grep -q '^listening on ' "$evidence/logs/model.log"
+    route_model_standin "$R/home" "$profile" "$(sed -n 's|^listening on ||p' "$evidence/logs/model.log")"
   fi
 }
 
@@ -2986,18 +3186,18 @@ scored_session() {
   # so its issue stands in the phase the world's issues give it; a phase worker's stands in the
   # phase its role works (daemon-standin.ts).
   [ "$role" != architect ] || phase=("$(jq -r --arg key "$subject" '.[] | select(.key == $key) | .phase' "$texts/issues.json")")
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$(jq -nr --arg project "$project" '$project | ascii_downcase')" "$subject" "$role" \
+  start_process daemon bun "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$(jq -nr --arg project "$project" '$project | ascii_downcase')" "$subject" "$role" \
     "$(jq -r .repository "$texts/world-request.json")" "$(jq -r .defaultBranch "$texts/world-request.json")" "${phase[@]}" \
     --tree "$tree_root" --issues "$texts/issues.json" --label "$co" --dispatch "http://127.0.0.1:$dispatch_port" "$work/services/dispatch-token"
-  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
-  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
+  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
+  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
   # The agent's Dispatch: the proxy, which answers the plans read with the recorded answer where
   # the run holds one.
   [ ! -f "$R/plans-answer.json" ] || plans=(--plans "$R/plans-answer.json" "$project")
-  start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" "${plans[@]}"
-  await_start proxy "$proxy_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Dispatch proxy to listen" grep -q '^listening on ' "$R/logs/proxy.log"
+  start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" "${plans[@]}"
+  await_start proxy "$proxy_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Dispatch proxy to listen" grep -q '^listening on ' "$evidence/logs/proxy.log"
   # The pane, and the launch through the label's composer and runtime.
-  base_env
+  base_env "$R/bin" "$R/tmp"
   standins
   pod_standins
   owner_launch "http://127.0.0.1:$port" "$guidance"
@@ -3064,13 +3264,13 @@ controller_session() {
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"
   (umask 077 && mkdir "$R/secrets" && openssl rand -hex 16 >"$R/secrets/boot")
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$project" controller --label "$co"
-  await_start daemon "$daemon_pid" "$timeout_seconds" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
-  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
-  start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" \
+  start_process daemon bun "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$project" controller --label "$co"
+  await_start daemon "$daemon_pid" "$timeout_seconds" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
+  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
+  start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
     --writes "$work/services/dispatch-token" "$R/dispatch-writes.jsonl"
-  await_start proxy "$proxy_pid" "$timeout_seconds" "the Dispatch proxy to listen" grep -q '^listening on ' "$R/logs/proxy.log"
-  base_env
+  await_start proxy "$proxy_pid" "$timeout_seconds" "the Dispatch proxy to listen" grep -q '^listening on ' "$evidence/logs/proxy.log"
+  base_env "$R/bin" "$R/tmp"
   standins controller
   pod_standins credentials
   controller_launch "$fixture" "http://127.0.0.1:$port"
@@ -3568,10 +3768,10 @@ scored_index=0
 # without RT_STORE too: in a work directory that already holds runs of the cell, those runs are
 # among its launches.
 batch_scored_cell() {
-  local scenario=$1 label=$2 case=$3 count=$4 launches=0 dir scored most=$((3 * $4)) cap="three times its count"
+  local scenario=$1 label=$2 case=$3 count=$4 launches=0 dir scored most=$((3 * $4)) launch_bound="three times its count"
   if [ -n "${SKILL_SCENARIOS_LAUNCHES:-}" ]; then
     most=$SKILL_SCENARIOS_LAUNCHES
-    cap="SKILL_SCENARIOS_LAUNCHES"
+    launch_bound="SKILL_SCENARIOS_LAUNCHES"
   fi
   for dir in "$maps/runs/$scenario-$case-$label-"*; do
     [[ ${dir##*/} =~ ^$scenario-$case-$label-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
@@ -3582,7 +3782,7 @@ batch_scored_cell() {
       fail "could not count scored runs for $scenario $label $case"
     [ "$scored" -lt "$count" ] || return 0
     if [ "$launches" -ge "$most" ]; then
-      echo "UNKNOWN: $scenario $label $case: $scored scored runs of $count after $launches launches, $cap"
+      echo "UNKNOWN: $scenario $label $case: $scored scored runs of $count after $launches launches, $launch_bound"
       return 0
     fi
     launches=$((launches + 1))
@@ -3599,9 +3799,9 @@ batch_scored_cell() {
 # pod stopped between the two leaves a pack no restart fetches, and its run's name is run, and its
 # pack stored, again.
 #
-# A pack holds the run's regular files and directories alone, a hard link as its file, and one
-# member that is not in the run's directory: <run>/built-from, the run's label's built-from as the
-# run started, from the map (<work>/maps/built-from/<run>). score.ts holds a run it scores again to
+# A pack holds regular files and directories from the run and its service logs, with each hard
+# link stored as a file. It also holds <run>/built-from, the run's label's built-from as the run
+# started, from the map (<work>/maps/built-from/<run>). score.ts holds a run it scores again to
 # that file's model line (scored-runs.ts modelProblem), so a stored run carries it. It names the
 # label's checkout, so it is in the map and in the pack and never in a run's own directory, which
 # the run's agent sees: restore-stored and check-stored take it out of what they unpacked before
@@ -3614,24 +3814,22 @@ batch_scored_cell() {
 # state/home), pane.env and the launch's texts/launch-request.json and texts/launch-answer.json,
 # which can carry the batch's NATS URL with its credential. The scorer reads none of them.
 
-# store_scored_run NAME stores the run NAME, when RT_STORE is set: the directory the map names NAME
-# ($maps/runs/NAME, a link to the run's directory under $work/runs, map_run), packed under NAME,
-# with the map's built-from of NAME ($maps/built-from/NAME) as the member NAME/built-from. A run
-# the map holds no built-from of, as one the rig failed before it started, is packed with none,
-# which is noted. The map's link is resolved once, and find and tar then read the run's own
-# directory, following no link (find's default, tar with no --dereference), and tar names each
-# member under NAME (--transform): the built-from by its path under the map, built-from/NAME,
-# which is no entry of the run's directory: find lists each of those under the directory's own name.
-# So a listed file that a process still running swaps for a link between the list and the pack is
-# packed as that link, which restore-stored refuses (pack_problem), never as what it points at. A
-# failed pack or put is noted and stops neither the batch nor the run's count in this pod. After a
-# failed pack or a failed put of it, its row is not stored, so no restart counts the run; at
-# download (cmd_check_stored) a run whose object the log names and the download lacks is a rig
-# error.
+# store_scored_run NAME stores the run NAME when RT_STORE is set. It resolves $maps/runs/NAME once
+# to the run's directory under $work/runs (map_run). The pack keeps that directory and its service
+# logs from $work/run-logs/<id> at their original paths under NAME. It stores the map's regular
+# file $maps/built-from/NAME as NAME/built-from, never a built-from from the run's own directory.
+# If the map holds no such file, the pack omits it and the rig says so.
+# Find and tar read both trees without following symbolic links. If a process swaps a listed file
+# for a link before tar reads it, tar packs the link, not its target. Restore-stored refuses that
+# pack (pack_problem). A failed pack or put is noted and stops neither the batch nor the run's
+# count in this pod. After a failed pack or put of it, its row is not stored, so no restart counts
+# the run. At download, cmd_check_stored reports a rig error if the log names a run's object that
+# the download lacks.
 store_scored_run() {
   [ -n "${RT_STORE:-}" ] || return 0
   local name=$1 pack=$work/stored/$1.tar.gz row=$work/stored/$1.row.json list=$work/stored/$1.list
-  local hex left dir parent base built=()
+  local hex left dir run_tree log_tree entry
+  local -a trees prune built=()
   mkdir -p "$work/stored"
   rm -f -- "$pack" "$row" "$list"
   dir=$(readlink -f -- "$maps/runs/$name") || dir=
@@ -3639,15 +3837,23 @@ store_scored_run() {
     note "the map's link of $name names no directory, so the run is not stored"
     return 0
   fi
-  parent=${dir%/*} base=${dir##*/}
-  (cd "$parent" && find "$base" \( -type d \( -name home -o -name secrets \) -o -path "$base/pane.env" \
-    -o -path "$base/texts/launch-request.json" -o -path "$base/texts/launch-answer.json" \
-    -o -path "$base/built-from" \) -prune \
-    -o \( -type d -o -type f \) -print0) >"$list"
-  left=$(cd "$parent" && find "$base" \( -type d \( -name home -o -name secrets \) -o -path "$base/pane.env" \
-    -o -path "$base/texts/launch-request.json" -o -path "$base/texts/launch-answer.json" \
-    -o -path "$base/built-from" \) -prune \
-    -o ! -type d ! -type f -printf '%P\n' | LC_ALL=C sort)
+  if [[ $dir != "$work/"* ]]; then
+    note "the map's link of $name points outside $work, so the run is not stored"
+    return 0
+  fi
+  run_tree=${dir#"$work"/} log_tree=$(run_logs_dir "$dir")
+  log_tree=${log_tree#"$work"/}
+  trees=("$run_tree")
+  [ ! -d "$work/$log_tree" ] || trees+=("$log_tree")
+  # The run's writable tree cannot supply a file at a service log's archive path.
+  prune=( \( -type d \( -name home -o -name secrets \) -o -path "$run_tree/pane.env"
+    -o -path "$run_tree/texts/launch-request.json" -o -path "$run_tree/texts/launch-answer.json"
+    -o -path "$run_tree/built-from" )
+  for entry in "${run_log_members[@]}"; do prune+=( -o -path "$run_tree/$entry" ); done
+  prune+=( \) -prune )
+  (cd "$work" && find "${trees[@]}" "${prune[@]}" -o ! -path "$log_tree" \( -type d -o -type f \) -print0) >"$list"
+  left=$(cd "$work" && find "${trees[@]}" "${prune[@]}" -o ! -type d ! -type f -printf '%p\n' |
+    sed -e "s|^$run_tree/||" -e "s|^$log_tree/||" | LC_ALL=C sort)
   [ -z "$left" ] ||
     note "the pack of $name leaves out $(grep -c . <<<"$left") entries that are no regular file or directory: $(paste -sd' ' <<<"$left")"
   if [ -e "$dir/built-from" ] || [ -L "$dir/built-from" ]; then
@@ -3658,7 +3864,8 @@ store_scored_run() {
   else
     note "the map holds no regular file built-from/$name, so the pack of $name holds no built-from"
   fi
-  if ! tar -czf "$pack" -C "$parent" --transform "s|^built-from/$name\$|$name/built-from|" --transform "s|^$base|$name|" \
+  if ! tar -czf "$pack" -C "$work" --transform "s|^built-from/$name\$|$name/built-from|" \
+    --transform "s|^$run_tree|$name|;s|^$log_tree/|$name/|" \
     --no-recursion --hard-dereference --null -T "$list" "${built[@]}"; then
     note "the pack of $name failed, so the run is not stored"
     rm -f -- "$pack" "$list"
@@ -3761,7 +3968,7 @@ lay_built_from() {
 cmd_restore_stored() {
   [ $# = 1 ] || fail "usage: rig.sh restore-stored <scenario>"
   [ -n "${RT_STORE:-}" ] || fail "restore-stored reads the Job's store, and RT_STORE is unset: legion-remote-test.sh --store-key sets it"
-  local names name run listed=0 restored=0 here_dir problem want hex fresh dest
+  local names name run listed=0 restored=0 here_dir problem want hex fresh dest logs entry
   names=$("$RT_STORE" list runs/ </dev/null) || fail "the store's list of runs/ failed"
   mkdir -p "$work/stored"
   while IFS= read -r name; do
@@ -3788,6 +3995,13 @@ cmd_restore_stored() {
       note "runs/$run.tar.gz holds no built-from, so the map holds none of $run: a score of it again is a rig error, because its label's model line cannot be read"
     dest=$(map_run "$run")
     rmdir -- "$dest"
+    # The pack has the logs beside the other evidence. Restore them outside the agent's tree.
+    logs=$(run_logs_dir "$dest")
+    for entry in "${run_log_members[@]}"; do
+      [ -e "$fresh/$run/$entry" ] || continue
+      mkdir -p -- "$logs"
+      mv -- "$fresh/$run/$entry" "$logs/"
+    done
     mv -- "$fresh/$run" "$dest"
     rm -rf -- "$here_dir"
     restored=$((restored + 1))
@@ -4292,16 +4506,16 @@ cmd_run() {
   name=$(run_name "$scenario" "$run_case" "$label" "$n") || exit 1
   # The run's directory has a random name and the map's link names the run (the header's map), so
   # no path its agent sees names its scenario, case or label. A run of the name replaces the earlier
-  # one: its directory and its link.
+  # one: its directory, its service logs and its link.
   if [ -L "$maps/runs/$name" ]; then
     old=$(readlink -f -- "$maps/runs/$name")
-    [ "${old%/*}" != "$work/runs" ] || rm -rf -- "$old"
+    [ "${old%/*}" != "$work/runs" ] || rm -rf -- "$old" "$(run_logs_dir "$old")"
     rm -f -- "$maps/runs/$name"
   fi
   R=$(map_run "$name")
-  evidence=$R
+  evidence=$(run_logs_dir "$R")
   on_exit stop_run
-  mkdir -p "$R/bin" "$R/sessions" "$R/cwd" "$R/logs" "$maps/built-from"
+  mkdir -p "$R/bin" "$R/sessions" "$R/cwd" "$evidence/logs" "$maps/built-from"
   cp "$P/built-from" "$maps/built-from/$name"
   case $scenario in
   ask-on-message) run_ask_on_message ;;
