@@ -38,7 +38,13 @@ import * as contract from "./dispatch-api";
  * with a contract schema fails the scan its own package's tests run until an entry anchors it, and
  * so does a daemon file that starts decoding a JSON member named approval
  * (`TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory` in
- * `packages/daemon/internal/dispatch`, over the daemon trees that test names). Real parser replay
+ * `packages/daemon/internal/dispatch`, over the daemon trees that test names). In the envoy
+ * module, a declaration that starts holding `model.ArtifactReview` fails until the text of an
+ * entry's anchor stands inside it (`TestEveryEnvoyReviewHolderIsInTheApprovalInventory`), and a
+ * file outside `internal/dispatch/docs` whose strings start naming `artifact_reviews` fails until
+ * the text of an entry's anchor stands in the file
+ * (`TestEveryEnvoyReviewSelectIsInTheApprovalInventory`), both in
+ * `packages/envoy/internal/dispatch/api`. Real parser replay
  * proves each parse mode: the captured answers under `fixtures/approval-readers` are what this
  * build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in
  * `packages/envoy/internal/dispatch/api`), and each replay reads the captured value it names
@@ -267,14 +273,14 @@ function refused(
 }
 
 const ENTRIES = [
-  ...Array.from({ length: 15 }, (_, index) => `G${index + 1}`),
+  ...Array.from({ length: 22 }, (_, index) => `G${index + 1}`),
   ...Array.from({ length: 6 }, (_, index) => `D${index + 1}`),
   ...Array.from({ length: 10 }, (_, index) => `C${index + 1}`),
   ...Array.from({ length: 12 }, (_, index) => `T${index + 1}`),
 ];
 
 describe("the approval reader inventory", () => {
-  test("names every reader once, G1 to G15, D1 to D6, C1 to C10 and T1 to T12", () => {
+  test("names every reader once, G1 to G22, D1 to D6, C1 to C10 and T1 to T12", () => {
     expect(READERS.map((reader) => reader.id)).toEqual(ENTRIES);
   });
 

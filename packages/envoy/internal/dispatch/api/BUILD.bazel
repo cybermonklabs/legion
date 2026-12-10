@@ -873,6 +873,7 @@ go_test(
         "approval_carry_test.go",
         "approval_check_content_test.go",
         "approval_reader_fixtures_test.go",
+        "approval_reader_inventory_test.go",
         "approval_request_ask_window_test.go",
         "approval_request_batch_test.go",
         "approval_restore_test.go",
@@ -1758,6 +1759,7 @@ go_test(
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         "//packages/contracts:srcs",  # keep
+        "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         "//packages/envoy-client:dispatch_cli",  # keep
@@ -2079,6 +2081,8 @@ go_test_part(
         anchored([
             "TestCopyLockComesBeforeEveryPendingRowAndEvent",
             "TestCopyLockOrderGuardFollowsTheLockTakers",
+            "TestEveryEnvoyReviewHolderIsInTheApprovalInventory",
+            "TestEveryEnvoyReviewSelectIsInTheApprovalInventory",
             "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",
             "TestEveryReviewReadOrdersByReviewOrder",
             "TestEveryRouteThatTakesABodyRefusesADecisionBlock",
@@ -2107,6 +2111,7 @@ go_test_part(
     ],
     data = [
         ":commands_go_srcs",
+        "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
     ],
 )

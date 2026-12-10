@@ -16,7 +16,11 @@
       "reads": "docs.ScanReview and ReviewColumns, every newest, approved and person-review read",
       "anchors": [
         ["envoy/internal/dispatch/docs/approval_review.go", "func ScanReview("],
-        ["envoy/internal/dispatch/docs/approval_review.go", "const ReviewColumns ="]
+        ["envoy/internal/dispatch/docs/approval_review.go", "const ReviewColumns ="],
+        ["envoy/internal/dispatch/docs/approval_review.go", "func LatestApprovedReview("],
+        ["envoy/internal/dispatch/docs/approval_review.go", "func NewestReview("],
+        ["envoy/internal/dispatch/docs/approval_review.go", "func namedDocumentsApproved("],
+        ["envoy/internal/dispatch/docs/approval_review.go", "func newestReview("]
       ],
       "mode": "go typed",
       "held": [],
@@ -24,10 +28,16 @@
     },
     {
       "id": "G3",
-      "reads": "the review list and the approval built from the latest review",
+      "reads": "the review lists of both versions and the approval built from the latest review",
       "anchors": [
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) loadReviews("],
-        ["envoy/internal/dispatch/api/reviews.go", "func applyApprovals("]
+        ["envoy/internal/dispatch/api/reviews.go", "func applyApprovals("],
+        ["envoy/internal/dispatch/api/reviews.go", "type approvalFacts struct {"],
+        ["envoy/internal/dispatch/api/approval_gate.go", "var gateReviewsStatement ="],
+        ["envoy/internal/dispatch/api/reviews.go", "func scanLatestReviews("],
+        ["envoy/internal/dispatch/api/reviews.go", "func queueApprovalFacts("],
+        ["envoy/internal/dispatch/api/reviews.go", "func (s *server) listArtifactReviews("],
+        ["envoy/internal/dispatch/api/v2_documents.go", "func (s *server) listArtifactReviewsV2("]
       ],
       "mode": "go typed",
       "held": [],
@@ -39,7 +49,8 @@
       "anchors": [
         ["envoy/internal/dispatch/api/display_trees.go", "type artifactReviewRead struct {"],
         ["envoy/internal/dispatch/api/display_trees.go", "type artifactApprovalRead struct {"],
-        ["envoy/internal/dispatch/api/display_trees.go", "type artifactRead struct {"]
+        ["envoy/internal/dispatch/api/display_trees.go", "type artifactRead struct {"],
+        ["envoy/internal/dispatch/api/display_trees.go", "func artifactReviewReads("]
       ],
       "mode": "go typed",
       "held": [],
@@ -58,10 +69,15 @@
     },
     {
       "id": "G6",
-      "reads": "the ledger's pending review and the readers of it before the batch runs",
+      "reads": "the ledger's pending review, the readers of it before the batch runs and the settlement that holds a transaction's ledger, and the superseded-approval advice, which reads the pending review or the document's newest stored one",
       "anchors": [
         ["envoy/internal/dispatch/docs/ledger.go", "func (l *Ledger) PendingReview("],
-        ["envoy/internal/dispatch/api/write_advice.go", "ledger.PendingReview(artifactID)"]
+        ["envoy/internal/dispatch/api/write_advice.go", "ledger.PendingReview(artifactID)"],
+        ["envoy/internal/dispatch/docs/ledger.go", "type Ledger struct {"],
+        ["envoy/internal/dispatch/docs/ledger.go", "func recordPendingReview("],
+        ["envoy/internal/dispatch/docs/settlement.go", "type settlement struct {"],
+        ["envoy/internal/dispatch/api/write_advice.go", "func newestReviewAsApproval("],
+        ["envoy/internal/dispatch/api/write_advice.go", "func supersededBy("]
       ],
       "mode": "go typed",
       "held": [],
@@ -70,13 +86,16 @@
     },
     {
       "id": "G7",
-      "reads": "the carry's writer and the original approval version recorded in carries_version",
+      "reads": "the carry: the reads of a document's newest review that decide one, a closed issue's version follow among them, the carry's writer and the original approval version recorded in carries_version",
       "anchors": [
         ["envoy/internal/dispatch/docs/approval_carry.go", "func writeCarriedReview("],
         [
           "envoy/internal/dispatch/docs/approval_carry.go",
           "func approvalOrigin(newest model.ArtifactReview) int {"
-        ]
+        ],
+        ["envoy/internal/dispatch/docs/approval_carry.go", "func (s *Service) carryApproval("],
+        ["envoy/internal/dispatch/docs/approval_carry.go", "func CarryUploadedApproval("],
+        ["envoy/internal/dispatch/docs/ask_lifecycle.go", "func (s *Service) followVersion("]
       ],
       "mode": "go typed",
       "held": [],
@@ -210,6 +229,127 @@
         ]
       ],
       "later": ["api#TestApprovalDetailsAcrossV1AndV2"]
+    },
+    {
+      "id": "G16",
+      "reads": "the caller's reviews made without an approval ask, GET /api/v1/me/reviews: model.MyReviewRow embeds model.ArtifactReview and model.MyReviewsResponse holds its rows, and readMyReviews reads artifact_reviews with its own select and scan, not docs.ScanReview and ReviewColumns",
+      "anchors": [
+        ["envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) listMyReviews("],
+        ["envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) readMyReviews("],
+        ["envoy/internal/dispatch/model/model.go", "type MyReviewRow struct {"],
+        ["envoy/internal/dispatch/model/model.go", "type MyReviewsResponse struct {"],
+        ["envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go", "\"/api/v1/me/reviews\""],
+        [
+          "envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go",
+          "Response: model.MyReviewsResponse{}"
+        ],
+        [
+          "contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fme%2Freviews.json",
+          "\"$ref\": \"#/components/schemas/MyReviewsResponse\""
+        ],
+        [
+          "contracts/schemas/dispatch-openapi/components/schemas/MyReviewsResponse.json",
+          "\"$ref\": \"#/components/schemas/MyReviewRow\""
+        ],
+        [
+          "contracts/schemas/dispatch-openapi/components/schemas/MyReviewRow.json",
+          "\"carries_version\""
+        ],
+        [
+          "contracts/schemas/dispatch-openapi/components/schemas/MyReviewRow.json",
+          "\"$ref\": \"#/components/schemas/MyReviewDocument\""
+        ],
+        ["contracts/schemas/dispatch-openapi/components/schemas/MyReviewDocument.json", "\"slug\""]
+      ],
+      "mode": "go typed",
+      "held": [
+        ["envoy/internal/dispatch/api/reviews_mine_test.go", "TestMyReviewsFilters"],
+        [
+          "envoy/internal/dispatch/api/reviews_mine_test.go",
+          "TestMyReviewsOrderMatchesAnswersAcrossOwners"
+        ],
+        [
+          "envoy/internal/dispatch/api/review_order_guard_test.go",
+          "TestTheCrossOwnerReviewOrderExceptionIsNamedAndOrdered"
+        ],
+        [
+          "envoy/internal/dispatch/api/openapi_test.go",
+          "TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites"
+        ]
+      ],
+      "later": ["api#TestMyReviewsFilters with carries_version"]
+    },
+    {
+      "id": "G17",
+      "reads": "the list of terms' reads of a document's approvals, each with a select of artifact_reviews of its own: approvedSpecTexts takes each document's newest approved version, and definitionJoinsQuery each approval's version, event and time",
+      "anchors": [
+        ["envoy/internal/dispatch/api/spec_terms.go", "func (f SpecForm) approvedSpecTexts("],
+        ["envoy/internal/dispatch/api/spec_terms.go", "const definitionJoinsQuery ="]
+      ],
+      "mode": "go typed",
+      "held": [],
+      "later": []
+    },
+    {
+      "id": "G18",
+      "reads": "the text tree fill's reads of a review's reason, with selects of artifact_reviews of its own: the reviews whose reason holds text, by time, and the reason of each",
+      "anchors": [
+        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "const storedTexts ="],
+        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "var headOfKind ="],
+        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "func textsOfKind("]
+      ],
+      "mode": "go typed",
+      "held": [],
+      "later": []
+    },
+    {
+      "id": "G19",
+      "reads": "the document removal's untouched check, which reads whether a review names the document and nothing of the review",
+      "anchors": [["envoy/internal/dispatch/api/artifact_removal.go", "func artifactIsUntouched("]],
+      "mode": "go typed",
+      "held": [],
+      "later": []
+    },
+    {
+      "id": "G20",
+      "reads": "the past-time reads' shadow of artifact_reviews: createdByTheCut(\"artifact_reviews\") builds select * from public.artifact_reviews where created_at <= the cut, which shadowList sets in a past-time read's WITH list in place of the table",
+      "anchors": [
+        [
+          "envoy/internal/dispatch/asof/shadows.go",
+          "{Table: \"artifact_reviews\", Definition: createdByTheCut(\"artifact_reviews\")}"
+        ],
+        ["envoy/internal/dispatch/asof/shadows.go", "func createdByTheCut("],
+        ["envoy/internal/dispatch/asof/shadows.go", "func shadowList("]
+      ],
+      "mode": "go typed",
+      "held": [],
+      "later": []
+    },
+    {
+      "id": "G21",
+      "reads": "the issue restore's report of its documents' approvals: newestApproval and reportApprovals read a document's newest review (docs.NewestReview)",
+      "anchors": [
+        ["envoy/internal/dispatch/docs/decision_writes.go", "func newestApproval("],
+        [
+          "envoy/internal/dispatch/docs/decision_writes.go",
+          "func (r *issueRestore) reportApprovals("
+        ]
+      ],
+      "mode": "go typed",
+      "held": [],
+      "later": []
+    },
+    {
+      "id": "G22",
+      "reads": "the review and approval-request routes' own holds of a review: recordReview and queueApprovalReviews hold the reviews the routes write and answer, and openApprovalAsk reads the latest approved review (docs.LatestApprovedReview) before it opens an approval ask",
+      "anchors": [
+        ["envoy/internal/dispatch/api/reviews.go", "func (s *server) recordReview("],
+        ["envoy/internal/dispatch/api/reviews.go", "func (s *server) queueApprovalReviews("],
+        ["envoy/internal/dispatch/api/reviews.go", "func (s *server) openApprovalAsk("]
+      ],
+      "mode": "go typed",
+      "held": [],
+      "later": []
     },
     {
       "id": "D1",
@@ -629,10 +769,7 @@
       "reads": "claude-envoy and the Codex plugin built from it, through T8 and T5",
       "anchors": [
         ["claude-envoy/src/envoy-channel-server.ts", "renderInbound,"],
-        [
-          "claude-envoy/src/codex/codex-server.ts",
-          "import { DispatchClient } from \"@legion/envoy-client/dispatch-http\""
-        ]
+        ["claude-envoy/src/codex/codex-server.ts", "return new DispatchClient("]
       ],
       "mode": "zod passthrough",
       "held": [],

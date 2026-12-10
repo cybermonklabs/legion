@@ -15,7 +15,11 @@ body: |-
   and the routes and wrappers of both OpenAPI documents and replays each contract parser over
   captured answers, and the tests of each package whose trees the inventory's `deployed_sources`
   lists, and of the daemon, fail on a file there that parses the shapes or decodes an approval and
-  that no entry names. No shape, schema or route changes.
+  that no entry names. In the envoy module, `TestEveryEnvoyReviewHolderIsInTheApprovalInventory`
+  fails on a declaration that holds `model.ArtifactReview` and in which no entry's anchor text
+  stands, and `TestEveryEnvoyReviewSelectIsInTheApprovalInventory` on a file outside
+  `internal/dispatch/docs` whose strings name `artifact_reviews` and in which no entry's anchor
+  text stands. No shape, schema or route changes.
 time: 2026-12-07T05:30:00Z
 custom:
     Issue: pr7728
