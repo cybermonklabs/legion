@@ -10700,11 +10700,10 @@ def diagnostic_table():
 
 
 def diagnostic_context(state, directory=None, parts=None, call_identity=None, files=None):
-    """Bind slots to retained GitHub source and per-call error representations, never to the diagnostics themselves."""
+    """Bind slots to retained GitHub source and per-call error representations, never to the diagnostics themselves:
+    the context artifact_context (diagnostic_templates) gives the state artifact in directory, or in its members
+    files. A merge part's rendering binds to its documents: the gh-cache answers and the parts' GitHub-text fields."""
     module, _ = diagnostic_table()
-    sources = []
-    for window in state.get("windows", []):
-        sources += list(window.get("runs", {}).values())
     if parts is None:
         if directory:
             parts = {digest: get_part(directory, digest) for digest in state.get("parts", {})}
@@ -10714,39 +10713,71 @@ def diagnostic_context(state, directory=None, parts=None, call_identity=None, fi
                      if "parts/" + digest.removeprefix("sha256:") + ".json" in files}
         else:
             parts = {}
-    for part in parts.values():
-        sources += [part.get("run"), part.get("inventory")]
-        sources += [entry[0] for entry in part.get("entries", [])]
-        sources += [{"name": file.get("name")} for file in (part.get("archive") or {}).get("files", [])]
-    paths = [directory] if directory else []
+    answers, paths = [], [directory] if directory else []
     if directory:
         cache = os.path.join(directory, "gh-cache")
         for name in sorted(os.listdir(cache)) if os.path.isdir(cache) else []:
             with open(os.path.join(cache, name), "rb") as fh:
-                sources.append(json.loads(fh.read()))
+                answers.append(json.loads(fh.read()))
         paths += [os.path.join(top, name) for top, _, names in os.walk(directory) for name in names]
     if files:
-        for name, data in sorted(files.items()):
-            if name.startswith("gh-cache/") and name.endswith(".json"):
-                sources.append(json.loads(data))
-    return module.source_context(state.get("own_requests", []), sources, paths, call_identity)
+        answers += [json.loads(data) for name, data in sorted(files.items())
+                    if name.startswith("gh-cache/") and name.endswith(".json")]
+    return module.artifact_context(state, parts, answers, paths, call_identity)
 
 
 def check_diagnostics(kind, document, state=None, directory=None, parts=None, call_identity=None, context=None, files=None):
-    """Reject a field not in the delivered template set; whole renderings stay separate."""
-    _, matcher = diagnostic_table()
+    """Reject a field not in the delivered template set; renderings are checked by line (check_merge_renderings)."""
+    module, matcher = diagnostic_table()
     source = document if kind == "state" else (document.get("checkpoint") or {} if kind == "lease" else state or {})
     context = context or diagnostic_context(source, directory, parts, call_identity, files)
     if kind == "part":
-        module, _ = diagnostic_table()
-        part_sources = [document.get("run"), document.get("inventory"), *[e[0] for e in document.get("entries", [])],
-                        *[{"name": f.get("name")} for f in (document.get("archive") or {}).get("files", [])]]
-        if document.get("kind") == "merge_path":
-            context = module.source_context(context["calls"], list(context["github"]) + part_sources,
-                                            context["runtime_paths"], call_identity)
-        else:
-            context = module.source_context(context["calls"], part_sources, context["runtime_paths"], call_identity)
-    matcher.check_document(kind, document, context)
+        module.check_part(matcher, document, context, call_identity)
+    else:
+        matcher.check_document(kind, document, context)
+
+
+def check_merge_part(part, state, work):
+    """A merge part about to enter its slice's closed state, checked as every later read of that state checks it: its
+    own field rules, then its markdown's line templates bound to the state (its gh-cache answers and its parts, this
+    one included). A refused part never enters the state, so no upload of it holds the rendering: the slice fails
+    and closes with the window's merge path still pending."""
+    module, matcher = diagnostic_table()
+    parts = {digest: get_part(work, digest) for digest in state["parts"]}
+    parts[sha_tag(json_bytes(part))] = part
+    context = diagnostic_context(state, directory=work, parts=parts)
+    check_diagnostics("part", part, state=state, context=context)
+    module.check_merge_renderings(matcher, {"new": part}, context)
+
+
+def directory_files(path):
+    """{member: bytes} of a downloaded artifact directory's JSON members, as artifact_files reads an artifact's zip;
+    None where the directory is missing."""
+    if not os.path.isdir(path) or os.path.islink(path):
+        return None
+    out = {}
+    for member in artifact_members(path):
+        if member.endswith(".json"):
+            with open(os.path.join(path, member), "rb") as fh:
+                out[member] = fh.read()
+    return out
+
+
+def fixed_path_states(states_dir, ctx, outcomes):
+    """The read job's acquisition for the shared binding (bind_closed_states, diagnostic_templates): its own run,
+    attempt and revision (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA) with this reader's repository, workflow and
+    state format; the slices whose jobs completed (outcomes: the slice jobs' toJSON(needs)); and for each the one
+    fixed path, <states_dir>/ci-reading-state-a<attempt>-s<slice>, that its exact artifact name downloads to."""
+    module, _ = diagnostic_table()
+    expected = dict(repository=REPO, workflow=READER_WORKFLOW, format=ACTIONS_STATE_FORMAT, run_id=ctx.run_id,
+                    run_attempt=ctx.run_attempt, source_revision=ctx.revision)
+    slices = module.expected_slices(outcomes)
+    states = {}
+    for k in slices:
+        name = module.STATE_ARTIFACT.format(attempt=ctx.run_attempt, slice=k)
+        states[k] = (name, os.path.join(states_dir, name), directory_files(os.path.join(states_dir, name)))
+    return expected, slices, states
+
 
 def artifact_members(path):
     """The member paths an upload of path carries: every file, but hidden files and those under hidden directories,
@@ -11620,6 +11651,11 @@ def load_closed(directory, run_id=None, run_attempt=None):
             check_diagnostics("part", part, state=state, context=ctx)
     except ValueError:
         raise StateInvalid("the checkpoint has a diagnostic or member name outside the template table") from None
+    try:
+        module, matcher = diagnostic_table()
+        module.check_merge_renderings(matcher, parts, ctx)
+    except ValueError:
+        raise StateInvalid("the checkpoint's merge reading has a line outside its line templates") from None
     return state
 
 
@@ -12145,6 +12181,11 @@ def verify_artifact_state(files, run):
             check_diagnostics("part", part, state=state, context=ctx)
     except ValueError:
         raise StateInvalid("the checkpoint has a diagnostic outside the template table") from None
+    try:
+        module, matcher = diagnostic_table()
+        module.check_merge_renderings(matcher, parts, ctx)
+    except ValueError:
+        raise StateInvalid("the checkpoint's merge reading has a line outside its line templates") from None
     return state
 
 
@@ -12498,6 +12539,8 @@ def actions_slice(args, ctx, transport=None, log=say):
                     all(a["state"] in ("complete", "unreadable") for a in w["attempts"].values()):
                 reader.logs = source
                 part = run_merge_path(reader, w, logs_dir)
+                # Checked before it enters the state, since the state uploads even when the slice fails.
+                check_merge_part(part, state, work)
                 w["merge_path"] = dict(state="complete", part=put_part(work, state, part), detail="")
             if own_census(w) and "merged_changes" not in w and w["selected"] and \
                     all(a["state"] in ("complete", "unreadable") for a in w["attempts"].values()):
@@ -12730,6 +12773,7 @@ def actions_report(args, ctx, log=say):
             requested.update({w["window_id"]: w for w in metadata["windows"]})
         except (OSError, ValueError, KeyError, StateInvalid):
             pass   # no totals or names are inferred from an unverified document
+    module, matcher = diagnostic_table()
     outcomes = json.loads(args.slice_outcomes) if args.slice_outcomes else {}
     try:
         k, state = newest_closed(os.path.join(root, "states"), ctx.run_id, ctx.run_attempt)
@@ -12784,6 +12828,12 @@ def actions_report(args, ctx, log=say):
         log("this run read job logs: the reader step must declare --api-replay-traces-out, --api-replay-bindings-out "
             "and --api-replay-reference-out")
         return 7
+    # Each window's reading.md binds its GitHub-text slots to the closed states of this run attempt: each completed
+    # slice's state at the one fixed path its exact artifact name downloads to. The record of what was read for each
+    # slice goes to the step's log beside the check's result, never into the report.
+    bound = module.bind_closed_states(*fixed_path_states(os.path.join(root, "states"), ctx, outcomes), matcher=matcher)
+    for line in module.binding_lines(bound[1]):
+        log(line)
     index_windows, unread_all = [], []
     for w in state["windows"]:
         md, detail, coverage, _ = render_window(w, state, work)
@@ -12792,6 +12842,11 @@ def actions_report(args, ctx, log=say):
             check_diagnostics("coverage", coverage, state=state, directory=work)
         except ValueError:
             raise StateInvalid("the rendered window has a diagnostic outside the template table") from None
+        try:
+            module.check_bound_reading(md, detail, coverage, state["own_requests"], bound, matcher)
+        except ValueError:
+            raise StateInvalid("the window's reading.md has a line outside its line templates, or a slot no source of "
+                               "its artifact or bound closed state holds") from None
         d = os.path.join(report_dir, "windows", w["window_id"])
         os.makedirs(d, exist_ok=True)
         atomic_write(os.path.join(d, "reading.md"), md)
@@ -13524,6 +13579,15 @@ class World:
             page, per = int(q["page"][0]), int(q["per_page"][0])
             return json_answer(t(), dict(total_count=len(got), workflow_runs=got[(page - 1) * per:page * per]))
 
+        def ci_runs(target, _):
+            """ci.yaml's runs of one event created in an interval: the merge-group lookback a merge reading lists."""
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(target).query)
+            lo, hi = q["created"][0].split("..")
+            got = [r for r in self.runs.values() if r["path"] == ".github/workflows/ci.yaml"
+                   and r["event"] == q["event"][0] and utc_ns(lo) <= utc_ns(r["created_at"]) <= utc_ns(hi)]
+            page, per = int(q["page"][0]), int(q["per_page"][0])
+            return json_answer(t(), dict(total_count=len(got), workflow_runs=got[(page - 1) * per:page * per]))
+
         def run(target, _):
             rid = int(target.split("/")[-1])
             if rid == self.current:
@@ -13571,6 +13635,7 @@ class World:
                 ("GET", rf"{R_}/actions/workflows/555/runs\?.*",
                  lambda *_: json_answer(t(), dict(total_count=1, workflow_runs=[
                      run_dict(self.current, "2026-12-02T00:00:00Z", path=READER_WORKFLOW, head="b" * 40)]))),
+                ("GET", rf"{R_}/actions/workflows/ci\.yaml/runs\?.*", ci_runs),
                 ("GET", rf"{R_}/actions/runs/\d+/artifacts\?.*", lambda *_: json_answer(t(), dict(total_count=0, artifacts=[]))),
                 ("GET", rf"{R_}/actions/runs/\d+/attempts/\d+/jobs\?.*", jobs),
                 ("GET", rf"{R_}/actions/runs/\d+/jobs\?.*", jobs),
@@ -13594,17 +13659,24 @@ def flow_args(root, n, **kw):
     return argparse.Namespace(**base)
 
 
+def flow_context(world, root, job):
+    """The Actions context of one job of the reading workflow's run: slice-<n>, or read."""
+    return ActionsContext(dict(GITHUB_ACTIONS="true", GITHUB_REPOSITORY=REPO, GITHUB_REPOSITORY_ID="1",
+                               GITHUB_WORKFLOW_REF=f"{REPO}/{READER_WORKFLOW}@refs/heads/main", GITHUB_JOB=job,
+                               GITHUB_RUN_ID=str(world.current), GITHUB_RUN_ATTEMPT="1", GITHUB_SHA="b" * 40,
+                               RUNNER_TEMP=os.path.join(root, "runner-temp")),
+                          world.clock.clock, world.clock.mono_ns, world.clock.sleep)
+
+
 def run_flow(world, root, slices=1, deadline_after=None, **kw):
-    """prepare and slice through `slices` slices of one run, each slice's closed state copied where the read job
-    downloads it (states/ci-reading-state-a1-s<n>) and the next slice's prev/."""
-    ctx = ActionsContext(dict(GITHUB_ACTIONS="true", GITHUB_REPOSITORY=REPO, GITHUB_REPOSITORY_ID="1",
-                              GITHUB_WORKFLOW_REF=f"{REPO}/{READER_WORKFLOW}@refs/heads/main", GITHUB_JOB="slice",
-                              GITHUB_RUN_ID=str(world.current), GITHUB_RUN_ATTEMPT="1", GITHUB_SHA="b" * 40,
-                              RUNNER_TEMP=os.path.join(root, "runner-temp")),
-                         world.clock.clock, world.clock.mono_ns, world.clock.sleep)
+    """prepare and slice through `slices` slices of one run, each in its own slice-<n> job context, each slice's
+    closed state copied where the read job downloads it (states/ci-reading-state-a1-s<n>) and the next slice's
+    prev/. Returns the read job's context and each slice's exit status; the context's planned_outcomes is the
+    toJSON(needs) these planned slice jobs give the read job (each run slice's result, every other skipped)."""
     quiet = lambda m: None
     codes = []
     for n in range(1, slices + 1):
+        ctx = flow_context(world, root, f"slice-{n}")
         if n > 1:
             shutil.rmtree(os.path.join(root, "prev"), ignore_errors=True)
             shutil.copytree(os.path.join(root, "states", f"ci-reading-state-a1-s{n - 1}"), os.path.join(root, "prev"))
@@ -13615,7 +13687,11 @@ def run_flow(world, root, slices=1, deadline_after=None, **kw):
         codes.append(actions_slice(flow_args(root, n, call_deadline=deadline, **kw), ctx, world.t, quiet))
         shutil.copytree(os.path.join(root, "state"), os.path.join(root, "states", f"ci-reading-state-a1-s{n}"),
                         dirs_exist_ok=True)
-    return ctx, codes
+    read = flow_context(world, root, "read")
+    read.planned_outcomes = json.dumps({f"slice-{i}": dict(result=(
+        "success" if codes[i - 1] == 0 else "failure") if i <= len(codes) else "skipped")
+        for i in range(1, SLICE_COUNT + 1)})
+    return read, codes
 
 
 def one_item_part(read_window=None, read_mode="full", item_id="item-1", lps=3600, take="all", extra=()):
@@ -13687,8 +13763,10 @@ def actions_self_test(examples=None):
         return admit_reading(reader, 80, context=dict(generation="test"))
 
     def full_report(root, ctx, **kw):
-        """The actual read job's report step, with the real three exports declared."""
+        """The actual read job's report step, with the real three exports declared and the toJSON(needs) the
+        workflow gives it: its run's planned slice outcomes (run_flow), unless a case declares its own."""
         out = os.path.join(root, "rrr", "api-replay")
+        kw.setdefault("slice_outcomes", ctx.planned_outcomes)
         return actions_report(flow_args(root, 0, api_replay_traces_out=os.path.join(out, "traces.json"),
                                         api_replay_bindings_out=os.path.join(out, "bindings.json"),
                                         api_replay_reference_out=os.path.join(out, "reference.jsonl"), **kw),
@@ -14190,7 +14268,8 @@ def actions_self_test(examples=None):
         shutil.copytree(os.path.join(root, "states"), os.path.join(broken, "states"))
         part_dir = os.path.join(broken, "states", "ci-reading-state-a1-s2", "parts")
         os.remove(os.path.join(part_dir, sorted(os.listdir(part_dir))[0]))
-        code = actions_report(flow_args(broken, 0, report_out=os.path.join(broken, "report")), ctx, quiet)
+        code = actions_report(flow_args(broken, 0, report_out=os.path.join(broken, "report"),
+                                        slice_outcomes=ctx.planned_outcomes), ctx, quiet)
         check(code == 7 and json.load(open(os.path.join(broken, "report", "index.json")))["status"] == "UNKNOWN",
               "a missing early part gave a last-slice total")
         unknown = json.load(open(os.path.join(broken, "report", "index.json")))
@@ -14406,26 +14485,14 @@ def actions_self_test(examples=None):
 
     # ------------------------------------------------------------------ G26
     def g26():
-        def fake(gh, a, start, end, unknown):
-            runs = list_runs(gh, start, end)
-            lines = [f"runs {sorted(runs)}"]
-            for jid in (70012,):
-                got = gh.job_log(a.log_dir, jid)
-                lines.append(f"job {jid}: {len(got or [])} log lines")
-            return lines, lambda g: [f"# reading {iso(start)} to {iso(end)}"]
-        saved = globals()["reading"]
-        globals()["reading"] = fake
-        try:
-            inputs = dict(start="2026-12-01T00:00:00Z", end="2026-12-01T03:30:00Z", logs="api")
-            part_text = one_item_part(read_window=dict(start="2026-12-01T01:00:00Z", end="2026-12-01T03:00:00Z"))
-            w1 = World(FakeClock("2026-12-02T00:00:00Z"))
-            r1 = scratch("g26-union")
-            ctx1, _ = run_flow(w1, r1, execution_input=part_text, **inputs)
-            w2 = World(FakeClock("2026-12-02T00:00:00Z"))
-            r2 = scratch("g26-check")
-            ctx2, _ = run_flow(w2, r2, **inputs)
-        finally:
-            globals()["reading"] = saved
+        inputs = dict(start="2026-12-01T00:00:00Z", end="2026-12-01T03:30:00Z", logs="api")
+        part_text = one_item_part(read_window=dict(start="2026-12-01T01:00:00Z", end="2026-12-01T03:00:00Z"))
+        w1 = World(FakeClock("2026-12-02T00:00:00Z"))
+        r1 = scratch("g26-union")
+        ctx1, _ = run_flow(w1, r1, execution_input=part_text, **inputs)
+        w2 = World(FakeClock("2026-12-02T00:00:00Z"))
+        r2 = scratch("g26-check")
+        ctx2, _ = run_flow(w2, r2, **inputs)
         s1 = load_closed(os.path.join(r1, "states", "ci-reading-state-a1-s1"), 9999, 1)
         s2 = load_closed(os.path.join(r2, "states", "ci-reading-state-a1-s1"), 9999, 1)
         win = s1["windows"][0]
@@ -14436,6 +14503,8 @@ def actions_self_test(examples=None):
         check(reads and max(reads.values()) == 1 and ("7003", "1") in reads, "an attempt of the union was read twice or not at all")
         md = lambda st, r: get_part(os.path.join(r, "states", "ci-reading-state-a1-s1"),
                                     st["windows"][0]["merge_path"]["part"])["markdown"]
+        check(any(line.startswith("| build |") for line in md(s1, r1).split("\n")),
+              "the check window's real reading measured no merge-group suite")
         check(md(s1, r1) == md(s2, r2), "the check window's reading differs from a start/end run's on the same records")
         slices, _ = window_progress(win)
         check(check_report(json.loads(write_run_report("1", 1, part_text, {"item-1": dict(slices=slices)})),
@@ -14453,7 +14522,7 @@ def actions_self_test(examples=None):
                      api_replay_bindings_out=os.path.join(out, EXPORT_FILES[1]),
                      api_replay_reference_out=os.path.join(out, EXPORT_FILES[2])) if export else {}
         sent = len(world.t.sent)
-        code = actions_report(flow_args(root, 0, **flags), ctx, quiet)
+        code = actions_report(flow_args(root, 0, slice_outcomes=ctx.planned_outcomes, **flags), ctx, quiet)
         check(len(world.t.sent) == sent, "the reader step made an API call")
         files = sorted(os.path.relpath(os.path.join(d, f), out) for d, _, fs in os.walk(out) for f in fs) \
             if os.path.isdir(out) else []
@@ -14461,51 +14530,47 @@ def actions_self_test(examples=None):
 
     def g27():
         from unittest.mock import patch
-        saved_reading = reading
-        globals()["reading"] = lambda gh, a, s, e, u: (["body"], lambda g: ["# head"])
-        try:
-            code, files, out = report_run("g27-full", execution_input=one_item_part())
-            check(code == 0 and files == sorted([RUN_REPORT, *EXPORT_FILES]), f"a full part wrote {files}")
-            report = read_run_report_from(out)
-            check(check_report(report, report["part"]) is None, "the run report has a non-contract field or value")
-            full_jobs = json.load(open(os.path.join(out, EXPORT_FILES[0])))["jobs"]
-            check(full_jobs, "the real exporter wrote no trace jobs")
-            mixed = one_item_part(extra=[dict(item_id="item-2", read_mode="skip_archives",
-                                             page_sizes=None, selection=None, read_window=None)])
-            code, files, mixed_out = report_run("g27-mixed", execution_input=mixed)
-            exported = json.load(open(os.path.join(mixed_out, EXPORT_FILES[0])))
-            check(code == 0 and exported["jobs"] == full_jobs and files == sorted([RUN_REPORT, *EXPORT_FILES]),
-                  "a mixed part changed the full-item trace set or exported a skip_archives item")
-            window = dict(window_id="w", item_id="item-1", read_mode="full", attempts={
-                "1/1": dict(part="old"), "2/1": dict(part="new")}, runs={"1": {}, "2": {}})
-            current = export_windows(dict(windows=[window], reused_parts=["old"]))
-            check(list(current[0]["attempts"]) == ["2/1"], "a continuation exported reused observations again")
-            code, files, _ = report_run("g27-nopart", start="2026-12-01T00:00:00Z", end="2026-12-01T03:00:00Z", logs="api")
-            check(code == 0 and files == sorted(EXPORT_FILES), f"a no-part logs=api run wrote {files}")
-            check(read_run_report_from(os.path.join(tmp, "g27-nopart", "rrr")) is None,
-                  "an artifact of exports alone read as a run report")
-            code, files, _ = report_run("g27-skip", export=False, execution_input=one_item_part(read_mode="skip_archives"))
-            check(code == 0 and files == [RUN_REPORT], f"a skip_archives part wrote {files}")
-            code, files, _ = report_run("g27-quiet", export=False, start="2026-12-01T00:00:00Z",
-                                        end="2026-12-01T03:00:00Z", logs="skip")
-            check(code == 0 and files == [], f"a no-part run that read no logs wrote {files}")
-            real_export = actions_export
-            def missing(windows, work, paths, own):
-                real_export(windows, work, paths, own)
-                os.unlink(paths["bindings"])
-            with patch.dict(globals(), actions_export=missing):
-                code, files, _ = report_run("g27-missing", execution_input=one_item_part())
-            check(code == 7 and not files, "a missing declared export still published a bundle")
-            with patch.dict(globals(), actions_export=lambda *a: (_ for _ in ()).throw(ValueError("export refused"))):
-                code, files, _ = report_run("g27-refused", execution_input=one_item_part())
-            check(code == 7 and not files, "a refused exporter published a bundle")
-            with patch.dict(globals(), render_window=lambda *a: (_ for _ in ()).throw(ValueError("renderer refused"))):
-                check(raises(ValueError, lambda: report_run("g27-renderer", execution_input=one_item_part())),
-                      "a renderer failure was suppressed")
-            check(not os.path.exists(os.path.join(tmp, "g27-renderer", "rrr", RUN_REPORT)),
-                  "a renderer failure left an accepted run report")
-        finally:
-            globals()["reading"] = saved_reading
+        code, files, out = report_run("g27-full", execution_input=one_item_part())
+        check(code == 0 and files == sorted([RUN_REPORT, *EXPORT_FILES]), f"a full part wrote {files}")
+        report = read_run_report_from(out)
+        check(check_report(report, report["part"]) is None, "the run report has a non-contract field or value")
+        full_jobs = json.load(open(os.path.join(out, EXPORT_FILES[0])))["jobs"]
+        check(full_jobs, "the real exporter wrote no trace jobs")
+        mixed = one_item_part(extra=[dict(item_id="item-2", read_mode="skip_archives",
+                                         page_sizes=None, selection=None, read_window=None)])
+        code, files, mixed_out = report_run("g27-mixed", execution_input=mixed)
+        exported = json.load(open(os.path.join(mixed_out, EXPORT_FILES[0])))
+        check(code == 0 and exported["jobs"] == full_jobs and files == sorted([RUN_REPORT, *EXPORT_FILES]),
+              "a mixed part changed the full-item trace set or exported a skip_archives item")
+        window = dict(window_id="w", item_id="item-1", read_mode="full", attempts={
+            "1/1": dict(part="old"), "2/1": dict(part="new")}, runs={"1": {}, "2": {}})
+        current = export_windows(dict(windows=[window], reused_parts=["old"]))
+        check(list(current[0]["attempts"]) == ["2/1"], "a continuation exported reused observations again")
+        # A no-part dispatch's own window runs the real merge reading (reading()) on the world's answers.
+        code, files, _ = report_run("g27-nopart", start="2026-12-01T00:00:00Z", end="2026-12-01T03:00:00Z", logs="api")
+        check(code == 0 and files == sorted(EXPORT_FILES), f"a no-part logs=api run wrote {files}")
+        check(read_run_report_from(os.path.join(tmp, "g27-nopart", "rrr")) is None,
+              "an artifact of exports alone read as a run report")
+        code, files, _ = report_run("g27-skip", export=False, execution_input=one_item_part(read_mode="skip_archives"))
+        check(code == 0 and files == [RUN_REPORT], f"a skip_archives part wrote {files}")
+        code, files, _ = report_run("g27-quiet", export=False, start="2026-12-01T00:00:00Z",
+                                    end="2026-12-01T03:00:00Z", logs="skip")
+        check(code == 0 and files == [], f"a no-part run that read no logs wrote {files}")
+        real_export = actions_export
+        def missing(windows, work, paths, own):
+            real_export(windows, work, paths, own)
+            os.unlink(paths["bindings"])
+        with patch.dict(globals(), actions_export=missing):
+            code, files, _ = report_run("g27-missing", execution_input=one_item_part())
+        check(code == 7 and not files, "a missing declared export still published a bundle")
+        with patch.dict(globals(), actions_export=lambda *a: (_ for _ in ()).throw(ValueError("export refused"))):
+            code, files, _ = report_run("g27-refused", execution_input=one_item_part())
+        check(code == 7 and not files, "a refused exporter published a bundle")
+        with patch.dict(globals(), render_window=lambda *a: (_ for _ in ()).throw(ValueError("renderer refused"))):
+            check(raises(ValueError, lambda: report_run("g27-renderer", execution_input=one_item_part())),
+                  "a renderer failure was suppressed")
+        check(not os.path.exists(os.path.join(tmp, "g27-renderer", "rrr", RUN_REPORT)),
+              "a renderer failure left an accepted run report")
         return "real full/no-part/skip/mixed exports; no extra read; missing export or failed renderer never accepted"
 
     def g28():

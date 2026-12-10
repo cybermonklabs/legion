@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -614,6 +615,412 @@ class ReaderInventoryTests(unittest.TestCase):
         self.assertTrue(callable(getattr(reader, "check_upload", None)), "the upload gate must not ban public shapes")
         github_origin_round_trip(self, "build (JDK-17)", "legion/LEGION-17",
                                  "fix: handle LEGION-17 unchanged\n\nbody names LEGION-18")
+
+    def test_line_templates_have_typed_examples_bound_in_their_own_artifact(self):
+        """Every extracted line template of both renderings, with valid typed values and a source its own artifact
+        (or its run attempt's bound states) holds, passes as one line; a template that needs a source its artifact
+        cannot hold is an owner fault the table lists, and its line fails even where every other source is present."""
+        table = diagnostics.load_table()
+        matcher = diagnostics.Matcher(table)
+        parts = {"part-run", "part-inventory", "part-entry", "part-ceiling"}
+        faults = {(u["rendering"], u["slot_type"]) for u in table["unbound_slots"]}
+        passed = refused = 0
+        for name, spec in table["line_templates"].items():
+            kinds = set(spec["documents"]) | (parts | {"state-identity"} if spec["bound_states"] else set())
+            rows = spec["rows"]
+            self.assertTrue(rows, name + " has no line templates")
+            for row in rows:
+                with self.subTest(rendering=name, template=row["template"], writers=row["sources"][:1]):
+                    self.assertTrue(row["sources"], "a line template names no writer line")
+                    try:
+                        text, context = matcher.example(row, kinds, spec["validated"])
+                    except ValueError:
+                        reach = {t for kind in row["slots"].values() for t in line_slot_types(table, kind)}
+                        self.assertTrue({kind for rendering, kind in faults if rendering == name} & reach,
+                                        "a template with no source in its artifact is not listed as an owner fault")
+                        refused += 1
+                        try:
+                            text, context = matcher.example(row)
+                        except ValueError:
+                            continue   # an unbound slot: no value of any artifact can fill it
+                        own = diagnostics.source_context(
+                            context["calls"], [{"public-value": "public-value"}],
+                            documents=[d for d in context["documents"] if d[0] in kinds], validated=context["validated"])
+                        with self.assertRaises(ValueError):
+                            matcher.check_line(name, text, own)
+                        continue
+                    matcher.check_line(name, text, context)
+                    passed += 1
+        self.assertGreater(passed, refused)
+
+    def test_rendered_lines_refuse_unmatched_private_and_unbound_text(self):
+        """The three required failures on a real merge reading: an inserted line no writer builds, a slot holding a
+        private-origin issue key or dispatch:// reference, and a GitHub-text slot no retained answer holds."""
+        matcher = diagnostics.Matcher(diagnostics.load_table())
+        name = "parts[kind=merge_path].markdown"
+        with tempfile.TemporaryDirectory() as root:
+            ctx, fixed = acceptance_flow(root, start="2026-12-01T00:00:00Z", end="2026-12-01T03:00:00Z", logs="skip")
+            state = reader.load_closed(fixed, ctx.run_id, ctx.run_attempt)   # its merge reading's lines are checked
+            parts = {digest: reader.get_part(fixed, digest) for digest in state["parts"]}
+            merge = next(p for p in parts.values() if p["kind"] == "merge_path")
+            context = reader.diagnostic_context(state, directory=fixed, parts=parts)
+            markdown = merge["markdown"]
+            matcher.check_lines(name, markdown, context)
+            self.assertIn("| build |", markdown, "the real merge reading names no job")
+            planted = {
+                "inserted line": markdown.replace("\n## UNKNOWN\n", "\nan inserted line no writer builds\n## UNKNOWN\n"),
+                "issue key in a GitHub-text slot": markdown.replace("| build |", "| LEGION-17 |"),
+                "dispatch reference in a GitHub-text slot": markdown.replace("| build |", "| dispatch://EXAMPLE/artifact/x |"),
+                "issue key in a typed slot": markdown.replace("- This read (at read time): ", "- This read (at read time): LEGION-17 "),
+                "GitHub text no retained answer holds": markdown.replace("| build |", "| deploy |"),
+                "a final newline": markdown + "\n",
+            }
+            for why, text in planted.items():
+                with self.subTest(control=why):
+                    self.assertNotEqual(text, markdown)
+                    with self.assertRaises(ValueError):
+                        matcher.check_lines(name, text, context)
+            # The same job name passes only while a retained answer or part of the artifact holds it.
+            bare = reader.diagnostic_context(state, parts={})
+            with self.assertRaises(ValueError):
+                matcher.check_lines(name, markdown, bare)
+
+    def test_line_matching_two_writer_lines_is_ambiguous(self):
+        table = copy.deepcopy(diagnostics.load_table())
+        name = "parts[kind=merge_path].markdown"
+        rows = table["line_templates"][name]["rows"]
+        original = next(r for r in rows if r["template"] == "## UNKNOWN")
+        twin = dict(template="## {s0}", slots={"s0": "window_status"},
+                    sources=[dict(writer="another_writer", expression="f'## {window_status(w)}'")])
+        rows.append(twin)
+        with self.assertRaises(ValueError) as caught:
+            diagnostics.Matcher(table).check_lines(name, "## UNKNOWN")
+        self.assertIn("more than one writer line", str(caught.exception))
+        twin["sources"] = list(original["sources"])   # two typings of one writer line are one template
+        diagnostics.Matcher(table).check_lines(name, "## UNKNOWN")
+
+    def test_full_mode_reading_binds_to_its_run_attempts_closed_states(self):
+        """A full-mode reading.md with an observed job and the reading job's own acceptance identity passes, bound to
+        the verified closed state at the read job's fixed path and, alike, to the state a validator's own listing of
+        the run gives, through the shared validator; the six state-binding failures, the read job's seventh (a
+        fixed-path state of another attempt or revision) and the slice-job controls each fail."""
+        with tempfile.TemporaryDirectory() as root:
+            ctx, fixed = acceptance_flow(root, execution_input=reader.one_item_part())
+            state = reader.load_closed(fixed, ctx.run_id, ctx.run_attempt)
+            self.assertEqual((state["identity"]["mode"], state["identity"]["job"]), ("acceptance", "slice-1"))
+            window = next(w for w in state["windows"] if w["read_mode"] == "full")
+            md, detail, coverage, analysis = reader.render_window(window, state, fixed)
+            observed = [j for j in analysis["jobs"] if j["rows"]]
+            self.assertTrue(observed, "the window holds no observed job")
+            key, own = observed[0]["job_key"], state["own_requests"]
+            for text in (key, "actions_repository:1", "job slice-1's"):
+                self.assertIn(text, md)
+            outcomes = json.loads(ctx.planned_outcomes)
+            check = lambda bound, text=md: diagnostics.check_bound_reading(text, detail, coverage, own, bound)
+            states = os.path.join(root, "states")
+            expected, slices, found = reader.fixed_path_states(states, ctx, outcomes)
+            bound = diagnostics.bind_closed_states(expected, slices, found)
+            self.assertEqual([(r["slice"], r["artifact"], r["path"], r["bound"]) for r in bound[1]],
+                             [(1, "ci-reading-state-a1-s1", fixed, True)])
+            check(bound)
+            self.assertTrue(diagnostics.binding_lines(bound[1])[0].endswith(": bound"))
+            planted = {
+                "a job_key no bound part holds": md.replace(key, ".github/workflows/ci.yaml:LEGION-17"),
+                "a budget owner no bound part holds": md.replace("actions_repository:1", "actions_repository:2"),
+                "the fixture job id slice": md.replace("job slice-1's", "job slice's"),
+                "a valid slice job id the state does not name": md.replace("job slice-1's", "job slice-2's"),
+            }
+            for why, text in planted.items():
+                with self.subTest(control=why):
+                    self.assertNotEqual(text, md)
+                    with self.assertRaises(ValueError):
+                        check(bound, text)
+            with self.assertRaises(ValueError):
+                diagnostics.check_reading(md, detail, coverage, own)   # no bound state at all
+            artifact = dict(id=11, name="ci-reading-state-a1-s1", expired=False,
+                            workflow_run=dict(id=int(ctx.run_id), head_sha=ctx.revision))
+            blob = zip_directory(fixed)
+            def listed(listing, data=blob, run=expected):
+                return diagnostics.bind_closed_states(run, [1], diagnostics.listed_states(
+                    run, [1], listing, lambda a: unzip(data)))
+            check(listed([artifact]))   # the listing-based validator binds through the same code
+            other = dict(expected, source_revision="c" * 40)
+            failures = {
+                "a state of the same name from another run": listed(
+                    [dict(artifact, workflow_run=dict(id=int(ctx.run_id) + 1, head_sha=ctx.revision))]),
+                "a state of the same name from another attempt": listed(
+                    [dict(artifact, name="ci-reading-state-a2-s1")], run=dict(expected, run_attempt=2)),
+                "a part whose bytes differ from its recorded digest": listed([artifact], data=zip_directory(
+                    fixed, change=corrupt_part)),
+                "another source revision": listed(
+                    [dict(artifact, workflow_run=dict(id=int(ctx.run_id), head_sha="c" * 40))], run=other),
+                "a missing state": listed([]),
+                "an expired state": listed([dict(artifact, expired=True)]),
+                "a part that fails its own field rules": listed([artifact], data=zip_directory(
+                    fixed, change=unwritten_note)),
+            }
+            for why, refused in failures.items():
+                with self.subTest(control=why):
+                    self.assertFalse(refused[1][0]["bound"])
+                    with self.assertRaises(ValueError):
+                        check(refused)
+            # The read job's own control: its fixed path holds a state of another attempt, or another revision.
+            for env in (dict(GITHUB_RUN_ID=ctx.run_id, GITHUB_RUN_ATTEMPT="2", GITHUB_SHA=ctx.revision),
+                        dict(GITHUB_RUN_ID=ctx.run_id, GITHUB_RUN_ATTEMPT="1", GITHUB_SHA="c" * 40)):
+                with self.subTest(control="a fixed-path state of another attempt or revision", env=env["GITHUB_RUN_ATTEMPT"]):
+                    elsewhere = reader.ActionsContext(env)
+                    path = os.path.join(states, f"ci-reading-state-a{elsewhere.run_attempt}-s1")
+                    if not os.path.exists(path):
+                        shutil.copytree(fixed, path)
+                    refused = diagnostics.bind_closed_states(*reader.fixed_path_states(states, elsewhere, outcomes))
+                    self.assertFalse(refused[1][0]["bound"])
+                    with self.assertRaises(ValueError):
+                        check(refused)
+
+    def test_embedded_merge_block_is_its_verified_parts_rendering(self):
+        """A dispatch window's reading.md holds its merge part's markdown whole. It passes only while that block is
+        byte-identical to the markdown of the merge part its bound state digest-binds, once that part passed its own
+        field and line checks; the block's lines never match as reading.md's own."""
+        with tempfile.TemporaryDirectory() as root:
+            ctx, fixed = acceptance_flow(root, start="2026-12-01T00:00:00Z", end="2026-12-01T03:00:00Z", logs="skip")
+            state = reader.load_closed(fixed, ctx.run_id, ctx.run_attempt)
+            window = next(w for w in state["windows"] if w["merge_path"]["state"] == "complete")
+            merge = reader.get_part(fixed, window["merge_path"]["part"])
+            md, detail, coverage, _ = reader.render_window(window, state, fixed)
+            self.assertIn("\n" + merge["markdown"] + "\n", md)
+            self.assertIn("| build |", merge["markdown"])
+            own, outcomes = state["own_requests"], json.loads(ctx.planned_outcomes)
+            expected, slices, found = reader.fixed_path_states(os.path.join(root, "states"), ctx, outcomes)
+            bound = diagnostics.bind_closed_states(expected, slices, found)
+            check = lambda b, text=md: diagnostics.check_bound_reading(text, detail, coverage, own, b)
+            check(bound)
+            artifact = dict(id=11, name="ci-reading-state-a1-s1", expired=False,
+                            workflow_run=dict(id=int(ctx.run_id), head_sha=ctx.revision))
+            listed = lambda change: diagnostics.bind_closed_states(expected, [1], diagnostics.listed_states(
+                expected, [1], [artifact], lambda a: unzip(zip_directory(fixed, change=change))))
+            planted_line = lambda part: part.update(markdown=part["markdown"].replace(
+                "\n## UNKNOWN", "\nan inserted line no writer builds\n## UNKNOWN", 1))
+            self.assertIn("\n## UNKNOWN", merge["markdown"])
+            without = (dict(bound[0]), bound[1])
+            del without[0][window["merge_path"]["part"]]
+            controls = {
+                "a block differing by one byte": (bound, md.replace("| build |", "| buile |", 1)),
+                "a block whose part fails its own line checks": (
+                    listed(lambda files: replace_part(files, "merge_path", planted_line)), md),
+                "a block whose part's bytes differ from its digest": (listed(corrupt_merge_part), md),
+                "a block whose digest-bound part is not among the verified parts": (without, md),
+            }
+            for why, (binding, text) in controls.items():
+                with self.subTest(control=why):
+                    with self.assertRaises(ValueError):
+                        check(binding, text)
+            with self.assertRaises(ValueError):   # the block's lines are no line of reading.md's own
+                diagnostics.check_reading(md, detail, coverage, own, bound[0].values(), {"slice-1"}, ())
+
+    def test_line_slot_derivations_bind_only_their_exact_sources(self):
+        """A removal reason is str.lower() of a retained timeline reason, a suite family name.split(' / ', 1)[0]
+        .strip() of a retained job name, and a slice job one of the nine job ids the same state's identity names;
+        no other retained string, spelling or id counts."""
+        matcher = diagnostics.Matcher(diagnostics.load_table())
+        timeline = {"data": {"repository": {"p7": {"timelineItems": {"nodes": [{"reason": "FAILED_CHECKS"}]}}}}}
+        jobs = {"jobs": [{"name": "envoy-go / build"}, {"name": "lint"}]}
+        other = {"workflow_runs": [{"display_title": "merge_conflict"}, {"display_title": "build"}]}
+        context = diagnostics.source_context(documents=[("gh-cache", d) for d in (timeline, jobs, other)])
+        self.assertTrue(matcher.matches("removal_reason", "failed_checks", context))
+        for value in ("FAILED_CHECKS", "Failed_checks", "merge_conflict"):
+            with self.subTest(slot="removal_reason", value=value):
+                self.assertFalse(matcher.matches("removal_reason", value, context))
+        for value in ("envoy-go", "lint"):
+            self.assertTrue(matcher.matches("job_family", value, context))
+        for value in ("envoy-go / build", "envoy", "build", "merge_conflict"):
+            with self.subTest(slot="job_family", value=value):
+                self.assertFalse(matcher.matches("job_family", value, context))
+        named = diagnostics.source_context(state_jobs={"slice-1"})
+        self.assertTrue(matcher.matches("slice_job", "slice-1", named))
+        for value, jobs_named in (("slice", {"slice"}), ("slice-2", {"slice-1"}), ("read", {"slice-1"}),
+                                  ("slice-9", {"slice-9"}), ("slice-1", set())):
+            with self.subTest(slot="slice_job", value=value):
+                self.assertFalse(matcher.matches("slice_job", value, diagnostics.source_context(state_jobs=jobs_named)))
+
+    def test_changed_file_paths_stay_unbound_without_an_authorized_pair(self):
+        """A changed-file path is an owner fault until the rule names the source of its push's base and head commits:
+        the table lists it unbound, and it binds in no context, not with retained pull_request heads of one branch,
+        not with a pull request's commits and files, and not with nothing at all."""
+        table = diagnostics.load_table()
+        matcher = diagnostics.Matcher(table)
+        self.assertIn("localgit_file", {u["slot_type"] for u in table["unbound_slots"]})
+        c1, c2, c3 = "1" * 40, "2" * 40, "3" * 40
+        run = lambda sha: dict(event="pull_request", head_branch="topic", head_sha=sha)
+        pr = {"data": {"repository": {"p7": {"headRefName": "topic", "commits": {"nodes": [
+            {"commit": {"oid": oid}} for oid in (c1, c2, c3)]}}}}}
+        context = lambda *documents: diagnostics.source_context(documents=[("gh-cache", d) for d in documents])
+        cases = {
+            "retained pull_request heads of one branch": context({"workflow_runs": [run(c1), run(c2), run(c3)]}),
+            "a pull request's commits and files": context(pr, [{"filename": "b.txt"}]),
+            "nothing at all": diagnostics.source_context(),
+        }
+        for why, ctx in cases.items():
+            with self.subTest(case=why):
+                self.assertFalse(matcher.matches("localgit_file", "b.txt", ctx))
+
+    def test_cancelled_slice_supplies_no_source(self):
+        """A report rendered from a cancelled slice's state binds nothing to it, even where that state was uploaded
+        and downloaded: the expected slices are those that ended success or failure, and the slice job the rendering
+        names is then no bound state's."""
+        with tempfile.TemporaryDirectory() as root:
+            world = reader.World(reader.FakeClock("2026-12-02T00:00:00Z"))
+            ctx, codes = reader.run_flow(world, root, slices=2, execution_input=reader.one_item_part())
+            self.assertEqual(codes, [0, 0])
+            states = os.path.join(root, "states")
+            k, state = reader.newest_closed(states, ctx.run_id, ctx.run_attempt)
+            self.assertEqual((k, state["identity"]["job"]), (2, "slice-2"))
+            window = next(w for w in state["windows"] if w["read_mode"] == "full")
+            md, detail, coverage, _ = reader.render_window(window, state, os.path.join(states, "ci-reading-state-a1-s2"))
+            done = json.loads(ctx.planned_outcomes)
+            cancelled = dict(done, **{"slice-2": dict(result="cancelled")})
+            self.assertEqual((diagnostics.expected_slices(done), diagnostics.expected_slices(cancelled)), ([1, 2], [1]))
+            check = lambda outcomes: diagnostics.check_bound_reading(md, detail, coverage, state["own_requests"],
+                diagnostics.bind_closed_states(*reader.fixed_path_states(states, ctx, outcomes)))
+            check(done)
+            with self.assertRaises(ValueError):
+                check(cancelled)
+
+    def test_slice_step_keeps_a_refused_merge_rendering_out_of_its_state(self):
+        """The slice step checks its merge part before the part enters the closed state, which uploads even when the
+        slice fails: a rendering line no writer builds fails the slice, and the state it closes holds no merge part,
+        still verifies on every read, and passes the name and byte gate as the valid state it is."""
+        real = reader.run_merge_path
+        def planted(*args, **kwargs):
+            part = real(*args, **kwargs)
+            return dict(part, markdown=part["markdown"] + "\nan inserted line no writer builds")
+        with tempfile.TemporaryDirectory() as root, patch.object(reader, "run_merge_path", planted):
+            world = reader.World(reader.FakeClock("2026-12-02T00:00:00Z"))
+            ctx, codes = reader.run_flow(world, root, start="2026-12-01T00:00:00Z", end="2026-12-01T03:00:00Z",
+                                         logs="skip")
+            self.assertEqual(codes, [1])
+            fixed = os.path.join(root, "states", "ci-reading-state-a1-s1")
+            state = reader.load_closed(fixed, ctx.run_id, ctx.run_attempt)
+            self.assertEqual([w["merge_path"]["state"] for w in state["windows"]], ["pending"])
+            self.assertNotIn("merge_path", state["parts"].values())
+            self.assertEqual(state["slices"][-1]["outcome"], "failed")
+            reader.check_upload(fixed, {"GH_TOKEN": "a-held-sentinel"}, artifact_name="ci-reading-state-a1-s1")
+
+    def test_report_step_writes_reading_md_only_once_bound(self):
+        """The read job's report step binds each window's reading.md to the expected slices' states and checks its
+        lines before it writes it, logging the binding; it refuses an unmatched line or a missing expected state, so
+        its step fails and no report reaches the upload. The generic name and byte gate takes PATH and NAME alone."""
+        with tempfile.TemporaryDirectory() as root:
+            ctx, fixed = acceptance_flow(root, execution_input=reader.one_item_part())
+            out = os.path.join(root, "rrr", "api-replay")
+            report = lambda name, **kw: reader.actions_report(reader.flow_args(
+                root, 0, report_out=os.path.join(root, name), api_replay_traces_out=os.path.join(out, "traces.json"),
+                api_replay_bindings_out=os.path.join(out, "bindings.json"),
+                api_replay_reference_out=os.path.join(out, "reference.jsonl"), **kw), ctx, lines.append)
+            lines = []
+            self.assertEqual(report("report", slice_outcomes=ctx.planned_outcomes), 0)
+            self.assertIn(f"reading.md binding: slice 1 read ci-reading-state-a1-s1 at {fixed}: bound", lines)
+            reader.check_upload(os.path.join(root, "report"), {"GH_TOKEN": "a-held-sentinel"},
+                                artifact_name="ci-reading-report")
+            written = lambda name: sorted(os.path.relpath(os.path.join(d, f), os.path.join(root, name))
+                                          for d, _, fs in os.walk(os.path.join(root, name)) for f in fs)
+            real = reader.render_window
+            def planted(*args):
+                md, *rest = real(*args)
+                return (md + "an inserted line no writer builds\n", *rest)
+            with patch.object(reader, "render_window", planted):
+                with self.assertRaises(reader.StateInvalid):
+                    report("inserted", slice_outcomes=ctx.planned_outcomes)
+            self.assertEqual(written("inserted"), [])
+            missing = json.dumps(dict(json.loads(ctx.planned_outcomes), **{"slice-2": dict(result="failure")}))
+            with self.assertRaises(reader.StateInvalid):   # an expected slice whose state did not download
+                report("missing", slice_outcomes=missing)
+            self.assertEqual(written("missing"), [])
+
+
+def line_slot_types(table, kind):
+    """Every slot type a slot reaches through its sub-grammars and joined items."""
+    grammars = {**table["sub_grammars"], **table["fields"], **table["line_grammars"]}
+    seen, todo = set(), [kind]
+    while todo:
+        k = todo.pop()
+        if k in seen:
+            continue
+        seen.add(k)
+        if k in grammars:
+            todo += [t for row in grammars[k] for t in row["slots"].values()]
+        elif "delimited" in table["slot_types"][k]:
+            todo.append(table["slot_types"][k]["item"])
+    return seen
+
+
+def acceptance_flow(root, **inputs):
+    """One slice of the real prepare and slice steps outside Actions (run_flow), each in its job's own context, so
+    the identity the reading names is the reading job's acceptance one (job slice-1), its closed state at the read
+    job's fixed path for slice 1. Returns the read job's context and that path."""
+    world = reader.World(reader.FakeClock("2026-12-02T00:00:00Z"))
+    ctx, codes = reader.run_flow(world, root, **inputs)
+    if codes != [0]:
+        raise AssertionError(f"the slice step exited {codes}")
+    return ctx, os.path.join(root, "states", "ci-reading-state-a1-s1")
+
+
+def zip_directory(path, change=None):
+    """The zip of an artifact directory as its upload carries it (no hidden file), as a listing-based validator
+    downloads it; change(files) edits it first."""
+    files = {name: Path(path, name).read_bytes() for name in reader.artifact_members(path)}
+    if change:
+        change(files)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        for name, data in sorted(files.items()):
+            archive.writestr(name, data)
+    return buf.getvalue()
+
+
+def unzip(blob):
+    """{name: bytes} of an artifact zip, as a listing-based validator's own acquisition reads it."""
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        return {name: archive.read(name) for name in archive.namelist() if not name.endswith("/")}
+
+
+def corrupt_part(files):
+    name = next(n for n in sorted(files) if n.startswith("parts/"))
+    files[name] = files[name].rstrip(b"\n") + b" \n"
+
+
+def corrupt_merge_part(files):
+    state, manifest = json.loads(files["state.json"]), json.loads(files["manifest.json"])
+    name = manifest["parts"][next(d for d, kind in state["parts"].items() if kind == "merge_path")]
+    files[name] = files[name].rstrip(b"\n") + b" \n"
+
+
+def replace_part(files, kind, change):
+    """change(part) the first part of this kind, with every digest the state records made to match it again."""
+    state, manifest = json.loads(files["state.json"]), json.loads(files["manifest.json"])
+    digest = next(d for d, k in state["parts"].items() if k == kind)
+    part = json.loads(files[manifest["parts"][digest]])
+    change(part)
+    data = reader.json_bytes(part)
+    new = reader.sha_tag(data)
+    del files[manifest["parts"][digest]]
+    files["parts/" + new.removeprefix("sha256:") + ".json"] = data
+    state["parts"] = {(new if d == digest else d): k for d, k in state["parts"].items()}
+    manifest["parts"] = {(new if d == digest else d): ("parts/" + new.removeprefix("sha256:") + ".json" if d == digest
+                                                       else member) for d, member in manifest["parts"].items()}
+    for w in state["windows"]:
+        if (w.get("merge_path") or {}).get("part") == digest:
+            w["merge_path"]["part"] = new
+        for a in w["attempts"].values():
+            if a.get("part") == digest:
+                a["part"] = new
+    files["state.json"] = reader.json_bytes(state)
+    manifest["state_sha256"] = reader.sha_tag(files["state.json"])
+    files["manifest.json"] = reader.json_bytes(manifest)
+
+
+def unwritten_note(files):
+    """An attempt part whose note no writer makes, with every digest the state records made to match it again."""
+    replace_part(files, "attempt", lambda part: part.update(notes=[[None, "a note no writer makes"]]))
 
 
 def github_origin_round_trip(case, job_name, head_branch, message):

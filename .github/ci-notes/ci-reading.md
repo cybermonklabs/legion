@@ -112,6 +112,29 @@ The byte scan crosses file-read boundaries, covers retained GitHub source member
 It scans the same directory as the upload, excluding hidden files and directories as the upload's default `include-hidden-files: false` does.
 A future step that receives another credential needs an approved interface of its own before any upload, never an undeclared environment input.
 
+## Rendered reports hold only writer lines
+
+Each line of a window's `reading.md` and of a merge part's `markdown` must match exactly one line template of the functions that render it.
+`tools/ci-reading/diagnostic_templates.py` reads those templates from the reader's source, each slot typed, and `tools/ci-reading/diagnostic-templates.json` delivers them as `line_templates` beside the field and member templates.
+A line that matches no template fails, and so does a line that the templates of two different writer lines both match.
+A slot that holds GitHub text must equal a value at the path its writer read it from: a merge part binds to its own closed state's `gh-cache/` answers and parts, and a `reading.md` binds to its own report members and to the GitHub-text fields of the closed-state parts of its own run attempt.
+Five slots have rules of their own.
+A slice job id is one of `slice-1` to `slice-8` or `read`, and equals the job of the identity of the state the report renders.
+A removal reason is Python's `str.lower()` of a `reason` in a retained timeline answer of the same state.
+A suite family is `name.split(" / ", 1)[0].strip()` of a retained job name.
+A changed-file path binds nothing, so a line that holds one fails, until the rule names the source of its push's base and head commits.
+The merge block that a `reading.md` embeds must be byte for byte the `markdown` of the merge part its bound state names, once that part has passed its own field and line checks.
+The slice step checks its merge part before the part enters the closed state, since that state uploads even when the slice fails; a refused part fails the slice and stays out of the state.
+The reader checks a merge part's lines again wherever it reads a closed state, and the report step checks each `reading.md` before it writes it; a refusal fails the step, so the report does not upload.
+The report step binds `reading.md` to the state of each slice whose job ended `success` or `failure`, as `toJSON(needs)` reports it, read only from that slice's fixed path `ci-reading-state-a<attempt>-s<slice>` under its states directory; a `cancelled` or `skipped` slice supplies no source, even when its state is on disk.
+Each bound state must name this run, attempt and source revision, match every part digest it records, and pass every part's field rules.
+An expected slice whose state is missing or does not verify fails the check, and the step's log names the artifact and path it read for each slice.
+The binding and these checks are in `tools/ci-reading/diagnostic_templates.py`, so an independent validator runs the same code without the reader; it brings its own listing of the run's artifacts and the slice outcomes.
+A slot that no source of its artifact can hold is listed in the table's `unbound_slots`, and every line that holds one fails; at this table the list holds the changed-file path of a merge part's `markdown`.
+`--check-upload` takes only the path and the artifact name: it checks member names and held credential bytes, not rendering lines.
+The check proves the format of each line, not that a rendering agrees with its data.
+It reads the files on the runner before the upload step runs, and says nothing about the bytes the upload action streams.
+
 ## How CI tests the reader
 
 The test job (`.github/workflows/ci-job-test.yaml`) runs the reader's own `--self-test` through the harness `tools/ci-reading/ci-reading.test.sh`, and its unittest module `test_reader_inventory` from `tools/ci-reading` with `python3 -m unittest`.
