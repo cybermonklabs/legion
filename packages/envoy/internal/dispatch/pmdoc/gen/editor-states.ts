@@ -1,0 +1,445 @@
+// editor-states.ts - the editor states compare-writers.ts writes after the fixtures: each a seed
+// and one edit a person makes in the live editor (a caret and a key, a text input, or a
+// transaction), under a name that says what the edit is.
+//
+// Markdown cannot hold some of the trees these edits leave, so no fixture holds them: a text's
+// trailing line feed, a paragraph's trailing hard break, an item's empty first paragraph before
+// another block, and the spread an edit leaves on a list. Each group below makes one of the shapes
+// whose writing compare-writers.ts lets the head change, in the places that decide how it is
+// written: a quote, a list's first line, the line right after a table.
+//
+// compare-writers.ts reads each seed with the head's headless engine into a Y.Doc, opens the
+// head's live editor over it, makes the edit with `makeEdit` and takes the editor's document JSON
+// as the state.
+import type { ProofEditorHandle } from "@legion/proof-editor";
+
+type View = ProofEditorHandle["view"];
+type ProseNode = View["state"]["doc"];
+
+/**
+ * prosemirror-state's `TextSelection`, as the editor that makes the edit loads it: the editor's
+ * commands ask `instanceof TextSelection` of their own copy of the module, so a selection of
+ * another copy reads as no caret.
+ */
+export type TextSelectionClass = {
+  create(doc: ProseNode, anchor: number): View["state"]["selection"];
+};
+
+/** One edit, made in the live editor over a seed. A word is found where it first stands. */
+export type Edit =
+  /** Enter with the caret right before `word`, or right after it. */
+  | { readonly kind: "enter"; readonly word: string; readonly after: boolean }
+  /** `text` typed with the caret in the first paragraph of the list item `items` list levels up
+   *  from `word`'s paragraph, then Shift+Enter where `lineBreak`. */
+  | {
+      readonly kind: "type-at-outer-item";
+      readonly word: string;
+      readonly items: number;
+      readonly text: string;
+      readonly lineBreak: boolean;
+    }
+  /** `text` typed right after `word`. */
+  | { readonly kind: "type-after"; readonly word: string; readonly text: string }
+  /** Shift+Enter `breaks` times right after `word`, or where it stood where `empty` deletes it
+   *  first; `deleteAfter` characters after the caret deleted first. */
+  | {
+      readonly kind: "breaks-after";
+      readonly word: string;
+      readonly breaks: number;
+      readonly deleteAfter: number;
+      readonly empty: boolean;
+    }
+  /** Each of `words` deleted in turn, as Backspace over it deletes it, and then, where `tighten`,
+   *  every list and list item made tight, as the editor's Enter and Tab make them. */
+  | { readonly kind: "delete"; readonly words: readonly string[]; readonly tighten: boolean };
+
+export interface EditorState {
+  readonly name: string;
+  readonly seed: string;
+  readonly edit: Edit;
+}
+
+/** `markdown` inside a quote: each line behind `> `, and an empty line behind `>`. */
+const quote = (markdown: string) =>
+  markdown
+    .split("\n")
+    .map((line, index, lines) =>
+      index === lines.length - 1 && line === "" ? "" : line === "" ? ">" : `> ${line}`
+    )
+    .join("\n");
+
+const states: EditorState[] = [];
+const add = (name: string, seed: string, edit: Edit) => states.push({ name, seed, edit });
+const deleted = (words: readonly string[], tighten = false): Edit => ({
+  kind: "delete",
+  words,
+  tighten,
+});
+
+// Enter before Bravo on a line of two to four list markers leaves the item it splits off with an
+// empty first paragraph over a sublist whose first line holds list markers alone: a line that
+// reads as a thematic break when three or more markers stand on it, under a list's other bullet,
+// an ordered item and a task too, and in a quote.
+for (const [name, seed] of [
+  ["two markers", "- Alpha\n- - Bravo\n"],
+  ["three markers", "- Alpha\n- - - Bravo\n"],
+  ["four markers", "- Alpha\n- - - - Bravo\n"],
+  [
+    "three markers, the outer list after a bullet list (its writer's other bullet)",
+    "- One\n\n* Alpha\n* - - Bravo\n",
+  ],
+  [
+    "four markers, the outer list after a bullet list (its writer's other bullet)",
+    "- One\n\n* Alpha\n* - - - Bravo\n",
+  ],
+  ["three bullet markers under an ordered item", "1. Alpha\n2. - - - Bravo\n"],
+  ["three markers under a task", "- [ ] Alpha\n- - - Bravo\n"],
+] as const) {
+  const enter: Edit = { kind: "enter", word: "Bravo", after: false };
+  add(`Enter before Bravo, ${name}`, seed, enter);
+  add(`Enter before Bravo, ${name}, in a quote`, quote(seed), enter);
+}
+
+// Words and a line break typed in an empty first paragraph over a sublist, in a quote: a
+// paragraph that ends in a hard break.
+add(
+  "Zed and a line break at the start of the outer item of `- - Bravo`, in a quote",
+  "> - Alpha\n> - - Bravo\n",
+  { kind: "type-at-outer-item", word: "Bravo", items: 2, text: "Zed", lineBreak: true }
+);
+
+// An item's or a sub-item's only words deleted: an empty first paragraph over a sublist of list
+// markers alone, over an ordered sublist past 1, or on the line right after a table, where a
+// marker alone would read as one more row of it; each also with every list made tight where the
+// seed is spread, and in a quote.
+for (const [name, seed] of [
+  ["two markers right after an item's words", "- P\n  - - X\n"],
+  ["three markers right after an item's words", "- P\n  - - - X\n"],
+  [
+    "two markers, the inner an ordered list past 1, right after an item's words",
+    "- P\n\n  - 2. X\n",
+  ],
+  ["an empty sub-item over a sublist past 1 as the first item", "- 2. X\n"],
+  [
+    "an item over an ordered sublist past 1 that holds words, right after an item's words (BX made B)",
+    "- P\n\n  - 2. BX\n",
+  ],
+  [
+    "two markers right after a table in an item (`*` marker)",
+    "- | a |\n  | - |\n  | b |\n\n  * - X\n",
+  ],
+  [
+    "two markers right after a table in an item (ordered marker)",
+    "- | a |\n  | - |\n  | b |\n\n  1. - X\n",
+  ],
+  [
+    "an empty item right after a table in an item (`*` marker)",
+    "- | a |\n  | - |\n  | b |\n\n  * X\n",
+  ],
+  [
+    "an empty item right after a table in an item (ordered marker)",
+    "- | a |\n  | - |\n  | b |\n\n  1. X\n",
+  ],
+  [
+    "an empty paragraph and a code block right after a table in an item",
+    "- | a |\n  | - |\n  | b |\n\n  * X\n    ```\n    c\n    ```\n",
+  ],
+  ["a paragraph right after a table in an item", "- | a |\n  | - |\n  | b |\n\n  X Y\n"],
+] as const) {
+  add(`X deleted (Backspace) from ${name}`, seed, deleted(["X"]));
+  if (seed.includes("\n\n"))
+    add(`X deleted (Backspace) from ${name}, every list made tight`, seed, deleted(["X"], true));
+  add(`X deleted (Backspace) from ${name}, in a quote`, quote(seed), deleted(["X"]));
+}
+
+// An item whose empty first paragraph a table or a code block follows, and then a list, as read
+// (spread) and made tight, at the top level and in a quote.
+for (const [name, seed] of [
+  [
+    "an item whose empty first paragraph is followed by a table and then a list",
+    "- | a |\n  | - |\n  | b |\n\n  - c\n",
+  ],
+  [
+    "an item whose empty first paragraph is followed by a fenced code block and then a list",
+    "- ```\n  x\n  ```\n\n  - c\n",
+  ],
+] as const) {
+  add(`${name}, spread`, seed, deleted([]));
+  add(`${name}, tight`, seed, deleted([], true));
+  add(`${name}, spread, in a quote`, quote(seed), deleted([]));
+  add(`${name}, tight, in a quote`, quote(seed), deleted([], true));
+}
+
+// A paragraph after a quote or a sublist that ends in words, in a tight item, where it would read
+// as a lazy line of those words: in a sub-item whose first paragraph is empty, under each pairing
+// of bullet and ordered lists, and in an item that holds words; at the top level and in a quote.
+for (const [name, seed] of [
+  [
+    "a quote and then y in a tight sub-item whose first paragraph is empty, bullet sublist under a bullet list",
+    "- P\n  - > q\n\n    y\n  - b\n- Q\n",
+  ],
+  [
+    "a quote and then y in a tight sub-item whose first paragraph is empty, ordered sublist under a bullet list",
+    "- P\n  1. > q\n\n     y\n  2. b\n- Q\n",
+  ],
+  [
+    "a quote and then y in a tight sub-item whose first paragraph is empty, bullet sublist under an ordered list",
+    "1. P\n   - > q\n\n     y\n   - b\n2. Q\n",
+  ],
+  [
+    "a quote and then y in a tight sub-item whose first paragraph is empty, ordered sublist under an ordered list",
+    "1. P\n   1. > q\n\n      y\n   2. b\n2. Q\n",
+  ],
+  ["a quote and then y in a tight item whose first paragraph holds words", "- x\n  > q\n\n  y\n"],
+  [
+    "a sublist whose last item holds a, then y, in a tight item that holds x",
+    "- x\n  - a\n\n  y\n",
+  ],
+] as const) {
+  add(name, seed, deleted([], true));
+  add(`${name}, in a quote`, quote(seed), deleted([], true));
+}
+
+// Shift+Enter at a paragraph's end, once or more, in a top-level paragraph, a list item and a
+// quote, and in an empty paragraph: a paragraph that ends in hard breaks, or holds only them. The
+// last one breaks a paragraph in its middle, which keeps its break.
+const breaks = (word: string, count: number, deleteAfter = 0, empty = false): Edit => ({
+  kind: "breaks-after",
+  word,
+  breaks: count,
+  deleteAfter,
+  empty,
+});
+add("Shift+Enter at the end of Zed: a top-level paragraph", "Zed\n", breaks("Zed", 1));
+add("Shift+Enter twice at the end of Zed: a top-level paragraph", "Zed\n", breaks("Zed", 2));
+add("Shift+Enter three times at the end of Zed: a top-level paragraph", "Zed\n", breaks("Zed", 3));
+add("Shift+Enter at the end of Zed: a list item's paragraph", "- Alpha\n- Zed\n", breaks("Zed", 1));
+add("Shift+Enter at the end of Zed: a quote's paragraph", "> Zed\n", breaks("Zed", 1));
+add(
+  "Shift+Enter in an empty paragraph between two paragraphs (X deleted first)",
+  "A\n\nX\n\nB\n",
+  breaks("X", 1, 0, true)
+);
+add(
+  "Shift+Enter twice in an empty paragraph between two paragraphs (X deleted first)",
+  "A\n\nX\n\nB\n",
+  breaks("X", 2, 0, true)
+);
+add(
+  "Shift+Enter between Zed and More in one paragraph (the space deleted first; the control)",
+  "Zed More\n",
+  breaks("Zed", 1, 1)
+);
+
+// A line feed typed at a paragraph's end, as one text input: a text that ends in a line feed, in
+// a quote, before another block of the quote and before what follows the quote, and outside one.
+for (const [name, seed] of [
+  ["a quote's paragraph before another paragraph of the quote", "> Zed\n>\n> More\n"],
+  ["a quote's last paragraph before a paragraph outside it", "> Zed\n\nOutside\n"],
+  [
+    "a quoted list's last item before a paragraph outside the quote",
+    "> - Alpha\n> - Zed\n\nOutside\n",
+  ],
+  ["a quoted list's item before the next item", "> - Zed\n> - Bravo\n"],
+  ["a top-level list's item before the next item", "- Zed\n- Bravo\n"],
+] as const)
+  add(`a line feed typed at the end of Zed: ${name}`, seed, {
+    kind: "type-after",
+    word: "Zed",
+    text: "\n",
+  });
+
+// `Zed\n` typed as one text input in an empty first paragraph over a sublist: that paragraph's
+// text ends in a line feed, in a quote and outside one.
+for (const [where, seed, items] of [
+  ["in a quote", "> - Alpha\n> - - Bravo\n> - Charlie\n", 2],
+  ["top level", "- Alpha\n- - Bravo\n- Charlie\n", 2],
+  ["three markers, in a quote", "> - Alpha\n> - - - Bravo\n", 3],
+] as const)
+  add(
+    `"Zed\\n" typed as one text at the start of the outer item of the Bravo line, ${where}`,
+    seed,
+    { kind: "type-at-outer-item", word: "Bravo", items, text: "Zed\n", lineBreak: false }
+  );
+
+// Words and a line break typed in an empty first paragraph over a sublist, at the top level.
+add(
+  "Zed and a line break at the start of the outer item of `- - Bravo`, top level",
+  "- Alpha\n- - Bravo\n",
+  { kind: "type-at-outer-item", word: "Bravo", items: 2, text: "Zed", lineBreak: true }
+);
+
+// Enter at the end of an item's words over a sublist that cannot interrupt a paragraph: the new
+// item opens with an empty paragraph over it, in a spread list, under a list's other bullet too,
+// and in a quote.
+for (const [name, seed] of [
+  ["an empty sub-item", "- Zed\n\n  -\n"],
+  ["`2. Kid`", "- Zed\n\n  2. Kid\n"],
+  [
+    "an empty sub-item, the list after a bullet list (its writer's other bullet)",
+    "- One\n\n* Zed\n\n  -\n",
+  ],
+] as const) {
+  const enterAfter: Edit = { kind: "enter", word: "Zed", after: true };
+  add(`Enter at the end of Zed over ${name}`, seed, enterAfter);
+  add(`Enter at the end of Zed over ${name}, in a quote`, quote(seed), enterAfter);
+}
+
+// The grid of a block after another block inside a list item: a table, a quote, a sublist and a
+// code block, each followed by each block kind, in a tight and a spread item, whose first
+// paragraph holds words or is emptied, under a bullet and an ordered marker, at the top level and
+// in a quote. Each word in the third column is deleted, after the outer item's `X`, so that an
+// item it stands in opens with an empty paragraph.
+const before: [string, string][] = [
+  ["a table", "| a |\n| - |\n| b |"],
+  ["a quote", "> q"],
+  ["a sublist ending in words", "- a"],
+  ["a code block", "```\nc\n```"],
+];
+const after: [string, string, string[]][] = [
+  ["a paragraph", "y", []],
+  ["a table", "| t |\n| - |\n| u |", []],
+  ["an empty item, `-`", "- Z", ["Z"]],
+  ["an empty item, `*`", "* Z", ["Z"]],
+  ["an empty item, ordered", "1. Z", ["Z"]],
+  ["an item with words, `+`", "+ w", []],
+  ["an item with words, ordered", "1. w", []],
+  ["an item with words, ordered past 1", "2. w", []],
+  ["a quote", "> r", []],
+  ["a code block", "```\nd\n```", []],
+  ["a heading", "# h", []],
+  ["a rule", "***", []],
+  ["an item opening with an empty paragraph over a list, `-`", "- - Z", ["Z"]],
+  ["an item opening with an empty paragraph over a list, `*`", "* * Z", ["Z"]],
+  ["an item opening with an empty paragraph over a list, ordered", "1. 1. Z", ["Z"]],
+  ["an item opening with an empty paragraph over a code block", "- Z\n  ```\n  d\n  ```", ["Z"]],
+  ["an item opening with an empty paragraph over a quote", "- Z\n  > r", ["Z"]],
+];
+/** Each line of `block` but an empty one behind `width` spaces. */
+const pad = (block: string, width: number) =>
+  block
+    .split("\n")
+    .map((line) => (line === "" ? "" : `${" ".repeat(width)}${line}`))
+    .join("\n");
+for (const [beforeName, first] of before)
+  for (const [afterName, second, words] of after)
+    for (const outer of ["- ", "1. "])
+      for (const opening of ["P", "X"])
+        for (const tighten of [true, false])
+          for (const quoted of [false, true]) {
+            const seed = `${outer}${opening}\n${pad(first, outer.length)}\n\n${pad(second, outer.length)}\n`;
+            const item = `${outer === "- " ? "bullet" : "ordered"} item ${opening === "P" ? "with words" : "with an empty first paragraph"}`;
+            add(
+              `grid: ${beforeName} then ${afterName}, ${item}, ${tighten ? "tight" : "spread"}${quoted ? ", in a quote" : ""}`,
+              quoted ? quote(seed) : seed,
+              deleted([...(opening === "X" ? ["X"] : []), ...words], tighten)
+            );
+          }
+
+/** Every editor state, in the order above: the named ones, then the grid. */
+export const editorStates: readonly EditorState[] = states;
+
+/** The position of the first `word` in `doc`. */
+function wordPosition(doc: ProseNode, word: string): number {
+  let at = -1;
+  doc.descendants((node, pos) => {
+    const text = node.isText ? (node.text ?? "") : "";
+    if (at < 0 && text.includes(word)) at = pos + text.indexOf(word);
+    return at < 0;
+  });
+  if (at < 0) throw new Error(`no ${JSON.stringify(word)} in the editor's document`);
+  return at;
+}
+
+/**
+ * Offers a keydown of `key` to `view` as ProseMirror's own keydown listener does: to every
+ * `handleDOMEvents` keydown handler, and where none takes it or prevents it and the view is
+ * editable, to every plugin's `handleKeyDown` in order. It calls them itself, so it skips the
+ * listener's read of the page's selection, which happy-dom does not keep. The event is the global
+ * `KeyboardEvent`'s, which compare-writers.ts installs as the window's: the editor's task and link
+ * handlers ask whether an event is one.
+ */
+function press(view: View, key: string, held: KeyboardEventInit): void {
+  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...held });
+  if (
+    view.someProp(
+      "handleDOMEvents",
+      (handlers) => handlers.keydown?.(view, event) || event.defaultPrevented
+    )
+  )
+    return;
+  if (!view.editable) return;
+  if (view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, event)))
+    event.preventDefault();
+}
+
+/**
+ * Types `text` over the selection as ProseMirror's keypress listener does: every
+ * `handleTextInput` first, then its own `insertText` over the selection where none takes it.
+ * happy-dom delivers no keypress to that listener.
+ */
+function typeText(view: View, text: string): void {
+  const { from, to } = view.state.selection;
+  const insert = () => view.state.tr.insertText(text);
+  if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, text, insert)))
+    view.dispatch(insert());
+}
+
+/** Makes `edit` in the live editor `view`. */
+export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionClass): void {
+  const placeCaret = (at: number) =>
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+  switch (edit.kind) {
+    case "enter": {
+      const at = wordPosition(view.state.doc, edit.word);
+      placeCaret(edit.after ? at + edit.word.length : at);
+      view.dom.focus();
+      press(view, "Enter", { keyCode: 13 });
+      return;
+    }
+    case "type-at-outer-item": {
+      const $word = view.state.doc.resolve(wordPosition(view.state.doc, edit.word));
+      let depth = $word.depth;
+      let items = 0;
+      while (depth > 0) {
+        if ($word.node(depth).type.name === "list_item" && ++items === edit.items) break;
+        depth--;
+      }
+      // The item's content starts before its first paragraph, whose text starts one position on.
+      placeCaret($word.start(depth) + 1);
+      view.dom.focus();
+      typeText(view, edit.text);
+      if (edit.lineBreak) press(view, "Enter", { keyCode: 13, shiftKey: true });
+      return;
+    }
+    case "type-after":
+      placeCaret(wordPosition(view.state.doc, edit.word) + edit.word.length);
+      typeText(view, edit.text);
+      return;
+    case "breaks-after": {
+      let at = wordPosition(view.state.doc, edit.word);
+      if (edit.empty) view.dispatch(view.state.tr.delete(at, at + edit.word.length));
+      else at += edit.word.length;
+      if (edit.deleteAfter > 0) view.dispatch(view.state.tr.delete(at, at + edit.deleteAfter));
+      placeCaret(at);
+      view.dom.focus();
+      for (let count = 0; count < edit.breaks; count++)
+        press(view, "Enter", { keyCode: 13, shiftKey: true });
+      return;
+    }
+    case "delete": {
+      for (const word of edit.words) {
+        const at = wordPosition(view.state.doc, word);
+        view.dispatch(view.state.tr.delete(at, at + word.length));
+      }
+      if (!edit.tighten) return;
+      const tr = view.state.tr;
+      view.state.doc.descendants((node, pos) => {
+        if ("spread" in node.attrs && node.attrs.spread !== false)
+          tr.setNodeMarkup(pos, undefined, { ...node.attrs, spread: false });
+      });
+      view.dispatch(tr);
+      return;
+    }
+  }
+}

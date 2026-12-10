@@ -1,17 +1,21 @@
-// compare-writers.ts - every pmdoc fixture written by each of this repository's Markdown writers
-// at two checkouts, and each block whose writing changed between them, classified.
+// compare-writers.ts - every pmdoc fixture, and every editor state of editor-states.ts, written by
+// each of this repository's Markdown writers at two checkouts, and each block whose writing
+// changed between them, classified by the shapes the head may write otherwise.
 //
 //   bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]
 //
 // Run it from pmdoc. Each checkout is the root of a checkout of this repository with its
-// dependencies installed (`bun install`); Go must be on PATH.
+// dependencies installed (`bun install`); Go must be on PATH. The base is the commit the head
+// changes, checked out on its own.
 //
-// What it compares. The fixtures are the head's testdata/fixtures.json, or the file --fixtures
-// names, in the same shape (only each entry's name and pm_json are read), and after them the
-// entries of `unparsedFixtures` below, trees that no Markdown reads back as. Each top-level block
-// of each entry's pm_json is put in a document of its own, and each of those documents, and each
-// entry's whole document, is written by three writers, once with the base checkout's code and once
-// with the head's:
+// What it compares. The entries are the head's testdata/fixtures.json, or the file --fixtures
+// names, in the same shape (only each entry's name and pm_json are read), and after them trees no
+// Markdown reads back as: the entries of `unparsedFixtures` below, and each state of
+// editor-states.ts under its name, a seed and one edit made once, in the head's live editor, at
+// run time, whose document JSON both checkouts' writers take. Each top-level block of each entry's
+// tree is put in a document of its own, and each of those documents, and each entry's whole
+// document, is written by three writers, once with the base checkout's code and once with the
+// head's:
 //   go        pmdoc.Render, through render_blocks_test.go's TestRenderBlocks, which runs with
 //             `go test` in the checkout's pmdoc;
 //   headless  the Proof editor's headless engine (createHeadlessProof, src/lib-headless.ts), which
@@ -20,34 +24,37 @@
 //             what a person's browser stores.
 // Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
 //
-// How it classifies. The head may change how one shape is written, in one of two ways, and make
-// no other edit. The shape is a list item's paragraph that holds words, followed by a sublist whose
-// first item is not a task and holds an empty paragraph and then a block other than a paragraph or
-// a list: a code block, a footnote definition, a quote, a heading, a rule, a table or a typed
-// block. In a tight sublist the head writes that first item's marker alone on its line, after a
-// blank line (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts); in a spread one it
-// writes the block's first line on the marker's line (`withSpreadSubItemsOnMarkerLine`). A block
-// whose writing differs between base and head is, for each writer:
-//   sublist-opening-with-a-block  when the block holds that shape anywhere inside it, the head's
-//                                 writing is the base's with those two edits and nothing else
-//                                 (editsOnlyTheShape): a blank line added between a line of an
-//                                 item's words and the bare marker of a sub-item whose block
-//                                 follows on deeper lines (isAddedBlank), or such a bare marker,
-//                                 the blank line after it and the block's first line written as
-//                                 one line, its bullet maybe another (movesBlockOntoMarker); and
-//                                 a copy of the block with each such sub-item's empty paragraph
-//                                 given the word `neutral` (neutralized) is written alike at base
-//                                 and head, so that nothing else in the block changed;
-//   other                         for anything else, which is what the comparison is there to
-//                                 catch.
+// How it classifies. The head may change how four shapes are written, and nothing else:
+//   empty-first-paragraph    a list item whose first child is an empty paragraph and that holds
+//                            another block after it;
+//   quote-line               a paragraph or a heading inside a quote, at any depth, whose last
+//                            text ends in a line feed followed only by whitespace;
+//   end-break                a paragraph whose last inline nodes are one or more hard breaks;
+//   block-after-a-container  a list item that holds a table, or a quote or a list that ends in a
+//                            paragraph holding something (directly, or in a quote or a list it
+//                            ends in, as Go's blockEndsInParagraph), followed by another block.
+// A document's neutralized copy has the shapes taken out everywhere in it, in three passes: first
+// each end break's hard breaks and each quote line's whitespace, line feed included (its text
+// dropped where nothing is left); then each empty first paragraph given the word `neutral`; then
+// each item that holds a block after a container made spread, and its list, so that every writer
+// writes a blank line between its blocks at base and head alike. A document holds the shapes the
+// passes find, each in the tree the passes before it left: a first paragraph of hard breaks alone
+// is an empty first paragraph once they are taken off. A block whose writing differs between base
+// and head is, for each writer:
+//   <shapes>  when it holds one or more shapes and its neutralized copy is written alike at base
+//             and head: the names of the shapes it holds, joined with "+" in the order above;
+//   other     when it holds none, or its neutralized copy differs too, which is what the
+//             comparison is there to catch.
 // A block written alone does not show a writer's choice that rests on the block before it (the
 // marker of a list after a list, the lines between two blocks), so each entry's whole document is
-// compared too, by the same rules, through a neutralized copy of the whole document when it holds
-// the shape: a whole writing that fails them is listed as block "whole", class other.
+// compared too, by the same rule: a whole writing that fails it is listed as block "whole", class
+// other.
 //
-// It prints one line per differing block, then a count per writer and class. When any block is
-// other, it then lists each such block and exits 1. Otherwise its last lines list each entry and
-// block whose writing changed in the shape's class, and it exits 0.
+// It prints one line per differing block: its entry, block, writer and class, base's and head's
+// writings, and its neutralized copy's two writings where it is other but holds a shape. Then a
+// count per writer and class. When any block is other, it then lists each such block and exits 1.
+// Otherwise its last lines list, for each class, each block whose writing changed in it, with the
+// writers that changed it, and it exits 0.
 import {
   copyFileSync,
   existsSync,
@@ -66,6 +73,12 @@ import { Window } from "happy-dom";
 import type * as YProsemirror from "y-prosemirror";
 import type * as Yjs from "yjs";
 import { parseScriptArgs } from "./args.ts";
+import {
+  type EditorState,
+  editorStates,
+  makeEdit,
+  type TextSelectionClass,
+} from "./editor-states.ts";
 
 const usage =
   "usage: bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]";
@@ -81,14 +94,15 @@ const checkouts = { base: resolve(values.base), head: resolve(values.head) };
 
 type Rendering = { markdown: string } | { error: string };
 type Writer = "go" | "headless" | "live";
-type Class = "sublist-opening-with-a-block" | "other";
 const writers: Writer[] = ["go", "headless", "live"];
-const classes: Class[] = ["sublist-opening-with-a-block", "other"];
-/** The shape whose writing the head may change, and how, as the run's closing lines name them. */
-const shape =
-  "an item's words followed by a sublist whose first item, not a task, holds an empty paragraph and then a block other than a paragraph or a list";
-const shapeEdits =
-  "a blank line between those words and that sub-item's bare marker, or, where the sub-item is spread, its block's first line moved onto its marker's line";
+/** The shapes whose writing the head may change, in the order a class names them. */
+const shapes = [
+  "empty-first-paragraph",
+  "quote-line",
+  "end-break",
+  "block-after-a-container",
+] as const;
+type Shape = (typeof shapes)[number];
 
 const pmdocPath = (checkout: string, ...path: string[]) =>
   join(checkout, "packages", "envoy", "internal", "dispatch", "pmdoc", ...path);
@@ -173,9 +187,10 @@ async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promis
 }
 
 /**
- * The two Proof editor writers of one checkout, and its headless engine's reader, which builds
- * `unparsedFixtures`. Its modules are imported by a path known only at run time, so the imports
- * cannot be static; the types are the head's.
+ * The two Proof editor writers of one checkout, its headless engine's reader, which builds
+ * `unparsedFixtures`, and its live editor's edit, which makes the editor states. Its modules are
+ * imported by a path known only at run time, so the imports cannot be static; the types are the
+ * head's.
  *
  * Both writers take a fixture's JSON as the headless engine's parse built it, through
  * `documentFromJSON`: `Schema.nodeFromJSON` refuses an attribute that parse writes (an image's
@@ -190,214 +205,186 @@ async function proofWriters(checkout: string, window: Window) {
     join(proofEditor, "src", "document-json.ts")
   );
   const { createProofEditor }: typeof Live = await import(join(proofEditor, "src", "lib.ts"));
-  // The checkout's own Yjs and y-prosemirror, the ones its editor binds: a Y.Doc of another copy
-  // fails Yjs's constructor checks. Two checkouts load two copies, so Yjs warns that it "was
+  // The checkout's own Yjs, y-prosemirror and prosemirror-state, the ones its editor binds: a
+  // Y.Doc of another copy fails Yjs's constructor checks, and a selection of another copy is no
+  // caret to the editor's commands. Two checkouts load two copies, so Yjs warns that it "was
   // already imported"; each editor only ever meets its own.
   const { Doc }: typeof Yjs = await import(Bun.resolveSync("yjs", proofEditor));
   const { prosemirrorToYXmlFragment }: typeof YProsemirror = await import(
     Bun.resolveSync("y-prosemirror", proofEditor)
   );
+  const { TextSelection }: { TextSelection: TextSelectionClass } = await import(
+    Bun.resolveSync("@milkdown/kit/prose/state", proofEditor)
+  );
   const blockSchema = JSON.parse(
     readFileSync(pmdocPath(checkout, "schema", "blocks.json"), "utf8")
   );
   const engine = await createHeadlessProof({ blockSchema });
+
+  /**
+   * Runs `run` on a fresh live editor over `ydoc`, built as tests/marks-editor.ts builds one:
+   * Dispatch's margin configuration, over a Y.Doc seeded with the document, as a browser's editor
+   * is seeded from the stored one. Only the window is shared.
+   */
+  async function withEditor<T>(
+    ydoc: Yjs.Doc,
+    proofMarks: boolean,
+    run: (handle: Live.ProofEditorHandle) => T
+  ): Promise<T> {
+    const root = window.document.createElement("div");
+    window.document.body.appendChild(root);
+    try {
+      const handle = await createProofEditor(root as unknown as HTMLElement, {
+        heatMapMode: "hidden",
+        onMarkClick: () => {},
+        onMarkHover: () => {},
+        user: { color: "#0369a1", name: "alice" },
+        ydoc,
+        blockSchema,
+        proofMarks,
+      });
+      try {
+        return run(handle);
+      } finally {
+        await handle.destroy();
+      }
+    } finally {
+      root.remove();
+    }
+  }
+
   return {
     read: (markdown: string) => engine.parseMarkdown(markdown).toJSON() as DocumentJSON,
     headless: (documents: DocumentJSON[]) =>
       renderEach(documents, (doc) =>
         engine.serializeMarkdown(documentFromJSON(engine.schema, doc))
       ),
-    // A fresh editor for each document, built as tests/marks-editor.ts builds one: Dispatch's
-    // margin configuration, over a Y.Doc seeded with the document, as a browser's editor is seeded
-    // from the stored one. Only the window is shared.
     live: (documents: DocumentJSON[]) =>
-      renderEach(documents, async (doc) => {
+      renderEach(documents, (doc) => {
         const ydoc = new Doc();
         prosemirrorToYXmlFragment(
           documentFromJSON(engine.schema, doc),
           ydoc.getXmlFragment("prosemirror")
         );
-        const root = window.document.createElement("div");
-        window.document.body.appendChild(root);
-        try {
-          const handle = await createProofEditor(root as unknown as HTMLElement, {
-            heatMapMode: "hidden",
-            onMarkClick: () => {},
-            onMarkHover: () => {},
-            user: { color: "#0369a1", name: "alice" },
-            ydoc,
-            blockSchema,
-          });
-          try {
-            return handle.getMarkdown();
-          } finally {
-            await handle.destroy();
-          }
-        } finally {
-          root.remove();
-        }
+        return withEditor(ydoc, true, (handle) => handle.getMarkdown());
       }),
+    // An editor state: its seed read by the headless engine into a Y.Doc, a live editor over it,
+    // and its edit made there. The editor writes no proof marks of its own, so the text an edit
+    // types carries no authorship mark, which every writer would write as markup around it.
+    edited: (state: EditorState) => {
+      const ydoc = new Doc();
+      prosemirrorToYXmlFragment(
+        engine.parseMarkdown(state.seed),
+        ydoc.getXmlFragment("prosemirror")
+      );
+      return withEditor(ydoc, false, (handle) => {
+        makeEdit(handle.view, state.edit, TextSelection);
+        return handle.view.state.doc.toJSON() as DocumentJSON;
+      });
+    },
   };
 }
 
 const isList = (node: DocumentJSON | undefined) =>
   node?.type === "bullet_list" || node?.type === "ordered_list";
 
-/** Whether `item`, a sublist's first item, is written as a bare marker with its block on the lines
- *  after it: it is not a task, and it holds an empty paragraph and then a block other than a
- *  paragraph or a list. */
-function opensWithABlock(item: DocumentJSON | undefined): boolean {
-  const [first, second] = item?.content ?? [];
-  return (
-    item?.type === "list_item" &&
-    typeof item.attrs?.checked !== "boolean" &&
-    first?.type === "paragraph" &&
-    !first.content?.length &&
-    second !== undefined &&
-    second.type !== "paragraph" &&
-    !isList(second)
+/** `node` holding `content`, and no content at all where that is empty, as Node.toJSON writes a
+ *  node with no children. */
+function withContent(node: DocumentJSON, content: readonly DocumentJSON[]): DocumentJSON {
+  const { content: _, ...rest } = node;
+  return content.length > 0 ? { ...rest, content } : rest;
+}
+
+/** `node` with `rewrite` made of each node in it, each node's children before it; `quoted` is
+ *  whether a quote stands around the node. */
+function rewriteTree(
+  node: DocumentJSON,
+  rewrite: (node: DocumentJSON, quoted: boolean) => DocumentJSON,
+  quoted = false
+): DocumentJSON {
+  const inner = quoted || node.type === "blockquote";
+  const content = node.content?.map((child) => rewriteTree(child, rewrite, inner));
+  return rewrite(content === undefined ? node : { ...node, content }, quoted);
+}
+
+/** Whether `block` ends in a paragraph that holds something, directly or in a quote or a list it
+ *  ends in, which a line of text right after it would continue: blockEndsInParagraph in Go's
+ *  render_list_spacing.go. */
+function endsInParagraph(block: DocumentJSON | undefined): boolean {
+  if (isList(block)) return endsInParagraph(block?.content?.at(-1)?.content?.at(-1));
+  if (block?.type === "blockquote") return endsInParagraph(block.content?.at(-1));
+  return block?.type === "paragraph" && Boolean(block.content?.length);
+}
+
+/** Whether list item `item` holds a block after a container: a table, or a quote or a list that
+ *  ends in a paragraph holding something, followed by another block. */
+function holdsBlockAfterContainer(item: DocumentJSON): boolean {
+  const blocks = item.content ?? [];
+  return blocks.some(
+    (block, index) =>
+      index < blocks.length - 1 &&
+      (block.type === "table" ||
+        ((block.type === "blockquote" || isList(block)) && endsInParagraph(block)))
   );
 }
 
-/** The index of each child of list item `node` that is the shape's sublist: a list right after a
- *  paragraph holding words, whose first item opens with a block. */
-function shapeSublists(node: DocumentJSON): number[] {
-  if (node.type !== "list_item") return [];
-  const content = node.content ?? [];
-  return content.flatMap((child, index) => {
-    const previous = content[index - 1];
-    const afterWords = previous?.type === "paragraph" && Boolean(previous.content?.length);
-    return afterWords && isList(child) && opensWithABlock(child.content?.[0]) ? [index] : [];
-  });
-}
-
-function holdsShape(node: DocumentJSON): boolean {
-  return shapeSublists(node).length > 0 || (node.content ?? []).some(holdsShape);
-}
+const trailingLineFeed = /\n\s*$/u;
 
 /**
- * `node` with the shape taken out: the first item of each of the shape's sublists has the word
- * `neutral` in its empty paragraph, so it opens with words and takes no blank line before it. The
- * head may change how the shape is written and nothing else, so the rest of the block, written in
- * this copy, must not change: a block whose copy changes is other, though it holds the shape.
+ * `doc` with every shape taken out, and the shapes it holds, in their order. The head may change
+ * how the shapes are written and nothing else, so the rest of the document, written in this copy,
+ * must not change: a block whose copy changes is other, though it holds a shape.
  */
-function neutralized(node: DocumentJSON): DocumentJSON {
-  if (node.content === undefined) return node;
-  const content = node.content.map(neutralized);
-  for (const index of shapeSublists(node)) {
-    const [item, ...items] = content[index].content ?? [];
-    const [empty, ...blocks] = item.content ?? [];
-    const words = { ...empty, content: [{ type: "text", text: "neutral" }] };
-    content[index] = {
-      ...content[index],
-      content: [{ ...item, content: [words, ...blocks] }, ...items],
-    };
-  }
-  return { ...node, content };
-}
-
-// A line may open with the containers around a list: an indent, a blockquote's `>`, a footnote
-// definition's label (`[^a]: * a`).
-const containers = String.raw`(?:[>\s]|\[\^[^\]]+\]:)*`;
-const marker = String.raw`(?:[*+-]|\d{1,9}[.)])`;
-const bareMarkerLine = new RegExp(`^${containers}${marker}$`);
-const listMarkerLine = new RegExp(`^${containers}${marker}(?: |$)`);
-const leadingContainers = new RegExp(`^${containers}`);
-const blankLine = /^[>\s]*$/;
-
-/** How far in a line's own content starts: the width of the containers and indent before it. */
-const depth = (line: string) => leadingContainers.exec(line)?.[0].length ?? 0;
-
-/** Whether `line` stands deeper than the nearest list marker line above `lines[at]`, so it opens
- *  a sublist of that line's item; false where no list marker line stands above. */
-function deeperThanItemAbove(lines: string[], at: number, line: string): boolean {
-  let item = at - 1;
-  while (item >= 0 && !listMarkerLine.test(lines[item])) item--;
-  return item >= 0 && depth(line) > depth(lines[item]);
-}
-
-/**
- * Whether the blank line `lines[at]` is one the head's join rule adds before the shape's sub-item
- * (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts): it follows a line of an item's
- * words; the line after it is a bare marker, deeper than the nearest list marker line above it, so
- * it opens that item's sublist; and the line immediately after that marker is not blank and
- * stands deeper than the marker, so the sub-item holds a block after its empty paragraph.
- */
-function isAddedBlank(lines: string[], at: number): boolean {
-  const before = lines[at - 1];
-  const after = lines[at + 1];
-  if (
-    !blankLine.test(lines[at]) ||
-    before === undefined ||
-    blankLine.test(before) ||
-    bareMarkerLine.test(before) ||
-    after === undefined ||
-    !bareMarkerLine.test(after)
-  )
-    return false;
-  if (!deeperThanItemAbove(lines, at, after)) return false;
-  const block = lines[at + 2];
-  return block !== undefined && !blankLine.test(block) && depth(block) > depth(after);
-}
-
-/**
- * Whether base's lines `lines[at]` to `lines[at + 2]` are a spread sub-item that the head writes as
- * the one line `head` (`withSpreadSubItemsOnMarkerLine`, src/empty-list-paragraph.ts): a bare
- * marker under a line of an item's words (a blank line between them where the item is spread),
- * deeper than the nearest list marker line above it; the blank line remark writes after its empty
- * paragraph; and its block's first line, deeper than the marker. `head` is the marker, a space and
- * that line's own content, where a bullet may be another bullet: remark writes a list whose item
- * opens with a rule with its other bullet.
- */
-function movesBlockOntoMarker(lines: string[], at: number, head: string): boolean {
-  let above = at - 1;
-  while (above >= 0 && blankLine.test(lines[above])) above--;
-  const before = lines[above];
-  const [bare, blank, block] = lines.slice(at, at + 3);
-  if (
-    before === undefined ||
-    bareMarkerLine.test(before) ||
-    bare === undefined ||
-    !bareMarkerLine.test(bare) ||
-    blank === undefined ||
-    !blankLine.test(blank) ||
-    block === undefined ||
-    depth(block) <= depth(bare) ||
-    !blankLine.test(block.slice(0, bare.length + 1))
-  )
-    return false;
-  if (!deeperThanItemAbove(lines, at, bare)) return false;
-  const want = `${bare} ${block.slice(bare.length + 1)}`;
-  const bullet = bare.length - 1;
-  return (
-    head.length === want.length &&
-    head.slice(0, bullet) === want.slice(0, bullet) &&
-    head.slice(bullet + 1) === want.slice(bullet + 1) &&
-    (head[bullet] === want[bullet] || (/[*+-]/.test(head[bullet]) && /[*+-]/.test(want[bullet])))
-  );
-}
-
-/** Whether head's writing is base's with one or more of the shape's edits, each one isAddedBlank
- *  or movesBlockOntoMarker allows, and no other change. */
-function editsOnlyTheShape(base: Rendering, head: Rendering): boolean {
-  if (!("markdown" in base && "markdown" in head)) return false;
-  const want = base.markdown.split("\n");
-  const got = head.markdown.split("\n");
-  let next = 0;
-  let edits = 0;
-  for (let index = 0; index < got.length; index++) {
-    if (got[index] === want[next]) {
-      next++;
-    } else if (isAddedBlank(got, index) && got[index + 1] === want[next]) {
-      edits++;
-    } else if (movesBlockOntoMarker(want, next, got[index])) {
-      next += 3;
-      edits++;
-    } else {
-      return false;
+function neutralized(doc: DocumentJSON): { doc: DocumentJSON; shapes: Shape[] } {
+  const held = new Set<Shape>();
+  // End breaks and quote lines, in one pass: taking either off a paragraph's end can leave the
+  // other there.
+  let neutral = rewriteTree(doc, (node, quoted) => {
+    const textblock = node.type === "paragraph" || node.type === "heading";
+    const original = node.content ?? [];
+    let content = original;
+    for (;;) {
+      const last = content.at(-1);
+      if (node.type === "paragraph" && last?.type === "hardbreak") {
+        held.add("end-break");
+        content = content.slice(0, -1);
+      } else if (
+        quoted &&
+        textblock &&
+        last?.type === "text" &&
+        trailingLineFeed.test(last.text ?? "")
+      ) {
+        held.add("quote-line");
+        const text = (last.text ?? "").replace(trailingLineFeed, "");
+        content = text === "" ? content.slice(0, -1) : [...content.slice(0, -1), { ...last, text }];
+      } else break;
     }
-  }
-  return next === want.length && edits > 0;
+    return content === original ? node : withContent(node, content);
+  });
+  neutral = rewriteTree(neutral, (node) => {
+    const [first, ...blocks] = node.content ?? [];
+    if (
+      node.type !== "list_item" ||
+      first?.type !== "paragraph" ||
+      first.content?.length ||
+      blocks.length === 0
+    )
+      return node;
+    held.add("empty-first-paragraph");
+    const words = { ...first, content: [{ type: "text", text: "neutral" }] };
+    return { ...node, content: [words, ...blocks] };
+  });
+  // Each item that holds a block after a container is made spread at the list that holds it, so
+  // that the list is made spread too.
+  neutral = rewriteTree(neutral, (node) => {
+    if (!isList(node) || !node.content?.some(holdsBlockAfterContainer)) return node;
+    held.add("block-after-a-container");
+    const content = node.content.map((item) =>
+      holdsBlockAfterContainer(item) ? { ...item, attrs: { ...item.attrs, spread: true } } : item
+    );
+    return { ...node, attrs: { ...node.attrs, spread: true }, content };
+  });
+  return { doc: neutral, shapes: shapes.filter((shape) => held.has(shape)) };
 }
 
 const show = (rendering: Rendering) =>
@@ -405,23 +392,16 @@ const show = (rendering: Rendering) =>
     ? `error ${JSON.stringify(rendering.error)}`
     : JSON.stringify(rendering.markdown);
 
-/**
- * The class of a writing that differs between base and head, given the writings of its
- * neutralized copy where it holds the shape.
- */
-function classify(
-  base: Rendering,
-  head: Rendering,
-  neutral: { base: Rendering; head: Rendering } | undefined
-): Class {
-  const neutralAlike = neutral !== undefined && show(neutral.base) === show(neutral.head);
-  return neutralAlike && editsOnlyTheShape(base, head) ? "sublist-opening-with-a-block" : "other";
-}
-
 // One happy-dom window serves every editor of both checkouts; it is the global one, as
-// tests/dom-window.ts installs it, because the editor draws from `globalThis.document`.
+// tests/dom-window.ts installs it, with its KeyboardEvent: the editor draws from
+// `globalThis.document`, and its task and link keydown handlers ask whether an event is a
+// `KeyboardEvent`.
 const window = new Window();
-Object.assign(globalThis, { document: window.document, window });
+Object.assign(globalThis, {
+  document: window.document,
+  window,
+  KeyboardEvent: window.KeyboardEvent,
+});
 const proof = {
   base: await proofWriters(checkouts.base, window),
   head: await proofWriters(checkouts.head, window),
@@ -445,17 +425,15 @@ const tight = (node: DocumentJSON): DocumentJSON => ({
 /** `node` with each text `X` taken out of its paragraph. */
 function emptied(node: DocumentJSON): DocumentJSON {
   if (node.content === undefined) return node;
-  const { content: _, ...rest } = node;
-  const content = node.content.filter((child) => child.text !== "X").map(emptied);
-  return content.length > 0 ? { ...rest, content } : rest;
+  return withContent(node, node.content.filter((child) => child.text !== "X").map(emptied));
 }
 
 // Entries no Markdown reads back as, compared after the fixtures. The head's engine reads each one
 // and makes its lists tight, and each text `X` is then taken out, so the task it opens is emptied,
 // as when a person deletes a task's words: no Markdown reads an empty task back as a task. Each
 // emptied task holds a code block, a quote or a footnote definition after its empty paragraph,
-// first as a task list's second item and then as the first item of a sublist under words. None is
-// the shape (a task is not), so no writer may change how any of them is written.
+// first as a task list's second item and then as the first item of a sublist under words: an
+// empty first paragraph, in a task.
 const unparsedFixtures: { name: string; markdown: string }[] = [
   {
     name: "emptied-task-items-before-a-block",
@@ -472,25 +450,59 @@ const unparsedFixtures: { name: string; markdown: string }[] = [
 for (const { name, markdown } of unparsedFixtures)
   fixtures.push({ name, pm_json: emptied(tight(proof.head.read(markdown))) });
 
+// The editor states, after them: each made once, in the head's live editor, and written by both
+// checkouts' writers as its JSON stands.
+const editing = performance.now();
+for (const state of editorStates)
+  fixtures.push({ name: state.name, pm_json: await proof.head.edited(state) });
+console.error(
+  `editor states: ${editorStates.length} made in ${((performance.now() - editing) / 1000).toFixed(1)} s`
+);
+
 // Every document written, in one list each writer takes whole: per entry its whole document, then
-// each of its blocks alone, and after them all the neutralized copy of each whole document and
-// each block holding the shape (`neutral`, its index in that list). Every block of every entry is
-// written, not only the blocks of an entry whose whole writing differs: a run writes about 2,200
-// documents per checkout in under a minute, most of it in the live editor (a fresh editor for
-// each), and each checkout's `go test` takes 1.5 s with its build cached (9 s without).
-type Unit = { entry: string; block: number | "whole"; doc: DocumentJSON; neutral?: number };
-const units: Unit[] = fixtures.flatMap(({ name, pm_json }) => [
-  { entry: name, block: "whole" as const, doc: pm_json },
-  ...(pm_json.content ?? []).map((block, index) => ({
-    entry: name,
-    block: index,
-    doc: { type: "doc", content: [block] },
-  })),
-]);
-const documents = units.map((unit) => unit.doc);
-for (const unit of units) {
-  if (holdsShape(unit.doc)) unit.neutral = documents.push(neutralized(unit.doc)) - 1;
+// each of its blocks alone, and the neutralized copy of each that holds a shape. A document is
+// written once however many units hold it (an entry of one block is that block's document too).
+// Every block of every entry is written, not only the blocks of an entry whose whole writing
+// differs: a run makes the editor states in about 20 s and writes about 4,400 documents per
+// checkout in about a minute, most of it in the live editor (a fresh editor for each), and each
+// checkout's `go test` takes 3 s with its build cached.
+type Unit = {
+  entry: string;
+  block: number | "whole";
+  doc: number;
+  shapes: Shape[];
+  neutral?: number;
+};
+const documents: DocumentJSON[] = [];
+const documentIndex = new Map<string, number>();
+/** The index of `doc` in `documents`, which it joins the first time it is seen. */
+function documentAt(doc: DocumentJSON): number {
+  const key = JSON.stringify(doc);
+  let index = documentIndex.get(key);
+  if (index === undefined) {
+    index = documents.push(doc) - 1;
+    documentIndex.set(key, index);
+  }
+  return index;
 }
+const units: Unit[] = fixtures.flatMap(({ name, pm_json }) =>
+  [
+    { block: "whole" as const, doc: pm_json },
+    ...(pm_json.content ?? []).map((block, index) => ({
+      block: index,
+      doc: { type: "doc", content: [block] },
+    })),
+  ].map(({ block, doc }) => {
+    const neutral = neutralized(doc);
+    return {
+      entry: name,
+      block,
+      doc: documentAt(doc),
+      shapes: neutral.shapes,
+      neutral: neutral.shapes.length > 0 ? documentAt(neutral.doc) : undefined,
+    };
+  })
+);
 
 const renderings = {} as Record<Writer, { base: Rendering[]; head: Rendering[] }>;
 for (const writer of writers) {
@@ -508,65 +520,87 @@ for (const writer of writers) {
 }
 await window.happyDOM.close();
 
-const counts = Object.fromEntries(
-  writers.map((writer) => [writer, Object.fromEntries(classes.map((name) => [name, 0]))])
-) as Record<Writer, Record<Class, number>>;
+// Each writer's count of the blocks in each class.
+const counts = Object.fromEntries(writers.map((writer) => [writer, new Map<string, number>()]));
 // Blocks a writer refuses at both checkouts alike: no difference, but nothing compared either.
 const refusedByBoth: Record<Writer, number> = { go: 0, headless: 0, live: 0 };
 const failures: string[] = [];
-// Each block the shape's class edits, with the writers that edit it, in the order listed.
-const edits = new Map<string, Writer[]>();
+// Each class but other: each block it changes, with the writers that change it, in the order
+// listed.
+const changed = new Map<string, Map<string, Writer[]>>();
 // Each writer's blocks are listed first, then its whole documents, as their units stand in order.
-const blocksFirst = [...units.entries()].sort(
-  ([, left], [, right]) => Number(left.block === "whole") - Number(right.block === "whole")
+const blocksFirst = [...units].sort(
+  (left, right) => Number(left.block === "whole") - Number(right.block === "whole")
 );
 for (const writer of writers) {
   const { base, head } = renderings[writer];
-  for (const [index, unit] of blocksFirst) {
-    if (show(base[index]) === show(head[index])) {
-      if ("error" in base[index] && unit.block !== "whole") refusedByBoth[writer]++;
+  for (const unit of blocksFirst) {
+    const { doc, neutral } = unit;
+    if (show(base[doc]) === show(head[doc])) {
+      if ("error" in base[doc] && unit.block !== "whole") refusedByBoth[writer]++;
       continue;
     }
-    const { neutral } = unit;
-    const kind = classify(
-      base[index],
-      head[index],
-      neutral === undefined ? undefined : { base: base[neutral], head: head[neutral] }
-    );
+    const kind =
+      neutral !== undefined && show(base[neutral]) === show(head[neutral])
+        ? unit.shapes.join("+")
+        : "other";
     // A whole document is listed only when it fails: each of its blocks that changed is listed.
     if (unit.block === "whole" && kind !== "other") continue;
-    counts[writer][kind]++;
-    // A block holding the shape whose neutralized copy changed shows that copy's writing too.
+    counts[writer].set(kind, (counts[writer].get(kind) ?? 0) + 1);
+    // A block holding a shape whose neutralized copy changed shows that copy's writing too.
     const neutralChange =
       neutral !== undefined && kind === "other"
         ? ` neutralized base ${show(base[neutral])} head ${show(head[neutral])}`
         : "";
+    const name = `${unit.entry} block ${unit.block}`;
     console.log(
-      `${unit.entry} block ${unit.block} ${writer} ${kind} base ${show(base[index])} head ${show(head[index])}${neutralChange}`
+      `${name} ${writer} ${kind} base ${show(base[doc])} head ${show(head[doc])}${neutralChange}`
     );
-    if (kind === "other") failures.push(`${unit.entry} block ${unit.block} (${writer})`);
+    if (kind === "other") failures.push(`${name} (${writer})`);
     else {
-      const key = `${unit.entry} block ${unit.block}`;
-      edits.set(key, [...(edits.get(key) ?? []), writer]);
+      const inClass = changed.get(kind) ?? new Map<string, Writer[]>();
+      inClass.set(name, [...(inClass.get(name) ?? []), writer]);
+      changed.set(kind, inClass);
     }
   }
 }
 
-const blocks = units.length - fixtures.length;
-const shapeBlocks = units.filter((unit) => unit.block !== "whole" && unit.neutral !== undefined);
+/** A class's place in the order its shapes take in `shapes`. */
+const classOrder = (kind: string) =>
+  kind
+    .split("+")
+    .map((shape) => shapes.indexOf(shape as Shape))
+    .join(",");
+const classes = [...changed.keys()].sort((left, right) =>
+  classOrder(left).localeCompare(classOrder(right))
+);
+const blocks = units.filter((unit) => unit.block !== "whole");
+const holding = shapes.map(
+  (shape) => `${shape} ${blocks.filter((unit) => unit.shapes.includes(shape)).length}`
+);
 console.log(
-  `\nsummary: ${blocks} blocks of ${fixtures.length} entries, ${shapeBlocks.length} of them holding ${shape}`
+  `\nsummary: ${blocks.length} blocks of ${fixtures.length} entries (${editorStates.length} of them editor states), holding each shape: ${holding.join(", ")}`
 );
 console.log(`  base ${checkouts.base}\n  head ${checkouts.head}`);
 for (const writer of writers) {
-  const line = classes.map((name) => `${name} ${counts[writer][name]}`).join(", ");
+  const line = [...classes, "other"]
+    .map((kind) => `${kind} ${counts[writer].get(kind) ?? 0}`)
+    .join(", ");
   console.log(`  ${writer}: ${line}; refused at both: ${refusedByBoth[writer]}`);
 }
 if (failures.length > 0) {
-  console.log(`\nFAIL: ${failures.length} changed other than by ${shapeEdits}, in ${shape}:`);
+  console.log(
+    `\nFAIL: ${failures.length} changed other than in a block that holds a shape, written alike at base and head once the shapes are taken out:`
+  );
   for (const failure of failures) console.log(`  ${failure}`);
   process.exit(1);
 }
-console.log(`\nOK: every change is ${shapeEdits}, in ${shape}. The blocks it edits:`);
-for (const [block, editors] of edits) console.log(`  ${block} (${editors.join(", ")})`);
+console.log(
+  "\nOK: every change is in a block that holds a shape, written alike at base and head once the shapes are taken out. The blocks each class changes:"
+);
+for (const kind of classes) {
+  const inClass = changed.get(kind) ?? new Map<string, Writer[]>();
+  console.log(`  ${kind}: ${inClass.size} blocks`);
+  for (const [name, changers] of inClass) console.log(`    ${name} (${changers.join(", ")})`);
+}
 process.exit(0);
