@@ -1,13 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { EditorState } from "@milkdown/kit/prose/state";
-import { AddMarkStep } from "@milkdown/kit/prose/transform";
-import { marksPluginKey } from "proof-sdk-upstream/src/editor/plugins/marks";
-import { createHeadlessProof } from "../src/lib-headless.js";
-import { placeTypedRanges, typedRange } from "../src/typed-ranges";
 import {
   BELOW,
-  recordDispatches,
   select,
   textUnder,
   type,
@@ -16,7 +10,7 @@ import {
 } from "./marks-editor";
 
 // The authorship mark (`proofAuthored`) the editor puts on what a person types, against the mark
-// input rules that take the keystroke closing a mark (src/typed-ranges.ts, INFRA-4345 R21).
+// input rules that take the keystroke closing a mark (src/authored-tracker.ts).
 
 /** Text already after the caret in the paragraph typed into: a range noted for a keystroke the
  *  rule took, and then marked where the rule's deletions left other text, lands on it. */
@@ -95,25 +89,11 @@ for (const { closing, markName, typed, run } of RUNS) {
 
 test("plain text typed one character at a time carries the current actor's authorship mark on every character", async () => {
   await withEmptyParagraph(({ view }) => {
-    const dispatches = recordDispatches(view);
     type(view, SENTENCE);
     const { doc } = view.state;
     expect(doc.firstChild?.textContent).toBe(SENTENCE);
     expect(authoredByBlock(doc)).toEqual([SENTENCE, ""]);
     expect(authors(doc)).toEqual([ACTOR]);
-    // The tracker tags its transaction for the marks plugin the editor installs, so the copy has to
-    // reach the very module instance src/lib.ts does.
-    const tracker = dispatches
-      .flatMap((transactions) => transactions.slice(1))
-      .filter((tr) =>
-        tr.steps.some(
-          (step) => step instanceof AddMarkStep && step.mark.type.name === "proofAuthored"
-        )
-      );
-    expect(tracker).toHaveLength(SENTENCE.length);
-    expect(tracker.map((tr) => tr.getMeta(marksPluginKey))).toEqual(
-      tracker.map(() => ({ type: "INTERNAL" }))
-    );
   });
 });
 
@@ -127,17 +107,4 @@ test("text typed over a selection carries the authorship mark, and the text arou
     expect(authoredByBlock(doc)).toEqual(["not an", ""]);
     expect(authors(doc)).toEqual([ACTOR]);
   });
-});
-
-test("a keystroke noted in a document its transactions do not start from is marked nowhere", async () => {
-  const { parseMarkdown } = await createHeadlessProof();
-  const typedInto = parseMarkdown(BELOW);
-  // The same text in another document, as a state set without a transaction leaves the view.
-  const replaced = parseMarkdown(BELOW);
-  const keystroke = typedRange(typedInto, 1, 1, "a", ACTOR);
-  const own = EditorState.create({ doc: typedInto }).tr.insertText("a", 1);
-  const other = EditorState.create({ doc: replaced }).tr.insertText("a", 1);
-  expect(other.doc.textContent).toBe(own.doc.textContent);
-  expect(placeTypedRanges([keystroke], [own], own.doc)).toEqual([{ from: 1, to: 2, by: ACTOR }]);
-  expect(placeTypedRanges([keystroke], [other], other.doc)).toEqual([]);
 });

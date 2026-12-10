@@ -93,19 +93,6 @@
       "diff": "diffs/src/dispatch-soft-breaks.ts.patch"
     },
     {
-      "copy": "src/editor/plugins/authored-tracker.ts",
-      "sourcePackage": "sjawhar/proof-sdk",
-      "revision": "24a5fc94915cda5704897c497af6312c140db40d",
-      "sources": [
-        {
-          "upstreamPath": "src/editor/plugins/authored-tracker.ts",
-          "snapshotPath": "sources/proof-sdk-24a5fc94/src/editor/plugins/authored-tracker.ts.txt",
-          "sha256": "6263b8efda856c7c8ed30e43e7279e7738967db4c4837816ce53158e4c5b873e"
-        }
-      ],
-      "diff": "diffs/src/editor/plugins/authored-tracker.ts.patch"
-    },
-    {
       "copy": "src/editor/schema/block-ids.ts",
       "sourcePackage": "sjawhar/proof-sdk",
       "revision": "24a5fc94915cda5704897c497af6312c140db40d",

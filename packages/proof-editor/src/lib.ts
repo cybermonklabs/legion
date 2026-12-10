@@ -98,6 +98,7 @@ import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
+import { authoredTrackerPlugin } from "./authored-tracker";
 import {
   assertCreatable,
   type BlockSchema,
@@ -127,7 +128,6 @@ import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
 import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
-import { authoredTrackerPlugin } from "./editor/plugins/authored-tracker";
 import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";

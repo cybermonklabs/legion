@@ -34,7 +34,7 @@ const packageDir = join(import.meta.dir, "..");
 const copiesDir = join(packageDir, "copies");
 const repoRoot = join(packageDir, "..", "..");
 
-/** The 22 copies of `sjawhar/proof-sdk`'s files and the 2 of micromark's (docs/copied-files.md). */
+/** The 21 copies of `sjawhar/proof-sdk`'s files and the 2 of micromark's (docs/copied-files.md). */
 const COPIES = [
   "src/block-schema.ts",
   "src/directive-factories.ts",
@@ -44,7 +44,6 @@ const COPIES = [
   "src/dispatch-marks.ts",
   "src/dispatch-popover-hook.ts",
   "src/dispatch-soft-breaks.ts",
-  "src/editor/plugins/authored-tracker.ts",
   "src/editor/schema/block-ids.ts",
   "src/html-flow.ts",
   "src/lib-headless.ts",
@@ -137,7 +136,7 @@ function failureOf(copy: string): RegExp {
   return new RegExp(`^${copy.replaceAll(".", "\\.")}: `, "m");
 }
 
-test("copies/manifest.json records the 24 copied files with their pinned sources, and check:copies matches each one", () => {
+test("copies/manifest.json records the 23 copied files with their pinned sources, and check:copies matches each one", () => {
   const manifestPath = join(copiesDir, "manifest.json");
   const { scripts = {} } = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as {
     scripts?: Record<string, string>;
@@ -179,8 +178,8 @@ test("copies/manifest.json records the 24 copied files with their pinned sources
   expect(check.status, `bun run check:copies failed:\n${check.output}`).toBe(0);
   expect(
     check.output,
-    `bun run check:copies did not report all 24 copies:\n${check.output}`
-  ).toMatch(/^Checked 24 copies\b/m);
+    `bun run check:copies did not report all 23 copies:\n${check.output}`
+  ).toMatch(/^Checked 23 copies\b/m);
 });
 
 /** The commands of the paragraph of `page` that says `phrase`, each as its words. */
