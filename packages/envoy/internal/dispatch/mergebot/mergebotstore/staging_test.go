@@ -137,7 +137,7 @@ func TestEndStagingRefusesStaleStateAndRollsBackLeftFailure(t *testing.T) {
 	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingLeaves, left, nil); !ok || err != nil {
 		t.Fatalf("end control = %v %v", ok, err)
 	}
-	excluded, err := s.ExcludedHeads(t.Context(), g.Repo)
+	excluded, err := s.ExcludedHeads(t.Context(), g.Repo, g.Members)
 	if err != nil || !reflect.DeepEqual(excluded[1], []string{"head-1"}) {
 		t.Fatalf("exclusions = %v %v", excluded, err)
 	}

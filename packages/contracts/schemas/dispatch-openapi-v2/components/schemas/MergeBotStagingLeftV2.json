@@ -14,7 +14,8 @@
       "enum": [
         "own_failure",
         "cancelled_three_times",
-        "conflict"
+        "conflict",
+        "stale_stack"
       ],
       "type": "string"
     },

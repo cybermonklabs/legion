@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 	"time"
 
@@ -129,11 +128,9 @@ func (r Reads) ExecutedTargets(ctx context.Context, repo string, run int64) ([]m
 		if err := json.Unmarshal(data, &payload); err != nil {
 			return nil, err
 		}
-		if payload.Version != 1 {
-			return nil, fmt.Errorf("unsupported executed-target file version %d", payload.Version)
-		}
-		if !payload.Complete {
-			return nil, errors.New("executed-target file is incomplete")
+		if payload.Version != 1 || !payload.Complete {
+			// Unusable execution evidence denies pairs; it cannot clear on another read.
+			continue
 		}
 		for _, target := range payload.Targets {
 			t := mergebot.ExecutedTarget{Label: target.Label, Status: target.Status}
