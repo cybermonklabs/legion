@@ -22,6 +22,23 @@ const stepRunsVersion = 20261207052831
 // to read that block names it.
 const stepRunsRelease = "the release that stores one row for each run of a step"
 
+// legacyReviewerRunsVersion is the version of 20261210084214_legacy_reviewer_runs, which writes the
+// ended run of a reviewer's step on the run rows this migration makes (step_run_role and each
+// run's columns), so every database applies it after this one.
+const legacyReviewerRunsVersion = 20261210084214
+
+// legacyReviewerRunsRelease names the release whose way back the header of
+// 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
+const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
+
+// notOnMain says whether migration is one a database main migrated never ran: this one, and
+// 20261210084214_legacy_reviewer_runs, which reads the rows this one makes. A test of main's order
+// migrates every other embedded migration first, and the upgrade then applies the two, this one
+// first, as the daemon that merges them does.
+func notOnMain(migration migrations.Migration) bool {
+	return migration.Version == stepRunsVersion || migration.Version == legacyReviewerRunsVersion
+}
+
 // stepRunsKey is the columns of the primary key of step_starts, in order.
 const stepRunsKey = `select string_agg(a.attname, ',' order by k.n) from pg_index i
 	cross join lateral unnest(i.indkey) with ordinality k(attnum, n)
@@ -363,11 +380,13 @@ func runPullRequests(t *testing.T, store *Store, issues ...string) []string {
 // 20261207052831 names on each run of the issue's current generation the own pull request of its
 // task's branch, as the record chooses it (record's ownOnBranch over pickOwnRow), in the order a
 // fresh database applies it, by its stamp before the step commits, and in the order main's database
-// does, every other migration recorded first. Of the pull requests of stepRunsPullRequestsBefore,
-// every run of LEGION-220 names acme/widgets#44, the lowest of its repository's open rows onto the
-// default branch, never the linked acme/gadgets#3 of another repository on the same branch name,
-// the closed #39 or #40 onto a base of its own; every run of LEGION-221 names acme/gadgets#11, the
-// merge, never the linked acme/widgets#5, the closed #10 or #12, which opened after that merge.
+// does, every migration main ran recorded first and then this one with
+// 20261210084214_legacy_reviewer_runs, which reads its rows (notOnMain). Of the pull requests of
+// stepRunsPullRequestsBefore, every run of LEGION-220 names acme/widgets#44, the lowest of its
+// repository's open rows onto the default branch, never the linked acme/gadgets#3 of another
+// repository on the same branch name, the closed #39 or #40 onto a base of its own; every run of
+// LEGION-221 names acme/gadgets#11, the merge, never the linked acme/widgets#5, the closed #10 or
+// #12, which opened after that merge.
 // Each reader of a run's pull request reads that one: the stored run, PullRequestOfRun and
 // PullRequestRowOfRun. Then #44 closes and acme/widgets#45 opens onto the default branch in its
 // place: the open implementer's run names #45, and the ended planner's run keeps #44.
@@ -397,12 +416,13 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 			migrateThrough(t, store, stepRunsVersion-1)
 			return len(all) - from
 		}},
-		{"main's database, every other migration recorded", func(t *testing.T, store *Store) int {
-			mains := slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool { return migration.Version == stepRunsVersion })
+		{"main's database, every migration main ran recorded", func(t *testing.T, store *Store) int {
+			mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
 			if _, err := store.migrate(ctx, mains); err != nil {
-				t.Fatalf("migrate as main did, every migration but %d: %v", stepRunsVersion, err)
+				t.Fatalf("migrate as main did, every migration but %d and %d: %v", stepRunsVersion, legacyReviewerRunsVersion, err)
 			}
-			return 1
+			// This one, and the legacy reviewer runs, which read its rows.
+			return 2
 		}},
 	} {
 		t.Run(order.name, func(t *testing.T) {

@@ -123,14 +123,14 @@ func legacyTaskAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint6
 // where held keeps one).
 func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *testing.T) {
 	t.Parallel()
-	st, pool := storeBeforeTheStepRuns(t)
+	st, pool, pending := storeBeforeTheStepRuns(t)
 	const unknown, admitted, stopped = "LEGION-321", "LEGION-322", "LEGION-323"
 	keys := []string{unknown, admitted, stopped}
 	legacyHeldRoot(t, pool, unknown, nil)
 	legacyHeldRoot(t, pool, admitted, string(phase.Admitted))
 	legacyHeldRoot(t, pool, stopped, nil)
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
-		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the step runs alone", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != pending {
+		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the %d from the step runs on", applied, err, pending)
 	}
 
 	engine := stepEngine(nil)
@@ -158,11 +158,15 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 
-	wayBack, err := migrations.WayBack(stepRunsMigration)
-	if err != nil {
-		t.Fatalf("read the way back of the step runs: %v", err)
+	// A rollback runs the ways back newest first: the legacy reviewer runs', which deletes its
+	// version row alone, before the step runs'.
+	for _, version := range []int{legacyReviewerRunsMigration, stepRunsMigration} {
+		wayBack, err := migrations.WayBack(version)
+		if err != nil {
+			t.Fatalf("read the way back of migration %d: %v", version, err)
+		}
+		execSQL(t, pool, wayBack)
 	}
-	execSQL(t, pool, wayBack)
 	if got, want := textRows(t, pool, `select concat_ws(' ', key, phase, coalesce(held_from, '-'), coalesce(hold_reason, '-'))
 		from issues where key = any($1) order by key`, keys), []string{"LEGION-321 held - -", "LEGION-322 held admitted -",
 		"LEGION-323 held - task-stopped"}; !reflect.DeepEqual(got, want) {
@@ -177,8 +181,8 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 		t.Fatalf("the columns hold_origin_unknown after the way back = %q, want none: the release before names none", got)
 	}
 
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
-		t.Fatalf("the roll forward = %d migrations, %v; want the step runs again", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != 2 {
+		t.Fatalf("the roll forward = %d migrations, %v; want the step runs and the legacy reviewer runs again", applied, err)
 	}
 	for _, key := range keys {
 		writtenOver(t, pool, engine, key)
@@ -209,7 +213,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 //	case when running_kind = '' then 'waiting' else 'running' end
 func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 	t.Parallel()
-	st, pool := storeBeforeTheStepRuns(t)
+	st, pool, pending := storeBeforeTheStepRuns(t)
 	const released, moved = "LEGION-331", "LEGION-332"
 	const todoUnknown, todoAdmitted, retryUnknown, retryAdmitted = "LEGION-333", "LEGION-334", "LEGION-335", "LEGION-336"
 	legacyHeldRoot(t, pool, released, nil)
@@ -218,8 +222,8 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 	legacyHeldRoot(t, pool, todoAdmitted, string(phase.Admitted))
 	legacyHeldRoot(t, pool, retryUnknown, nil)
 	legacyHeldRoot(t, pool, retryAdmitted, string(phase.Admitted))
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
-		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the step runs alone", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != pending {
+		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the %d from the step runs on", applied, err, pending)
 	}
 	records := record.NewStore()
 	engine := stepEngine(nil)
