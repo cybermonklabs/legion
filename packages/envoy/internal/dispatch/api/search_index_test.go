@@ -535,16 +535,21 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 	}
 
 	// The controls, each a copy of one side's statement with the message arm's own comparison of
-	// the window row's project planted or taken out by its text, in the walk and in the exact
-	// sort that stands in for a short walk (searchMeaningCandidates), explained on the same
-	// fixture as the sides are.
+	// the window row's project planted or taken out by its text in every copy of the arm's
+	// selection that searchMeaningCandidates writes: the walk, the count that judges whether a
+	// short walk reached every row in scope, and the exact sort that stands in for a short walk.
+	// Each is explained on the same fixture as the sides are.
 	const messageArm = "e.kind = 'message_block' and e.embedding is not null and e.model = $11"
 	windowsProject := meaningOneProject.candidateProject("")
+	// copies is how many times searchMeaningCandidates writes an arm's selection, read from the
+	// function itself, so a control plants on, or takes out of, each copy the statement holds.
+	const selection = "<the arm's selection>"
+	copies := strings.Count(searchMeaningCandidates("meaning_message", selection, "distance", "depth"), selection)
 	plantedWalk := func(t *testing.T, statement, arm, planted string) (*planNode, []byte) {
 		t.Helper()
-		if count := strings.Count(statement, arm); count != 2 {
-			t.Fatalf("the statement holds %d of the message arm's predicate %q, want 2, its walk's and its exact sort's: the control has nothing to plant on",
-				count, arm)
+		if count := strings.Count(statement, arm); count != copies {
+			t.Fatalf("the statement holds %d of the message arm's predicate %q, want %d, one in each copy of the arm's selection searchMeaningCandidates writes (its walk, its exact-scope count and its exact sort): the control cannot plant on each of them",
+				count, arm, copies)
 		}
 		root, planJSON := meaningPlanOf(t, database, embedder, strings.ReplaceAll(statement, arm, planted),
 			"SARM", "set local enable_seqscan = off")
