@@ -170,7 +170,7 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "Stale claims", compares: []comparisonSite{
 		comparedIn("internal/supervise/plugin.go", "StaleRefusesCalls", "c.PluginContract != daemonContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshPlugin", "m.claim.PluginContract == m.deps.PluginContract"),
-		comparedIn("internal/supervise/plugin.go", "Machine.refreshOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
+		comparedIn("internal/supervise/plugin.go", "Machine.staleReplacementOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "m.claim.PluginRelaunchFor == m.deps.PluginContract"),
 		comparedIn("internal/daemon/daemon.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),

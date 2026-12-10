@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -55,12 +56,20 @@ const PodUpdateContract = 46
 // (holdStaleRelaunch, which turnEnded runs back through here), because a worker the lane asks
 // nothing is exactly the worker whose unpushed turn this relaunch would throw
 // away — the harm the wait exists to end, measured live on 2026-10-30, when an issue's claims
-// came up on the previous image. The wait costs nothing: such a claim holds no round open,
-// nothing else of its pod waits on it, and the machine already waits a turn out this way for a
-// held suspension. It is not unbounded either: the turn ends, or the process dies or is
-// suspended, and letGo drops the mark with it. A suspension already held for that same turn
-// (holdSuspension) changes none of this: the relaunch waits as it does for any other turn, and
-// the turn's end runs the suspension rather than the relaunch (turnEnded), which stops the
+// came up on the previous image. Nor is the work the turn left running in the background: a
+// worker's process reports what it runs (Deps.ClaimActivity), and the relaunch waits for that
+// report to say nothing runs, at or after the claim's last turn began. A report of running work,
+// no report since that turn began, and a read the store could not answer each hold the relaunch
+// (ReplacementHold, replacementHold, holdReplacement): the process, its child processes and its
+// task stay, no wake is parked and no credit is taken, and the claim stays stale, which is the
+// refresh still owed. The report that says the work has ended raises it again (the machine's
+// RequestActivity row for a claim in a turn, internal/api's post for one in none), as do the
+// turn-end retry, the next sweep and the next boot pass. The wait costs nothing: such a claim
+// holds no round open, nothing else of its pod waits on it, and the machine already waits a turn
+// out this way for a held suspension. It is not unbounded either: the turn ends, or the process
+// dies or is suspended, and letGo drops the mark with it. A suspension already held for that same
+// turn (holdSuspension) changes none of this: the relaunch waits as it does for any other turn,
+// and the turn's end runs the suspension rather than the relaunch (turnEnded), which stops the
 // process this lane would have replaced and launches nothing in its place. Nothing is lost by
 // waiting — the claim's next resume comes up on this daemon's plugin by itself — and what the
 // wait keeps is the turn the relaunch would otherwise have cut, which is the whole point of the
@@ -83,10 +92,11 @@ const PodUpdateContract = 46
 // guard belongs here rather than in the pass alone.
 //
 // The project controller's own claim keeps the immediate relaunch, whatever contract it records,
-// and it keeps it mid-turn: its pod holds no issue workspace, so it has nothing to push, which is
-// the whole reason a worker's turn is waited out and the controller's is not. Its wake is exempt
-// from the pacing too (reserveWake), so the one session an operator reads a running wave through
-// comes back ahead of the wave it is reading.
+// and it keeps it mid-turn and whatever it reported: its pod holds no issue workspace, so it has
+// nothing to push, which is the whole reason a worker's turn is waited out and the controller's
+// is not, and its plugin reports no activity at all. Its wake is exempt from the pacing too
+// (reserveWake), so the one session an operator reads a running wave through comes back ahead of
+// the wave it is reading.
 //
 // What it does once it decides the claim is still stale is exactly repoint: the turn in flight is
 // interrupted and its task kept waiting for the relaunch to send again, a held suspension ends in a
@@ -179,8 +189,8 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 		return nil
 	}
 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
-	if m.claim.State == StateWorking && !controller {
-		m.holdStaleRelaunch(trigger)
+	if hold, read := m.replacementHold(ctx); hold != HoldNone {
+		m.holdReplacement(hold, read, trigger)
 		return nil
 	}
 	if !controller && m.refreshCredit == nil {
@@ -197,10 +207,14 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 
 // holdStaleRelaunch leaves the relaunch waiting for the agent's turn to end (turnEnded), which
 // re-decides it through refreshPlugin as it stands then: by that point the claim is idle, so the
-// relaunch runs, and a registration that recorded this daemon's contract meanwhile leaves it
-// alone — as does a suspension held for that same turn, which the turn's end runs first and which
-// ends the process this relaunch was for. trigger is the pass that found the claim, carried so
-// the line the relaunch logs names the pass that asked for it. A sweep finds the same claim every
+// relaunch runs where the process's report says nothing of its own runs, and waits again for
+// that report where it does not (replacementHold); a registration that recorded this daemon's
+// contract meanwhile leaves it alone — as does a suspension held for that same turn, which the
+// turn's end runs first and which ends the process this relaunch was for. It is the hold of a turn
+// (HoldTurn, holdReplacement), and its other callers are a stale re-registration in a turn
+// (staleRegistration) and the settled report of a stale claim in a turn (recordActivity), whose
+// turn's end then re-decides the relaunch at once. trigger is the pass or the request that found
+// the claim, carried so the line the relaunch logs names it. A sweep finds the same claim every
 // tick while its turn runs, so only the first of them logs; the rest replace the trigger and say
 // nothing.
 //
@@ -404,21 +418,40 @@ func refreshStalePlugin(m *Machine, ctx context.Context, ev Event) error {
 	return m.refreshPlugin(ctx, stale.Trigger, stale.Credit)
 }
 
-// refreshOverturned is the fact the lane's relaunch was raised for, read again at the wake's own
-// turn: a refresh wake can wait tens of minutes in a wave, and what made the claim stale can be
-// gone by then. Two things end it, and each leaves the claim better off than the relaunch would.
-// Its recorded plugin contract is this daemon's: a registration landed inside the wait — the
-// process reconnected and registered current, or a relaunch of another path got there first — so
-// there is nothing left to replace. Or the claim has started a turn: the worker is working, and
-// a relaunch now is exactly the cut turn the whole lane is built to avoid (holdStaleRelaunch,
-// dispatch://INFRA-2712 R2), where the next sweep finds the claim idle and relaunches it then.
+// staleReplacementOverturned is the fact an automatic stale-plugin replacement was raised for,
+// read again at the turn of the wake that would let the process go: a wake can wait tens of
+// minutes in a wave, and what made the replacement right can be gone by then. Three things end
+// it, and each leaves the claim better off than the replacement would. Its recorded plugin
+// contract is this daemon's: a registration landed inside the wait — the process reconnected and
+// registered current, or a relaunch of another path got there first — so there is nothing left
+// to replace. The claim has started a turn: the worker is working, and a relaunch now is exactly
+// the cut turn the whole lane is built to avoid (holdStaleRelaunch, dispatch://INFRA-2712 R2).
+// Or the process has reported work of its own running since the wake parked, or the store cannot
+// read its report (replacementHold): the replacement would end that work. Each writes its line —
+// the first two the line the lane has always written here, the third the hold's own
+// (holdReplacement) — and the next stale-plugin pass, the turn-end retry or the report that the
+// work has ended raises the replacement again. A claim that records no process is overturned by
+// its contract alone: the launch its wake holds lets no process go (replacementHold's first
+// step), as the retry of a launch whose write failed after its let-go does.
 //
 // Its one caller is runWake, ahead of the launch's own lifecycle recheck and the turn take-back
 // (StartsProcess), which is the only order in which the claim still holds what those two would
-// spend. A launch wake makes no such re-read, and until this gate none waited long enough to
-// need one: the check is what the deleted plugin round made at its own wake.
-func (m *Machine) refreshOverturned() bool {
-	return m.claim.PluginContract == m.deps.PluginContract || m.claim.State == StateWorking
+// spend, for the wakes that replace a process that can hold reported work: the lane's own
+// (WakePluginRefresh) and the two a stale re-registration parks (wake.readsHold). The wake an
+// initial registration parks reads none of it, since no report can exist at that process's
+// launch (staleRegistration).
+func (m *Machine) staleReplacementOverturned(ctx context.Context) bool {
+	if m.claim.PluginContract == m.deps.PluginContract || m.claim.State == StateWorking {
+		m.log.Info("supervise: the fact this claim's plugin refresh was raised for is gone; its relaunch is left to the next stale-plugin pass",
+			"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+		return true
+	}
+	hold, read := m.replacementHold(ctx)
+	if hold == HoldNone {
+		return false
+	}
+	m.holdReplacement(hold, read, "wake")
+	return true
 }
 
 // staleRegistration is what register and reregister run once they have recorded the plugin
@@ -491,7 +524,18 @@ func (m *Machine) refreshOverturned() bool {
 // The charged path beside it raises no stale-plugin intent at all, so its launch takes the kind
 // every launch takes (relaunchAfterFailure, launchAfter). Both let the stale process go as one
 // that ran an older plugin (endStalePlugin), which is what their launch records of what it ended.
-func (m *Machine) staleRegistration(ctx context.Context, got int) error {
+//
+// reregistration says which caller this is. A re-registration of the recorded session (reregister)
+// comes from a process that can hold acknowledged work: it reads the replacement hold before
+// anything is relaunched or charged (replacementHold). A hold accepts the registration — no
+// refusal, which the plugin would exit on, no relaunch and no charge — and writes its line once
+// (holdReplacement); a hold for a turn waits for that turn's end (holdStaleRelaunch). Where the
+// hold lets the replacement through, the wake its relaunch parks, uncharged or charged, reads the
+// hold again at its turn (wake.readsHold, staleReplacementOverturned). An initial registration
+// (register) keeps its decision as it was, wakes included: its launch wrote a new generation,
+// which cleared the activity report, and no secret existed before the registration answered one,
+// so no report can exist to hold it.
+func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration bool) error {
 	if got == m.deps.PluginContract {
 		return m.endCurrentPluginRound(ctx)
 	}
@@ -504,6 +548,14 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 		m.log.Error(NoPluginSourceMessage,
 			"incarnation", m.claim.Locator.Incarnation, "pluginContract", got, "daemonApiVersion", m.deps.PluginContract)
 		return nil
+	}
+	if reregistration {
+		if hold, read := m.replacementHold(ctx); hold != HoldNone {
+			m.holdReplacement(hold, read, "registration")
+			return nil
+		}
+		m.reregistering = true
+		defer func() { m.reregistering = false }()
 	}
 	if m.launchWaits() {
 		m.log.Info("supervise: a registration on another plugin contract reached a claim whose relaunch waits its turn; that turn replaces this process and nothing is relaunched or charged here",
@@ -584,3 +636,154 @@ func (m *Machine) staleRefusesClaim() bool {
 // process instead of relaunching it: staleRegistration here, refreshStalePlugins
 // (internal/daemon/daemon.go) at boot.
 const NoPluginSourceMessage = "supervise: the process speaks another plugin contract, and this daemon knows no plugin versions to relaunch it onto; set runtime.kubernetes.plugins"
+
+// RefreshHold is why an automatic stale-plugin replacement may not replace the claim's process
+// now (ReplacementHold), or HoldNone where it may. It is the replacement hold's own word, apart
+// from the session-name hold (Hold), and it is what the hold's line names (holdReplacement).
+type RefreshHold string
+
+const (
+	// HoldNone lets the replacement through.
+	HoldNone RefreshHold = ""
+	// HoldTurn is a claim in a turn: the replacement waits for that turn's end
+	// (holdStaleRelaunch).
+	HoldTurn RefreshHold = "turn"
+	// HoldBackground is a report, read at or after the claim's last turn began, that names
+	// background work of the process's own still running.
+	HoldBackground RefreshHold = "background"
+	// HoldUnreported is a process with no report of this launch, or none read since the claim's
+	// last turn began: no report is no proof that nothing runs.
+	HoldUnreported RefreshHold = "unreported"
+	// HoldReadFailed is a report the store could not read.
+	HoldReadFailed RefreshHold = "read-failed"
+)
+
+// ReplacementHold is the one rule that decides whether an automatic stale-plugin replacement may
+// replace the claim's process now, read over the claim c and the activity report of its launch as
+// the store holds it (report, reported) or the store's failure to read it (readErr). It reads, in
+// this order, and the first that matches decides: a claim that records no process is never held,
+// since no launch over it lets a process go; the project controller is never held, since it keeps
+// its immediate relaunch and its plugin reports no activity; a claim in a turn is held for that
+// turn; a read that failed holds; no report holds as unreported (the store answers a report of
+// another launch, or one with no time, as none); and a report is read against the claim's last
+// turn's start (claim.ReadSessionWork): one read before it holds as unreported, one that names
+// running work holds as background, and one that names none lets the replacement through.
+//
+// Its readers are the machine's decisions (replacementHold) and the daemon's stale-plugin pass,
+// which posts a claim this rule holds with no credit of the refresh gate (internal/daemon's
+// refreshStalePlugins).
+func ReplacementHold(c Claim, report ActivityReport, reported bool, readErr error) RefreshHold {
+	switch {
+	case c.Locator == nil:
+		return HoldNone
+	case claim.IsController(c.Role, c.Issue, c.Tree):
+		return HoldNone
+	case c.State == StateWorking:
+		return HoldTurn
+	case readErr != nil:
+		return HoldReadFailed
+	case !reported:
+		return HoldUnreported
+	}
+	switch claim.ReadSessionWork(report.At, c.LastTurnStart, report.Background) {
+	case claim.WorkRunning:
+		return HoldBackground
+	case claim.WorkSettled:
+		return HoldNone
+	default:
+		return HoldUnreported
+	}
+}
+
+// replacementRead is what replacementHold read of the claim's launch: the report the store held
+// (zero for none) and the read's error.
+type replacementRead struct {
+	report ActivityReport
+	err    error
+}
+
+// replacementHold is ReplacementHold over the machine's claim and the activity report the store
+// holds for the launch it records now (Deps.ClaimActivity), read under the bound the decision's
+// writes take (bounded), as launchActivity reads it, but keeping the error: a failed read holds.
+// The first two steps of the rule, a claim that records no process and the controller, read no
+// store, and a claim in a turn needs no read either. A machine that wires no reader reads no
+// report, which holds as unreported: a missing reader is no proof that replacement is safe.
+func (m *Machine) replacementHold(ctx context.Context) (RefreshHold, replacementRead) {
+	switch {
+	case m.claim.Locator == nil, claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree):
+		return HoldNone, replacementRead{}
+	case m.claim.State == StateWorking:
+		return HoldTurn, replacementRead{}
+	}
+	if m.deps.ClaimActivity == nil {
+		return ReplacementHold(m.claim, ActivityReport{}, false, nil), replacementRead{}
+	}
+	reading, cancel := m.bounded(ctx)
+	defer cancel()
+	report, reported, err := m.deps.ClaimActivity(reading, m.claim.Token, m.claim.Generation)
+	if !reported {
+		report = ActivityReport{}
+	}
+	return ReplacementHold(m.claim, report, reported, err), replacementRead{report: report, err: err}
+}
+
+// loggedHold is the hold a machine last named in its line (holdReplacement), and the launch it
+// named it for.
+type loggedHold struct {
+	hold       RefreshHold
+	generation uint64
+}
+
+// holdReplacement acts on a hold the rule found (replacementHold), for the pass or the request
+// named by trigger. A hold for a turn waits for that turn's end (holdStaleRelaunch). Every other
+// hold writes one Info line naming the hold, the launch, the report read (its time and its kinds),
+// the claim's last turn's start, the trigger and, for a read that failed, the error: once for
+// each change of hold or launch, not once for each sweep, since the sweep finds the same held
+// claim every minute (Machine.loggedHold). It parks no wake and writes nothing of the claim: the
+// claim stays stale, which is the refresh still owed.
+func (m *Machine) holdReplacement(hold RefreshHold, read replacementRead, trigger string) {
+	if hold == HoldTurn {
+		m.holdStaleRelaunch(trigger)
+		return
+	}
+	logged := loggedHold{hold: hold, generation: m.claim.Generation}
+	if m.loggedHold == logged {
+		return
+	}
+	m.loggedHold = logged
+	attrs := []any{"hold", string(hold), "generation", m.claim.Generation, "reportedAt", read.report.At,
+		"lastTurnStart", m.claim.LastTurnStart, "kinds", read.report.Kinds, "trigger", trigger}
+	if read.err != nil {
+		attrs = append(attrs, "error", read.err)
+	}
+	m.log.Info("supervise: the process speaks another plugin contract; its relaunch waits for the work its process reported", attrs...)
+}
+
+// recordActivity is the RequestActivity row: the activity report of a process whose plugin this
+// daemon does not speak, which internal/api hands the machine rather than the store, so that the
+// report is written in the order of the machine's own decisions and can raise the refresh it
+// lets through. It writes the four activity columns alone (Deps.PutClaimActivity, the store's
+// PutClaimActivity), onto the launch the request's secret authenticated; a report older than the
+// one held is dropped by the store and answered as recorded. A settled report of a stale claim in
+// a turn marks the refresh for that turn's end (holdStaleRelaunch), which decides it again at
+// once (afterTurn); a claim in no turn is posted its refresh by internal/api after this answers.
+// It relaunches nothing itself.
+func recordActivity(m *Machine, ctx context.Context, ev Event) error {
+	r := ev.(RequestActivity)
+	if m.deps.PutClaimActivity == nil {
+		return fmt.Errorf("supervise: the activity report of %s reached a machine that wires no store write for it", m.claim.Token)
+	}
+	writing, cancel := m.bounded(ctx)
+	defer cancel()
+	known, err := m.deps.PutClaimActivity(writing, m.claim.Token, r.Generation, r.Activity)
+	if err != nil {
+		return fmt.Errorf("supervise: write the activity report of %s at generation %d: %w", m.claim.Token, r.Generation, err)
+	}
+	if !known {
+		return fmt.Errorf("activity for %s at generation %d, which the store no longer holds: %w", m.claim.Token, r.Generation, claim.InvalidSecret)
+	}
+	if m.claim.State == StateWorking && !r.Activity.BackgroundWork.Running && m.staleRefusesClaim() {
+		m.holdStaleRelaunch("activity")
+	}
+	return nil
+}

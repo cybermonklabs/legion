@@ -269,9 +269,13 @@ type Timer struct {
 // every claim, so a relaunch the tree lifecycle or the store refuses — which leaves the claim
 // live, its contract unchanged, and nothing else re-tried — rides that same pass rather than a
 // timer of its own; without the sweep's re-post the claim would stay stale for the rest of the
-// daemon's life. Trigger says which pass posted it — "boot" or "sweep" — for the log line the
+// daemon's life. Trigger says which pass posted it — "boot" or "sweep", or "activity" for
+// internal/api's post after the settled report of a claim in no turn — for the log line the
 // relaunch writes; a claim still launching is left to its own registration, which decides the
-// comparison the moment it arrives.
+// comparison the moment it arrives. The machine decides each post by the replacement hold
+// (refreshPlugin, replacementHold): a process whose report names work of its own running, that
+// has not reported since its last turn began, or whose report the store cannot read is not
+// replaced, and the post that finds it so changes nothing but the hold's line.
 type StalePlugin struct {
 	Claim   claim.Token
 	Trigger string
@@ -631,6 +635,18 @@ type RequestReady struct {
 	Generation uint64
 	Session    string
 }
+
+// RequestActivity is the activity report of a claim's process whose plugin this daemon does not
+// speak, which internal/api hands the machine rather than the store (recordActivity): the launch
+// the request's secret authenticated, the session it named, and the report.
+type RequestActivity struct {
+	Claim      claim.Token
+	Generation uint64
+	Session    string
+	Activity   claim.SessionActivity
+}
+
+func (RequestActivity) isEvent() {}
 
 // RequestSuspend stops the claim's process and keeps its session. Reason is why, for the line the
 // suspension logs; By is who asks, which the suspended claim records (Claim.SuspendedBy) and every
@@ -1157,6 +1173,7 @@ const (
 	onSpawn         eventKind = "request_spawn"
 	onRegister      eventKind = "request_register"
 	onReady         eventKind = "request_ready"
+	onActivity      eventKind = "request_activity"
 	onSuspend       eventKind = "request_suspend"
 	onResume        eventKind = "request_resume"
 	onRuleResume    eventKind = "request_rule_resume"
@@ -1243,6 +1260,8 @@ func kindOf(ev Event) eventKind {
 		return onRegister
 	case RequestReady:
 		return onReady
+	case RequestActivity:
+		return onActivity
 	case RequestSuspend:
 		return onSuspend
 	case RequestResume:
@@ -1294,6 +1313,8 @@ func requestName(ev Event) (string, bool) {
 		return "register", true
 	case RequestReady:
 		return "ready", true
+	case RequestActivity:
+		return "activity", true
 	case RequestSuspend:
 		return "suspend", true
 	case RequestResume, RequestRuleResume:
@@ -1718,6 +1739,13 @@ func fillTable(t *builder) {
 	t.ignore(onReady, "the claim is suspended and its process stopped", StateSuspended)
 	t.ignore(onReady, failedClaim, StateFailed)
 	t.ignore(onReady, retiredClaim, StateRetired)
+
+	// The report of a process that holds a secret of this launch: one registered, ready, in a turn
+	// or idle. A claim in any other state records no process that could have been answered a
+	// secret of its launch, so the report is refused.
+	t.row(onActivity, "the process reported what it is doing", recordActivity, nil, StateRegistered, StateReady, StateWorking, StateIdle)
+	t.ignore(onActivity, "no process of this launch holds a secret to report with",
+		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateSuspended, StateFailed, StateRetired)
 
 	t.row(onSuspend, "suspend: stop the process, keep the session", suspend, []ClaimState{StateSuspended},
 		StateRegistered, StateReady, StateIdle)
@@ -3640,7 +3668,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	}
 	// A stale registration's process is let go by its relaunch, so it is never enrolled: the
 	// refusal returns before the enrollment a current registration gets.
-	if err := m.staleRegistration(ctx, r.PluginContract); err != nil {
+	if err := m.staleRegistration(ctx, r.PluginContract, false); err != nil {
 		return err
 	}
 	return m.ensureEnrolled(ctx)
@@ -3671,7 +3699,7 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	return m.staleRegistration(ctx, r.PluginContract)
+	return m.staleRegistration(ctx, r.PluginContract, true)
 }
 
 // ready is the agent saying it can be prompted. The time is kept on the claim (Claim.LastReady),

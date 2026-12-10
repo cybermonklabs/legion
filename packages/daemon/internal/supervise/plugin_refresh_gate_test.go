@@ -14,7 +14,7 @@ package supervise
 //
 // Beside the credit runs the re-read the admitted wake makes when its turn comes (R2): a refresh
 // can wait tens of minutes in a wave, and a claim that has registered on this daemon's contract
-// meanwhile, or started a turn, is relaunched by that wake not at all (refreshOverturned,
+// meanwhile, or started a turn, is relaunched by that wake not at all (staleReplacementOverturned,
 // runWake). Those two tests are here rather than in plugin_refresh_wake_test.go because what the
 // aborted wake owes is the credit, and the proof that it is given back is the same assertion.
 //
@@ -187,7 +187,7 @@ func TestARefreshAdmittedWhileIdleIsRelaunchedAtItsWakeAndGivesItsCreditBackTher
 // The wake is spent, the claim keeps the turn and the task that turn is working, the credit goes
 // back, and the next sweep admits the claim again once it is idle — which is the whole of what
 // the wait for a turn protects, carried into a wake that can be tens of minutes late
-// (refreshOverturned, runWake, dispatch://INFRA-2712 R2).
+// (staleReplacementOverturned, runWake, dispatch://INFRA-2712 R2).
 //
 // The negative control is the re-read taken out of runWake: the turn is then cut by a relaunch
 // raised while the claim was idle, and this test reads it at the state, at the starts and at the
@@ -782,7 +782,7 @@ func (h *harness) wantTakeBackRefused(gate *fakeAdmitter, kept runtime.Locator, 
 // before this daemon's contract moves, so the relaunch's own take-back finds it unconfirmed and
 // takes nothing (replaceNow, taskTheAgentTook); the turn that confirms it starts inside the
 // refresh's wait and ends before Oh My Pi says which turn its prompt's was, which leaves the
-// claim idle — a working one the wake's own re-read would overturn instead (refreshOverturned) —
+// claim idle — a working one the wake's own re-read would overturn instead (staleReplacementOverturned) —
 // with the task still in the worker's hands (turnEndsWithItsResultToCome). The wake's turn then
 // reaches the take-back the store refuses.
 func TestATakeBackTheStoreRefusesAtTheRefreshsTurnGivesTheCreditBack(t *testing.T) {

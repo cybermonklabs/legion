@@ -1663,7 +1663,7 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 			t.Fatal("setup: G9 let-out did not record a started process")
 		}
 		if lines := r.h.logs.lines("the fact this claim's plugin refresh was raised for is gone"); len(lines) != 0 {
-			t.Fatalf("G9 refreshOverturned fired on held lane try: logged %v, want none", lines)
+			t.Fatalf("G9 staleReplacementOverturned fired on held lane try: logged %v, want none", lines)
 		}
 		r.wantAllCreditsReturned("G9 after pauseHeldTry let-out started process")
 	})

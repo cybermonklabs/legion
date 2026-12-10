@@ -141,6 +141,7 @@ func samples(t *testing.T) map[string][]Event {
 		"RequestSpawn":         {RequestSpawn{}},
 		"RequestRegister":      {RequestRegister{}},
 		"RequestReady":         {RequestReady{}},
+		"RequestActivity":      {RequestActivity{}},
 		"RequestSuspend":       {RequestSuspend{}},
 		"RequestResume":        {RequestResume{}},
 		"RequestRuleResume":    {RequestRuleResume{}},
@@ -401,6 +402,8 @@ func fenced(ev Event, c Claim) Event {
 		return RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session, SessionFile: sessionFile}
 	case RequestReady:
 		return RequestReady{Claim: c.Token, Generation: c.Generation, Session: session}
+	case RequestActivity:
+		return RequestActivity{Claim: c.Token, Generation: c.Generation, Session: session}
 	case RequestSuspend:
 		return RequestSuspend{Claim: c.Token, By: SuspendedByOperator}
 	case RequestResume:
@@ -544,7 +547,7 @@ func TestAnEventForAnotherClaimIsAnError(t *testing.T) {
 // wantsRefusal is whether an ignored event is a request, which its caller is told was refused.
 func wantsRefusal(ev Event) bool {
 	switch ev.(type) {
-	case RequestSpawn, RequestRegister, RequestReady, RequestSuspend, RequestResume, RequestStop,
+	case RequestSpawn, RequestRegister, RequestReady, RequestActivity, RequestSuspend, RequestResume, RequestStop,
 		RequestRetry, RequestAskedRetry, RequestForgetSession, RequestDeliver, RequestExit, RequestCompact,
 		RequestSpawnRetire,
 		RequestTurnOutcome, PodUpdateSignalled:

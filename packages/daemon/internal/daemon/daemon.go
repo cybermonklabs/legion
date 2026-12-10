@@ -2828,6 +2828,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		WorkingCopy:               p.workingCopy,
 		TreeClosable:              p.treeClosable,
 		ClaimActivity:             st.ClaimActivity,
+		PutClaimActivity:          st.PutClaimActivity,
 		TaskConfirmed:             p.taskConfirmed,
 		SessionLost:               p.sessionLost,
 		SessionStoreFault:         p.sessionStoreFault,
@@ -3448,14 +3449,27 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // it holds none of what the gate counts, and it is the one session an operator's own reading of a
 // running wave relies on. It is posted mid-turn as well, since its turn is never waited out
 // (refreshPlugin).
+//
+// A claim whose process's report holds its refresh is posted with no credit too, as a claim in a
+// turn is (supervise.ReplacementHold, read over the published claim with the store row's report
+// merged in where the two are at the same launch, withRowActivity): a report that names work of
+// the process's own running, no report since its last turn began, or none at all. Its machine
+// reads the report again from the store and holds the refresh, so a credit taken for it would be
+// one of the K spent on a claim that raises nothing, while a settled claim behind it waits a
+// sweep. The pass reads the report for its pacing alone: the machine decides from its own read.
+//
+// A pass that posts at least one claim writes one line naming its trigger and how many claims it
+// posted, with a credit and with none: the operator's sign that the lane still has claims, held
+// ones among them, and a reader's sign that a sweep ran.
 func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger string) {
 	noInstall := func(c supervise.Claim) bool { return noPluginInstall(s.cfg, c) }
 	parked, refreshes := s.parkedWakes()
 	s.refreshGate.Correct(refreshes)
-	refused := 0
-	for _, c := range claims {
-		if m, supervised := s.supervisor.Machine(c.Token); supervised {
-			c = m.Published()
+	refused, posted, credited := 0, 0, 0
+	for _, row := range claims {
+		c := row
+		if m, supervised := s.supervisor.Machine(row.Token); supervised {
+			c = withRowActivity(m.Published(), row)
 		}
 		if !staleForTheLane(c, noInstall, s.reviewerPods.behind) {
 			continue
@@ -3470,11 +3484,16 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 		if parked[c.Token] {
 			continue
 		}
-		// The two posts that take no credit, each for the reason above it: the controller's
-		// claim, whose relaunch is outside the pacing the gate bounds, and a claim in a turn,
-		// whose relaunch takes no wake until that turn's end, where it asks the gate itself.
-		if claim.IsController(c.Role, c.Issue, c.Tree) || c.State == supervise.StateWorking {
-			s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger})
+		// The posts that take no credit, each for the reason above it: the controller's claim,
+		// whose relaunch is outside the pacing the gate bounds; a claim in a turn, whose relaunch
+		// takes no wake until that turn's end, where it asks the gate itself; and a claim whose
+		// process's report holds its refresh.
+		report := supervise.ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, Kinds: c.ActivityKinds}
+		if claim.IsController(c.Role, c.Issue, c.Tree) || c.State == supervise.StateWorking ||
+			supervise.ReplacementHold(c, report, !c.ActivityAt.IsZero(), nil) != supervise.HoldNone {
+			if s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger}) {
+				posted++
+			}
 			continue
 		}
 		credit := s.refreshGate.Admit()
@@ -3487,11 +3506,18 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 		}
 		if !s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger, Credit: credit}) {
 			credit.Release()
+			continue
 		}
+		posted++
+		credited++
 	}
 	if refused > 0 {
 		s.log.Info("supervise: the stale-plugin refresh gate is full; these claims are left to a later sweep",
 			"claims", refused, "trigger", trigger)
+	}
+	if posted > 0 {
+		s.log.Info("daemon: the stale-plugin pass posted its claims",
+			"trigger", trigger, "posted", posted, "credited", credited, "uncredited", posted-credited)
 	}
 }
 

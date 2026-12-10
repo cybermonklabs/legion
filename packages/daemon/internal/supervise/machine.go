@@ -1559,6 +1559,13 @@ type Deps struct {
 	// where it is read; nil reads no report, so every let-go of a process that ran a turn
 	// records that the daemon has none.
 	ClaimActivity func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
+	// PutClaimActivity writes the activity report of launch generation of the claim token (the
+	// store's PutClaimActivity: the four activity columns alone, onto that launch alone, a report
+	// older than the one held dropped), and answers whether the store holds the claim at that
+	// launch. It is what the machine writes the report of a process whose plugin this daemon does
+	// not speak through (RequestActivity, recordActivity), which internal/api hands the machine
+	// rather than the store. nil refuses every such report.
+	PutClaimActivity func(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error)
 	// PluginContract is the daemon's own plugin contract number (api.DaemonAPIVersion; supervise
 	// cannot import api), compared against each claim's recorded PluginContract to decide whether a
 	// registration or a restored claim is stale.
@@ -2238,6 +2245,16 @@ type Machine struct {
 	// a claim still stale (refreshStalePlugins in internal/daemon), so a restart that forgets this
 	// mark finds the same claim again, and letGo drops it with the process it was made for.
 	staleRelaunch *string
+	// loggedHold is the replacement hold the machine last named in its line, and the launch it
+	// named it for (holdReplacement), so the sweep that finds the same held claim every minute
+	// writes that line once for each change of hold or launch. It is memory only, and is cleared
+	// with the process it was read for (letGo, build): a restart names the hold again at its boot
+	// pass.
+	loggedHold loggedHold
+	// reregistering is whether the decision in hand is relaunching a stale re-registration's
+	// process (staleRegistration), so the wake that relaunch parks reads the replacement hold
+	// again at its turn (wake.readsHold, reserveWake, runWake). It lasts only for that call.
+	reregistering bool
 	// busyTurn is the claim recorded working after the agent says it is in a prompt, preparing
 	// or running a turn, without an agent_start (recordAgentTurn). The report can come from a
 	// busy response or the pre-adoption streaming check. It arms the sweep's question
@@ -2707,7 +2724,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
 	m.askFirst, m.unansweredAsks = false, 0
-	m.held, m.heldLaunch, m.staleRelaunch, m.busyTurn = nil, false, nil, false
+	m.held, m.heldLaunch, m.staleRelaunch, m.busyTurn, m.loggedHold = nil, false, nil, false, loggedHold{}
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
@@ -4126,6 +4143,14 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		return true, nil
 	case RequestReady:
 		return m.fenceRequest("ready", ev.Generation, ev.Session)
+	case RequestActivity:
+		// A report is fenced as the agent's ready is, by its launch and then its session, and a
+		// report that fails the fence is no report of this claim's agent (claim.InvalidSecret):
+		// its process holds no secret of the launch this claim records now.
+		if pass, err := m.fenceRequest("activity", ev.Generation, ev.Session); !pass {
+			return false, errors.Join(err, claim.InvalidSecret)
+		}
+		return true, nil
 	case RequestExit:
 		return m.fenceRequest("exit", ev.Generation, ev.Session)
 	case PodUpdateSignalled:
@@ -4760,11 +4785,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 // the launch was admitted on while the try is held (laneLaunchOwed), and a let-out whose
 // lifecycle recheck is refused arms its retry under the same kind (runWake, relaunchRefused). The
 // wake is never published (pacedWake hides a wake with pause or park set), and ran is true, so
-// the kind writes no wake line. It does reach runWake's refreshOverturned branch at a let-out,
-// which cannot fire there: that branch reads the claim's PluginContract against this daemon's or
-// its state against working, PluginContract is written only by a registration and a
+// the kind writes no wake line. It does reach runWake's staleReplacementOverturned branch at a
+// let-out, which cannot fire there: that branch reads the claim's PluginContract against this
+// daemon's or its state against working, PluginContract is written only by a registration and a
 // re-registration and letGo does not clear it, so the stale contract the launch was raised over
-// stands through the hold, and a held try's claim is launching.
+// stands through the hold, a held try's claim is launching, and the claim records no process, so
+// the replacement hold lets it through (replacementHold's first step).
 func (m *Machine) heldTryWake(l launchTry, token string) *wake {
 	held := &wake{kind: l.intent.waitsUnder(), state: m.claim.State, paid: true, ran: true, again: m.launchFromTop(l)}
 	held.run = func(ctx context.Context) error {
@@ -6355,7 +6381,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.unsaved = true
 	}
 	m.held, m.heldLaunch = nil, false
-	m.staleRelaunch = nil
+	m.staleRelaunch, m.loggedHold = nil, loggedHold{}
 	m.busyTurn = false
 	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
@@ -7437,6 +7463,8 @@ func claimOf(ev Event) claim.Token {
 	case RequestRegister:
 		return ev.Claim
 	case RequestReady:
+		return ev.Claim
+	case RequestActivity:
 		return ev.Claim
 	case RequestSuspend:
 		return ev.Claim
