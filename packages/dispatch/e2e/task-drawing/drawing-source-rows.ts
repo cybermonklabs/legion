@@ -23,9 +23,7 @@ import { COMMENT } from "./trees";
 /** The exact characters `root` holds, as written: a source fallback keeps every byte, so no
  *  whitespace is normalised away. */
 function heldSource(root: Locator, what: string): Promise<string> {
-  return settledValue(`the source ${what} holds`, () =>
-    root.evaluate((element) => element.textContent ?? "")
-  );
+  return settledValue(`the source ${what} holds`, async () => (await root.textContent()) ?? "");
 }
 
 /** Holds the worker's chunk until the pending preview's exact source has been read, then lets

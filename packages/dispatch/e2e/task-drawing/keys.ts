@@ -1,13 +1,15 @@
-/** The keyboard transitions of "Drawing transitions": where a row's caret starts, the real keys it
- *  presses, and the comparison it makes after every one of them between the head and pinned main.
+/** The caret placement of "Drawing transitions" and the comparison after each step: where a row's
+ *  caret starts, and what it compares between the head and pinned main after every step it takes.
  *
  *  The caret is placed in ProseMirror's own selection - fixture setup, as the plan allows - at an
  *  offset into the first paragraph of the first task of the document: 0 is immediately before
  *  the comment, 1 immediately after it. Every edit after that is a real key of the browser's
- *  keyboard. After each key both pages are read through their views (`settledEditor`), and the
- *  head's tree and selection must equal pinned main's, its fixture block ids kept and only the
- *  ids of blocks a key made renamed by order (`comparable`), while each `html` node is drawn as
- *  the predicate reads that very tree on the head and as written on pinned main. */
+ *  keyboard or a step of an input method (`Input.imeSetComposition` and `Input.insertText`,
+ *  `./pinned-transitions.ts`). After each step both pages are read through their views
+ *  (`settledEditor`), and the head's tree and selection must equal pinned main's, its fixture
+ *  block ids kept and only the ids of blocks a step made renamed by order (`comparable`), while
+ *  each `html` node is drawn as the predicate reads that very tree on the head and as written on
+ *  pinned main. */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 

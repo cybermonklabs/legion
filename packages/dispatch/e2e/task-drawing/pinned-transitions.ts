@@ -9,8 +9,8 @@
  *  so each page is read after it until its editor holds the step - composing, with the step's
  *  text in its document, or composing no more, with the committed text there - and the
  *  comparison then reads the step on both pages, never the state before it. The composed words
- *  are kana, a character no fixture holds, so a document holds a step's text only once the step
- *  is in it. */
+ *  are full-width and kana characters, which no fixture holds, so a document holds a step's text
+ *  only once the step is in it. */
 
 import { baseUrl, createProject } from "../api";
 import { documentEditor } from "../editor";
@@ -85,21 +85,25 @@ export interface Transition {
   readonly continuation?: { readonly name: string; readonly steps: readonly Step[] };
 }
 
-const keys = (...pressed: string[]): { readonly key: string }[] => pressed.map((key) => ({ key }));
+const presses = (...pressed: string[]): { readonly key: string }[] =>
+  pressed.map((key) => ({ key }));
 
-const WORD = keys("W", "O", "R", "D");
-const REMOVE_WORD = { name: "remove-added-text", steps: keys(...WORD.map(() => "Backspace")) };
+const WORD = presses("W", "O", "R", "D");
+const REMOVE_WORD = { name: "remove-added-text", steps: presses(...WORD.map(() => "Backspace")) };
 
 /** The keyboard rows: a word typed, Enter and Backspace, with the caret before and after the
  *  comment. */
 export const TRANSITIONS: readonly Transition[] = [
   { continuation: REMOVE_WORD, name: "typing-before", offset: 0, steps: WORD },
   { continuation: REMOVE_WORD, name: "typing-after", offset: 1, steps: WORD },
-  { name: "enter-before", offset: 0, steps: keys("Enter") },
-  { name: "enter-after", offset: 1, steps: keys("Enter") },
-  { name: "backspace-before", offset: 0, steps: keys("Backspace") },
-  { name: "backspace-after", offset: 1, steps: keys("Backspace") },
+  { name: "enter-before", offset: 0, steps: presses("Enter") },
+  { name: "enter-after", offset: 1, steps: presses("Enter") },
+  { name: "backspace-before", offset: 0, steps: presses("Backspace") },
+  { name: "backspace-after", offset: 1, steps: presses("Backspace") },
 ];
+
+/** The word a composition commits, in its converted form. */
+const COMMITTED = "ワード";
 
 /** A word composed as a kana input method composes one, each set replacing the last, and
  *  committed in its converted form. */
@@ -108,11 +112,11 @@ const COMPOSED: readonly Step[] = [
   { compose: "わ" },
   { compose: "わー" },
   { compose: "わーど" },
-  { commit: "ワード" },
+  { commit: COMMITTED },
 ];
 const REMOVE_COMPOSED = {
   name: "remove-composed-text",
-  steps: keys(...Array.from("ワード", () => "Backspace")),
+  steps: presses(...Array.from(COMMITTED, () => "Backspace")),
 };
 
 /** The input method rows: a word composed and committed, then Enter, or then Backspace until the
@@ -120,8 +124,8 @@ const REMOVE_COMPOSED = {
 export const COMPOSITIONS: readonly Transition[] = [
   { name: "compose-before", offset: 0, steps: COMPOSED },
   { name: "compose-after", offset: 1, steps: COMPOSED },
-  { name: "compose-enter-before", offset: 0, steps: [...COMPOSED, ...keys("Enter")] },
-  { name: "compose-enter-after", offset: 1, steps: [...COMPOSED, ...keys("Enter")] },
+  { name: "compose-enter-before", offset: 0, steps: [...COMPOSED, ...presses("Enter")] },
+  { name: "compose-enter-after", offset: 1, steps: [...COMPOSED, ...presses("Enter")] },
   { continuation: REMOVE_COMPOSED, name: "compose-backspace-before", offset: 0, steps: COMPOSED },
   { continuation: REMOVE_COMPOSED, name: "compose-backspace-after", offset: 1, steps: COMPOSED },
 ];
@@ -205,13 +209,13 @@ async function recordedStep(
     evidence.add({ step: reading });
     return reading;
   } catch (error) {
+    // A read that fails here, as on a page that is gone, is recorded rather than thrown, so the
+    // step's own error is the one the row fails with.
+    const read = (page: Page) =>
+      settledEditor(page, "document").catch((failure) => ({ unreadable: String(failure) }));
     evidence.add({
       failed: true,
-      step: {
-        head: await settledEditor(pair.head, "document"),
-        pinned: await settledEditor(pair.pinned, "document"),
-        step: name,
-      },
+      step: { head: await read(pair.head), pinned: await read(pair.pinned), step: name },
     });
     throw error;
   }
@@ -271,17 +275,10 @@ export async function runRemoteText(
       peers.push({ context, page });
     }
     for (const peer of peers) await placeCaretInTask(peer.page, 1);
-    const start = await compareStep("remote-text: start", pair.head, pair.pinned, pair.ids);
-    evidence.add({ step: start });
+    const start = await recordedStep(pair, evidence, "remote-text: start");
     for (const step of [...WORD, ...REMOVE_WORD.steps]) {
       for (const peer of peers) await peer.page.keyboard.press(step.key);
-      const reading = await compareStep(
-        `remote-text: peer key ${step.key}`,
-        pair.head,
-        pair.pinned,
-        pair.ids
-      );
-      evidence.add({ step: reading });
+      await recordedStep(pair, evidence, `remote-text: peer key ${step.key}`);
     }
     const end = await settledEditor(pair.head, "document");
     expect(comparable(end.doc, pair.ids), "remote-text: the tree is the original again").toEqual(

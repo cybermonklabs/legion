@@ -95,7 +95,8 @@ type PaintedRequest = { readonly read: "text" } | { readonly read: "editor"; rea
 /**
  * Runs in the page and answers what a person sees: the words `root` shows, or the kept editor's
  * state with whether each `html` node's element paints a glyph of its text. One function serves
- * both reads, so the words and the drawing are judged by one measure.
+ * both reads, so the words and the drawing are judged by one measure. An editor's read finds its
+ * editor on the page's window by `key` and leaves `root` unused.
  *
  * An element paints a glyph where a rect of its contents has an area above zero inside its own
  * clip: its padding box, where its display makes it a box and its overflow is not `visible`. An
@@ -110,8 +111,7 @@ type PaintedRequest = { readonly read: "text" } | { readonly read: "editor"; rea
  * so the page's own elements are never changed.
  */
 function paintedReading(root: Element, request: PaintedRequest): string | EditorState {
-  const paints = (element: Element): boolean => {
-    const look = getComputedStyle(element);
+  const paints = (element: Element, look: CSSStyleDeclaration): boolean => {
     if (look.visibility !== "visible") return false;
     const boxed = look.display !== "inline" && look.display !== "contents";
     const box = element.getBoundingClientRect();
@@ -154,7 +154,8 @@ function paintedReading(root: Element, request: PaintedRequest): string | Editor
       if (node.type.name !== "html") return true;
       const dom = view.nodeDOM(position);
       const element = dom instanceof Element ? dom : (dom?.parentElement ?? null);
-      const shown = element !== null && element.isConnected && paints(element);
+      const shown =
+        element !== null && element.isConnected && paints(element, getComputedStyle(element));
       html.push({ position, shown, value: String(node.attrs.value ?? "") });
       return false;
     });
@@ -167,13 +168,18 @@ function paintedReading(root: Element, request: PaintedRequest): string | Editor
 
   if (!(root instanceof HTMLElement)) throw new Error("the read's root is no HTML element");
   // An element whose visibility is not `visible` is left to `innerText`, which already leaves out
-  // its own text and keeps the text of a visible element inside it.
+  // its own text and keeps the text of a visible element inside it. So is an element that is not
+  // rendered, whose text `root.innerText` leaves out too: one with no rect whose display is not
+  // `contents` (a `contents` element has no box of its own, but its children are drawn).
   const unpainted: HTMLElement[] = [];
   for (const element of Array.from(root.querySelectorAll("*"))) {
     if (!(element instanceof HTMLElement)) continue;
     if (unpainted.some((outer) => outer.contains(element))) continue;
-    if (getComputedStyle(element).visibility !== "visible" || element.innerText === "") continue;
-    if (!paints(element)) unpainted.push(element);
+    const look = getComputedStyle(element);
+    if (look.visibility !== "visible") continue;
+    if (look.display !== "contents" && element.getClientRects().length === 0) continue;
+    if (element.innerText === "") continue;
+    if (!paints(element, look)) unpainted.push(element);
   }
   if (unpainted.length === 0) return root.innerText;
   // Each element's place in `root` as the child indexes that lead to it, read before the copy

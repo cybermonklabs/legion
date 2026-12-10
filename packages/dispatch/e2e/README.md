@@ -643,9 +643,9 @@ The helpers are `e2e/task-drawing/`:
 
 - `mounts.ts`, `surfaces.ts`, `trees.ts`, `rows.ts`: the mounts, the reads of a page, the JSON tree checks and the checks the two files share.
 
-- `builds.ts`, `keys.ts`: the pinned build and its reference answers, and the keyboard transitions.
+- `builds.ts`, `keys.ts`: the pinned build and its reference answers, and the caret placement and the comparison after each step.
 
-- `drawing-context.ts`, `drawing-source-rows.ts`, `drawing-excerpt-rows.ts`: the one-process rows' probed context, source-output reads and graph-excerpt reads.
+- `drawing-source-rows.ts`, `drawing-excerpt-rows.ts`: the one-process rows' source-output reads and graph-excerpt reads.
 
 - `pinned-builds.ts`, `pinned-rows.ts`, `pinned-transitions.ts`: the contexts and page reads of the pinned-build comparison, its shared row drivers, and its keyboard and input-method steps.
 

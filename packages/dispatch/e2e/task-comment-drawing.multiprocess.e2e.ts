@@ -16,10 +16,12 @@
  *   (`serveReference`). The head's rows read unmodified answers, and every head row's drawing
  *   functions are read for the trees they were handed (`paint-probes.ts`), which must be the
  *   answers' own.
- * - **Keys.** Each row of "Drawing transitions" starts the head and pinned main from the same task
- *   tree, the fixture's own Yjs update with its block ids, places the caret at its offset and
- *   presses the real keys, and after every key holds the head's tree and selection to pinned
- *   main's and each `html` node's drawing to the predicate read off the head's own tree.
+ * - **Transitions.** Each row of "Drawing transitions" starts the head and pinned main from the
+ *   same task tree, the fixture's own Yjs update with its block ids, places the caret at its offset
+ *   and takes its steps, real keys or input-method steps (`Input.imeSetComposition` and
+ *   `Input.insertText`, `./task-drawing/pinned-transitions.ts`), and after every step holds the
+ *   head's tree and selection to pinned main's and each `html` node's drawing to the predicate
+ *   read off the head's own tree.
  *
  * A body whose display read already drops comments draws the same on both builds; it is a
  * control, not a claimed failure of pinned main. The negative shapes of "Drawing predicate cases"

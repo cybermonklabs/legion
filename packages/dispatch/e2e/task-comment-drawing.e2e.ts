@@ -48,7 +48,6 @@ import { createIssue, createProject, patchIssue } from "./api";
 import { countParses, readParseCounts, rewrittenParseCallSites } from "./parse-counting";
 import { searchPath } from "./search";
 import { serveWithoutDisplayTrees } from "./strip-trees";
-import { probedContext } from "./task-drawing/drawing-context";
 import {
   excerptKeptRow,
   pickerBlockRow,
@@ -92,6 +91,7 @@ import {
   PROJECT,
   paintInputs,
   probeContext,
+  probedContext,
   REFERENCED_WORDS,
   searchHit,
   seedAsks,
@@ -114,7 +114,6 @@ import {
 } from "./task-drawing/surfaces";
 import {
   blockIdsOf,
-  COMMENT,
   comparableDifferences,
   htmlOccurrences,
   treeDifferences,
@@ -828,6 +827,8 @@ test("task drawing/pending-source: a preview whose parse is owed holds its exact
   await pendingSourceRow(browser, testInfo);
 });
 
+// SLOW(>=2s): one ask, and the Inbox loaded with the drawing engine's chunk refused and the tab's
+// recovery reloads spent, so the short row's drawing fails.
 test("task drawing/failed-source: a preview whose drawing module failed to load holds its exact source with the comment", async ({
   browser,
 }, testInfo) => {

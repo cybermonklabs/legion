@@ -14,16 +14,16 @@ import {
   type Page,
   type TestInfo,
 } from "../test";
-import { buildContext, expectPageBuild, ordinalAtom } from "./builds";
+import {
+  buildContext,
+  expectPageBuild,
+  formAtom,
+  ordinalAtom,
+  type ReferenceTarget,
+} from "./builds";
 import { type DrawingFixture, originCase } from "./fixtures";
 import { openSearch, searchOption } from "./mounts";
-import {
-  closeBuilds,
-  expectPinnedShowsComment,
-  openBuilds,
-  pageAt,
-  questionReferences,
-} from "./pinned-builds";
+import { closeBuilds, expectPinnedShowsComment, openBuilds, pageAt } from "./pinned-builds";
 import {
   answerTrees,
   type Carried,
@@ -121,6 +121,13 @@ export async function editorRow(
     await pinned.close();
   }
   await evidence.attach();
+}
+
+/** A reference target for each form ask's question tree. */
+function questionReferences(asks: readonly SeededAsk[]): ReferenceTarget[] {
+  return asks
+    .filter(({ fixture }) => isForm(fixture))
+    .map(({ id }) => ({ atom: formAtom, field: "question_tree", id, url: /^\/api\/v1\// }));
 }
 
 /** The ask rows: each ask drawn by `read` on the head (with its inputs checked), on pinned main

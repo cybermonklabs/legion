@@ -14,7 +14,7 @@ import {
   serveReference,
 } from "./builds";
 import type { DrawingFixture } from "./fixtures";
-import { isForm, probeContext, type SeededAsk } from "./rows";
+import { probeContext } from "./rows";
 import { formOf, markerAbsence, type WatchedAnswers, watchAnswers } from "./surfaces";
 import { htmlOccurrences } from "./trees";
 
@@ -83,13 +83,6 @@ export function expectPinnedShowsComment(
     `${what}: pinned main draws the comment of the original tree`
   ).toBeGreaterThan(0);
   return failures;
-}
-
-/** A reference target for each form ask's question tree. */
-export function questionReferences(asks: readonly SeededAsk[]): ReferenceTarget[] {
-  return asks
-    .filter(({ fixture }) => isForm(fixture))
-    .map(({ id }) => ({ atom: formAtom, field: "question_tree", id, url: /^\/api\/v1\// }));
 }
 
 /** The reference a graph excerpt's drawing on the head is held to: B's answer of each graph read,

@@ -146,7 +146,7 @@
    white-space: break-spaces;
    -webkit-font-variant-ligatures: none;
    font-variant-ligatures: none;
-@@ -103,6 +225,19 @@
+@@ -103,6 +225,21 @@
    margin-top: 0.5em;
  }
  
@@ -154,6 +154,8 @@
 + * The task form's comment, `<!-- -->` alone in a task's first paragraph
 + * (./task-form-comment-plugin.ts): its box stays in the line as a caret target on each side,
 + * with its text clipped away, and its node and value stay in the document and in its element.
++ * A box in the layout stays in the accessibility tree, so the plugin also sets
++ * `aria-hidden="true"` on the element.
 + */
 +.dispatch-task-form-comment {
 +  display: inline-block;
@@ -166,7 +168,7 @@
  span[data-proof="suggestion"][data-kind="insert"] {
    background-color: rgba(34, 197, 94, 0.25);
    border-bottom: 2px solid #22c55e;
-@@ -645,6 +780,9 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -645,6 +782,9 @@ span[data-proof="suggestion"][data-kind="replace"] {
    padding: 0;
    color: inherit;
  }
@@ -176,7 +178,7 @@
  .proof-code-block {
    margin-bottom: 1em;
  }
-@@ -671,12 +809,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -671,12 +811,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    overflow-x: auto;
    padding: 24px;
  }
@@ -189,7 +191,7 @@
  .proof-mermaid-status {
    padding: 14px 16px 0;
    color: #b91c1c;
-@@ -718,9 +850,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -718,9 +852,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    .proof-mermaid-preview {
      padding: 16px;
    }
@@ -199,7 +201,7 @@
  }
  .milkdown blockquote {
    border-left: 4px solid var(--blockquote-border);
-@@ -816,68 +945,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -816,68 +947,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    margin: 2em 0;
  }
  
@@ -268,7 +270,7 @@
  /*
   * @sjawhar/proof-editor additions.
   * Comment/Suggest/Ask selection bar (see ../dispatch-action-bar.ts), the
-@@ -948,3 +1015,48 @@ span[data-dispatch="ask"] {
+@@ -948,3 +1017,48 @@ span[data-dispatch="ask"] {
    animation: dispatch-mark-pulse 1.2s ease-out;
    border-radius: 2px;
  }

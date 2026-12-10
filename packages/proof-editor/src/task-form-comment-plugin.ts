@@ -8,11 +8,13 @@
  * value. The class's rule in `./lib.css` keeps the element in the line as a box of zero width
  * whose text is clipped away, rather than taking it out of the layout: the browser then keeps a
  * caret place on each side of the comment, as it does beside a comment it draws, so typed and
- * composed text, Enter, Backspace and the selection land where they land at a drawn comment. The
- * plugin writes no transaction and handles no input. The set is built again from each new
- * document, because whether a paragraph holds the comment alone can change without the comment's
- * own position moving: words typed before or after it, or a task turned into a plain item. A
- * transaction that changes no document keeps the set it has.
+ * composed text, Enter, Backspace and the selection land where they land at a drawn comment. A
+ * box that stays in the layout stays in the accessibility tree too, so the element also takes
+ * `aria-hidden="true"`, and assistive technology reads no `<!-- -->` either. The plugin writes no
+ * transaction and handles no input. The set is built again from each new document, because
+ * whether a paragraph holds the comment alone can change without the comment's own position
+ * moving: words typed before or after it, or a task turned into a plain item. A transaction that
+ * changes no document keeps the set it has.
  */
 
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
@@ -38,6 +40,7 @@ function hiddenComments(doc: ProseMirrorNode): DecorationSet {
       // The paragraph's one child, the comment, starts right inside the paragraph.
       hidden.push(
         Decoration.node(position + 1, position + 1 + node.child(0).nodeSize, {
+          "aria-hidden": "true",
           class: TASK_FORM_COMMENT_CLASS,
         })
       );

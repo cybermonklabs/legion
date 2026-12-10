@@ -4,7 +4,6 @@
  *  attaches the reads in the row's evidence. */
 
 import { type Browser, expect, type TestInfo } from "../test";
-import { probedContext } from "./drawing-context";
 import { seedKeptExcerpts, seedReferencedExcerpts } from "./excerpt-seeds";
 import {
   answerHead,
@@ -31,6 +30,7 @@ import {
   commentsShown,
   exactComments,
   FIXTURE_WORDS,
+  probedContext,
   REFERENCED_WORDS,
   searchHit,
 } from "./rows";

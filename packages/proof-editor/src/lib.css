@@ -229,6 +229,8 @@
  * The task form's comment, `<!-- -->` alone in a task's first paragraph
  * (./task-form-comment-plugin.ts): its box stays in the line as a caret target on each side,
  * with its text clipped away, and its node and value stay in the document and in its element.
+ * A box in the layout stays in the accessibility tree, so the plugin also sets
+ * `aria-hidden="true"` on the element.
  */
 .dispatch-task-form-comment {
   display: inline-block;

@@ -19,7 +19,8 @@ import {
 } from "../api";
 import { webDistOf } from "../harness-processes";
 import { settledValue } from "../settled";
-import { type BrowserContext, expect, type Locator, type Page } from "../test";
+import { type Browser, type BrowserContext, expect, type Locator, type Page } from "../test";
+import { asUser } from "../users";
 import {
   askSource,
   type DrawingFixture,
@@ -97,6 +98,17 @@ export async function probeContext(
   words: readonly string[]
 ): Promise<void> {
   await probePaintInputs(context, webDistOf("a"), words);
+}
+
+/** A context signed in as alice whose pages report each tree the probed functions are handed,
+ *  keeping those that hold one of `words`. */
+export async function probedContext(
+  browser: Browser,
+  words: readonly string[]
+): Promise<BrowserContext> {
+  const context = await asUser(browser, "alice");
+  await probeContext(context, words);
+  return context;
 }
 
 /** Every tree the probed functions of `page` were handed, read once two reads agree; a chunk the
