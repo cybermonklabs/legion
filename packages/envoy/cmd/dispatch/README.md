@@ -5030,8 +5030,9 @@ Migration `20261209213309_ci_head_checks` creates four tables for Dispatch's cop
 
 - `ci_head_statuses`, keyed by repository, head SHA and context, stores the status's state, target URL, description, GitHub creation time and status id, creator login and id, and revision.
 
-- `ci_parity_mismatches`, keyed by issue, check block, repository, head SHA and field, stores both values, first and last seen times and a count.
+- `ci_parity_mismatches`, keyed by issue, check block, repository, head SHA and field, stores both values, first and last seen times, a count, and `count_at_change`, the count at which the row took its present values.
   Repeated reads update that row rather than adding another one; a missing-head or incomplete comparison records its outcome as the field.
+  A write whose values differ from the row it updates sets `count_at_change` to its new count, and a line `ci_parity_mismatch` is logged for each row whose count equals it, so two reads that record one unchanged difference at once log no line.
 
 Both evidence tables reference `ci_heads` with `on delete cascade`, so deleting a head removes its check and status rows in the same transaction.
 The backfill's pending-head listing uses `ci_heads_unheld`, and retention's age filter uses `ci_heads_revision_at`.

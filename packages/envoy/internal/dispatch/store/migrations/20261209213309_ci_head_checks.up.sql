@@ -27,8 +27,10 @@
 --                         GitHub names no id of is null.
 --   ci_parity_mismatches  one row for each key of a difference (issue, check block, head, field),
 --                         whatever the number of reads that found it: the two values the last
---                         read found, when the key was first and last seen, and how many reads
---                         recorded it.
+--                         read found, when the key was first and last seen, how many reads
+--                         recorded it, and count_at_change, the count at which the row took its
+--                         present values (1 for its insert), which tells the record of a key whose
+--                         values are new or changed from one that only counts it again.
 --
 -- The indexes serve the backfill's listing of the enrolled heads that hold no revision
 -- (ci_heads_unheld, partial on those heads, in the listing's order: the time each became due, then
@@ -117,5 +119,6 @@ create table ci_parity_mismatches (
     first_seen timestamptz not null,
     last_seen timestamptz not null,
     count bigint not null default 1,
+    count_at_change bigint not null default 1,
     primary key (issue_key, check_block_id, repo, head_sha, field)
 );

@@ -185,33 +185,35 @@ func compareCIHeads(a, b CIHead) int {
 }
 
 // recordCIParityStatement upserts each row of $1..$7 into ci_parity_mismatches at $8, in the
-// order of the arrays: a new key with count 1 and first and last seen at $8, a key already there
-// with its two values, last seen at $8 and count + 1. It answers the ordinal of each row whose key
-// was new, or whose values differ from what the statement's snapshot held (prior), or whose count
-// is not that snapshot's count + 1: another writer wrote the key between the snapshot and the
-// upsert, which waited for it, so the values this write replaced are not known and the row is
-// answered. PostgreSQL before 18 cannot return a replaced row's values from the upsert itself.
+// order of the arrays: a new key with count 1, count_at_change 1, and first and last seen at $8; a
+// key already there with its two values, last seen at $8, count + 1, and count_at_change set to
+// that new count where the values differ from the row's, else kept. It answers the ordinal of each
+// row whose new count equals its count_at_change: a key that was new, or whose values changed. The
+// update compares the row it locked, the newest committed version, not the statement's snapshot,
+// so of two writers of one key at once the second, which waits for the first's commit, compares
+// its values with the first's. The count of the change is a column because the upsert can answer
+// the values it replaced (RETURNING old) only from PostgreSQL 18.
 const recordCIParityStatement = `
 	with given as (
 		select * from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
 			with ordinality as g(issue_key, check_block_id, repo, head_sha, field, copy_value, github_value, n)
-	), prior as (
-		select m.issue_key, m.check_block_id, m.repo, m.head_sha, m.field, m.copy_value, m.github_value, m.count
-		from ci_parity_mismatches m join given g using (issue_key, check_block_id, repo, head_sha, field)
 	), written as (
 		insert into ci_parity_mismatches as m
-			(issue_key, check_block_id, repo, head_sha, field, copy_value, github_value, first_seen, last_seen, count)
-		select issue_key, check_block_id, repo, head_sha, field, copy_value, github_value, $8::timestamptz, $8::timestamptz, 1
+			(issue_key, check_block_id, repo, head_sha, field, copy_value, github_value, first_seen, last_seen, count, count_at_change)
+		select issue_key, check_block_id, repo, head_sha, field, copy_value, github_value, $8::timestamptz, $8::timestamptz, 1, 1
 		from given order by n
 		on conflict (issue_key, check_block_id, repo, head_sha, field) do update set
 			copy_value = excluded.copy_value, github_value = excluded.github_value,
-			last_seen = excluded.last_seen, count = m.count + 1
-		returning m.issue_key, m.check_block_id, m.repo, m.head_sha, m.field, m.copy_value, m.github_value, m.count
+			last_seen = excluded.last_seen, count = m.count + 1,
+			count_at_change = case
+				when (m.copy_value, m.github_value) is distinct from (excluded.copy_value, excluded.github_value) then m.count + 1
+				else m.count_at_change
+			end
+		returning m.issue_key, m.check_block_id, m.repo, m.head_sha, m.field, m.count, m.count_at_change
 	)
 	select g.n from written w
 	join given g using (issue_key, check_block_id, repo, head_sha, field)
-	left join prior p using (issue_key, check_block_id, repo, head_sha, field)
-	where p.count is null or w.count <> p.count + 1 or w.copy_value <> p.copy_value or w.github_value <> p.github_value
+	where w.count = w.count_at_change
 	order by g.n`
 
 // enrollCIHeadsStatement makes the row of each head of $1 and $2 that the copy has none of,
@@ -222,17 +224,25 @@ const enrollCIHeadsStatement = `
 	order by n
 	on conflict (repo, head_sha) do nothing`
 
-// RecordCIParity records what one results read found at now, in one transaction on pool of at
-// most two statements: each of rows in ci_parity_mismatches (recordCIParityStatement), and each of
+// batchSender is what RecordCIParity sends its batch on: the pool, or a transaction of the
+// caller's.
+type batchSender interface {
+	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+}
+
+// RecordCIParity records what one results read found at now, in one transaction on db of at most
+// two statements: each of rows in ci_parity_mismatches (recordCIParityStatement), and each of
 // enroll, the heads the copy holds no revision of, in ci_heads (enrollCIHeadsStatement), each
-// statement skipped where its list is empty. It answers the rows whose key was new or whose
-// values changed, in the order of their keys, so the caller logs one line for each. A key given
-// twice is written once, with its last values, and a head given twice is enrolled once. Each
-// statement writes its rows in the order of their keys, so two reads that record the same keys at
-// once wait for each other in one order and never deadlock. Of two reads that record one key at
-// once, the second answers it too where it cannot read the values the first wrote: a line twice,
-// never a line lost. Its input is the rows and heads of one read.
-func RecordCIParity(ctx context.Context, pool *store.Pool, rows []CIParityRow, enroll []CIHead, now time.Time) ([]CIParityRow, error) {
+// statement skipped where its list is empty. db is the pool, on which the two run as one implicit
+// transaction, or the caller's transaction, which they join and leave open. It answers the rows
+// whose key was new, or whose values differ from those the key's row held when this write took
+// its lock, in the order of their keys, so the caller logs one line for each: of two reads that
+// record one key's same values at once, the one that waited for the other's commit does not
+// answer the key. A key given twice is written once, with its last values, and a head given
+// twice is enrolled once. Each statement writes its rows in the order of their keys, so two reads
+// that record the same keys at once wait for each other in one order and never deadlock. Its
+// input is the rows and heads of one read.
+func RecordCIParity(ctx context.Context, db batchSender, rows []CIParityRow, enroll []CIHead, now time.Time) ([]CIParityRow, error) {
 	rows = slices.Clone(rows)
 	slices.SortStableFunc(rows, compareCIParityKeys)
 	rows = lastOfEachKey(rows)
@@ -273,8 +283,8 @@ func RecordCIParity(ctx context.Context, pool *store.Pool, rows []CIParityRow, e
 		store.QueueExec(batch, "enroll the heads", enrollCIHeadsStatement, repos, shas, now)
 	}
 	// A batch sent on the pool runs as one implicit transaction: pgx sends one Sync after its
-	// statements, and neither of them ends a transaction.
-	if err := pool.SendBatch(ctx, batch).Close(); err != nil {
+	// statements, and neither of them ends a transaction. Sent on a transaction, it runs in it.
+	if err := db.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("record a results read's CI parity, %d mismatches and %d heads: %w", len(rows), len(enroll), err)
 	}
 	return answered, nil

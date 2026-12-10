@@ -961,6 +961,11 @@ func TestEachComparisonIsCountedByOutcome(t *testing.T) {
 // TestANewOrChangedMismatchLogsOneLine: R7. The copy holds the run with a blank App slug, one field
 // that differs. Two reads of that unchanged mismatch log one line ci_parity_mismatch between them,
 // the first; a changed value - the copy's slug another App's - logs a second, naming the new value.
+// Then two records of one difference with the same values run at once (delivery.RecordCIParity),
+// a row for a key no read has recorded and one for a key a read recorded with those values: the
+// first holds its write in an open transaction, the second waits on the first's row, and once the
+// first commits the second answers no row, for which its caller logs no line. The first answers
+// the new key alone, and the key's count holds every record of it.
 func TestANewOrChangedMismatchLogsOneLine(t *testing.T) {
 	t.Parallel()
 	rig := newCIParityRig(t)
@@ -986,6 +991,79 @@ func TestANewOrChangedMismatchLogsOneLine(t *testing.T) {
 	if len(lines) != 2 || lines[1]["field"].String() != "result.actor_id" || lines[1]["copy"].String() != "another-app" ||
 		lines[1]["github"].String() != "github-actions" {
 		t.Fatalf("after the mismatch changed the comparison logged %v, want a second line naming the copy's new value another-app", lines)
+	}
+
+	for _, row := range []struct {
+		name string
+		// recorded is whether a read recorded the difference, with the same values, before the two.
+		recorded bool
+		// firstAnswers is whether the first of the two answers the difference, and count the
+		// key's count once both have recorded it.
+		firstAnswers bool
+		count        int64
+	}{
+		{name: "two records of a new key at once", recorded: false, firstAnswers: true, count: 2},
+		{name: "two records of an unchanged key at once", recorded: true, firstAnswers: false, count: 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			now := time.Now()
+			key := rig.issue(t, row.name)
+			difference := []delivery.CIParityRow{{IssueKey: key, CheckBlockID: "c1", Head: ciParityHead(sha),
+				Field: "result.actor_id", CopyValue: "", GitHubValue: "github-actions"}}
+			if row.recorded {
+				if _, err := delivery.RecordCIParity(ctx, rig.database.Pool, difference, nil, now); err != nil {
+					t.Fatalf("record the difference before the two: %v", err)
+				}
+			}
+			// The second's pool is opened before the first's transaction begins, so its close, which
+			// waits for the second's connection, runs after that transaction's rollback lets the
+			// second go.
+			secondStore, secondPID := oneConnectionStore(t, rig.served.deps)
+			first, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the first record's transaction: %v", err)
+			}
+			t.Cleanup(func() { _ = first.Rollback(context.Background()) })
+			firstAnswered, err := delivery.RecordCIParity(ctx, first, difference, nil, now)
+			if err != nil {
+				t.Fatalf("the first record, in its open transaction: %v", err)
+			}
+
+			type recorded struct {
+				answered []delivery.CIParityRow
+				err      error
+			}
+			second := make(chan recorded, 1)
+			go func() {
+				answered, err := delivery.RecordCIParity(ctx, secondStore.Pool, difference, nil, now)
+				second <- recorded{answered, err}
+			}()
+			if early, answered := storetest.WaitForQueuedBehind(t, first, secondPID, second); answered {
+				t.Fatalf("the second record answered %v (error %v) before it waited on the first's row", early.answered, early.err)
+			}
+			if err := first.Commit(ctx); err != nil {
+				t.Fatalf("commit the first record: %v", err)
+			}
+			got := testwait.Receive(t, "the second record's answer, once the first committed", second)
+			if got.err != nil {
+				t.Fatalf("the second record, after it waited on the first's row: %v", got.err)
+			}
+
+			var want []delivery.CIParityRow
+			if row.firstAnswers {
+				want = difference
+			}
+			if !slices.Equal(firstAnswered, want) {
+				t.Errorf("the first record answered %v, want %v", firstAnswered, want)
+			}
+			if len(got.answered) != 0 {
+				t.Errorf("the second record answered %v after it waited on the first's row of the same values, want none", got.answered)
+			}
+			if rows := rig.mismatches(t, key); len(rows) != 1 || rows[0].count != row.count {
+				t.Errorf("the difference's rows are %+v, want one, counted %d times", rows, row.count)
+			}
+		})
 	}
 }
 
