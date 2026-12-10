@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -69,8 +70,9 @@ const ciResultActorKind = "github_app"
 const ciResultIDPrefix = "ci-run:"
 
 // ciObservedOutputRunes is how much of the run's output title and summary, taken together, a
-// derived result's observed text carries.
-const ciObservedOutputRunes = 2000
+// derived result's observed text carries: the bound of the CI evidence contract's record
+// (cievidence.OutputRunes), so the record holds what the results read shows.
+const ciObservedOutputRunes = cievidence.OutputRunes
 
 // ciUnreadDetailRunes is how long the detail of a check whose runs GitHub could not be read for
 // is, at most: the bound ciObservedOutputRunes puts on a run's output.

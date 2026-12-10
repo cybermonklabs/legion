@@ -11,8 +11,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/measures",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/githubapp",
     ],
 )
 
