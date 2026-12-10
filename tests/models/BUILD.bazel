@@ -9,6 +9,13 @@ exports_files(
     ],
 )
 
+# The repository spec-tree check reads model selectors from this manifest without running models.
+# keep
+exports_files(
+    ["manifest.json"],
+    visibility = ["//packages/envoy/cmd/spec-check:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
