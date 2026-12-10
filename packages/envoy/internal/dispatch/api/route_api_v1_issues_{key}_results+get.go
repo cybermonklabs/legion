@@ -58,7 +58,7 @@ var _ = declareRoute(routeDecl{
 		"case is a GitHub conclusion (including success, failure, timed_out, action_required, startup_failure, stale, neutral, skipped and cancelled) or not_completed, absent, no_head, not_derived_at, read_failed or github_unreadable. " +
 		"absent means the head has no run of that name. read_failed means that Dispatch could not order the merges, in the check's ci_repo where it carries one, and read no head. Both read_failed and github_unreadable have state unread. " +
 		"no_head means Dispatch holds no open or merged pull request head of the issue, or none in the check's ci_repo where it carries one; ci then names no commit, and names that ci_repo as repo where the check carries one. " +
-		"detail names the case and includes GitHub's answer if GitHub could not be read. line is the pull-request body line for the check. " +
+		"detail names the case and includes GitHub's answer if GitHub could not be read. line is the pull-request body line for the check, with one … in place of each run of consecutive dropped words. " +
 		"commit and repo identify the head, and result names the derived result for a pass or fail. " +
 		"A derived result is stored nowhere. It carries id ci-run:<check run id>, role ci, actor {kind: github_app, id: the App slug}, session \"\", verdict pass or fail, " +
 		"commit_sha of the head, created_at of the run's completion, the check's check_sha256, and no event_seq. Its observed text gives the conclusion, output title and summary (limited to 2,000 runes), and URL, one per line. " +

@@ -745,8 +745,12 @@ func ciRunOfLine(name string, words lineWords) string {
 // ciVerdictLine is the pull-request body line of a derived result: the recorded line's grammar,
 // with the run that proved it (ciRunOfLine), where a recorded line names its recorder, and the
 // check's own words where a recorded line carries the role's reading, since no role read anything.
-// The words are kept by words and cut as checkResultLine keeps and cuts a reading; a check of whose
-// words nothing is left after the cut ends the line at the run, as a check with no words does.
+// The words go through the same keepThrough and cut path as checkResultLine's reading: each run
+// of consecutive dropped words leaves one `…` in its place. They are check.Text, from which
+// blockWords already left out every word that writes a URL with a scheme, so such a URL leaves no
+// mark here, while a dispatch:// address, which blockWords keeps, does. A check of whose words
+// only marks or nothing remain after the cut ends the line at the run, as a check with no words
+// does.
 func ciVerdictLine(check model.CheckBlock, name, verdict, sha string, words lineWords) string {
 	line := fmt.Sprintf("- Check %s (%s): %s at %s, from %s.", check.BlockID, check.When, verdict, sha, ciRunOfLine(name, words))
 	tail := words.cut(words.keepThrough(check.Text, checkResultReadingRunes))

@@ -39,10 +39,11 @@ import { focusedNodeOf, IssueTree, landOnRow, useReleaseFocus } from "../IssueTr
 import { heldBy, type NodeChip, type TreeNode } from "../issue-tree";
 import { useRowOnScreen } from "../NodeRow";
 import { lineOrKindWord, useNodeLine } from "../node-line";
-import type { FailedRead, OutlineReads } from "../outline-reads";
+import type { OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
+import type { FailedRead } from "../tree-read-state";
 import { moveToRow, treeEnterKey } from "../useTreeKeymap";
 import {
   needsChip,
@@ -63,7 +64,7 @@ export type PlanRead = "plan" | "statements";
 /** A read that failed before it first answered, with the press that asks that read alone again:
  *  whether it runs again (`retrying`), and which failure it is (`failure`), as the slot reads
  *  them (`slots/view-plan.tsx`). Those three mean what they mean on the outline's line
- *  (`outline-reads.ts`'s `FailedRead`); `read` says which of the view's two reads failed. */
+ *  (`tree-read-state.ts`'s `FailedRead`); `read` says which of the view's two reads failed. */
 export type PlanFailedRead = Pick<FailedRead, "failure" | "retry" | "retrying"> & {
   readonly read: PlanRead;
 };
@@ -372,7 +373,7 @@ export function PlanFilterBody({
 
 /** What the body says of each read that failed before it first answered: the outline's own
  *  words for that read, since the outline reads the same blocks and draws the same failure on
- *  load (`outline-reads.ts`), the plan for the plan document's blocks, which hold its tasks, and
+ *  load (`useIssueTree.ts`), the plan for the plan document's blocks, which hold its tasks, and
  *  the spec for the spec's blocks, which hold the statements. */
 const UNREADABLE_LINES: Readonly<Record<PlanRead, string>> = {
   plan: STATE_LINES.plan_unreadable,
