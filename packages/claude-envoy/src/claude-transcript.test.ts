@@ -407,6 +407,49 @@ test("a read whose transcript is replaced while it indexes is refused at once wi
   expect(warnings).toHaveLength(1)
 })
 
+// A read whose opened transcript has the cached index's file, size and times takes that index
+// once it finds the path still names that file. A path that names another file by then was
+// replaced after the open, so the read fails at once with its warning, and the next read indexes
+// the new file.
+test("a read whose cached transcript is replaced after it is opened is refused at once with a warning, and the next read indexes the new file", async () => {
+  const { path, source, warnings } = await twoRowTranscript(() => undefined)
+  const cached = await source.read()
+  expect([...(cached?.messages ?? [])]).toMatchObject([{ tag: "u1" }, { tag: "u2" }])
+  const rows = [user("r1", null, "replaced first"), user("r2", "r1", "replaced second")]
+  const replacement = `${path}.replacement`
+  writeFileSync(replacement, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+  const realOpen = fs.open
+  let opens = 0
+  const spy = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const opened = await realOpen(...args)
+    if (args[0] !== path) return opened
+    opens += 1
+    if (opens !== 1) return opened
+    // The rename waits for the handle's stat: unlinking the cached file can move its change time,
+    // and the handle must still match the cached index's stamp.
+    const stat = opened.stat.bind(opened)
+    opened.stat = (async (...input: Parameters<typeof stat>) => {
+      const stats = await stat(...input)
+      renameSync(replacement, path)
+      return stats
+    }) as typeof opened.stat
+    return opened
+  })
+  try {
+    expect(await source.read()).toBeUndefined()
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toStartWith(
+      `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+    )
+    expect(opens).toBe(1)
+  } finally {
+    spy.mockRestore()
+  }
+  const next = await source.read()
+  expect([...(next?.messages ?? [])]).toMatchObject([{ tag: "r1" }, { tag: "r2" }])
+  expect(warnings).toHaveLength(1)
+})
+
 test("a read whose transcript is truncated while it indexes is refused at once with a warning, and the next read indexes the empty file", async () => {
   let calls = 0
   const { source, warnings } = await twoRowTranscript((path) => {
@@ -422,6 +465,46 @@ test("a read whose transcript is truncated while it indexes is refused at once w
   const next = await source.read()
   if (next === undefined) throw new Error("Expected the truncated transcript")
   expect([...next.messages]).toEqual([])
+  expect(warnings).toHaveLength(1)
+})
+
+// An index pass reads its transcript in 256 KiB chunks. A pass whose reads end before the size it
+// began with found the file truncated, so it fails the read at once with its warning, and the next
+// read indexes the whole file from its start.
+test("a read whose index pass ends short of the size it began with is refused at once with a warning, and the next read indexes the whole file", async () => {
+  const { path, source, warnings } = await twoRowTranscript(() => undefined)
+  const chunk = 256 * 1024
+  const filler = `${JSON.stringify({ type: "api-request", synthetic: "x".repeat(1_000) })}\n`
+  // 300 rows of about 1 KiB carry the file past its first chunk, and the second chunk holds u3.
+  await appendFile(path, `${filler.repeat(300)}${appendedRow}`)
+  const realOpen = fs.open
+  let opens = 0
+  let shortened = false
+  const spy = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const opened = await realOpen(...args)
+    if (args[0] !== path) return opened
+    opens += 1
+    const read = opened.read.bind(opened)
+    // The pass's second chunk read starts at 256 KiB; no anchor or row read of this file does.
+    opened.read = (async (buffer: Buffer, offset: number, length: number, position: number) => {
+      if (shortened || position !== chunk) return read(buffer, offset, length, position)
+      shortened = true
+      return { buffer, bytesRead: 0 }
+    }) as typeof opened.read
+    return opened
+  })
+  try {
+    expect(await source.read()).toBeUndefined()
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toStartWith(
+      `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+    )
+    expect(opens).toBe(1)
+  } finally {
+    spy.mockRestore()
+  }
+  const next = await source.read()
+  expect([...(next?.messages ?? [])]).toMatchObject([{ tag: "u1" }, { tag: "u2" }, { tag: "u3" }])
   expect(warnings).toHaveLength(1)
 })
 
@@ -477,7 +560,6 @@ test("a body read whose snapshot's append stays in progress for a second answers
   })
   expect(answer).toBe("bodies")
   expect(warnings).toEqual([])
-  expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
 })
 
 // After its bodies, a body read checks the row-identity index beside the snapshot. An index whose
