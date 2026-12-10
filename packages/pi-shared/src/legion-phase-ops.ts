@@ -480,8 +480,9 @@ export function legionToolDescription(host: {
     "its task names the head its pass read and the head to read up to, and a run that only reads what changed pushes no commit. " +
     "When the task returns while such a run, or any run of a step whose pass a rework's commit made stale, has not reported, " +
     "Legion ends that run as a stop ends a step: your session stays, " +
-    "Legion tells you on your role topic that the run ended and why, takes no report of it, and your step keeps the pass it had, " +
-    "so it runs again at the head that holds the rework once the task's last step has passed again. " +
+    "Legion tells you on your role topic that the run ended and why, takes no report of it, and your step keeps the pass it had " +
+    "and runs again at the head that holds the rework: where the return lands before your step, in its place once the rework passes " +
+    "the implementation step before it; where it lands after your step, once the task's last step has passed again. " +
     "A planning, implementing, testing or reviewing phase ends with a handoff record on the " +
     "Dispatch issue: write it with `dispatch handoff-write --issue <issue> --phase <plan|implement|test|review> --body-file <file>` before " +
     "calling. This call reads from Dispatch the newest record your session wrote of the phase your role works or, once the issue has moved on, of the phase it left, " +
@@ -533,8 +534,9 @@ export function legionToolDescription(host: {
     "40-character lower-case commit it read: complete again naming it), RERUN_COMMIT_PUSHED (the pass of a stale step's run names a head other " +
     "than the one its task named to read up to: nothing was recorded; complete at that head, or report a failure where what changed needs a " +
     "change of the work), RERUN_ENDED (a return of its task ended this run of a step that ran again for a stale pass: nothing was recorded, " +
-    "the handoff record it names counts as used, and the step runs again in your session, with a handoff of its own, once the task's last " +
-    "step has passed again); " +
+    "the handoff record it names counts as used, and the step runs again in your session, with a handoff of its own, in its place once the " +
+    "rework passes the implementation step before it where the return landed before the step, or once the task's last step has passed " +
+    "again where it landed after it); " +
     "a refused completion changed " +
     "nothing, so fix what it names and complete again. " +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +

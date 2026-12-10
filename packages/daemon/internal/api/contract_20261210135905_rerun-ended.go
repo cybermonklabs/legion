@@ -11,7 +11,9 @@ package api
 // stop ends a step: the run's step record ends stopped, returning nowhere; its agent keeps its
 // process and its session and is told, on its role topic, that the run ended and why; a start of
 // the run still queued at its claim is dropped unsent; and the step keeps the pass it had, so it
-// runs again at the head that holds the rework once the task's last step passed again.
+// runs again at the head that holds the rework: in its place once the rework passes the
+// implementation step before it, where the return lands before the step, and once the task's last
+// step passed again, where it lands after the step, as the agent's message and the refusal say.
 // `POST /legion/v1/handoff/complete` of such an ended run is refused `409 RERUN_ENDED`, whatever
 // step its task stands at, recording nothing and moving nothing; the handoff record it names counts
 // as used, so the step's next run writes a handoff of its own. No request or response field, table

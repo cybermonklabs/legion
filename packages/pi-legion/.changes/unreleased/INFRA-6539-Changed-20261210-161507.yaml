@@ -7,9 +7,12 @@ body: |-
     failed input runs again for a stale pass at that head and its agent has started that run, the
     input returns once, after that run reported, with every report, and where a return of the
     input at another head ends that run first, the report shares that return's rework and reaches
-    its agent on its role topic; and that a return of a task ends any unreported run of a step
-    whose pass a rework's commit made stale as it ends a step's run again for a stale pass, as the
-    daemon of the same release does.
+    its agent on its role topic; that a return of a task ends any unreported run of a step whose
+    pass a rework's commit made stale as it ends a step's run again for a stale pass; and when a
+    step whose run such a return ended runs again: in its place once the rework passes the
+    implementation step before it, where the return lands before the step, and once the task's
+    last step has passed again, where it lands after the step, in the description of the run's end
+    and of `RERUN_ENDED` alike, as the daemon of the same release does.
 time: 2026-12-10T16:15:07Z
 custom:
     Issue: INFRA-6539

@@ -305,13 +305,14 @@ func (r *tasksRig) planText(p tasksPlan) string {
 }
 
 // giveTasksPlan writes p as the issue's plan.md and has its architect give version 1 of it, which
-// the daemon must take.
-func (r *tasksRig) giveTasksPlan(p tasksPlan) {
+// the daemon must take, and answers the document's artifact, which a later version edits.
+func (r *tasksRig) giveTasksPlan(p tasksPlan) string {
 	r.t.Helper()
 	artifact := r.document("plan.md", r.planText(p))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		r.t.Fatalf("register_plan of %s's plan of the steps %v = %d %s, want 200", r.key, p.steps, status, body)
 	}
+	return artifact
 }
 
 // giveExamplePlan is giveTasksPlan of the spec's example plan.

@@ -4,7 +4,7 @@
 // reaches, on the tasks rig (tasksRig, tasks_rig_test.go): every report goes through the
 // completion route, and every commit is pushed to the repository behind the rig's GitHub.
 //
-// Three walk one plan (rerunReturnPlan): a runs `implementer tester reviewer` and z, `tester`,
+// Four walk one plan (rerunReturnPlan): a runs `implementer tester reviewer` and z, `tester`,
 // needs a, so z's tester attests a, and z merges. a's implementer pushes H1, a's tester passes H1,
 // and a's reviewer pushes a note of wording (H2) and a person approves H2, which passes a's last
 // step with its tester's pass stale. The check's fourth case walks its second plan with one sink
@@ -158,6 +158,80 @@ func TestAReturnARunAgainHeldIsMadeOnceThatRunPasses(t *testing.T) {
 	r.reworkAfterRerunEnded(w, 3, zFailure)
 }
 
+// An owner's stop of a task whose run again holds a failure of it ends that run and withdraws no
+// finding (root R16, R17, R24): the start of the task's first step, when a later version of the
+// plan starts it again, carries the held report, once. On rerunReturnPlan, z's tester fails a at
+// the head it read, which holds H2, while a's tester's run again at H2 is at work: the return waits
+// (assertReturnHeld). The owner then stops a (POST /legion/v1/tasks/stop): a stands stopped with no
+// return counted and unmarked, z still waits at its gate, a's tester's run again ends stopped,
+// returning nowhere, and once its turn ends the daemon suspends the tester's claim. A later version
+// of the plan that changes a's text alone starts a again at its first step: a's implementer, in its
+// own claim, is told that version's reason and z's report, once. The walk then goes on to the close,
+// and no other step it took was told z's report; a's implementer ran twice, and z's tester twice.
+//
+// The fault it catches, with its one-site control and the line the test fails at: the held failure
+// left behind at the stop (startAtFirstStep's `carried, err := e.heldAtStop(ctx, tx, issue, s.plan,
+// s.walk.Task)` reading `carried, err := "", error(nil)`): "after a's restart, the daemon gave task
+// a's implementing step 1 ..., told ...: want a's implementer at step 1, in its claim ..., told the
+// restart's reason and z's report ... once".
+func TestAStopWhileARunAgainHoldsAFailureCarriesItIntoTheTasksRestart(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	w := r.walkToRerunBesideZ(false)
+	joined := r.failAByZ(w)
+	r.assertReturnHeld(w, joined)
+
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", map[string]any{
+		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "task": "a"}, false); status != http.StatusOK || r.taskStates()["a"] != record.TaskStopped {
+		t.Fatalf("stop_task of a while its tester's run again holds z's failure = %d %s and a stands %s, want 200 and a stopped", status, body, r.taskStates()["a"])
+	}
+	if pass, _ := r.returnsOf("a"); pass != 0 || r.rerunsStale("a") {
+		t.Fatalf("after the owner stopped a, a counts %d returns, marked as running a step again: %t; want no return counted and the mark ended", pass, r.rerunsStale("a"))
+	}
+	if z := r.taskRows()["z"]; z.state != record.TaskRunning || z.wait != record.StepWaitAttestation {
+		t.Fatalf("after the owner stopped a, z stands %+v: want it still waiting at its gate, its failure of a standing", z)
+	}
+	r.waitSteps("the end of a's tester's run again at a's stop", func(got stepRecordsRead) error {
+		again := taskStepRecord(got, "a", 2, 2)
+		if again.EndedAt == nil || again.Result != "stopped" || again.ReturnedTo != nil {
+			return fmt.Errorf("a's tester's run again reads %+v: want it ended stopped, returning nowhere", again)
+		}
+		return nil
+	})
+	w.retester.endTurn()
+	testwait.Eventually(t, "the step_stop of a's tester", func() bool {
+		last := r.d.claim(w.tester.token)
+		return last.State == string(supervise.StateSuspended) && last.SuspendedBy == string(supervise.SuspendedByDaemon)
+	})
+	// The tester's next launch, which a's restart asks for, is met as a new pane (attach).
+	r.ended[w.tester.token] = true
+
+	r.editPlan(w.artifact, map[string]any{"op": "replace", "find": "Write a.txt, the work of task a.",
+		"with": "Write a.txt, the work of task a, and keep its wording."}, 2)
+	if status, body := r.registerPlan(w.artifact, 2); status != http.StatusOK {
+		t.Fatalf("register_plan of version 2, which changes stopped a's text alone, = %d %s, want 200", status, body)
+	}
+	const restarted = "the owner gave version 2 of the plan while task a was stopped"
+	fixer, fix := r.nextStep("a's implementer at a's restart")
+	if fix.task != "a" || fix.phase != string(phase.Implementing) || fix.place != 1 || fixer.token != w.implementer.token ||
+		!strings.Contains(fix.text, restarted) || strings.Count(fix.text, zFailure) != 1 {
+		t.Fatalf("after a's restart, the daemon gave task %s's %s step %d by %s, told %q: want a's implementer at step 1, in its claim %s, told the restart's reason %q and z's report %q once",
+			fix.task, fix.phase, fix.place, fixer.token, fix.text, w.implementer.token, restarted, zFailure)
+	}
+	r.workStep(fixer, fix)
+	r.walkOn(nil)
+	told := 0
+	for _, step := range r.walked {
+		if strings.Contains(step.text, zFailure) {
+			told++
+		}
+	}
+	if implements, zTests := r.took("a", phase.Implementing), r.took("z", phase.Testing); told != 1 || implements != 2 || zTests != 2 {
+		t.Fatalf("the walk told z's report in %d steps, ran a's implementer %d times and z's tester %d times: want 1, 2 and 2. The steps taken: %v",
+			told, implements, zTests, r.walkedLines())
+	}
+}
+
 // A return ends the run again of a stale step whose start still waits at its agent's claim before
 // that start reaches the agent (root R24). a's tester, idle, begins a turn of its own before the
 // person approves H2, so the start of its run again, which the approval makes, waits at its claim
@@ -198,7 +272,7 @@ func TestAReturnEndsTheQueuedRunAgainOfAStaleStepBeforeItStarts(t *testing.T) {
 	r.reworkAfterRerunEnded(w, 2, zFailure)
 }
 
-// rerunReturnPlan is the plan of the three cases of a run again: a, `implementer tester reviewer`,
+// rerunReturnPlan is the plan of the four cases of a run again: a, `implementer tester reviewer`,
 // which z needs, and z, `tester`, which attests a and merges.
 var rerunReturnPlan = tasksPlan{order: []string{"a", "z"}, needs: map[string][]string{"z": {"a"}},
 	steps: map[string]string{"a": "implementer tester reviewer", "z": "tester"}}
@@ -206,10 +280,12 @@ var rerunReturnPlan = tasksPlan{order: []string{"a", "z"}, needs: map[string][]s
 // zFailure is the summary of z's tester's failure of a, which a's return carries to a's implementer.
 const zFailure = "z's tester finds that a.txt does not hold what z reads: a fails"
 
-// rerunBesideZ is what walkToRerunBesideZ leaves: a's implementer and tester, the heads a's
-// implementer (h1) and reviewer (h2) pushed, the tester's agent as it took its run again (retester,
-// nil where that run's start waits at its claim), and z's tester with the step it took.
+// rerunBesideZ is what walkToRerunBesideZ leaves: the plan's document (artifact), a's implementer
+// and tester, the heads a's implementer (h1) and reviewer (h2) pushed, the tester's agent as it took
+// its run again (retester, nil where that run's start waits at its claim), and z's tester with the
+// step it took.
 type rerunBesideZ struct {
+	artifact                      string
 	implementer, tester, retester *stepClaimant
 	h1, h2                        string
 	zTester                       *stepClaimant
@@ -227,11 +303,11 @@ type rerunBesideZ struct {
 func (r *tasksRig) walkToRerunBesideZ(queued bool) rerunBesideZ {
 	t := r.t
 	t.Helper()
-	r.giveTasksPlan(rerunReturnPlan)
+	artifact := r.giveTasksPlan(rerunReturnPlan)
 	r.openGate(phase.Implementing)
 	starts := r.takeStarts("a")
 	implemented, _ := taskStepOf(starts["a"].prompt)
-	w := rerunBesideZ{implementer: starts["a"].agent}
+	w := rerunBesideZ{artifact: artifact, implementer: starts["a"].agent}
 	r.workStep(w.implementer, implemented)
 	w.h1 = r.lasts["a"]
 
@@ -690,15 +766,18 @@ func TestAFailureThatLandsAfterTheReworkPassedItsImplementationStepReturnsTheTas
 		return nil
 	})
 	testwait.Eventually(t, "a's tester told that a's return ended its run on a's rework", func() bool { return len(r.rerunEndedMessages(aTester)) > 0 })
+	// The return lands at step 1, before the tester's step 2, so the step runs again in its place.
+	const againInPlace = "in its place, at the head that holds the rework, once the rework passes step 1, the implementation step before it"
 	if told := r.rerunEndedMessages(aTester); len(told) != 1 || !strings.Contains(told[0].Message, "task a returned to step 1") ||
-		!strings.Contains(told[0].Message, rFailure) || !strings.Contains(told[0].Message, "RERUN_ENDED") {
-		t.Fatalf("a's tester was told %+v: want one message that its run ended, as task a returned to step 1 for r's report %q, and that Legion takes no report of it (RERUN_ENDED)",
-			told, rFailure)
+		!strings.Contains(told[0].Message, rFailure) || !strings.Contains(told[0].Message, "RERUN_ENDED") || !strings.Contains(told[0].Message, againInPlace) {
+		t.Fatalf("a's tester was told %+v: want one message that its run ended, as task a returned to step 1 for r's report %q, that Legion takes no report of it (RERUN_ENDED), and that its step runs again %s",
+			told, rFailure, againInPlace)
 	}
 	late := api.HandoffCompleteRequest{Summary: "every criterion holds at a's rework", Verdict: "pass", Commit: a2}
 	late.HandoffID, late.HandoffVersion = r.writeHandoff(aTester.session, "test")
-	if status, body := r.complete(retester, late); status != http.StatusConflict || !strings.Contains(body, "RERUN_ENDED") {
-		t.Fatalf("the tester's report of its run on a's rework at %s, which a's return ended, = %d %s: want 409 RERUN_ENDED", a2, status, body)
+	if status, body := r.complete(retester, late); status != http.StatusConflict || !strings.Contains(body, "RERUN_ENDED") || !strings.Contains(body, againInPlace) {
+		t.Fatalf("the tester's report of its run on a's rework at %s, which a's return ended, = %d %s: want 409 RERUN_ENDED saying that the step runs again %s",
+			a2, status, body, againInPlace)
 	}
 	if read := r.passRead("a", 2); read != a1 {
 		t.Fatalf("after the refused report, a's tester's pass reads %q, want %s: the step keeps the pass it had and the refusal records nothing", read, a1)

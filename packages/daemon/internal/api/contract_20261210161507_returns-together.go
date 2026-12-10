@@ -20,8 +20,15 @@ package api
 // a pass of it returns the input to its last implementation step with the held report; a run its
 // agent has not started, or one at another head, holds nothing and ends at the return as before,
 // and where a return at another head ends a run that held failures, each of them shares that
-// return's rework, its report told once on the role topic of the rework's agent. No request or
-// response field, table or value set changes.
+// return's rework, its report told once on the role topic of the rework's agent. A merge forward
+// that lands on the head such a run reads up to while it holds failures returns the input first,
+// once, with every held report. An owner's stop of the input ends such a run and withdraws none of
+// the failures it held: the start of the input's first step, when it starts again, carries each
+// with its report, once. The agent of a run a return ends, and the `409 RERUN_ENDED` refusal of its
+// later report, say when the step runs again: in its place once the rework passes the
+// implementation step before it, where the return lands before the step, and once the task's last
+// step passes again, where it lands after the step. No request or response field, table or value
+// set changes.
 const returnsTogetherContract = 20261210161507
 
 func init() {

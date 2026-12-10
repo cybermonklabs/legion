@@ -947,7 +947,9 @@ test("the description names a stale step's rerun, that it pushes no commit, and 
 // A tester or reviewer whose stale-pass run a return of its task ended reads here that Legion ends
 // that run as a stop ends a step, also where the run is of a step whose pass a rework's commit made
 // stale, that its session stays and it is told why, that its step keeps its pass and runs again at
-// the reworked head, and the code the daemon refuses its later report with.
+// the reworked head, in its place once the rework passes the implementation step before it where
+// the return lands before the step and once the task's last step passed again where it lands after
+// it, and the code the daemon refuses its later report with.
 test("the description names the end of a stale step's run at its task's return, and the daemon's refusal of its later report", () => {
   const description = legionToolDescription({ envoyPublish: "envoy_publish" });
   const missing = namesMissing(description, [
@@ -956,6 +958,8 @@ test("the description names the end of a stale step's run at its task's return, 
     "your session stays",
     "keeps the pass it had",
     "the head that holds the rework",
+    "where the return lands before your step, in its place once the rework passes the implementation step before it",
+    "where it lands after your step, once the task's last step has passed again",
     "RERUN_ENDED",
   ]);
   expect(missing).toEqual([]);

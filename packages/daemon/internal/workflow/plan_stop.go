@@ -393,7 +393,9 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // the hold is from (releaseHeldRoot says the same of a release). Step 1's role is started at a
 // raised entry (start), which writes the start of its step, and its entry counts as a move back,
 // since it asks for the work again from the first step; its task names the pull request of the
-// task, which the guard below read (readPull). The step the task stood in ended when it
+// task, which the guard below read (readPull), and its reason carries each failure of the task that
+// a run again of its step held when the stop ended that run, with its report (heldAtStop), as a
+// return carries its report. The step the task stood in ended when it
 // stopped (stopTask), so none is ended here. After the start, the restart does what a move does
 // after its start: it queues the reconcile of the tree's news (queueMovedNews), and it acts on the
 // pull request's merge forward as a move from the phase the hold is from into step 1's phase does
@@ -476,7 +478,13 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	s.issue.Status = status
 	moved := s.issue
-	begun := record.WaitedStart{StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true, Readmission: readmissionIn(ctx, issue.Key)}
+	// Each failure of the task that a run again of its step held at its stop goes with this start
+	// (heldAtStop), as a return carries its report.
+	carried, err := e.heldAtStop(ctx, tx, issue, s.plan, s.walk.Task)
+	if err != nil {
+		return err
+	}
+	begun := record.WaitedStart{StartReason: withHeld(reason, carried), StepWaitFrom: phase.Held, StartMovedBack: true, Readmission: readmissionIn(ctx, issue.Key)}
 	if len(open) > 0 {
 		at, err := e.standingPart(ctx, tx, s, nil, readPull(pr))
 		if err != nil {
