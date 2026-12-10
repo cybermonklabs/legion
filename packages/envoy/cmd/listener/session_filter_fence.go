@@ -263,7 +263,6 @@ func filterLeftUnconfirmed(err error) bool {
 // compares.
 func (m *sessionDelivery) filterUnconfirmed(sessionID string) {
 	m.registrations.mark(sessionID)
-	m.rewrites.ask(sessionID)
 }
 
 // rowMovedUnder reports whether the interest row the bucket answered at revision newest was

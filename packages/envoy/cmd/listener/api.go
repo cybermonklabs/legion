@@ -3872,7 +3872,7 @@ func (d *listenerDeps) registerPass(
 		SessionID: body.SessionID,
 		MachineID: machineID,
 		Dir:       body.Dir,
-	}, plan, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
+	}, plan, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "interests"))
 	if err != nil {
 		return registered, false, nil, err
 	}
@@ -4281,7 +4281,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// where the bucket opened since (session.Admission).
 		principal := requestPrincipal(r)
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
-			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "interests"),
+			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
 			func() { d.checkCounters.Registrations.Inc([2]string{"path", "full"}) })
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 			logger.Warn("listener refused a registration whose principal it could not record first",
@@ -4543,7 +4543,7 @@ func knownRecordWriteBound() time.Duration {
 func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, logger *logging.Logger) bool {
 	ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 	defer cancel()
-	err := d.known.RecordRegistrationWithin(ctx, admission, record, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "interests"))
+	err := d.known.RecordRegistrationWithin(ctx, admission, record, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
 	switch {
 	case err == nil:
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):
