@@ -268,6 +268,48 @@ func TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead(t *testing.T
 	}
 }
 
+// A role waiting behind a no-reader decline gets the no-reader recovery guide, not an instruction
+// to push work the daemon never found. Known work still takes priority over that procedure.
+func TestAWaitingRoleBehindANoReaderDeclineGetsTheRecoveryGuide(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		knownWork bool
+	}{
+		{name: "no known work"},
+		{name: "known work", knownWork: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
+			rig.startWaits(checkerRole, checkerWaits, true)
+			rig.clock.advance(time.Minute)
+			if tc.knownWork {
+				declineWriters[0].write(rig, rig.clock.Now())
+			}
+			work, err := rig.st.DeclinedWorkOf(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod)
+			if err != nil {
+				t.Fatal(err)
+			}
+			declined, err := noReaderDecline(podUpdateIssue, claim.RoleImplementer, store.PodReleaseUpdateRound, rig.clock.Now(),
+				noReaderRead(podUpdateIssue, podUpdatePod), work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.st.DeclinePodReplacement(rig.ctx, podUpdateProject, podUpdateIssue, declined); err != nil {
+				t.Fatal(err)
+			}
+			rig.clock.advance(2 * pods.DeclineUnreadRetry)
+			rig.sweepsSettled(2)
+			rig.noRoundOver("while the no-reader decline stands", claim.RoleImplementer)
+			told := rig.wantPodWaitToldOnce("two sweeps while the no-reader decline stands", checkerRole)
+			if hasGuide := strings.Contains(told, noReaderRules); hasGuide == tc.knownWork {
+				t.Errorf("the notice %q includes the no-reader recovery guide = %t, want %t", told, hasGuide, !tc.knownWork)
+			}
+		})
+	}
+}
+
 // A decline of the pod read after a start on a task's own branch began to wait on it holds that
 // start's round back, and the walk tells the controller once, over two sweeps, of the start, as it
 // tells of each start that waits on the pod (tellWaitHeld): the notice names the branch the pod

@@ -329,9 +329,10 @@ type outboxNotices interface {
 
 // outboxTrees is the store's tree barrier (store.Store) as the outbox runs it: an issue close's
 // suspension, an idle release's own two decisions, the check of its workspace, the merged heads
-// that check's read is sent (readIssueWorkspace) and the decline
-// that check can record, a finished issue's drop of the record of its pods' disks, a stop's wait
-// for a stored claim's machine, a workflow tree close's cleanup, the reopen of a tree past its
+// that check's read is sent (readIssueWorkspace) and the decline that check can record, the read
+// and the use of a person's confirmation that the workspace of a pod no path can read may go, a
+// finished issue's drop of the record of its pods' disks, a stop's wait for a stored claim's
+// machine, a workflow tree close's cleanup, the reopen of a tree past its
 // linger for a retro after a close, a delivery wake and the open resume that refuses one, a
 // project pause's stop of a role and which pause stopped a role, and the end of a pause's hold of
 // a pod a deletion took. The delivery wake's take waits for any release of the issue that still
@@ -355,6 +356,8 @@ type outboxTrees interface {
 	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
 	DeclineLeftPodClose(ctx context.Context, project, issue string, decline store.IdleReleaseDecline) (bool, error)
 	LeftPodTurned(ctx context.Context, project, issue string, turnStart time.Time) (bool, error)
+	PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (store.PodReleaseConfirmation, bool, error)
+	UsePodReleaseConfirmation(ctx context.Context, project, issue, pod string, id int64, act store.PodReleaseAct, at time.Time) (bool, error)
 	ReleaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, decide store.IdleReleaseDecide) (bool, error)
 	ClearIssueRelease(ctx context.Context, project, issue string) error
 	DeleteIssuePodDisks(ctx context.Context, issue string) error
@@ -2535,7 +2538,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	issue, tree, recomposed, err := r.readNoticeTree(ctx, row, payload)
 	if errors.Is(err, errNoticeRowGone) {
 		r.log.Info("outbox notice finished without publishing: its row was deleted under its lease", "row", row.ID, "kind", payload.Kind, "issue", row.Issue)
-		return nil
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its outbox row was deleted before it ran")
 	}
 	var superseded changesSuperseded
 	if errors.As(err, &superseded) {
@@ -2545,7 +2548,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	if errors.Is(err, errNoticeUnroutable) {
 		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
-		return nil
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: the issue has no architect the notice can reach")
 	}
 	if err != nil {
 		return err
@@ -2639,7 +2642,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
-		return nil
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
 	}
 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
@@ -3312,6 +3315,10 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // The topic the daemon published controller notices to before dispatch://INFRA-1585,
 // notifications.legion.<project>.controller, is still readable at the listener for the daemons of
 // other projects at earlier releases; this daemon publishes nothing there.
+//
+// A controller notice of a pod that no path can read (record.WorkspaceNoReaderNotice) writes its
+// delivery on the controller's half of the store's record of that read once the listener takes it
+// (noReaderNoticeEnded); while it waits, it writes nothing.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	if r.notices == nil {
 		return errors.New("controller notice executor has no Envoy publisher")
@@ -3350,7 +3357,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	case err != nil:
 		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
 	}
-	return nil
+	return r.noReaderNoticeEnded(ctx, row, record.Notice(payload), store.NoReaderController, store.NoReaderDelivered)
 }
 
 // controllerHolds is nil once the session that holds the project's controller registration is
@@ -5024,12 +5031,13 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 	// starts true.
 	ended, authorized := true, false
 	if err := suspender.SuspendIssue(ctx, row.Issue, value.Tree, func(ctx context.Context) (bool, error) {
-		// A close that a launcher's clean read let through takes the pod that read found clean or
-		// nothing (record.IssueSuspend.PodUID), read under the pod lock: a pod that took its place
-		// is one no read showed clean, so the suspension finishes without acting, and the next
-		// pass decides that pod.
+		// A close takes the pod its check read, or was queued over, or nothing
+		// (record.IssueSuspend.PodUID): the pod a clean read found clean, or the pod a person's
+		// confirmation let go where no path could read it. It is read under the pod lock: a pod
+		// that took its place is one no read showed clean and no person confirmed, so the
+		// suspension finishes without acting, and the next pass decides that pod.
 		if value.PodUID != "" && !r.holdsPod(row.Issue, value.PodUID) {
-			r.log.Info("outbox: the pod the close's launcher read is no longer the issue's pod; the suspension takes nothing",
+			r.log.Info("outbox: the pod the close's check read is no longer the issue's pod; the suspension takes nothing",
 				"issue", row.Issue, "readPod", value.PodUID)
 			ended = false
 			return false, nil
@@ -5131,16 +5139,17 @@ func (r *outbox) podDeleted(ctx context.Context, issue, why string) error {
 // record's first write, so it is logged once, by the attempt whose record lands, and a teardown
 // that gave up on its record logs none.
 //
-// A release whose launcher read the workspace first takes the pod that read found clean or
-// nothing (record.IssueRelease.PodUID), and whether the runtime still holds that pod is read under
-// its pod lock, before the store is. Where the runtime no longer holds it, the store is read
-// without a commit (store.Store.IssueRelease), which cancels a release for two causes only,
+// A release takes the pod it was marked over or nothing (record.IssueRelease.PodUID): the pod its
+// check read and found clean, through a role or the pod's launcher, or the pod a person's
+// confirmation let go where no path could read it. Whether the runtime still holds that pod is
+// read under its pod lock, before the store is. Where the runtime no longer holds it, the store is
+// read without a commit (store.Store.IssueRelease), which cancels a release for two causes only,
 // store.ReleaseCauseOvertaken and store.ReleaseCauseUnauthorized (store.ReleaseCausePaused is the
 // workspace check's alone, IssueReleaseCheck), and the daemon changes one answer of it:
 // store.ReleaseActs for a mark that is neither committed nor recorded (!Committed && !PodTaken)
 // becomes a cancel with store.ReleaseCauseOvertaken, since the pod in the old pod's place is one
-// no read showed clean, and a line says so. Every other answer stands, and a cancel keeps the hold
-// that releaseHold gives its cause:
+// no read showed clean and no person confirmed, and a line says so. Every other answer stands, and
+// a cancel keeps the hold that releaseHold gives its cause:
 //
 //   - store.ReleaseOver, a release whose mark no row holds any more, does nothing and records no
 //     hold;
@@ -5192,7 +5201,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	// it can fail once the pod is gone, and the teardown that runs again then acts and never
 	// cancels.
 	//
-	// Where the runtime no longer holds the pod the launcher read (record.IssueRelease.PodUID),
+	// Where the runtime no longer holds the pod the release was marked over (record.IssueRelease.PodUID),
 	// that read commits nothing, since a committed release cannot be cancelled, and the daemon
 	// changes one answer of it only: store.ReleaseActs for a mark that is neither committed nor
 	// recorded (!Committed && !PodTaken) becomes a cancel with store.ReleaseCauseOvertaken.
@@ -5212,7 +5221,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 			return false, err
 		}
 		if gone && inner.Act == store.ReleaseActs && !inner.Committed && !inner.PodTaken {
-			r.log.Info("outbox: the pod the release's launcher read is no longer the issue's pod; the teardown takes nothing and the release is cancelled",
+			r.log.Info("outbox: the pod the release was marked over is no longer the issue's pod; the teardown takes nothing and the release is cancelled",
 				"issue", row.Issue, "readPod", payload.PodUID)
 			inner.Act, inner.Cause = store.ReleaseCancel, store.ReleaseCauseOvertaken
 		}
@@ -6527,24 +6536,34 @@ func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) 
 
 // podWaitDeclinedWords is what the controller is told of role of issue that waits on pod, the
 // issue's pod made as made says (podMade), while the decline on record holds the pod (hold,
-// workflow.NoRoleDiskHold's answer): what the read of the workspace found, or that the last read
-// failed (workflow.IdleHoldUnownedWorkspaceUnread), and what ends the wait. The words are for a
-// wait of an issue whose claims record no process in the pod and none waits on it, so no update
-// round opens, and the idle release, which reads the same decline by the same rule, holds the pod.
-// The controller agent reads it in its session and people read it in its history, so it follows
-// ASD-STE100.
+// workflow.NoRoleDiskHold's answer). For a read that found work, or for a last read that failed
+// (workflow.IdleHoldUnownedWorkspaceUnread), it says what the read found and what ends the wait.
+// For a pod no path can read (workflow.IdleHoldUnownedWorkspaceNoReader), it gives the read's
+// facts and points to the steps that the controller's copy of the notice of that pod gives
+// (record.WorkspaceNoReaderNotice, noReaderControllerSteps) and to the full rules
+// (noReaderRules). The words are for a wait of an issue whose claims record no process in the pod
+// and none waits on it, so no update round opens, and the idle release, which reads the same
+// decline by the same rule, holds the pod. The controller agent reads it in its session and people
+// read it in its history, so it follows ASD-STE100.
 func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold) string {
+	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
+		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
+			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
+			"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. "+
+			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
+			role, issue, pod, issue, made, noReaderRules)
+	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
+	then := "Then the idle release reads the workspace again before it releases the pod. " +
+		fmt.Sprintf("If no role of %s runs, start one in this pod, for example with `legion claims resume`.", issue)
 	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
 		found = "The last read of its workspace failed."
 		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
 	}
 	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. %s "+
-		"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. %s "+
-		"Then the idle release reads the workspace again before it releases the pod. "+
-		"If no role of %s runs, start one in this pod, for example with `legion claims resume`. You are told this once.",
-		role, issue, pod, issue, made, found, ends, issue)
+		"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. %s %s You are told this once.",
+		role, issue, pod, issue, made, found, ends, then)
 }
 
 // enqueueNotice writes one controller notice of issue in a transaction of its own on the pool,

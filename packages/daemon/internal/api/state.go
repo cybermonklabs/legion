@@ -1137,6 +1137,14 @@ type Issue struct {
 	// off. The list stays, so the band of startWaitTokenContract, which rewrites it in the shape of the
 	// contracts between, finds the same list and writes its own line whichever of the two runs first.
 	startWaitsHidden bool
+	// PodReleaseRecords is the record of each pod of the issue that no path could read
+	// (PodReleaseRecordsView): each observation of such a pod with the record of its two notices,
+	// and each confirmation a person gave that the pod's workspace may go, newest first, read in this
+	// state's own snapshot (store.WorkspaceReleaseRecordsOfProjectTx). The records outlive the
+	// decline and the pod. Absent for an issue that holds none, and from every issue of the body the
+	// route serves a caller below workspaceReleaseConfirmationContract (shapeIssue,
+	// withoutPodReleaseRecords).
+	PodReleaseRecords *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
 }
 
 // BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):

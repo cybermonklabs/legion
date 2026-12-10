@@ -51,6 +51,7 @@ import {
   LegionObservedStateResponse,
   LegionOperatorClaimResponse,
   LegionOperatorClaimsResponse,
+  LegionOperatorPodReleaseConfirmationRequest,
   LegionOperatorProjectP0BoundRequest,
   LegionOperatorProjectPauseRequest,
   LegionOwedRequest,
@@ -61,6 +62,8 @@ import {
   LegionPhaseRetryRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
+  LegionPodReleaseConfirmationRequest,
+  LegionPodReleaseRecordsResponse,
   LegionPodUpdateRequest,
   LegionPodUpdateResponse,
   LegionProjectP0BoundRequest,
@@ -306,6 +309,11 @@ const schemas: Record<string, z.ZodType> = {
   // route answers: a report the daemon recorded, and the withdrawal of one.
   "defect-report.json": LegionDefectReportResponse,
   "defect-withdraw.json": LegionDefectWithdrawResponse,
+  // The controller's confirmation of the release of an issue pod that no path can read (the
+  // workspace-release-confirmation entry), written by internal/api's
+  // TestPodReleaseConfirmationRouteGolden from what the route answers: the issue's records, the one
+  // observation of the pod with its two notices queued and the controller's confirmation.
+  "pod-release-confirmation.json": LegionPodReleaseRecordsResponse,
   // Nor this one: the numbers of the numbered entries of `internal/api/version.go`, from the
   // serving floor to L, its greatest, ascending. No later change adds to it: a contract change is
   // an entry with one fixture under `contracts/`, so the number a build speaks is L plus its count
@@ -720,6 +728,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "pod-update": [LegionPodUpdateResponse],
   "defect-report": [LegionDefectReportResponse],
   "defect-withdraw": [LegionDefectWithdrawResponse],
+  "pod-release-records": [LegionPodReleaseRecordsResponse],
   owed: [LegionOwedResponse],
 };
 
@@ -2688,6 +2697,26 @@ test("every request the plugin sends parses and names its required fields", () =
         since: "2026-11-01T12:00:00Z",
       },
     ],
+    // The controller's confirmation of the release of an issue pod that no path can read (the
+    // workspace-release-confirmation entry), and the operator's, which is the CLI's body, held
+    // here as the mirror of the Go shape.
+    [
+      "pod release confirmation",
+      LegionPodReleaseConfirmationRequest,
+      {
+        grantId: "controller-grant-1",
+        issue: "LEGION-208",
+        podUid: "pod-a",
+        reason: "The person answered the ask and lets the workspace go.",
+        confirmedBy: "a person",
+        source: "dispatch://ACME-1115/ask/7",
+      },
+    ],
+    [
+      "operator pod release confirmation",
+      LegionOperatorPodReleaseConfirmationRequest,
+      { issue: "LEGION-208", podUid: "pod-a", reason: "The operator lets the workspace go." },
+    ],
   ];
 
   for (const [name, schema, request] of requests) {
@@ -2781,6 +2810,91 @@ test("a defect answer is read with every field optional and its state as a word"
   expect(LegionDefectWithdrawResponse.parse({})).toEqual({});
   expect(LegionDefectWithdrawResponse.safeParse({ ...withdrawn, state: "" }).success).toBeFalse();
   expect(LegionDefectWithdrawResponse.safeParse({ ...withdrawn, defect: 41 }).success).toBeFalse();
+});
+
+// The confirmation of the release of an issue pod that no path can read (the
+// workspace-release-confirmation entry): the controller's request names every field, none empty,
+// since the daemon records the person and the reference to that person's word with it; the
+// operator's may leave the person and the reference out, and sends neither empty. Both refuse a key
+// they do not name.
+test("a pod release confirmation names the exact pod, the person and the reference, and the operator's may leave the person out", () => {
+  const controller = {
+    grantId: "controller-grant-1",
+    issue: "LEGION-208",
+    podUid: "pod-a",
+    reason: "The person answered the ask and lets the workspace go.",
+    confirmedBy: "a person",
+    source: "dispatch://ACME-1115/ask/7",
+  };
+  expect(LegionPodReleaseConfirmationRequest.parse(controller)).toEqual(controller);
+  for (const field of Object.keys(controller)) {
+    const missing = Object.fromEntries(Object.entries(controller).filter(([key]) => key !== field));
+    expect(
+      LegionPodReleaseConfirmationRequest.safeParse(missing).success,
+      `${field} left out`
+    ).toBeFalse();
+    expect(
+      LegionPodReleaseConfirmationRequest.safeParse({ ...controller, [field]: "" }).success,
+      `${field} empty`
+    ).toBeFalse();
+  }
+  expect(
+    LegionPodReleaseConfirmationRequest.safeParse({ ...controller, pod: "pod-a" }).success
+  ).toBeFalse();
+  const operator = {
+    issue: "LEGION-208",
+    podUid: "pod-a",
+    reason: "The operator lets the workspace go.",
+  };
+  expect(LegionOperatorPodReleaseConfirmationRequest.parse(operator)).toEqual(operator);
+  expect(
+    LegionOperatorPodReleaseConfirmationRequest.parse({ ...operator, confirmedBy: "a person" })
+  ).toEqual({ ...operator, confirmedBy: "a person" });
+  for (const wrong of [{ confirmedBy: "" }, { source: "" }, { grantId: "controller-grant-1" }]) {
+    expect(
+      LegionOperatorPodReleaseConfirmationRequest.safeParse({ ...operator, ...wrong }).success,
+      JSON.stringify(wrong)
+    ).toBeFalse();
+  }
+});
+
+// No plugin code reads the records a confirmation answers: the `legion` tool hands them to its
+// agent whole, so every field is optional (`LEGION_ANSWER_READS`) and each word is a string, so a
+// word a later daemon adds is read rather than refused. A field that is present is still held to
+// its type.
+test("the pod release records are read with every field optional and each word as a string", () => {
+  const records = fixture("pod-release-confirmation.json") as {
+    observations: Record<string, unknown>[];
+    confirmations: Record<string, unknown>[];
+  };
+  expect(LegionPodReleaseRecordsResponse.parse(records)).toEqual(records);
+  expect(LegionPodReleaseRecordsResponse.parse({})).toEqual({});
+  expect(
+    LegionPodReleaseRecordsResponse.parse({ observations: [{}], confirmations: [{}] })
+  ).toEqual({
+    observations: [{}],
+    confirmations: [{}],
+  });
+  const later = {
+    observations: [{ operation: "a_later_act", architectNotice: { outcome: "a later outcome" } }],
+    confirmations: [{ caller: { kind: "a_later_caller" }, usedAct: "a_later_act" }],
+  };
+  expect(LegionPodReleaseRecordsResponse.parse(later)).toEqual(later);
+  for (const wrong of [
+    { observations: [{ podUid: "" }] },
+    { observations: [{ observedAt: "not a time" }] },
+    { observations: [{ lastReadAt: "not a time" }] },
+    { observations: [{ lastEvidence: "one line" }] },
+    { observations: [{ architectNotice: { outboxId: 0 } }] },
+    { confirmations: [{ id: "3" }] },
+    { confirmations: [{ confirmedBy: "" }] },
+    { confirmations: [{ startedRow: -1 }] },
+  ]) {
+    expect(
+      LegionPodReleaseRecordsResponse.safeParse(wrong).success,
+      JSON.stringify(wrong)
+    ).toBeFalse();
+  }
 });
 
 /** An issue's `closeWait` with every member the daemon serves (the verifying entry). */

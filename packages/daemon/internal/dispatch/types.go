@@ -453,7 +453,7 @@ func (c *Claim) Holder() string {
 // as GET /api/v1/issues/{key}/results answers it (its issueCheckResults): the issue, the
 // document's id, empty where the issue has none, and each check in document order. An issue with
 // no Verification document answers no check. The JSON names are Dispatch's own (its
-// model.CheckBlock, model.CheckBasis, model.CheckPassStands and model.PassStandsSubject), and the
+// displaymodel.CheckBlock, model.CheckBasis, displaymodel.CheckPassStands and model.PassStandsSubject), and the
 // close's stored read (record.CheckRead.Answer) keeps the answer in them, so a stored read decodes
 // as the read did. No mechanism shares a value between this module and Dispatch's, so the
 // spellings change together. A field of Dispatch's answer that these types do not name is not
@@ -521,7 +521,7 @@ type PassStands struct {
 }
 
 // CheckDeploy is the current deploy of the program a live check reads, as Dispatch names it beside
-// the check's branch bases (its model.CheckDeploy): the program, the commit it runs, and when that
+// the check's branch bases (its displaymodel.CheckDeploy): the program, the commit it runs, and when that
 // build was deployed. A result of the check counts only at that commit, recorded at or after
 // DeployedAt.
 type CheckDeploy struct {
