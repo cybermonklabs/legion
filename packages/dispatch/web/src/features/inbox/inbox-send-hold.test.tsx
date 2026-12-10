@@ -44,6 +44,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
 import { AskThread, type AskThreadQuery } from "./AskThread";
+import { answerDraftsSignedIn } from "./answer-drafts";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
@@ -265,6 +266,40 @@ test("a press on the held Send sends nothing once its answer has landed", async 
     await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
     expect(reads).toBe(2);
     expect(sent).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+// An answer that landed is no unsent draft. The card the Inbox keeps drawn while its read after
+// the answer is out, and until that read drops the row, still reads Answer, from the pick beside
+// the cleared words; when the card leaves the pick goes too, and the tab keeps no draft of the
+// answered ask.
+test("an answered ask's pick goes when its card leaves after the Inbox's read, and the card reads Answer until then", async () => {
+  answerDraftsSignedIn("alice");
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const nextRead = Promise.withResolvers<InboxRow[]>();
+  let reads = 0;
+  const kept = () => window.sessionStorage.getItem("dispatch.draft:answer:ask-1");
+  const { send, setAnswerVisible, view } = await answerWithEnter(
+    () => out.promise,
+    user,
+    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+  );
+  try {
+    await act(async () => out.resolve(null as unknown as Ask));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(send.textContent).toBe("Answer");
+    expect(heldNotDisabled(send, "Answer")).toBe(true);
+    expect(kept()).not.toBeNull();
+
+    await act(async () => nextRead.resolve([]));
+    await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
+    expect(send.textContent).toBe("Answer");
+    // The read the Inbox adopted drops the answered ask's row, and its card with it.
+    act(() => setAnswerVisible(false));
+    expect(kept()).toBeNull();
   } finally {
     view.unmount();
   }

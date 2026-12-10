@@ -266,6 +266,16 @@ export function useAskAnswerForm({
   }).data?.login;
   const [questionChoice, setQuestionChoice] = useState(false);
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
+  // The ask this form's own answer landed on. The answer is no unsent draft, but the card the
+  // Inbox keeps drawn while its read after the answer is out still reads Answer from the pick
+  // beside the cleared words; the draft goes with its pick when the card leaves, which in the
+  // Inbox is when that read is adopted and drops the row, so the tab keeps nothing of an answered
+  // ask. Until then the action stays Answer over no pick, never an offer to ask back.
+  const [landedOn, setLandedOn] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (landedOn === undefined) return;
+    return () => clearAnswerDraft(landedOn, "");
+  }, [landedOn]);
   const [keptRefusal, setKeptRefusal] = useState<{
     readonly askId: string;
     readonly error: Error;
@@ -312,7 +322,7 @@ export function useAskAnswerForm({
     }));
   const setOtherSelected = (other: boolean) =>
     setPick((current) => ({ ...current, held: false, other }));
-  const pickHeld = pick.held && selected.length === 0 && !otherSelected;
+  const pickHeld = (pick.held || landedOn === ask.id) && selected.length === 0 && !otherSelected;
   const replacing = useRef<AskAnswer | undefined>(undefined);
   // A refusal of Approve for the form of The Spec belongs to the request, not to this card
   // (`doc/form-refusals.ts`): its document's header and each card of the request read it under one
@@ -492,10 +502,15 @@ export function useAskAnswerForm({
         // Answered either way; with no answer to give, the card reads the ask afresh instead of
         // showing the one Dispatch would have handed back.
         setJustAnswered(updatedAsk);
+        if (!changed) setLandedOn(press.ask.id);
+      } else if (!changed) {
+        // No card of this form draws the answered ask any more: its draft goes now.
+        clearAnswerDraft(press.ask.id, "");
       }
       // The text is the recorded answer now, not an unsent draft: a later card for this ask
-      // starts empty, and nothing offers to copy what the server already took. The pick stays
-      // beside it: the card the Inbox keeps drawn while it reads again still reads Answer.
+      // starts empty, and nothing offers to copy what the server already took. The pick goes with
+      // the card (`landedOn`), not at once: the card the Inbox keeps drawn while its read after the
+      // answer is out still reads Answer.
       setAnswerTextOf(press.ask.id, "");
       if (changed || updatedAsk === null) {
         if (updatedAsk?.answer != null) {
