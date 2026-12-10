@@ -398,7 +398,8 @@ function AgentMessageList({
     write: (cutoff: string, bounds) =>
       api.putAgentState(agent.session_id, { cleared_before: cutoff }, bounds),
     label: () => `Conversation with ${label} cleared`,
-    // A landing with no answer to give has the store read every query again.
+    // A landing with no answer to give has the store read every ordinary query again, the
+    // viewer's agent state among them; a live-owned one stays on its view.
     onSuccess: (next) => {
       setShowCleared(false);
       if (next !== null) storeAgentState(queryClient, agent.session_id, next);

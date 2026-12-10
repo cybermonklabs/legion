@@ -11,6 +11,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { askSignInAgain } from "../../api/query-client";
+import { isLiveQuery } from "../../api/query-refresh";
 import type { AuthenticatedUser } from "../../api/types";
 import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
@@ -224,8 +225,8 @@ export interface WriteKind<D, K = D> {
   ) => { readonly detail: D; readonly request: WriteRequest } | undefined;
   /** What a write of this kind that landed refreshes, whether or not a surface awaits it:
    *  `answer` is Dispatch's, `null` for a landing it had no answer to give for, and `awaited`
-   *  says whether the surface that made it is still waiting for it. Left out, every query is read
-   *  again for a write no surface awaits and for a landing without an answer. */
+   *  says whether the surface that made it is still waiting for it. Left out, the store reads
+   *  every query again but the live-owned ones for the landings `Writes.#landed` names. */
   readonly landed?: (
     client: QueryClient,
     write: Write<D>,
@@ -311,9 +312,9 @@ export function writeDraft(write: Write): string | undefined {
 }
 
 /** The kind of every write that has no record of its own: a status, a priority, an answer, a read
- *  mark. A reload makes it again as the request it last went out as, and a landing no surface
- *  awaits - or one without an answer - reads every query again, since the surface that made it
- *  may be gone. */
+ *  mark. A reload makes it again as the request it last went out as. It has no `landed`, so the
+ *  store reads every query again but the live-owned ones for each landing `Writes.#landed` names,
+ *  one no surface awaits among them, since the surface that made it may be gone. */
 export const plainWrite = defineWriteKind<null>({
   kept: (value): value is null => value === null,
   name: "write",
@@ -430,8 +431,8 @@ export type WriteOutcome =
 export type IssueWritePhase = "out" | "landed" | "refused" | "discarded";
 
 /** How a write of an issue stands, as `onIssueWrite` tells it: its phase, the write, and, for a
- *  landing, whether the store refreshed every query the app holds as it landed (`#landed`: a
- *  landing with no answer, or one nothing awaited), so a listener need not ask for those again. */
+ *  landing, whether the store refreshed every query the app holds but the live-owned ones as it
+ *  landed (`#landed` says when), so a listener need not ask for those again. */
 export type IssueWriteListener = (
   phase: IssueWritePhase,
   write: Write,
@@ -1595,7 +1596,12 @@ export class Writes {
    *  carries that ended with no verdict is made needless and kept no longer (`#outdate`). The
    *  landing is told before the store reads anything again for it, so every read it starts was
    *  sent after it: a listener that orders Dispatch's answers by when each read went out
-   *  (`issue-field-writes.ts`) counts those reads as newer than the landing. */
+   *  (`issue-field-writes.ts`) counts those reads as newer than the landing. A landing whose kind
+   *  has no `landed` of its own reads every query again but the live-owned ones (`isLiveQuery`)
+   *  where no press awaits it, or where it has no answer and its press does not refresh such a
+   *  landing itself (`refreshesUnanswered`): Dispatch sends the write's change to each live-owned
+   *  query through its view (`api/live-socket.ts`), and a read of one would subscribe its view
+   *  again, as an Inbox's would its whole list. */
   #landed(entry: Entry, answer: unknown): void {
     const kind = kinds.get(entry.write.kind);
     const awaited = entry.press !== undefined;
@@ -1614,7 +1620,9 @@ export class Writes {
     const readBack = kind?.landed?.(this.#client, entry.write, answer, awaited);
     const landed = { answer, kind: "landed", write: entry.write } as const;
     this.#emit(readBack === undefined ? landed : { ...landed, readBack });
-    if (refreshedAll) void this.#client.invalidateQueries();
+    if (refreshedAll) {
+      void this.#client.invalidateQueries({ predicate: (query) => !isLiveQuery(query) });
+    }
     this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);
   }
@@ -1870,7 +1878,8 @@ export class Writes {
   }
 
   /** Tells the issue of `entry`'s write, where it was told the write went out, how it settled:
-   *  with `refreshedAll` where the store refreshed every query as it landed. */
+   *  with `refreshedAll` where the store refreshed every query but the live-owned ones as it
+   *  landed. */
   #settleOut(entry: Entry, phase: Exclude<IssueWritePhase, "out">, refreshedAll = false): void {
     const { issue } = entry.write;
     if (!entry.out || issue === undefined) return;

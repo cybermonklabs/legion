@@ -56,8 +56,8 @@ function seededPage(client: QueryClient): QueryClient {
     mutations: { retry: false },
     queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
   });
-  // A kept write's landing reads every query again; the Inbox's asks are its view's, which
-  // `seedInbox` serves empty.
+  // A kept write's landing reads every ordinary query again; the Inbox's asks stay on its view,
+  // which `seedInbox` serves empty.
   return seedInbox(client, [replyRow("c1"), replyRow("c9")], [], restores);
 }
 

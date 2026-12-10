@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
-import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import { onFakeClock, onRealTurns, settle } from "../../__tests__/fake-clock";
 import {
   type KeptTab,
   keptTab,
@@ -12,6 +12,7 @@ import {
   pressedLongAgo,
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
+import { inboxTestList, serveListViews } from "../../__tests__/live-socket-harness";
 import { answerSends, type SendAnswers } from "../../__tests__/send-answers";
 import {
   ApiError,
@@ -21,7 +22,11 @@ import {
   type WriteBounds,
   type WriteRequest,
 } from "../../api/client";
+import { listViewQuery, projectedReadQuery } from "../../api/live-list-projection";
+import { liveSocketFor } from "../../api/live-socket";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
+import type { InboxRow } from "../../api/types";
+import { issueAsk } from "../inbox/inbox-fixture";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
@@ -163,12 +168,8 @@ const verdict = new ApiError(422, { code: "KEY_REUSED", error: "the key names an
 
 /** A store of a page of `tab`, signed in as `login`. */
 function storeOf(tab = keptTab(), login = "alice", files = memoryFiles()) {
-  return {
-    client: signedIn(login),
-    files,
-    tab,
-    writes: new Writes(signedIn(login), tab.page(), files),
-  };
+  const client = signedIn(login);
+  return { client, files, tab, writes: new Writes(client, tab.page(), files) };
 }
 
 /** The write `writes` holds now, at `index` in press order. */
@@ -1795,14 +1796,11 @@ test("a resent DELETE answered 404 lands", async () => {
 });
 
 // The write landed and its answer was lost: a repeat under the key is `409 KEY_COMMITTED`. That is
-// a landing with no answer: the press resolves `null`, nothing stays or is kept, and every read is
-// refreshed.
-test("409 KEY_COMMITTED is a landing: null, nothing kept, and every read refreshed", async () => {
+// a landing with no answer: the press resolves `null`, nothing stays or is kept, and nothing is
+// sent again.
+test("409 KEY_COMMITTED is a landing: null, nothing kept, and nothing sent again", async () => {
   await onFakeClock(async () => {
-    const { tab } = storeOf();
-    const client = signedIn();
-    const invalidate = spyOn(client, "invalidateQueries");
-    const writes = new Writes(client, tab.page(), memoryFiles());
+    const { tab, writes } = storeOf();
     let attempts = 0;
     const landed = statusWrite(writes, () => {
       attempts += 1;
@@ -1816,24 +1814,21 @@ test("409 KEY_COMMITTED is a landing: null, nothing kept, and every read refresh
     expect(await landed).toBeNull();
     expect(writes.rows()).toEqual([]);
     expect(tab.kept(key)).toBeUndefined();
-    expect(invalidate).toHaveBeenCalledWith();
     await tick(60_000);
     expect(attempts).toBe(2);
   });
 });
 
 // A landing is told before the store reads anything again: a listener that orders what Dispatch
-// answered by when each read went out (`issue-field-writes.ts`) counts every read the landing
-// starts as sent after it.
-test("a landing with no answer tells its outcome before it reads every query again", async () => {
+// answered by when each read went out (`issue-field-writes.ts`) counts every ordinary read the
+// landing starts as sent after it.
+test("a landing with no answer tells its outcome before its ordinary reads go out again", async () => {
   await onFakeClock(async () => {
-    const { tab } = storeOf();
-    const client = signedIn();
+    const { client, writes } = storeOf();
     const order: string[] = [];
     spyOn(client, "invalidateQueries").mockImplementation(async () => {
       order.push("read again");
     });
-    const writes = new Writes(client, tab.page(), memoryFiles());
     writes.onOutcome(({ kind }) => order.push(kind));
     const landed = statusWrite(writes, () =>
       Promise.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" }))
@@ -1841,6 +1836,59 @@ test("a landing with no answer tells its outcome before it reads every query aga
     await settle();
     expect(await landed).toBeNull();
     expect(order).toEqual(["landed", "read again"]);
+  });
+});
+
+// A live-owned query is its view's (`meta.live`): Dispatch sends the view what a write changed, so
+// a landing with no answer reads every other query again and none of those. The Inbox's view stays
+// subscribed once, its rows stay the frames it sent and its route is not read, while an ordinary
+// read the page holds answers what the write made.
+test("a landing with no answer reads an ordinary query again and leaves a live list to its view", async () => {
+  await onFakeClock(async () => {
+    const ask = issueAsk();
+    const views = serveListViews();
+    views.inbox.serve([ask]);
+    const { list, routeReads } = inboxTestList();
+    const { client, writes } = storeOf();
+    let stored = "open";
+    const issue = new QueryObserver(client, {
+      queryFn: async () => stored,
+      queryKey: ["issue", "CORE-1"],
+    });
+    // The page holds the view and reads the read it is projected into, as the Inbox does.
+    const stops = [
+      new QueryObserver(client, listViewQuery(list)).subscribe(() => {}),
+      new QueryObserver(client, projectedReadQuery(list)).subscribe(() => {}),
+      issue.subscribe(() => {}),
+    ];
+    try {
+      await onRealTurns(
+        () =>
+          client.getQueryData(list.readQuery.queryKey) !== undefined &&
+          issue.getCurrentResult().data === "open",
+        "the Inbox's view and the issue's read answered"
+      );
+      // Dispatch makes the change and its answer is lost; the repeat under the key is told it was
+      // made, with no answer to give.
+      let attempts = 0;
+      const landed = statusWrite(writes, () => {
+        attempts += 1;
+        if (attempts > 1) {
+          return Promise.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" }));
+        }
+        stored = "done";
+        return Promise.reject(dropped());
+      });
+      await tick(2_000);
+      expect(await landed).toBeNull();
+      await onRealTurns(() => issue.getCurrentResult().data === "done", "the issue read again");
+      expect(views.inbox.subscribes(), "subscribes of the Inbox's view").toHaveLength(1);
+      expect(routeReads(), "reads of the Inbox's route").toBe(0);
+      expect(client.getQueryData<InboxRow[]>(list.readQuery.queryKey)).toEqual([ask]);
+    } finally {
+      for (const stop of stops) stop();
+      liveSocketFor(client).close();
+    }
   });
 });
 

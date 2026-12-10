@@ -459,7 +459,8 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
     // (`replaceQueryData`).
     onMutate: () => queryClient.cancelQueries({ queryKey }),
     onSuccess: (saved) => {
-      // Saved with no answer to give: the store reads every query again.
+      // Saved with no answer to give: the store reads every ordinary query again, the setting's
+      // read among them.
       if (saved === null || "superseded" in saved) {
         return;
       }
