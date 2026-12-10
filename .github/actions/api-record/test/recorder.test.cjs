@@ -642,6 +642,17 @@ test('a storage failure warns safely and never fails the calling command', t => 
   const result = spawnSync(process.execPath, [path.join(root, 'cli.cjs'), 'start'], { env: x.env, input: JSON.stringify({ method: 'GET', url: 'https://api.github.com/rate_limit', authorization: TOKEN, body: REQUEST }), encoding: 'utf8' });
   assert.equal(result.status, 0); assert.match(result.stderr, /::warning::/); noSentinels(result.stderr + result.stdout);
 });
+test('all action require calls name node: standard-library modules, with no package or build output', () => {
+  for (const name of fs.readdirSync(root).filter(x => x.endsWith('.cjs'))) {
+    const text = fs.readFileSync(path.join(root, name), 'utf8');
+    for (const match of text.matchAll(/\brequire\s*\(([^)]*)\)/g)) assert.match(match[1].trim(), /^['"]node:[a-z0-9_/-]+['"]$/, `${name}: ${match[1]}`);
+  }
+  for (const name of ['package.json', 'node_modules', 'dist']) assert.equal(fs.existsSync(path.join(root, name)), false);
+});
+test('the action has only the matrix, job-workflow and github-token inputs', () => {
+  const text = fs.readFileSync(path.join(root, 'action.yml'), 'utf8');
+  assert.deepEqual([...text.matchAll(/^ {2}([a-z-]+):$/gm)].map(m => m[1]), ['matrix', 'job-workflow', 'github-token']);
+});
 
 test('eight concurrent processes writing through a test channel pipe yield every line whole: none lost, none interleaved, each line parses', { timeout: 30000 }, async t => {
   const sink = await testChannel(t);
