@@ -73,3 +73,6 @@ func observeCensusStore(*censusstate.Store) {}
 
 // presenceClock is the clock the presence observer's cycles run on: the real one.
 func presenceClock() clock.Clock { return clock.Real() }
+
+// censusListClock is the clock the census's schedule of consumer-list reads runs on: the real one.
+func censusListClock() clock.Clock { return clock.Real() }

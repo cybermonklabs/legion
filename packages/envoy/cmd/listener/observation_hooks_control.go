@@ -56,8 +56,9 @@ const observationEventsWaitMax = 30 * time.Second
 var listenerObservation = newObservation()
 
 // observationClock is the listener's controlled clock: GET and POST /test/clock read and move it.
-// It drives only the presence observer; the API, the NATS deadlines, the pulls and every session's
-// timing keep the real clock.
+// It drives only the presence observer and the census's schedule of consumer-list reads; the API,
+// the NATS deadlines, the pulls, the census's fetches and every session's timing keep the real
+// clock.
 var observationClock = clocktest.New(time.Now())
 
 // observedRuns is each session's latest relay run, by the run id its context carries
@@ -311,6 +312,10 @@ func servedCensusRecord() observedCensusRecord {
 // presenceClock is the clock the presence observer's cycles run on: the controlled clock, which a
 // test moves through POST /test/clock to step a cycle.
 func presenceClock() clock.Clock { return observationClock }
+
+// censusListClock is the clock the census's schedule of consumer-list reads runs on: the
+// controlled clock, which a test moves through POST /test/clock to bring the next read due.
+func censusListClock() clock.Clock { return observationClock }
 
 // beforeMoveHeard is the session cache's relay-before-move-heard (session.BeforeMoveHeard): a
 // record of a session a hold catches, and every later record of that session, wait unapplied; a
