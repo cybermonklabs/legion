@@ -63,7 +63,7 @@ jobs:
       # own packages (typescript, jscpd), so the job installs it. //.github/ci/jobs:dispatch-ui_steps
       # holds what the two read beyond the files this job's targets hold.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       # The census groups guidance, scripts and list-parts read files and git's output only.
       # list-parts refuses a second list part (components/list/parts.json); each group's header
       # gives its rules (packages/dispatch/web/scripts/census/groups).
