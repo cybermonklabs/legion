@@ -9,11 +9,14 @@
 package cmdtest
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +26,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -243,10 +247,33 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 			name, args = nice, append([]string{"-n", "19", "go"}, args...)
 		}
 	}
-	cmd := exec.Command(name, args...)
+	ctx := context.Background()
+	if end, bounded := testwait.MainGiveUpAt(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir, cmd.Env = c.Dir, c.Env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Sprintf("%v (go build in %s)\n%s", err, cmd.Dir, out)
+	procgroup.Prepare(cmd)
+	cmd.WaitDelay = testwait.CleanupShare
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	// A parent-death signal follows the thread that starts the child. Keep it until Wait
+	// returns, then end any compiler or linker left in the owned process group.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	err := cmd.Start()
+	if err == nil {
+		pid := cmd.Process.Pid
+		err = cmd.Wait()
+		procgroup.KillLeft(pid)
+	}
+	if err != nil && ctx.Err() != nil {
+		err = fmt.Errorf("build canceled: %w", ctx.Err())
+	}
+	if err != nil {
+		return "", fmt.Sprintf("%v (go build in %s)\n%s", err, cmd.Dir, out.Bytes())
 	}
 	return binary, ""
 }
