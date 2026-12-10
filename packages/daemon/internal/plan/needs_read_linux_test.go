@@ -4,8 +4,10 @@ package plan
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -235,4 +237,263 @@ func firstOther(found, want [][]string) string {
 		}
 	}
 	return "every cycle as wanted"
+}
+
+// waitsBound is the most CPU time of its own thread that the check of waits that form a cycle
+// (attestationsOf, then waitCycles), or every check of a plan (Refusals), may spend on each plan of
+// TestTheCheckOfWaitsInACycleTakesTimeLinearInThePlan.
+const waitsBound = 2 * time.Second
+
+// The finish of a task waits for the report of each step that attests a task it builds on (R24 of
+// the root), and in a chain of implementation tasks, each needing the one before, a task builds on
+// every task before it: a wait of each finish for each such report is quadratic in the chain, some
+// 5×10⁷ waits at 10,000 tasks. So those waits go through one node of each set of reports (waitsOf):
+// the finish of a task waits for its node buildsOn, which waits for the node of each task it needs,
+// each of which waits for its own, and the graph is linear in the tasks, their needs, their steps
+// and the tasks each attests. Its cycles are found as the cycles of needs are: one pass finds the
+// sets (components), and one search of each set names its cycle (cycleFrom). Each plan below
+// gives its cycles within waitsBound of the thread's own CPU time: a chain of 10,000 implementation
+// tasks, which waits in no cycle; a ring of 5,000 tasks that merge by themselves and 5,000 testers,
+// each attesting one of them and needing it and the next, so that each waits for the merge of the
+// next, one cycle of 20,000 events; and 2,500 copies of four tasks whose two testers each wait for
+// the merge of the task the other attests, 2,500 cycles of eight events. The fault is a wait of
+// each finish for each report of the tasks it builds on; the control is waitsOf with those waits
+// added, each finish's by a walk of its task's needs, under which the chain's graph holds 5×10⁷
+// waits. The bound catches it at this size; it proves no bound of time in general.
+func TestTheCheckOfWaitsInACycleTakesTimeLinearInThePlan(t *testing.T) {
+	t.Parallel()
+	steps := func(words string) []Step {
+		parsed, err := ParseSteps(words)
+		if err != nil {
+			t.Fatalf("ParseSteps(%s): %v", words, err)
+		}
+		return parsed
+	}
+	implementer, reviewed, tester := steps("implementer"), steps("implementer reviewer"), steps("tester")
+	chain := make([]Task, 10_000)
+	for i := range chain {
+		chain[i] = Task{ID: fmt.Sprintf("t%05d", i), Steps: reviewed}
+		if i > 0 {
+			chain[i].Needs = []string{chain[i-1].ID}
+		}
+	}
+	const pairs = 5_000
+	ring := make([]Task, 0, 2*pairs)
+	for i := range pairs {
+		ring = append(ring, Task{ID: fmt.Sprintf("a%05d", i), Steps: implementer, Merges: true})
+	}
+	ringCycle := make([]event, 0, 4*pairs)
+	for i := range pairs {
+		attested, next := fmt.Sprintf("a%05d", i), fmt.Sprintf("a%05d", (i+1)%pairs)
+		ring = append(ring, Task{ID: fmt.Sprintf("t%05d", i), Steps: tester, Needs: []string{attested, next}, Attests: []string{attested}})
+		ringCycle = append(ringCycle, event{kind: finishEvent, task: i}, event{kind: reportEvent, task: pairs + i, step: 1},
+			event{kind: startEvent, task: pairs + i}, event{kind: mergeEvent, task: (i + 1) % pairs})
+	}
+	const copies = 2_500
+	fours := make([]Task, 0, 4*copies)
+	fourCycles := make([][]event, 0, copies)
+	for k := range copies {
+		a, b := fmt.Sprintf("a%04d", k), fmt.Sprintf("b%04d", k)
+		fours = append(fours, Task{ID: a, Steps: implementer, Merges: true}, Task{ID: b, Steps: implementer, Merges: true},
+			Task{ID: fmt.Sprintf("ta%04d", k), Steps: tester, Needs: []string{a, b}, Attests: []string{a}},
+			Task{ID: fmt.Sprintf("tb%04d", k), Steps: tester, Needs: []string{a, b}, Attests: []string{b}})
+		at := 4 * k
+		fourCycles = append(fourCycles, []event{{kind: finishEvent, task: at}, {kind: reportEvent, task: at + 2, step: 1}, {kind: startEvent, task: at + 2},
+			{kind: mergeEvent, task: at + 1}, {kind: finishEvent, task: at + 1}, {kind: reportEvent, task: at + 3, step: 1}, {kind: startEvent, task: at + 3},
+			{kind: mergeEvent, task: at}})
+	}
+	for _, tc := range []struct {
+		name  string
+		tasks []Task
+		want  [][]event
+	}{
+		{"a chain of 10,000 implementation tasks", chain, nil},
+		{"a ring of 5,000 tasks that merge and 5,000 testers", ring, [][]event{ringCycle}},
+		{"2,500 sets of two tasks that merge and their two testers", fours, fourCycles},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			before := threadCPU(t)
+			found := waitCycles(attestationsOf(Plan{Tasks: tc.tasks}, builtin, nil), false)
+			spent := threadCPU(t) - before
+			if len(found) != len(tc.want) {
+				t.Fatalf("waitCycles(%s) found %d cycles, want %d", tc.name, len(found), len(tc.want))
+			}
+			for i := range found {
+				if !reflect.DeepEqual(found[i], tc.want[i]) {
+					t.Fatalf("cycle %d of %s holds %d events from %+v, want %d from %+v", i, tc.name, len(found[i]), found[i][:min(len(found[i]), 4)],
+						len(tc.want[i]), tc.want[i][:min(len(tc.want[i]), 4)])
+				}
+			}
+			if spent > waitsBound {
+				t.Fatalf("the check of waits of %s spent %v of its thread's CPU, want at most %v", tc.name, spent, waitsBound)
+			}
+			t.Logf("the check of waits of %s spent %v of its thread's CPU", tc.name, spent)
+		})
+	}
+
+	// The refusals that R24 of the root brings read every task's targets, and every cause of a
+	// plan is collected whatever else refuses it, so these plans are judged whole (Refusals), each
+	// within waitsBound, each plan's causes counted in full past the MostReasons it names:
+	//   - a chain of 20,000 testers, the first needing a, `implementer reviewer`, and each the one
+	//     before, each of which attests a alone, none refused;
+	//   - a tester that needs and names in attests each of 20,000 tasks a, none refused;
+	//   - a chain of 20,000 testers, each needing the one before and naming in attests the one
+	//     before that, none refused;
+	//   - 20,000 testers, the first needing each of 20,000 tasks a and the others the one or two
+	//     before, each naming the first a in attests, none refused;
+	//   - 20,000 tasks m that merge by themselves, each needed by w, which h needs, while t needs m
+	//     and h and attests m, so each t needs, through h, a task that waits for the merge of m,
+	//     20,000 causes, and one cycle of their waits;
+	//   - a later version of a plan whose 20,000 tasks a are done, which adds a tester for each that
+	//     needs it, 20,000 causes;
+	//   - a task of 20,000 implementer steps, each of its own key, and 20,000 testers, each of one
+	//     of those keys, that need it, 20,000 causes, beside the role it names twice;
+	//   - 20,000 testers, each needing l and r, which need the two halves of 20,000 tasks a, and
+	//     each naming the first a in attests, and z, which needs each of them, none refused.
+	// The faults are a walk of each tester's needs from its own (Attested for each task in
+	// attestationsOf), a search of a task's needs for each word of its attests, a search back from
+	// each task an attests word names, a copy of each list a union reads, a merge of each union of
+	// the same lists anew (targetsOf), a search back from the tasks that wait for each m
+	// (mergeWaitReasons), a read of the done tasks for each task a step attests
+	// (doneAttestedReasons), and a copy of every key of a task for each tester that attests it
+	// (attesterKeyReasons), each quadratic in its plan; the merges' passes, one for each 64 m, are
+	// held to the bound at this size.
+	const many = 20_000
+	attesters := []Task{{ID: "a", Steps: reviewed}}
+	for i := range many {
+		attesters = append(attesters, Task{ID: fmt.Sprintf("t%05d", i), Steps: tester, Needs: []string{attesters[i].ID}})
+	}
+	waiting := []Task{{ID: "h", Steps: reviewed}}
+	for i := range many {
+		m, w := fmt.Sprintf("m%05d", i), fmt.Sprintf("w%05d", i)
+		waiting[0].Needs = append(waiting[0].Needs, w)
+		waiting = append(waiting, Task{ID: m, Steps: reviewed, Merges: true}, Task{ID: w, Steps: reviewed, Needs: []string{m}},
+			Task{ID: fmt.Sprintf("t%05d", i), Steps: tester, Needs: []string{m, "h"}, Attests: []string{m}})
+	}
+	held := Plan{ArtifactID: "plan-md", Version: 1, Tasks: []Task{{ID: "z", Steps: tester}}}
+	later := Plan{ArtifactID: "plan-md", Version: 2, Tasks: []Task{{ID: "z", Steps: tester}}}
+	var done []string
+	for i := range many {
+		a := fmt.Sprintf("a%05d", i)
+		done = append(done, a)
+		held.Tasks = append(held.Tasks, Task{ID: a, Steps: reviewed})
+		held.Tasks[0].Needs = append(held.Tasks[0].Needs, a)
+		later.Tasks = append(later.Tasks, Task{ID: a, Steps: reviewed}, Task{ID: fmt.Sprintf("t%05d", i), Steps: tester, Needs: []string{a}})
+		later.Tasks[0].Needs = append(later.Tasks[0].Needs, fmt.Sprintf("t%05d", i))
+	}
+	everyA := Task{ID: "t", Steps: tester}
+	attestsEvery := []Task{}
+	for i := range many {
+		a := fmt.Sprintf("a%05d", i)
+		attestsEvery = append(attestsEvery, Task{ID: a, Steps: reviewed})
+		everyA.Needs, everyA.Attests = append(everyA.Needs, a), append(everyA.Attests, a)
+	}
+	attestsEvery = append(attestsEvery, everyA)
+	skipping := []Task{{ID: "a", Steps: reviewed}}
+	for i := range many {
+		task := Task{ID: fmt.Sprintf("t%05d", i), Steps: tester, Needs: []string{skipping[i].ID}}
+		if i >= 2 {
+			task.Attests = []string{skipping[i-1].ID}
+		}
+		skipping = append(skipping, task)
+	}
+	unions := []Task{}
+	first := Task{ID: "t00000", Steps: tester, Attests: []string{"a00000"}}
+	for i := range many {
+		a := fmt.Sprintf("a%05d", i)
+		unions = append(unions, Task{ID: a, Steps: reviewed})
+		first.Needs = append(first.Needs, a)
+	}
+	unions = append(unions, first)
+	for i := 1; i < many; i++ {
+		task := Task{ID: fmt.Sprintf("t%05d", i), Steps: tester, Needs: []string{fmt.Sprintf("t%05d", i-1)}, Attests: []string{"a00000"}}
+		if i >= 2 {
+			task.Needs = append(task.Needs, fmt.Sprintf("t%05d", i-2))
+		}
+		unions = append(unions, task)
+	}
+	keyedSteps := make([]Step, 0, many+1)
+	keyedTasks := []Task{{ID: "a"}, {ID: "z", Steps: tester}}
+	for i := range many {
+		key := fmt.Sprintf("k%05d", i)
+		keyedSteps = append(keyedSteps, Step{Role: "implementer", Key: key})
+		id := fmt.Sprintf("t%05d", i)
+		keyedTasks = append(keyedTasks, Task{ID: id, Steps: []Step{{Role: "tester", Key: key}}, Needs: []string{"a"}})
+		keyedTasks[1].Needs = append(keyedTasks[1].Needs, id)
+	}
+	keyedTasks[0].Steps = append(keyedSteps, Step{Role: "reviewer"})
+	left := Task{ID: "l", Steps: tester, Attests: []string{"a00000"}}
+	right := Task{ID: "r", Steps: tester, Attests: []string{fmt.Sprintf("a%05d", many/2)}}
+	whole := Task{ID: "z", Steps: tester, Attests: []string{"a00000"}}
+	var halves []Task
+	for i := range many {
+		a, id := fmt.Sprintf("a%05d", i), fmt.Sprintf("t%05d", i)
+		if i < many/2 {
+			left.Needs = append(left.Needs, a)
+		} else {
+			right.Needs = append(right.Needs, a)
+		}
+		halves = append(halves, Task{ID: a, Steps: reviewed}, Task{ID: id, Steps: tester, Needs: []string{"l", "r"}, Attests: []string{"a00000"}})
+		whole.Needs = append(whole.Needs, id)
+	}
+	halves = append(halves, left, right, whole)
+	// counted is the reason that counts the causes of kind, of which the plan has found, past the
+	// MostReasons named.
+	counted := func(kind cause, found int) Refusal {
+		return Refusal{Reason: fmt.Sprintf("Legion leaves out %d more of the %s: this answer names the first %d.", found-MostReasons, causeWords[kind], MostReasons)}
+	}
+	for _, tc := range []struct {
+		name     string
+		plan     Plan
+		standing Standing
+		// named is the count of reasons of each kind of cause, and want the other reasons.
+		named map[cause]int
+		want  []Refusal
+	}{
+		{name: "a chain of 20,000 testers that attest one task", plan: Plan{Tasks: attesters}},
+		{name: "a tester that needs and attests 20,000 tasks", plan: Plan{Tasks: attestsEvery}},
+		{name: "a chain of 20,000 testers, each attesting the one before the one it needs", plan: Plan{Tasks: skipping}},
+		{name: "a chain of 20,000 testers, each needing the two before and attesting one task", plan: Plan{Tasks: unions}},
+		{name: "20,000 testers that wait for the merge of the tasks they attest", plan: Plan{Tasks: waiting},
+			named: map[cause]int{mergeWait: MostReasons, waitCycle: 1}, want: []Refusal{counted(mergeWait, many)}},
+		{name: "20,000 testers a later version adds of done tasks", plan: later, standing: Standing{Later: true, Held: &held, Done: done},
+			named: map[cause]int{attestsDone: MostReasons}, want: []Refusal{counted(attestsDone, many)}},
+		{name: "20,000 testers of the keys of a task's 20,000 implementer steps", plan: Plan{Tasks: keyedTasks},
+			named: map[cause]int{roleTwice: 1, attesterKey: MostReasons}, want: []Refusal{counted(attesterKey, many)}},
+		{name: "20,000 testers that each need the same two halves of 20,000 tasks", plan: Plan{Tasks: halves}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			before := threadCPU(t)
+			got := Refusals(tc.plan, builtin, tc.standing)
+			spent := threadCPU(t) - before
+			named := map[cause]int{}
+			for _, r := range got {
+				if slices.Contains(tc.want, r) || besideTheMerges(r) {
+					continue
+				}
+				kind, ok := kindOf(r)
+				if !ok {
+					t.Errorf("Refusals of %s holds the reason %+v, of no cause the case names", tc.name, r)
+					continue
+				}
+				named[kind]++
+			}
+			if !maps.Equal(named, tc.named) {
+				t.Errorf("Refusals of %s names %v reasons of each kind of cause, want %v", tc.name, named, tc.named)
+			}
+			for _, want := range tc.want {
+				if !slices.Contains(got, want) {
+					t.Errorf("Refusals of %s holds no reason %q", tc.name, want.Reason)
+				}
+			}
+			if spent > waitsBound {
+				t.Fatalf("the checks of %s spent %v of its thread's CPU, want at most %v", tc.name, spent, waitsBound)
+			}
+			t.Logf("the checks of %s spent %v of its thread's CPU", tc.name, spent)
+		})
+	}
 }

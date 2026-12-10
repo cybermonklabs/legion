@@ -56,8 +56,6 @@ go_test(
     embed = [":prompts"],
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/dispatch",
-        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/promptrefs",
     ],
 )

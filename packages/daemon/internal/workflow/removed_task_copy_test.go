@@ -41,7 +41,10 @@ func copyRemovals(t *testing.T, pool *pgxpool.Pool) []record.TaskCopyRemove {
 // started, with no branch. Version 2 removes a, b and w: one row removes b's working copy, and
 // none names a's or w's. a held the issue's own branch, whose working copy is the issue's own and
 // goes only with the issue's removal; w never started, so it has none. Version 3 adds b back: b
-// starts on legion/LEGION-208.b.2, a branch of its own, and its start queues no removal.
+// starts on legion/LEGION-208.b.2, a branch of its own, and its start queues no removal. Task k, a
+// tester that needs no task, is one this release refuses (plan.Supported), so no register_plan
+// delivers a version that keeps it: each version is written and started as the workflow does for
+// one it takes (seedGivenVersion).
 //
 // The fault it catches is the working copy of a removed task left on the daemon's host for ever
 // (its control: writeVersion without removeTaskCopies, so the count of rows fails), and the
@@ -67,10 +70,10 @@ func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {
 			t.Fatalf("record that the generation gave %s: %v", task.branch, err)
 		}
 	}
-	apply := applyFacts(t, pool, engine)
 	kBlock, zBlock := keyed(t, "k", "", []string{"tester:k"}), keyed(t, "z", "", []string{"reviewer:z"}, "k")
 
-	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, kBlock, zBlock)))
+	seedGivenVersion(t, pool, engine, laterVersion(t, root.Key, root.Generation, 2, kBlock, zBlock))
+	joinsEndAll(t, pool, engine)
 	want := []record.TaskCopyRemove{{Generation: root.Generation, Task: "b", Branch: "legion/LEGION-208.b"}}
 	if removals := copyRemovals(t, pool); !reflect.DeepEqual(removals, want) {
 		t.Fatalf("the rows that remove a task's working copy after version 2 removed a, b and w = %+v, want the one %+v", removals, want)
@@ -79,8 +82,9 @@ func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {
 		t.Fatalf("the tasks of %s after version 2 = %+v, want k and z", root.Key, tasks)
 	}
 
-	mustTake(t, "version 3", apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		keyed(t, "b", "", []string{"reviewer:b"}), kBlock, zBlock)))
+	seedGivenVersion(t, pool, engine, laterVersion(t, root.Key, root.Generation, 3,
+		keyed(t, "b", "", []string{"reviewer:b"}), kBlock, zBlock))
+	joinsEndAll(t, pool, engine)
 	if again := tasksOf(t, pool, engine, root.Key)["b"]; again.State != record.TaskRunning || again.Branch != "legion/LEGION-208.b.2" {
 		t.Fatalf("task b added back = %+v, want a new task running on legion/LEGION-208.b.2", again)
 	}
@@ -91,8 +95,8 @@ func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {
 
 // A plan of one task queues no removal of a working copy when a later version replaces that task:
 // the one task of a plan holds the issue's own branch, whose working copy is the issue's own. Task
-// x, an implementer's, runs on legion/LEGION-208 and its owner stops it; version 2 gives task y in
-// its place.
+// x, an implementer's, runs on legion/LEGION-208 and its owner stops it; version 2 gives task y,
+// `implementer:y reviewer`, in its place.
 func TestAPlanOfOneTaskQueuesNoRemovalOfAWorkingCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -106,7 +110,7 @@ func TestAPlanOfOneTaskQueuesNoRemovalOfAWorkingCopy(t *testing.T) {
 		t.Fatalf("the owner's stop of x was refused: %+v", result.Refusal)
 	}
 
-	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y"}))))
+	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y", "reviewer"}))))
 	if _, ok := tasksOf(t, pool, engine, root.Key)["x"]; ok {
 		t.Fatalf("the plan of %s holds x after version 2 replaced it", root.Key)
 	}

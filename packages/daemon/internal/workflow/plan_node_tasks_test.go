@@ -32,7 +32,8 @@ func seededNode(key string, generation uint64, version int, tasks ...record.Plan
 // steps and the tasks it needs: Dispatch refuses a need that names a task its node does not hold,
 // and the daemon takes that refusal as final for the node's row. At the gate's opening of a plan
 // of two tasks, b needing a, the one node written holds a and b, b needing a. A later version taken
-// after the work started, which adds c needing b, writes the node again, whole, holding a, b and c.
+// after the work started, which gives b, still waiting, the step tester, which attests a, and adds
+// c, `implementer:c reviewer`, needing b, writes the node again, whole, holding a, b and c.
 // At the gate's opening of the plan of tasks a to e, which starts a and b, the one node holds each
 // of the five with its needs. The node a hand-over's carry writes (WritePlan) of a run of two tasks
 // holds both.
@@ -60,10 +61,10 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 		}
 
 		mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			block("a", ""), block("b", "", "a"), block("c", "", "b"))))
+			block("a", ""), keyed(t, "b", "", []string{"tester:b"}, "a"), keyed(t, "c", "", []string{"implementer:c", "reviewer"}, "b"))))
 
-		second := seededNode(root.Key, root.Generation, 2, nodeTask("a", []string{"implementer:a"}), nodeTask("b", []string{"implementer:b"}, "a"),
-			nodeTask("c", []string{"implementer:c"}, "b"))
+		second := seededNode(root.Key, root.Generation, 2, nodeTask("a", []string{"implementer:a"}), nodeTask("b", []string{"tester:b"}, "a"),
+			nodeTask("c", []string{"implementer:c", "reviewer"}, "b"))
 		if got := planWrites(t, pool, root.Key); !reflect.DeepEqual(got, []record.PlanRecord{first, second}) {
 			t.Fatalf("the plan nodes of %s after version 2 = %+v, want the first and then %+v, whole", root.Key, got, second)
 		}

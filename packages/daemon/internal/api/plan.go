@@ -140,17 +140,23 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
 // registerPlan is register_plan. It authorizes the owner (planOwner), reads the
 // document's approval for the version Dispatch has and the issue carrying it (documentOfIssue),
 // reads the plan's blocks at the version given, each task block in its place and each need as
-// the task it names (planAt, through plan.FromBlocks), and refuses with one reason for each cause
-// of a plan this release does not carry out or no release can (plan.Refusals), the first
-// plan.MostReasons of each kind named and the rest of it counted; each of those answers records
-// nothing. A plan both take is recorded as intake.PlanGiven, its needs as task ids, whose rules of
-// a later version are the workflow's, and answered with each task's needs, the tasks the version
-// added (RegisteredPlan.Added) and the act each running task stands at (RunningStep), the last two
-// of which the route reads from the store once the fact is taken (takenAt).
+// the task it names (planAt, through plan.FromBlocks), reads the version in force
+// (versionInForce), and refuses with one reason for each cause of a plan this release does not
+// carry out or no release can (plan.Refusals, before the fact), the first plan.MostReasons of each
+// kind named and the rest of it counted; each of those answers records nothing. A version of the
+// document in force at no lower number (comparedUnderTheLock), a later version or the version in
+// force given again, is refused here only for what the workflow cannot compare with the plan in
+// force, and the workflow judges the rest of it, and every refusal that R24 of the
+// root brings, under the fact lock, answered in the same shape (intake.PlanRefused). A plan the
+// route takes is recorded as intake.PlanGiven, its needs as task ids, whose rules of a later
+// version are the workflow's, and answered with each task's needs, the tasks the version added
+// (RegisteredPlan.Added) and the act each running task stands at (RunningStep), the last two of
+// which the route reads from the store once the fact is taken (takenAt).
 //
 // The fact also carries the plan in force as the route reads it before the fact (heldAt): a later
 // version is compared with it under the fact lock, where no read of Dispatch runs, and the part,
 // the parent and the owner of each of its tasks are its document's alone, which no row stores.
+// The route reads the version in force once, before its refusal, for both.
 //
 // The fact's id is the issue, the generation the plan is given at, the document and the version.
 // No id decides whether a registration is one already taken (intake.ApplyFact applies every
@@ -207,13 +213,25 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	// checks run, so a plan with two causes gets two reasons: what this release does not carry out
 	// yet, then what no release can, each check naming at most plan.MostReasons causes of each kind.
 	// Each judges the plan against the deployment the server is given (Options.Deployment), so a
-	// role the deployment defines is a role a step names.
-	refusals := plan.Refusals(given, s.deployment)
+	// role the deployment defines is a role a step names. A version of the document in force at no
+	// lower number (comparedUnderTheLock) is judged here for its role blocks and Validate's causes
+	// alone: the workflow judges it whole under the fact lock, against the plan in force and where
+	// its tasks stand, so a version that changes only the text of a task that runs is taken
+	// (plan.Standing.TextOnly), and so is that version given again, as its first registration was.
+	// The refusals that R24 of the root brings read where the tasks stand, so the workflow alone
+	// judges them.
+	inForce, err := s.versionInForce(r.Context(), req.Issue, generation)
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
+			"Legion could not read the plan in force of %s, which a later version is compared with; nothing was recorded. Give register_plan the same version again", req.Issue))
+		return
+	}
+	refusals := plan.Refusals(given, s.deployment, plan.Standing{Before: true, Later: comparedUnderTheLock(inForce, given)})
 	if len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
-	held, ok := s.heldAt(w, r, req.Issue, generation, given, reference)
+	held, ok := s.heldAt(w, r, req.Issue, inForce, given, reference)
 	if !ok {
 		return
 	}
@@ -230,29 +248,43 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, running, added)})
 }
 
-// heldAt is the plan in force of issue at generation as register_plan reads it before the fact
-// (intake.HeldPlan), given being the version the owner gives and reference its document as
-// planAt read it. It reads the version in force, the issue_plans row of that generation
-// (versionInForce), and where given is a later version of the same document, reads the version in
-// force through the path the version given was read by (planAt: dispatch.Client.PlanDocument,
-// plan.FromBlocks), for the part, the parent and the owner of each of its tasks. No other give
-// needs them: the workflow answers a give of the version in force taken, and refuses a version of
-// another document or one not later, before it compares any task; and version 0 of the default
-// steps names no document, whose tasks have no part, parent or owner. The workflow refuses a give
-// whose plan in force changed after this read (intake.HeldPlanChanged), so a give races no other.
-// A read of the record that fails is answered 500 RECORD_UNAVAILABLE and a read of Dispatch as
-// planAt answers it, each recording nothing.
-func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan, reference string) (intake.HeldPlan, bool) {
-	inForce, err := s.versionInForce(r.Context(), issue, generation)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
-			"Legion could not read the plan in force of %s, which a later version is compared with; nothing was recorded. Give register_plan the same version again", issue))
-		return intake.HeldPlan{}, false
-	}
-	if inForce == nil || inForce.ArtifactID == "" {
-		return intake.HeldPlan{}, true
-	}
-	if inForce.ArtifactID != given.ArtifactID || inForce.Version >= given.Version {
+// laterVersion says whether given is a later version of the document of inForce, the version in
+// force as register_plan read it (versionInForce, nil for none): a version of the same document, at
+// a higher number. register_plan reads the version in force from Dispatch for it alone (heldAt),
+// and the workflow reads the same rule under the fact lock (workflow's givenVersion.laterVersion).
+func laterVersion(inForce *record.PlanVersion, given plan.Plan) bool {
+	return inForce != nil && inForce.ArtifactID != "" && inForce.ArtifactID == given.ArtifactID && inForce.Version < given.Version
+}
+
+// comparedUnderTheLock says whether the workflow judges given whole against inForce, the version
+// in force as register_plan read it (versionInForce, nil for none), under the fact lock: a version
+// of the same document at no lower number, a later one (laterVersion), which it compares with the
+// plan in force, or the version in force given again, which it answers taken as its first
+// registration was answered, since Dispatch keeps each version as it was written. register_plan
+// judges such a version before the fact only for what the workflow cannot compare alone
+// (plan.Standing.Later). The fact carries the read it judged by (heldAt), and the workflow judges a
+// version so read with Supported and Validate whatever it reads itself (workflow's
+// routeDeferred), so a version in force that changed meanwhile leaves no check unrun.
+func comparedUnderTheLock(inForce *record.PlanVersion, given plan.Plan) bool {
+	return inForce != nil && inForce.ArtifactID != "" && inForce.ArtifactID == given.ArtifactID && inForce.Version <= given.Version
+}
+
+// heldAt is the plan in force of issue as register_plan reads it before the fact
+// (intake.HeldPlan), inForce being its version (versionInForce, nil for none), given the version
+// the owner gives and reference its document as planAt read it. Where given is a later version of
+// the same document (laterVersion), it reads the version in force through the path the version
+// given was read by (planAt: dispatch.Client.PlanDocument, plan.FromBlocks), for the part, the
+// parent and the owner of each of its tasks. No other give needs them: the workflow answers a give
+// of the version in force taken, and refuses a version of another document or one not later,
+// before it compares any task; and version 0 of the default steps names no document, whose tasks
+// have no part, parent or owner. The workflow refuses a give whose plan in force changed after this
+// read (intake.HeldPlanChanged), so a give races no other. A read of Dispatch that fails is
+// answered as planAt answers it, recording nothing.
+func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, inForce *record.PlanVersion, given plan.Plan, reference string) (intake.HeldPlan, bool) {
+	if !laterVersion(inForce, given) {
+		if inForce == nil || inForce.ArtifactID == "" {
+			return intake.HeldPlan{}, true
+		}
 		return intake.HeldPlan{ArtifactID: inForce.ArtifactID, Version: inForce.Version}, true
 	}
 	read, ok := s.planAt(w, r, inForce.ArtifactID, reference, inForce.Version, issue)

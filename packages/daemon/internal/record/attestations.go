@@ -13,20 +13,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// AttestingStep excludes the owner's acceptance: sign-off must not depend on itself.
+// AttestingStep excludes the owner's acceptance: sign-off must not depend on itself. It is the
+// plan's one rule of a step that attests (plan.AttestingStep), read of a stored step.
 func AttestingStep(step PlanStep) bool {
-	return step.Role != "acceptance" && !step.PlanAgent().Owner() && (step.Type == plan.TypeTesting || step.Type == plan.TypeReview)
+	return plan.AttestingStep(plan.Step{Role: step.Role, Key: step.AgentKey}, step.Type)
 }
 
-// ImplementationInputs resolves needs through tasks that do not implement. Each implementation
-// task occurs once, in plan order. An implementing task's own review reads its own diff, not its
-// upstream tasks' diffs.
+// NeedsOf is the tasks task needs, as its row stores them (PlanTask.Needs), and none for a task p
+// does not hold: with Implements, p as the plan's rule of what a step attests reads it
+// (plan.Needing).
+func (p *StoredPlan) NeedsOf(task string) []string {
+	row, _ := p.TaskOf(task)
+	return row.Needs
+}
+
+// ImplementationInputs resolves needs through tasks that do not implement
+// (plan.ImplementationsReached). Each implementation task occurs once, in plan order. An
+// implementing task's own review reads its own diff, not its upstream tasks' diffs.
 func (p *StoredPlan) ImplementationInputs(task string) []string {
 	if p == nil {
 		return nil
 	}
-	held, _ := p.TaskOf(task)
-	inputs := p.implementationsReached(held.Needs)
+	inputs := plan.ImplementationsReached(p, p.NeedsOf(task))
 	var result []string
 	for _, row := range p.Tasks {
 		if inputs[row.Task] {
@@ -36,42 +44,15 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 	return result
 }
 
-// implementationsReached is the set of implementing tasks that roots resolve to, in one walk with
-// one set of the tasks it visited: a root that implements is itself, and one that does not is what
-// its own needs resolve to, through each task that does not implement.
-func (p *StoredPlan) implementationsReached(roots []string) map[string]bool {
-	seen := map[string]bool{}
-	inputs := map[string]bool{}
-	var visit func(string)
-	visit = func(id string) {
-		if seen[id] {
-			return
-		}
-		seen[id] = true
-		if p.Implements(id) {
-			inputs[id] = true
-			return
-		}
-		if row, ok := p.TaskOf(id); ok {
-			for _, need := range row.Needs {
-				visit(need)
-			}
-		}
-	}
-	for _, root := range roots {
-		visit(root)
-	}
-	return inputs
-}
-
 // AttestedInputs is the work this step reads: its own implementation, or the resolved needs
-// of a task with no implementation. The immutable run flag is the only mode selector. A task with
-// no implementation whose block names `attests` (PlanTask.Attests) attests those of its resolved
-// needs that the tasks it names stand for: a named task that implements stands for itself, and
-// one that does not for the implementation inputs its own needs resolve to. The answer keeps the
-// plan's order of its resolved needs. A block that names none attests every resolved need. Only
-// what the step attests narrows: its joins, its read of each needed head and the co-read of other
-// attesters read the whole of ImplementationInputs.
+// of a task with no implementation, as the plan's one rule of what a step attests gives them
+// (plan.Attested). The immutable run flag is the only mode selector. A task with no implementation
+// whose block names `attests` (PlanTask.Attests) attests those of its resolved needs that the
+// tasks it names stand for: a named task that implements stands for itself, and one that does not
+// for the implementation inputs its own needs resolve to. The answer keeps the plan's order of its
+// resolved needs. A block that names none attests every resolved need. Only what the step attests
+// narrows: its joins, its read of each needed head and the co-read of other attesters read the
+// whole of ImplementationInputs.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
@@ -80,16 +61,20 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if !ok || !AttestingStep(step) {
 		return nil
 	}
-	if p.Implements(task) {
+	row, _ := p.TaskOf(task)
+	attested := plan.Attested(p, task, row.Attests)
+	// A task attests itself exactly where it implements: no task that does not implement is among
+	// what needs resolve to.
+	if attested[task] {
 		return []string{task}
 	}
-	inputs := p.ImplementationInputs(task)
-	row, _ := p.TaskOf(task)
-	if len(row.Attests) == 0 {
-		return inputs
+	var result []string
+	for _, input := range p.Tasks {
+		if attested[input.Task] {
+			result = append(result, input.Task)
+		}
 	}
-	selected := p.implementationsReached(row.Attests)
-	return slices.DeleteFunc(inputs, func(id string) bool { return !selected[id] })
+	return result
 }
 
 // JoinInputs snapshots both the direct needs and the implementation inputs carried through

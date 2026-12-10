@@ -310,11 +310,13 @@ func TestAGateMoveTellsASharedKeyedClaimOnce(t *testing.T) {
 
 // A newly registered key shared by two roles keeps both steps' news on its one stored claim.
 // The tester's own unused claim must not receive or overwrite that shared session's record.
+// The plan `implementer:a tester:a reviewer` is one this release refuses, since its tester attests
+// the work of its own key's implementer (plan.Refusals), so it is written as a run of the release
+// before holds it (seedGivenVersion).
 func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
-	apply := applyFacts(t, pool, engine)
 	root := stepRoot(t, pool, phase.Admitted)
 	key, gen := root.Key, root.Generation
 	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
@@ -325,7 +327,7 @@ func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T
 	for _, c := range claims {
 		seedClaimSession(t, pool, seedPhaseWorker(t, pool, key, c.role, ""), c.session)
 	}
-	mustTake(t, "the owner's plan", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer:a", "tester:a", "reviewer"))))
+	seedGivenVersion(t, pool, engine, ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer:a", "tester:a", "reviewer")))
 	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "implementer", "reviewer"}) {
 		t.Fatalf("premise: the agents of the plan are named %q, want key a named implementer at steps 1 and 2", got)
 	}

@@ -132,7 +132,8 @@ func block(id, text string, needs ...string) plan.Task {
 // A stopped task starts again, when a later version changes it, only where each task it needs is
 // done; else it waits for them, and starts when they are done (startReady). Task a runs, b and d
 // ran and are stopped, d needing a, and c needs a, b and d, so c is the task that merges. A later
-// version that changes b and d starts b again at its first step, under its agent's claim, its pass
+// version that changes b and d, and gives c, which waits, the step tester, which attests a, b and
+// d, starts b again at its first step, under its agent's claim, its pass
 // raised, and d, whose need a is not done, waits at no act with its pass raised and its stop's
 // reason gone. The issue stands in implementing throughout: a runs.
 //
@@ -150,7 +151,8 @@ func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 	stopTasks(t, pool, root.Key, root.Generation, "b", "d")
 
-	given := laterVersion(t, root.Key, root.Generation, 2, block("a", ""), block("b", " Again."), block("c", "", "a", "b", "d"), block("d", " Again.", "a"))
+	given := laterVersion(t, root.Key, root.Generation, 2, block("a", ""), block("b", " Again."), keyed(t, "c", "", []string{"tester:c"}, "a", "b", "d"),
+		block("d", " Again.", "a"))
 	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", given))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
@@ -172,7 +174,8 @@ func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 
 // A task stopped before its first step went out starts again with its pass where it was, since no
 // run of it ended: task a runs, b, which needs a, waits and is stopped there, at no act, and a
-// later version that changes b ends its stop. b waits for a again, its stop's reason gone and its
+// later version that changes b, giving it the step tester, which attests a, ends its stop. b waits
+// for a again, its stop's reason gone and its
 // pass still 0 (startAtFirstStep raises the pass only where the task's place started).
 //
 // The fault it catches is a pass raised for a run that never was (its control: the pass raised by
@@ -187,7 +190,8 @@ func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, needs: []string{"a"}, state: record.TaskWaiting})
 	stopTasks(t, pool, root.Key, root.Generation, "b")
 
-	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, block("a", ""), block("b", " Again.", "a"))))
+	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, block("a", ""),
+		keyed(t, "b", " Again.", []string{"tester:b"}, "a"))))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))

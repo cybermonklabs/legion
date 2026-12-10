@@ -568,16 +568,18 @@ func (l *tasksLive) yWaits(y liveTask, when string) {
 // (TestALaterVersionAddsChangesAndRemovesTasks): version 1 has a, which runs, and g, k and z, which
 // wait; version 2 adds f, which needs nothing and z now needs, changes g's steps and removes k;
 // version 3 changes the steps of the running a, and the control's version 3 changes only the
-// waiting g.
+// waiting g. z is `tester:z` in each version, the step that attests the implementations it needs,
+// since Legion refuses an implementation task that no step attests (plan.Refusals); the engine's
+// test gives it that step at version 2, over the rows it seeds of version 1.
 var (
 	changeV1 = tasksPlan{order: []string{"a", "g", "k", "z"}, needs: map[string][]string{"g": {"a"}, "k": {"a"}, "z": {"g", "k"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g", "k": "tester:k", "z": "implementer:z"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g", "k": "tester:k", "z": "tester:z"}}
 	changeV2 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "implementer:z"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "tester:z"}}
 	changeV3 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a tester:at", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "implementer:z"}}
+		steps: map[string]string{"a": "implementer:a tester:at", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "tester:z"}}
 	changeV3G = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f", "g": "implementer:g tester:gt", "z": "implementer:z"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f", "g": "implementer:g tester:gt", "z": "tester:z"}}
 )
 
 // laterVersion is the check later-version: while a runs its first step, version 2, which adds f,

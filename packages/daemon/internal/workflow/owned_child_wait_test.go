@@ -538,7 +538,10 @@ func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 // step 2, and z, which needs it, waits. Then:
 //
 //   - a later version adds f, `implementer:f`, which needs nothing;
-//   - a later version adds f, `reviewer:f`, whose first step is at the wait's own phase;
+//   - a later version adds f, `reviewer:f`, whose first step is at the wait's own phase; no
+//     register_plan delivers it, since a reviewer that needs no task is one this release refuses
+//     (plan.Supported), so its rows are written and its ready tasks started as the workflow does
+//     for a version it takes (seedGivenVersion);
 //   - c, which runs at its one step and does not merge, passes it, and d, which needs c, comes due.
 //
 // The fault it catches is a blanket gate of an unbound child over a plan of several tasks
@@ -567,9 +570,10 @@ func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing
 		{name: "a later version adds a task at the wait's phase", task: "f", role: claim.RoleReviewer, at: phase.AwaitingChildren, stand: phase.Reviewing,
 			tasks: []planTask{a, {id: "z", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting}},
 			due: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
-				mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+				seedGivenVersion(t, pool, engine, laterVersion(t, root.Key, root.Generation, 2,
 					keyed(t, "a", "", []string{"implementer:a", "reviewer"}), keyed(t, "f", "", []string{"reviewer:f"}),
-					keyed(t, "z", "", []string{"tester"}, "a", "f"))))
+					keyed(t, "z", "", []string{"tester"}, "a", "f")))
+				joinsEndAll(t, pool, engine)
 			}},
 		{name: "a running task that does not merge passes its last step", task: "d", role: claim.RoleImplementer, pulls: []string{"c"},
 			at: phase.Implementing, stand: phase.Implementing,

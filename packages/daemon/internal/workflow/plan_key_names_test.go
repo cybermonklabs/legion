@@ -28,7 +28,7 @@ func TestALaterVersionThatWouldTakeAKeysNameNumbersTheOtherAgent(t *testing.T) {
 		later     []string
 		laterWant []claim.Agent
 	}{
-		{name: "a step with no key", first: []string{"implementer:a", "tester:a", "reviewer"}, firstWant: []claim.Agent{"implementer", "implementer", "reviewer"},
+		{name: "a step with no key", first: []string{"implementer:a", "tester", "reviewer"}, firstWant: []claim.Agent{"implementer", "tester", "reviewer"},
 			later: []string{"implementer", "tester:a", "reviewer"}, laterWant: []claim.Agent{"implementer-2", "implementer", "reviewer"}},
 		{name: "the key dropped and its step given to no key", first: []string{"implementer", "tester:k", "reviewer:k"}, firstWant: []claim.Agent{"implementer", "tester", "tester"},
 			later: []string{"implementer", "tester", "reviewer"}, laterWant: []claim.Agent{"implementer", "tester-2", "reviewer"}},
@@ -58,7 +58,9 @@ func TestALaterVersionThatWouldTakeAKeysNameNumbersTheOtherAgent(t *testing.T) {
 }
 
 // A version that gives a task again names its keys from the rows read before it replaces the
-// task's steps, so a key keeps the name it had, even where its first step is now of another role.
+// task's steps, so a key keeps the name it had, even where its first step is now of another role:
+// key a, named tester at version 1, holds the implementer's step at version 2, and the tester of
+// no key there takes a name of its own. No step that attests names the implementer's key a.
 func TestARegivenTaskKeepsTheNamesOfItsKeys(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -70,9 +72,9 @@ func TestARegivenTaskKeepsTheNamesOfItsKeys(t *testing.T) {
 	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "tester", "reviewer"}) {
 		t.Fatalf("the agents of version 1 = %q, want implementer, key a named tester, and reviewer", got)
 	}
-	mustTake(t, "version 2", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget, and its manual.", "implementer:a", "tester:a", "reviewer"))))
-	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, []claim.Agent{"tester", "tester", "reviewer"}) {
-		t.Fatalf("the agents of version 2 = %q, want key a still named tester at steps 1 and 2, and reviewer", got)
+	mustTake(t, "version 2", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget, and its manual.", "implementer:a", "tester", "reviewer"))))
+	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, []claim.Agent{"tester", "tester-2", "reviewer"}) {
+		t.Fatalf("the agents of version 2 = %q, want key a still named tester at step 1, the tester of no key tester-2, and reviewer", got)
 	}
 }
 
@@ -218,7 +220,7 @@ func numberedImplementerAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engi
 	root := stepRoot(t, pool, phase.Admitted)
 	apply := applyFacts(t, pool, engine)
 	mustTake(t, "version 1", apply(planID(root.Key, root.Generation, 1),
-		ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer:a", "tester:a", "reviewer"))))
+		ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer:a", "tester", "reviewer"))))
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	mustTake(t, "stop version 1", apply("stop-numbered-fixture", ownersStop(t, root, "a")))
 	mustTake(t, "version 2", apply(planID(root.Key, root.Generation, 2),

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -141,4 +142,62 @@ func TestAPlanStoredByTheReleaseBeforeComparesAsItWasGiven(t *testing.T) {
 			t.Fatalf("after version 1 the versions are %v and %s stands in %s, want the default and version 1, still in planning", after.versions, key, after.issue.Phase)
 		}
 	})
+}
+
+// A task a later version keeps runs the steps it stored (R6, givenRows), and the version is judged
+// on them: task a names no steps and runs `implementer:k reviewer:r`, the project's default steps
+// when its plan was stored, and the engine's default steps are now `implementer:p reviewer:q`. A
+// version that keeps a and adds t, `tester:k`, which needs a and so attests it, is refused, naming
+// t and the key k of a's stored implementation step, and one whose t is `tester:p` is taken: p is
+// no key of a step a runs. A task the version adds that names no steps runs today's default steps,
+// so a version that adds b and u, `tester:p`, which needs a and b, is refused, naming u, b and p.
+// The control is the judgement reading a task that names no steps as today's default steps
+// (plan.Refusals before givenRows, with Standing.Runs read from the block and the engine's default
+// steps), under which the first version is taken and the second refused.
+func TestAVersionIsJudgedOnTheStepsEachTaskStores(t *testing.T) {
+	t.Parallel()
+	stored, err := plan.ParseSteps("implementer:k reviewer:r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester := func(id, words string, needs ...string) plan.Task {
+		steps, err := plan.ParseSteps(words)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plan.Task{ID: id, Text: "Test the widget.", Needs: needs, Steps: steps}
+	}
+	kept := plan.Task{ID: "a", Text: "Build the widget."}
+	for _, tc := range []struct {
+		name  string
+		tasks []plan.Task
+		// refused is the task the one reason names, "" for a version taken, attesting the task
+		// attested whose implementation step names key.
+		refused, attested, key string
+	}{
+		{name: "a tester of the key a stored", tasks: []plan.Task{kept, tester("t", "tester:k", "a")}, refused: "t", attested: "a", key: "k"},
+		{name: "a tester of a key of today's default steps", tasks: []plan.Task{kept, tester("t", "tester:p", "a")}},
+		{name: "a tester of the key of today's default steps of an added task",
+			tasks: []plan.Task{kept, {ID: "b", Text: "Build the other widget."}, tester("u", "tester:p", "a", "b")}, refused: "u", attested: "b", key: "p"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := engineRunningByDefault(t, "implementer:p", "reviewer:q")
+			root := stepRoot(t, pool, phase.Admitted)
+			key, gen := root.Key, root.Generation
+			seedPlanOfTheReleaseBefore(t, pool, key, gen, record.PlanSourceOwner, "a", kept.Text, true, stored)
+			result := applyFacts(t, pool, engine)(planID(key, gen, 2), ownersPlan(t, key, gen, 2, tc.tasks...))
+			if tc.refused == "" {
+				mustTake(t, "version 2", result)
+				return
+			}
+			if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" || len(result.Refusal.Reasons) != 1 {
+				t.Fatalf("version 2 = %+v, want PLAN_REFUSED with one reason, of task %s", result, tc.refused)
+			}
+			if got := result.Refusal.Reasons[0]; got.Task != tc.refused || !strings.Contains(got.Reason, "task "+tc.attested+", whose implementation step names the same key "+tc.key+":") {
+				t.Fatalf("version 2 is refused for %+v, want task %s refused for attesting task %s with its implementation step's key %s", got, tc.refused, tc.attested, tc.key)
+			}
+		})
+	}
 }

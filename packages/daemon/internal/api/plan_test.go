@@ -236,7 +236,7 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 
 // planReadFailing is the record store whose read of an issue's plan fails, as a database that
 // refuses the read would: before, while set, each read before a fact (register_plan's read of the
-// plan in force, heldAt), and after, while set, each read after one (its read of where the tasks
+// plan in force, versionInForce), and after, while set, each read after one (its read of where the tasks
 // stand, runningAt). A read is after a fact where facts, the handler's record, holds a fact more
 // than it held at the read before it. Every other read and write is the store's own.
 type planReadFailing struct {
@@ -266,8 +266,8 @@ func planReadFailingServer(h *harness, facts *factRecorder, statuses *statusReco
 	}).Handler
 }
 
-// register_plan reads the plan in force before its fact (heldAt), which a later version is compared
-// with under the fact lock. When that read fails, the registration is answered 500
+// register_plan reads the plan in force before its fact (versionInForce), which a later version is
+// compared with under the fact lock and which says whether the version is a later one. When that read fails, the registration is answered 500
 // RECORD_UNAVAILABLE and records nothing: no fact reaches the handler. The fault is a registration
 // that skips that read and records its fact with no read of the plan in force, which the workflow
 // would refuse as one whose plan in force changed, or compare with nothing (its control: heldAt

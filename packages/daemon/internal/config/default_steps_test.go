@@ -107,8 +107,8 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		name, value, refusal string
 	}{
 		{name: "no step", value: "[]", refusal: "projects.ACME.default_steps names no step"},
-		{name: "a role nobody defines", value: "[implementer, checker]",
-			refusal: "projects.ACME.default_steps: step 2 of task default names the role checker, which neither the deployment nor the plan defines."},
+		{name: "a role nobody defines", value: "[implementer, reviewer, checker]",
+			refusal: "projects.ACME.default_steps: step 3 of task default names the role checker, which neither the deployment nor the plan defines."},
 		{name: "a step that reads a pull request before the implementer", value: "[reviewer, implementer]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet},
 		{name: "a cause of each check", value: "[checker, reviewer]",
@@ -116,8 +116,8 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 				" step 1 of task default names the role checker, which neither the deployment nor the plan defines."},
 		{name: "the key owner on a role but acceptance", value: "[implementer:owner, reviewer]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names the key owner." + yet},
-		{name: "a key on acceptance but owner", value: "[implementer, acceptance:r]",
-			refusal: "projects.ACME.default_steps: step 2 of task default names the key r." + yet},
+		{name: "a key on acceptance but owner", value: "[implementer, reviewer, acceptance:r]",
+			refusal: "projects.ACME.default_steps: step 3 of task default names the key r." + yet},
 		{name: "a word outside the grammar", value: "[implementer, Reviewer]",
 			refusal: "projects.ACME.default_steps entry 2 is outside the role grammar: an entry is one step, a role or role:key, each " + roleGrammarWords},
 		{name: "a key outside the grammar", value: "[implementer, acceptance:Owner]",
@@ -136,6 +136,47 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 				t.Fatalf("refusal %q does not name the key", err)
 			}
 		})
+	}
+}
+
+// `default_steps` holds the refusals a first plan of the one task `default` gets, those that R24
+// of the root brings among them, so the steps a task that names none runs hold a step that attests
+// their implementation whose agent made none of it: the plan's checks read such a task as one that
+// implements and attests itself (plan.Attested). A list with no step that attests, and a list whose
+// step that attests names the implementer's key, are each refused naming the key, with the plan's
+// reason; today's line, written out or named by no `default_steps`, loads. The control is the
+// refusal of an implementation task that no step attests taken out of plan.attestationRefusals,
+// under which the first two rows load.
+func TestDefaultStepsWithNoStepThatAttestsTheirImplementationAreRefused(t *testing.T) {
+	t.Parallel()
+	const unattested = "projects.ACME.default_steps: task default has a step of the type implementation, and no step of the plan attests it: " +
+		"each implementation task needs a step of the type testing or review that attests it, in its own steps or in a task that needs it."
+	for _, tc := range []struct {
+		name, value, refusal string
+	}{
+		{name: "the implementer alone", value: "[implementer]", refusal: unattested},
+		{name: "a planner, the implementer and the owner's acceptance, which attests nothing", value: "[planner, implementer, acceptance:owner]", refusal: unattested},
+		{name: "a reviewer of the implementer's key", value: "[implementer:k, reviewer:k]",
+			refusal: "projects.ACME.default_steps: step 2 of task default, reviewer:k, attests task default, whose implementation step names the same key k: " +
+				"an agent attests no work that it made, so the step needs another key, or none for a fresh agent."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: "+tc.value+"}")), noEnv)
+			if err == nil || err.Error() != tc.refusal {
+				t.Fatalf("Load of default_steps %s: error = %v, want %q", tc.value, err, tc.refusal)
+			}
+		})
+	}
+	cfg, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [planner, implementer, tester, reviewer, acceptance:owner]}")), noEnv)
+	if err != nil {
+		t.Fatalf("Load of today's line as default_steps: %v", err)
+	}
+	if got := cfg.Projects["ACME"].DefaultSteps; !reflect.DeepEqual(got, todaysSteps(t)) {
+		t.Fatalf("ACME.DefaultSteps = %+v, want today's line %+v", got, todaysSteps(t))
+	}
+	if got := cfg.Projects["DEMO"].RunsByDefault(); !reflect.DeepEqual(got, todaysSteps(t)) {
+		t.Fatalf("DEMO, which names no default_steps, runs %+v, want today's line", got)
 	}
 }
 

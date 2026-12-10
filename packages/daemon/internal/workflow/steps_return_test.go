@@ -286,7 +286,7 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 
 	t.Run("a plan whose one step is the tester is refused: it has no implementer", func(t *testing.T) {
 		given := plan.Plan{ArtifactID: "plan-artifact", Version: 2, Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "tester"}}, Text: "Test it."}}}
-		refusals := plan.Refusals(given, record.BuiltinDeployment)
+		refusals := plan.Refusals(given, record.BuiltinDeployment, plan.Standing{})
 		want := []plan.Refusal{
 			{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read. This release of Legion does not carry it out yet."},
 		}

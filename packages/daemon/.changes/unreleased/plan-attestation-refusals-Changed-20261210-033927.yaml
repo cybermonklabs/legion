@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `register_plan` refuses more plans, naming each task and cause in its 409 `PLAN_REFUSED` reasons: an implementation task that no testing or review step attests, a step that attests work whose implementation step names that step's key, a step that attests a task that merges by itself while its own task needs a task that waits for that merge, a step a later version adds that attests a task that is done, waits that form a cycle, and an `attests` task the task does not reach through its needs. The daemon judges these against the steps each task will run: a kept task retains its stored steps and types; a newly written task with no explicit steps runs the project's default steps.
+  A project whose `default_steps` the same checks refuse, such as `[implementer]` with no step that attests it, no longer loads; the steps a project runs when it names none still load.
+  A task that runs when the daemon is upgraded keeps its plan and its steps: a later version that changes only the text of running tasks is taken, whatever their stored steps, and giving the version in force again is answered as its first registration was.
+time: 2026-12-10T03:39:27Z
+custom:
+    Issue: plan-attestation-refusals

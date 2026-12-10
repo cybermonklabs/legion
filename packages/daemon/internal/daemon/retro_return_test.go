@@ -24,11 +24,13 @@ import (
 
 // TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport exercises the merger's return while
 // the implementer is mid-turn in the retro beside the merge, through the whole daemon over the
-// real Dispatch and fake runtime.
+// real Dispatch and fake runtime. The plan's task runs `implementer tester acceptance:owner`: the
+// tester is the step that attests the implementation, since Legion refuses an implementation task
+// that no step attests (plan.Refusals).
 func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
-	plan := r.document("plan.md", textPlan("a", "implementer acceptance:owner", "Implement the change."))
+	plan := r.document("plan.md", textPlan("a", "implementer tester acceptance:owner", "Implement the change."))
 	if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's version 1 = %d %s, want 200", r.key, status, body)
 	}
@@ -38,7 +40,8 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	if !r.github.opened(r.number) {
 		r.github.open("legion/"+r.key, r.number)
 	}
-	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Accepting)
+	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
+	r.runStep("tester", answerPass, phase.Accepting)
 
 	// Keep the retro unsent until the merger takes its phase task. Otherwise the retro can
 	// reach the live implementer first and hold the merger's working-copy adoption.
@@ -193,8 +196,8 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	}
 
 	// Completing implementing succeeds as a phase completion (rather than being routed as a retro
-	// report) and leaves serving_retro_run 0 in the store.
-	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented again", Commit: stepRecordsHead}, phase.Accepting)
+	// report), moves the task to its tester, and leaves serving_retro_run 0 in the store.
+	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented again", Commit: stepRecordsHead}, phase.Testing)
 	var storedServing uint64
 	if err := r.st.Pool().QueryRow(context.Background(),
 		`select serving_retro_run from claims where token = $1`, string(implementer.token)).Scan(&storedServing); err != nil {
@@ -203,6 +206,8 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	if storedServing != 0 {
 		t.Fatalf("stored claims.serving_retro_run = %d after implementation turn, want 0", storedServing)
 	}
+	// The tester attests the new implementation, which moves the task to the owner's acceptance.
+	r.runStep("tester", answerPass, phase.Accepting)
 
 	// The next sign-off starts the merger alone and opens no second retro.
 	if into := r.signOff(r.key); into != phase.Merging {

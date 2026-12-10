@@ -26,7 +26,7 @@ import (
 // `implementer tester` waits in verifying at its merge, and the check of its merge gives its first
 // look to the tester's own session, the one that tested the task: the claim takes it where its pane
 // still runs, and a resume of that session where an idle release has stopped it. An issue whose
-// plan is `implementer` runs no tester, and the check's first look opens on a fresh tester session,
+// plan is `implementer reviewer` runs no tester, and the check's first look opens on a fresh tester session,
 // a spawn that resumes none. Each issue waits in verifying while its check is open, and each check
 // ends with the tester's report. The control is `production_check: off`, under which the same walk
 // opens no check.
@@ -47,12 +47,12 @@ func TestAProductionCheckFollowsAPlan(t *testing.T) {
 		r.reportLook(tester, opened, lookID)
 
 		r.on(r.issues[1].key)
-		r.givePlan("implementer")
+		r.givePlan("implementer", "reviewer")
 		r.openGate(phase.Implementing)
-		r.walkSteps([]string{"implementer"})
+		r.walkSteps([]string{"implementer", "reviewer"})
 		fresh := r.worker(claim.RoleTester)
 		if launches := r.launchesOfRole(claim.RoleTester); len(launches) != 1 || launches[0] != "Spawn" || lastLaunch(t, r.rt, fresh.token).ResumeSessionFile != "" {
-			t.Fatalf("%s's tester was launched %v, want one Spawn that resumes no session: no tester ran on the plan implementer, so the check opens on a fresh session", r.key, launches)
+			t.Fatalf("%s's tester was launched %v, want one Spawn that resumes no session: no tester ran on the plan implementer reviewer, so the check opens on a fresh session", r.key, launches)
 		}
 		freshOpened, freshLookID := r.lookOpens(fresh)
 		r.reportLook(fresh, freshOpened, freshLookID)

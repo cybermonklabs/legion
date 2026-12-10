@@ -157,9 +157,12 @@ func TestAStopOfATaskOfOneRoleHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 }
 
 // A version that changes the stopped task of a held issue starts that task again at its first
-// step, where its needs are done, whatever the role of its step, and the issue's hold goes: of the
-// plan seedRolesAToE writes, b done and c stopped by its owner, a's implementation leaves a done
-// and nothing running, so the issue is held from reviewing for the stopped task. A version that
+// step, where its needs are done, whatever the role of its step, and the issue's hold goes. The
+// plan's rows stand as the moves of a run leave them: a, `implementer:a`, and b, `implementer:b
+// tester:bt`, done; c, `reviewer:c`, which needs b, stopped by its owner at its step; d,
+// `tester:d`, which needs a and c, and e, `implementer:e reviewer:er`, which needs d, waiting; so
+// the issue is held from reviewing for the stopped task. Each implementation task has a step that
+// attests it, so the version is one register_plan takes. A version that
 // changes c's text starts c's reviewer again at its step, d waits for c, and the issue stands in
 // reviewing with no hold. c's start again is the one start the version queues (startsSince).
 //
@@ -169,18 +172,24 @@ func TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain(t *testing.
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	stoppedC(t, pool, engine, root)
-	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b", "tester:bt"}, agents: []claim.Agent{"implementer-b", "tester"}, state: record.TaskDone, place: stepPlace(2)},
+		planTask{id: "c", steps: []string{"reviewer:c"}, agents: []claim.Agent{"reviewer"}, needs: []string{"b"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"tester:d"}, agents: []claim.Agent{"tester-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
+		planTask{id: "e", steps: []string{"implementer:e", "reviewer:er"}, agents: []claim.Agent{"implementer-e", "reviewer-e"}, needs: []string{"d"}, state: record.TaskWaiting})
+	stopTasks(t, pool, root.Key, root.Generation, "c")
+	standAsRows(t, pool, root.Key)
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil {
-		t.Fatalf("premise: %s once a is done stands in %s (hold %+v), want held for the stopped c", root.Key, issue.Phase, issue.Hold)
+		t.Fatalf("premise: %s with a and b done and c stopped stands in %s (hold %+v), want held for the stopped c", root.Key, issue.Phase, issue.Hold)
 	}
 	mark := lastOutboxID(t, pool)
 
 	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-		keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "b", "", []string{"tester:b"}),
+		keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "b", "", []string{"implementer:b", "tester:bt"}),
 		keyed(t, "c", " Again.", []string{"reviewer:c"}, "b"), keyed(t, "d", "", []string{"tester:d"}, "a", "c"),
-		keyed(t, "e", "", []string{"implementer:e"}, "d"))))
+		keyed(t, "e", "", []string{"implementer:e", "reviewer:er"}, "d"))))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(1))
@@ -267,9 +276,10 @@ func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 }
 
 // A stopped task starts again, when a later version changes it, only where each task it needs is
-// done, whatever the roles of their steps; else it waits for them. Task a, `implementer:a`, runs,
-// b, `tester:b`, and d, `reviewer:d`, ran and are stopped, d needing a, and c, `implementer:c`,
-// needs a, b and d, so c is the task that merges. A later version that changes b and d starts b's
+// done, whatever the roles of their steps; else it waits for them. Task p, `implementer:p
+// reviewer:pr`, is done, a, `implementer:a`, runs, b, `tester:b`, which needs p, and d,
+// `reviewer:d`, which needs a, ran and are stopped, and c, `tester:c`, needs a, b and d, so c is
+// the task that merges, and attests a and p. A later version that changes b and d starts b's
 // tester again at its first step, its pass raised, and d, whose need a is not done, waits at no act
 // with its pass raised and its stop's reason gone, and no reviewer of d starts. The issue stands
 // in implementing throughout: a runs.
@@ -283,14 +293,16 @@ func TestAStoppedTaskOfAnotherRoleStartsAgainOnlyWhereItsNeedsAreDone(t *testing
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "p", steps: []string{"implementer:p", "reviewer:pr"}, agents: []claim.Agent{"implementer-p", "reviewer-p"}, state: record.TaskDone, place: stepPlace(2)},
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"tester"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b", "d"}, state: record.TaskWaiting},
+		planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"tester"}, needs: []string{"p"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester:c"}, agents: []claim.Agent{"tester-c"}, needs: []string{"a", "b", "d"}, state: record.TaskWaiting},
 		planTask{id: "d", steps: []string{"reviewer:d"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 	stopTasks(t, pool, root.Key, root.Generation, "b", "d")
 
-	given := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "b", " Again.", []string{"tester:b"}),
-		keyed(t, "c", "", []string{"implementer:c"}, "a", "b", "d"), keyed(t, "d", " Again.", []string{"reviewer:d"}, "a"))
+	given := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "p", "", []string{"implementer:p", "reviewer:pr"}),
+		keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "b", " Again.", []string{"tester:b"}, "p"),
+		keyed(t, "c", "", []string{"tester:c"}, "a", "b", "d"), keyed(t, "d", " Again.", []string{"reviewer:d"}, "a"))
 	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", given))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
@@ -367,7 +379,8 @@ func TestAReadyStartOfAPlanOfOneTaskReadsThePlanTwice(t *testing.T) {
 // their steps. Of tasks a (`implementer:a reviewer:ar`, running at its implementer's step), g
 // (`tester:g`, needing a), k (`tester:k`, needing a) and z (`implementer:z`, needing g and k, the
 // task that merges), version 2 adds f (`implementer:f`, needing g, which z now needs in place of g
-// and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of which has started:
+// and k), gives z the step tester, which attests f, changes g's steps to `tester:g reviewer:gr`
+// and removes k, none of which has started:
 // Legion takes it, f and g wait, g with its two steps, and k is gone, never started. Version 3
 // changes the steps of the running a and is refused with the one reason that names a, and a keeps
 // the steps it started with: its review approved, a is done at step 2, its last. g, whose need is
@@ -391,7 +404,7 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
 	fBlock := keyed(t, "f", "", []string{"implementer:f"}, "g")
 	gChanged := keyed(t, "g", "", []string{"tester:g", "reviewer:gr"}, "a")
-	zBlock := keyed(t, "z", "", []string{"implementer:z"}, "f")
+	zBlock := keyed(t, "z", "", []string{"tester:z"}, "f")
 
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, aBlock, fBlock, gChanged, zBlock)))
 

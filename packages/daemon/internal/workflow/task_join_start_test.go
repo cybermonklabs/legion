@@ -192,8 +192,11 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 		stopTasks(t, pool, root.Key, root.Generation, "c")
 
-		mustTake(t, "version 2", applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			roleBlock("a", "reviewer", ""), roleBlock("c", "implementer", " Again.", "x"), roleBlock("x", "tester", ""))))
+		// No register_plan delivers this version: a reviewer and a tester that need no task, which
+		// it keeps running and done, are what this release refuses (plan.Supported), so it is
+		// written and started as the workflow does for a version it takes (seedGivenVersion).
+		seedGivenVersion(t, pool, engine, laterVersion(t, root.Key, root.Generation, 2,
+			roleBlock("a", "reviewer", ""), roleBlock("c", "implementer", " Again.", "x"), roleBlock("x", "tester", "")))
 
 		if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"c at 1"}) {
 			t.Fatalf("the task_branch rows of %s after version 2 = %v, want c's one", root.Key, rows)

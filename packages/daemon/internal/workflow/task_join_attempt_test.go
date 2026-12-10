@@ -16,7 +16,10 @@ import (
 // Each join attempt has an identity. Task d needs a and c, and its first start queues join attempt
 // 1. The owner stops d, and a later version starts d again with the same needs, which queues attempt
 // 2 on the same branch. The end of attempt 1 arrives late: d's step still waits for its join and
-// its entry is not raised. The end of attempt 2 then starts it.
+// its entry is not raised. The end of attempt 2 then starts it. a and c are done and no step
+// attests them, so no register_plan delivers a later version of this plan but one that changes the
+// text of running tasks alone (plan.Refusals): version 2 is written and started as the workflow does
+// for a version it takes (seedGivenVersion).
 //
 // The fault it catches is the end of a join that a stop and a start again replaced, which ends the
 // wait of the join that came after it, since the branch, the needs and the wait are the same (its
@@ -50,8 +53,8 @@ func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 	}
 
 	spent(t, "the owner's stop of d", apply("stop-d", ownersStop(t, issueOf(t, pool, engine, root.Key), "d")))
-	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-		roleBlock("a", "implementer", ""), roleBlock("c", "implementer", ""), roleBlock("d", "implementer", " Again.", "a", "c"))))
+	seedGivenVersion(t, pool, engine, laterVersion(t, root.Key, root.Generation, 2,
+		roleBlock("a", "implementer", ""), roleBlock("c", "implementer", ""), roleBlock("d", "implementer", " Again.", "a", "c")))
 
 	if got := tasksOf(t, pool, engine, root.Key)["d"].JoinAttempt; got != 2 {
 		t.Fatalf("d's start again queued join attempt %d, want 2", got)

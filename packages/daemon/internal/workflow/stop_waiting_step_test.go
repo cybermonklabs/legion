@@ -51,7 +51,10 @@ func stoppedWaiters(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(st
 // stop), and m's step goes on, since k still does it. The end of d's join, which arrives after the
 // stop, starts nothing, and so does the end of a join of a task a later version replaced. A later
 // version that changes y and d starts each again at its first step, where each waits for its join,
-// since each starts on a branch of its own: d again, and y, whose step waited for agent k.
+// since each starts on a branch of its own: d again, and y, whose step waited for agent k. No
+// register_plan delivers a later version of this plan, whose done c is a reviewer that needs no
+// task and whose m and y no step attests (plan.Refusals), so each version is written and started as
+// the workflow does for one it takes (seedGivenVersion).
 //
 // The faults it catches are a stop that keeps the wait, so the row of y still waits for agent k
 // (its control: StopTask without the clearing of the wait, record's endsStepWait), and an end of a
@@ -90,9 +93,9 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 		t.Parallel()
 		pool, engine, root, apply := stoppedWaiters(t)
 
-		mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
+		seedGivenVersion(t, pool, engine, laterVersion(t, root.Key, root.Generation, 2,
 			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", "", []string{"implementer:k"}),
-			keyed(t, "e", "", []string{"tester"}, "c"))))
+			keyed(t, "e", "", []string{"tester"}, "c")))
 		spent(t, "the end of the join of d, which version 2 replaced", apply("task-joined:replaced", lateEnd(root)))
 
 		if _, held := tasksOf(t, pool, engine, root.Key)["d"]; held {
@@ -104,11 +107,11 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 	})
 	t.Run("a later version that changes y and d", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, root, apply := stoppedWaiters(t)
+		pool, engine, root, _ := stoppedWaiters(t)
 
-		mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
+		seedGivenVersion(t, pool, engine, laterVersion(t, root.Key, root.Generation, 2,
 			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", " Again.", []string{"implementer:k"}),
-			keyed(t, "d", " Again.", []string{"tester"}, "c"))))
+			keyed(t, "d", " Again.", []string{"tester"}, "c")))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitJoin)
