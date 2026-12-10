@@ -2021,13 +2021,14 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 
 // builtSlotApp is the role whose App the slot of role's name holds in the pod l builds: the role of
 // the stored claim that runs in it where that role names an App, else the App of a plan agent's
-// first step (l.agentRoles), else its own name's. A launching claim whose role names no App — a
-// claim of a role the deployment does not define — holds no slot built for its role: a plan agent's
-// slot it runs in holds its agent's first step's App instead, so the build does not fail for it
-// (the build without a dropped role's slot). But the launching claim's own slot, where it is
-// a real role's and no plan agent's, is built for the role the claim launches as, so a launch whose
-// step's role names no App fails to mint that slot's bundle and is refused, naming the role:
-// launching is that claim's slot (l.slot()), and app is the role its stored holder runs as.
+// own role (l.agentRoles from Store.PlanAgents: its stored claim's role, or, only before that claim
+// exists, its first step's role in the current plan), else its own name's. A launching claim whose
+// role names no App — a claim of a role the deployment does not define — holds no slot built for its
+// role: a plan agent's slot it runs in holds its agent's own role's App instead, so the build does
+// not fail for it (the build without a dropped role's slot). But the launching claim's own slot,
+// where it is a real role's and no plan agent's, is built for the role the claim launches as, so a
+// launch whose step's role names no App fails to mint that slot's bundle and is refused, naming the
+// role: launching is that claim's slot (l.slot()), and app is the role its stored holder runs as.
 func (r *Runtime) builtSlotApp(l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) claim.Role {
 	slot := slotOf(role)
 	first, planned := l.agentRoles[slot]

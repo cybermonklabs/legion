@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -22,12 +24,16 @@ import (
 // walk acts on the second claim.
 //
 // This package's rows are the cancel of a release that did not finish (CancelIssueRelease resumes
-// every claim it suspended that is still released, stillReleasedClaims), the wake that brings one
-// claim back (TakePodWake records a resume naming the claim), the cancel's read of a release row
-// that names no claim (unrecordedStops reads it as the role's own token, not every claim of the
-// role), the slot holders' read (HolderClaims keys a start and a wake by claim), and the finish of
-// a replacement that took a pod a pause held (endTakenPodHold retells the start of each wake still
-// coming back, read by the start's own claim, startNamesClaim). A row's
+// every claim it suspended that is still released, stillReleasedClaims, and tells again the start
+// of each wake taken under the release's mark of a claim it keeps released while the project is
+// paused or of one another path took over, retellWakesOf), the wake that brings one claim back
+// (TakePodWake records a resume naming the claim), the cancel's read of a release row that names
+// no claim (unrecordedStops reads it as the role's own token, not every claim of the role), the
+// slot holders' read (HolderClaims keys a start and a wake by claim), the finish of a replacement
+// that took a pod a pause held (endTakenPodHold retells the start of each wake still coming back,
+// read by the start's own claim, startNamesClaim), and a project's pause's stops of its live
+// claims (the pause's transaction and the boot's pass read them, liveClaimsOf; the daemon's
+// catch-up and the boot's pass ask each stop the pause has not asked, askPauseStopsTx). A row's
 // control reads the claim by role — the role's own token alone where the walk must reach a second
 // claim, or every claim of the role where it must leave one alone — under which the walk acts on
 // the wrong set of claims.
@@ -42,6 +48,8 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"the cancel leaves a second claim an earlier release left released", cancelLeavesASecondClaimAnEarlierReleaseLeft},
 		{"the slot holders' read gives each claim its own start and wake", holderClaimsReadEachClaimsOwnStartAndWake},
 		{"the finish of a replacement reaches the second claim's held wake", endTakenPodHoldReachesSecondClaim},
+		{"the pause's stops ask the stop of the second claim of a role", pauseStopsReachSecondClaim},
+		{"the cancel retells the start of the second claim's wake", cancelRetellsSecondClaimsWake},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
 	}
@@ -344,4 +352,257 @@ func wakeStartTaskOf(t *testing.T, st *Store, token claim.Token) string {
 		t.Fatalf("read the wake start of %s naming %q: %v", rootIssue, token, err)
 	}
 	return task
+}
+
+// claimNamingPauseStopRow is the `pause_stop` row of one claim as the daemon's own builder writes
+// it (pause.StopRow, which this package's tests cannot import): pauseStopRow's row, naming the
+// claim it stops where that claim is not its role's own token (record.SuperviseClaimNamed), which
+// the executor reads back (record.SuperviseRequest.ClaimOf). The claims it is handed are of the
+// pause's project's issues, so each row is keyed by its claim's issue.
+func claimNamingPauseStopRow(pause Pause, stop PauseStopClaim) (PauseRow, error) {
+	project, err := claim.ProjectToken(pause.Project)
+	if err != nil {
+		return PauseRow{}, err
+	}
+	named, err := record.SuperviseClaimNamed(project, stop.Issue, stop.Role, stop.Claim)
+	if err != nil {
+		return PauseRow{}, err
+	}
+	row, err := record.NewOutboxRow(stop.Issue, record.SuperviseRequest{Op: "pause_stop", Tree: stop.Tree, Role: stop.Role, Claim: named,
+		Generation: stop.Generation, Pause: pause.ID}, pause.Since)
+	if err != nil {
+		return PauseRow{}, err
+	}
+	return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
+}
+
+// pauseStopNamesClaim is whether a `pause_stop` row of pause the outbox holds names want, the
+// claim it stops, as the executor reads it (record.SuperviseRequest.ClaimOf over its ClaimIssue).
+func pauseStopNamesClaim(t *testing.T, st *Store, pause int64, want claim.Token) bool {
+	t.Helper()
+	rows, err := st.Pool().Query(context.Background(), `select issue, payload from outbox
+		where kind = 'supervise' and payload->>'op' = 'pause_stop' and (payload->>'pause')::bigint = $1`, pause)
+	if err != nil {
+		t.Fatalf("read the pause_stop rows of pause %d: %v", pause, err)
+	}
+	defer rows.Close()
+	var found bool
+	for rows.Next() {
+		var issue string
+		var payload []byte
+		if err := rows.Scan(&issue, &payload); err != nil {
+			t.Fatalf("scan a pause_stop row of pause %d: %v", pause, err)
+		}
+		var req record.SuperviseRequest
+		if err := json.Unmarshal(payload, &req); err != nil {
+			t.Fatalf("decode a pause_stop row of pause %d: %v", pause, err)
+		}
+		if token, err := req.ClaimOf("legion", req.ClaimIssue(issue)); err == nil && token == want {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the pause_stop rows of pause %d: %v", pause, err)
+	}
+	return found
+}
+
+// pauseStopsReachSecondClaim seeds the implementer role's own claim of the root issue, live, and a
+// numbered agent's, and checks that each stop a project's pause asks reaches the second claim: the
+// pause's own transaction, which asks the stop of every live claim it reads (Pause over
+// liveClaimsOf); the daemon's catch-up once the pause committed, which asks the stop of each claim
+// its machines hold live that the pause asked none of (AskPauseStops, through askPauseStopsTx); and
+// the boot's pass while the project is paused, which reads the live claims itself
+// (AskLivePauseStops: liveClaimsOf, then askPauseStopsTx). For the catch-up and the boot's pass the
+// second claim stands suspended when the pause reads the claims and launching after it, as a
+// launch that passed the gate before the pause's flag was set does. Each asks the second claim's
+// stop, a stop row and a `pause_stop` row that names the claim, and the role's own claim's once,
+// in the pause's transaction. A read of the claim by role — the live claims read as the role's own
+// token alone, or the stop already asked read by the role's own token — asks no stop of the
+// second claim, which runs on through the pause.
+func pauseStopsReachSecondClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ask  func(ctx context.Context, st *Store, pause Pause, stops []PauseStopClaim) ([]PauseStopClaim, error)
+	}{
+		{name: "the pause's transaction"},
+		{name: "the catch-up", ask: func(ctx context.Context, st *Store, pause Pause, stops []PauseStopClaim) ([]PauseStopClaim, error) {
+			return st.AskPauseStops(ctx, pause.ID, stops, pausedAt.Add(time.Second), claimNamingPauseStopRow)
+		}},
+		{name: "the boot's pass", ask: func(ctx context.Context, st *Store, pause Pause, _ []PauseStopClaim) ([]PauseStopClaim, error) {
+			return st.AskLivePauseStops(ctx, pause.ID, pausedAt.Add(time.Second), claimNamingPauseStopRow)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := migratedStore(t)
+			own, second := rootToken(claim.RoleImplementer), secondAgentClaimToken(t, claim.RoleImplementer)
+			put := func(token claim.Token, state supervise.ClaimState, by supervise.SuspendSource) {
+				t.Helper()
+				if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+					Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: state, SuspendedBy: by}); err != nil {
+					t.Fatalf("seed the %s claim %s: %v", state, token, err)
+				}
+			}
+			put(own, supervise.StateIdle, "")
+			if tc.ask == nil {
+				put(second, supervise.StateIdle, "")
+			} else {
+				put(second, supervise.StateSuspended, supervise.SuspendedByDaemon)
+			}
+			pause, asked, err := st.Pause(ctx, PauseRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator},
+				Reason: "the model provider is down", At: pausedAt, StopRow: claimNamingPauseStopRow})
+			if err != nil {
+				t.Fatalf("pause LEGION: %v", err)
+			}
+			if tc.ask != nil {
+				if got := stopsAsked(asked); !slices.Equal(got, []claim.Token{own}) {
+					t.Fatalf("the pause's transaction asked %v, want the role's own claim %s alone: the second claim stood suspended when it read the claims", got, own)
+				}
+				put(second, supervise.StateLaunching, "")
+				stops := []PauseStopClaim{
+					{Claim: own, Tree: rootIssue, Issue: rootIssue, Role: claim.RoleImplementer, Generation: 1},
+					{Claim: second, Tree: rootIssue, Issue: rootIssue, Role: claim.RoleImplementer, Generation: 1},
+				}
+				if asked, err = tc.ask(ctx, st, pause, stops); err != nil {
+					t.Fatalf("%s: %v", tc.name, err)
+				}
+			}
+			if !slices.Contains(stopsAsked(asked), second) {
+				t.Fatalf("%s asked the stops %v, want the second claim %s's among them: the pause must ask the stop of every live claim of the role",
+					tc.name, stopsAsked(asked), second)
+			}
+			if !pauseStopNamesClaim(t, st, pause.ID, second) {
+				t.Fatalf("no pause_stop row of pause %d names the second claim %s: the stop %s asked must name the claim it stops", pause.ID, second, tc.name)
+			}
+			if tc.ask != nil && slices.Contains(stopsAsked(asked), own) {
+				t.Fatalf("%s asked the stops %v, the role's own claim %s's again: the pause's transaction asked it already", tc.name, stopsAsked(asked), own)
+			}
+			if n := pauseCount(t, st, `select count(*) from project_pause_stops where pause_id = $1 and claim = $2`, pause.ID, string(own)); n != 1 {
+				t.Fatalf("pause %d holds %d stops of the role's own claim %s, want the one its transaction asked", pause.ID, n, own)
+			}
+		})
+	}
+}
+
+// releaseTwoClaimsOfTheImplementer marks a release of the root's pod as the idle tick does
+// (ReleaseIdleIssue, as releaseTwoRolesThroughTheStore marks one), over two live claims of the
+// implementer: the role's own, whose stop names no claim and is the boundary, and second, whose
+// stop names it. It then runs each stop to its end, as stoppedByTheRelease does: the claim
+// suspended as `released`, its record on the mark (ReleaseSuspendedClaim) and its row gone from
+// the outbox, as is the workspace check's. Every row queued after it lies above the release's
+// last row.
+func releaseTwoClaimsOfTheImplementer(t *testing.T, st *Store, second claim.Token) {
+	t.Helper()
+	ctx := context.Background()
+	own := rootToken(claim.RoleImplementer)
+	for _, token := range []claim.Token{own, second} {
+		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
+			t.Fatalf("seed the idle claim %s: %v", token, err)
+		}
+	}
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(pods.IdleView) (IdleReleaseMark, error) {
+		return IdleReleaseMark{Generation: 1, Role: claim.RoleImplementer, Rows: []IdleReleaseRow{
+			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
+			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
+			{Kind: "supervise", Payload: []byte(fmt.Sprintf(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1,"claim":%q}`, second))},
+			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
+		}}, nil
+	})
+	if err != nil || !marked {
+		t.Fatalf("ReleaseIdleIssue = %t, %v; want the release marked", marked, err)
+	}
+	for _, token := range []claim.Token{own, second} {
+		named := string(token)
+		if token == own {
+			named = ""
+		}
+		var row int64
+		if err := st.Pool().QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'
+			and payload->>'op' = 'release' and coalesce(payload->>'claim', '') = $2`, rootIssue, named).Scan(&row); err != nil {
+			t.Fatalf("read the stop of %s: %v", token, err)
+		}
+		releasedClaimOf(t, st, token, claim.RoleImplementer)
+		if err := st.ReleaseSuspendedClaim(ctx, "legion", rootIssue, token, row); err != nil {
+			t.Fatalf("record the suspension of %s: %v", token, err)
+		}
+		if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, row); err != nil {
+			t.Fatalf("finish the stop of %s: %v", token, err)
+		}
+	}
+	if _, err := st.Pool().Exec(ctx, `delete from outbox where issue = $1 and kind = 'issue_bundle'`, rootIssue); err != nil {
+		t.Fatalf("finish the release's workspace check: %v", err)
+	}
+}
+
+// cancelRetellsSecondClaimsWake seeds a release of the root's pod that suspended two claims of the
+// implementer, the role's own and a numbered agent's (releaseTwoClaimsOfTheImplementer), a wake's
+// own start of each queued after it (queueClaimWakeStart) and an open resume of the second claim
+// alone, as a wake of it taken under the mark leaves it. It checks that the cancel's retell of the
+// starts of the wakes taken under the mark (retellWakesOf, which joins each start to a resume read
+// by the start's own claim, startNamesClaim, among the claims it tells, startNamesClaimIn) tells
+// the second claim's start again in the words of the cancel's rule and leaves the own claim's,
+// whose claim no wake brought back. The cancel tells two sets of claims: those it keeps released
+// while the project is paused (ReleaseCancelPause.WakeTask) and, paused or not, those another
+// path took over (ReleaseCancelPause.TakenOverWakeTask; here an operator took both over). A join
+// that read the resume by the role's own token would tell neither start again; the role join,
+// every claim of the role, would tell the own claim's start on the second claim's resume.
+func cancelRetellsSecondClaimsWake(t *testing.T) {
+	t.Parallel()
+	retold := func(kind, detail, task string) string {
+		return "the cancelled release's " + kind + " wake of " + detail + ": " + task
+	}
+	for _, tc := range []struct {
+		name   string
+		paused bool
+	}{
+		{name: "a paused cancel retells the wake it keeps", paused: true},
+		{name: "a cancel retells the wake of a claim another path took over"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := context.Background()
+			openRunningTree(t, st)
+			own := rootToken(claim.RoleImplementer)
+			second := secondAgentClaimToken(t, claim.RoleImplementer)
+			releaseTwoClaimsOfTheImplementer(t, st, second)
+			const ownTask, secondTask = "the own claim's wake task", "the second claim's wake task"
+			queueClaimWakeStart(t, st, "", ownTask)
+			queueClaimWakeStart(t, st, second, secondTask)
+			if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)
+				values (0, 'legion', $1, 'implementer', $2, 'checks', now())`, rootIssue, string(second)); err != nil {
+				t.Fatalf("open the resume of the second claim: %v", err)
+			}
+			var rules ReleaseCancelPause
+			var pause Pause
+			if tc.paused {
+				pause, _ = pauseLegion(t, st, time.Now().UTC())
+				rules.WakeTask = retold
+			} else {
+				for _, token := range []claim.Token{own, second} {
+					if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+						Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended,
+						SuspendedBy: supervise.SuspendedByOperator}); err != nil {
+						t.Fatalf("take the claim %s over as the operator: %v", token, err)
+					}
+				}
+				rules.TakenOverWakeTask = retold
+			}
+			rules.At = time.Now().UTC()
+			cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue, keyedResumeRow, record.OutOfWorkflow, rules)
+			if err != nil || cancelled.Pause != pause.ID || len(cancelled.Resumed) != 0 {
+				t.Fatalf("cancel the release = %+v, %v; want pause %d and no claim resumed", cancelled, err, pause.ID)
+			}
+			if task, want := wakeStartTaskOf(t, st, second), retold(pods.WakeChecks, "the wake's detail", secondTask); task != want {
+				t.Fatalf("the second claim's wake start task = %q, want %q retold: the cancel's retell reaches the second claim, whose wake was taken under the mark", task, want)
+			}
+			if task := wakeStartTaskOf(t, st, ""); task != ownTask {
+				t.Fatalf("the own claim's wake start task = %q, want %q unchanged: no wake of it was taken under the mark, so the retell leaves it; the role join would retell it", task, ownTask)
+			}
+		})
+	}
 }

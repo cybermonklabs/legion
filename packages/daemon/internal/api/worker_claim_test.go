@@ -23,7 +23,7 @@ import (
 // its agent as a plan's write names it (record.NameAgents), the task running at the step place,
 // and starts the run of that step under token as the daemon's start writes it (workflow's
 // startStep), raising entry (0 for none): so the record names token the claim of the open run of
-// the role the plan names at place (record.Run.Role, which OpenRunOfRole reads).
+// the role the plan names at place (record.Run.Role, which record.RunOfRole selects by).
 func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, place int, token claim.Token, entry int64) {
 	t.Helper()
 	roles := plan.BuiltinRoles()
@@ -216,10 +216,11 @@ func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
 	}
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		run, found, err := records.OpenRunOfRole(ctx, tx, "LEGION-209", claim.RoleTester)
+		runs, err := records.OpenRuns(ctx, tx, []string{"LEGION-209"})
 		if err != nil {
 			return err
 		}
+		run, found := record.RunOfRole(runs, "LEGION-209", claim.RoleTester)
 		if !found {
 			return errors.New("the tester has no open run to move")
 		}
@@ -239,19 +240,20 @@ func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
 	return later
 }
 
-// runsReadTwice is the record a spawn reads the step's claim from, which answers the role's
-// open run twice, to the route's read and to the judgment under the machine's lock
-// (supervise.Standing), and fails every read after them.
+// runsReadTwice is the record a spawn reads the step's claim from, which answers the issue's open
+// runs twice, to the route's read and to the judgment under the machine's lock
+// (supervise.Standing), and fails every read after them: a spawn that names no planTask reads the
+// claim of the role's open run from them (workerToken).
 type runsReadTwice struct {
 	record.Store
 	reads *int
 }
 
-func (p runsReadTwice) OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (record.Run, bool, error) {
+func (p runsReadTwice) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]record.Run, error) {
 	if *p.reads++; *p.reads > 2 {
-		return record.Run{}, false, errors.New("the record did not answer")
+		return nil, errors.New("the record did not answer")
 	}
-	return p.Store.OpenRunOfRole(ctx, tx, issue, role)
+	return p.Store.OpenRuns(ctx, tx, issues)
 }
 
 // An operator's spawn of (LEGION-209, tester) acts on the claim that works the tester's step, and

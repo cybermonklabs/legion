@@ -1069,16 +1069,35 @@ func heldParentReaders() []heldParentReader {
 				return heldStepRole(ctx, h.r.engine.store, tx, s)
 			})
 		}},
-		{"workflow readyStep of each role, and OpenStepsOf, record.Issue.FirstOpenStep, OpenWorkers and PromotedOwners", func(t *testing.T, h heldParent) any {
-			issue := h.issue(t)
-			first, opens := issue.FirstOpenStep()
-			answers := []string{fmt.Sprintf("open steps %+v, first %+v %t, workers %v, promoted owners %v",
-				OpenStepsOf(issue), first, opens, OpenWorkers(issue), PromotedOwners(issue))}
-			for _, role := range roles {
-				step, ready := readyStep(issue, role)
-				answers = append(answers, fmt.Sprintf("the %s's ready step %+v %t", role, step, ready))
-			}
-			return answers
+		{"workflow readyStep of each role, and OpenStepsOf, record.Issue.FirstOpenStep and OpenStepWorkers", func(t *testing.T, h heldParent) any {
+			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
+				stored, err := h.r.engine.store.Plan(ctx, tx, key, issue.Generation)
+				if err != nil {
+					return nil, err
+				}
+				rows, err := h.r.engine.store.Phases(ctx, tx, key)
+				if err != nil {
+					return nil, err
+				}
+				runs, err := h.r.engine.store.OpenRuns(ctx, tx, []string{key})
+				if err != nil {
+					return nil, err
+				}
+				workers, err := OpenStepWorkers(issue, stored, rows, runs)
+				if err != nil {
+					return nil, err
+				}
+				first, opens := issue.FirstOpenStep()
+				answers := []string{fmt.Sprintf("open steps %+v, first %+v %t", OpenStepsOf(issue), first, opens)}
+				for _, worker := range workers {
+					answers = append(answers, fmt.Sprintf("worker %s %s", worker.Step.Role, worker.Token))
+				}
+				for _, role := range roles {
+					step, ready := readyStep(issue, role)
+					answers = append(answers, fmt.Sprintf("the %s's ready step %+v %t", role, step, ready))
+				}
+				return answers, nil
+			})
 		}},
 		{"workflow arrive: the running steps the move that holds a parent for its children leaves on the issue in hand (holdBeforeRetro's move), and those a fresh read of it gives in the same transaction, in a rig of its own (parentInReviewOn)", func(t *testing.T, h heldParent) any {
 			// The parent this row's own move holds, in a transaction that is then rolled back.

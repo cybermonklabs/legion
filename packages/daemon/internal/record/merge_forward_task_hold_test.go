@@ -89,10 +89,11 @@ func (s taskRowsStore) TaskPullRequestRows(context.Context, pgx.Tx, string) ([]P
 // more. The reminder hold and the backstop of a released or pause-stopped worker read these facts
 // (workflow's IdleRelease, internal/daemon's getsBackstop).
 //
-// The fault it catches is one hold read for the whole pod (its control: FillIdleClaimsFrom reading
-// every claim on issue itself and the pull request of the task that merges, under which, where b
-// does not merge, crit-b is held by nothing, and, where b merges, check-a is held in crit-b's
-// place, a's step running first at step).
+// The fault it catches is one pull request read for the whole pod. The control is FillIdleClaimsAt
+// keeping pr = merge in its found-run branch instead of selecting the task pull request whose
+// Branch equals run.Branch: crit-b loses its hold. This fixture's MergePullRequestRow returns nil
+// in both rows, so that control cannot distinguish b merging from b not merging. Nor can merely
+// using b's pull request hold check-a: MergeForwardHolds also checks the task's stored worker role.
 func TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)

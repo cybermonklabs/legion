@@ -195,15 +195,16 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 }
 
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
-// impl-b), while the implementer's phases row now names a's impl-a, phaseWorkersOf returns the
-// claim of each open step's own agent, task scope and row (workflow.OpenStepWorkers), and never
+// impl-b), while the implementer's phases row now names a's impl-a, phaseWorkersOf returns each
+// open step's stored run, claim and entry (record.RunOfStep), and never
 // deduplicates by role alone or reads the role's phases row:
 //   - when both tasks run, both impl-a and impl-b are selected;
 //   - when only task b runs, impl-b alone is selected and a's impl-a is not.
 //
-// The fault it catches is selecting one worker per role or reading the role's row now (its
-// control: OpenStepWorkers reading record.WorkerClaim over rows in place of workflow.ScopeWorker,
-// under which subtest 1 returns impl-a alone and subtest 2 returns impl-a instead of impl-b).
+// The fault it catches is selecting one worker per role instead of per step. The control is
+// phaseWorkersOf replacing record.RunOfStep(runs, issue.Key, step) with
+// record.RunOfRole(runs, issue.Key, step.Role): token deduplication leaves impl-a alone in
+// subtest 1, and subtest 2 selects impl-a instead of impl-b.
 func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-311"
@@ -303,9 +304,11 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 // The assertion reads the held start's own row, by its id. A count of the issue's implementer
 // starts would also count any entry repair starts the same pass queues.
 //
-// The fault it catches is finishFencedStarts reading record.WorkerClaim over rows alone (its
-// control: finishFencedStarts reading record.WorkerClaim in place of owedStartClaim, under which
-// subtest 1 keeps the dead start and subtest 2 finishes the live start).
+// The fault it catches is judging task b's start against task a's claim. The control is
+// record.owedStartsSQL selecting Claim from the issue's highest-entry stored run of the payload's
+// role instead of pods.QueuedStartClaimSQL("outbox"), with no task or payload-claim filter.
+// finishFencedStarts then reads impl-a's stop instead of the queued impl-b's:
+// subtest 1 keeps the dead start and subtest 2 finishes the live one.
 func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -699,19 +702,18 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 }
 
 // A promotion starts the step whose plan names no agent on the role's own claim, and never on the
-// claim the role's phases row names (startMidPhaseMembers, through workflow.OpenStepWorkers, which
-// uses record.StepWorkerAt to name the role's own token for that step): LEGION-308, a member of
-// the running tree in implementing with tasks a and b each at its implementer step, a's under
-// impl-a and b's naming no agent, while the implementer's row names impl-a's claim, has two owners,
-// impl-a for task a and the role's own claim for task b, each claim suspended by the daemon, so a
-// start of each task goes out, a's then b's. Only the planTask of each start is held here; the
-// claim a start names is the workflow's (workflow.StartPromotedWorker, through workflow.ScopeWorker
-// and record.StepWorkerAt, which name the role's own token for b's step too).
+// claim the role's phases row names (startMidPhaseMembers, through workflow.OpenStepWorkers and
+// its pre-run placeClaim selection): LEGION-308, a member of the running tree in implementing with
+// tasks a and b each at its implementer step, a's under impl-a and b's naming no agent, while the
+// implementer's row names impl-a's claim, has two owners, impl-a for task a and the role's own
+// claim for task b, each claim suspended by the daemon, so a start of each task goes out, a's then
+// b's. Only the planTask of each start is held here; the claim a start names is the workflow's
+// (StartPromotedWorker and the start's record.StepRunClaim rule).
 //
-// The fault it catches is the owner of a step with no named agent read from the role's phases row,
-// which names a's impl-a (its control: OpenStepWorkers reading record.WorkerClaim over rows in
-// place of workflow.ScopeWorker, under which b's owner is impl-a too, which a's step already
-// holds, so no start of task b goes out).
+// The fault it catches is the pre-run owner read from another task's report. The control is
+// OpenStepWorkers selecting the nonempty Claim of the highest-entry row of step.Role from rows
+// instead of calling placeClaim in its no-open-run branch, leaving token deduplication intact.
+// Both owners then become impl-a, so no start of task b goes out.
 func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

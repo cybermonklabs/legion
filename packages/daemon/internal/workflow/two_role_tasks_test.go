@@ -621,10 +621,10 @@ func TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart(t *testi
 // Two tasks of one issue keep their own counts of returns, whatever the roles of their steps: of
 // tasks a, `implementer reviewer`, at its review, and b, `implementer tester`, at its test, b's
 // test fails once and a's review requests changes three times. b's implementer is the role's
-// second agent, implementer-2 (claim.AgentOfRole), so it starts on a claim of its own and a's
-// implementer does not wait for it. a counts 3 rounds and 3 passes, b 1 pass; the owner is told
-// review_round_cap once, in a notice that names task a. With the hook a deployment runs that names
-// none (config.DefaultHooks: implementer, tester and reviewer), a's fifth return prompts the
+// second agent, implementer-2, whose step is of its own role, so it starts on a claim of its own
+// and a's implementer does not wait for it. a counts 3 rounds and 3 passes, b 1 pass; the owner is
+// told review_round_cap once, in a notice that names task a. With the hook a deployment runs that
+// names none (config.DefaultHooks: implementer, tester and reviewer), a's fifth return prompts the
 // implementer and the reviewer, each prompt naming task a, and no tester: a has no tester step.
 //
 // The fault it catches is counts that one task shares with another (its control: the counts read

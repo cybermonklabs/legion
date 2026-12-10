@@ -766,6 +766,7 @@ go_test(
         "share_volumes_live_test.go",
         "shared_clone_kind_test.go",
         "shared_clone_live_test.go",
+        "sign_off_after_return_test.go",
         "sign_off_backfill_test.go",
         "sign_off_wake_test.go",
         "silence_test.go",

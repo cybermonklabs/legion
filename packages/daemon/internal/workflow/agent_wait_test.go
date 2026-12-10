@@ -944,8 +944,11 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 }
 
 // A person's approval before a keyed reviewer's first entry remains on that step through its
-// agent wait. No run exists during the wait, so the approval creates neither a worker nor a
-// run identity. Once k is free, the start opens the reviewer's run on k and keeps the approval.
+// agent wait. Tasks a and b are each `implementer reviewer:k`: k's first step is a's review, so k
+// is a reviewer agent. k works a's review on an open run of a's step, whose start raised the
+// reviewer's entry 1, and b's review waits for k. No run of b's step exists during the wait, so
+// the approval creates neither a worker nor a run identity. Once a's review passes and frees k, the
+// start opens b's reviewer's run on k at entry 2, one above a's, and keeps the approval.
 // This catches a review that loses the decision during the wait or starts the role's own claim.
 func TestAPersonsReviewBeforeAKeyedReviewersEntryLeavesItsStepToThatAgent(t *testing.T) {
 	t.Parallel()
@@ -953,11 +956,17 @@ func TestAPersonsReviewBeforeAKeyedReviewersEntryLeavesItsStepToThatAgent(t *tes
 	engine, _ := waitEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "a", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "a", steps: []string{"implementer", "reviewer:k"}, state: record.TaskRunning, place: stepPlace(2)},
 		keyedTask{id: "b", steps: []string{"implementer", "reviewer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "b")
 	k := agentClaim(t, root.Key, "k")
+	// k works a's review: the open run of a's step, whose start raised the reviewer's entry 1, the
+	// row that start wrote for the step, and k's claim, of the reviewer.
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 2})
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, k,
+		record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Task: a. Phase: reviewing."}, stepClock, true)
+	seedClaimSession(t, pool, k, "ses-k")
 	assertRow := func(when string, entry int64) {
 		t.Helper()
 		row, found := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "b", 2)
@@ -996,11 +1005,11 @@ func TestAPersonsReviewBeforeAKeyedReviewersEntryLeavesItsStepToThatAgent(t *tes
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitAgent)
 	assertRow("during the wait", 0)
 
-	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
 	assertWaits(t, tasks, "b", stepPlace(2), record.StepWaitNone)
-	assertRow("in the round the hand-on started", 1)
+	assertRow("in the round the hand-on started", 2)
 }
 
 // A review-App review that reaches a task while a step of it that is not the reviewer's waits for

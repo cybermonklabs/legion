@@ -5,8 +5,8 @@ package workflow
 // hold and its landed message go to that task's agent (mergeForward, mergeForwardLanded), the
 // completion fence tells that agent alone to wait (mergedForwardRefusal), and the ready of a launch
 // holds that agent again, and no agent of the other task (holdSentWorker). The worker of a place
-// is read on the copy of the issue read for the task (record.Issue.WorkerAt), which keeps every
-// task's running steps; the other task's step runs first in task id order.
+// is selected from the task's stored run (record.Issue.RunWorkerAt with the pull request's task);
+// the other task's step runs first in task id order.
 
 import (
 	"context"
@@ -104,10 +104,11 @@ func toldCheckA(t *testing.T, pool *pgxpool.Pool) {
 // mergeForwardLanded) the landing is told to crit-b. a's checker check-a, whose step at step runs
 // first in task id order, is told neither.
 //
-// The fault it catches is the worker of b's step read from the first running step at step (its
-// control: record.Issue.WorkerAt's `(i.ViewTask == "" || step.Task == i.ViewTask)` read as `true`,
-// under which the hold and the landed message go to the checker, the role of a's step, and none
-// goes to crit-b).
+// The fault it catches is b's worker selected from the first running task. The control is
+// Issue.RunWorkerAt dropping its task != "" && step.Task != task filter: it selects a's checker
+// instead of b's critic. mergeForwardAskedWorker then refuses that absent checker of task b, so
+// the required critic hold fails; it cannot silently send b's hold to a without weakening that
+// separate stored-task worker check as well.
 func TestAMergeForwardOfOneTaskAtStepHoldsAndTellsThatTasksRoleAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -143,13 +144,11 @@ func TestAMergeForwardOfOneTaskAtStepHoldsAndTellsThatTasksRoleAlone(t *testing.
 // fenced; and the ready of a launch of crit-b holds it again (claimReady, holdSentWorker), while the
 // ready of check-a holds no one.
 //
-// The faults it catches are the worker held at step read from the first running step whatever the
-// task (its control: record.Issue.WorkerAt's `(i.ViewTask == "" || step.Task == i.ViewTask)` read
-// as `true`, under which the fence tells crit-b to do its work at the head #45 stands at, as no hold
-// told it to wait, and the ready of crit-b holds nothing)
-// and the ready's hold gated on the issue read for no task (its control: holdSentWorker's `early :=
-// issue.ViewTask != "" || !record.ClaimsByTask(stored)` read as `early := true`, under which the
-// ready of crit-b holds nothing, the worker at step of the issue itself being a's checker).
+// The first control is Issue.RunWorkerAt dropping its task != "" && step.Task != task filter,
+// selecting a's checker instead of b's critic. The fence then fails to tell crit-b to wait, and
+// its ready holds nothing. The independent ready control is holdSentWorker passing "" instead
+// of task to e.mergeForwardWorker: the aggregate's first worker is a's checker, which does not
+// match crit-b's role, so b's ready receives no hold.
 func TestTheHoldOfOneTaskAtStepFencesAndHoldsAgainThatTasksAgentAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

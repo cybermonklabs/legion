@@ -936,7 +936,8 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // architect reads the head the merge left, and after it the merger merges that head once the
 // checks the repository requires pass, as the landed tells it in merging and its task says
 // (task). A reviewer step still to come reviews the head the issue stands at when it runs. The
-// worker is addressed as the hold reached it, at the claim of its step of s's task (scopeWorkerOf).
+// worker is addressed as the hold reached it, at the claim of its stored run of s's task
+// (mergeForwardAskedWorker).
 // The architect and the role asked are told nothing more: the architect's checks-red notice
 // already said the merge was asked for, and the role asked pushed it; in merging that role is the
 // merger, which the landed reaches as the worker of merging. A tree that lingers

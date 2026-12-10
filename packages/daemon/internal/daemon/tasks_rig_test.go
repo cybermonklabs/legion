@@ -844,7 +844,7 @@ func taskStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 	return step, true
 }
 
-// role is the role a step of a task runs, read off its phase (phase.RoleFor).
+// role is the role a step of a task runs, read off its phase (record.TodaysRole).
 func (s taskStep) role() string {
 	return string(record.TodaysRole(phase.Phase(s.phase)))
 }

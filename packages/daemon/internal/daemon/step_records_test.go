@@ -257,8 +257,8 @@ var stepRecordsSeven = []stepWant{
 // left. The walk stops with Dispatch down and the review sent back, so the implementer's second
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
 // count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
-// newest release first, following the guide's dependency order rather than their stamps. The
-// declared waits and task attestations go first, then stored step runs. The run rollback folds
+// newest release first, following the guide's dependency order rather than their stamps.
+// Declared waits go first, then stored step runs, then task attestations. The run rollback folds
 // step_starts to each place's latest run and preserves its entry for the earlier release.
 // Concurrent-task and claim-keyed wake additions precede claim-token, production-check and older
 // releases. The cap-prompt rollback runs too, so the roll forward must restore its outbox kind.
@@ -303,10 +303,10 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// its version row, so the roll forward adds the column again to the plan_tasks the owner's plan
 	// way back drops and the roll forward makes again.
 	r.exec(r.wayBackEnding("_plan_task_attests.up.sql"))
-	// Remove dependent wait and attestation data before the stored-run way back folds the runs.
+	// Remove the newer declared waits before folding runs, then undo the older attestations.
 	r.exec(r.wayBackEnding("_step_run_waits.up.sql"))
-	r.exec(r.wayBackEnding("_task_attestations.up.sql"))
 	r.rollBackStepRuns()
+	r.exec(r.wayBackEnding("_task_attestations.up.sql"))
 	folded := r.storeRows(stepRecordsStartRows)
 	if len(folded) == 0 || len(folded) >= len(starts) {
 		t.Fatalf("the step runs' way back left step_starts %q of %q, want one row for each place, fewer than the runs", folded, starts)
@@ -483,14 +483,12 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
-// rollBackStepRuns runs the way back of the release that stores one row for each run of a step, in
-// the header of the migration whose name ends _step_runs.up.sql, as an operator runs it with the
-// daemon stopped, first of every way back of the rollback, since that migration stands above every
-// other (docs/rollbacks/20261207052831_step_runs.md): it folds step_starts back to one row for each
-// place, the latest run of each, names its claim agent again, writes the key (issue, task, kind,
-// place) again, drops the columns that migration added, writes claim_agent_from_steps back as
-// 20261203110224_claim_session_agent wrote it and deletes its version row, so the step records' way
-// back and the earlier release read the table they were written for.
+// rollBackStepRuns runs the way back of the release that stores one row for each run of a step,
+// after newer dependent migrations and before the older ways back this rig exercises
+// (docs/rollbacks/20261207052831_step_runs.md). It folds step_starts to each place's latest run,
+// names its claim agent again, restores the key (issue, task, kind, place), and drops the columns
+// that migration added. It restores claim_agent_from_steps from 20261203110224_claim_session_agent
+// and deletes its version row, so the step-record way back reads the table it was written for.
 func (r *stepRecordsRig) rollBackStepRuns() {
 	r.t.Helper()
 	r.exec(r.wayBackEnding("_step_runs.up.sql"))

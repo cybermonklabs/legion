@@ -700,20 +700,19 @@ func stepsLine(words []string, merges, besideMerge bool) string {
 	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, strings.Join(named, ", "), after)
 }
 
-// startsFrom is what the first step of a task is told of the tasks the task needs (Walk.Needs),
-// each of which is done before the task starts and whose work its working copy starts from:
-// ` This task starts from the joined work of tasks <ids>, which are done.` for several, in the order
-// the task's block names them, ` This task starts from the work of task <id>, which is done.` for
-// one, and nothing for a task that needs none. It stands before what the step is told of a join
-// GitHub could not make (joinToRepair).
+// startsFrom tells the first step which needed tasks supply its working copy's starting work
+// (Walk.Needs), without claiming those tasks are already attested. Several needs are named in the
+// order the task's block gives them, as joined work; one need supplies its work alone. A task
+// that needs none gets no sentence. It stands before what the step is told of a join GitHub could
+// not make (joinToRepair).
 func startsFrom(needs []string) string {
 	switch len(needs) {
 	case 0:
 		return ""
 	case 1:
-		return fmt.Sprintf(" This task starts from the work of task %s, which is done.", needs[0])
+		return fmt.Sprintf(" This task starts from the work of task %s.", needs[0])
 	}
-	return fmt.Sprintf(" This task starts from the joined work of tasks %s, which are done.", strings.Join(needs, ", "))
+	return fmt.Sprintf(" This task starts from the joined work of tasks %s.", strings.Join(needs, ", "))
 }
 
 // reportsBefore is one ` Step <j> (<role>) reported: <word> version <v>.` for each step of w's

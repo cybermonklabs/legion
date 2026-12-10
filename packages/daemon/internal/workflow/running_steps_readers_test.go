@@ -70,14 +70,14 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 // step. The paths are the readers of the worker of an issue's open step:
 //   - the boot's resume by rule names each step's suspended claim as an owner, at the phase its step
 //     runs as (suspendedPhaseOwners);
-//   - a resume, a release and a pause's stop arm a backstop for each step's worker (OpenWorkers);
+//   - a paused release's cancel selects each open step's worker for its backstop (OpenStepsOf, StepWorker);
 //   - a CI settlement wakes each step's released claim (wakeOnSettlement);
 //   - the catch-up gives the ready claim of each step its step's task (readyStep, which
 //     readyWorkerTask reads), at the phase its step runs as (record.RunningStep.Phase);
 //   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
 //     which phaseWorkerRecord's guard shares);
 //   - the stranded-claim report names each step's failed claim (Stranded);
-//   - a promotion brings back each step's role (PromotedOwners);
+//   - a promotion selects each step's worker and task scope (OpenStepWorkers);
 //   - the idle release keeps each step's claim under its phase reminder (idlePhaseOpen).
 //
 // An issue of one task reaches its one role on each path, since the steps of an issue of one
@@ -181,9 +181,32 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 	})
 
-	t.Run("a resume's backstop", func(t *testing.T) {
-		if got := OpenWorkers(stored); !slices.Equal(got, reached) {
-			t.Fatalf("the workers a resume arms a backstop for = %v; want %v, each running step's worker once", got, reached)
+	t.Run("a paused release cancel's backstop workers", func(t *testing.T) {
+		var got []claim.Token
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			runs, err := record.NewStore().OpenRuns(ctx, tx, []string{key})
+			if err != nil {
+				return err
+			}
+			for _, step := range OpenStepsOf(stored) {
+				worker, err := StepWorker(wakeProjectToken(t), key, step, runs)
+				if err != nil {
+					return err
+				}
+				if !slices.Contains(got, worker) {
+					got = append(got, worker)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var want []claim.Token
+		for _, role := range reached {
+			want = append(want, wakeTokenOf(t, key, role))
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the workers a paused release cancel considers for a backstop = %v; want %v, each running step's worker once", got, want)
 		}
 	})
 
@@ -262,8 +285,39 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	})
 
 	t.Run("a promotion", func(t *testing.T) {
-		if got := PromotedOwners(stored); !slices.Equal(got, reached) {
-			t.Fatalf("the promotion's owners of %s = %v, want %v", key, got, reached)
+		seedRun(t, pool, key, stored.Generation, "a", 1, wakeTokenOf(t, key, claim.RoleImplementer), true)
+		seedRun(t, pool, key, stored.Generation, "b", 2, wakeTokenOf(t, key, claim.RoleReviewer), true)
+		var owners []OpenStepWorker
+		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+			ctx, records := t.Context(), record.NewStore()
+			plans, err := records.PlansOf(ctx, tx, []string{key})
+			if err != nil {
+				return err
+			}
+			rows, err := records.PhasesOf(ctx, tx, []string{key})
+			if err != nil {
+				return err
+			}
+			runs, err := records.OpenRuns(ctx, tx, []string{key})
+			if err != nil {
+				return err
+			}
+			owners, err = OpenStepWorkers(stored, plans[key], rows[key], runs)
+			return err
+		}); err != nil {
+			t.Fatalf("read the promotion's workers of %s: %v", key, err)
+		}
+		var got []claim.Role
+		var gotClaims, wantClaims []claim.Token
+		for _, owner := range owners {
+			got = append(got, owner.Step.Role)
+			gotClaims = append(gotClaims, owner.Token)
+		}
+		for _, role := range reached {
+			wantClaims = append(wantClaims, wakeTokenOf(t, key, role))
+		}
+		if !slices.Equal(got, reached) || !slices.Equal(gotClaims, wantClaims) {
+			t.Fatalf("the promotion's workers of %s = %v on %v, want %v on %v", key, got, gotClaims, reached, wantClaims)
 		}
 	})
 

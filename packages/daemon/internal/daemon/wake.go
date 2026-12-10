@@ -657,17 +657,15 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 		"issue", issue, "role", role, "detail", detail)
 }
 
-// armBackstops arms the backstops of a release that completed: backstop_minutes from now, for the
-// worker of each of the pod's steps that take work (workflow.OpenWorkers, which reads the running
-// steps with the issue) while that worker gets one
-// (getsBackstop, handed the issue with its running steps), and for the owner of an acceptance, the
-// issue's own architect, while the issue stands in accepting (armOwnerBackstop). Any other
+// armBackstops arms the backstops of a release that completed: backstop_minutes from now, for each
+// released claim that works an open stored run and gets a backstop (armBackstop, getsBackstop's
+// RunOfClaim and StepStands reads), and for the owner of an acceptance, the issue's own architect,
+// while the issue stands in accepting (armOwnerBackstop). Any other
 // architect gets none — nothing of its own is due, and a sub-architect woken for nothing would
 // hold a pod open for the backstop period — and
 // neither does a held step or an issue with no step that takes work. Each row records now as its
-// arm time, the
-// instant its due time is computed from: the backstop of an issue the daemon records as waiting on
-// another issue is measured from it (workflow.WaitSilenceBound, fireDueBackstops).
+// arm time, the instant its due time is computed from: the backstop of an issue the daemon records
+// as waiting on another issue is measured from it (workflow.WaitSilenceBound, fireDueBackstops).
 //
 // A worker that owes its phase nothing gets none either (dispatch://INFRA-2746 R1), but for the
 // two kinds of claim getsBackstop keeps, which it states. Such a worker is one whose completion of

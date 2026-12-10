@@ -26,10 +26,16 @@ import (
 //
 // This package's row is admission's promotion, which starts every stored claim of a member it brings
 // back (startMidPhaseMembers over record.Store.IssueClaims) and the worker of each running step on
-// its own claim (StartPromotedWorker over promotedWorker, the claim of the step's open run): the
-// second claim that works the step takes the promoted start, and the role's own claim one generic
-// start. The row's control narrows the walk's read of the worker to the role's own token, which
-// hands the promoted start the role's own claim and the generic start the second claim.
+// its own claim: workflow.OpenStepWorkers reads each step's worker from the step's open run
+// (record.RunWorker), the promotion keeps those owners' tokens out of the generic starts and keys
+// their role runs by them (ownerClaims, record.RunKey), and it starts each owner with
+// StartPromotedWorker on the owner's step scope (owner.Scope), whose start names the claim of that
+// scope's open run. So the second claim that works the step takes the promoted start, and the
+// role's own claim one generic start. The row's control narrows OpenStepWorkers' read of the
+// worker to the role's own token (claim.NewToken in place of record.RunWorker): the role's own
+// claim is then the owner and is kept from the generic starts, the promoted start still names the
+// claim of the scope's open run, and the second claim, no owner now, takes a generic start beside
+// it, so the second claim takes two starts and the role's own none.
 func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -88,9 +94,11 @@ func startsNaming(t *testing.T, starts []record.SuperviseRequest, member string,
 // start (ResumeTask) and the role's own claim one generic start (record.Store.IssueClaims brings
 // the other stored claims back by their tokens), which names no claim, as every row of a role's own
 // claim names none (record.SuperviseClaimNamed), so the role runs read it as that claim's. The
-// control reads the worker as the role's own token (the owner by role), which hands the promoted
-// start the role's own claim and the generic start to the second claim, so the second claim takes
-// two starts and the role's own none; a second control names the generic start by the raw token.
+// control reads OpenStepWorkers' worker as the role's own token (claim.NewToken in place of
+// record.RunWorker), which makes the role's own claim the owner the promotion keeps from the
+// generic starts while StartPromotedWorker's start still names the claim of the step scope's open
+// run, so the second claim takes that start and a generic one, two starts, and the role's own none;
+// a second control names the generic start by the raw token.
 func admissionStartsSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -148,7 +156,7 @@ func admissionStartsSecondClaim(t *testing.T) {
 	promoteMembers(t, pool, admission, root)
 	starts := memberStartRequests(t, pool, member)
 	if secondStarts := startsNaming(t, starts, member, second); len(secondStarts) != 1 || !secondStarts[0].ResumeTask {
-		t.Fatalf("the second claim %s got starts %+v, want one StartPromotedWorker resume: it works the implementer's step (the step's open run, promotedWorker)", second, secondStarts)
+		t.Fatalf("the second claim %s got starts %+v, want one StartPromotedWorker resume: it works the implementer's step (the step's open run, workflow.OpenStepWorkers)", second, secondStarts)
 	}
 	if ownStarts := startsNaming(t, starts, member, own); len(ownStarts) != 1 || ownStarts[0].ResumeTask || ownStarts[0].Claim != "" {
 		t.Fatalf("the implementer's own claim %s got starts %+v, want one generic start that names no claim: the member's other stored claims come back by their tokens (record.Store.IssueClaims), named by record.SuperviseClaimNamed", own, ownStarts)

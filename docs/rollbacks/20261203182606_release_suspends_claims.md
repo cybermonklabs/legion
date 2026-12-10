@@ -2,7 +2,7 @@
 
 #### Rolling back the release that marks a release's claims by their tokens
 
-With every daemon using the database stopped, first run [the step-run way back](20261207052831_step_runs.md#rolling-back-the-release-that-stores-one-row-for-each-run-of-a-step).
+With every daemon using the database stopped, first run the way back of each recorded migration with a higher version than `20261207052831_step_runs` that the destination release does not hold, in descending version order, and then [the step-run way back](20261207052831_step_runs.md#rolling-back-the-release-that-stores-one-row-for-each-run-of-a-step).
 Run each way back on this page only when its migration is recorded and the destination release does not hold it.
 
 This release's migration `20261203182606_release_suspends_claims.up.sql` rewrites `issue_releases.suspended` from the roles whose claims a release suspended to the token of each such claim, and adds the column `pod_releases.claims`.
@@ -14,7 +14,7 @@ The release before this one reads `issue_releases.suspended` as roles and neithe
 The update below rewrites the mark of every project's release, so a daemon of the release before left running on the same database would match no claim by the tokens of its own mark; every daemon on the database upgrades, and rolls back, together.
 
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back in the migration's header (`migrations.WayBack`): it writes each mark in flight back as the role each of its tokens names, the token's last part, each once, in the order the stops recorded them; drops `pod_releases.claims`; and deletes the migration's version row, so the roll-forward's `Migrate` runs this file again.
-After the step-run way back, run [the sign-off-wake way back](20261206053940_sign_off_wake.md), then this way back.
+After the step-run way back and the ways back of `20261207052802_status_write_ids` and `20261206214137_task_attestations`, run [the sign-off-wake way back](20261206053940_sign_off_wake.md), then this way back.
 Next run `20261203182604_pod_resume_claim.up.sql` ([Rolling back the release that keys a pod resume by its claim](20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim)), then `20261203131223_step_suspension_and_delivery_agent`.
 After `release_suspends_claims`, `pod_resume_claim` and `step_suspension_and_delivery_agent`, run `20261207001429_production_check_of_each_merge`, `20261205212853_claim_launch_failure_times`, `20261205174728_release_cyber_policy_holds`, `20261205154717_claim_starting_since`, `20261204085751_cap_prompt`, then the older releases, in that order.
 Run each only where the store recorded it and the destination release does not hold it.

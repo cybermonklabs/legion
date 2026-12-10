@@ -56,7 +56,7 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 // opens one. Once its merges end, the end of the join is applied as a fact
 // (intake.TaskJoined, joined) at the row's own generation, naming the branch, the needs it joined,
 // each need GitHub refused as a conflict and whether the join branch merged into the task's branch
-// (joinBranch): the workflow writes those on the task, for its first step to repair, and starts the
+// (joinBranchAt): the workflow writes those on the task, for its first step to repair, and starts the
 // step that waits for that join, and changes nothing where the task no longer waits for it, a task
 // a stop and a later version changed while the row joined, whose start again queued a join of its
 // own, or a run a re-admission carried to the next generation, whose join the settle of that
@@ -174,8 +174,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		}
 		// Keep missing coverage explicit; a conflict is the agent's to repair, not a proof.
 		if len(conflicts) == 0 && !unmerged {
-			want, _ := stored.JoinInputs(task.Task)
-			if !maps.Equal(inputs, want) {
+			if !maps.Equal(inputs, sourceHeads) {
 				return fmt.Errorf("join task %s of %s: its resulting head does not contain every input", task.Task, issue.Key)
 			}
 		}
@@ -186,7 +185,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 
 // openTaskPullRequest opens the pull request of task of issue, on branch against base
 // (record.StoredPlan.BaseOf), with github, the client of repo the row's join made its writes with
-// (joinBranch, branchClient), within branchRowTimeout: the pull request of a task none of whose
+// (joinBranchAt, branchClient), within branchRowTimeout: the pull request of a task none of whose
 // steps implements, which no step opens. It is opened once the join leaves branch holding a commit
 // base lacks (githubrest.Comparison.AheadBy above 0, whatever the compare's status: ahead, or
 // diverged once base moved on after the task's needs started), with the title `<KEY>: <task id>`
@@ -230,19 +229,18 @@ func (r *outbox) joined(ctx context.Context, row record.OutboxRow, fact intake.T
 	return nil
 }
 
-// joinBranch joins needs onto branch, or onto a join branch (<branch><JoinBranchSuffix>) when two
-// or more needs are joined, and incorporates that join branch into branch. A need's merge conflict
-// is returned by task ID. unmerged says GitHub refused as a conflict the merge of the join branch
-// into branch, which only the task's own work on branch makes: the two conflicts are told apart,
-// since the first step repairs each on another branch (workflow's joinToRepair). GitHub's 404 for a
-// need's branch, to the read of the first need's head or to the merge of a need, is a
-// *needBranchMissing naming that need. github and repo are the client and the repository it made
-// its writes with (branchClient), which the row's open of a pull request writes with too
-// (openTaskPullRequest): a githubrest.Client is bound to no context, so each keeps its own timeout.
-func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch string, needs []record.PlanTask) (conflicts []string, unmerged bool, github githubrest.Client, repo ghrepo.Repository, err error) {
-	return r.joinBranchAt(ctx, issue, branch, needs, false)
-}
-
+// joinBranchAt joins needs onto branch, or onto a join branch (<branch><JoinBranchSuffix>) when two
+// or more needs are joined, and incorporates that join branch into branch. immutable says each
+// need's BranchOf names that need's recorded head, a commit, rather than a branch (taskBranch under
+// task attestations), so the branch the join is made on is created at the first need's commit
+// (ghbranch.CreateAt) rather than at a branch's head. A need's merge conflict is returned by task
+// ID. unmerged says GitHub refused as a conflict the merge of the join branch into branch, which
+// only the task's own work on branch makes: the two conflicts are told apart, since the first step
+// repairs each on another branch (workflow's joinToRepair). GitHub's 404 for a need's branch, to
+// the read of the first need's head or to the merge of a need, is a *needBranchMissing naming that
+// need. github and repo are the client and the repository it made its writes with (branchClient),
+// which the row's open of a pull request writes with too (openTaskPullRequest): a
+// githubrest.Client is bound to no context, so each keeps its own timeout.
 func (r *outbox) joinBranchAt(ctx context.Context, issue record.Issue, branch string, needs []record.PlanTask, immutable bool) (conflicts []string, unmerged bool, github githubrest.Client, repo ghrepo.Repository, err error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()

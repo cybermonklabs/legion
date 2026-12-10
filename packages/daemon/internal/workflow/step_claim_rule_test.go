@@ -9,15 +9,18 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A new start and every reader of that stored run agree, with one task or several. Reports from
-// another task do not change the worker. A planned name that is no name of its step's role
-// (claim.AgentOfRole), a keyed name such as impl-x or another role's numbered name, starts on the
-// step role's own claim, and every reader then reads that claim from the run. A legacy plan row
-// that holds no name starts on its role's own claim too, and its stored run keeps the claim it
-// names: the record's TestStepWorkerOfRunningMatchesTheClaimOfItsPlace covers it.
+// another task do not change the worker. A planned step of its agent's own role starts on its
+// stored name's claim however the name is spelled: a keyed name such as impl-x, and another role's
+// numbered name that an agent of this role holds. A keyed agent's step of another role than that
+// of the first step it works in the plan (record.PlanStep.OfAnotherRole) starts on the step role's
+// own claim, and every reader then reads that claim from the run. A legacy plan row that holds no
+// name starts on its role's own claim too, and its stored run keeps the claim it names: the
+// record's TestStepWorkerOfRunningMatchesTheClaimOfItsPlace covers it.
 func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -30,10 +33,11 @@ func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 	}{
 		{"role-owned", []string{"implementer"}, []claim.Agent{"implementer"}, stepPlace(1), claim.RoleImplementer, "implementer"},
 		{"numbered", []string{"implementer"}, []claim.Agent{"implementer-2"}, stepPlace(1), claim.RoleImplementer, "implementer-2"},
-		{"keyed", []string{"implementer:x"}, []claim.Agent{"impl-x"}, stepPlace(1), claim.RoleImplementer, "implementer"},
-		{"cross-role keyed", []string{"tester:x"}, []claim.Agent{"implementer-2"}, stepPlace(1), claim.RoleTester, "tester"},
+		{"keyed", []string{"implementer:x"}, []claim.Agent{"impl-x"}, stepPlace(1), claim.RoleImplementer, "impl-x"},
+		{"keyed, another role's numbered name", []string{"tester:x"}, []claim.Agent{"implementer-2"}, stepPlace(1), claim.RoleTester, "implementer-2"},
+		{"keyed step of another role", []string{"implementer:x", "tester:x"}, []claim.Agent{"impl-x", "impl-x"}, stepPlace(2), claim.RoleTester, "tester"},
 		{"owner acceptance", []string{"acceptance:owner"}, []claim.Agent{""}, stepPlace(1), claim.RoleArchitect, "architect"},
-		{"keyed retro", []string{"implementer:x", "reviewer"}, []claim.Agent{"impl-x", "reviewer"}, record.TaskPlace{Kind: record.PlaceRetro}, claim.RoleImplementer, "implementer"},
+		{"keyed retro", []string{"implementer:x", "reviewer"}, []claim.Agent{"impl-x", "reviewer"}, record.TaskPlace{Kind: record.PlaceRetro}, claim.RoleImplementer, "impl-x"},
 		{"owner retro", []string{"reviewer"}, []claim.Agent{"reviewer"}, record.TaskPlace{Kind: record.PlaceRetro}, claim.RoleArchitect, "architect"},
 	} {
 		for _, count := range []int{1, 2} {
@@ -112,9 +116,49 @@ func TestAStoredRunKeepsItsClaimWhenThePlanAndReportsNameOthers(t *testing.T) {
 		}
 		plannedStep, planned := stepOf(s.walk, stepPlace(1))
 		future, err := record.StepRunClaim(s.issue.Project, s.issue.Key, claim.RoleImplementer, plannedStep, planned)
-		if err == nil && future != agentClaim(t, root.Key, "implementer") {
-			t.Fatalf("a future start names %s, want the implementer's own claim: the stored plan's impl-x is no name of the implementer role", future)
+		if err == nil && future != agentClaim(t, root.Key, "impl-x") {
+			t.Fatalf("a future start names %s, want the stored plan's impl-x", future)
 		}
 		return err
 	})
+}
+
+// Reservation comes from the engine's deployment, not the roles present in this plan. Both
+// tasks must start independently, and tester:k keeps its logical name without taking that
+// other role's canonical claim. Control: dropping configured reservations starts checker on
+// the tester's work, while restoring the broad spelling rule breaks arbitrary-name cases above.
+func TestARetainedConfiguredRoleNameStartsOnItsStepsOwnClaim(t *testing.T) {
+	t.Parallel()
+	for _, reserved := range []claim.Role{claim.RoleImplementer, "checker"} {
+		t.Run(string(reserved), func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			cfg := returnEngine().cfg
+			cfg.Deployment.Roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
+			engine := New(record.NewStore(), cfg, nil)
+			root := stepRoot(t, pool, phase.Admitted)
+			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"tester:k"}, agents: []claim.Agent{claim.Agent(reserved)}, state: record.TaskWaiting},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskWaiting},
+				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+
+			firstStep(t, pool, engine, root.Key)
+
+			testerStarts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
+			workStarts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+			if len(testerStarts) != 1 || len(workStarts) != 1 {
+				t.Fatalf("tester/implementer starts = %+v/%+v; want both tasks started", testerStarts, workStarts)
+			}
+			tester := startClaim(t, root.Key, testerStarts[0])
+			worker := startClaim(t, root.Key, workStarts[0])
+			if tester != agentClaim(t, root.Key, "tester") || tester == agentClaim(t, root.Key, claim.Agent(reserved)) || tester == worker {
+				t.Fatalf("tester/implementer claims = %s/%s; want the tester's own claim and distinct roles, never %s",
+					tester, worker, reserved)
+			}
+			tasks := tasksOf(t, pool, engine, root.Key)
+			assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitNone)
+			assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
+		})
+	}
 }

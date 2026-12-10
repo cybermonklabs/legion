@@ -154,7 +154,7 @@ type RunPullRequest struct {
 // its place on today's line (TodaysSteps); "" for a step no plan step named when the store's
 // upgrade filled the run (store migration 20261207052831). A later version of the plan that puts
 // another role at the run's place, or takes its step off the line, leaves the run its role. It is
-// what tells which run of an issue a role works (RunOfRole, OpenRunOfRole), and the claim of that
+// what tells which run of an issue a role works (RunOfRole), and the claim of that
 // run is the claim of the agent that works the role's step: a step's agent can be the agent of a
 // key, whose claim is the one it started on an earlier step of another role, so neither the role's
 // own token nor the claim's role names it.
@@ -458,8 +458,7 @@ func (s *Postgres) LatestRun(ctx context.Context, tx pgx.Tx, issue string, place
 // OpenRuns is every open run of each of issues, by issue, task, kind and place, in one read: what
 // the end of a step's run reads of the issues one fact touched (workflow's settleRuns), and every
 // other reader of the runs that have no end yet. A role that works two open runs is read the first
-// in that order (RunOfRole), the order the store's idle view reads them in (its runWorkers) and the
-// order OpenRunOfRole names two in. No issues read nothing.
+// in that order (RunOfRole). No issues read nothing.
 func (s *Postgres) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -485,28 +484,6 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 		return nil, fmt.Errorf("read the latest runs of %v: %w", issues, err)
 	}
 	return runs, nil
-}
-
-// OpenRunOfRole is the open run of issue that role works, and true; the zero Run and false where
-// none is open. The role that works a run is the merger for a merge, the implementer for a retro,
-// the issue's own architect for a step of the key owner (OwnerClaim), and the role of the plan step
-// at the run's place otherwise (Run.Role). A request that names a claim by its issue and its role
-// (an operator's spawn, the controller's agent door) names one run only where the role works one
-// open run: where it works two, of two tasks, the read is refused, naming both, so the caller names
-// the run another way.
-func (s *Postgres) OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (Run, bool, error) {
-	runs, err := queryRuns(ctx, tx, `select `+runColumns+` from step_starts
-		where issue = $1 and run = 'open' and `+runRole+` = $2 order by task, kind, place, starts limit 2`, issue, string(role))
-	switch {
-	case err != nil:
-		return Run{}, false, fmt.Errorf("read the open run of %s's %s: %w", issue, role, err)
-	case len(runs) == 0:
-		return Run{}, false, nil
-	case len(runs) > 1:
-		return Run{}, false, fmt.Errorf("read the open run of %s's %s: the %s works two open runs, %s and %s; name the run by its task",
-			issue, role, role, runs[0].Ref.describe(), runs[1].Ref.describe())
-	}
-	return runs[0], true, nil
 }
 
 // LastRunOfRole is the run role works now or worked last on task of issue at generation: an open

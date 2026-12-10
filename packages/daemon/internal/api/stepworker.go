@@ -146,9 +146,9 @@ func planTaskOfRole(issue string, role claim.Role, task string, stored *record.S
 
 // planTaskNotOfRole is workerToken's refusal of a request that names a plan task of issue's plan of
 // several tasks that does not stand for role's step: the plan holds no such task (inPlan false, and
-// tasks are the plan's), or the task has no step of role (tasks are those that have one, none for a
-// role no task's step names). The request reaches no agent: the role's phases row would name
-// whichever task's agent completed last.
+// tasks are the plan's, none where issue has no registered plan), or the task has no step of role
+// (tasks are those that have one, none for a role no task's step names). The request reaches no
+// agent: the role's phases row would name whichever task's agent completed last.
 type planTaskNotOfRole struct {
 	issue  string
 	role   claim.Role
@@ -159,6 +159,9 @@ type planTaskNotOfRole struct {
 
 func (e *planTaskNotOfRole) Error() string {
 	switch {
+	case !e.inPlan && len(e.tasks) == 0:
+		return fmt.Sprintf("planTask %s names no task of %s, which has no registered plan: send no planTask",
+			e.task, e.issue)
 	case !e.inPlan:
 		return fmt.Sprintf("planTask %s is no task of the plan of %s, whose tasks are %s: name one of them with planTask",
 			e.task, e.issue, strings.Join(e.tasks, ", "))

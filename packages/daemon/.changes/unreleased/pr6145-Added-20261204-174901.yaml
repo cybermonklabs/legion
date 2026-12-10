@@ -5,7 +5,7 @@ body: |-
   Merging the issue closes the other tasks' open pull requests, and removing a task from a plan closes its pull request and removes its separate working copy.
   Replacing the only task of a plan keeps the issue's pull request open.
   A task that must target a need's branch or its join branch cannot complete implementation with a pull request against a different base.
-  Migration `20261204104442_task_pull_request_kinds` adds the outbox kinds `task_pull_requests_close` and `task_copy_remove`; its header's last paragraph is its way back, which `docs/kubernetes.md` names, and `docs/rollbacks/20261204104442_task_pull_request_kinds.md` holds its entry.
+  Migration `20261204104442_task_pull_request_kinds` adds the outbox kinds `task_pull_requests_close` and `task_copy_remove`; its header's last paragraph is its way back, as `docs/rollbacks/20261204104442_task_pull_request_kinds.md` describes.
 time: 2026-12-04T17:49:01Z
 custom:
   Issue: pr6145

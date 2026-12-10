@@ -1,8 +1,6 @@
 package record
 
 import (
-	"slices"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
@@ -74,15 +72,7 @@ func PhaseRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, ste
 	return row
 }
 
-// RowsOfTask is task's phase rows and the rows of no step.
-func RowsOfTask(rows []PhaseRow, task string) []PhaseRow {
-	if task == "" {
-		return rows
-	}
-	return slices.DeleteFunc(slices.Clone(rows), func(row PhaseRow) bool { return row.StepTask != "" && row.StepTask != task })
-}
-
-// RowFound is how a role's row was found (RoleRowAt, StepRowOf, RunningStep.RowOf).
+// RowFound is how a role's row was found (RoleRowAt, StepRowOf).
 type RowFound int
 
 const (
@@ -99,11 +89,6 @@ const (
 	// with no plan rows, which keeps one row for each role.
 	RowNow
 )
-
-// RowOf reads the phase row of the step's task and place.
-func (step RunningStep) RowOf(rows []PhaseRow) (PhaseRow, RowFound) {
-	return StepRowOf(rows, step.Role, step.Task, step.Place.Position)
-}
 
 // StepRowOf is role's row among rows of the step at place of task (place 0 for the retro and the
 // merge), and how it was found (RowFound): the row the step's runs wrote; else the role's row of

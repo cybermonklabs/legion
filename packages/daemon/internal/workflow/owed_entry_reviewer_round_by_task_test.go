@@ -15,20 +15,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// The send of an owed entry whose row stores no task gives a reviewer its phase's resume task
-// naming the round of its own step's task (sendOwedEntry, roundPhaseOf): where claims go by task,
-// at the phase the copy of that task stands in, read on the issue as the record holds it, as a
-// reviewer's start queued without its round names it (ReviewerTask), with the row the caller read
-// on that task's step, whose entry the start carries; never at the phase the issue stands in, the
-// phase of whichever running task comes first in today's order. On roundKey's plan (roundIssue),
-// a's reviewer's row stands on entry 2 with no stored task and head-a reviewed, and b's
+// The send of an owed entry whose run stores no task gives a reviewer its phase's resume task
+// naming the round of its own step's task (sendOwedEntry, namingReviewRun), at the phase that
+// task's canonical scope stands in (TaskScope.at), as a reviewer's start queued without its round
+// names it (ReviewerTask). Its reviewed head is read from the task's own report and its entry
+// from the stored run, never at the issue's phase, which is the phase of whichever running task
+// comes first in today's order. On roundKey's plan (roundIssue), a's reviewer's row stands on
+// entry 2 with no stored task and head-a reviewed, and b's
 // reviewer-2's row on entry 3, entered last. With both tasks at their reviewer's step the send to
 // a's reviewer names head-a and no entry, and it still does with b back at its tester's step, where
 // the issue stands in testing. A plan of one task names the round at the issue's phase, as before.
 //
-// The fault it catches is the round named at the phase the issue stands in (its control:
-// roundPhaseOf's `if !record.ClaimsByTask(s.plan) {` read as `if true {`, under which the send to
-// a's reviewer while b tests names none for both).
+// The fault it catches is the round named at the issue's phase rather than the task's.
+// The control is sendOwedEntry's reviewer branch reading at := s.issue.Phase instead of s.at():
+// the send to a's reviewer while b tests names neither reviewed head nor round entry.
 func TestAnOwedEntrySentToAReviewerNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	owed := record.PhaseRow{Issue: roundKey, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 3, Entry: 2, ReviewedHead: "head-a"}

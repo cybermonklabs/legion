@@ -249,18 +249,17 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 // The hold of a merge forward reaches the agent of the held step of the task it holds, whatever
 // claim the role's phases row now names: LEGION-208's task b stands at its tester's step, whose
 // agent is test-c, and b's #45 holds the implementer's ask of b's head, made in testing, which holds
-// the tester (ownTaskIssue). b's tester row names test-c, as b's entry wrote it, and a later row of
-// a's tester step, on entry 2, is the role's row now (record.PhaseRowOf): a's tester is the role's
+// the tester (ownTaskIssue). b's tester row names test-c, as b's entry wrote it, and a later run of
+// a's tester step holds the role's highest entry, 2 (record.RoleEntryRun): a's tester is the role's
 // own agent, so its entry names no claim. The failure of test-c holds b, and the owner's retry
 // starts test-c again, at the entry b's row names, which leaves a's row the role's row now, and
 // holds it for the merge: one hold, to test-c, naming #45.
 //
-// The fault it catches is the worker of b's step read from the role's row now, a's row, in place of
-// b's own (its controls: holdOf reading the role's worker, e.stepWorker(ctx, tx, s.issue, worker,
-// workers), in place of e.scopeWorkerOf(ctx, tx, s, worker, workers), under which the hold goes to
-// the tester's own claim, which works no step of b, and the holds differ; and claimWorksOn reading
-// e.workerClaim in place of e.scopeWorkerOf, under which the failure of test-c is no failure of b's
-// worker, so b is not held).
+// The fault it catches is the worker selected for the issue's role instead of the task's. The
+// first control is holdOf calling RoleWorker over the same runs instead of
+// mergeForwardAskedWorker(s, worker, runs): a's tester claim receives b's hold instead of test-c.
+// The second is claimWorksOn calling issueRoleWorker instead of e.taskWorkerOf:
+// test-c's failure is then not recognized as b's worker's, so b is not held.
 func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

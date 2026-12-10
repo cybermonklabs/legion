@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A planned agent keeps its recorded claim role after a plan edit.
+  Before a claim exists, new naming and role selection use task ID byte order, then step position.
+  A retained name cannot select another role's canonical claim or GitHub App.
+  Starts, design news, busy checks and pod slots use the same ownership rule.
+  Under the interim cross-role rule, a key whose first task is a review belongs to the reviewer.
+  Its implementation step uses the canonical implementer and can wait for another implementation task.
+  An explicit task selector on an issue without a registered plan now reports that no plan is registered.
+time: 2026-12-10T06:24:06Z
+custom:
+  Issue: pr6145

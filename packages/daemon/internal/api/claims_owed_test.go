@@ -1184,11 +1184,11 @@ func TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone(t *testing.T) {
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
 			if stepTask == "" {
-				run, found, err := records.OpenRunOfRole(ctx, tx, key, claim.RoleTester)
+				runs, err := records.OpenRuns(ctx, tx, []string{key})
 				if err != nil {
 					return err
 				}
-				if found {
+				if run, found := record.RunOfRole(runs, key, claim.RoleTester); found {
 					if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
 						return err
 					}

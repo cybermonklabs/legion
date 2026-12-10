@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   A task that starts on a branch of its own, or needs other tasks, waits for the join of its needs before its first step starts (migration `20261204062900_join_wait`): each start of the task, a start again of a stopped one among them, queues the join, and the step starts when the join ends, or waits for its agent where that agent runs a step of another task. Each join has an attempt of its own, so the late end of a join that a stop and a start again replaced starts nothing. The first step of a task whose join conflicted is told to repair it on the task's join branch, and a step of the type implementation is told the base of its pull request. A join that cannot end because GitHub has no branch of a need tells the architect once, in the notice `task-join-failed`.
-  Migration `20261204062900_join_wait` adds `plan_tasks.join_unmerged` and `plan_tasks.join_attempt` and the wait `join` to `plan_tasks.step_wait`; its header's last paragraph is its way back, which `docs/kubernetes.md` names, and `docs/rollbacks/20261204062900_join_wait.md` holds its entry.
+  Migration `20261204062900_join_wait` adds `plan_tasks.join_unmerged` and `plan_tasks.join_attempt` and the wait `join` to `plan_tasks.step_wait`; its header's last paragraph is its way back, as `docs/rollbacks/20261204062900_join_wait.md` describes.
 time: 2026-12-04T06:45:00Z
 custom:
     Issue: pr6145

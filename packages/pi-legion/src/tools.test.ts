@@ -3163,6 +3163,150 @@ test("a refused completion surfaces the daemon's code", async () => {
   });
 });
 
+/** The tester's session on LEGION-208 whose claim the daemon's wait golden names (`wait.json`,
+ * which TestStepRunWaitAnswerGoldens in `packages/daemon/internal/api` writes): that golden's
+ * daemon runs project `legion`, where claimSession's runs `omp`. */
+const WAITING_TESTER = {
+  ...claimSession("tester"),
+  claimToken: roleToken("legion", "LEGION-208", "tester"),
+};
+
+/** The wait a declaration answers, as the daemon's golden test wrote it. */
+function waitGolden() {
+  return daemonFixture("wait.json") as {
+    readonly wait: {
+      readonly id: string;
+      readonly issue: string;
+      readonly generation: number;
+      readonly claim: string;
+      readonly waitingOn: string;
+      readonly wakeAt: string;
+    };
+  };
+}
+
+/** The waiting tester's `legion` tool over `daemon`. `declared` takes each wait id the tool tells
+ * the host through `onWaitDeclared`, the call that puts the session's phase reminder into its
+ * declared-wait state (`phaseReminder.waitDeclared`, `extensions/legion.ts`), where the reminder
+ * stays quiet until the wait ends. */
+function waitingTool(daemon: () => LegionDaemonClient, declared: string[]): RegisteredTool {
+  return createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    onWaitDeclared: (_context, id) => {
+      declared.push(id);
+    },
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => WAITING_TESTER,
+  });
+}
+
+// The host's declared-wait state quiets the session's reminders, so it may stand only for a wait
+// the daemon recorded. Here the daemon holds its answer to `claims/wait` until the test releases
+// it: while it holds it, the declaration has reached it and the host has been told of no wait.
+// Once the daemon answers with its golden, through the real client and the contract's schemas,
+// the host is told the id of that wait, and the agent reads the daemon's answer.
+test("declare_wait tells the host of no wait while the daemon has not answered, then of the wait the daemon recorded", async () => {
+  const golden = waitGolden();
+  expect(golden.wait).toMatchObject({
+    issue: "LEGION-208",
+    generation: 1,
+    claim: WAITING_TESTER.claimToken,
+  });
+  const posted: Array<readonly [string, unknown]> = [];
+  const reached = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: PLUGIN_CONTRACT,
+    fetch: (async (input, init) => {
+      posted.push([new URL(input.toString()).pathname, JSON.parse(String(init?.body))]);
+      reached.resolve();
+      await answer.promise;
+      return Response.json(golden);
+    }) as typeof fetch,
+  });
+  const declared: string[] = [];
+  const running = waitingTool(() => client, declared).execute(
+    "",
+    { op: "declare_wait", waiting_on: golden.wait.waitingOn, wake_at: golden.wait.wakeAt },
+    undefined,
+    undefined,
+    context()
+  );
+  // A call that sends nothing settles without reaching the daemon, so this check runs either way.
+  await Promise.race([reached.promise, running]);
+  const beforeAcceptance = [...declared];
+  answer.resolve();
+  const result = await running;
+  expect(beforeAcceptance).toEqual([]);
+  expect(declared).toEqual([golden.wait.id]);
+  expect(result).toEqual({
+    content: [{ type: "text", text: JSON.stringify(golden) }],
+    details: golden,
+  });
+  expect(posted).toEqual([
+    [
+      "/legion/v1/claims/wait",
+      {
+        claimToken: WAITING_TESTER.claimToken,
+        sessionId: WAITING_TESTER.sessionID,
+        secret: CLAIM_SECRET,
+        waitingOn: golden.wait.waitingOn,
+        wakeAt: golden.wait.wakeAt,
+      },
+    ],
+  ]);
+});
+
+// A declaration the daemon refuses records no wait, so the host is told of none, and the agent
+// reads the daemon's code and sentence unchanged. The refusal is the daemon's for a wake past the
+// longest wait (`waitDeclared` in `packages/daemon/internal/workflow/wait.go`), and the call's
+// wake is one minute past 24 hours after the golden's declaredAt.
+test("declare_wait that the daemon refuses tells the host of no wait, and the agent reads the daemon's code and sentence", async () => {
+  const golden = waitGolden();
+  const wakeAt = "2026-12-09T23:19:48Z";
+  const sentence = "wakeAt must be at most 24 hours after the declaration; nothing was recorded";
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/claims/wait": { status: 400, body: { code: "WAIT_TOO_FAR", error: sentence } },
+  });
+  const declared: string[] = [];
+  await expect(
+    waitingTool(daemon, declared).execute(
+      "",
+      { op: "declare_wait", waiting_on: golden.wait.waitingOn, wake_at: wakeAt },
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toEqual({
+    content: [
+      {
+        type: "text",
+        text: `POST /legion/v1/claims/wait failed with 400 WAIT_TOO_FAR: ${sentence}`,
+      },
+    ],
+    details: {},
+    isError: true,
+  });
+  expect(declared).toEqual([]);
+  expect(posted).toEqual([
+    [
+      "/legion/v1/claims/wait",
+      {
+        claimToken: WAITING_TESTER.claimToken,
+        sessionId: WAITING_TESTER.sessionID,
+        secret: CLAIM_SECRET,
+        waitingOn: golden.wait.waitingOn,
+        wakeAt,
+      },
+    ],
+  ]);
+});
+
 /** A state the contracts schema accepts, with what a test varies laid over it: `read_state`
  * summarizes the daemon's own answer, so the tests build it as the daemon serves it. */
 function legionState(overrides: Record<string, unknown> = {}): LegionState {

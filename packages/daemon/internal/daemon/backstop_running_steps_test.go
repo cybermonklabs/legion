@@ -20,16 +20,17 @@ import (
 // (outbox.armBackstops over the steps that take work, getsBackstop): LEGION-208, in implementing with
 // task a at the implementer's step and task b at the reviewer's, on a plan of two tasks whose
 // agents are implementer-a, reviewer-a, implementer-b and reviewer-b. Claims go by task, so the
-// worker of a's step is the claim of implementer-a and the worker of b's step the claim of
-// reviewer-b (record.StepWorkerOfRunning): each is armed once, and the implementer's and the
-// reviewer's own claims, released beside them, work no step and are armed none. The test writes
-// the plan rows directly so the arming reads the two tasks already at their steps.
+// worker of a's step is implementer-a's claim, and b's is reviewer-b's (getsBackstop reads each
+// claim's RunOfClaim and StepStands). Each is armed once; the implementer's and reviewer's own
+// claims, released beside them, work no step and are armed none. The test writes the plan rows
+// directly so the arming reads the two tasks already at their steps.
 //
-// The faults it catches are an arming that reaches the first running step alone (its control: the
-// loop over the first open worker only) and a worker read from its role's phases row where claims
-// go by task (its control: workedStep's StepWorkerOfRunning call replaced by
-// record.WorkerClaim(c.Project, c.Issue, c.Role, rows), under which the roles' own claims are
-// armed and the task agents' are not).
+// The faults it catches are considering only one running step (control: armBackstops passes only
+// the first released claim to armBackstop) and allowing a role's non-worker claim to borrow a
+// task agent's run. For the latter control, getsBackstop selects RunOfRole from OpenRuns instead
+// of RunOfClaim, then passes run.Claim to StepStands and uses it as the idle facts' Token.
+// Each role has one open run here, so the role's own released claim borrows that run and gets
+// an unwanted backstop too.
 func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -12,11 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoRoleKeyIssue is roundKey with a plan of three tasks in which the key k is one agent, tester,
-// on two roles' steps (record.NameAgents gives a key's steps one name, so one claim): a's tester's
-// step and b's reviewer's step. a stands at its reviewer's step, of the agent reviewer, b is done
-// after its review, each on a branch of its own, and c needs both and waits, so claims go by task.
-// k's agent runs no step now.
+// twoRoleKeyIssue is roundKey with a plan of three tasks in which key k names agent tester on
+// a's tester step and b's reviewer step. The stored runs this fixture writes share tester's claim.
+// a stands at its reviewer step, of agent reviewer, b is done after its review, each on its own
+// branch, and c needs both and waits. k's agent runs no step now.
 func twoRoleKeyIssue(t *testing.T) (record.Issue, *record.StoredPlan) {
 	t.Helper()
 	a, b := roundSteps("a", 1), roundSteps("b", 2)
@@ -38,17 +37,15 @@ func twoRoleKeyIssue(t *testing.T) (record.Issue, *record.StoredPlan) {
 }
 
 // A completion that names no task, of a claim whose agent runs no step now, is judged on the task
-// of the step that claim ran last (completionScope), the row of the claim raised last, as the
-// completion route reads its task (record.LatestStepTask): by the moment each row's entry was
-// raised, then by its entry. On twoRoleKeyIssue's plan the claim of k's agent, tester, holds a's
-// tester's row at tester entry 4 and b's reviewer's row at reviewer entry 1, since each role numbers
-// its entries apart. With b's review raised after a's test, its late completion is judged on b;
-// with b's review raised before a's test, on a.
+// of the run that claim started last (completionScope, claimRunTask and record.Store.RunOfClaim).
+// On twoRoleKeyIssue's plan, the stored runs of k's tester claim are a's test at tester entry 4
+// and b's review at reviewer entry 1. Each role numbers entries separately. With b's review
+// started after a's test, its late completion is judged on b; with b's review before a's test, on a.
 //
-// The fault it catches is the claim's latest row read by its entry alone, across the claim's two
-// roles (its control: completionScope's `(latest == nil || row.RaisedAfter(*latest))` read as
-// `(latest == nil || row.Entry > latest.Entry)`, the rule before, under which the completion after
-// b's review is judged on a).
+// The fault it catches is selecting a claim's latest run by entry across roles instead of by
+// start time. The control is Postgres.RunOfClaim ordering ended runs by entry desc before
+// started_at desc, leaving the claim, generation and open-run predicates unchanged:
+// b's later entry 1 then loses to a's older entry 4, so the late review is judged on a.
 func TestALateCompletionOfAKeyOfTwoRolesIsJudgedOnTheStepItRanLast(t *testing.T) {
 	t.Parallel()
 	tester, err := claim.AgentToken("legion", roundKey, "tester")

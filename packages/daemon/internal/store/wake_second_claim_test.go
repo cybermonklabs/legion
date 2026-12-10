@@ -13,8 +13,8 @@ import (
 )
 
 // A start that names no claim is the role's own, so it is read by the role's own claim alone, not by
-// a second claim of the role (startNamesClaim). Two claims of one issue can hold one role
-// (record.WorkerClaim): a numbered agent `…-implementer-2` beside the implementer's own claim. A
+// a second claim of the role (startNamesClaim). Two claims of one issue can hold one role:
+// a numbered agent `…-implementer-2` beside the implementer's own claim. A
 // start of the implementer at its run that names no claim is queued for the own claim and not the
 // numbered agent's. The reads are each other's control: the own claim's finds it, the numbered
 // agent's does not, and the architect's — whose own token is its own role's — does not either, since
@@ -182,7 +182,7 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 
 // ClosePodGoneResume closes the open resume of the one claim it names, not of its role, so a close
 // for one claim of a role leaves a second claim's resume open (keyed by claim, not role). Two claims
-// of one issue can hold one role (record.WorkerClaim): the implementer's own claim and a numbered
+// of one issue can hold one role: the implementer's own claim and a numbered
 // agent `…-implementer-2`, each released and each with a resume of its own. A pod-gone close of the
 // own claim's resume closes it and leaves the numbered agent's; a close by role would close both.
 func TestAGonePodsCloseOfOneClaimsResumeLeavesTheOthers(t *testing.T) {

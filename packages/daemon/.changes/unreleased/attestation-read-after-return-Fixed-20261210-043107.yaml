@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A task whose owner's acceptance comes after a step that attests it now merges after a return that leaves its head as it was. The read of the task's head for the merge was keyed by the acceptance's entry, which an owner's acceptance never raises, so the read after the return repeated the key of the read before it, was taken as a duplicate, and the sign-off waited in accepting forever. The key now names the acceptance run's count of starts.
-time: 2026-12-10T04:31:07Z
-custom:
-    Issue: attestation-read-after-return

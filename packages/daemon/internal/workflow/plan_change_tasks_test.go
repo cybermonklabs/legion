@@ -502,10 +502,9 @@ func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
 
 // keyedTesterStep seeds LEGION-208 standing in testing at generation 1, whose plan holds tasks a,
 // `implementer reviewer:k`, which needs b and so is the task that merges, and b, `implementer
-// tester:k`, the agent of key k named k (seedKeyed): a waits, and b runs at its tester's step, step
-// 2, as k, the name the plan stores for it, since claims go by task in a plan of several tasks
-// (record.ClaimsByTask), and its row names k's claim, as its entry wrote it (enter). It answers the
-// engine the test drives, the root and k's claim.
+// tester:k`, the agent of key k named k (seedKeyed): a waits and b runs at its tester's step,
+// step 2. The fixture explicitly starts that stored run under k's claim at entry 1, and writes
+// its step report under the same claim. It answers the engine the test drives, the root and k's claim.
 func keyedTesterStep(t *testing.T, pool *pgxpool.Pool) (*Engine, record.Issue, claim.Token) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Testing)
