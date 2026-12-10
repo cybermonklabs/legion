@@ -1401,6 +1401,17 @@ const askTurnsIndexVersion = 20261204124953
 // status-bearing issue events through.
 const statusMarksIndexVersion = 20261204124954
 
+// personEventsIndexVersion builds events_issue_person_events, the partial index of
+// (issue_key, id) over a person's events on an issue that a session write's advice
+// (sessionWritesSinceHumanQuery in package api) reads the issue's newest event by a person
+// through.
+const personEventsIndexVersion = 20261210003351
+
+// sessionWritesIndexVersion builds events_issue_session_writes, the partial index of
+// (issue_key, actor->>'id', id) over a session's messages, comments and asks on an issue that the
+// same advice counts the session's writes after that event through, up to its cap.
+const sessionWritesIndexVersion = 20261210003352
+
 // indexCensus is the census of the embedded migrations through `through` over a database at `at`,
 // with the limit at one byte, and the entry of each version of versions (pendingCensus takes the
 // census, and fails the test when the first of them is not pending). It fails the test when
@@ -1457,6 +1468,21 @@ func TestCensusAdmitsTheAskTurnsAndStatusMarksIndexesAtAnyTableSize(t *testing.T
 	t.Parallel()
 	_, entries := indexCensus(t, "events", migrationBefore(t, issueSessionsTable), statusMarksIndexVersion, askTurnsIndexVersion, statusMarksIndexVersion)
 	for _, version := range []int{askTurnsIndexVersion, statusMarksIndexVersion} {
+		if entry := entries[version]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
+			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
+				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+		}
+	}
+}
+
+// The census admits both partial index migrations of events for a session write's advice at any
+// size of the table. Each is one marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS, and
+// neither takes the concurrent index exemption from the other, so over a database at the version
+// before the first, with the limit at one byte, each has no refusal and carries the exemption.
+func TestCensusAdmitsTheWriteAdviceIndexesAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	_, entries := indexCensus(t, "events", migrationBefore(t, personEventsIndexVersion), sessionWritesIndexVersion, personEventsIndexVersion, sessionWritesIndexVersion)
+	for _, version := range []int{personEventsIndexVersion, sessionWritesIndexVersion} {
 		if entry := entries[version]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
 			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
 				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)

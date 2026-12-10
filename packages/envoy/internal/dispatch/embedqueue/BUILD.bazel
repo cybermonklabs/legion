@@ -58,6 +58,8 @@ go_test(
         "coverage_version_lock_test.go",
         "coverage_visibility_test.go",
         "coverage_window_walk_test.go",
+        "held_counts_wait_test.go",
+        "held_reconcile_wait_test.go",
         "limits_test.go",
         "nothingtoembed_test.go",
         "owed_test.go",

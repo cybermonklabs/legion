@@ -46,6 +46,8 @@ A gap that a result lists, and that its author could close with the data and too
   The newest counting result chooses the commit whose verdicts decide the check.
   A pass and a fail at that commit leave the check not known until one is retracted.
 
+For a next change with no pull request, follow `skill://legion-worker/references/next-change-with-no-pull-request.md`.
+
 ## The rules every phase's evidence follows
 
 - The tester tries to break the changed surface (wrong and boundary inputs, the second and the concurrent run, the party it must refuse) and writes a failing test for each way it breaks that no existing test catches.
