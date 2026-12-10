@@ -7,12 +7,19 @@ import { gfmAutolinkLiteral } from "micromark-extension-gfm-autolink-literal";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
-import { gfmItems, type MarkdownNode } from "../../__tests__/markdown-list-items";
+import {
+  blockWords,
+  gfmItems,
+  itemWords,
+  type MarkdownNode,
+} from "../../__tests__/markdown-list-items";
+import { listNewlineEdit } from "./textarea-list-newline";
 import { listTabEdit } from "./textarea-list-tab";
+import { listTypingEdit } from "./textarea-list-typing";
 
 /** The helpers the tests of the list keys and list typing share: `textarea-list-tab.test.ts`,
- *  `textarea-list-tab-selection.test.ts`, `textarea-list-newline.test.ts` and
- *  `textarea-list-typing.test.ts`. */
+ *  `textarea-list-tab-lift.test.ts`, the `textarea-list-tab-selection*.test.ts` and
+ *  `textarea-list-newline*.test.ts` suites, and `textarea-list-typing.test.ts`. */
 
 /** `text` with a list key's `edit` made to it: its `replacement` in place of `start`..`end`. */
 export function applyEdit(
@@ -152,4 +159,48 @@ export function itemRuns(markdown: string): readonly (readonly [boolean | null, 
     })
   );
   return items;
+}
+
+/** The text and caret after the newline key with the caret at `caret`, or undefined where the
+ *  key is the browser's own newline. */
+export function pressNewline(text: string, caret = text.length) {
+  const edit = listNewlineEdit(text, caret);
+  if (edit === undefined) return undefined;
+  return { caret: edit.caret, text: text.slice(0, edit.start) + edit.text + text.slice(edit.end) };
+}
+
+/** `text` with `Zed` typed at `caret`, where the newline key left the caret. */
+export function typeZed(text: string, caret: number): string {
+  return `${text.slice(0, caret)}Zed${text.slice(caret)}`;
+}
+
+/** `text` with `More` typed at `caret`, where the newline key left the caret: the edit of the
+ *  two-marker typing rule where it takes the words (`listTypingEdit`), the browser's own typing
+ *  anywhere else. */
+export function typeMore(text: string, caret: number): string {
+  const typing = listTypingEdit(text, caret, "More");
+  if (typing === undefined) return `${text.slice(0, caret)}More${text.slice(caret)}`;
+  return text.slice(0, typing.start) + typing.text + text.slice(typing.end);
+}
+
+/** `markdown` as GFM reads it, with its task items: a task's box is none of its item's words. */
+export function gfmTree(markdown: string): MarkdownNode {
+  return fromMarkdown(markdown, {
+    extensions: [gfmTaskListItem()],
+    mdastExtensions: [gfmTaskListItemFromMarkdown()],
+  });
+}
+
+/** The blocks GFM reads in each item of the first list of `markdown` that holds an item whose own
+ *  words are `words`, in order, as `firstItemBlocks` (`textarea-list-newline-empty.test.ts`) reads
+ *  them, or none where no list holds one. */
+export function listBlocks(markdown: string, words: string): readonly (readonly string[])[] {
+  const lists = (node: MarkdownNode): MarkdownNode[] => [
+    ...(node.type === "list" ? [node] : []),
+    ...(node.children ?? []).flatMap(lists),
+  ];
+  const list = lists(gfmTree(markdown)).find((node) =>
+    node.children?.some((item) => itemWords(item) === words)
+  );
+  return list?.children?.map(blockWords) ?? [];
 }
