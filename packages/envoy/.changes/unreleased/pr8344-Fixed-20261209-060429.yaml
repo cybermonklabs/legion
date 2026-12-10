@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  `sessionRelay` measures consecutive quick connection losses from actual session-lock acquisition (`lockedAt`/`served`) and backs off retries instead of looping immediately.
+  A session relay whose connection is lost again within a second of its restart taking the session's lock, before it sends a frame, now waits its retry backoff instead of restarting at once.
 time: 2026-12-09T06:04:29Z
 custom:
     Issue: pr8344

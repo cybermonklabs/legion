@@ -543,10 +543,10 @@ type relayRun struct {
 	// same clock, as relayNATS read it before it detached or stopped that pull; zero when that pull
 	// heard nothing from the server. The relay clears heardAt before each relayNATS, so a call that
 	// starts no pull leaves it zero. The run served from lockedAt to heardAt (sessionRelays.relay).
-	// served is whether the run has sent a frame since lockedAt. Only the run's own goroutine reads
-	// or writes them.
+	// sentFrame is whether the run has sent a frame since lockedAt. Only the run's own goroutine
+	// reads or writes them.
 	lockedAt, heardAt time.Time
-	served            bool
+	sentFrame         bool
 	// restartedAt is the mark (sessionDelivery.mark) the run's last successful restart at the ack
 	// floor took before it read the session's topics and consumer, 0 before the first one
 	// (relayRun.restartedBefore).
@@ -1105,7 +1105,7 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 // puts the retry backoff back to relayRetryFirst, since a single loss says nothing about the
 // session or its consumer. When two such losses come in a row and the second ends within
 // relayRetryFirst of its restart taking the session's lock (relayRun.lockedAt) with no frame sent
-// since (relayRun.served), the relay waits out the retry backoff instead, doubling from
+// since (relayRun.sentFrame), the relay waits out the retry backoff instead, doubling from
 // relayRetryFirst to relayRetryMax, so repeated quick losses do not spin.
 //
 // A run that returns holding a pull that itself ended, lost with its connection or failed, with
@@ -1140,8 +1140,11 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 			retry = relayRetryFirst
 		}
 		reconnected := outcome == relayReconnected
-		if reconnected && afterLoss && !run.served && m.clk().Now().Sub(run.lockedAt) < relayRetryFirst {
+		if reconnected && afterLoss && !run.sentFrame && m.clk().Now().Sub(run.lockedAt) < relayRetryFirst {
 			outcome = relayRetry
+			m.logger.Info("session relay backed off: it lost its connection again soon after its restart took the session's lock, with no frame sent, so it waits out the retry backoff before it restarts",
+				slog.String("session_id", run.sessionID),
+				slog.String("backoff", retry.String()))
 		}
 		switch outcome {
 		case relayEnded:
@@ -1224,7 +1227,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if listed := run.listed; listed != nil {
 		run.listed = nil
 		unlock := m.delivery.locks.lock(sessionID)
-		run.lockedAt, run.served = m.clk().Now(), false
+		run.lockedAt, run.sentFrame = m.clk().Now(), false
 		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
 		filter, _, ok := m.storedFilter(callCtx, sessionID)
@@ -1267,7 +1270,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	defer func() { <-m.restarts }()
 	unlock := m.delivery.locks.lock(sessionID)
-	run.lockedAt, run.served = m.clk().Now(), false
+	run.lockedAt, run.sentFrame = m.clk().Now(), false
 	at := m.delivery.mark()
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
@@ -1404,7 +1407,7 @@ func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrot
 // as a pull lost that way does (pullEnded): the call is sent again on the connection that came
 // back, and the backoff a failure of the session's own would earn says nothing about it. A second
 // loss in a row within relayRetryFirst of taking the session's lock (relayRun.lockedAt), with no
-// frame sent since (relayRun.served), waits out the retry backoff instead (sessionRelays.relay).
+// frame sent since (relayRun.sentFrame), waits out the retry backoff instead (sessionRelays.relay).
 func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err error) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
 	switch {
 	case ctx.Err() != nil:
@@ -1647,7 +1650,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.logger.Warn("session relay could not publish a frame; restarting at the ack floor", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			return relayRetry
 		}
-		run.served = true
+		run.sentFrame = true
 		if owed != "" {
 			// owed is set only together with gap (the frameAnswerUnknown case and the
 			// owedRepositoryGap adoption above), so a frame carrying a gap mark clears that mark as
@@ -1902,7 +1905,7 @@ func (m *sessionRelays) endGiveBacks(sessionID string, verdict frameVerdict) {
 // pull lost with its connection starts again at the ack floor at once (relayReconnected), since
 // the failures before the reconnect say nothing about the pull the new connection makes. A second
 // loss in a row within relayRetryFirst of taking the session's lock (relayRun.lockedAt), with no
-// frame sent since (relayRun.served), waits out the retry backoff instead (sessionRelays.relay).
+// frame sent since (relayRun.sentFrame), waits out the retry backoff instead (sessionRelays.relay).
 // Any other end is retried after the relay's backoff (relayRetry). It logs the line that matches.
 // Either way the run keeps the pull and its frames until its next restart starts a pull or the
 // run returns (relayNATS, relayRun.lost).
