@@ -10,12 +10,12 @@
 -- block schema the server installs reads past both and stays at version 17. Neither has an
 -- attribute node: the facts of a work and of an operation are value tuples their writer states.
 --
--- The seven canonical tables are 20261210030531_canonical_work_records', and this file holds the
--- declarations alone. graph_tuples carries the question-map triggers of 20261203165025, which are
--- not on the census's reviewed list, and the census admits a write of graph_tuples beside them only
--- where it proves that none runs for the migration's writes. It proves that only where every
--- statement of the migration is a bounded insert into graph_tuples naming kind and to_kind as bare
--- constants, a bounded write of an ordinary table the database holds before the pending
+-- The seven canonical tables are created by 20261210030531_canonical_work_records, and this file
+-- holds the declarations alone. graph_tuples carries the question-map triggers of 20261203165025,
+-- which are not on the census's reviewed list, and the census admits a write of graph_tuples beside
+-- them only where it proves that none runs for the migration's writes. It proves that only where
+-- every statement of the migration is a bounded insert into graph_tuples naming kind and to_kind as
+-- bare constants, a bounded write of an ordinary table the database holds before the pending
 -- migrations, or a set or reset of lock_timeout or statement_timeout (cmd/dispatch/README.md,
 -- "Pre-deploy census"). A create table is none of them.
 --
@@ -30,7 +30,7 @@
 -- meet both pending in one census. The graph_tuples proof refuses a migration after an earlier
 -- pending migration that creates or replaces a function, a procedure, a trigger or a view, since a
 -- write of graph_tuples can run that code and the census reads no function's body (pgmigrate's
--- questionEarlier and codeChange, internal/pgmigrate/question_triggers.go:347-431), and
+-- questionEarlier and codeChange, internal/pgmigrate/question_triggers.go), and
 -- 20261209083726 replaces the function embeddings_enqueue_issue_spec. Sorted below it, this file
 -- meets that definition as a later pending migration, which the proof does not read. The two
 -- migrations that can be pending before it change nothing the proof reads:

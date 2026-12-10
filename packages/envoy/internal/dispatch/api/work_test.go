@@ -109,8 +109,7 @@ func commitOriginalWorkflow(t *testing.T, database *store.Store, issue string, g
 	t.Helper()
 	source := canonicalWorkSource{Kind: workgraph.KindWorkflow, Issue: issue, Generation: generation}
 	actor := workgraph.Actor{Login: login, Session: legionDaemonSessionOf(issue), Sources: []string{issue}}
-	workflow := workgraph.WorkRegistration{WorkID: source.workID(), Kind: source.Kind, OriginProject: legionProjectOf(issue),
-		OriginIssue: issue, OriginGeneration: generation, SourceWriter: actor.Session}
+	workflow := canonicalSourceRegistration{Source: source, ID: source.workID(), Writer: actor.Session}.registration()
 	operation := workgraph.OperationInput{ID: uuid.NewString(), Actor: actor, SourceIssues: actor.Sources,
 		PreparedState: json.RawMessage(`{"reference":"seeded-original-workflow"}`)}
 	intent, err := workgraph.Intent(workgraph.SelectionInput{Operation: operation, CompositionIssue: issue, CompositionWorkID: workflow.WorkID,

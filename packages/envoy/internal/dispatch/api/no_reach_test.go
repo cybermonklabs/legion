@@ -1035,10 +1035,8 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	// workflow, at that plan's generation, as the issue's own composition. Its writer is alice,
 	// whom the read of an operation by its id answers, as it answers each of the operation's
 	// participants; at a placeholder id that read answers 404, and its traversal probe would read
-	// nothing. It is written through workgraph's own writers (commitOriginalWorkflow): the route
-	// that writes one takes a broker token proving the session of the project's Legion daemon, on
-	// a server with canonical entry on, and this server checks no broker token and leaves entry
-	// off, as a deployment does by default.
+	// nothing. See commitOriginalWorkflow's doc for why this server's registering write uses
+	// workgraph's writers instead of POST /api/v2/work-selections.
 	owned.workOperation = commitOriginalWorkflow(t, database, issue.Key, 1, "alice").OperationID
 	document := createProjectDocument(t, handler, "TEST", "Notes", "# Notes\n\nA passage of the project's own document.\n")
 	owned.document, owned.documentSlug = document.ID, document.Slug

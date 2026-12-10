@@ -154,10 +154,8 @@ func seedCheckResult(t *testing.T, rig *brokerTokenRig, fixture projectFixture) 
 // seedOriginalWork registers the original workflow of the fixture's issue as canonical work, and
 // answers the fixture holding its WorkID, the one work the registering selection names. The work's
 // project is its issue's (canonical_works.origin_project), which the check reads for a write under
-// /api/v2/work/{id} (projectOfCanonicalWork). It is written through workgraph's own writers
-// (commitOriginalWorkflow): the route that registers one takes a token proving the session of the
-// project's Legion daemon, on a server with canonical entry on, and the rig's server leaves entry
-// off, as a deployment does by default.
+// /api/v2/work/{id} (projectOfCanonicalWork). See commitOriginalWorkflow's doc for why this rig's
+// registering write uses workgraph's writers instead of POST /api/v2/work-selections.
 func seedOriginalWork(t *testing.T, rig *brokerTokenRig, fixture projectFixture) projectFixture {
 	t.Helper()
 	fixture.work = commitOriginalWorkflow(t, rig.database, fixture.issue, 0, brokerTestPerson).WorkIDs[0]
@@ -302,14 +300,18 @@ func addressedObject(routes []apiRoute, prefix string) projectPath {
 // scopeProject, whose pattern addresses no prefix one of writes names: an address the check
 // resolves a project through that no write drives.
 func unexercisedProjectAddresses(routes []apiRoute, writes []addressedWrite) []string {
+	exercised := make(map[projectPath]bool, len(writes))
+	for _, write := range writes {
+		if write.prefix != "" {
+			exercised[addressedObject(routes, write.prefix)] = true
+		}
+	}
 	var unexercised []string
 	for _, route := range routes {
 		if route.Method == http.MethodGet || route.Scope != scopeProject {
 			continue
 		}
-		if !slices.ContainsFunc(writes, func(write addressedWrite) bool {
-			return write.prefix != "" && addressedObject(routes, write.prefix) == route.ProjectOf
-		}) {
+		if !exercised[route.ProjectOf] {
 			unexercised = append(unexercised, route.Method+" "+route.Pattern)
 		}
 	}

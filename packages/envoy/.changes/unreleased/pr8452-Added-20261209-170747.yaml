@@ -20,7 +20,7 @@ body: |-
     A disposition is a transition of its own.
     A disposition that also names a manager, `parent_change` or `allocation_change` is refused 400 `WORK_INPUT`.
 
-    Roll back the image alone: the seven tables, the two supertag nodes with their tuples and both migration records stay, and the release before boots with them.
+    Before canonical activation, roll back the image alone: the seven tables, the two supertag nodes with their tuples and both migration records stay, and the release before boots with them.
     After canonical activation, use a compatible fix-forward release; the header of `20261210030531_canonical_work_records` gives the way back.
 time: 2026-12-09T17:07:47Z
 custom:
