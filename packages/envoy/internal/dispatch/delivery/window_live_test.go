@@ -49,7 +49,7 @@ func TestWindowReconcileLive(t *testing.T) {
 	var mu sync.Mutex
 	var calls []map[string]any
 	captures := map[string]any{}
-	var metrics byteLog
+	var metrics bytes.Buffer
 	t.Cleanup(func() {
 		for kind, capture := range captures {
 			data, err := json.MarshalIndent(capture, "", "  ")

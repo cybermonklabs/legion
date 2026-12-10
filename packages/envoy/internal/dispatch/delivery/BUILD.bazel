@@ -103,7 +103,6 @@ go_test(
         "attribution_rule_test.go",
         "attribution_test.go",
         "attribution_trailer_backfill_test.go",
-        "byte_log_helpers_test.go",
         "call_budget_test.go",
         "change_outbox_test.go",
         "changes_test.go",
