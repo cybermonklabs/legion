@@ -920,6 +920,7 @@ func (b *traceBuilder) beforeReach(iss *issueTrace, ev DispatchEvent, read readE
 			early = early && historicalReleases[build.Commit].noFormerTree
 		}
 		if early {
+			b.history.agree(iss.key, ev.At, "whether readmit records no former tree", len(builds))
 			stored, reason := b.storedTree(iss, ev.At, nil)
 			if reason != "" {
 				b.unreadReentry(iss, ev.At, "orphan former tree incomplete: "+reason)
@@ -942,6 +943,7 @@ func (b *traceBuilder) beforeReach(iss *issueTrace, ev DispatchEvent, read readE
 			b.unreadReentry(iss, ev.At, "missing tree liveness for the child's recorded tree "+tree)
 			return true
 		}
+		b.history.agree(iss.key, ev.At, "whether tree "+tree+" is live", len(builds))
 		if live {
 			if changed {
 				b.openHistoricalRun(iss, ev, tree)
@@ -967,6 +969,9 @@ func (b *traceBuilder) beforeReach(iss *issueTrace, ev DispatchEvent, read readE
 				if !historicalReleases[build.Commit].noFormerTree {
 					marked++
 				}
+			}
+			if marked == 0 || marked == len(builds) {
+				b.history.agree(iss.key, ev.At, "whether readmit records no former tree", len(builds))
 			}
 			if marked == len(builds) {
 				// The tree it records is the one the release stored for the child (storedTree),
@@ -1159,8 +1164,8 @@ type buildInForce struct {
 // first part is never extended back. From the first part on, the part in force names the build:
 // its commit where the table reads it, else its release's tag (releaseCommits), else HEAD
 // (mainRule) where its rule is `main`, with or without `+` parameters. checkRoleAt, provesStartAt,
-// membershipRuleAt and slotCandidatesAt all read the build in force here, each posing its own
-// question to every candidate build.
+// storedTreeLiveAt, noFormerTreeAt and slotCandidatesAt all read the build in force here, each
+// posing its own question to every candidate build.
 func (h *reentryHistory) inForceAt(at time.Time) ([]buildInForce, *window.Part, string) {
 	if at.Before(h.parts[0].From) {
 		builds, reason := h.recordedBuildsAt(at)
@@ -1986,8 +1991,7 @@ func (b *traceBuilder) storedTree(iss *issueTrace, until time.Time, path []strin
 		if ev == nil || !ev.At.Equal(from) || ev.Issue.Status != "todo" {
 			return "", "missing recording observation of " + iss.key
 		}
-		rule, reason := b.membershipRuleAt(from)
-		if reason != "" {
+		if _, _, reason := b.history.inForceAt(from); reason != "" {
 			return "", reason
 		}
 		if ev.Issue.Parent != "" {
@@ -1995,9 +1999,9 @@ func (b *traceBuilder) storedTree(iss *issueTrace, until time.Time, path []strin
 			if reason != "" {
 				return "", reason
 			}
-			live, known := b.storedTreeLive(parentTree, from, rule)
-			if !known {
-				return "", "missing tree liveness at the child record of " + iss.key
+			live, reason := b.storedTreeLiveAt(iss.key, parentTree, from)
+			if reason != "" {
+				return "", reason
 			}
 			if live {
 				tree = parentTree
@@ -2085,12 +2089,12 @@ func (b *traceBuilder) storedTreeSince(iss *issueTrace, tree string, from, until
 			}
 			if ev.Issue.Parent != "" && (previous == nil || previous.Issue.Parent != ev.Issue.Parent ||
 				tree == iss.key && ev.Issue.Status == "todo") {
-				rule, reason := b.membershipRuleAt(ev.At)
+				none, reason := b.noFormerTreeAt(iss.key, ev.At)
 				if reason != "" {
 					return "", reason
 				}
 				// The six noFormerTree builds also predate adoption (no workflow/adopt.go).
-				if !rule.noFormerTree {
+				if !none {
 					parentTree, reason := b.storedTree(b.t.issues[ev.Issue.Parent], ev.At, path)
 					if reason != "" || parentTree != tree {
 						return "", "unresolved adoption candidate in stored-tree history of " + iss.key
@@ -2147,19 +2151,47 @@ func (b *traceBuilder) storedTreeLive(tree string, at time.Time, rule historical
 	return last.given, true
 }
 
-// membershipRuleAt is the rule of the build in force at at (inForceAt) for the stored-tree record
-// path, and why it cannot be read, "" where it can: candidate builds must agree on it.
-func (b *traceBuilder) membershipRuleAt(at time.Time) (historicalRule, string) {
+// storedTreeLiveAt asks every build in force at at (inForceAt) whether tree was live there when the
+// daemon recorded issue under it, each under its own TreeLive (storedTreeLive), and says why the
+// answer cannot be read, "" where it can: no build read, a liveness some build cannot know, or
+// builds whose answers differ. Their whole rules need not agree.
+func (b *traceBuilder) storedTreeLiveAt(issue, tree string, at time.Time) (bool, string) {
 	builds, _, reason := b.history.inForceAt(at)
 	if reason != "" {
-		return historicalRule{}, reason
+		return false, reason
 	}
-	rule := builds[0].rule
+	what := "whether tree " + tree + " is live at the child record"
+	live, known := b.storedTreeLive(tree, at, builds[0].rule)
 	for _, build := range builds[1:] {
-		if build.rule.slotLiveness != rule.slotLiveness || build.rule.noFormerTree != rule.noFormerTree {
-			return historicalRule{}, "candidate builds disagree on the stored-tree record path: " + inForceNames(builds)
+		other, otherKnown := b.storedTreeLive(tree, at, build.rule)
+		if known && otherKnown && other != live {
+			return false, "candidate builds disagree on " + what + " of " + issue + ": " + inForceNames(builds)
+		}
+		known = known && otherKnown
+	}
+	if !known {
+		return false, "missing tree liveness at the child record of " + issue
+	}
+	b.history.agree(issue, at, what, len(builds))
+	return live, ""
+}
+
+// noFormerTreeAt asks every build in force at at (inForceAt) whether its record keeps no tree an
+// issue left (historicalRule.noFormerTree; those builds also predate adoption), and says why the
+// answer cannot be read, "" where it can: no build read, or builds whose answers differ. Their
+// whole rules need not agree.
+func (b *traceBuilder) noFormerTreeAt(issue string, at time.Time) (bool, string) {
+	builds, _, reason := b.history.inForceAt(at)
+	if reason != "" {
+		return false, reason
+	}
+	none := builds[0].rule.noFormerTree
+	for _, build := range builds[1:] {
+		if build.rule.noFormerTree != none {
+			return false, "candidate builds disagree on whether readmit records no former tree in the stored-tree history of " +
+				issue + ": " + inForceNames(builds)
 		}
 	}
-	b.history.agree("", at, "the stored-tree record path", len(builds))
-	return rule, ""
+	b.history.agree(issue, at, "whether readmit records no former tree", len(builds))
+	return none, ""
 }

@@ -765,7 +765,7 @@ Spans are half-open, ordered and non-overlapping.
 Only a full source commit selects a read transition table; a tag or image is descriptive.
 A running span with no builds, an uncovered instant or an unread build leaves the release unknown.
 Where the record names more than one candidate build, a reading is read only where the reader holds each build's rule, each build's code has the phase the question asks about, and all give the same answer to that question; their whole rules need not match.
-The window's `agreedReadings` counts the readings two or more candidate builds decided this way, each once.
+The window's `agreedReadings` counts the readings two or more candidate builds decided this way, once for each issue, instant and question: slot questions, the start of a run, the production check's role, whether a tree is live when a child is recorded under it or re-enters, and whether readmit records the tree an orphan left.
 A stopped span instead sets `"daemon": "stopped"` and `"catchUp": "replay"`, `"snapshot"` or `"unknown"`.
 Replay applies its events in order at the next running span's start, under that span's builds; a snapshot applies only the final issue observation there.
 An unknown catch-up path remains incomplete, and so does a snapshot under a build whose boot-listing path was not read or is not modelled.
@@ -775,7 +775,7 @@ The record changes no window part, manifest or saved event.
 Without the record, historical releases remain unknown; the first window part is never extended backward to fill them.
 
 Every instant before the window's first part, before the reach or inside it, reads its build from the record, and every instant from the first part on reads the part in force: its commit where the reader reads it, else its release's tag, else HEAD where its rule is `main`, with or without parameters.
-Before the first part, each question the reader asks, the production check's role, the stored-tree record path, whether a move shows that a run had started, and each slot question, goes to every build the record names in force there, with the same inputs.
+Before the first part, each question the reader asks, the production check's role, whether a tree is live when a child is recorded under it, whether readmit records the tree an orphan left, whether a move shows that a run had started, and each slot question, goes to every build the record names in force there, with the same inputs.
 From the first part on, the slot rule is the part's own rule; before it, each build's frozen rule reads its admission code: 9542c6fb and e9be5bb3 under `legion-v19.57.3`, 52b3cf5c and 958173da under `legion-v20.42.5`, and bafd3618 and 2d3d7333 under `legion-v22.14.1`.
 Untagged 9689e2c5 keeps its own rule: the slot stays in every phase but `done`, the merger's ready mark and a link or children wait give nothing back, and a root gives its slot back while it waits on a person.
 The untagged a4afc224, e54a89b1, 99675809, d44d3a69, d9aee5bf, 39b51494, b0cc910f, d86f8de8, 8109a38d, 571f729b and cc5dd886 have 9689e2c5's slot code, so they keep the same rule.

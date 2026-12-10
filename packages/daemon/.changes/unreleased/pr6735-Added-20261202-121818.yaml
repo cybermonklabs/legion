@@ -304,10 +304,11 @@ body: |-
     number nothing. No line's absence proves anything, and a line also in the gate or phase carry
     is read once. Every instant before the window's first part reads its build from the release
     record, never from the first part extended back: each question there, the slot rule, check
-    role, stored-tree path and start, goes to every candidate build the record names, and is read
-    only where the reader holds each build's rule, each build's code has the phase asked about, and
-    all give the same answer, whatever their whole rules; the window's `agreedReadings` counts the
-    readings two or more builds decided so. A record build's slot rule is the frozen rule that
+    role, a tree's liveness at a child's record or re-entry, whether readmit records an orphan's
+    former tree, and the start, goes to every candidate build the record names, and is read only
+    where the reader holds each build's rule, each build's code has the phase asked about, and all
+    give the same answer, whatever their whole rules; the window's `agreedReadings` counts the
+    readings two or more builds decided so, each issue, instant and question once. A record build's slot rule is the frozen rule that
     reads its admission code: untagged 9689e2c5 its own, which eleven untagged builds with its slot
     code share; four untagged builds, e614c109 among them, keep the slot in every phase they have
     but done; 356d642d and 8298fc71 have none. A question whose input is a reading the reader could
