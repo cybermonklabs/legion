@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthwire",
     ],
@@ -31,6 +32,7 @@ go_test(
     deps = select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
@@ -41,6 +43,7 @@ go_test(
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
@@ -51,6 +54,7 @@ go_test(
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
@@ -61,6 +65,7 @@ go_test(
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
@@ -71,6 +76,7 @@ go_test(
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
@@ -81,6 +87,7 @@ go_test(
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
@@ -91,6 +98,7 @@ go_test(
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
@@ -101,6 +109,7 @@ go_test(
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
@@ -111,6 +120,7 @@ go_test(
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
@@ -121,6 +131,7 @@ go_test(
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
@@ -131,6 +142,7 @@ go_test(
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",

@@ -38,6 +38,7 @@ go_test(
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
@@ -46,6 +47,7 @@ go_test(
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
@@ -54,6 +56,7 @@ go_test(
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
@@ -62,6 +65,7 @@ go_test(
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
@@ -70,6 +74,7 @@ go_test(
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
@@ -78,6 +83,7 @@ go_test(
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
@@ -86,6 +92,7 @@ go_test(
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
@@ -94,6 +101,7 @@ go_test(
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
@@ -102,6 +110,7 @@ go_test(
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
@@ -110,6 +119,7 @@ go_test(
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
@@ -118,6 +128,7 @@ go_test(
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",

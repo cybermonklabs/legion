@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -205,7 +206,7 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		t.Fatalf("no service entry and reply inbox for declared kind %q", kind)
 	}
 	account := "system:serviceaccount:envoy:isolation-" + string(kind)
-	entries, err := config.ParseNATSServices(fmt.Sprintf("%s/%s/%s=%s", kind, machine, scope, account))
+	entries, err := config.ParseNATSServices(fmt.Sprintf("%s/%s/%s=%s", kind, machine, scope, account), boot.Settings{})
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	return isolationService{entry: entries[0], token: "test-token-" + string(kind), inbox: inbox, reply: reply}
