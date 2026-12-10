@@ -77,9 +77,11 @@ var previousReleaseLocks = []struct{ table, mode, lockMode string }{
 // TestMigrateBoundsTheWaitForALockAnotherTransactionHolds does: the error's lock and holders are
 // what the lock watch read during a wait, a reading that must land before Postgres ends that wait
 // (watchReadsTheWait says why that keeps production's Timeout), and the runner's pauses between
-// attempts run on the fake, which the test moves past (everyAttemptTimesOut). So a control's runner
-// gives up LockTimeoutAttempts waits of LockTimeout after its first wait began, 15 s, and takes no
-// pause on the wall clock; the control fails a runner that gives up sooner.
+// attempts run on the fake, which the test moves past (everyAttemptTimesOut). Each control's store
+// retries under threeAttempts, so its runner gives up after three attempts rather than go on for
+// production's three minutes (pgmigrate.LockTimeoutRetryBudget). It gives up threeAttemptCount waits
+// of LockTimeout after its first wait began, 15 s, and takes no pause on the wall clock; the control
+// fails a runner that gives up sooner.
 func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -133,6 +135,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 			name := fmt.Sprintf("%d_control_%s_add_column.up.sql", migrations[0].Version-1-i, table)
 			statement := "alter table " + table + " add column lock_control integer"
 			control := controlMigration(t, name, statement)
+			store.locking = threeAttempts
 			fake := underLocking(store, 0)
 
 			locks := migrationLocks(t, store, control)
@@ -180,7 +183,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 				t.Fatalf("the runner beside the held locks answered %v, want a lock timeout of %s", err, name)
 			}
 			wants := []string{
-				fmt.Sprintf("after %d attempts:", pgmigrate.LockTimeoutAttempts),
+				fmt.Sprintf("after %d attempts:", threeAttemptCount),
 				"gave up waiting for AccessExclusiveLock on " + table,
 				"it was queued behind",
 			}
@@ -194,9 +197,9 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 					t.Errorf("the runner's error lacks %q: %v", want, err)
 				}
 			}
-			if gaveUp := pgmigrate.LockTimeoutAttempts * pgmigrate.LockTimeout; waited < gaveUp {
+			if gaveUp := threeAttemptCount * pgmigrate.LockTimeout; waited < gaveUp {
 				t.Errorf("the runner gave up %s after its first wait for the lock began, on the database's clock, short of %d attempts of the %s lock timeout",
-					waited.Round(time.Millisecond), pgmigrate.LockTimeoutAttempts, pgmigrate.LockTimeout)
+					waited.Round(time.Millisecond), threeAttemptCount, pgmigrate.LockTimeout)
 			}
 			if slices.Contains(recordedVersions(t, store), control.Version) {
 				t.Errorf("the runner recorded %s, which gave up", name)
