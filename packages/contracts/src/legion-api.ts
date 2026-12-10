@@ -52,6 +52,17 @@ const timestamp = z.iso.datetime({ offset: true });
 /** A Dispatch priority as the daemon serves it: 0 for P0 to 3 for P3, or null for none (contract
  * 250), absent where the daemon serves the caller no such key. */
 const dispatchPriority = z.number().int().min(0).max(3).nullable().optional();
+/** Reuse immutable atoms in eager schemas without field-specific metadata or custom refinements.
+ * Lazy builders keep first-use construction. JSON Schema output is unchanged with default inline
+ * expansion, not with `reused: "ref"`. */
+const optionalNonEmptyString = nonEmptyString.optional();
+const optionalTimestamp = timestamp.optional();
+const optionalString = z.string().optional();
+const optionalBoolean = z.boolean().optional();
+const positiveInt = z.number().int().positive();
+const optionalPositiveInt = positiveInt.optional();
+const nonnegativeInt = z.number().int().nonnegative();
+const optionalNonnegativeInt = nonnegativeInt.optional();
 
 /** The RFC 3339 instant a session sends: seconds required, the fraction optional, `Z` or an
  * offset required, as Go's `time.Time` decode requires them. It is the stricter of the two: it
@@ -156,23 +167,21 @@ const legionLocator = z.discriminatedUnion("runtime", [
     // would state what the parse does not do, and no plugin code reads it, so
     // `LEGION_ANSWER_READS` names it nowhere.
     runtime: z.literal("tmux"),
-    claim: nonEmptyString.optional(),
-    incarnation: nonEmptyString.optional(),
-    tmux: z
-      .object({ window: nonEmptyString.optional(), pane: nonEmptyString.optional() })
-      .optional(),
+    claim: optionalNonEmptyString,
+    incarnation: optionalNonEmptyString,
+    tmux: z.object({ window: optionalNonEmptyString, pane: optionalNonEmptyString }).optional(),
   }),
   z.object({
     runtime: z.literal("sandbox"),
-    claim: nonEmptyString.optional(),
-    incarnation: nonEmptyString.optional(),
+    claim: optionalNonEmptyString,
+    incarnation: optionalNonEmptyString,
     sandbox: z
       .object({
-        namespace: nonEmptyString.optional(),
-        name: nonEmptyString.optional(),
-        podUid: nonEmptyString.optional(),
-        container: nonEmptyString.optional(),
-        generation: z.number().int().positive().optional(),
+        namespace: optionalNonEmptyString,
+        name: optionalNonEmptyString,
+        podUid: optionalNonEmptyString,
+        container: optionalNonEmptyString,
+        generation: optionalPositiveInt,
       })
       .optional(),
   }),
@@ -188,11 +197,11 @@ const legionLocator = z.discriminatedUnion("runtime", [
  * are never null; the daemon floors an open row's detail (`capabilities.Normalize`), and the
  * schema stays the guard. */
 const legionCapabilityReportView = z.object({
-  measuredAt: timestamp.optional(),
-  incarnation: z.string().optional(),
+  measuredAt: optionalTimestamp,
+  incarnation: optionalString,
   ok: z.array(nonEmptyString).optional(),
   open: z
-    .array(z.object({ name: nonEmptyString.optional(), detail: nonEmptyString.optional() }))
+    .array(z.object({ name: optionalNonEmptyString, detail: optionalNonEmptyString }))
     .optional(),
 });
 
@@ -209,14 +218,14 @@ const legionCapabilityReportView = z.object({
  * carries `turnStartedAt` alone, and a call still open carries `startedAt` and no `endedAt`,
  * which is the shape a stalled turn leaves behind. */
 const legionStepView = z.object({
-  at: timestamp.optional(),
-  turnStartedAt: timestamp.optional(),
-  tool: nonEmptyString.optional(),
-  callId: nonEmptyString.optional(),
-  argsBytes: z.number().int().positive().optional(),
-  argsHash: nonEmptyString.optional(),
-  startedAt: timestamp.optional(),
-  endedAt: timestamp.optional(),
+  at: optionalTimestamp,
+  turnStartedAt: optionalTimestamp,
+  tool: optionalNonEmptyString,
+  callId: optionalNonEmptyString,
+  argsBytes: optionalPositiveInt,
+  argsHash: optionalNonEmptyString,
+  startedAt: optionalTimestamp,
+  endedAt: optionalTimestamp,
 });
 
 /** The two fields a wake the daemon's pacing holds carries: what kind of wake it is, and
@@ -272,14 +281,14 @@ const legionFailureCause = z.enum(LEGION_FAILURE_CAUSES);
  * say why it is there. */
 const legionClaimFailureView = z.object({
   cause: legionFailureCause.optional(),
-  detail: z.string().optional(),
-  at: timestamp.optional(),
+  detail: optionalString,
+  at: optionalTimestamp,
   attempts: z
     .object({
-      launchFailures: z.number().int().nonnegative().optional(),
-      deaths: z.number().int().nonnegative().optional(),
-      promptFailures: z.number().int().nonnegative().optional(),
-      promptRetires: z.number().int().nonnegative().optional(),
+      launchFailures: optionalNonnegativeInt,
+      deaths: optionalNonnegativeInt,
+      promptFailures: optionalNonnegativeInt,
+      promptRetires: optionalNonnegativeInt,
     })
     .optional(),
 });
@@ -295,9 +304,9 @@ const legionClaimFailureView = z.object({
  * a task and since when, not the prose another seat was sent. */
 const legionPendingTaskView = z.object({
   phase: z.enum(LEGION_WORKFLOW_PHASES).optional(),
-  queuedAt: timestamp.optional(),
-  sendFailures: z.number().int().positive().optional(),
-  lastSendError: nonEmptyString.optional(),
+  queuedAt: optionalTimestamp,
+  sendFailures: optionalPositiveInt,
+  lastSendError: optionalNonEmptyString,
 });
 
 /** `api.ClaimView` — `session` is empty until the claim's agent registers one, `locator` is
@@ -305,7 +314,7 @@ const legionPendingTaskView = z.object({
  * until a session of the claim reports on `claims/ready` (the controller's never does), and
  * `failure` is absent for a claim the daemon holds no cause and sentence for. */
 const legionClaimView = z.object({
-  session: z.string().optional(),
+  session: optionalString,
   state: z.enum(LEGION_CLAIM_STATES),
   locator: legionLocator.optional(),
   capabilities: legionCapabilityReportView.optional(),
@@ -313,21 +322,21 @@ const legionClaimView = z.object({
    * until a delivery of another run replaces it — and absent for a claim that has retired no
    * confirmed task of a run. Read against the issue's own `generation` it says whether the work
    * the claim serves is of this generation. */
-  servingGeneration: z.number().int().positive().optional(),
+  servingGeneration: optionalPositiveInt,
   /** 0 = no contract recorded. */
-  pluginContract: z.number().int().nonnegative().optional(),
+  pluginContract: optionalNonnegativeInt,
   /** The update round the claim is in, absent while none is open: `pod:<pod uid>`, the drift
    * round every claim of that pod shares, or `plugin:<daemon contract>`, this claim's own. Once
    * the worker has answered `ready_for_update`, the daemon holds the claim's next task until the
    * round ends and the process is replaced (contract 46). */
-  updateRound: nonEmptyString.optional(),
+  updateRound: optionalNonEmptyString,
   /** The commit the worker reported as its issue branch's head at origin when it answered the
    * round; absent until it answers, and for a worker that reported none. It is the worker's
    * word, which nothing verifies. */
-  updateHead: nonEmptyString.optional(),
+  updateHead: optionalNonEmptyString,
   /** Why the daemon must replace this pod, as it found the drift, and absent while no round is
    * open: the worker answering a round is told to act on it. */
-  updateReasons: nonEmptyString.optional(),
+  updateReasons: optionalNonEmptyString,
   /** Where the claim's update round stands, read from the claim's own columns (contract 193):
    * `none` when no round is open, `open` when a round is open and its ask has reached no session
    * of the worker's role yet (the reading is the mark alone: whether and when the daemon asks the
@@ -344,14 +353,14 @@ const legionClaimView = z.object({
    * project at once in a provider outage. At a run of six the daemon sends the `provider-errors`
    * notice once (`providerErrorRunReached` in `packages/daemon/internal/daemon/workflow.go` says to
    * whom), so this key is the only surface that shows the count before or after that notice. */
-  providerErrorRun: z.number().int().positive().optional(),
+  providerErrorRun: optionalPositiveInt,
   pendingTask: legionPendingTaskView.optional(),
   /** When the claim's agent last began a turn and last ended one, each absent until that happens
    * and both absent for a claim whose last turn ran before the daemon recorded them. A working
    * claim whose `lastTurnStart` is hours old is wedged; an idle claim's `lastTurnEnd` is when it
    * last did anything. */
-  lastTurnStart: timestamp.optional(),
-  lastTurnEnd: timestamp.optional(),
+  lastTurnStart: optionalTimestamp,
+  lastTurnEnd: optionalTimestamp,
   /** Why the claim's process was last found gone, and why its last start did not produce a
    * running agent — a launcher that refused the start, a failed init container, a pod that never
    * became ready. Each is absent until it happens, and the two are separate because they answer
@@ -366,11 +375,11 @@ const legionClaimView = z.object({
    * after `lastReady`; a claim an older daemon left waiting can still carry one from before, with
    * no time. A caller in a pod whose plugin declares a contract below 256 is served neither time
    * (the daemon's `withoutCauseTimes`). */
-  lastDeathCause: nonEmptyString.optional(),
-  lastDeathAt: timestamp.optional(),
-  lastStartFailure: nonEmptyString.optional(),
-  lastStartFailureAt: timestamp.optional(),
-  lastReady: timestamp.optional(),
+  lastDeathCause: optionalNonEmptyString,
+  lastDeathAt: optionalTimestamp,
+  lastStartFailure: optionalNonEmptyString,
+  lastStartFailureAt: optionalTimestamp,
+  lastReady: optionalTimestamp,
   /** What the daemon last saw this claim's agent do; absent for a claim whose agent has neither
    * begun a turn nor made a call the daemon saw. A caller in a pod whose plugin declares a
    * contract below 57 is served the state with no such key at all (the daemon's
@@ -402,14 +411,14 @@ const legionClaimView = z.object({
    * refused it. A caller in a pod whose plugin declares a contract below 87 is served the state
    * with no such key at all (the daemon's `withoutLeakCheckCause`), so every reader takes it as
    * optional. */
-  leakCheckCause: nonEmptyString.optional(),
+  leakCheckCause: optionalNonEmptyString,
 });
 
 /** `api.HandoffRecordView` — the Dispatch handoff record a worker's completion of its current
  * file-backed phase named: its id, and its version among its phase's records. */
 const legionHandoffRecordView = z.object({
-  id: nonEmptyString.optional(),
-  version: z.number().int().positive().optional(),
+  id: optionalNonEmptyString,
+  version: optionalPositiveInt,
 });
 
 /** `api.PhaseView` — one phase worker's claim, the handoff of its current phase (the commit its
@@ -419,10 +428,10 @@ const legionHandoffRecordView = z.object({
  * changes counts, and `backwardMoves`, the counts of the moves back that made those passes. */
 const legionPhaseView = z.object({
   claim: legionClaimView.optional(),
-  handoffCommit: nonEmptyString.optional(),
+  handoffCommit: optionalNonEmptyString,
   handoffRecord: legionHandoffRecordView.optional(),
-  pass: z.number().int().nonnegative().optional(),
-  rounds: z.number().int().nonnegative().optional(),
+  pass: optionalNonnegativeInt,
+  rounds: optionalNonnegativeInt,
   /** How many times the issue's work has gone back by each kind of move, keyed `<from>-<to>` as
    * the daemon counts the pairs (`reviewing-implementing` and the rest). Absent, never `{}`, for
    * a worker whose issue has had no move back, and absent from the whole state for a caller in a
@@ -432,7 +441,7 @@ const legionPhaseView = z.object({
    * can add up to less, for example where a move was made at a conflicting head, which raises
    * `pass` and no pair, since nobody sent the work back, or where the issue was already in flight
    * when the daemon began to count the pairs. */
-  backwardMoves: z.record(z.string(), z.number().int().positive()).optional(),
+  backwardMoves: z.record(z.string(), positiveInt).optional(),
 });
 
 /** `record.MergeState` — GitHub's own merge state for a pull request's head, in GitHub's
@@ -468,12 +477,12 @@ const legionPullRequestView = z.object({
    * it was opened on; one still open there is in neither the issue's set nor its merge, so no view
    * serves it, the daemon applies no GitHub event of it to the issue any more, and the issue's next
    * task names it. */
-  repo: nonEmptyString.optional(),
-  number: z.number().int().positive().optional(),
+  repo: optionalNonEmptyString,
+  number: optionalPositiveInt,
   /** The pane's `handoff_complete` reads it (`packages/pi-shared/src/handoff-record.ts`) to let an
    * implementer's completion in implementing through at the merged head once GitHub deleted the
    * branch. */
-  head: nonEmptyString.optional(),
+  head: optionalNonEmptyString,
   /** `open`, `merged` or `closed` (contract 36), `record.PullRequestState`'s values. The pane's
    * `handoff_complete` reads it (`packages/pi-shared/src/handoff-record.ts`) to let an
    * implementer's completion in implementing through at the merged head once GitHub deleted the
@@ -484,7 +493,7 @@ const legionPullRequestView = z.object({
    * says whether GitHub would merge the head now (`clean`) or holds it on a check or a review the
    * repository requires (`blocked`). */
   mergeState: legionMergeState.optional(),
-  reviewDecision: nonEmptyString.optional(),
+  reviewDecision: optionalNonEmptyString,
 });
 
 /** `api.SetPullRequestView` — one pull request of an issue's set under `pullRequests` (entry
@@ -496,8 +505,8 @@ const legionPullRequestView = z.object({
  * task's branch that the issue does not link. No plugin code reads a field of it
  * (LEGION_ANSWER_READS), so each field is optional. */
 const legionSetPullRequestView = legionPullRequestView.extend({
-  task: nonEmptyString.optional(),
-  linked: z.boolean().optional(),
+  task: optionalNonEmptyString,
+  linked: optionalBoolean,
 });
 
 /** `api.MergeWaitView` — what an issue's review round waits on from GitHub (contract 133). It is
@@ -512,7 +521,7 @@ const legionMergeWaitView = z.object({
   /** The head the round waits on, the pull request's current head: the head the approval stands
    * on, and the head GitHub's answer is about. The daemon always writes it; the reader takes it as
    * optional, since no plugin code reads it (LEGION_ANSWER_READS). */
-  waitsOn: nonEmptyString.optional(),
+  waitsOn: optionalNonEmptyString,
   /** The merge state the record holds for that head (`record.PullRequest.MergeState`), the same
    * word `pullRequest.mergeState` carries. Absent while the record holds no state for this head:
    * beside no `stateReadAt` the record holds no read of this head, and beside a `stateReadAt` it
@@ -521,11 +530,11 @@ const legionMergeWaitView = z.object({
   /** `record.PullRequest.StateReadAt`, the moment GitHub's last answer about this head was in
    * hand, a confirming answer included. Absent when the record holds none; absent beside a
    * recorded `mergeState`, the record holds a state with no read time. */
-  stateReadAt: timestamp.optional(),
+  stateReadAt: optionalTimestamp,
   /** The newest `updated_at` GitHub gave among the pull request's lifecycle observations: a
    * reopen at the same head moves it, and a push whose event carried no clock does not raise it.
    * Absent while the record holds none. */
-  headUpdatedAt: timestamp.optional(),
+  headUpdatedAt: optionalTimestamp,
   /** How many of the fence's check runs are stamped with the current head
    * (`record.PullRequest.CheckRuns`): the runs a CI settlement has applied for this head. The
    * listener settles a head only once every check it has seen there is terminal, so 0 is no
@@ -533,13 +542,13 @@ const legionMergeWaitView = z.object({
    * their settlement not yet arrived all read 0, so read the head's runs and their status on
    * GitHub before acting. Written whatever its value, so 0 is that reading and not a gap. The
    * reader takes it as optional, since no plugin code reads it (LEGION_ANSWER_READS). */
-  checkRuns: z.number().int().nonnegative().optional(),
+  checkRuns: optionalNonnegativeInt,
   /** The head and the merge state the architect and the reviewer were told of
    * (`record.ReviewDecision.ToldStuckHead` and `ToldStuckState`, the marks workflow's
    * `tellStuckMergeState` leaves). They name what the reviewer's decision last records as told,
    * whatever the merge state and the read time say now, and a later answer may have moved past
    * them; absent when that decision records none. */
-  toldHead: nonEmptyString.optional(),
+  toldHead: optionalNonEmptyString,
   toldState: legionMergeState.optional(),
 });
 
@@ -553,9 +562,9 @@ const legionMergeWaitView = z.object({
  * approved: the step's entry in `gatedSteps` reads `open_on_basis` and names that approval, so a
  * reader that names a person's approval reads `gatedSteps`, not this. */
 const legionGateView = z.object({
-  artifactId: nonEmptyString.optional(),
-  currentVersion: z.number().int().positive().optional(),
-  approvedVersion: z.number().int().positive().nullable().optional(),
+  artifactId: optionalNonEmptyString,
+  currentVersion: optionalPositiveInt,
+  approvedVersion: positiveInt.nullable().optional(),
 });
 
 /** `record.DesignStep` — one step of a deployment's design gate, each naming one document of the
@@ -574,11 +583,11 @@ const legionDesignStep = z.enum(DESIGN_GATE_STEPS);
  * `version` is the version the request asks a person to approve, beside its `askId`. */
 const legionGatedStepBasis = z.object({
   issue: issueKey,
-  artifactId: nonEmptyString.optional(),
-  version: z.number().int().positive(),
-  approver: nonEmptyString.optional(),
-  approvedAt: timestamp.optional(),
-  askId: nonEmptyString.optional(),
+  artifactId: optionalNonEmptyString,
+  version: positiveInt,
+  approver: optionalNonEmptyString,
+  approvedAt: optionalTimestamp,
+  askId: optionalNonEmptyString,
 });
 
 /** `api.GatedStepView` — one step of a tree's design gate (`record.TreeSteps`) as its root
@@ -609,9 +618,9 @@ const legionGatedStepBasis = z.object({
 const legionGatedStepView = z.object({
   // kept for one release: contract-read-side
   step: z.enum(GATED_STEPS).optional(),
-  artifactId: nonEmptyString.optional(),
-  currentVersion: z.number().int().positive().optional(),
-  approvedVersion: z.number().int().positive().nullable().optional(),
+  artifactId: optionalNonEmptyString,
+  currentVersion: optionalPositiveInt,
+  approvedVersion: positiveInt.nullable().optional(),
   status: z
     .enum([
       "unregistered",
@@ -622,7 +631,7 @@ const legionGatedStepView = z.object({
       "pending_on_basis",
     ])
     .optional(),
-  changesReason: nonEmptyString.optional(),
+  changesReason: optionalNonEmptyString,
   basis: legionGatedStepBasis.optional(),
 });
 
@@ -633,10 +642,10 @@ const legionGatedStepView = z.object({
  * where the daemon's record holds no such time. A caller below the slots-reading entry is served neither
  * (`withoutRanksAndSlotStates`), so both are optional. */
 const legionSlotView = z.object({
-  index: z.number().int().nonnegative().optional(),
-  admittedAt: timestamp.optional(),
-  state: nonEmptyString.optional(),
-  since: timestamp.optional(),
+  index: optionalNonnegativeInt,
+  admittedAt: optionalTimestamp,
+  state: optionalNonEmptyString,
+  since: optionalTimestamp,
 });
 
 /** `api.WaitingLineView` — where the issue stands in `admission.waiting`: `place`, 1 being first
@@ -668,21 +677,21 @@ const legionSlotView = z.object({
  * issue, is the fifth, added at contract 132; a caller below 132 is served such a member without
  * its `kind`. */
 const legionWaitingLineView = z.object({
-  place: z.number().int().positive().optional(),
-  length: z.number().int().positive().optional(),
+  place: optionalPositiveInt,
+  length: optionalPositiveInt,
   part: z.enum(["returned", "starting"]).optional(),
   kind: z
     .enum(["returning", "answered", "queued_root", "first_phase", "waiting_on_issue"])
     .optional(),
-  partPlace: z.number().int().positive().optional(),
-  partLength: z.number().int().positive().optional(),
-  holdsSlot: z.boolean().optional(),
-  since: timestamp.optional(),
-  rootRank: nonEmptyString.optional(),
-  ownRank: nonEmptyString.optional(),
+  partPlace: optionalPositiveInt,
+  partLength: optionalPositiveInt,
+  holdsSlot: optionalBoolean,
+  since: optionalTimestamp,
+  rootRank: optionalNonEmptyString,
+  ownRank: optionalNonEmptyString,
   rootKey: issueKey.optional(),
   priority: dispatchPriority,
-  reason: nonEmptyString.optional(),
+  reason: optionalNonEmptyString,
 });
 
 /** `api.WhyView` — the one rendered answer an issue that is not working now carries: `state`,
@@ -698,7 +707,7 @@ const legionWaitingLineView = z.object({
  * `partPlace` and the rest of its fields at contract 85. */
 const legionWhyView = z.object({
   state: z.enum(["claim_stopped", "waiting", "blocked", "unlisted"]).optional(),
-  reason: nonEmptyString.optional(),
+  reason: optionalNonEmptyString,
 });
 
 /** `api.CheckWakeView` — what woke a production check's latest look: `kind` names the cause
@@ -708,9 +717,9 @@ const legionWhyView = z.object({
  * are gone), `detail` the cause's own detail — for `check wake`, the summary the agent's report
  * gave or the retry's own words — `at` when. */
 const legionCheckWakeView = z.object({
-  kind: nonEmptyString.optional(),
-  detail: z.string().optional(),
-  at: timestamp.optional(),
+  kind: optionalNonEmptyString,
+  detail: optionalString,
+  at: optionalTimestamp,
 });
 
 /** `api.CheckView` — an issue's open production check, the work the project's `production_check`
@@ -728,16 +737,16 @@ const legionCheckWakeView = z.object({
  * validate a look. The daemon validates the named check; read_record passes this record on.
  */
 const legionCheckView = z.object({
-  repo: nonEmptyString.optional(),
-  pullRequest: z.number().int().positive().optional(),
-  mergeCommit: z.string().optional(),
-  openedAt: timestamp.optional(),
-  role: nonEmptyString.optional(),
-  looks: z.number().int().nonnegative().optional(),
-  lookOpen: z.boolean().optional(),
+  repo: optionalNonEmptyString,
+  pullRequest: optionalPositiveInt,
+  mergeCommit: optionalString,
+  openedAt: optionalTimestamp,
+  role: optionalNonEmptyString,
+  looks: optionalNonnegativeInt,
+  lookOpen: optionalBoolean,
   lastWake: legionCheckWakeView.optional(),
-  nextWakeAt: timestamp.optional(),
-  last: z.boolean().optional(),
+  nextWakeAt: optionalTimestamp,
+  last: optionalBoolean,
 });
 
 /** `record.Answer` — the act that ended a root's wait on a person: a person's answer on the awaited
@@ -764,8 +773,8 @@ export const LEGION_WAIT_ANSWERS = [
  * waiting line, within its band of Dispatch's delivery rank, among the issues whose work came
  * back, oldest first, until the pass that resumes it. */
 const legionWaitTimes = {
-  since: timestamp.optional(),
-  answeredAt: timestamp.optional(),
+  since: optionalTimestamp,
+  answeredAt: optionalTimestamp,
   answeredBy: z.enum(LEGION_WAIT_ANSWERS).optional(),
 };
 
@@ -774,11 +783,11 @@ const legionWaitTimes = {
  * `artifactId`) a person has not reviewed. Contract 40 carries both shapes, and a daemon writes either. */
 const legionWaitingOn = z
   .discriminatedUnion("kind", [
-    z.object({ kind: z.literal("ask"), ask: nonEmptyString.optional(), ...legionWaitTimes }),
+    z.object({ kind: z.literal("ask"), ask: optionalNonEmptyString, ...legionWaitTimes }),
     z.object({
       kind: z.literal("gate"),
-      gateVersion: z.number().int().positive().optional(),
-      artifactId: nonEmptyString.optional(),
+      gateVersion: optionalPositiveInt,
+      artifactId: optionalNonEmptyString,
       ...legionWaitTimes,
     }),
   ])
@@ -886,11 +895,11 @@ const legionWakeWaiting = /* @__PURE__ */ lazySchema("legionWakeWaiting", () =>
  * absent where the arm named none, and a string rather than an enum, so a group a later daemon
  * carries out is read rather than refuse the state. */
 const legionAssignment = z.object({
-  experiment: nonEmptyString.optional(),
-  variant: z.string().optional(),
-  mode: z.string().optional(),
-  drawnAt: timestamp.optional(),
-  plan: nonEmptyString.optional(),
+  experiment: optionalNonEmptyString,
+  variant: optionalString,
+  mode: optionalString,
+  drawnAt: optionalTimestamp,
+  plan: optionalNonEmptyString,
 });
 
 /** `api.PodHoldView` — the standing hold of an issue's pod (contract 246): why the daemon's idle
@@ -904,10 +913,10 @@ const legionAssignment = z.object({
  * `reason`, `firstAt` and `at`; the reader takes every member as optional, since no plugin code
  * reads them (LEGION_ANSWER_READS). */
 const legionPodHold = z.object({
-  reason: nonEmptyString.optional(),
-  firstAt: timestamp.optional(),
-  at: timestamp.optional(),
-  detail: nonEmptyString.optional(),
+  reason: optionalNonEmptyString,
+  firstAt: optionalTimestamp,
+  at: optionalTimestamp,
+  detail: optionalNonEmptyString,
 });
 
 /** One issue a close waits for (`closeWait.beneath` and `closeWait.openChildren`): its key, its
@@ -924,19 +933,19 @@ const legionCloseWaitIssue = /* @__PURE__ */ lazySchema("legionCloseWaitIssue", 
  * 20261204221307 (pull-requests)): its repository and number as the issue's link names them, why it
  * holds the close (`open`, `unread`, `unserved` or `unreadable`) and since when. */
 const legionCloseWaitPullRequest = z.object({
-  repo: z.string().optional(),
-  number: z.number().int().positive().optional(),
-  hold: z.string().optional(),
-  since: timestamp.optional(),
+  repo: optionalString,
+  number: optionalPositiveInt,
+  hold: optionalString,
+  since: optionalTimestamp,
 });
 
 const legionCloseWaitProduction = z.object({
-  state: z.string().optional(),
-  generation: z.number().int().nonnegative().optional(),
-  merge: z.string().optional(),
-  outcome: z.string().optional(),
-  nextLookAt: timestamp.optional(),
-  since: timestamp.optional(),
+  state: optionalString,
+  generation: optionalNonnegativeInt,
+  merge: optionalString,
+  outcome: optionalString,
+  nextLookAt: optionalTimestamp,
+  since: optionalTimestamp,
 });
 
 /** `api.CloseWaitView` — what the close of an issue waits for (the verifying entry), each item
@@ -956,43 +965,43 @@ const legionCloseWaitProduction = z.object({
  * daemon adds, or an empty one the daemon writes as it is, is read rather than refused, and the
  * reader takes every member as optional, since no plugin code reads them (LEGION_ANSWER_READS). */
 const legionCloseWait = z.object({
-  since: timestamp.optional(),
+  since: optionalTimestamp,
   beneath: z.array(legionCloseWaitIssue).optional(),
   openChildren: z.array(legionCloseWaitIssue).optional(),
   pullRequests: z.array(legionCloseWaitPullRequest).optional(),
   checks: z
     .array(
       z.object({
-        id: z.string().optional(),
-        when: z.string().optional(),
-        answer: z.string().optional(),
-        reason: z.string().optional(),
-        since: timestamp.optional(),
+        id: optionalString,
+        when: optionalString,
+        answer: optionalString,
+        reason: optionalString,
+        since: optionalTimestamp,
       })
     )
     .optional(),
   production: legionCloseWaitProduction.optional(),
   productionChecks: z
-    .array(legionCloseWaitProduction.extend({ openedAt: timestamp.optional() }))
+    .array(legionCloseWaitProduction.extend({ openedAt: optionalTimestamp }))
     .optional(),
   defects: z
     .array(
       z.object({
-        id: z.string().optional(),
-        kind: z.string().optional(),
-        role: z.string().optional(),
-        text: z.string().optional(),
-        head: z.string().optional(),
-        check: z.string().optional(),
-        since: timestamp.optional(),
+        id: optionalString,
+        kind: optionalString,
+        role: optionalString,
+        text: optionalString,
+        head: optionalString,
+        check: optionalString,
+        since: optionalTimestamp,
       })
     )
     .optional(),
-  nextChanges: z.number().int().nonnegative().optional(),
+  nextChanges: optionalNonnegativeInt,
   unapproved: z
-    .object({ checks: z.array(z.string()).optional(), since: timestamp.optional() })
+    .object({ checks: z.array(z.string()).optional(), since: optionalTimestamp })
     .optional(),
-  unread: z.object({ cause: z.string().optional(), since: timestamp.optional() }).optional(),
+  unread: z.object({ cause: optionalString, since: optionalTimestamp }).optional(),
 });
 
 /** `api.BranchRefusedView` — the refusal for good of an issue's branch row (the branch-refused
@@ -1001,11 +1010,11 @@ const legionCloseWait = z.object({
  * read rather than refused, and the reader takes every member as optional, since no plugin code
  * reads them (LEGION_ANSWER_READS). */
 const legionBranchRefused = z.object({
-  row: z.number().int().nonnegative().optional(),
-  write: z.string().optional(),
-  kind: z.string().optional(),
-  reason: z.string().optional(),
-  at: timestamp.optional(),
+  row: optionalNonnegativeInt,
+  write: optionalString,
+  kind: optionalString,
+  reason: optionalString,
+  at: optionalTimestamp,
 });
 
 /** `api.ClaimLeftView` — why the newest claim release that judged the issue's Dispatch holder left
@@ -1026,7 +1035,7 @@ const legionBranchRefused = z.object({
  * when the release left the claim. The daemon always writes `reason` and `at`; the reader takes
  * every member as optional, since no plugin code reads them (LEGION_ANSWER_READS). */
 const legionClaimLeft = z.object({
-  holder: nonEmptyString.optional(),
+  holder: optionalNonEmptyString,
   reason: z
     .enum([
       "unread",
@@ -1042,7 +1051,7 @@ const legionClaimLeft = z.object({
       "refused",
     ])
     .optional(),
-  at: timestamp.optional(),
+  at: optionalTimestamp,
 });
 
 /** `api.Issue` — `workers` is keyed by a plain string, not by the role names this build knows, so
@@ -1051,8 +1060,8 @@ const legionClaimLeft = z.object({
  * is optional. `waitingOn` is present only in `awaiting_person`; `check` is the issue's open
  * production check, present only on a `done` issue while the check is open. */
 const legionIssue = z.object({
-  key: nonEmptyString.optional(),
-  generation: z.number().int().nonnegative().optional(),
+  key: optionalNonEmptyString,
+  generation: optionalNonnegativeInt,
   phase: z.enum(LEGION_PHASES),
   /** The role of the deployment that works the issue's running step, where the issue stands at
    * `step` or its hold took it out of `step` (the deployment roles' contract entry): no phase
@@ -1060,7 +1069,7 @@ const legionIssue = z.object({
    * phase, whose role the phase names, and from every issue of the body the route serves a caller
    * below that entry, which is served an issue at `step` as `implementing`. */
   stepRole: stepRole.optional(),
-  status: nonEmptyString.optional(),
+  status: optionalNonEmptyString,
   /** The key of the root of the issue's tree, equal to `key` on a root (contract 51). A child
    * holds an admission slot of its own, so neither `admission.active` nor `admission.waiting`
    * says which tree an issue belongs to; a reader tells a child from a root here, and finds the
@@ -1072,8 +1081,8 @@ const legionIssue = z.object({
    * line orders its starting part by and `admission.slots` places a holder against the first issue
    * that waits for a slot by. Carried by the issues of the daemon's own project alone, and by no
    * issue of the body served a caller below the slots-reading entry (`withoutRanksAndSlotStates`). */
-  rank: nonEmptyString.optional(),
-  rootRank: nonEmptyString.optional(),
+  rank: optionalNonEmptyString,
+  rootRank: optionalNonEmptyString,
   /** Whether the tree this root roots runs under the workflow, as the daemon's own rule answers it
    * (`record.TreeRuns`, entry 20261125161152 (gate-basis)): its lifecycle stands open under the workflow, the root does
    * not linger, and the root does not wait in the line for that tree to be opened. On every root
@@ -1082,27 +1091,27 @@ const legionIssue = z.object({
    * claim reads, and a root a person answered runs while it waits in the line for its resume.
    * Absent from every issue of the body the route serves a caller before entry 20261125161152 (gate-basis)
    * (`api.stateFor`, `withoutGateBasis`), which is why a reader takes it as optional. */
-  treeRuns: z.boolean().optional(),
+  treeRuns: optionalBoolean,
   /** The repository (`owner/name`) the issue targets and that repository's default branch, taken
    * when the daemon first recorded the issue and kept after, except that a correction of the
    * issue's repository moves both (`repoBefore` below); absent on an issue the workflow does not
    * record (phase `unrecorded`, an operator's claim) (contract 31). */
-  repo: nonEmptyString.optional(),
-  defaultBranch: nonEmptyString.optional(),
+  repo: optionalNonEmptyString,
+  defaultBranch: optionalNonEmptyString,
   /** The repository the record held before the newest correction of the issue's repository, and
    * the instant the daemon applied that correction. The daemon writes the two together, and
    * writes neither for an issue no correction has reached, but the schema takes each as optional
    * and does not check the pair. The issue's branch and its pull request are on `repoBefore`, and
    * `repo` above is the repository the issue works now. */
-  repoBefore: nonEmptyString.optional(),
-  repoCorrectedAt: timestamp.optional(),
+  repoBefore: optionalNonEmptyString,
+  repoCorrectedAt: optionalTimestamp,
   /** A repository Dispatch has named for the issue that the daemon has not applied to its record,
    * and why it has not. The daemon writes the two together, and writes neither while nothing
    * waits, but the schema takes each as optional and does not check the pair. While they are
    * there, `repo` above still names the repository the issue works: a reader of a record that
    * names the old repository reads here why it does. */
-  repoChangePending: nonEmptyString.optional(),
-  repoChangeReason: nonEmptyString.optional(),
+  repoChangePending: optionalNonEmptyString,
+  repoChangeReason: optionalNonEmptyString,
   /** Why a held issue is held, when its hold has one: `escalated` once its architect sent it to
    * the controller; and from contract 219 `task-stopped` once its owner stopped its task with
    * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
@@ -1125,7 +1134,7 @@ const legionIssue = z.object({
    * own suppression readable — a held issue of a lingering tree is served no reason, so without
    * this an absent reason means either no reason or a tree that lingers, and a reader cannot
    * tell which. */
-  lingerUntil: timestamp.optional(),
+  lingerUntil: optionalTimestamp,
   /** The keys of a labelled root's Dispatch parent chain, from its parent upward, absent for
    * every issue the record holds none for: a root that ran as a tree of its own, and every
    * member of a tree. A root under an unreleased child of a live tree waits for no slot while
@@ -1211,7 +1220,7 @@ const legionIssue = z.object({
    * the draw is made once, for the unit (contract 49). */
   memoryGroup: z.enum(["memory", "none"]).optional(),
   memoryDrawMode: z.enum(["off", "on", "random"]).optional(),
-  memoryDrawnAt: timestamp.optional(),
+  memoryDrawnAt: optionalTimestamp,
   /** The entry the role of the issue's current phase stands on, and the entry that role was last
    * given a task of (contract 94). The daemon sends the entry's own work to a role whose given
    * number is below the entry its row names, on every admission pass and on a sweep of its own
@@ -1223,8 +1232,8 @@ const legionIssue = z.object({
    * daemon before contract 94 writes neither, and a caller in a pod whose plugin declares a
    * contract below 94 is served the state with neither (the daemon's `withoutPhaseEntries`),
    * which is why a reader takes both as optional. */
-  phaseEntry: z.number().int().nonnegative().optional(),
-  givenEntry: z.number().int().nonnegative().optional(),
+  phaseEntry: optionalNonnegativeInt,
+  givenEntry: optionalNonnegativeInt,
   /** The two times of a claim's handshake of the last entry it was queued a task of (contract
    * 146): when a task of that entry was first queued to the claim, and when a turn of that
    * claim's worker first confirmed one. The claim keeps both in a record of its own, so they
@@ -1239,8 +1248,8 @@ const legionIssue = z.object({
    * 146 writes neither, and a caller in a pod whose plugin declares a contract below 146 is
    * served the state with neither (the daemon's `withoutEntryTimes`), which is why a reader takes
    * both as optional. */
-  entryQueuedAt: timestamp.optional(),
-  entryConfirmedAt: timestamp.optional(),
+  entryQueuedAt: optionalTimestamp,
+  entryConfirmedAt: optionalTimestamp,
   /** For a tree's own root, every arm of the daemon's architect-stalled reading that holds for its
    * architect at this read, in the order the controller is told them (contract 146):
    * `took-nothing`, the task of the entry its `phases` row names was first queued to its claim more
@@ -1278,7 +1287,7 @@ const legionIssue = z.object({
    * where the daemon's duration saturates, so `quietHours` reads 2562047.788 — 292 years, the
    * largest span it holds. That is "this tree has never moved", not a fault to refuse the body
    * over, which is why the bound here is `nonnegative` and no ceiling. */
-  treeMovedAt: timestamp.optional(),
+  treeMovedAt: optionalTimestamp,
   quietHours: z.number().nonnegative().optional(),
   /** Every experiment answer that applies to the issue (contract 141): its tree's, for an
    * experiment whose unit is the tree, and its own, for one whose unit is the issue, in the
@@ -1332,7 +1341,7 @@ const legionIssue = z.object({
    * state. */
   startWaitsForPod: z
     .array(
-      z.union([stepRole, z.object({ role: stepRole.optional(), token: nonEmptyString.optional() })])
+      z.union([stepRole, z.object({ role: stepRole.optional(), token: optionalNonEmptyString })])
     )
     .optional(),
 });
@@ -2292,10 +2301,10 @@ export const LegionRegisterResponse = z.object({
   tree: nonEmptyString,
   issue: nonEmptyString,
   role: stepRole,
-  generation: z.number().int().positive(),
+  generation: positiveInt,
   secret: nonEmptyString,
   promptAgents: z.array(nonEmptyString),
-  replaces: nonEmptyString.optional(),
+  replaces: optionalNonEmptyString,
 });
 
 export type LegionRegistration = z.output<typeof LegionRegisterResponse>;
@@ -2357,12 +2366,12 @@ export type LegionReadyRequestBody = z.output<typeof LegionReadyRequest>;
  * `unprompted` turn's claim for it under cause `cyber_policy`). A daemon before contract entry
  * 20261125174608 (cyber-policy) refuses a body that carries it. */
 const turnOutcomeFields = {
-  generation: z.number().int().positive(),
-  sequence: z.number().int().positive(),
+  generation: positiveInt,
+  sequence: positiveInt,
   outcome: z.enum(["clean", "refused"]),
-  message: z.string().optional(),
+  message: optionalString,
   httpStatus: z.number().int().min(100).max(599).optional(),
-  unprompted: z.boolean().optional(),
+  unprompted: optionalBoolean,
   code: z.literal("cyber_policy").optional(),
 };
 
@@ -2411,7 +2420,7 @@ export type LegionTurnOutcomeRequestBody = z.output<typeof LegionTurnOutcomeRequ
  * rule is stated; every other reader of `failed` points here. The producer acts on neither field —
  * its turn is over — and logs them, which is where an operator sees the count being made. */
 export const LegionTurnOutcomeResponse = z.object({
-  refusedRun: z.number().int().nonnegative(),
+  refusedRun: nonnegativeInt,
   failed: z.boolean(),
 });
 
@@ -2512,7 +2521,7 @@ export const LegionOwedResponse = z
   .object({
     owes: z.boolean(),
     work: z.string(),
-    architect: nonEmptyString.optional(),
+    architect: optionalNonEmptyString,
   })
   .refine((body) => body.owes === (body.work !== ""), {
     message: "work names the owed work exactly when owes is true",
@@ -3523,11 +3532,11 @@ export const LegionGateRegisterRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   artifactId: z.uuid(),
-  version: z.number().int().positive(),
+  version: positiveInt,
   step: legionDesignStep.optional(),
   basisArtifactId: z.uuid().optional(),
-  basisVersion: z.number().int().positive().optional(),
-  reason: nonEmptyString.optional(),
+  basisVersion: optionalPositiveInt,
+  reason: optionalNonEmptyString,
 });
 
 /** `api.WaveReleaseRequest`, the architect's selected child issues. */
@@ -3661,7 +3670,7 @@ export const LegionPlanRegisterRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   artifactId: z.uuid(),
-  version: z.number().int().positive(),
+  version: positiveInt,
 });
 
 /** `api.TaskStopRequest`, stop_task (contract 219): the owner of a recorded issue stops one task of

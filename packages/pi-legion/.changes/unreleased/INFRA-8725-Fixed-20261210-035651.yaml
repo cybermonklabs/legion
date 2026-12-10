@@ -3,8 +3,9 @@ body: |-
   The plugin holds less memory in each omp process from its start. The capability report imports
   each Oh My Pi function from the module that defines it (`task/discovery`, `web/search/index`,
   `mcp/loader`, `extensibility/skills`) rather than the coding-agent package index, the bundle no
-  longer carries zod's unused modules and locales or the Dispatch CLI's command table, and the
-  daemon API schemas no start reads are built on their first use.
+  longer carries zod's unused modules and locales or the Dispatch CLI's command table, the daemon
+  API schemas no start reads are built on their first use, and startup schemas reuse common
+  optional string, timestamp, boolean and integer schemas.
 time: 2026-12-10T03:56:51Z
 custom:
     Issue: INFRA-8725
