@@ -336,6 +336,16 @@ plugin, such as GKE's `gke-gcloud-auth-plugin`, needs that plugin on the machine
 The Kubernetes provider reads the chart from the local file the envoy-infra plugin supplies.
 Rendering needs no access to the chart repository.
 
+The hub and `gcp:Dispatch` add no rollout wait of their own: each leaves that wait to its
+Kubernetes provider. Without `pulumi.com/skipAwait`, an apply waits for the provider's readiness
+checks of each Deployment that it creates or updates. Passing them does not prove that old
+`Terminating` pods or their processes have exited. The provider's default readiness timeout is
+600 seconds (10 minutes); only `gcp:Dispatch`'s app Deployment sets longer Create and Update
+timeouts ([The pods](#the-pods)). Under the writer hold's update rule
+([The consumer-name mode and the writer hold's update
+rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)), the Deployments that create
+consumers carry `pulumi.com/skipAwait: "true"`, so the provider does not wait for them.
+
 ### The tailnet hosts
 
 Each host pod of the Deployment `<n>-tailnet` runs every container as uid 999, the listener
@@ -895,7 +905,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Secret `<hostname>-tailnet-auth-key` (only with `tailnetAuthKey`) | The front door's Tailscale auth key, under `TS_AUTHKEY`. | Not built |
 | Secret `<hostname>-tailnet-tls` | The Tailscale Service's certificate, its key and the ACME account key (keys `tls.crt`, `tls.key` and `acme-account.key.pem`), which the front door's pods publish and seed from ([The front door](#the-front-door)). The component declares it with no data and ignores its contents, so a later preview never plans to undo what the pods wrote, and no pod template carries its checksum, so a renewed certificate rolls no pod. | Not built |
 | Three ClusterIP Services and three NetworkPolicies (two Services with `natsInCluster`) | Dispatch's API on port 8766, to the `allowedNamespaces` and the front door; the front door's SOCKS5 proxy on port 1055, to the app and the listener, neither the Service nor that rule rendered with `natsInCluster`, which leaves the front door's policy admitting nothing; the listener's API on port 9020, to the app. Each policy admits those sources alone among pods (Kubernetes still admits each pod's own node). | Not built |
-| Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
+| Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. An apply waits up to 2,735 seconds for the app Deployment's create or update with the default grace period, through the Deployment's Create and Update timeouts; its delete and every other Deployment keep the provider's default ([The pods](#the-pods)). With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
 | Up to three PodDisruptionBudgets | `<hostname>` with `appPdbMinAvailable`, `<hostname>-tailnet` with `frontDoorPdbMinAvailable` and `<hostname>-listener` with `listenerPdbMinAvailable`, each over its own Deployment's pods (`app=<name>`) alone, with that `minAvailable` and Kubernetes' default `unhealthyPodEvictionPolicy`, so a drain cannot take that workload below that many ready pods. | Not built |
 | With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (16 CPU, 32Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`; at 16 CPU the worker answered one base of cybermonklabs/legion, 14,960 questions, and one of the deployment repository, 8,871 questions, within the evaluator's 5-minute ask bound in each of four runs of each repository, as it did in three more runs on legion bases of 22,318 and 23,079 questions (eleven runs in all), each with a maintenance pass inside the base: `dispatchMergeWindowPod`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. A non-empty `mergeWindowRepos` also renders `DISPATCH_MERGE_WINDOW_REPOS` in the app pod, with the entries joined by commas in input order, and a non-empty `mergeWindowQueueCaps` renders `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` there, its `owner/name=<cap>` entries in the order of the names. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without `mergeWindowImage`, the worker and the settings are absent. `clusterOnly` refuses `mergeWindowImage`, a non-empty `mergeWindowRepos` and a non-empty `mergeWindowQueueCaps`. | Not built |
 
@@ -1034,7 +1044,7 @@ the instance's private address on the component's network`. Pulumi names the Net
 random suffix when it creates it, so only a stack whose Network exists can name a cluster on it.
 
 **The Kubernetes provider.** With `existingCluster`, the component's Kubernetes provider carries
-`clusterIdentifier`, set to the cluster's issuer. pulumi-kubernetes v4.34.2 then replaces the
+`clusterIdentifier`, set to the cluster's issuer. pulumi-kubernetes v4.35.0 then replaces the
 provider, and so every Kubernetes object on it, only when the identifier changes. It does not
 replace the provider when the cluster's CA or endpoint rotates, or when the kubeconfig is unknown
 in a preview. pulumi-kubernetes does not use this rule when the identifier is added or removed. So
@@ -2395,8 +2405,8 @@ Startup asks the same question for longer before liveness takes over: 30 minutes
 `envoy-dispatch` (180 tries 10 seconds apart), since it migrates the database before it listens
 and nothing bounds a migration's run time, and 5 minutes for `envoy-listener` (60 tries 5 seconds
 apart). The `cloud-sql-proxy` sidecar runs with `--health-check` and serves its health endpoints
-on port 9801: its startup probe (`/startup`, once a second for up to a minute) gates
-`envoy-dispatch`'s start, and its liveness probe (`/liveness`, every 10 seconds, three failures)
+on port 9801: its startup probe (`/startup`, 60 attempts with a 1-second period and a 5-second
+timeout) gates `envoy-dispatch`'s start, and its liveness probe (`/liveness`, every 10 seconds, three failures)
 restarts a hung proxy rather than leaving the pod unready for ever. The kubelet probes from the
 pod's own node, which the app's NetworkPolicy does not fence, and no other pod reaches port 9801.
 The front door's `tailscale` container's liveness probe runs
@@ -2408,6 +2418,27 @@ node has its tailnet addresses, given 3 minutes for a first login. `cert-seed` r
 before tailscaled starts, and `cert-publish` and the advertiser have no liveness probe: they serve
 no traffic, their loops log a failure and try again, and `cert-publish` exits on the one state it
 cannot recover from, a certificate cache it cannot read.
+
+An apply that creates or updates the app Deployment waits for its rollout up to that Deployment's
+Create and Update timeouts, which the component sets through Pulumi's `customTimeouts` resource
+option. They add the app pod's `terminationGracePeriodSeconds`, 300 seconds for
+`cloud-sql-proxy` startup (60 attempts with a 5-second timeout), 1,800 seconds for
+`envoy-dispatch` startup (180 attempts with a 10-second period) and a 600-second margin: 2,735
+seconds with the default grace period, and longer with a longer one. With
+`replaceUnderHold: true`, the app Deployment carries `pulumi.com/skipAwait: "true"`: the timeouts
+stay registered, but the apply does not wait for its readiness
+([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)).
+The margin covers scheduling, image pulls, readiness and any `minReadySeconds`. In a roll above
+one replica it also covers the pods after the first, which run no migration; the budget does not
+grow with the replica count, so at a high count those pods can need more than the margin. A
+delete of the app Deployment keeps the provider's default timeout, and so does every other
+Deployment. The timeouts are no part of the object: no Deployment and no pod template carries an
+annotation for them, so a change to them rolls no pod.
+
+A consumer's apply job must budget for that wait: its deadline must exceed the app's wait plus the
+job's Preview, its other work and the reserves it keeps after the apply. Nothing bounds the rest
+of an apply, so a job with a finite deadline can still stop Pulumi in the middle of another
+operation and leave the stack's lock held.
 
 Readiness is the other question. `envoy-dispatch` is ready while `curl -fsS` of its `/healthz`
 succeeds (every 10 seconds, three failures), which Postgres alone decides: the server serves while
@@ -4258,9 +4289,9 @@ message is. The listener's own two settings are on the documentation site's
 
 Two optional inputs prepare a deployment for a replacement under the writer hold, which refuses
 every NATS client but the operator's. `gcp:ClusteredNatsHub` takes them under `listener` or
-`tailnet.listener`, and `gcp:Dispatch` takes them as its own inputs. The components that take
-them render something only where an input is set, so a deployment that sets neither renders
-exactly what it rendered before.
+`tailnet.listener`, and `gcp:Dispatch` takes them as its own inputs. With neither set, creators use
+fixed consumer names, each Deployment keeps its default update strategy, and the provider waits
+for each Deployment.
 
 `consumerNames` is how each consumer creator names the JetStream consumers it creates: `fixed`,
 one name for each consumer, or `fresh`, a new physical name at each creation behind a selection
@@ -4286,13 +4317,13 @@ beside a new pod that never becomes ready. With `true`:
 
 The creators are the hub's listener, `<n>-listener`, and Dispatch's app, `<hostname>`, and
 listener, `<hostname>-listener`. The pod template does not change, so the rule by itself rolls no
-pod. Dispatch's front door keeps the strategy its replica count gives it. With `false` every
-Deployment renders exactly as before: the hub's listener rolls with `maxSurge: 1` and
-`maxUnavailable: 0`, and each Dispatch Deployment is recreated at one replica and rolls with those
-bounds above one. Each of those rolling strategies writes its bounds itself, so the component's
-field manager owns `rollingUpdate`, and server-side apply removes it when `true` stops rendering
-it. Set `replaceUnderHold` back to `false` once the hold is released: under Recreate every later
-release stops every pod before its replacement serves.
+pod. Dispatch's front door keeps the strategy its replica count gives it. With `false`, each
+Deployment uses its default strategy, and the provider waits for it: the hub's listener rolls
+with `maxSurge: 1` and `maxUnavailable: 0`, and each Dispatch Deployment is recreated at one
+replica and rolls with those bounds above one. Each of those rolling strategies writes its bounds
+itself, so the component's field manager owns `rollingUpdate`, and server-side apply removes it
+when `true` stops rendering it. Set `replaceUnderHold` back to `false` once the hold is released:
+under Recreate every later release stops every pod before its replacement serves.
 
 ## NATS seeds
 
@@ -5111,8 +5142,9 @@ No grant can refuse that caller there, so the route refuses a topic under `notif
 or `notifications.github.` on every listener: it answers `400` naming the lane and publishes
 nothing. No grant reads an envelope's `source` either, and a session shows a message under source
 `dispatch` or `github` as that publisher's own, so the listener's routes refuse those sources on
-every topic: `/v1/messages/publish` answers `400` naming `source`, but for Dispatch's delivery of
-a post (`dispatch_post`) from Dispatch's own principal; `/v1/messages/send` answers `400` naming
+every topic: `/v1/messages/publish` answers `400` naming `source`, but for two publishes under
+source `dispatch` from Dispatch's own principal, its delivery of a post (`dispatch_post`) and a
+role publish that asks for a keep time (`keep_for`); `/v1/messages/send` answers `400` naming
 `source` for `github` and takes `dispatch` from the principal `ENVOY_DISPATCH_PRINCIPAL` names
 alone, answering every other caller `403` naming `source`. A Dispatch whose own listener names no
 `ENVOY_DISPATCH_PRINCIPAL`, or that presents no identity of its own (`ENVOY_ACCOUNT_TOKEN_FILE` or
@@ -6094,11 +6126,24 @@ go test ./...                                   # unit tests
 go test -count=1 -run '<name>' ./gcp/           # one test
 go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/
 go test -count=1 -tags pulumilive -v -timeout 15m ./host/
+scripts/quoted-path-control.sh                  # the quoted gcp fixtures' head-only proof
 ```
 
 The unit tests need no Pulumi CLI and no Docker. The `gcp` ones run the rendered shell scripts
 under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, `jq`, `openssl`,
 `blkid`, `mkfs.ext4` and GNU `cmp` on the machine; without one they fail, they do not skip.
+
+`scripts/quoted-path-control.sh` checks shell-word quoting in `gcp/data_disk_test.go` and `gcp/tailnet_service_test.go`.
+It uses three TMPDIR paths: one with a space, one with a single quote, and one with a question mark.
+The script compiles `./gcp` once under `-race` (`go test -c -race`), then runs the three forcing samples in parallel through `go tool test2json` from `gcp/`.
+Each path has one head sample, and the three samples run in parallel.
+Each sample runs the same 12 named tests with GOTMPDIR unset.
+Every named test must pass exactly once; skips, missing or duplicate results, unrelated tests and package failures fail the script.
+The script copies `scripts/quoted-path-control.jq` into its record before the samples start and uses that frozen reader to require every named test to pass.
+The script needs `go`, `jq` and `sha256sum`.
+Its record includes native events, commands, statuses, expected passes, the frozen reader, source and frozen hashes, and measured wall seconds.
+Each sample runs with `-timeout=90s`, set from CI run `47579106172`, where the 12 named tests took 8.62 s combined and 2.29 s at most.
+`testwait` gives up 30 s before `-timeout`, about 60 s after the test binary starts.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
 images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which
@@ -6108,8 +6153,9 @@ The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
 Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
 
-CI runs the unit and `natslive` tests in `.github/workflows/ci-job-envoy-infra-go.yaml` at the
-repository root, and the `pulumilive` tests in the `envoy-smoke` job (`ci-job-envoy-smoke.yaml`).
+CI runs the unit and `natslive` tests and that proof in
+`.github/workflows/ci-job-envoy-infra-go.yaml` at the repository root, and the `pulumilive` tests
+in the `envoy-smoke` job (`ci-job-envoy-smoke.yaml`).
 
 A plugin release is cut by a commit that changes a file in a package directory that
 `go list -deps ./cmd/...` reaches, Envoy's own packages included, or another input of the build

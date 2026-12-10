@@ -53,7 +53,9 @@
 # (the variable unset), start no collector and write neither report; (t) a
 # --before-window script that exits 1 stops the step after reset and before loadgen run (which it
 # never calls), stopping dispatch and failing naming the script, while one that exits 0 lets
-# loadgen run follow.
+# loadgen run follow; (u) pg_conf_preload_statements adds the preload line once after a file's
+# last line, leaves a file that already has it unchanged, and refuses a missing file without
+# making it.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -949,3 +951,37 @@ if ((rc != 0)) || [[ ! -f "${relay_root}/loadgen-run-args" ]] || [[ ! -f "${rela
   exit 1
 fi
 printf 'PASS: a --before-window script exiting 0 runs after reset with the step directory and lets loadgen run follow\n'
+
+# (u) The comparison's preload keeps the existing configuration, including a last line with no
+# newline, and a second setup leaves exactly what the first wrote.
+(
+  source "${here}/common.sh"
+  dir="${temporary_dir}/preload"
+  mkdir -p "$dir"
+  lacks="$dir/lacks.conf" has="$dir/has.conf" original="$dir/original.conf" first="$dir/first.conf"
+  printf "max_connections = 100\n#shared_preload_libraries = ''\t# (change requires restart)\nlog_lock_waits = on" >"$lacks"
+  cp "$lacks" "$original"
+  pg_conf_preload_statements "$lacks"
+  cmp -s -n "$(wc -c <"$original")" "$original" "$lacks"
+  [[ $(sed -n 3p "$lacks") == "log_lock_waits = on" &&
+    $(tail -n 1 "$lacks") == "$PG_PRELOAD_STATEMENTS" &&
+    $(grep -cxF "$PG_PRELOAD_STATEMENTS" "$lacks") == 1 ]] || {
+    printf 'FAIL: pg_conf_preload_statements did not add the preload line once after the existing lines\n' >&2
+    exit 1
+  }
+  cp "$lacks" "$first"
+  pg_conf_preload_statements "$lacks"
+  cmp -s "$first" "$lacks"
+  printf '%s\nmax_connections = 100\n' "$PG_PRELOAD_STATEMENTS" >"$has"
+  cp "$has" "$original"
+  pg_conf_preload_statements "$has"
+  cmp -s "$original" "$has"
+  rc=0
+  (pg_conf_preload_statements "$dir/missing.conf") >"$dir/missing-output" 2>&1 || rc=$?
+  out=$(<"$dir/missing-output")
+  if ((rc == 0)) || [[ $out != *"$dir/missing.conf is not a file"* || -e "$dir/missing.conf" ]]; then
+    printf 'FAIL: pg_conf_preload_statements on a missing file was not refused, or made it\n' >&2
+    exit 1
+  fi
+)
+printf 'PASS: pg_conf_preload_statements adds the preload line once after the existing lines, keeps a file that has it unchanged, and refuses a missing file\n'

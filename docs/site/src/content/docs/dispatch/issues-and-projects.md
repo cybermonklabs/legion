@@ -222,16 +222,14 @@ A move or a clear that makes no issue P0 needs no scope. A move to no parent nev
 
 ### Assignee
 
-The assignee is the person every ask on the issue waits on until somebody hands that ask to
-another person, and whose Inbox lists those asks. An issue nobody holds leaves its asks on the
-project's default assignee, so every ask reaches somebody.
-Change it from the issue header. The choices are **Unassigned** and every login allowed to sign in.
-An agent that creates an issue without naming one gets the person its token acts for, else the
-parent's assignee when the parent is in the same project, else the project's default assignee: the
-person you name in the projects table in **Settings → Projects**, who takes every issue the chain
-leaves without an owner. Every project names one, so every new issue has an assignee. A person
-moves a project's default on that page, and an agent names the first one in the call that creates
-the project.
+An ask waits on its explicitly named recipient, if it has one. Otherwise it waits on the issue's
+assignee, or on the project's default assignee while nobody holds the issue. Every project names a
+default, so every ask reaches somebody.
+Change the issue's assignee from its header. The choices are **Unassigned** and every login allowed
+to sign in. An issue created without an assignee takes the person its token acts for, else its
+parent's assignee in the same project, else its project's default. An API create with
+`unassigned: true` leaves the issue unassigned. A person moves a project's default in
+**Settings → Projects**.
 
 ### Labels
 
@@ -420,7 +418,13 @@ agents using it stop working at once.
   closed. The filter opens on **All** every visit. A conversation holding something you have
   not read is marked **New**, and **Jump to latest** counts those and takes you to the top.
 - **Children** lists the issue's child issues, each with its status, how much of its own tree is
-  done, and its latest activity.
+  done, and its latest activity. Above the list, a map draws the issue's children and
+  grandchildren as cards in lanes, one lane for each child that has children of its own. An arrow
+  joins two cards wherever a blocked-by link joins any issues under them, and each card names the
+  cards it waits on and the cards that wait on it. Cards that wait on each other in a loop stand in
+  one column and name the loop. Below 1024 px the map is a list with no arrows. A tree of more than
+  200 cards in two levels, or more than 10,000 issues, draws a line that says so in the map's
+  place.
 - **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
   tab, add an optional summary, and choose **Upload**. Uploading a file with the same name adds a
   new version.

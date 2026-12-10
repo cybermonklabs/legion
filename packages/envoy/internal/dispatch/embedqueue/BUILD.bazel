@@ -59,6 +59,7 @@ go_test(
         "coverage_sources_test.go",
         "coverage_stale_statistics_test.go",
         "coverage_test.go",
+        "coverage_version_lock_test.go",
         "coverage_visibility_test.go",
         "held_fixture_test.go",
         "hold_test.go",
