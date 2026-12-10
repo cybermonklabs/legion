@@ -28,7 +28,9 @@ const leaderReadLostBound = 8 * time.Second
 // wait until the test's give-up (untilGiveUp) rather than their 10 s defaults, which a loaded
 // runner can pass: a call made with no deadline of its own, as each row's call made again after
 // the reconnect is under -timeout 0, would otherwise end there. The cut call keeps its own bound
-// (requireDeleteLostBeforeHalfItsBound).
+// (requireDeleteLostBeforeHalfItsBound). The registry is opened with no expiry
+// (WithSessionTTL(0)): no row tests expiry, and a record that expired during a slow run would
+// change what each row reads.
 func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry) (*testnats.UnansweredRelay, *natsgo.Conn, *SessionRegistry) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
@@ -37,7 +39,7 @@ func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry)
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry := openBindingRegistry(t, client, WithSessionRequestWait(untilGiveUp(t)))
+	registry := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	if err := registry.Put(sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
