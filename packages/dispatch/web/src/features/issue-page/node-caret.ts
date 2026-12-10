@@ -544,7 +544,7 @@ function holdBoxInRow(row: HTMLElement, box: HTMLElement, least: number): void {
     const value = Number.parseFloat(published.getPropertyValue(property));
     return Number.isFinite(value) ? value : 0;
   };
-  const floor = window.innerHeight - height(FOOT_HEIGHT_PROPERTY);
+  const floor = window.innerWidth - height(FOOT_HEIGHT_PROPERTY);
   const room = floor - height(IDENTITY_HEIGHT_PROPERTY);
   const rowRect = row.getBoundingClientRect();
   const boxRect = box.getBoundingClientRect();
