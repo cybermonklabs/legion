@@ -1238,9 +1238,10 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
     rule 19's walk). Three limits: a save whose key and path are both other expressions, such as
     formal-models' fuzz-corpus save under `${{ steps.fuzz-cache.outputs.path }}`, is not
     recognised; a job's own with: values are read as written, so a value from a workflow_call
-    input or a matrix is not resolved; and a local action the walk cannot read (missing, empty or
-    unreadable) is not followed, where rule 19 names one as an action that may save. A save whose
-    key save_key cannot resolve is refused, since it may be one."""
+    input or a matrix is not resolved; and a local action whose directory holds no action file, or
+    whose file loads as nothing (empty, or comments alone), is not followed, where rule 19 names
+    it as an action that may save; one whose file fails to read or parse fails the check. A save
+    whose key save_key cannot resolve is refused, since it may be one."""
     fills = ", ".join(Path(path).name for path in CACHE_WORKFLOWS)
 
     def refusal(step: dict, steps: list, values: dict, by: str) -> str | None:
@@ -2717,20 +2718,22 @@ def check_ci_ok(documents: dict, problems: list) -> None:
 
 
 # ------------------------------------------------- what check-workflow-files.sh runs
-def check(documents: dict | None = None, reported_inputs: set[str] | None = None) -> tuple:
+def check(documents: dict | None = None, reported_inputs: set[str] | None = None,
+          refused_workflows: set[str] | None = None) -> tuple:
     """Every rule of this module over the tree at the working directory, as (the refusals, the
     report lines). The rules that hold the router (ROUTER_RULES: 12, 13, 14, 16 and 17) read
     ci.yaml and every workflow its jobs call, and run where ci.yaml holds ROUTER_JOB; the
-    others (15, 18 and 19) read the workflow directory, and run on every tree. A workflow file
-    (a direct child of WORKFLOW_DIR, no directory, whose suffix is one of WORKFLOW_SUFFIXES) that
-    cannot be read, or holds a key twice, is refused by check-workflow-files.sh's rules 3 and 4,
-    and every rule here passes over a tree that holds one: what it would read of that file is
-    unknown, and a second refusal of the same fault would say nothing more. When `documents` is
+    others (15, 18 and 19) read the workflow directory, and run on every tree. When `documents` is
     given ({repo-relative-path: parsed_doc} for every clean workflow in WORKFLOW_DIR), the rules
     reuse those already-parsed mappings instead of re-reading and re-parsing every workflow.
-    `reported_inputs` names action files whose read or syntax errors rule 11 already reported.
-    The refusal of any other file, an action's under WORKFLOW_DIR among them, preserves collected
-    problems and adds its own annotation unless that input's error was already reported."""
+    `refused_workflows` names the workflow files check-workflow-files.sh's rules 3 and 4 refused
+    (one that cannot be read or composed, or that repeats a key or writes one as an alias): where
+    the read of one of them stops these rules, they return no refusal of their own, since what
+    they would read of that file is unknown and a second refusal of the same fault would say
+    nothing more. Any other read that stops them, of a workflow file that composes but cannot be
+    constructed or of an action file among them, keeps the refusals already found and adds its
+    own annotation, unless `reported_inputs`, the action files whose read or syntax errors rule 11
+    already reported, names that file."""
     global _PRELOADED_WORKFLOWS
     problems: list = []
     report: list = []
@@ -2748,9 +2751,7 @@ def check(documents: dict | None = None, reported_inputs: set[str] | None = None
         report += check_report_steps(workflows, problems)
         check_ci_results_workflow(problems)
     except RepositoryInputError as refusal:
-        refused = Path(refusal.path)
-        if (refused.parent.as_posix() == WORKFLOW_DIR and refused.suffix in WORKFLOW_SUFFIXES
-                and not (REPO / refused).is_dir()):
+        if refusal.path in (refused_workflows or ()):
             return [], report
         if refusal.path not in (reported_inputs or ()):
             problems.append(refusal.annotation())
