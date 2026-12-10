@@ -1446,12 +1446,17 @@ func answeredText(text docs.AskedText, blocks *[]model.ArtifactBlock, version *i
 // no room of this process holds (docs.TextsWithAsks, or docs.KeptTexts where kept), and
 // describedTexts sends in a second each document's block references and its blocks' embedding
 // states where withBlocks, and the version named beside its text, each by the statement
-// documentText sends, so each answer is documentText's. Those reads wait for two round trips in
-// place of up to four a document. The document service's other reads stay one document after
-// another: a room-held document's stored head (readStoredHead) and, without blocks, its stored
-// version text (storedText); the history load of a document the read cache does not hold at its
-// stamp (coldReadAt, LoadDocument); and the asks of a document with an ask block (textAsks). Its
-// error is the one documentText meets first, reading the documents in turn.
+// documentText sends, so each answer is documentText's. Each batch is sent in a read-only
+// transaction of the pool it reads through - the rooms pool for the stamps, the shared pool for
+// the rest - whose reads share one snapshot and in which Postgres refuses any write, and a
+// rollback ends it, never a commit: a read-only transaction has nothing to commit, and a commit of
+// the shared pool's under a keyed request would take the request's commit step, which writes.
+// Those reads wait for at most six round trips - each batch's BEGIN, the batch and its
+// rollback - in place of up to four a document. The document service's other reads stay one
+// document after another: a room-held document's stored head (readStoredHead) and, without
+// blocks, its stored version text (storedText); the history load of a document the read cache
+// does not hold at its stamp (coldReadAt, LoadDocument); and the asks of a document with an ask
+// block (textAsks). Its error is the one documentText meets first, reading the documents in turn.
 //
 // At a cut, and for one document, documentText reads each document itself: at a cut no room is
 // read (artifactTextAtTheCut), and one document - the row of GET /api/v2/artifacts/{id} - keeps the
@@ -1495,9 +1500,14 @@ func (s *server) documentTexts(ctx context.Context, artifactIDs []string, withBl
 // markdown. One batch sends every statement, each document's in the order documentText sends
 // them - its block references (blockReferencesStatement) and its blocks' embedding states
 // (refs.QueueBlockEmbeddingStates), then its version (versionOfTextStatement) - so the batch ends
-// at the first that fails, with the error documentText answers for that statement. A batch refused
-// before any statement answers (no connection, a statement it cannot prepare) answers that
-// refusal as it is, as every other batch of this package does.
+// at the first that fails, with the error documentText answers for that statement. The batch is
+// sent in a repeatable-read read-only transaction of the shared pool, so its reads share one
+// snapshot and Postgres refuses any write in it. A rollback ends that transaction, never a commit:
+// under a keyed request a commit of a transaction of the shared pool first takes the request's
+// commit step (store.WithBeforeCommit), which writes, while a rollback takes no step, and a
+// read-only transaction has nothing to commit. A batch refused before any statement answers (no
+// connection, a BEGIN that fails, a statement it cannot prepare) answers that refusal as it is, as
+// every other batch of this package does.
 func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts []docs.AskedText, withBlocks bool) ([]artifactText, error) {
 	if len(texts) == 0 {
 		return nil, nil
@@ -1528,7 +1538,12 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 			return err
 		})
 	}
-	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
 	answers := make([]artifactText, len(texts))

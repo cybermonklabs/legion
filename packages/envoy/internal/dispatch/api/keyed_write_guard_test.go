@@ -62,20 +62,6 @@ var keyedWriteGuardStops = map[string]string{
 	// sends the batch in a read-only transaction of its own (store.Pool.SendBatch), which refuses
 	// every write.
 	"api.server.versionAtTheCut": "reads at a cut, which no keyed write's context carries",
-	// The block references, the blocks' embedding states and the versions of a page's documents,
-	// read in one batch of selects on the bare pool (describedTexts) by a list's include=text read
-	// of more than one document on the present (documentTexts). The answers of
-	// PATCH /api/v2/artifacts/{id} and of the /api/v2 uploads share artifactRowsV2 with the lists
-	// but read one row with no include=, so they reach it only through that shared code. Every
-	// statement of the batch is a select a constant names (blockReferencesStatement,
-	// refs.QueueBlockEmbeddingStates, versionOfTextStatement), which writes nothing.
-	"api.server.describedTexts": "sends in one batch only selects that constants name, which write nothing",
-	// The stamps of the documents that no transaction's fork and no room of the process holds,
-	// read in one batch of documentStampSQL selects on the rooms pool
-	// (docs.PgVersioned.DocumentStamps), for the same list read (docs.Service.askedTexts, through
-	// VersionedStore.DocumentStamps). A stamp is a select of the document's head and the row
-	// standing at it, which writes nothing.
-	"docs.PgVersioned.DocumentStamps": "sends in one batch only documentStampSQL's selects, which write nothing",
 	// The pool itself: its statement methods are what the guard looks for at their call sites.
 	"store.Pool.Exec": "", "store.Pool.Query": "", "store.Pool.QueryRow": "", "store.Pool.SendBatch": "",
 	"store.Pool.CopyFrom": "", "store.Pool.Begin": "", "store.Pool.BeginTx": "", "store.Pool.begin": "",

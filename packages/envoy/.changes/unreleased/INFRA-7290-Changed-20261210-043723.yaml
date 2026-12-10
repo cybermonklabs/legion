@@ -5,12 +5,14 @@ body: |-
   `include=text` for every document of the page at once: the stamp of each document that no
   transaction's fork and no room of the process holds in one batch, and each document's block
   references and its blocks' embedding states (with `include=blocks`) and the version named beside
-  its text in a second, each by the statement it was read with before. Those reads wait for two
-  round trips in place of up to four a document, and every row keeps its bytes. The other reads
-  stay one document after another: a room-held document's stored head and, without
-  `include=blocks`, its stored version text; the history load of a document the read cache does not
-  hold at its stamp; and the asks of a document with an ask block. A page that holds one document,
-  as `GET /api/v2/artifacts/{id}` does, and a read at a cut read each document as before.
+  its text in a second, each by the statement it was read with before. Each batch is sent in a
+  read-only transaction, so its reads share one snapshot and the database refuses any write in it.
+  Those reads wait for at most six round trips, each batch's begin, the batch and its rollback, in
+  place of up to four a document, and every row keeps its bytes. The other reads stay one document
+  after another: a room-held document's stored head and, without `include=blocks`, its stored
+  version text; the history load of a document the read cache does not hold at its stamp; and the
+  asks of a document with an ask block. A page that holds one document, as
+  `GET /api/v2/artifacts/{id}` does, and a read at a cut read each document as before.
 time: 2026-12-10T04:37:23Z
 custom:
   Issue: INFRA-7290
