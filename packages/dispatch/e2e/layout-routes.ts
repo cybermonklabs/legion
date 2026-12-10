@@ -213,14 +213,18 @@ export interface LayoutRoute {
   readonly minElements?: { readonly count: number; readonly reason: string };
   /** Why the page has no shell column to measure. */
   readonly noColumn?: { readonly reason: string };
-  /** A part of the column that keeps the width a reader sets (`data-keeps-width`), so the width
-   *  rule leaves it out of the 2560-to-3840 px reading: at 3840 px the row drags its divider, as
-   *  a reader does, to `width` and reads the rule inside the part from its width at load
-   *  (`readWidenedList`, `e2e/layout-check.ts`). The part's neighbour takes the rest of their grid. */
-  readonly widenedList?: {
+  /** A part of the column whose width the reader sets with a divider, which carries
+   *  `data-keeps-width` while `state` holds a row open, so the width rule leaves it out of the
+   *  2560-to-3840 px reading. At 3840 px the row reads the part's own elements in two loads in
+   *  `state`: at the width the part opens at, and with `divider` dragged to its widest, where the
+   *  pane beside it stands at `paneWidth` (`readListParts`, `readWidestList`, `e2e/layout-check.ts`;
+   *  Verification v42 of INFRA-6938, `c-width`). */
+  readonly readerSetList?: {
     readonly list: string;
+    readonly row: string;
     readonly divider: string;
-    readonly width: number;
+    readonly paneWidth: number;
+    readonly state: string;
   };
 }
 
@@ -838,12 +842,12 @@ function shortPage(measured: number): NonNullable<LayoutRoute["minElements"]> {
   };
 }
 
-/** What a reviewed route adds here: its states, the groups it must mark, its floor and a part it
- *  reads widened. */
+/** What a reviewed route adds here: its states, the groups it must mark, its floor and a part of
+ *  its column whose width the reader sets. */
 const additions: Readonly<
   Record<
     string,
-    Pick<LayoutRoute, "minElements" | "requiredGroups" | "setup" | "states" | "widenedList">
+    Pick<LayoutRoute, "minElements" | "readerSetList" | "requiredGroups" | "setup" | "states">
   >
 > = {
   "agent-workspace": { minElements: shortPage(7) },
@@ -879,15 +883,19 @@ const additions: Readonly<
   // Dashboard's tiles draw their lists only once pressed, beside the states of every issue tab.
   "issue-dashboard": { states: [...ISSUE_STATES, dashboardTilesOpen] },
   // Beside an open row the list keeps the width the reader set with the divider, and the reading
-  // pane takes the rest (`PaneDivider.tsx`): 1600 px is a width the reader can drag the list to
-  // at 3840 px, three times the 520 px it opens at, with the pane past its 480 px minimum.
+  // pane takes the rest (`PaneDivider.tsx`), so the width rule leaves the list out of its window
+  // reading and reads the list's own elements in `item-opened` at 3840 px instead: at the 520 px
+  // the list opens at, and with the divider dragged to its widest, where the pane stands at its
+  // 480 px minimum (`PANE_MIN_WIDTH` of `PaneDivider.tsx`, which that file does not export).
   inbox: {
-    states: [inboxItemOpened, inboxBackToList, inboxApprovalOpened, inboxViewOpen],
-    widenedList: {
+    readerSetList: {
       divider: '[data-testid="inbox-pane-divider"]',
       list: '[data-testid="inbox-list"]',
-      width: 1600,
+      paneWidth: 480,
+      row: "[data-inbox-row]",
+      state: inboxItemOpened.name,
     },
+    states: [inboxItemOpened, inboxBackToList, inboxApprovalOpened, inboxViewOpen],
   },
   machine: { minElements: shortPage(46) },
   machines: { minElements: shortPage(15) },

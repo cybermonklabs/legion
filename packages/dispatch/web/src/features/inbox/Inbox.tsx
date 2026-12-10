@@ -4930,9 +4930,10 @@ function InboxBody({
         // Beside an open row the list stands at the width the reader set with the divider
         // (`PaneDivider.tsx`'s `columnTemplate`), and the reading pane takes the rest of the grid, so
         // a wider window widens the pane, not the list: the layout layer's width rule leaves the list
-        // out (`data-keeps-width`, `web/src/AGENTS.md`), and reads it at a width the reader drags to
-        // instead (`e2e/layout-check.ts`, `readWidenedList`). With no row open the list takes the
-        // whole grid, and the rule reads it as it does every column.
+        // out (`data-keeps-width`, `web/src/AGENTS.md`), and reads the list's own elements in two
+        // loads at 3840 px instead, one at the width it opens at and one with the divider dragged to
+        // its widest (`e2e/layout-check.ts`, `readListParts` and `readWidestList`). With no row open
+        // the list takes the whole grid, and the rule reads it as it does every column.
         data-keeps-width={mode === "columns" && selectedRow !== undefined ? "" : undefined}
         data-testid="inbox-list"
         ref={listScroller}

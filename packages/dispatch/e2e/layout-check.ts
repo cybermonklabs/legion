@@ -382,16 +382,11 @@ export function judgeWidths(
  *  An in-flow block that gains less than 1 px has no cap if its width matches its content.
  *  A block with auto width and no max-width that fills its measured parent in block flow
  *  takes its width from that parent, so the check judges the parent instead.
- *  A block marked `data-keeps-width` is left out of the readings. `at` names the two readings,
- *  the window's widths unless a widened part is read (`readWidenedList`). */
+ *  A block marked `data-keeps-width` is left out of the readings. */
 export function judgeGrowth(
   place: ReadingPlace,
   narrow: WidthReading,
-  wide: WidthReading,
-  at: { readonly narrow: string; readonly wide: string } = {
-    narrow: "at 2560 px",
-    wide: `at ${place.width} px`,
-  }
+  wide: WidthReading
 ): LayoutFailure[] {
   // The wider page can draw more of a group, so a matching path must also have the same selector.
   const wideBlocks = new Map(wide.blocks.map((block) => [block.key, block]));
@@ -423,8 +418,8 @@ export function judgeGrowth(
       : `${contentWidth === undefined ? "" : `, content width ${roundHundredths(contentWidth)} px`} (at ${key})`;
     failures.push({
       message:
-        `${placeText(place)}: ${selector} is ${roundHundredths(width)} px wide ${at.narrow} and ` +
-        `${roundHundredths(wider.width)} px wide ${at.wide}${detail}`,
+        `${placeText(place)}: ${selector} is ${roundHundredths(width)} px wide at 2560 px and ` +
+        `${roundHundredths(wider.width)} px wide at ${place.width} px${detail}`,
       place,
       type: "width-rule",
     });
@@ -432,126 +427,174 @@ export function judgeGrowth(
   return failures;
 }
 
-/** Where a widened part and its grid stand: its own track, the track of the line beside it, the
- *  neighbour that takes the rest, and the width the page kept for the reader. */
-interface WidenedGrid {
-  readonly track: number;
-  readonly listRight: number;
-  readonly lineRight: number;
-  readonly paneLeft: number;
-  readonly paneRight: number;
-  readonly gridRight: number;
-  readonly stored: readonly string[];
-}
-
 /**
- * Verification v36's widened-list reading of `c-width`: the list keeps the width the reader sets
- * (`data-keeps-width`), so the 2560-to-3840 px reading leaves it out, and here the row drags the
- * divider as a reader does until the list's track is `width`. The track, not the list's box, is
- * what the reader sets: the Inbox list's box bleeds 20 px into the gap beside it (`-ml-5 pl-5`).
- * Then the pane must fill the rest of the grid, and inside the list the width rule runs with the
- * list in place of the column, from its width at load, for every block at least 240 px wide then.
- * The width stays in the browser's local storage (`userPreference.ts`), where the reading also
- * looks for it; the row clears it after, so the next load opens at the default again.
+ * Judges the elements of a part whose width the reader sets, read in their place in one load
+ * (`readListParts`), per Verification v42 (v44) of INFRA-6938, `c-width`
+ * (dispatch://INFRA-6938/artifact/verification-md@v44). The part keeps the width the reader set
+ * (`data-keeps-width`), so the 2560-to-3840 px reading leaves it out, and its own elements are
+ * held to the rule here instead. An element a fixed length holds is a breach when it is more than
+ * 1 px narrower than its own max-content width. Any other element passes only when it fills its
+ * parent (`passes: "parent"`), stands within 1 px of its max-content width, or fills its own flex
+ * line or grid row (`passes: "line"`). A load that reads no row of the part (`row`) fails too:
+ * it read the part empty, or not at all.
  */
-async function readWidenedList(
-  page: Page,
+export function judgeListParts(
   place: ReadingPlace,
-  widened: NonNullable<LayoutRoute["widenedList"]>
-): Promise<LayoutFailure[]> {
-  const fail = (message: string): LayoutFailure => ({
-    message: `${placeText(place)}, widened list: ${message}`,
-    place,
-    type: "width-rule",
-  });
-  const readGrid = () =>
-    page.evaluate(({ divider, list }): WidenedGrid | string => {
-      const line = document.querySelector(divider);
-      const grid = line?.parentElement;
-      const pane = line?.nextElementSibling;
-      const listBox = document.querySelector(list)?.getBoundingClientRect();
-      if (line == null || grid == null || pane == null || listBox === undefined)
-        return `${list}, ${divider}, its grid or the pane beside it is not drawn`;
-      const px = (value: string) => Number.parseFloat(value) || 0;
-      const gridStyle = getComputedStyle(grid);
-      const lineStyle = getComputedStyle(line);
-      const lineBox = line.getBoundingClientRect();
-      const paneBox = pane.getBoundingClientRect();
-      return {
-        gridRight:
-          grid.getBoundingClientRect().right -
-          px(gridStyle.borderRightWidth) -
-          px(gridStyle.paddingRight),
-        lineRight: lineBox.right + px(lineStyle.marginRight),
-        listRight: listBox.right,
-        paneLeft: paneBox.left,
-        paneRight: paneBox.right,
-        stored: Object.keys(localStorage)
-          .filter((key) => key.startsWith("dispatch.inbox.list-width:"))
-          .map((key) => localStorage.getItem(key) ?? ""),
-        track: px(gridStyle.gridTemplateColumns.split(" ")[0] ?? ""),
-      };
-    }, widened);
-  const atLoad = await readGrid();
-  if (typeof atLoad === "string") return [fail(atLoad)];
-  const before = await page.evaluate(measureWidths, { minWidth: 240, within: widened.list });
-  const line = await page.locator(widened.divider).boundingBox();
-  if (line === null) return [fail(`${widened.divider} has no box`)];
-  const x = line.x + line.width / 2;
-  const y = line.y + Math.min(line.height / 2, 200);
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x + widened.width - atLoad.track, y, { steps: 8 });
-  await page.mouse.up();
-  // The drag is done when the line says so (`PaneDivider`'s `aria-valuenow`); whether the list's
-  // track follows it is read after, so a list that ignores the reader's width is named.
-  await expect(
-    page.locator(widened.divider),
-    `the divider drag moves the line to ${widened.width} px`
-  ).toHaveAttribute("aria-valuenow", String(widened.width), { timeout: expectTimeout });
-  await settleWidened(page);
-  const grid = await readGrid();
-  if (typeof grid === "string") return [fail(grid)];
+  load: string,
+  reading: WidthReading,
+  row: string
+): LayoutFailure[] {
   const failures: LayoutFailure[] = [];
-  if (Math.abs(grid.track - widened.width) > 1)
-    failures.push(
-      fail(
-        `${widened.list}'s track is ${roundHundredths(grid.track)} px after the drag to ${widened.width} px`
-      )
+  const report = (detail: string) =>
+    failures.push({
+      message: `${placeText(place)}, ${load}: ${detail}`,
+      place,
+      type: "width-rule",
+    });
+  const px = (number: number) => `${roundHundredths(number)} px`;
+  for (const selector of reading.missing) report(`no visible ${selector} to measure`);
+  const parts = reading.parts ?? [];
+  if (!parts.some((part) => part.row)) report(`reads no row of the list (${row})`);
+  for (const part of parts) {
+    const { contentWidth, fixed, key, selector, width } = part;
+    if (part.intrinsicError !== undefined) {
+      report(`${selector}: ${part.intrinsicError} (at ${key})`);
+      continue;
+    }
+    const held = fixed !== undefined && contentWidth !== undefined && contentWidth - width > 1;
+    const fits = contentWidth !== undefined && Math.abs(contentWidth - width) <= 1;
+    if (!held && (part.passes !== undefined || fits)) continue;
+    report(
+      `${selector} is ${px(width)} wide in a parent with ${px(part.parentWidth)} of content width, ` +
+        (contentWidth === undefined
+          ? "no content width read"
+          : `content width ${px(contentWidth)}`) +
+        (fixed === undefined ? "" : `, held by its ${fixed.property} of ${px(fixed.length)}`) +
+        ` (at ${key})`
     );
-  if (Math.abs(grid.paneLeft - grid.lineRight) > 1 || Math.abs(grid.paneRight - grid.gridRight) > 1)
-    failures.push(
-      fail(
-        `the pane spans ${roundHundredths(grid.paneLeft)} to ${roundHundredths(grid.paneRight)} px, not the rest of the grid from ${roundHundredths(grid.lineRight)} to ${roundHundredths(grid.gridRight)} px`
-      )
-    );
-  if (grid.stored.length !== 1 || grid.stored[0] !== String(widened.width))
-    failures.push(
-      fail(
-        `the browser kept the list width as ${JSON.stringify(grid.stored)}, not one "${widened.width}"`
-      )
-    );
-  const after = await page.evaluate(measureWidths, {
-    grownFrom: Object.fromEntries(before.blocks.map(({ key, width }) => [key, width])),
-    minWidth: 240,
-    within: widened.list,
-  });
-  if (after.missing.length > 0) failures.push(fail(`missing ${after.missing.join(", ")}`));
-  failures.push(
-    ...judgeGrowth(place, before, after, {
-      narrow: `with the list at ${roundHundredths(atLoad.track)} px`,
-      wide: `with the list at ${widened.width} px`,
-    })
-  );
-  await page.evaluate(() => {
-    for (const key of Object.keys(localStorage))
-      if (key.startsWith("dispatch.inbox.list-width:")) localStorage.removeItem(key);
-  });
+  }
   return failures;
 }
 
+/** Reads the elements of the list the reader sets in their place, in the load of `place` that
+ *  `load` names (`measureWidths`' `parts`), and judges them (`judgeListParts`). */
+async function readListParts(
+  page: Page,
+  place: ReadingPlace,
+  list: NonNullable<LayoutRoute["readerSetList"]>,
+  load: string
+): Promise<LayoutFailure[]> {
+  const reading = await page.evaluate(measureWidths, {
+    parts: { row: list.row, within: list.list },
+  });
+  return judgeListParts(place, load, reading, list.row);
+}
+
+/** The prefix of the keys the Inbox keeps the list's width under, one per reader
+ *  (`useListWidth` in `PaneDivider.tsx`, `userPreferenceStorageKey`). */
+const LIST_WIDTH_KEY_PREFIX = "dispatch.inbox.list-width:";
+
+/**
+ * The second load of Verification v42's (v44's) reading of the list the reader sets (`c-width`
+ * of INFRA-6938): the row drags the divider, as a reader does, to its widest position
+ * (`aria-valuemax`), then reads that the list stands at that position and the pane beside it at
+ * `paneWidth`, each within 1 px, and that the browser kept the width for the reader as that one
+ * value, which makes no server write. The list's margin box is the grid track the divider sets:
+ * its box bleeds 20 px into the inset beside it (`-ml-5`), so its border box is wider than the
+ * track. Then it reads the list's own elements as the first load does (`readListParts`), and
+ * clears the kept width, so the next load opens the list at the width it opens at again.
+ */
+async function readWidestList(
+  page: Page,
+  place: ReadingPlace,
+  list: NonNullable<LayoutRoute["readerSetList"]>
+): Promise<LayoutFailure[]> {
+  const fail = (message: string): LayoutFailure => ({
+    message: `${placeText(place)}, with the list dragged to its widest: ${message}`,
+    place,
+    type: "width-rule",
+  });
+  const divider = page.locator(list.divider);
+  try {
+    const valueMax = await divider.getAttribute("aria-valuemax");
+    const valueNow = await divider.getAttribute("aria-valuenow");
+    const [max, now] = [valueMax, valueNow].map((value) =>
+      value === null || value.trim() === "" ? Number.NaN : Number(value)
+    );
+    if (!Number.isFinite(max) || !Number.isFinite(now))
+      return [
+        fail(
+          `${list.divider} has aria-valuemax ${JSON.stringify(valueMax)} and aria-valuenow ${JSON.stringify(valueNow)}, not two numbers`
+        ),
+      ];
+    const line = await divider.boundingBox();
+    if (line === null) return [fail(`${list.divider} has no box`)];
+    const x = line.x + line.width / 2;
+    const y = line.y + Math.min(line.height / 2, 200);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    // Past the widest position, where the line stops, as a reader's drag overshoots it.
+    await page.mouse.move(x + max - now + 40, y, { steps: 8 });
+    await page.mouse.up();
+    // The drag is done when the line says so (`PaneDivider`'s `aria-valuenow`); whether the list
+    // and the pane follow it is read after, so a list that ignores the reader's width is named.
+    await expect(
+      divider,
+      `the divider drag moves the line to its widest, ${max} px`
+    ).toHaveAttribute("aria-valuenow", String(max), { timeout: expectTimeout });
+    await settleAfterDrag(page);
+    const drawn = await page.evaluate(
+      ({ divider, list, prefix }) => {
+        const listElement = document.querySelector(list);
+        const pane = document.querySelector(divider)?.nextElementSibling;
+        if (listElement === null || pane == null) return undefined;
+        const style = getComputedStyle(listElement);
+        return {
+          list:
+            listElement.getBoundingClientRect().width +
+            (Number.parseFloat(style.marginLeft) || 0) +
+            (Number.parseFloat(style.marginRight) || 0),
+          pane: pane.getBoundingClientRect().width,
+          stored: Object.keys(localStorage)
+            .filter((key) => key.startsWith(prefix))
+            .map((key) => localStorage.getItem(key) ?? ""),
+        };
+      },
+      { divider: list.divider, list: list.list, prefix: LIST_WIDTH_KEY_PREFIX }
+    );
+    if (drawn === undefined)
+      return [fail(`${list.list} or the pane beside ${list.divider} is not drawn`)];
+    const failures: LayoutFailure[] = [];
+    if (Math.abs(drawn.list - max) > 1)
+      failures.push(
+        fail(
+          `${list.list} is ${roundHundredths(drawn.list)} px wide with its margins, where the divider stands at ${max} px`
+        )
+      );
+    if (Math.abs(drawn.pane - list.paneWidth) > 1)
+      failures.push(
+        fail(
+          `the pane beside ${list.divider} is ${roundHundredths(drawn.pane)} px wide, not ${list.paneWidth} px`
+        )
+      );
+    if (drawn.stored.length !== 1 || drawn.stored[0] !== String(max))
+      failures.push(
+        fail(`the browser kept the list width as ${JSON.stringify(drawn.stored)}, not one "${max}"`)
+      );
+    failures.push(
+      ...(await readListParts(page, place, list, `with the list dragged to its widest, ${max} px`))
+    );
+    return failures;
+  } finally {
+    await page.evaluate((prefix) => {
+      for (const key of Object.keys(localStorage))
+        if (key.startsWith(prefix)) localStorage.removeItem(key);
+    }, LIST_WIDTH_KEY_PREFIX);
+  }
+}
+
 /** Two frames with no box in the page moving, once the drag's last move has laid out. */
-async function settleWidened(page: Page): Promise<void> {
+async function settleAfterDrag(page: Page): Promise<void> {
   await expect
     .poll(
       () =>
@@ -873,19 +916,28 @@ function commentPreservationSteps(width: number): number {
  *  document's opening on each load (Enter on the anchored block's row and the draw), a route
  *  read's press on the mark that opens the drawer or the phone's sheet, and, on a plain route
  *  read at a preservation width, each step of `preserveDocumentComments` that waits on the
- *  page. */
+ *  page. A route read at 3840 px in the state that holds open a list the reader sets
+ *  (`readerSetList`) counts two more: its second load and the drag of the divider in it, which
+ *  puts the list at its widest (`readWidestList`). */
 export function countedReadsOf(
-  route: Pick<LayoutRoute, "documentComments" | "newIssuePage">,
+  route: Pick<LayoutRoute, "documentComments" | "newIssuePage" | "readerSetList">,
   read: LayoutRead
 ): number {
   const loads = read.kind === "pair" ? 2 : 1;
-  if (route.documentComments !== true) return loads;
+  const widest =
+    read.kind === "route" &&
+    read.width === 3840 &&
+    route.readerSetList !== undefined &&
+    read.state?.name === route.readerSetList.state
+      ? 2
+      : 0;
+  if (route.documentComments !== true) return loads + widest;
   if (read.kind !== "route") return loads * 2;
   const preserved =
     route.newIssuePage === true &&
     read.state === undefined &&
     COMMENT_PRESERVATION_WIDTHS.includes(read.width);
-  return 3 + (preserved ? commentPreservationSteps(read.width) : 0);
+  return 3 + widest + (preserved ? commentPreservationSteps(read.width) : 0);
 }
 
 /** Six seconds per counted read (`countedReadsOf`), each pair's reference among them, never
@@ -1028,8 +1080,20 @@ export async function checkLayout(
         await waitForRouteSettled(page, route, requests);
         if (route.newIssuePage === true) await settleForComparison(page, inFlight);
         await unmodified(place, state);
-        if (state === undefined && read.width === 3840 && route.widenedList !== undefined)
-          failures.push(...(await readWidenedList(page, place, route.widenedList)));
+        // The list the reader sets is read in its own elements in two loads of its state at
+        // 3840 px: this one, at the width it opens at, and a fresh one with it dragged to its
+        // widest (Verification v42 of INFRA-6938, `c-width`).
+        const list = route.readerSetList;
+        if (list !== undefined && state?.name === list.state && read.width === 3840) {
+          failures.push(
+            ...(await readListParts(page, place, list, "with the list at the width it opens at"))
+          );
+          await load(read.width);
+          await openRoute(false);
+          await state.act(page, seed);
+          await waitForRouteSettled(page, route, requests);
+          failures.push(...(await readWidestList(page, place, list)));
+        }
         if (route.newIssuePage === true && state === undefined) {
           // A phone's marked comment is a modal, so its disclosure ordering is handled below.
           if (!(route.documentComments === true && read.width <= 761)) {

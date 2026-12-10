@@ -5,7 +5,9 @@ import {
   judgeGrowth,
   judgeIssueGeometry,
   judgeIssuePair,
+  judgeListParts,
   judgeWidths,
+  type LayoutFailure,
   layoutReadsOf,
   layoutRowTimeoutMs,
   layoutWidthsOf,
@@ -14,7 +16,7 @@ import {
   waitForQuietRequests,
 } from "../layout-check";
 import type { IssueBoxEntry, IssueSnapshot } from "../layout-issue-measure";
-import type { WidthReading } from "../layout-measure";
+import type { ListPart, WidthReading } from "../layout-measure";
 import { BODY_FRAME_TUPLES, type LayoutCase, layoutCases, layoutRoutes } from "../layout-routes";
 
 /** A load that fails with each of `failures` in turn, then succeeds, and counts its calls. */
@@ -246,6 +248,18 @@ describe("the layout rows' budget and required groups", () => {
     expect(groupsIn("project-issues", "two-rows-selected")).toEqual([]);
     expect(groupsIn("project-issues", "stress-row-searched")).toEqual(["labels"]);
   });
+
+  // The Inbox reads its list's own elements in `item-opened` at 3840 px in two loads, the second
+  // after a drag of the divider (`readWidestList`), so that read alone counts both beside its own.
+  test("counts the Inbox list's widest load and its drag in item-opened at 3840 px alone", () => {
+    const inbox = layoutRoutes.find(({ name }) => name === "inbox");
+    const opened = inbox?.states?.find(({ name }) => name === "item-opened");
+    if (inbox === undefined || opened === undefined)
+      throw new Error("No Inbox route with an item-opened state");
+    expect(countedReadsOf(inbox, { kind: "route", state: opened, width: 3840 })).toBe(3);
+    expect(countedReadsOf(inbox, { kind: "route", state: opened, width: 2560 })).toBe(1);
+    expect(countedReadsOf(inbox, { kind: "route", width: 3840 })).toBe(1);
+  });
 });
 
 describe("the width readings' failures", () => {
@@ -449,6 +463,108 @@ describe("the width readings' failures", () => {
   test("does not judge a block absent from the wide reading", () => {
     const wide = { ...empty, blocks: [{ ...block, key: "/div:1" }] };
     expect(judgeGrowth(widePlace, narrow, wide)).toEqual([]);
+  });
+});
+
+// Verification v42 (v44) of INFRA-6938, `c-width`: the Inbox list keeps the width the reader sets,
+// so its own elements are read in their place, and one is named only where the rule's conditions
+// say so.
+describe("the Inbox list's parts", () => {
+  const place = { route: "inbox", state: "item-opened", width: 3840 };
+  const load = "with the list at the width it opens at";
+  const row = "[data-inbox-row]";
+  const said = "inbox in item-opened at 3840 px, with the list at the width it opens at: ";
+  const listRow: ListPart = {
+    key: "/div:0/section:0/div:0/div:0",
+    parentWidth: 496,
+    passes: "parent",
+    row: true,
+    selector: "div.row",
+    width: 496,
+  };
+  const reading = (...parts: ListPart[]): WidthReading => ({
+    blocks: [],
+    caps: [],
+    missing: [],
+    overlays: [],
+    parts: [listRow, ...parts],
+  });
+  const title: ListPart = {
+    key: "/div:0/section:0/div:0/div:0/p:1",
+    parentWidth: 496,
+    row: false,
+    selector: "p.title",
+    width: 320,
+  };
+  const fixed = { length: 320, property: "max-width" };
+  const messages = (judged: readonly LayoutFailure[]) => judged.map(({ message }) => message);
+
+  test.each([320, 321])(
+    "does not name a part held at a fixed length whose content is %i px wide",
+    (contentWidth) => {
+      expect(judgeListParts(place, load, reading({ ...title, contentWidth, fixed }), row)).toEqual(
+        []
+      );
+    }
+  );
+
+  test("names a part a fixed length holds more than 1 px narrower than its content, even on a full line", () => {
+    const held = { ...title, contentWidth: 321.5, fixed };
+    const message = `${said}p.title is 320 px wide in a parent with 496 px of content width, content width 321.5 px, held by its max-width of 320 px (at /div:0/section:0/div:0/div:0/p:1)`;
+    expect(judgeListParts(place, load, reading(held), row)).toEqual([
+      { message, place, type: "width-rule" },
+    ]);
+    expect(
+      messages(judgeListParts(place, load, reading({ ...held, passes: "line" }), row))
+    ).toEqual([message]);
+  });
+
+  test.each(["parent", "line"] as const)("does not name a part that fills its %s", (passes) => {
+    expect(judgeListParts(place, load, reading({ ...title, passes }), row)).toEqual([]);
+  });
+
+  test.each([319, 320, 321])(
+    "does not name a part that fills neither, whose content is %i px wide",
+    (contentWidth) => {
+      expect(judgeListParts(place, load, reading({ ...title, contentWidth }), row)).toEqual([]);
+    }
+  );
+
+  test.each([318.5, 321.5])(
+    "names a part that fills neither, whose content is %s px wide",
+    (contentWidth) => {
+      expect(
+        messages(judgeListParts(place, load, reading({ ...title, contentWidth }), row))
+      ).toEqual([
+        `${said}p.title is 320 px wide in a parent with 496 px of content width, content width ${contentWidth} px (at /div:0/section:0/div:0/div:0/p:1)`,
+      ]);
+    }
+  );
+
+  test("fails a load that reads no row of the list", () => {
+    const noRow = { ...reading(), parts: [{ ...listRow, row: false }] };
+    const failed = [`${said}reads no row of the list ([data-inbox-row])`];
+    expect(messages(judgeListParts(place, load, noRow, row))).toEqual(failed);
+    expect(messages(judgeListParts(place, load, { ...noRow, parts: undefined }, row))).toEqual(
+      failed
+    );
+  });
+
+  test("names a list it found nothing of and a part whose copy is invalid", () => {
+    const invalid = { ...title, intrinsicError: "invalid intrinsic copy" };
+    expect(
+      messages(
+        judgeListParts(
+          place,
+          load,
+          { ...reading(invalid), missing: ['[data-testid="inbox-list"]'] },
+          row
+        )
+      )
+    ).toEqual([
+      `${said}no visible [data-testid="inbox-list"] to measure`,
+      `${said}p.title: invalid intrinsic copy (at /div:0/section:0/div:0/div:0/p:1)`,
+    ]);
   });
 });
 

@@ -106,10 +106,41 @@ export interface FrameReading {
   readonly contents: number;
 }
 
+/** One element of a part whose width the reader sets (`data-keeps-width`), read in its place by
+ *  Verification v42 of INFRA-6938, `c-width` (`WidthReadingOptions.parts`): an element inside the
+ *  part that is in flow, at least 240 px wide, and generates a box whose display is not `inline`.
+ *  The page reads what the verification's rule needs of it, and `judgeListParts`
+ *  (`e2e/layout-check.ts`) judges it: whether its content width (condition 2) holds is judged
+ *  there, from `contentWidth`. */
+export interface ListPart {
+  /** A stable path from the column, as a block's (`blockKeyOf`). */
+  readonly key: string;
+  /** The name from `selectorOf`. */
+  readonly selector: string;
+  /** Whether the element is a row of the part: it matches the part's `row`. */
+  readonly row: boolean;
+  /** The border-box width. */
+  readonly width: number;
+  /** The content width of the layout parent, the nearest ancestor that generates a box (past any
+   *  `display: contents`), read inside any scrollbar. */
+  readonly parentWidth: number;
+  /** The max-content border-box width, read on a hidden copy (`contentWidthOf`), only for an
+   *  element that `fixed` holds or that `passes` neither condition. */
+  readonly contentWidth?: number;
+  readonly intrinsicError?: string;
+  /** The fixed length that holds the element's width: the first of its computed `width`,
+   *  `inline-size`, `max-width` and `max-inline-size` that holds one, alone or as a branch of
+   *  `min()` or `clamp()`, within 1 px of its sized width, in CSS px. */
+  readonly fixed?: { readonly property: string; readonly length: number };
+  /** The condition the element holds, if any: `parent`, its border box with each margin that is
+   *  not `auto` fills its parent's content box within 1 px (condition 1); `line`, as a flex or
+   *  grid item, its own flex line or grid row fills it so (condition 3). */
+  readonly passes?: "parent" | "line";
+}
+
 export interface WidthReading {
-  /** In-flow boxes at least 480 px wide inside the column (or `minWidth` inside `within`). The key
-   *  is a stable path across loads. The selector is the name from `selectorOf`. Parts marked
-   *  `data-keeps-width` are excluded. */
+  /** In-flow boxes at least 480 px wide inside the column. The key is a stable path across
+   *  loads. The selector is the name from `selectorOf`. Parts marked `data-keeps-width` are excluded. */
   readonly blocks: readonly {
     readonly key: string;
     readonly selector: string;
@@ -150,25 +181,24 @@ export interface WidthReading {
     readonly panelLeft: number;
   }[];
   readonly missing: readonly string[];
+  /** The elements of the part `WidthReadingOptions.parts` names, read only when it is given. */
+  readonly parts?: readonly ListPart[];
 }
 
 export interface WidthReadingOptions {
   readonly expectColumn?: boolean;
   /** The 2560 px block widths by key, supplied only for the 3840 px comparison. */
   readonly grownFrom?: Readonly<Record<string, number>>;
-  /** A part of the column to read in its place: the blocks inside it alone, for a part that keeps
-   *  its width beside the window (`data-keeps-width`) and is read as a reader widens it. */
-  readonly within?: string;
-  /** The narrowest block read, in CSS px: 480 inside the column. */
-  readonly minWidth?: number;
+  /** The parts of a column part whose width the reader sets (`data-keeps-width`), read in its
+   *  place (Verification v42 of INFRA-6938, `c-width`): `within` is that part, `row` a row of it. */
+  readonly parts?: { readonly within: string; readonly row: string };
 }
 
 /** Reads the width rule inside the page. Like `measureLayout`, this closes over nothing. */
 export function measureWidths({
   expectColumn = false,
   grownFrom,
-  within,
-  minWidth = 480,
+  parts,
 }: WidthReadingOptions = {}): WidthReading {
   const viewport = window.innerWidth;
   const columnMarker = "[data-page-column]";
@@ -178,6 +208,7 @@ export function measureWidths({
   const blocks: WidthReading["blocks"][number][] = [];
   const caps: WidthReading["caps"][number][] = [];
   const overlays: WidthReading["overlays"][number][] = [];
+  const listParts: ListPart[] = [];
   const reading: WidthReading = { blocks, caps, missing, overlays };
   const wide = viewport >= 1280;
   const newPage = document.querySelector("[data-issue-page]") !== null;
@@ -501,13 +532,178 @@ export function measureWidths({
       copy.remove();
     }
   };
+  // Verification v42 of INFRA-6938 (`c-width`) reads each element of a part whose width the
+  // reader sets in its place. A fixed length is one in a unit that follows neither the window, a
+  // container nor the parent: a percentage, a viewport or container unit, a `calc()` sum and a
+  // keyword are proportional bounds or no length, which the rule does not name.
+  const fixedLength =
+    /^-?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?(px|cm|mm|q|in|pt|pc|em|rem|ex|rex|ch|rch|cap|rcap|ic|ric|lh|rlh)$/i;
+  // A fixed length in CSS px: `em` by the element's own font size, `rem` by the root's, any other
+  // unit as Typed OM converts it. A computed value holds its lengths in px already, so a unit
+  // Typed OM cannot convert alone (`ch` and the other font units) is skipped, not guessed.
+  const fixedPixels = (text: string, style: CSSStyleDeclaration): number | undefined => {
+    const unit = fixedLength.exec(text)?.[3]?.toLowerCase();
+    if (unit === undefined) return undefined;
+    const value = Number.parseFloat(text);
+    if (unit === "px") return value;
+    if (unit === "em") return value * pixels(style.fontSize);
+    if (unit === "rem") return value * pixels(getComputedStyle(document.documentElement).fontSize);
+    try {
+      return new CSSUnitValue(value, unit).to("px").value;
+    } catch {
+      return undefined;
+    }
+  };
+  // The fixed lengths a computed value holds: the value itself when it is one, else each argument
+  // of a top-level `min()` or `clamp()` that is one, split at the commas outside any parenthesis.
+  const fixedLengthsOf = (value: string, style: CSSStyleDeclaration): number[] => {
+    const single = fixedPixels(value, style);
+    if (single !== undefined) return [single];
+    const inner = /^(?:min|clamp)\((.*)\)$/i.exec(value)?.[1];
+    if (inner === undefined) return [];
+    const branches: string[] = [];
+    let depth = 0;
+    let start = 0;
+    for (let index = 0; index < inner.length; index += 1) {
+      const char = inner[index];
+      if (char === "(") depth += 1;
+      else if (char === ")") depth -= 1;
+      else if (char === "," && depth === 0) {
+        branches.push(inner.slice(start, index));
+        start = index + 1;
+      }
+      // The call closed before the value's end, so the value is no top-level call.
+      if (depth < 0) return [];
+    }
+    branches.push(inner.slice(start));
+    return branches.flatMap((branch) => {
+      const length = fixedPixels(branch.trim(), style);
+      return length === undefined ? [] : [length];
+    });
+  };
+  // The first fixed length that holds the element's width: one its sized width (the border box
+  // under `box-sizing: border-box`, else the content box) stands within 1 px of. Typed OM keeps
+  // the computed value; `getComputedStyle().width` is the used width in px, a length for any box.
+  const bindingLengthOf = (
+    el: Element,
+    style: CSSStyleDeclaration,
+    width: number
+  ): ListPart["fixed"] => {
+    const computed = el.computedStyleMap?.();
+    const sized =
+      style.boxSizing === "border-box"
+        ? width
+        : width -
+          pixels(style.paddingLeft) -
+          pixels(style.paddingRight) -
+          pixels(style.borderLeftWidth) -
+          pixels(style.borderRightWidth);
+    for (const property of ["width", "inline-size", "max-width", "max-inline-size"]) {
+      const value = computed?.get(property)?.toString().trim() ?? "";
+      for (const length of fixedLengthsOf(value, style))
+        if (Math.abs(sized - length) <= 1) return { length, property };
+    }
+    return undefined;
+  };
+  // An element's border box with each horizontal margin that is not `auto`: an auto margin takes
+  // what the line leaves, so it fills nothing of its own.
+  const marginBoxOf = (el: Element, width: number): number => {
+    const style = getComputedStyle(el);
+    const computed = el.computedStyleMap?.();
+    let margins = 0;
+    for (const [property, used] of [
+      ["margin-left", style.marginLeft],
+      ["margin-right", style.marginRight],
+    ] as const)
+      if (computed?.get(property)?.toString() !== "auto") margins += pixels(used);
+    return width + margins;
+  };
+  // The boxes a flex or grid container lays out: its in-flow children that generate a box, with
+  // the children of a `display: contents` child in its place.
+  const itemsOf = (holder: Element): Element[] =>
+    [...holder.children].flatMap((child) => {
+      const style = getComputedStyle(child);
+      if (style.display === "contents") return itemsOf(child);
+      if (style.display === "none" || style.position === "absolute" || style.position === "fixed")
+        return [];
+      return [child];
+    });
+  // Whether the element's own flex line or grid row fills its container's content box within
+  // 1 px: the items whose vertical extent meets the element's, with their margins that are not
+  // `auto` and the gaps between them. A column flex stacks its items, so there the line is the
+  // element alone.
+  const fillsLine = (
+    el: Element,
+    box: DOMRect,
+    holderStyle: CSSStyleDeclaration,
+    holder: Element,
+    parentWidth: number
+  ): boolean => {
+    if (!["flex", "inline-flex", "grid", "inline-grid"].includes(holderStyle.display)) return false;
+    const line = itemsOf(holder).flatMap((item) => {
+      const itemBox = item.getBoundingClientRect();
+      const onLine =
+        item === el ||
+        (itemBox.height > 0
+          ? Math.min(itemBox.bottom, box.bottom) - Math.max(itemBox.top, box.top) > 0.5
+          : itemBox.top >= box.top - 0.5 && itemBox.top <= box.bottom + 0.5);
+      return onLine ? [marginBoxOf(item, itemBox.width)] : [];
+    });
+    const gap = holderStyle.columnGap === "normal" ? 0 : pixels(holderStyle.columnGap);
+    const filled = line.reduce((sum, width) => sum + width, 0) + gap * (line.length - 1);
+    return Math.abs(filled - parentWidth) <= 1;
+  };
+  // What the rule reads of one element of the part. Only an element a fixed length holds, or one
+  // that holds neither condition 1 nor 3, is read against its own words, so most clone nothing.
+  const listPartOf = (
+    el: Element,
+    parent: Element,
+    style: CSSStyleDeclaration,
+    box: DOMRect,
+    holder: Element,
+    holderStyle: CSSStyleDeclaration
+  ): Omit<ListPart, "key" | "row" | "selector"> => {
+    const borderLeft = pixels(holderStyle.borderLeftWidth);
+    const borderRight = pixels(holderStyle.borderRightWidth);
+    // A classic scrollbar stands between the border and the padding, and takes its width from
+    // the content box.
+    const scrollbar =
+      holder instanceof HTMLElement
+        ? Math.max(
+            0,
+            holder.offsetWidth -
+              holder.clientWidth -
+              Math.round(borderLeft) -
+              Math.round(borderRight)
+          )
+        : 0;
+    const parentWidth =
+      holder.getBoundingClientRect().width -
+      borderLeft -
+      borderRight -
+      scrollbar -
+      pixels(holderStyle.paddingLeft) -
+      pixels(holderStyle.paddingRight);
+    const width = box.width;
+    const fixed = bindingLengthOf(el, style, width);
+    const passes =
+      Math.abs(marginBoxOf(el, width) - parentWidth) <= 1
+        ? "parent"
+        : fillsLine(el, box, holderStyle, holder, parentWidth)
+          ? "line"
+          : undefined;
+    const intrinsic = fixed !== undefined || passes === undefined ? contentWidthOf(el, parent) : {};
+    return { ...intrinsic, fixed, parentWidth, passes, width };
+  };
 
   // A data table sizes its own columns and cells. Exclude its subtree, not the page block
   // that wraps it, which can still cap the column's content (as on Pipeline).
   const tableSelector = "table, [role~='table'], [role~='grid']";
   const excluded = new Set<Element>();
-  const walked = within === undefined ? column : column.querySelector(within);
-  if (walked === null) missing.push(within ?? columnMarker);
+  // A part whose width the reader sets is read in its place: its own elements, from 240 px.
+  const walked = parts === undefined ? column : column.querySelector(parts.within);
+  if (parts !== undefined && walked === null) missing.push(parts.within);
+  const floor = parts === undefined ? 480 : 240;
   for (const el of walked?.querySelectorAll("*") ?? []) {
     const parent = el.parentElement;
     if (parent === null) continue;
@@ -527,7 +723,7 @@ export function measureWidths({
     // prose span). A display: contents element has no box, but its children still count.
     if (style.display === "inline" || style.display === "contents") continue;
     const box = boxOf(el);
-    if (box === undefined || box.width < minWidth) continue;
+    if (box === undefined || box.width < floor) continue;
     const selector = selectorOf(el);
     const key = blockKeyOf(el);
     // A display:contents wrapper has no parent content box of its own.
@@ -536,6 +732,15 @@ export function measureWidths({
     while (holderStyle.display === "contents" && holder.parentElement !== null) {
       holder = holder.parentElement;
       holderStyle = getComputedStyle(holder);
+    }
+    if (parts !== undefined) {
+      listParts.push({
+        ...listPartOf(el, parent, style, box, holder, holderStyle),
+        key,
+        row: el.matches(parts.row),
+        selector,
+      });
+      continue;
     }
     const content = contentBox(holder.getBoundingClientRect(), holderStyle);
     const parentWidth = content.right - content.left;
@@ -583,6 +788,7 @@ export function measureWidths({
     insets,
     allocationErrors,
     panelOverlaps,
+    parts: parts === undefined ? undefined : listParts,
   };
 }
 
