@@ -149,9 +149,7 @@ func (filter SelectionEntryFilter) Operation(operation WorkOperationReceipt) (Wo
 	if err := json.Unmarshal(operation.Intent, &intent); err != nil {
 		return WorkOperationReceipt{}, fmt.Errorf("decode canonical selection intent: %w", err)
 	}
-	// agreed_verification and dispositions are the members of SelectionInput and of
-	// WorkSelectionRecord that hold these entries.
-	decision, changed, err := visibleMember(intent.Decision, "agreed_verification", filter.Check)
+	decision, changed, err := visibleMember(intent.Decision, "a canonical selection's decision", agreedVerificationMember, filter.Check)
 	if err != nil {
 		return WorkOperationReceipt{}, err
 	}
@@ -166,13 +164,13 @@ func (filter SelectionEntryFilter) Operation(operation WorkOperationReceipt) (Wo
 	}
 	var receipt map[string]json.RawMessage
 	if err := json.Unmarshal(operation.Receipt, &receipt); err != nil {
-		return WorkOperationReceipt{}, fmt.Errorf("decode a canonical selection's agreed_verification: %w", err)
+		return WorkOperationReceipt{}, fmt.Errorf("decode a committed canonical selection's receipt: %w", err)
 	}
-	checksChanged, err := filterMember(receipt, "agreed_verification", filter.Check)
+	checksChanged, err := filterMember(receipt, agreedVerificationMember, filter.Check)
 	if err != nil {
 		return WorkOperationReceipt{}, err
 	}
-	dispositionsChanged, err := filterMember(receipt, "dispositions", filter.Disposition)
+	dispositionsChanged, err := filterMember(receipt, dispositionsMember, filter.Disposition)
 	if err != nil {
 		return WorkOperationReceipt{}, err
 	}
@@ -199,16 +197,16 @@ func visibleEntries[T any](entries []T, visible func(T) (bool, error)) ([]T, err
 	return kept, nil
 }
 
-// visibleMember is object, a stored JSON object, with its member name, an array of T, less each
-// entry visible answers false for, and whether it left one out. Where it leaves one out, object is
-// re-encoded with that member replaced by the entries kept, each of them and every other member
-// keeping its stored bytes up to the compaction and escaping every answer's encoding applies to a
-// stored value; where it leaves none out, or object holds no such member or a null one, it answers
-// object itself.
-func visibleMember[T any](object json.RawMessage, name string, visible func(T) (bool, error)) (json.RawMessage, bool, error) {
+// visibleMember is object, a stored JSON object that what names, with its member name, an array of
+// T, less each entry visible answers false for, and whether it left one out. Where it leaves one
+// out, object is re-encoded with that member replaced by the entries kept, each of them and every
+// other member keeping its stored bytes up to the compaction and escaping every answer's encoding
+// applies to a stored value; where it leaves none out, or object holds no such member or a null one,
+// it answers object itself. An object that does not decode is answered as an error naming what.
+func visibleMember[T any](object json.RawMessage, what, name string, visible func(T) (bool, error)) (json.RawMessage, bool, error) {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(object, &members); err != nil {
-		return nil, false, fmt.Errorf("decode a canonical selection's %s: %w", name, err)
+		return nil, false, fmt.Errorf("decode %s: %w", what, err)
 	}
 	changed, err := filterMember(members, name, visible)
 	if err != nil {

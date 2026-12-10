@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -935,14 +936,12 @@ func TestCanonicalReceiptAndContextViewKeepSourceAccess(t *testing.T) {
 	canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/issues/"+rig.view+"/work?as_of=2020-01-01T00:00:00Z", nil, ""), http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
 }
 
-// TestAWriteRefusesABindingWhoseContainingWorkflowItsReadRefuses: the subject is bound inside the
-// workflow of an issue of OTHER, and a handover of it has every consent. Once OTHER is private,
-// ACME's source writer cannot see that workflow, so the read of the subject's view refuses it 404
-// WORK_NOT_FOUND. The handover names no parent change, yet it walks the work's binding as the read
-// does, its containing workflow included: it is refused as the read is, and changes nothing.
-func TestAWriteRefusesABindingWhoseContainingWorkflowItsReadRefuses(t *testing.T) {
-	t.Parallel()
-	rig := newCanonicalRig(t, true)
+// bindInsideAForeignWorkflow binds the rig's subject inside the workflow of an issue of OTHER: ACME's
+// source writer writes that issue's first plan, and a first selection of the rig's composition,
+// which binds the subject to manager-a, also selects that plan, registering its workflow, and names
+// it as the subject's containing workflow. It answers the issue.
+func (rig *canonicalRig) bindInsideAForeignWorkflow(t *testing.T) string {
+	t.Helper()
 	foreign := createTestIssue(t, rig.handler, "OTHER", "Foreign containing workflow")
 	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPut, "/api/v2/issues/"+foreign+"/plans/"+uuid.NewString(),
 		map[string]any{"generation": 1, "source": "default", "tasks": []map[string]any{{"id": "build", "steps": []string{"implementer"}}}}, "foreign-workflow-plan"), http.StatusOK)
@@ -951,6 +950,18 @@ func TestAWriteRefusesABindingWhoseContainingWorkflowItsReadRefuses(t *testing.T
 	activation.SelectedVersions = append(activation.SelectedVersions, workgraph.CanonicalSourceVersion{Issue: foreign, Generation: 1})
 	activation.Bindings[0].ContainingWorkflowID = &parent
 	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", activation, "bind-inside-a-foreign-workflow"), http.StatusOK)
+	return foreign
+}
+
+// TestAWriteRefusesABindingWhoseContainingWorkflowItsReadRefuses: the subject is bound inside the
+// workflow of an issue of OTHER, and a handover of it has every consent. Once OTHER is private,
+// ACME's source writer cannot see that workflow, so the read of the subject's view refuses it 404
+// WORK_NOT_FOUND. The handover names no parent change, yet it walks the work's binding as the read
+// does, its containing workflow included: it is refused as the read is, and changes nothing.
+func TestAWriteRefusesABindingWhoseContainingWorkflowItsReadRefuses(t *testing.T) {
+	t.Parallel()
+	rig := newCanonicalRig(t, true)
+	rig.bindInsideAForeignWorkflow(t)
 	path := "/api/v2/work/" + rig.subject.workID() + "/transitions"
 	handover := rig.transition("handover-inside-a-hidden-workflow")
 	pending := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, handover, "hidden-workflow-pending")
@@ -968,6 +979,50 @@ func TestAWriteRefusesABindingWhoseContainingWorkflowItsReadRefuses(t *testing.T
 	}
 	canonicalCode(t, committed, http.StatusNotFound, "WORK_NOT_FOUND")
 	rig.unchanged(t, before)
+}
+
+// TestAWriteTakesTheOwnerLocksOfTheWorkflowItsWorkIsBoundInside: a write checks each named work's
+// binding as its read does, its containing workflow included
+// (TestAWriteRefusesABindingWhoseContainingWorkflowItsReadRefuses), and takes the owner locks of
+// that workflow's issue and project with the rest, so a change to who sees that workflow cannot
+// commit between the check and the write. The subject is bound inside the workflow of an issue of
+// OTHER. While this test holds that issue's owner lock, and then OTHER's, a handover of the subject
+// waits on it (storetest.AwaitOwnerLockWaiter), and answers 202 once the lock is released.
+func TestAWriteTakesTheOwnerLocksOfTheWorkflowItsWorkIsBoundInside(t *testing.T) {
+	t.Parallel()
+	rig := newCanonicalRig(t, true)
+	foreign := rig.bindInsideAForeignWorkflow(t)
+	path := "/api/v2/work/" + rig.subject.workID() + "/transitions"
+	handover := rig.transition("handover-inside-a-foreign-workflow")
+	for _, held := range []struct {
+		name  string
+		owner store.Owner
+	}{
+		{"issue", store.IssueOwner(foreign)},
+		{"project", store.ProjectOwner("OTHER")},
+	} {
+		t.Run(held.name, func(t *testing.T) {
+			holder, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the holder: %v", err)
+			}
+			defer func() { _ = holder.Rollback(t.Context()) }()
+			if err := store.LockOwner(t.Context(), holder, held.owner); err != nil {
+				t.Fatalf("hold the owner lock of %s: %v", held.owner.Key, err)
+			}
+			request := rig.request(t, "legion-daemon:ACME", http.MethodPost, path, handover, "foreign-workflow-handover-"+held.name)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- rig.serve(request) }()
+			if early, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, rig.database, "the handover", answered); answeredEarly {
+				t.Fatalf("a handover of a work bound inside the workflow of %s answered %d %s while this test held the owner lock of %s: "+
+					"the write does not lock the containing workflow it checks", foreign, early.Code, early.Body.String(), held.owner.Key)
+			}
+			if err := holder.Rollback(t.Context()); err != nil {
+				t.Fatalf("release the owner lock of %s: %v", held.owner.Key, err)
+			}
+			canonicalStatus(t, testwait.Receive(t, "the handover's answer once the owner lock was released", answered), http.StatusAccepted)
+		})
+	}
 }
 
 // TestABindingIntoAnotherSourcesIssueIsRefused: a binding's view is an issue whose recorded source
@@ -1645,6 +1700,65 @@ func TestADispositionWaitsForTheManagerOfTheWorkflowTheWorkLeaves(t *testing.T) 
 					t.Fatalf("the committed transfer did not move the subject into its destination %s: %+v", destination, view.Bindings)
 				}
 			}
+		})
+	}
+}
+
+// TestADispositionPreparedThroughATransitionNamesTheManagerOfTheWorkflowTheWorkLeaves: a transfer
+// and a cancel prepared through POST /api/v2/work/{id}/transitions ask the consent the same
+// disposition asks through a selection (TestADispositionWaitsForTheManagerOfTheWorkflowTheWorkLeaves):
+// each takes the work out of its containing workflow, so each names manager-b, that workflow's
+// manager, in its Required. A prepared disposition answers 202 pending whatever consent it holds,
+// so Required is what shows that consent. The preparation changes nothing, before manager-b's
+// acknowledgement and after it: once every consent is in, the operation holds the prepared
+// disposition as its receipt and stays pending, since only a selection commits a disposition.
+func TestADispositionPreparedThroughATransitionNamesTheManagerOfTheWorkflowTheWorkLeaves(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"transfer", "cancel"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			rig := newCanonicalRig(t, true)
+			parent, destination := rig.bindInsideAManagedWorkflow(t)
+			disposition := canonicalDispositionInput{WorkID: rig.subject.workID(), Kind: kind, Reason: "The composition no longer holds this work",
+				ArchivalRefs: json.RawMessage(`[{"repository":"acme/widget","head":"retained-head","tag":"archive/disposed"}]`)}
+			named := map[string]int64{parent: 0}
+			if kind == "transfer" {
+				disposition.DestinationWorkID = &destination
+				named[destination] = 0
+			}
+			preparation := canonicalTransitionInput{OperationID: "prepare-" + kind + "-out-of-its-workflow",
+				PreparedState: json.RawMessage(`{"reference":"disposition-prepared-source-state"}`), ExpectedManagementRevisions: named, Disposition: &disposition}
+			path := "/api/v2/work/" + rig.subject.workID() + "/transitions"
+			leaving := workgraph.WorkConsent{WorkID: parent, Kind: "manager", Session: "manager-b", Claim: rig.destinationClaim, ClaimIssue: rig.destination}
+			before := rig.structuralState(t)
+			response := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, preparation, kind+"-prepare")
+			if response.Code != http.StatusAccepted {
+				t.Fatalf("a %s prepared through %s answered %d %s, want 202 pending", kind, path, response.Code, response.Body.String())
+			}
+			pending := decodeBody[workgraph.WorkOperationReceipt](t, response)
+			if !slices.Contains(pending.Required, leaving) {
+				t.Fatalf("a %s prepared through POST /api/v2/work/{id}/transitions leaves out of Required the manager of the workflow the work leaves, %+v: %+v",
+					kind, leaving, pending.Required)
+			}
+			if pending.Status != "pending" || slices.Contains(pending.Acknowledgements, leaving) {
+				t.Fatalf("a %s prepared through %s that the manager of the workflow the work leaves has not acknowledged is %+v, want pending without that consent",
+					kind, path, pending)
+			}
+			rig.unchanged(t, before)
+			canonicalStatus(t, rig.send(t, "manager-b", http.MethodPost, "/api/v2/work/"+parent+"/reservations",
+				canonicalReservationInput{OperationID: pending.OperationID, Digest: pending.PayloadSHA256, Action: "acknowledge", Kind: "manager",
+					HolderClaim: rig.destinationClaim, HolderClaimIssue: rig.destination}, kind+"-leaving-manager"), http.StatusAccepted)
+			rig.unchanged(t, before)
+			consented := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, preparation, kind+"-consented")
+			canonicalStatus(t, consented, http.StatusAccepted)
+			prepared := decodeBody[workgraph.WorkOperationReceipt](t, consented)
+			var receipt workgraph.WorkDispositionRecord
+			if err := json.Unmarshal(prepared.Receipt, &receipt); err != nil || prepared.Status != "pending" ||
+				!slices.Contains(prepared.Acknowledgements, leaving) || receipt.WorkID != rig.subject.workID() || receipt.Kind != kind {
+				t.Fatalf("a %s prepared through %s that every manager acknowledged is %+v (its receipt: %v), want pending with the prepared %s as its receipt",
+					kind, path, prepared, err, kind)
+			}
+			rig.unchanged(t, before)
 		})
 	}
 }

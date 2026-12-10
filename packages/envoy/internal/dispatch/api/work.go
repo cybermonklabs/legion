@@ -132,7 +132,7 @@ func canonicalRecordsAccess(ctx context.Context, q queryer, viewer model.Viewer,
 		}
 	}
 	for _, binding := range bindings {
-		if err := canonicalBindingAccess(ctx, q, viewer, binding); err != nil {
+		if _, err := canonicalBindingAccess(ctx, q, viewer, binding); err != nil {
 			return err
 		}
 	}
@@ -145,25 +145,34 @@ func canonicalRecordsAccess(ctx context.Context, q queryer, viewer model.Viewer,
 }
 
 // canonicalBindingAccess checks that viewer sees a binding's view issue, and its manager's claim
-// issue, definition document and containing workflow where it names them.
-func canonicalBindingAccess(ctx context.Context, q queryer, viewer model.Viewer, binding workgraph.WorkBindingRecord) error {
+// issue, definition document and containing workflow where it names them, in that order. It
+// answers the containing workflow it read, or nil for a binding that names none, so that a writer
+// takes the owner locks of what it checked without reading the workflow again.
+func canonicalBindingAccess(ctx context.Context, q queryer, viewer model.Viewer, binding workgraph.WorkBindingRecord) (*workgraph.WorkRecord, error) {
 	if err := canonicalIssueAccess(ctx, q, viewer, binding.ViewIssue); err != nil {
-		return err
+		return nil, err
 	}
 	if binding.ManagerClaimIssue != "" {
 		if err := canonicalIssueAccess(ctx, q, viewer, binding.ManagerClaimIssue); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if binding.DefinitionDocument != "" {
 		if _, err := canonicalDocumentAccess(ctx, q, viewer, binding.DefinitionDocument); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if binding.ContainingWorkflowID != nil {
-		return canonicalWorkAccess(ctx, q, viewer, *binding.ContainingWorkflowID)
+	if binding.ContainingWorkflowID == nil {
+		return nil, nil
 	}
-	return nil
+	containing, err := workgraph.ReadWork(ctx, q, *binding.ContainingWorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	if err := canonicalRecordAccess(ctx, q, viewer, containing); err != nil {
+		return nil, err
+	}
+	return &containing, nil
 }
 
 // canonicalSelectionAccess checks that viewer sees each source version a selection selected, its
@@ -652,8 +661,15 @@ func (s *server) canonicalResolution(ctx context.Context, r *http.Request, q que
 			// The write walks each named work's binding as its read does (canonicalBindingAccess),
 			// its containing workflow among the rest, so no write answers a binding that
 			// GET /api/v2/work-operations/{operation} then refuses to its caller.
-			if err := canonicalBindingAccess(ctx, q, viewer, *dependency.Binding); err != nil {
+			containing, err := canonicalBindingAccess(ctx, q, viewer, *dependency.Binding)
+			if err != nil {
 				return resolved, err
+			}
+			if containing != nil {
+				// The containing workflow's issue and document take their owner locks with the
+				// rest, so its visibility cannot change between this check and the write.
+				issues = append(issues, containing.OriginIssue)
+				documents = append(documents, containing.DefinitionDocument)
 			}
 			issues = append(issues, dependency.Binding.ViewIssue)
 			documents = append(documents, dependency.Binding.DefinitionDocument)

@@ -71,6 +71,15 @@ type WorkSelectionRecord struct {
 	UpdatedAt           time.Time                `json:"updated_at"`
 }
 
+// The members of a selection's stored JSON that hold the entries SelectionEntryFilter judges: the
+// agreed checks and the dispositions, each tagged so on SelectionInput and on WorkSelectionRecord.
+// The filter reads these members of the stored JSON by name, not through those types, so each must
+// equal its fields' JSON tag.
+const (
+	agreedVerificationMember = "agreed_verification"
+	dispositionsMember       = "dispositions"
+)
+
 type WorkDispositionRecord struct {
 	WorkID            string          `json:"work_id"`
 	SelectionIssue    string          `json:"selection_issue"`
