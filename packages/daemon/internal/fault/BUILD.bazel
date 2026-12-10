@@ -45,8 +45,13 @@ go_test(
         "provider_test.go",
         "rules_test.go",
     ],
+    # The boundary inventory lists and type-checks the daemon module in the checkout: the go
+    # command reads the workspace and module files (//:go_work) and the trees of the modules the
+    # daemon builds from.
     data = glob(["testdata/**"]) + [
+        "//:go_work",  # keep
         "//packages/daemon:tree",  # keep
+        "//packages/envoy:tree",  # keep
     ],
     embed = [":fault"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -61,6 +66,7 @@ go_test(
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtypes",
+        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
