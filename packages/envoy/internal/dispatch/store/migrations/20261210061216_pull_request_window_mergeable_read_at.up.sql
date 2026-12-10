@@ -1,0 +1,23 @@
+-- 20261210061216_pull_request_window_mergeable_read_at.up.sql — provenance for a mergeability read.
+--
+-- A head/base-branch pair alone is not safe across mixed binaries. An older writer does not
+-- clear the affirmative pair on UNKNOWN. Unrelated facts writes advance updated_at, so that
+-- row-wide time does not prove a mergeability read. Only writeWindowMergeableRead writes this
+-- nullable column, with the query's own database-clock start, in the pair's write statement.
+--
+-- A print process captures its start from the database clock once at boot. Its snapshot loader
+-- accepts MERGEABLE only when mergeable_read_at is at or after that start. No prior timestamp or
+-- absent timestamp establishes readiness. The window's conflict policy is unchanged.
+--
+-- With this barrier enabled, the existing reconcile reads at most 20 oldest stale current-head
+-- candidates before its other work in each pass or refresh. New reads stamp the candidates, so
+-- C stable candidates are reached within ceil(C/20) successful passes. A complete pass is due at
+-- boot and every five minutes, with a four-minute deadline. Refresh wakes can read them sooner.
+-- GitHub/database errors or an event fencing the read leave the head unknown, never fresh.
+--
+-- This is additive rather than a replacement identity for the earlier pair migration: accepting
+-- that migration's earlier text would not add this column to a database that already ran it.
+-- No default, backfill or constraint: the ALTER rewrites no rows and refuses no existing value.
+-- The runner bounds the table-lock wait; the lock lasts through commit. Old builds ignore this
+-- column, and rollback leaves it in place. Keep the separate off-first rollout order.
+alter table pull_request_window_facts add column mergeable_read_at timestamptz;

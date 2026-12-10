@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -623,17 +624,18 @@ func resolvedCandidatesQuery(renames refs.Renames) string {
 // runs for (WithMergeWindow), none by default, and approvalCheck the window's approval check
 // (WithApprovalCheck), none by default.
 type Attributor struct {
-	renames         refs.Renames
-	mergeWindow     []string
-	approvalCheck   mergewindow.ApprovalCheck
-	candidatesQuery string
-	batchQuery      string
-	resolvedQuery   string
-	linkedQuery     string
-	headQuery       string
-	windowQuery     string
-	headsRead       headsStatement
-	mergeInRead     headsStatement
+	renames            refs.Renames
+	mergeWindow        []string
+	approvalCheck      mergewindow.ApprovalCheck
+	mergeableReadSince time.Time
+	candidatesQuery    string
+	batchQuery         string
+	resolvedQuery      string
+	linkedQuery        string
+	headQuery          string
+	windowQuery        string
+	headsRead          headsStatement
+	mergeInRead        headsStatement
 }
 
 // NewAttributor is the Attributor of renames.
@@ -669,6 +671,13 @@ func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 // recordWindowChecks). It answers a.
 func (a *Attributor) WithApprovalCheck(check mergewindow.ApprovalCheck) *Attributor {
 	a.approvalCheck = check
+	return a
+}
+
+// WithMergeableReadSince makes evaluator snapshots require an affirmative mergeability read
+// begun at or after this process's database-clock start. Zero leaves ordinary readers unchanged.
+func (a *Attributor) WithMergeableReadSince(since time.Time) *Attributor {
+	a.mergeableReadSince = since
 	return a
 }
 

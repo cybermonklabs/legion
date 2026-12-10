@@ -132,8 +132,10 @@ type WindowReconcile struct {
 	// approvalCheck is the deployment's approval check (WithApprovalCheck), Name "" for none, and
 	// selection what the list and the direct read ask of each pull request: windowPullSelection,
 	// and GitHub's runs of that check where one is configured (windowApprovalCheckSelection).
-	approvalCheck mergewindow.ApprovalCheck
-	selection     string
+	approvalCheck      mergewindow.ApprovalCheck
+	selection          string
+	mergeableReadSince time.Time
+	mergeableMore      bool
 }
 
 // NewWindowReconcile builds the reconcile of repos. A nil logger is the default logger. Its
@@ -282,6 +284,12 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 		}
 		return due
 	}
+	next := func() time.Time {
+		if r.mergeableMore {
+			return retry()
+		}
+		return due
+	}
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Wake:    wake,
 		MinGap:  windowWakeGap,
@@ -300,7 +308,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 					if passFailed {
 						return retry()
 					}
-					return due
+					return next()
 				}
 				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, WindowReconcileInterval); err != nil || !served {
 					if err != nil && ctx.Err() == nil {
@@ -311,7 +319,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 				owed = time.Time{}
 			}
 			if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, time.Time{}, 0, refresh) {
-				return due
+				return next()
 			}
 			return retry()
 		},
@@ -368,6 +376,9 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	var errs []error
 	var cost windowPassCost
 	var stopped []string
+	if err := r.readStaleMergeability(ctx, &cost); err != nil {
+		errs = append(errs, err)
+	}
 	for i, full := range r.repos {
 		repo, err := settingRepo(full)
 		if err != nil {
@@ -573,6 +584,9 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	start := r.clock.Now()
 	var cost windowPassCost
 	var errs []error
+	if err := r.readStaleMergeability(ctx, &cost); err != nil {
+		errs = append(errs, err)
+	}
 	for _, full := range r.repos {
 		if err := r.repository(ctx, full, &cost); err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
@@ -1737,8 +1751,8 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		with stamp as materialized (select clock_timestamp() as written_at)
 		update pull_request_window_facts
 		set head_sha = $3, draft = $4, updated_at = stamp.written_at,
-			approval_history = case when $16::jsonb is not null then $16::jsonb else approval_history end,
-			approval_history_at = case when $16::jsonb is not null then stamp.written_at else approval_history_at end,
+			approval_history = case when $15::jsonb is not null then $15::jsonb else approval_history end,
+			approval_history_at = case when $15::jsonb is not null then stamp.written_at else approval_history_at end,
 			event_at = greatest(event_at, $5),
 			stack_head = case when $6 then stack_head else $3 end,
 			stack_base = case when $6 then stack_base else $7 end,
@@ -1747,26 +1761,25 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			queue_request = case when $13 then nextval('merge_window_queue_requests') else queue_request end,
 			cross_repository = coalesce($10, cross_repository),
 			closed_head = case when $14 then null else $3 end,
-			conflicting_head = case $15::text when 'CONFLICTING' then $3 when 'MERGEABLE' then null else conflicting_head end,
-			conflicting_base_ref = case $15::text when 'CONFLICTING' then $7 when 'MERGEABLE' then null else conflicting_base_ref end,
-			mergeable_head = case $15::text when 'MERGEABLE' then $3 else null end,
-			mergeable_base_ref = case $15::text when 'MERGEABLE' then $7 else null end,
-			approval_check_head = case when $17 then $3 else approval_check_head end,
-			approval_check_name = case when $17 then $18 else approval_check_name end,
-			approval_check_run_id = case when $17 then $19::bigint else approval_check_run_id end,
-			approval_check_app_id = case when $17 then $20::bigint else approval_check_app_id end,
-			approval_check_conclusion = case when $17 then $21::text else approval_check_conclusion end,
-			approval_check_completed_at = case when $17 then $22::timestamptz else approval_check_completed_at end,
-			approval_check_answered = case when $17 then greatest(approval_check_answered, (
+			approval_check_head = case when $16 then $3 else approval_check_head end,
+			approval_check_name = case when $16 then $17 else approval_check_name end,
+			approval_check_run_id = case when $16 then $18::bigint else approval_check_run_id end,
+			approval_check_app_id = case when $16 then $19::bigint else approval_check_app_id end,
+			approval_check_conclusion = case when $16 then $20::text else approval_check_conclusion end,
+			approval_check_completed_at = case when $16 then $21::timestamptz else approval_check_completed_at end,
+			approval_check_answered = case when $16 then greatest(approval_check_answered, (
 				select max((run->>'id')::bigint) from pull_request_window_checks c
 				cross join jsonb_array_elements(case jsonb_typeof(c.settlement->'check_runs') when 'array' then c.settlement->'check_runs' else '[]' end) run
-				where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.updated_at < $24 and run->>'name' = $18))
+				where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.updated_at < $23 and run->>'name' = $17))
 				else approval_check_answered end,
-			approval_check_asked_at = case when $23 and approval_check_asked_at < $24 then null else approval_check_asked_at end,
+			approval_check_asked_at = case when $22 and approval_check_asked_at < $23 then null else approval_check_asked_at end,
 			unread = `+unreadEdit("$11", "$12")+`
 		from stamp where repo = $1 and number = $2`,
-		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open, p.Mergeable, history,
+		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open, history,
 		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started); err != nil {
+		return false, err
+	}
+	if err := writeWindowMergeableRead(ctx, tx, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started); err != nil {
 		return false, err
 	}
 	// A refresh may have checked for queue work before it saw the new base.

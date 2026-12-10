@@ -2,8 +2,10 @@ package delivery
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -212,5 +214,66 @@ func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 				t.Fatalf("check lists = %+v, want %+v", got, row.want)
 			}
 		})
+	}
+}
+
+func TestStaleMergeabilityReadsAreBoundedAndOldestFirst(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	var oldRead time.Time
+	if err := r.pool.QueryRow(t.Context(), `select clock_timestamp() - interval '1 hour'`).Scan(&oldRead); err != nil {
+		t.Fatal(err)
+	}
+	for number := 1; number <= windowMergeableReads+1; number++ {
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", number, "main")
+		if _, err := r.pool.Exec(t.Context(), `
+			insert into pull_request_window_facts (repo, number, head_sha, mergeable_head, mergeable_base_ref, mergeable_read_at)
+			values ('acme/widgets', $1, $2, $2, 'main', $3)
+			on conflict (repo, number) do update set head_sha = excluded.head_sha,
+				mergeable_head = excluded.mergeable_head, mergeable_base_ref = excluded.mergeable_base_ref,
+				mergeable_read_at = excluded.mergeable_read_at`, number, fmt.Sprintf("head-%d", number), oldRead.Add(-time.Duration(number)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		pull := windowTestPull(number, "main")
+		pull["mergeable"] = "MERGEABLE"
+		fake.mu.Lock()
+		fake.direct[number] = pull
+		fake.mu.Unlock()
+	}
+	var started time.Time
+	if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&started); err != nil {
+		t.Fatal(err)
+	}
+	r.WithMergeableReadSince(started)
+	fake.mu.Lock()
+	fake.failListOf = "acme/widgets"
+	fake.mu.Unlock()
+	requireFresh := func(want int, deferredFresh bool) {
+		t.Helper()
+		var count int
+		var deferredRead time.Time
+		if err := r.pool.QueryRow(t.Context(), `
+			select count(*) filter (where mergeable_read_at >= $1),
+				max(mergeable_read_at) filter (where number = $2)
+			from pull_request_window_facts where repo = 'acme/widgets'`, started, 1).Scan(&count, &deferredRead); err != nil {
+			t.Fatal(err)
+		}
+		if count != want || !deferredRead.Before(started) != deferredFresh {
+			t.Fatalf("fresh candidates=%d, newest stale candidate read=%v (start %v); want %d, fresh=%t", count, deferredRead, started, want, deferredFresh)
+		}
+	}
+	requireFresh(0, false)
+	if err := r.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "Something went wrong") {
+		t.Fatalf("control: expected the normal open-list failure after the bounded batch, got %v", err)
+	}
+	requireFresh(windowMergeableReads, false)
+	if err := r.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "Something went wrong") {
+		t.Fatalf("control: expected the same open-list failure on the next pass, got %v", err)
+	}
+	requireFresh(windowMergeableReads+1, true)
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.directReads != 2 {
+		t.Fatalf("freshness queries=%d, want two bounded alias batches", fake.directReads)
 	}
 }

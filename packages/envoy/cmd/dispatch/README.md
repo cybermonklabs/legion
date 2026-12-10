@@ -859,6 +859,17 @@ The composition root supplies its Postgres `mergebotstore`, its read-only `merge
 The evaluator's `OnEvaluation` hook keeps the evaluated snapshot before check publication; `OnPass` supplies liveness on unchanged passes, and `WantsJudgement` limits optional recording metadata to enabled bot repositories.
 The bot's own loop performs the GitHub reads outside the evaluator's passes.
 Its candidate readiness requires an affirmative mergeability answer at the current pull-request head and base branch, not merely the window's queued readiness.
+When the merge window is configured, boot reads the database clock once before starting its loops.
+Failure to read that clock stops boot.
+The process's evaluator snapshot accepts an affirmative pair only if `mergeable_read_at` is at or after that process start.
+Only the new mergeability reader writes that column, with its query's own database-clock start in the same statement as the pair.
+An old pod's `UNKNOWN` write and unrelated writes that advance the row's `updated_at` cannot establish fresh evidence.
+Missing or older read times become unknown to the bot; the window's conflict policy does not acquire a new hold.
+Before unbounded list/review work, each reconcile pass or refresh reads at most 20 stale current-head candidates, oldest dedicated read time first.
+For C stable stale candidates, the bound is `ceil(C/20)` successful lease passes, at boot and every five minutes, each with a four-minute deadline.
+Pending batches use the existing two-second wake gap to finish sooner; no new worker or timer is added.
+This bound assumes GitHub/database availability and no event fencing the selected read; a failed or fenced read remains unknown.
+The off-first binary rollout and separate later print-mode activation remain required.
 `GET /api/v2/merge-bot/groups` reads the day's recorded groups, exposing an issue's rank only to a caller who can see its project.
 `GET /api/v2/merge-bot/shadow` reads the print-only comparison: actual required-workflow runs, their recorded membership and causes, recorded bot proposals, and the reasons the day cannot stand.
 Both routes and the bot's GitHub adapter are read-only with respect to GitHub.
