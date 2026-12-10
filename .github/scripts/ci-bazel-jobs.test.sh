@@ -1405,8 +1405,6 @@ def step_transitive_reads():
         "api-502.stderr",
         "check-run-patch.stderr",
         "check-run-post.stderr",
-        "label-post.stderr",
-        "label-delete.stderr",
         "graphql-not-found-remaining-zero.stderr",
         "run-list-runs-403.stderr",
         "run-list-runs-404.stderr",
