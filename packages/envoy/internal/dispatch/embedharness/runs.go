@@ -28,6 +28,11 @@ func LengthLabel(candidate string, specRunes int) string {
 // FloorLabel is the label of setup's list fused with the keyword-only answers at floor.
 func FloorLabel(setup string, floor Floor) string { return setup + ".floor-" + floor.String() }
 
+// DocumentsCommentsLabel is the label of setup's list of documents and comments alone: the
+// sample's items of those two kinds, ranked by cosine with setup's vectors, which the measure of
+// documents and comments scores beside the setup's own list.
+func DocumentsCommentsLabel(setup string) string { return setup + ".documents-comments" }
+
 // RunSpec is what every line of one saved run the harness writes shares: the run's label, the
 // version of the set it answers, how many results a query keeps, the commit and the settings its
 // header records, and when the run began and ended.

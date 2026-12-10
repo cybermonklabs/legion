@@ -114,6 +114,9 @@ type Ranking struct {
 
 	mu   sync.Mutex
 	tops [][len(Kinds)]top
+	// seen is the items one compaction has kept, which every compaction clears and fills again
+	// under mu, so that none allocates a set of its own.
+	seen map[Item]struct{}
 }
 
 // rankingDepth is how many rows of one kind a Ranking keeps for a query: the depth search reads a
@@ -133,6 +136,7 @@ func NewRanking(queries []RankedQuery) (*Ranking, error) {
 		queries:  make([][]float64, len(queries)),
 		projects: make([]string, len(queries)),
 		tops:     make([][len(Kinds)]top, len(queries)),
+		seen:     make(map[Item]struct{}, 2*rankingDepth),
 	}
 	for index, query := range queries {
 		if index == 0 {
@@ -163,7 +167,8 @@ func kindIndex(kind string) (int, bool) {
 // issue and one a window for every other kind, and blocks the first block each passage covers,
 // in the same order. For each query, the item's row is at the similarity of its nearest passage.
 // A query narrowed to a project takes only the items of that project. An item with no vector is
-// in no list.
+// in no list. An item added again, as a read of a vector set's rows hands its windows one at a
+// time, is still one row, at its nearest passage over every call.
 func (r *Ranking) Add(item RankedItem, vectors [][]float32, blocks []string) error {
 	kind, known := kindIndex(item.Kind)
 	if !known {
@@ -217,16 +222,25 @@ func (r *Ranking) Add(item RankedItem, vectors [][]float32, blocks []string) err
 		}
 		kept.rows = append(kept.rows, Row{Item: item.Item, Similarity: best.similarity, Owner: item.Owner, BlockID: blocks[best.passage]})
 		if len(kept.rows) >= 2*rankingDepth {
-			kept.compact()
+			kept.compact(r.seen)
 		}
 	}
 	return nil
 }
 
-// compact cuts the kept rows to the rankingDepth nearest, and notes the similarity of the last of
-// them, below which no later row can be among the nearest.
-func (t *top) compact() {
+// compact cuts the kept rows to the rankingDepth nearest items, each at its nearest row, and notes
+// the similarity of the last of them, below which no later row can be among the nearest. seen is
+// a set of items to work in, which it clears first.
+func (t *top) compact(seen map[Item]struct{}) {
 	slices.SortFunc(t.rows, compareRows)
+	clear(seen)
+	t.rows = slices.DeleteFunc(t.rows, func(row Row) bool {
+		if _, nearer := seen[row.Item]; nearer {
+			return true
+		}
+		seen[row.Item] = struct{}{}
+		return false
+	})
 	if len(t.rows) > rankingDepth {
 		t.rows = t.rows[:rankingDepth]
 		t.cut = t.rows[rankingDepth-1].Similarity
@@ -241,7 +255,7 @@ func (r *Ranking) Rows(query int) []Row {
 	var rows []Row
 	for kind := range r.tops[query] {
 		kept := &r.tops[query][kind]
-		kept.compact()
+		kept.compact(r.seen)
 		rows = append(rows, kept.rows...)
 	}
 	SortRows(rows)

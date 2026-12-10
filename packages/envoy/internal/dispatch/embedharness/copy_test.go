@@ -275,24 +275,111 @@ func copyCurrentSet(ctx context.Context, database *store.Store) (vectorsets.Set,
 	return vectorsets.Set{Store: vectorsets.EmbeddingsStore, Identity: identity, TextVersion: itemblocks.TextOne, Dimension: embed.DefaultDimension}, true, nil
 }
 
-// randomItems is a random sample of at most size items of the corpus: of every issue, document,
-// comment, ask and message on an issue that stands, those whose md5 of the seed, the kind and the
-// id sort first. The same seed on the same copy gives the same sample, and each item is as likely
-// as any other, whatever its kind and however many windows it is embedded in. It reads the items
-// themselves and no vector set, so the sample is the same whichever set search reads.
+// corpusItems is every item of the corpus that stands, as SQL: every issue, document and ask, every
+// comment not deleted, and every message on an issue and not deleted, each with its kind, its id
+// as a search answer gives it, and the project search's arms narrow it to, as itemFacts reads it.
+// The random sample is drawn from it (randomItems) and the nearest items are read from it
+// (nearestItems), so both parts of the sample are of one corpus.
+const corpusItems = `
+	select 'issue' as kind, i.key as id, i.project_key as project from issues i
+	union all
+	select 'document', a.id::text, a.project_key from artifacts a where a.kind = 'doc'
+	union all
+	select 'comment', c.id::text, coalesce(i.project_key, d.project_key, '')
+	from comments c
+	left join issues i on i.key = c.issue_key
+	left join artifacts d on d.id = c.artifact_id
+	where c.deleted_at is null
+	union all
+	select 'ask', k.id::text, coalesce(i.project_key, d.project_key, '')
+	from asks k
+	left join issues i on i.key = k.issue_key
+	left join artifacts d on d.id = coalesce(k.artifact_id, k.block_artifact_id)
+	union all
+	select 'message', m.id::text, i.project_key
+	from messages m join issues i on i.key = m.issue_key
+	where m.deleted_at is null`
+
+// setRowItemKind and setRowItemID are the item a row e of a vector set is of, as SQL: its kind,
+// and its id, which is the row's own for an issue and, for every other kind, the owner key its
+// windows are written under (windowOwner) up to the '#' before the first block a window covers,
+// past the prefix the owner key gives the kind. A row of no kind of item has no kind.
+var setRowItemKind, setRowItemID = func() (kind, id string) {
+	kinds, starts := make([]string, len(Kinds)), make([]string, len(Kinds))
+	for index, itemKind := range Kinds {
+		rowKind, prefix, windowed := windowOwner(Item{Kind: itemKind})
+		if !windowed {
+			rowKind = itemKind
+		}
+		kinds[index] = "when " + store.QuoteLiteral(rowKind) + " then " + store.QuoteLiteral(itemKind)
+		starts[index] = "when " + store.QuoteLiteral(rowKind) + " then " + strconv.Itoa(len(prefix)+1)
+	}
+	return "case e.kind " + strings.Join(kinds, " ") + " end",
+		"substr(split_part(e.id, '#', 1), case e.kind " + strings.Join(starts, " ") + " end)"
+}()
+
+// nearestItems is each of queries' count nearest items of the corpus (corpusItems) by set's own
+// vectors, nearest first, of every kind: one row an item, at the cosine similarity of its row
+// nearest the query, a query narrowed to a project taking only that project's items. The queries'
+// vectors are by set's embedder, and set names that embedder's identity, as copyCurrentSet's set
+// does for the embeddings store's too. It also answers how many of the set's rows it read.
+//
+// It reads every row of the set once, however many queries there are, as one stream it ranks
+// row by row (Ranking.Add), so it holds one vector at a time beside each query's kept rows and
+// never the set's vectors. Search's own statements would scan the set once for each query, since
+// documents and comments have no vector index of their own, and would rank no document or comment
+// at all while main's meaning statement holds no arm for them. The list is exact: a Ranking keeps
+// each kind's rankingDepth nearest items, and the count nearest across kinds are among them while
+// count is at most rankingDepth, which it refuses past.
+func nearestItems(ctx context.Context, database *store.Store, set vectorsets.Set, queries []RankedQuery, count int) (nearest [][]Item, read int, err error) {
+	if count > rankingDepth {
+		return nil, 0, fmt.Errorf("the %d nearest items of a query: a ranking keeps each kind's %d nearest, so it ranks no more than %d exactly", count, rankingDepth, rankingDepth)
+	}
+	if set.Identity == "" {
+		return nil, 0, fmt.Errorf("%s names no identity, by which its rows are read (copyCurrentSet names embedder_active's)", set)
+	}
+	ranking, err := NewRanking(queries)
+	if err != nil {
+		return nil, 0, err
+	}
+	table, match, at := "embeddings", "e.model = $1", any(set.Identity)
+	if set.Store == vectorsets.SetRowsStore {
+		table, match, at = "embedding_set_rows", "e.set_id = $1 and e.embedded_hash is not null", any(set.ID)
+	}
+	found, err := database.Pool.Query(ctx, `
+		select c.kind, c.id, c.project, e.embedding::real[]
+		from `+table+` e
+		join (`+corpusItems+`) c on c.kind = `+setRowItemKind+` and c.id = `+setRowItemID+`
+		where e.embedding is not null and `+match, at)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read the vectors of %s: %w", set, err)
+	}
+	var item RankedItem
+	vectors, blocks := make([][]float32, 1), []string{""}
+	if _, err := pgx.ForEachRow(found, []any{&item.Kind, &item.ID, &item.Project, &vectors[0]}, func() error {
+		read++
+		return ranking.Add(item, vectors, blocks)
+	}); err != nil {
+		return nil, read, fmt.Errorf("read the vectors of %s: %w", set, err)
+	}
+	nearest = make([][]Item, len(queries))
+	for index := range queries {
+		rows := ranking.Rows(index)
+		for _, row := range rows[:min(len(rows), count)] {
+			nearest[index] = append(nearest[index], row.Item)
+		}
+	}
+	return nearest, read, nil
+}
+
+// randomItems is a random sample of at most size items of the corpus (corpusItems): those whose
+// md5 of the seed, the kind and the id sort first. The same seed on the same copy gives the same
+// sample, and each item is as likely as any other, whatever its kind and however many windows it
+// is embedded in. It reads the items themselves and no vector set, so the sample is the same
+// whichever set search reads.
 func randomItems(ctx context.Context, database *store.Store, seed string, size int) ([]Item, error) {
 	found, err := database.Pool.Query(ctx, `
-		select kind, id from (
-			select 'issue' as kind, i.key as id from issues i
-			union all
-			select 'document', a.id::text from artifacts a where a.kind = 'doc'
-			union all
-			select 'comment', c.id::text from comments c where c.deleted_at is null
-			union all
-			select 'ask', k.id::text from asks k
-			union all
-			select 'message', m.id::text from messages m where m.issue_key is not null and m.deleted_at is null
-		) items
+		select kind, id from (`+corpusItems+`) items
 		order by md5($1 || ':' || kind || ':' || id), kind, id
 		limit $2`, seed, size)
 	if err != nil {

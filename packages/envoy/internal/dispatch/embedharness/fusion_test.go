@@ -2,8 +2,11 @@ package embedharness
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -288,6 +293,89 @@ func storeDigest(t *testing.T, database *store.Store) string {
 	return digest
 }
 
+// exactRanking is, for each of queries, every item of kinds by set's own vectors, nearest first:
+// every row of the set at its cosine similarity as pgvector computes it, an item at its nearest
+// row, of the items randomItems draws from, and a query narrowed to a project held to that
+// project's items as itemFacts reads them. vectors are the queries' vectors by set's embedder,
+// and set names its identity. It reads the set row by row for each query, as no reader of the
+// harness does.
+func exactRanking(t *testing.T, ctx context.Context, database *store.Store, set vectorsets.Set, queries []Query, vectors [][]float32, kinds []string) [][]Row {
+	t.Helper()
+	corpus, err := randomItems(ctx, database, defaultSeed, math.MaxInt32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := itemFacts(ctx, database, corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, match, at := "embeddings", "e.model = $2", any(set.Identity)
+	if set.Store == vectorsets.SetRowsStore {
+		table, match, at = "embedding_set_rows", "e.set_id = $2 and e.embedded_hash is not null", any(set.ID)
+	}
+	itemKinds := map[string]string{"issue": KindIssue, "document_block": KindDocument, "comment_block": KindComment, "ask_part": KindAsk, "message_block": KindMessage}
+	ranked := make([][]Row, len(queries))
+	for index, query := range queries {
+		found, err := database.Pool.Query(ctx, `
+			select e.kind, split_part(e.id, '#', 1), 1 - (`+vectorsets.OrderExpression(set, "e.embedding", "$1::vector")+`)
+			from `+table+` e where e.embedding is not null and `+match, embed.Literal(vectors[index]), at)
+		if err != nil {
+			t.Fatalf("query %s: read the set's rows: %v", query.ID, err)
+		}
+		best := map[Item]float64{}
+		var rowKind, owner string
+		var similarity float64
+		if _, err := pgx.ForEachRow(found, []any{&rowKind, &owner, &similarity}, func() error {
+			item := Item{Kind: itemKinds[rowKind], ID: owner[strings.LastIndex(owner, "/")+1:]}
+			fact, stands := facts[item]
+			if !stands || !slices.Contains(kinds, item.Kind) || (query.Project != "" && fact.Project != query.Project) {
+				return nil
+			}
+			if nearer, seen := best[item]; !seen || similarity > nearer {
+				best[item] = similarity
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("query %s: read the set's rows: %v", query.ID, err)
+		}
+		for item, similarity := range best {
+			ranked[index] = append(ranked[index], Row{Item: item, Similarity: similarity})
+		}
+		slices.SortFunc(ranked[index], func(a, b Row) int {
+			return cmp.Or(cmp.Compare(b.Similarity, a.Similarity), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Kind, b.Kind))
+		})
+	}
+	return ranked
+}
+
+// rankingTie is how far apart two cosine similarities may be and still be one: pgvector and the
+// harness compute a similarity each in their own float arithmetic, so two items whose similarity
+// is the same may come in either order.
+const rankingTie = 1e-5
+
+// topOf reports whether got is the count nearest items of exact, a full ranking (exactRanking):
+// as many items, each once, each at its place's similarity, so that only items of one similarity
+// may stand in each other's places.
+func topOf(got []Item, exact []Row, count int) bool {
+	want := exact[:min(len(exact), count)]
+	if len(got) != len(want) {
+		return false
+	}
+	similarity := make(map[Item]float64, len(exact))
+	for _, row := range exact {
+		similarity[row.Item] = row.Similarity
+	}
+	seen := make(map[Item]bool, len(got))
+	for index, item := range got {
+		at, ranked := similarity[item]
+		if !ranked || seen[item] || math.Abs(at-want[index].Similarity) > rankingTie {
+			return false
+		}
+		seen[item] = true
+	}
+	return true
+}
+
 // The queries of the test, each a query of the tuning half but the last:
 //
 //   - words: words that several items hold, so both lists answer and some rows are in both;
@@ -325,9 +413,13 @@ func worldQueries() []Query {
 // the floor 0.25 must be the head's full answers. So must the keyword-only answers fused with the
 // meaning list read through the meaning-only rendering of the head's arms, the reading the two
 // controls on a copy make (fusedThroughTheArms); and the harness's top 10 must hold the whole of
-// that rendering's (sampleShare), since here the sample is every item of the corpus that the
-// head's meaning list can hold: the items of each kind whose meaning arm main's statement of the
-// present holds (meaningListKinds), which the harness's list ranks as the head's does.
+// that rendering's (sampleShare), since here the sample is the corpus.
+//
+// The sample holds every kind, and the setup's two lists rank it: its meaning run holds only the
+// kinds main's meaning statement holds an arm for (meaningListKinds), and its run of documents
+// and comments is the exact cosine ranking of those two kinds over the world's set, whose vectors
+// are the setup's own. The nearest part of a sample (nearestItems) must be the exact cosine
+// ranking over the set of every kind, for the query narrowed to a project too.
 //
 // It runs in two worlds. In the first the server's set is the embeddings store's, at main's text,
 // so the statement read is main's own and the harness's setup is the candidate at text version 1,
@@ -442,12 +534,12 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 			}
 
 			setup := row.setup(specRunes)
-			wantRuns := 1 + len(FittedFloors()) + 1
+			wantRuns := 2 + len(FittedFloors()) + 1
 			if row.steps == StepsAll {
 				wantRuns *= 3
 			}
 			if len(runs) != wantRuns {
-				t.Errorf("the harness wrote %d saved runs, want %d: each setup's meaning list and its fused list at each fitted floor and the control floor", len(runs), wantRuns)
+				t.Errorf("the harness wrote %d saved runs, want %d: each setup's meaning list, its list of documents and comments, and its meaning list fused at each fitted floor and the control floor", len(runs), wantRuns)
 			}
 			floor, err := FloorOf(vectorsets.DefaultFloor)
 			if err != nil {
@@ -460,6 +552,10 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 			meaningRun, err := ReadSavedRun(runs[setup])
 			if err != nil {
 				t.Fatalf("the harness's meaning run of %s: %v", setup, err)
+			}
+			documentsComments, err := ReadSavedRun(runs[DocumentsCommentsLabel(setup)])
+			if err != nil {
+				t.Fatalf("the harness's run of %s's documents and comments: %v", setup, err)
 			}
 			if len(fusedRun.Lines) != len(queries) || len(meaningRun.Lines) != len(queries) {
 				t.Fatalf("the harness's runs answer %d and %d queries, want the tuning half's %d", len(fusedRun.Lines), len(meaningRun.Lines), len(queries))
@@ -497,7 +593,56 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 				}
 			}
 			if mean, counted := sampleShare(queries, head, meaningRun); counted == 0 || mean != 1 {
-				t.Errorf("the harness's top %d holds a mean share of %v of the head's meaning top %d over %d queries; want all of it, since the sample is every item of the corpus the head's meaning list can hold", controlTop, mean, controlTop, counted)
+				t.Errorf("the harness's top %d holds a mean share of %v of the head's meaning top %d over %d queries; want all of it, since the sample is the whole corpus", controlTop, mean, controlTop, counted)
+			}
+
+			// The set's rows name the identity of the embedder that wrote them, which the server's
+			// state leaves out of the embeddings store's set and copyCurrentSet reads from
+			// embedder_active: it is the world's embedder's, in both worlds.
+			vectorSet := read
+			vectorSet.Identity = identity
+			listed, held := meaningListKinds(t), map[string]bool{}
+			exact := exactRanking(t, ctx, w.rig.database, vectorSet, queries, vectors, documentCommentKinds)
+			for index, query := range queries {
+				line, _ := meaningRun.Line(query.ID)
+				for _, result := range line.Results {
+					held[result.Kind] = true
+					if !slices.Contains(listed, result.Kind) {
+						t.Errorf("query %s: the harness's meaning run of %s holds the %s %s, and main's meaning statement holds arms for %v alone", query.ID, setup, result.Kind, result.ID, listed)
+					}
+				}
+				line, _ = documentsComments.Line(query.ID)
+				for _, result := range line.Results {
+					held[result.Kind] = true
+				}
+				if !topOf(items(line.Results), exact[index], defaultLimit) {
+					t.Errorf("query %s: the harness's run of %s's documents and comments is\n%s\nand the exact cosine ranking of the set's documents and comments is %v", query.ID, setup, describe(line.Results), exact[index])
+				}
+			}
+			if len(held) != len(Kinds) {
+				t.Errorf("the harness's meaning run and its run of documents and comments of %s hold the kinds %v together, want every kind %v: the sample is the whole corpus", setup, slices.Sorted(maps.Keys(held)), Kinds)
+			}
+
+			ranked := make([]RankedQuery, len(queries))
+			for index, query := range queries {
+				ranked[index] = RankedQuery{Vector: vectors[index], Project: query.Project}
+			}
+			nearest, _, err := nearestItems(ctx, w.rig.database, vectorSet, ranked, nearestPerQuery)
+			if err != nil {
+				t.Fatal(err)
+			}
+			every, ranks := exactRanking(t, ctx, w.rig.database, vectorSet, queries, vectors, Kinds[:]), map[string]bool{}
+			for index, query := range queries {
+				if !topOf(nearest[index], every[index], nearestPerQuery) {
+					t.Errorf("query %s: its %d nearest items by the set's vectors read as\n%v\nand the exact cosine ranking of the set is\n%v", query.ID, nearestPerQuery, nearest[index], every[index])
+				}
+				for _, row := range every[index] {
+					ranks[row.Kind] = true
+				}
+			}
+			if len(ranks) != len(Kinds) || len(every[by["project"]]) == 0 {
+				t.Errorf("the exact cosine rankings of the set hold the kinds %v, and %d items for the query narrowed to OTHR; want every kind %v and some: the world no longer stages what the nearest items are held to",
+					slices.Sorted(maps.Keys(ranks)), len(every[by["project"]]), Kinds)
 			}
 			if t.Failed() {
 				t.Logf("the world's set is %s; the harness's setup is %s; its runs are in %s", read, setup, strings.TrimSuffix(runs[setup], setup+".jsonl.gz"))

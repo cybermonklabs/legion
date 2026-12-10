@@ -81,8 +81,9 @@ func TestEmbedTextsKeepsToTheClientsLimitsAndTriesAThrottledCallAgain(t *testing
 }
 
 // TestTheRankingKeepsOneRowAnItemInTheProjectsItsQueryNames holds a Ranking to the two rules of a
-// meaning list: an item is one row, at its nearest passage, with that passage's block; and a
-// query narrowed to a project ranks that project's items alone.
+// meaning list: an item is one row, at its nearest passage, with that passage's block, also where
+// its passages come in several calls, as a read of a vector set hands them; and a query narrowed
+// to a project ranks that project's items alone.
 func TestTheRankingKeepsOneRowAnItemInTheProjectsItsQueryNames(t *testing.T) {
 	t.Parallel()
 	ranking, err := NewRanking([]RankedQuery{{Vector: []float32{1, 0}}, {Vector: []float32{2, 0}, Project: "BETA"}})
@@ -104,6 +105,19 @@ func TestTheRankingKeepsOneRowAnItemInTheProjectsItsQueryNames(t *testing.T) {
 	}
 	if narrowed := ranking.Rows(1); len(narrowed) != 1 || narrowed[0].Item != issue.Item {
 		t.Errorf("the query narrowed to BETA ranks %+v, want BETA's issue alone", narrowed)
+	}
+	// The document again, one passage a call: a farther passage leaves its row where it was, and a
+	// nearer one moves it, and the document stays one row.
+	for _, passage := range []struct {
+		vector []float32
+		block  string
+	}{{[]float32{0, 1}, "b4"}, {[]float32{3, 1}, "b5"}, {[]float32{1, 1}, "b6"}} {
+		if err := ranking.Add(document, [][]float32{passage.vector}, []string{passage.block}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if again := ranking.Rows(0); len(again) != 2 || again[0].Item != document.Item || again[0].BlockID != "b5" || again[0].Similarity < 0.948 || again[0].Similarity > 0.949 || again[1].Item != issue.Item {
+		t.Errorf("the query of every project ranks %+v after the document's passages came one a call, want the document once, at 0.949 by its passage b5, then the issue", again)
 	}
 	if err := ranking.Add(issue, [][]float32{{1, 2, 3}}, []string{""}); err == nil {
 		t.Error("a vector of another size than the queries' was ranked")

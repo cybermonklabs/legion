@@ -1854,7 +1854,7 @@ Each mode but `unpack` and `dump-set` runs one test of `internal/dispatch/embedh
 
 | Mode | Test | What it does |
 | --- | --- | --- |
-| `compare` | `TestEmbeddingHarness` | Embeds the sample and the tuning half's queries through each candidate, and writes each setup's ranked meaning list as a saved run of `score_set.py`. With `--keywords` it also writes each list fused with `main`'s keyword-only answers at each floor. |
+| `compare` | `TestEmbeddingHarness` | Embeds the sample and the tuning half's queries through each candidate, and writes each setup's ranked meaning list and its ranked list of documents and comments as saved runs of `score_set.py`. With `--keywords` it also writes each meaning list fused with `main`'s keyword-only answers at each floor. |
 | `fusion-control` | `TestHarnessFusionMatchesMainsFullSearch` | Fuses `main`'s keyword-only answers with `main`'s meaning list of the copy's current vectors at the floor 0.25. It fails for each query whose top 10 is not `main`'s full-search top 10, and leaves out a query that either run answered degraded. |
 | `sample-control` | `TestHarnessSampleControl` | In the gate run's Job, gives the mean share of the head's meaning-only top 10 that the harness's top 10 holds. It fails below 0.8. |
 | `fit-floor` | `TestFloorFit` | Chooses the floor from a table of measured floors. It reads no database. |
@@ -1882,7 +1882,7 @@ The database is the one `DISPATCH_BENCH_DATABASE_URL` names, which the copy Job 
 | `--out DIR` | Where the run's files go. In the copy Job it is `{out}`. Each run makes its own directory under it, `embed-harness.<random>`. `fusion-control` needs none: it then uses a temporary directory and removes it. |
 | `--candidate SPEC` | One candidate. Give it once for each candidate. |
 | `--spec-runes LIST` | The candidate lengths of an issue's spec in its version-2 text (RC2), in runes, comma-separated. The default is the one length the head's migration cuts that text at (`embedding_issue_spec_runes()`). |
-| `--sample N` | The size S of the random sample, in items, drawn before the sample keeps the kinds that search ranks by meaning (step 1), so the sample keeps fewer random items than S; its test log gives how many. The default is 50,000. |
+| `--sample N` | The size S of the random sample, in items. The default is 50,000. |
 | `--seed TEXT` | The seed of the random sample. The default is `1`. |
 | `--limit N` | How many results a saved run keeps for a query. The default is 50, the limit of `score_set.py run`. |
 | `--keywords RUN` | `main`'s keyword-only saved run. In the copy Job it is `{out}/../build-<n>/keywords_only.jsonl.gz`, where `main` is the Job's build number `<n>`, counted from 1. |
@@ -1915,19 +1915,23 @@ A model that Dispatch has no client for gets a measurement client in that packag
 
 ### What compare does
 
-1. It builds the sample: the items in the pools of the tuning half's queries, each such query's 50 nearest items by the copy's current vectors, and S random items.
-   The nearest items are read through `main`'s meaning statement with no floor, with the query embedded by the candidate marked `current`.
-   The random items are drawn by the seed from every issue, document, comment, ask and message on an issue, each as likely as any other.
-   It keeps the items of the kinds whose meaning arm `main`'s meaning statement of the present holds, read from that statement's golden (`internal/dispatch/api/testdata/main_meaning_statements`), and counts the others in its log.
-   Until comments and documents have vector indexes of their own, that statement has no comment or document arm, so the sample holds issues, asks and messages, and search of the present finds comments and documents by their words alone (`packages/envoy/cmd/dispatch/README.md`, "Meaning search of the present reads no comment or document window").
+1. It builds the sample, of every kind of item: the items in the pools of the tuning half's queries, each such query's 50 nearest items by the copy's current vectors, and S random items.
+   The nearest items are read by cosine similarity over the vectors of the copy's current set, with the query embedded by the candidate marked `current`: the `embeddings` table for the embeddings store, or the set's rows of `embedding_set_rows` for a set of the new store.
+   It reads every row of that set once, in one stream for all the queries, and keeps each query's nearest items as the rows come, so the list is exact, reads no vector index, and holds one vector at a time.
+   It reads no item through `main`'s meaning statement, which ranks no comment or document while those have no vector index of their own (`packages/envoy/cmd/dispatch/README.md`, "Meaning search of the present reads no comment or document window").
+   A query narrowed to a project takes that project's items alone.
+   The nearest and the random items are of every issue, document, comment, ask and message on an issue, and the random items are drawn by the seed, each as likely as any other.
 2. It reads each sample item's text with the head's own code.
-   For each windowed item the sample keeps (a document, a comment, an ask or a message, of the kinds step 1 keeps) it registers two vector sets under the identity `embed-harness:texts`, one at each text version, marks the sample's owners as owed their windows, and runs the block-index tick until no mark is left.
+   For a document, a comment, an ask or a message it registers two vector sets under the identity `embed-harness:texts`, one at each text version, marks the sample's owners as owed their windows, and runs the block-index tick until no mark is left.
    It then reads the windows' text from those two sets and records both sets dropped.
    No embedder has that identity, so those sets get no vector, and the `embeddings` table is not written.
    For an issue it calls `issue_embedding_text` for version 1 and `embedding_issue_text_at` for version 2 at each length of `--spec-runes`.
 3. It embeds the queries and the sample's texts through each candidate's client.
 4. For each query it ranks the items by cosine similarity, one row an item at its nearest passage, and keeps each kind's 100 nearest, as search does.
-5. It writes one saved run for each setup, and its test log gives the sample's counts.
+   A setup's meaning list holds the kinds whose meaning arm `main`'s meaning statement of the present holds, read from that statement's golden (`internal/dispatch/api/testdata/main_meaning_statements`): issues, asks and messages, until comments and documents have vector indexes of their own.
+   Its list of documents and comments ranks those two kinds of the same sample alone.
+5. It writes the two lists of each setup as saved runs.
+   Its test log gives the rows of the current set it read for the nearest items, the sample's items of each part by kind, and the passages at each text version.
 
 The saved runs of a candidate named `embed-v5` are:
 
@@ -1936,7 +1940,8 @@ The saved runs of a candidate named `embed-v5` are:
 | `embed-v5.text-1` | Text version 1 for every passage and issue. Written with `steps=all`. |
 | `embed-v5.text-2-issue-1` | The passages' version-2 context with each issue's version-1 text. Written with `steps=all`. |
 | `embed-v5.text-2-issue-<L>` | Text version 2 with each issue's spec cut at `<L>` runes. One for each length of `--spec-runes`. |
-| `<setup>.floor-<F>` | That setup's list fused with the keyword-only answers at the floor `<F>`. Written with `--keywords`. |
+| `<setup>.floor-<F>` | That setup's meaning list fused with the keyword-only answers at the floor `<F>`. Written with `--keywords`. |
+| `<setup>.documents-comments` | That setup's documents and comments alone, ranked by cosine similarity ([The measure of documents and comments](#the-measure-of-documents-and-comments)). Written for each setup, with or without `--keywords`. |
 
 To compare the candidates of RC3 on a copy, add an entry like this one to the head build's `scripts` list:
 
@@ -1978,7 +1983,7 @@ At 1.01 no meaning row passes, so the test fails when a fused answer is not the 
 For a floor-fit run:
 
 - Measure the chosen setup alone: give the chosen candidate `steps=new` and the one chosen length in `--spec-runes`, and give the candidate marked `current` `steps=none` when it is another one.
-  Every other setup would add its own 93 saved runs to the Job's log and to the run record.
+  Every other setup would add its own 94 saved runs to the Job's log and to the run record.
 - Pass a `--limit` below the default 50. `score_set.py` first removes the items its scoring excludes and then scores the first 10 results that are left.
   So `--limit 10` is enough when the scoring removes no item, and otherwise the limit is 10 plus the most results it removes from one query.
 
@@ -2001,6 +2006,24 @@ RC8 holds at a floor when neither of its counts is below the current set's.
 The fitted floor is the one with the highest nDCG@10 among the floors where RC8 holds.
 Among floors that tie, it is the one with the highest open-pair count, and then the lowest floor.
 The test prints the fitted floor and each floor of a higher nDCG@10, which RC8 does not hold at.
+
+### The measure of documents and comments
+
+Each `<setup>.documents-comments` run ranks the sample's documents and comments by that setup's vectors, beside the setup's meaning list, which holds neither while `main`'s meaning statement has no arm for them.
+Score each such run with `score_set.py score` and take the agent part's nDCG@10 on the tuning half, for each setup and each step.
+This measure changes no choice of a model, a text or a floor, it is no check, and the sample control does not read it.
+
+Compare the setup that scores best on it with the chosen setup with `score --compare A B`, which prints B minus A for each part and half with its 95% bootstrap interval.
+Give the chosen setup's run as A and the best setup's as B, so that a difference above 0 is the best setup's lead; here the chosen setup is `embed-v5.text-2-issue-30000`:
+
+```bash
+python3 scripts/search-measure/score_set.py score --model-under-test none \
+  --run embed-v4.text-2-issue-30000.documents-comments="$TMPDIR/harness-runs/embed-v4.text-2-issue-30000.documents-comments.jsonl.gz" \
+  --run embed-v5.text-2-issue-30000.documents-comments="$TMPDIR/harness-runs/embed-v5.text-2-issue-30000.documents-comments.jsonl.gz" \
+  --compare embed-v5.text-2-issue-30000.documents-comments embed-v4.text-2-issue-30000.documents-comments
+```
+
+When the best setup beats the chosen setup and the agent part's interval on the tuning half excludes 0, send the issue's architect both setups' numbers before the gate run, and start the gate run only after the answer.
 
 ### The two controls on a copy
 

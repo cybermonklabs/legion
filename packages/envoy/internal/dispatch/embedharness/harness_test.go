@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -160,9 +161,8 @@ func compareItems(a, b Item) int {
 	return cmp.Or(cmp.Compare(slices.Index(Kinds[:], a.Kind), slices.Index(Kinds[:], b.Kind)), cmp.Compare(a.ID, b.ID))
 }
 
-// harnessSample is the sample of one run: its items of the kinds the head's meaning list ranks
-// (meaningListKinds) with what a meaning list says of each, in kind and id order, and the
-// passages of each windowed item at each text version.
+// harnessSample is the sample of one run: its items with what a meaning list says of each, in
+// kind and id order, and the passages of each windowed item at each text version.
 type harnessSample struct {
 	items    []RankedItem
 	one, two windowTexts
@@ -179,8 +179,8 @@ func (s harnessSample) issueKeys() []string {
 	return keys
 }
 
-// windowed is the sample's windowed items (its documents, comments, asks and messages) with their
-// passages of texts, one text version's; an item with no window at that version is left out.
+// windowed is the sample's documents, comments, asks and messages with their passages of texts,
+// one text version's; an item with no window at that version is left out.
 func (s harnessSample) windowed(texts windowTexts) []SampleItem {
 	var items []SampleItem
 	for _, item := range s.items {
@@ -206,41 +206,59 @@ func (s harnessSample) issues(passages map[string][]Passage) []SampleItem {
 	return items
 }
 
-// buildSample builds the sample of a run, as RC3 of dispatch://INFRA-5538 says: the pooled items
-// of the tuning half's queries; each such query's nearestPerQuery nearest items by the copy's
-// current vectors, read through main's own meaning arms with no floor (meaningOnlyStatement over
-// copyCurrentSet), the query embedded by current, the candidate whose client is production's
-// model; and a random sample of cfg.sampleSize items of the corpus (randomItems). Of those it
-// keeps the items of each kind the head's meaning list of the present ranks, the kinds whose arm
-// main's meaning statement holds (meaningListKinds): an item of another kind is in no meaning
-// list of the head's, as search of the present finds documents and comments by their words alone
-// while they have no vector index of their own (api's searchMeaningUnindexedKinds), so no setup
-// ranks it either. It then reads each kept windowed item's passages at both text versions
-// (windowPassages), and logs the counts the pull request states.
+// The parts of a run's sample, in the order buildSample takes them: an item that two parts hold is
+// counted in the first.
+const (
+	partPooled = iota
+	partNearest
+	partRandom
+	sampleParts
+)
+
+// kindCounts is counts, how many items of each kind in Kinds' order, as a log line gives it.
+func kindCounts(counts [len(Kinds)]int) string {
+	total, each := 0, make([]string, len(Kinds))
+	for index, kind := range Kinds {
+		total += counts[index]
+		each[index] = fmt.Sprintf("%d %ss", counts[index], kind)
+	}
+	return fmt.Sprintf("%d items (%s)", total, strings.Join(each, ", "))
+}
+
+// buildSample builds the sample of a run, as RC3 of dispatch://INFRA-5538 says, of items of every
+// kind: the pooled items of the tuning half's queries; each such query's nearestPerQuery nearest
+// items by the copy's current vectors (nearestItems over copyCurrentSet), the query embedded by
+// current, the candidate whose client is production's model; and a random sample of
+// cfg.sampleSize items of the corpus (randomItems). It then reads each windowed item's passages
+// at both text versions (windowPassages), and logs the counts the pull request states: each
+// part's items by kind, and the passages at each text version.
+//
+// The sample is whole whatever kinds the head's meaning list ranks: each setup embeds all of it,
+// and runHarness cuts each list of a setup to the kinds it ranks.
 //
 // A database that holds no current vectors has none to be near, and its sample is the pool and
 // the random sample alone.
 func buildSample(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessConfig, queries []Query, current Candidate, client Client) harnessSample {
 	t.Helper()
-	chosen := map[Item]bool{}
-	pooled := 0
+	chosen := map[Item]int{}
+	choose := func(part int, item Item) {
+		if _, held := chosen[item]; !held {
+			chosen[item] = part
+		}
+	}
 	for _, query := range queries {
 		for key := range query.Pool {
 			item, err := PoolItem(key)
 			if err != nil {
 				t.Fatalf("query %s: %v", query.ID, err)
 			}
-			if !chosen[item] {
-				chosen[item] = true
-				pooled++
-			}
+			choose(partPooled, item)
 		}
 	}
 	read, held, err := copyCurrentSet(ctx, rig.database)
 	if err != nil {
 		t.Fatal(err)
 	}
-	nearest := 0
 	if held {
 		if read.Dimension != current.Size {
 			t.Fatalf("the copy's current %s, and candidate %s, marked current, embeds at %d dimensions: it is not the model of the copy's vectors", read, current.Name, current.Size)
@@ -249,51 +267,41 @@ func buildSample(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessC
 		if err != nil {
 			t.Fatalf("embed the queries for the copy's current vectors: %v", err)
 		}
-		statements := meaningOnlyStatements(t, read)
+		ranked := make([]RankedQuery, len(queries))
 		for index, query := range queries {
-			rows, err := meaningOnlyRows(ctx, rig.database, statements[query.Project != ""], vectors[index], 0, read.Identity, query.Project)
-			if err != nil {
-				t.Fatalf("query %s: its nearest items by the copy's current vectors: %v", query.ID, err)
-			}
-			for _, row := range rows[:min(len(rows), nearestPerQuery)] {
-				if !chosen[row.Item] {
-					chosen[row.Item] = true
-					nearest++
-				}
+			ranked[index] = RankedQuery{Vector: vectors[index], Project: query.Project}
+		}
+		began := time.Now()
+		nearest, rows, err := nearestItems(ctx, rig.database, read, ranked, nearestPerQuery)
+		if err != nil {
+			t.Fatalf("each query's nearest items by the copy's current vectors: %v", err)
+		}
+		for _, items := range nearest {
+			for _, item := range items {
+				choose(partNearest, item)
 			}
 		}
+		t.Logf("each query's %d nearest items: read %d rows of the copy's current %s once, in %s", nearestPerQuery, rows, read, time.Since(began).Round(time.Second))
 	}
 	drawn, err := randomItems(ctx, rig.database, cfg.seed, cfg.sampleSize)
 	if err != nil {
 		t.Fatal(err)
 	}
-	random := 0
 	for _, item := range drawn {
-		if !chosen[item] {
-			chosen[item] = true
-			random++
-		}
+		choose(partRandom, item)
 	}
-	items := make([]Item, 0, len(chosen))
-	for item := range chosen {
-		items = append(items, item)
-	}
-	slices.SortFunc(items, compareItems)
+	items := slices.SortedFunc(maps.Keys(chosen), compareItems)
 	facts, err := itemFacts(ctx, rig.database, items)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ranked := meaningListKinds(t)
 	sample := harnessSample{}
-	byKind := map[string]int{}
+	var byPart [sampleParts][len(Kinds)]int
 	for _, item := range items {
-		fact, held := facts[item]
-		if !held {
-			continue
-		}
-		byKind[item.Kind]++
-		if slices.Contains(ranked, item.Kind) {
+		if fact, held := facts[item]; held {
 			sample.items = append(sample.items, fact)
+			kind, _ := kindIndex(item.Kind)
+			byPart[chosen[item]][kind]++
 		}
 	}
 	windowed := make([]Item, 0, len(sample.items))
@@ -308,11 +316,9 @@ func buildSample(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessC
 		}
 		return count
 	}
-	t.Logf("the sample: %d items of the %d chosen (%d pooled, %d more among each query's %d nearest by the copy's current vectors, %d more of the random %d with seed %q); "+
-		"of the %d chosen items the copy holds, %d issues, %d documents, %d comments, %d asks, %d messages, it keeps those of the kinds main's meaning statement of the present ranks (%s); "+
+	t.Logf("the sample: %d items of the %d chosen, those the copy holds; pooled, %s; among each query's %d nearest by the copy's current vectors, %s more; of the random %d with seed %q, %s more; "+
 		"%d passages at text version 1 and %d at text version 2; %d items the window arm wrote no window for",
-		len(sample.items), len(items), pooled, nearest, nearestPerQuery, random, cfg.sampleSize, cfg.seed,
-		len(facts), byKind[KindIssue], byKind[KindDocument], byKind[KindComment], byKind[KindAsk], byKind[KindMessage], strings.Join(ranked, ", "),
+		len(sample.items), len(items), kindCounts(byPart[partPooled]), nearestPerQuery, kindCounts(byPart[partNearest]), cfg.sampleSize, cfg.seed, kindCounts(byPart[partRandom]),
 		passages(sample.one), passages(sample.two), unwindowed)
 	return sample
 }
@@ -335,25 +341,35 @@ type harnessSetup struct {
 	settings        map[string]any
 }
 
-// rows is the setup's meaning list of the query at index query, across kinds.
-func (s harnessSetup) rows(query int) []Row {
-	return MergeRows(s.windows.Rows(query), s.issues.Rows(query))
+// rows is the setup's meaning list of the query at index query over the items of kinds, across
+// kinds: the one place a list of a setup is cut to the kinds it ranks.
+func (s harnessSetup) rows(query int, kinds []string) []Row {
+	return slices.DeleteFunc(MergeRows(s.windows.Rows(query), s.issues.Rows(query)), func(row Row) bool {
+		return !slices.Contains(kinds, row.Kind)
+	})
 }
+
+// documentCommentKinds is the kinds of a setup's list of documents and comments
+// (DocumentsCommentsLabel): the measure of their own those two kinds have, over the same sample,
+// whatever kinds the setup's own list ranks.
+var documentCommentKinds = []string{KindDocument, KindComment}
 
 // runHarness is one run of the harness on the database rig names: it builds the sample
 // (buildSample), embeds the tuning half's queries and the sample's passages through each
 // candidate's client (NewClient, RankItems), at each text step the candidate is measured at, and
-// writes each setup's meaning list as a saved run of score_set.py into cfg.out. With main's
-// keyword-only run it also writes each setup's list fused with those answers (Fuse) at each
-// fitted floor and at the control floor, and holds the control: at 1.01 the fused answer of every
-// query is its keyword-only answer. It answers the path of each saved run by its label.
+// writes two saved runs of score_set.py for each setup into cfg.out: its meaning list of the
+// kinds the head's meaning list of the present ranks (meaningListKinds), and its list of the
+// sample's documents and comments alone (DocumentsCommentsLabel). With main's keyword-only run it
+// also writes each setup's meaning list fused with those answers (Fuse) at each fitted floor and
+// at the control floor, and holds the control: at 1.01 the fused answer of every query is its
+// keyword-only answer. It answers the path of each saved run by its label.
 //
 // A candidate's two window texts are each embedded once, and its issues once at text version 1
 // and once at each candidate length, since an issue's text is all that differs between the
 // setups of one window text.
 func runHarness(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessConfig) map[string]string {
 	t.Helper()
-	queries := cfg.set.Tuning()
+	queries, listed := cfg.set.Tuning(), meaningListKinds(t)
 	if len(queries) == 0 {
 		t.Fatal("the set holds no query of the tuning half")
 	}
@@ -446,13 +462,11 @@ func runHarness(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessCo
 			setups = append(setups, harnessSetup{LengthLabel(candidate.Name, specRunes), windowsTwo, issues, settings("2", "2 at "+strconv.Itoa(specRunes)+" runes of the spec")})
 		}
 		for _, setup := range setups {
-			write := func(label string, floor *Floor, results func(query int) []RunResult) {
-				recorded := setup.settings
+			write := func(label string, kinds []string, floor *Floor, results func(query int) []RunResult) {
+				recorded := maps.Clone(setup.settings)
+				recorded["item_kinds"] = kinds
 				if floor != nil {
-					recorded = map[string]any{"floor": floor.String(), "keywords_run": cfg.keywords.Header.Label}
-					for name, value := range setup.settings {
-						recorded[name] = value
-					}
+					recorded["floor"], recorded["keywords_run"] = floor.String(), cfg.keywords.Header.Label
 				}
 				run := AnswerRun(RunSpec{
 					Label: label, SetVersion: cfg.set.Version, Limit: cfg.limit, Commit: cfg.commit,
@@ -466,14 +480,17 @@ func runHarness(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessCo
 			}
 			lists := make([][]Row, len(queries))
 			for query := range queries {
-				lists[query] = setup.rows(query)
+				lists[query] = setup.rows(query, listed)
 			}
-			write(setup.label, nil, func(query int) []RunResult { return MeaningResults(lists[query], cfg.limit) })
+			write(setup.label, listed, nil, func(query int) []RunResult { return MeaningResults(lists[query], cfg.limit) })
+			write(DocumentsCommentsLabel(setup.label), documentCommentKinds, nil, func(query int) []RunResult {
+				return MeaningResults(setup.rows(query, documentCommentKinds), cfg.limit)
+			})
 			if answers == nil {
 				continue
 			}
 			for _, floor := range append(FittedFloors(), ControlFloor) {
-				write(FloorLabel(setup.label, floor), &floor, func(query int) []RunResult {
+				write(FloorLabel(setup.label, floor), listed, &floor, func(query int) []RunResult {
 					return FusedResults(Fuse(answers[query], lists[query], floor.Value()), cfg.limit)
 				})
 			}
