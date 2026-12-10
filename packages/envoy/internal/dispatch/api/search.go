@@ -2052,8 +2052,10 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 
 // The shapes a search's request line names as search_shape (noteShape): the statement the search
 // chose, noted before it runs, so a line that ends in 503 or 499 names it too: keyword is
-// searchQuery for a request that asked for keywords alone, keyword-degraded is searchQuery because
-// no embedder answered, and the three meaning shapes name meaningStatementFor's three statements.
+// searchQuery for a request that asked for keywords alone, or for a search of the present whose
+// kinds are comments, documents or both, answered by keywords while every meaning slot is held
+// (takeMeaningSlot); keyword-degraded is searchQuery because no embedder answered; and the three
+// meaning shapes name meaningStatementFor's three statements.
 // A search at a cut names the same two keyword shapes for the keyword statement at the cut
 // (searchAsOfQuery), and for meaningStatementAtACut's two statements, which it runs in place of
 // meaningStatementFor's three, meaning-as-of for searchAsOfMeaningQuery and meaning-as-of-scoped for
@@ -3220,7 +3222,7 @@ func (s *server) takeMeaningSlot(ctx context.Context, parameters searchParameter
 		}
 		return true, nil
 	case parameters.versions == nil && !parameters.kinds.hasMeaningArm():
-		return slots.shared.TryAcquire(1), nil
+		return slots.tryTake(), nil
 	}
 	if refusal := slots.admitInteractive(); refusal != nil {
 		parameters.noteShape(ctx, searchShapeBusy)
