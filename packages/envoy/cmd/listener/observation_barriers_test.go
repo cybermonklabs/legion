@@ -482,6 +482,7 @@ func TestTheNormalListenerHasNoObservationRoute(t *testing.T) {
 		for _, route := range []struct{ method, path string }{
 			{http.MethodGet, "/test/holds"}, {http.MethodPost, "/test/holds"}, {http.MethodPost, "/test/holds/h1/release"},
 			{http.MethodGet, "/test/events"}, {http.MethodGet, "/test/clock"}, {http.MethodPost, "/test/clock"},
+			{http.MethodGet, "/test/census"},
 		} {
 			if status, body := callListener(t, started.Port, route.method, route.path, "{}"); status != http.StatusNotFound {
 				t.Errorf("%s %s on the ordinary build answered %d, want 404: %s", route.method, route.path, status, body)

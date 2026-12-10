@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/censusstate"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -59,3 +60,9 @@ func observeStopAll(relayCancelReason) {}
 
 // observeGainStart records nothing.
 func observeGainStart(int) {}
+
+// observeCensus passes each boundary of the census at once and records nothing.
+func observeCensus(context.Context, string, observedCensus) {}
+
+// observeCensusStore keeps nothing: this build serves no report of the census record.
+func observeCensusStore(*censusstate.Store) {}
