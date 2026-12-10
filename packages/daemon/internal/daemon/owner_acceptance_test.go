@@ -288,7 +288,8 @@ func (r *acceptanceRig) fire(at time.Time) time.Time {
 	}
 	for id, due := range open {
 		if _, err := intake.ApplyFact(r.ctx, r.pool, "wake", fmt.Sprintf("pod-backstop:%d", id),
-			intake.PodBackstopDue{ID: id, Issue: r.issue.Key, Role: claim.RoleArchitect}, ownerEngine(r.t, r.st, r.records, at)); err != nil {
+			intake.PodBackstopDue{ID: id, Issue: r.issue.Key, Claim: mustClaimToken(r.t, r.issue.Key, claim.RoleArchitect), Role: claim.RoleArchitect},
+			ownerEngine(r.t, r.st, r.records, at)); err != nil {
 			r.t.Fatalf("fire the owner's backstop: %v", err)
 		}
 		return due
@@ -541,6 +542,31 @@ func TestAnOwnerReleasedByTheReleaseBeforeIsWokenAndToldOnce(t *testing.T) {
 				t.Fatalf("the next tick left %d owner-steps and %d wakes, want the one of each", told, wakes)
 			}
 		})
+	}
+}
+
+func TestAnOwnersBackstopDoesNotMatchAnotherClaimOfItsRole(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	r := newOwnerRig(t, ownerAt{state: supervise.StateSuspended, by: supervise.SuspendedByReleased,
+		stepped: now, started: now})
+	other, err := claim.AgentToken("legion", r.issue.Key, "architect-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	putOwnerClaim(t, r.st, other, r.issue.Tree, r.issue.Key, supervise.StateSuspended, supervise.SuspendedByReleased, "ses-other")
+	if err := r.st.ArmPodBackstop(r.ctx, store.PodWakeBackstop{Project: "legion", Issue: r.issue.Key,
+		Claim: other, Role: claim.RoleArchitect, ArmedAt: now, DueAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if missing, err := r.st.ReleasedOwnersWithNoBackstop(r.ctx, "legion"); err != nil ||
+		!slices.Equal(missing, []store.ReleasedOwner{{Issue: r.issue.Key, Token: r.token}}) {
+		t.Fatalf("owners with no backstop = %+v, %v; want only %s", missing, err, r.token)
+	}
+	r.exec(`insert into pod_wake_backstops (project, issue, role, due_at) values ('legion', $1, 'architect', $2)`,
+		r.issue.Key, now.Add(time.Hour))
+	if missing, err := r.st.ReleasedOwnersWithNoBackstop(r.ctx, "legion"); err != nil || len(missing) != 0 {
+		t.Fatalf("owners with no backstop after the old writer's arm = %+v, %v; want none", missing, err)
 	}
 }
 

@@ -1817,8 +1817,9 @@ type ownerActTaskSeed struct {
 	hold  record.HoldReason
 }
 
-// seedOwnerActPlan writes tasks of key at generation 1 through the store directly: plans of
-// several tasks stay refused by register_plan in this release.
+// seedOwnerActPlan writes the plan of key at generation 1 through the store directly, its tasks
+// standing where the seeds say: each seed with a place running at that step, and held for its hold
+// where its state is held; every other task waiting.
 func seedOwnerActPlan(t *testing.T, h *harness, key string, seeds ...ownerActTaskSeed) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()

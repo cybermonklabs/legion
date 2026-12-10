@@ -298,8 +298,8 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 		}
 
 		leaveStale(t, pool, `update issues set phase = 'awaiting_children', children_wait_start = $2, children_wait_task = $3,
-			children_wait_reason = $4, children_wait_since = $5, children_wait_children = $6 where key = $1`,
-			root.Key, string(wait.Start), wait.Task, wait.Reason, wait.Since, wait.Children)
+			children_wait_reason = $4, children_wait_since = $5, children_wait_children = $6, children_wait_owner = $7 where key = $1`,
+			root.Key, string(wait.Start), wait.Task, wait.Reason, wait.Since, wait.Children, wait.Owner.String())
 
 		if open := openChildrenJudged(t, pool, root.Key); len(open) != 0 {
 			t.Fatalf("the pass judges %s waiting on the open children %v, want none: Dispatch shows %s done", root.Key, open, cwChild)

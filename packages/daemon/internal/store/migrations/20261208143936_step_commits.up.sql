@@ -28,15 +28,15 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
--- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the way back of each migration
--- the store recorded and the target release does not hold, newest release first. The ways back of
--- each release after this one that the target release does not hold run first, newest release
--- first, as each one's own rollback section orders them. Then run this one, before every remaining
--- way back required for that target release. It touches only these two columns,
--- the keys startCommit and endCommit of each queued step_record row and of each kept start, and this
--- migration's schema_version row, which no other way back reads or writes (each way back that
--- strips a key of a queued row or a kept start strips its own), so it changes nothing any other way
--- back depends on. The first update takes the two keys off each queued step_record row that holds
+-- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Follow
+-- docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, running each way back only
+-- where recorded and absent from the target release. First undo the later step-run release,
+-- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, including
+-- 20261207052831_step_runs, then 20261206031656_next_change_follows_repo and
+-- 20261204192929_pull_requests_by_repository_and_number, then this one, before status-write ids
+-- and older releases. The step-run way back keeps both commit columns and step_starts.record,
+-- so this block can strip the keys and drop the columns afterward. The first update takes
+-- the two keys off each queued step_record row that holds
 -- either, and the second off each kept start that holds either; each leaves every other key, so the
 -- release before then sends each record as it did. The drop and the delete go together: the delete
 -- is what makes the version the store reports that release's own again, and the roll forward then

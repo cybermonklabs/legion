@@ -60,6 +60,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 		onTask(t, pool, engine, key, "x", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 			return engine.startReady(ctx, tx, s.issue, s.plan, "", "the plan has a waiting task")
 		})
+		joinsEnd(t, pool, engine, key)
 	}
 	for _, tc := range []struct {
 		name           string
@@ -84,6 +85,29 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 			},
 		},
 		{
+			name:   "promoted member",
+			role:   claim.RoleImplementer,
+			xPlace: stepPlace(1),
+			yPlace: stepPlace(1),
+			drive: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
+				root := stepRoot(t, pool, phase.Admitted)
+				seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+				seedKeyed(t, pool, root.Key, root.Generation,
+					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+					keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+				firstStep(t, pool, engine, root.Key)
+				onTask(t, pool, engine, root.Key, "y", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					held, err := engine.StartPromotedWorker(ctx, tx, s, claim.RoleImplementer, false, nil)
+					if err == nil && held {
+						t.Fatal("promotion held the member for children instead of waiting for its agent")
+					}
+					return err
+				})
+				return root
+			},
+		},
+		{
 			name:   "transition",
 			role:   claim.RoleTester,
 			xPlace: stepPlace(1),
@@ -96,6 +120,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "y", steps: []string{"implementer", "tester:k"}, state: record.TaskWaiting},
 					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 				firstStep(t, pool, engine, root.Key)
+				seedTaskPRs(t, pool, root.Key, "y")
 				taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")
 				return root
 			},
@@ -180,6 +205,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					}
 					return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "y", record.StepWaitAgent, &t2)
 				})
+				seedTaskPRs(t, pool, root.Key, "s")
 				taskMoves(t, pool, engine, root.Key, "s", TriggerImplementationReady, "")
 				return root
 			},
@@ -197,6 +223,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "y", steps: []string{"implementer:impl-b", "tester:k"}, state: record.TaskWaiting},
 					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 				firstStep(t, pool, engine, root.Key)
+				seedTaskPRs(t, pool, root.Key, "y")
 				mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 				taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 				taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")

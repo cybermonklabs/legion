@@ -227,7 +227,7 @@ func refCommit(ctx context.Context, github githubrest.Client, repo ghrepo.Reposi
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	err := github.Get(ctx, "/git/ref/heads/"+RefPath(branch), &read)
+	err := github.Get(ctx, "/git/ref/heads/"+githubrest.RefPath(branch), &read)
 	var answer *githubrest.Answer
 	if errors.As(err, &answer) && answer.Status == http.StatusNotFound && !answer.RateLimited {
 		return "", false, nil

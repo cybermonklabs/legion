@@ -42,7 +42,7 @@ func mergingTasks(t *testing.T) mergingIssue {
 	branches := map[string]string{}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for _, task := range []string{"b", "a"} {
-			branch, err := record.NewStore().AssignTaskBranch(t.Context(), tx, child.Key, child.Generation, task)
+			branch, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), child.Key, child.Generation, task))
 			if err != nil {
 				return err
 			}

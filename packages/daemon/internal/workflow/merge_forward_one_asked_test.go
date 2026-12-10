@@ -1,10 +1,12 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -30,7 +32,17 @@ func TestTheMergersAskEndsTheImplementersAskOfTheSameHead(t *testing.T) {
 	left := func(t *testing.T, pool *pgxpool.Pool, role claim.Role) string {
 		t.Helper()
 		pr := recordedPR(t, pool, "LEGION-208")
-		return leftMergeForwardAt(storedIssue(t, pool, "LEGION-208"), false, &pr, readsAfter(0).cfg.Deployment, role, record.MergeForwardAsk, conflictHead)
+		engine := readsAfter(0)
+		var why string
+		onStored(t, pool, engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+			s, err := engine.standingScope(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			why = leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, role, record.MergeForwardAsk, conflictHead)
+			return nil
+		})
+		return why
 	}
 	retroCompletes := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()

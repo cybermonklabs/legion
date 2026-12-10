@@ -6,8 +6,12 @@ package workflow
 // waits totalling 301 hours followed a restart after which the daemon sent nothing.
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -403,4 +407,280 @@ func noticeKindReasons(t *testing.T, pool *pgxpool.Pool, issue string) map[strin
 		t.Fatalf("iterate the notices of %s: %v", issue, err)
 	}
 	return reasons
+}
+
+// seedAgentWorker is the claim of agent, an agent of role on issue (agentClaim), in the state the
+// ready fact finds it: ready, holding no task, as a worker whose process has just come back up.
+func seedAgentWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, agent claim.Agent) claim.Token {
+	t.Helper()
+	token := agentClaim(t, issue, agent)
+	session := "ses-" + string(agent)
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 2, $4, $5, 'ready', 0, 0, 0, 0)`,
+		string(token), issue, string(role), session, "/sessions/"+session+".jsonl"); err != nil {
+		t.Fatalf("seed the claim of %s on %s: %v", agent, issue, err)
+	}
+	return token
+}
+
+// readyTaskPulls is, by task, the pull request seedReadyAsks records for each of LEGION-208's two
+// running tasks a and b, as ownTaskIssue records them, and the other of the two tasks: a took the
+// issue's own branch, whose pull request is #42 at ownTaskHeadA, and b legion/LEGION-208.b, whose
+// pull request is #45 at ownTaskHeadB.
+var readyTaskPulls = map[string]struct {
+	number       int
+	branch, head string
+	other        string
+}{
+	"a": {number: 42, branch: claim.IssueBranch("LEGION-208"), head: ownTaskHeadA, other: "b"},
+	"b": {number: 45, branch: "legion/LEGION-208.b", head: ownTaskHeadB, other: "a"},
+}
+
+// seedReadyTasks gives LEGION-208's tasks a and b, which seedTasks wrote waiting, their branches
+// by their stored identities (record.TaskID), a the issue's own and b legion/LEGION-208.b, and then
+// moves each to running at place, as twoAgentTasks does. The runs seeded after it run on each
+// task's branch, and the pull request seedReadyAsks records on that branch is that task's
+// (record.PullRequest.Task).
+func seedReadyTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, place record.TaskPlace) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		for _, task := range []string{"a", "b"} {
+			id := storedTaskID(t, tx, records, root.Key, root.Generation, task)
+			if _, err := records.AssignTaskBranch(t.Context(), tx, id); err != nil {
+				return err
+			}
+			if err := records.MoveTask(t.Context(), tx, id, place, record.TaskRunning); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// seedReadyAsks records the pull request of each task of readyTaskPulls on that task's branch:
+// open, its head confirmed conflicting with main, and holding ask made of that head, as
+// ownTaskIssue records them.
+func seedReadyAsks(t *testing.T, pool *pgxpool.Pool, key string, ask record.MergeForward) {
+	t.Helper()
+	for _, pull := range readyTaskPulls {
+		asked := ask
+		asked.Head = pull.head
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: pull.number, Branch: pull.branch,
+			Base: "main", HeadSHA: pull.head, ConflictingHead: pull.head, Failing: []string{}, MergeForward: &asked})
+	}
+}
+
+// otherTask is what the ready of one task's agent must leave of the other task of LEGION-208, each
+// part read as it stands: the claim of that task's agent of the ready's role, as JSON, as
+// memberRows reads the claims a root's next change must leave; each run of the task (runRows); and
+// the task's pull request as the record holds it (ownTaskPullRequest), with its merge forward.
+type otherTask struct {
+	task  string
+	agent claim.Agent
+	claim []string
+	runs  []runRow
+	pr    record.PullRequest
+}
+
+// otherTaskOf is otherTask of task, whose agent of the ready's role is agent.
+func otherTaskOf(t *testing.T, pool *pgxpool.Pool, task string, agent claim.Agent) otherTask {
+	t.Helper()
+	of := otherTask{task: task, agent: agent, pr: ownTaskPullRequest(t, pool, task),
+		claim: outboxStrings(t, pool, "select to_jsonb(c)::text from claims c where token = $1", string(agentClaim(t, "LEGION-208", agent)))}
+	for _, run := range runRows(t, pool, "LEGION-208") {
+		if run.task == task {
+			of.runs = append(of.runs, run)
+		}
+	}
+	return of
+}
+
+// assertOtherTaskAsItStood reports a failure, and lets the test go on, unless the other task
+// stands after the ready of agent as it stood before it (before): its agent's claim, its runs and
+// its pull request, which is still the one seedReadyAsks recorded for the task and still holds ask
+// made of its head.
+func assertOtherTaskAsItStood(t *testing.T, pool *pgxpool.Pool, agent claim.Agent, before otherTask, ask record.MergeForward) {
+	t.Helper()
+	after := otherTaskOf(t, pool, before.task, before.agent)
+	if !reflect.DeepEqual(after, before) {
+		t.Errorf("after the ready of %s task %s stands as %+v, want it as it stood, %+v", agent, before.task, after, before)
+	}
+	pull := readyTaskPulls[before.task]
+	ask.Head = pull.head
+	want, err := json.Marshal(ask)
+	if err != nil {
+		t.Errorf("encode task %s's ask: %v", before.task, err)
+		return
+	}
+	if after.pr.Number != pull.number || after.pr.MergeForward == nil {
+		t.Errorf("after the ready of %s task %s's pull request is #%d holding the ask %+v, want #%d holding %s as seeded",
+			agent, before.task, after.pr.Number, after.pr.MergeForward, pull.number, want)
+		return
+	}
+	if got, err := json.Marshal(*after.pr.MergeForward); err != nil || string(got) != string(want) {
+		t.Errorf("after the ready of %s task %s's #%d holds the ask %s (%v), want %s as seeded", agent, before.task, pull.number, got, err, want)
+	}
+}
+
+// Each ready of a role is read against the claim of the open run of its own task's step, never
+// against the claim of the role's run of its highest entry (record.RoleEntryRun), and acts on its
+// own task alone. LEGION-208's tasks a and b each run the role's step under an agent of their own,
+// and each task's pull request holds the implementer's ask of the merge forward of its own head
+// (seedReadyAsks). Each ready resumes its own task, asks again or holds on its own task's pull
+// request where its step owes that ask or is held by it, and leaves the other task's agent's claim,
+// runs, pull request and ask as they stood (assertOtherTaskAsItStood):
+//   - the ready of each implementer, at each task's implementer step, where a's implementer stands
+//     on entry 1 and b's implementer-2 raised the role's newest entry: it is asked again, at its
+//     launch, the merge owed to the implementer made in implementing (askAgain), and holds nothing,
+//     since the asked role is never held (record.MergeForwardHolds). A start or stop queued for
+//     b's claim covers none of a's work;
+//   - the ready of each tester, at each task's tester step, where b's test-b stands on entry 1 and
+//     a's test-a on the role's newest, 2, as twoAgentTasks seeds them: it is held for the
+//     implementer's ask made in testing (holdSentWorker), and asked nothing, since that merge is
+//     owed to the implementer, whose step another agent works.
+//
+// The fault it catches is a ready read against the role's newest run (its control: claimReady
+// comparing the ready's claim with the claim of record.RoleEntryRun's run in place of the claim of
+// the run of the ready's own task). The ready of a's implementer and the ready of b's tester, whose
+// tasks' runs do not hold the role's highest entry, are then dropped: that agent is not asked
+// again, not held and not resumed, while the readies of b's implementer and a's tester go on.
+// Each of those observations reports on its own, so the control shows each omission.
+func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		agent claim.Agent
+		task  string
+		// entry is b's raised entry, or zero for its ordinary entry 2. Both claims were given
+		// their own entries; a's ready must never be judged against b's higher entry.
+		entry  int64
+		queued bool
+		stop   record.SuperviseOp
+	}{
+		{name: "the ready of a's agent, whose task did not complete last", agent: "implementer", task: "a"},
+		{name: "the ready of b's agent, whose completion the row names", agent: "implementer-2", task: "b"},
+		{name: "the ready of a's agent, behind an entry raised for b's step", agent: "implementer", task: "a", entry: 3},
+		{name: "the ready of a's agent, beside a queued start of b's agent", agent: "implementer", task: "a", queued: true},
+		{name: "the ready of a's agent, beside a queued step stop of b's agent", agent: "implementer", task: "a", stop: "step_stop"},
+		{name: "the ready of a's agent, beside a queued suspend of b's agent", agent: "implementer", task: "a", stop: "suspend"},
+		{name: "the ready of a's agent, beside a queued release of b's agent", agent: "implementer", task: "a", stop: "release"},
+		{name: "the ready of a's agent, beside a queued issue close of b's agent", agent: "implementer", task: "a", stop: "issue_close"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Implementing)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskWaiting},
+				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			seedReadyTasks(t, pool, root, stepPlace(1))
+			a := seedAgentWorker(t, pool, root.Key, claim.RoleImplementer, "implementer")
+			b := seedAgentWorker(t, pool, root.Key, claim.RoleImplementer, "implementer-2")
+			bEntry := max(int64(2), tc.entry)
+			seedRunAt(t, pool, root.Key, root.Generation, stepPlace(1).StepPlace("a"),
+				a, record.RunEntry{Entry: 1, Task: "Do a."}, stepClock, true)
+			seedRunAt(t, pool, root.Key, root.Generation, stepPlace(1).StepPlace("b"),
+				b, record.RunEntry{Entry: bEntry, Task: "Do b."}, stepClock, true)
+			seedGivenEntry(t, pool, a, 1)
+			seedGivenEntry(t, pool, b, bEntry)
+			ask := ownTaskAsk(phase.Implementing)
+			seedReadyAsks(t, pool, root.Key, ask)
+			standAsRows(t, pool, root.Key)
+			if tc.queued {
+				seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer,
+					Claim: b, PlanTask: "b", Generation: root.Generation, Phase: phase.Implementing, Task: "Do b."})
+			}
+			if tc.stop != "" {
+				seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: tc.stop, Tree: root.Key, Role: claim.RoleImplementer,
+					Claim: b, Generation: root.Generation, Reason: "b's agent is stopped"})
+			}
+			named, err := record.SuperviseClaimNamed("legion", root.Key, claim.RoleImplementer, agentClaim(t, root.Key, tc.agent))
+			if err != nil {
+				t.Fatalf("the claim of %s as a ready names it: %v", tc.agent, err)
+			}
+			pull := readyTaskPulls[tc.task]
+			before := otherTaskOf(t, pool, pull.other, map[string]claim.Agent{"a": "implementer", "b": "implementer-2"}[pull.other])
+			mark := lastOutboxID(t, pool)
+
+			mustTake(t, "the ready of "+string(tc.agent), applyFacts(t, pool, engine)("ready-"+string(tc.agent),
+				intake.ClaimReady{Issue: root.Key, Role: claim.RoleImplementer, Claim: named, Launch: 2}))
+
+			want := []record.MergeForwardMessage{sentAgain(record.MergeForwardMessage{Role: claim.RoleImplementer, Claim: named, Step: record.MergeForwardAsk,
+				Head: pull.head, Base: "main", Phase: phase.Implementing, PullRequest: pull.number, Why: record.ConflictCheckNotGreen}, 2)}
+			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+				t.Errorf("after the ready of %s the merge-forward messages are %+v, want %+v: the merge owed to it on task %s's #%d asked again at launch 2, and no hold",
+					tc.agent, got, want, tc.task, pull.number)
+			}
+			assertOtherTaskAsItStood(t, pool, tc.agent, before, ask)
+			starts := startsSince(t, pool, root.Key, mark)
+			if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].PlanTask != tc.task || !starts[0].ResumeTask ||
+				starts[0].Entry != 0 || startClaim(t, root.Key, starts[0]) != agentClaim(t, root.Key, tc.agent) {
+				t.Fatalf("the ready of %s queued the starts %+v, want one resume start of task %s's step under %s's claim, at no entry",
+					tc.agent, starts, tc.task, tc.agent)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		task string
+	}{
+		{name: "the ready of b's tester, whose task's run does not hold the role's highest entry", task: "b"},
+		{name: "the ready of a's tester, whose task's run holds the role's highest entry", task: "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Testing)
+			agents := map[string][]claim.Agent{"a": {"impl-a", "test-a"}, "b": {"impl-b", "test-b"}}
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer", "tester"}, agents: agents["a"], state: record.TaskWaiting},
+				planTask{id: "b", steps: []string{"implementer", "tester"}, agents: agents["b"], state: record.TaskWaiting},
+				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			seedReadyTasks(t, pool, root, stepPlace(2))
+			// b's runs raise each role's entry 1 and a's its entry 2, as twoAgentTasks seeds them:
+			// each implementer's run ended and each tester's open, so a's tester run holds the
+			// role's highest entry (record.RoleEntryRun) and b's does not.
+			for i := range 2 {
+				seedRunAt(t, pool, root.Key, root.Generation, stepPlace(i+1).StepPlace("b"), agentClaim(t, root.Key, agents["b"][i]),
+					record.RunEntry{Entry: 1}, stepClock.Add(time.Duration(2*i)*time.Second), i == 1)
+				seedRunAt(t, pool, root.Key, root.Generation, stepPlace(i+1).StepPlace("a"), agentClaim(t, root.Key, agents["a"][i]),
+					record.RunEntry{Entry: 2}, stepClock.Add(time.Duration(2*i+1)*time.Second), i == 1)
+			}
+			seedGivenEntry(t, pool, seedAgentWorker(t, pool, root.Key, claim.RoleTester, "test-a"), 2)
+			seedGivenEntry(t, pool, seedAgentWorker(t, pool, root.Key, claim.RoleTester, "test-b"), 1)
+			ask := ownTaskAsk(phase.Testing)
+			seedReadyAsks(t, pool, root.Key, ask)
+			standAsRows(t, pool, root.Key)
+			agent := agents[tc.task][1]
+			named, err := record.SuperviseClaimNamed("legion", root.Key, claim.RoleTester, agentClaim(t, root.Key, agent))
+			if err != nil {
+				t.Fatalf("the claim of %s as a ready names it: %v", agent, err)
+			}
+			pull := readyTaskPulls[tc.task]
+			before := otherTaskOf(t, pool, pull.other, agents[pull.other][1])
+			mark := lastOutboxID(t, pool)
+
+			mustTake(t, "the ready of "+string(agent), applyFacts(t, pool, engine)("ready-"+string(agent),
+				intake.ClaimReady{Issue: root.Key, Role: claim.RoleTester, Claim: named, Launch: 2}))
+
+			want := []record.MergeForwardMessage{{Role: claim.RoleTester, Claim: named, Step: record.MergeForwardHold, Head: pull.head, Base: "main",
+				Phase: phase.Testing, PullRequest: pull.number, Why: record.ConflictCheckNotGreen}}
+			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+				t.Errorf("after the ready of %s the merge-forward messages are %+v, want %+v: its hold for the implementer's ask on task %s's #%d, and no ask",
+					agent, got, want, tc.task, pull.number)
+			}
+			assertOtherTaskAsItStood(t, pool, agent, before, ask)
+			starts := startsSince(t, pool, root.Key, mark)
+			if len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].PlanTask != tc.task || !starts[0].ResumeTask ||
+				starts[0].Entry != 0 || startClaim(t, root.Key, starts[0]) != agentClaim(t, root.Key, agent) {
+				t.Errorf("the ready of %s queued the starts %+v, want one resume start of task %s's tester step under %s's claim, at no entry",
+					agent, starts, tc.task, agent)
+			}
+		})
+	}
 }

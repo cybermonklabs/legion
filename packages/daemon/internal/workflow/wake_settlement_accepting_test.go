@@ -211,17 +211,18 @@ func TestAnAcceptingIssuesSettlementTellsTheLiveArchitectThatOwnsItAndWakesNobod
 
 // An issue in accepting that has left the workflow (record.InWorkflow: it stands in triage,
 // icebox, backlog or done) has no acceptance an architect owes, so a settlement of its pull
-// request wakes no architect. The row is a child in backlog with no architect of its own, whose
-// acceptance the root's released architect would own: wakeReleased reads only the standing of the
-// owner and of the tree root, both in the workflow, so settlementWakeRoles's own check is what
-// keeps the wake away. The settlement still applies, so the row's empty outbox is the wake rule's.
+// request wakes no architect. The child has its own released architect, so a missing claim cannot
+// mask the rule. The settlement still applies, but queues no wake and records no resume.
 //
-// Negative control: without the InWorkflow check in settlementWakeRoles, the settlement wakes the
-// root's architect.
+// wakeReleased independently refuses out-of-workflow wakes. The direct settlementWakeRoles
+// assertions therefore isolate its InWorkflow guard: backlog acceptance gives no role, while the
+// same acceptance in the workflow gives the architect. Removing that guard fails the first
+// assertion; never returning an architect fails the positive control.
 func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
 	acceptingChild.seed(t, rig.pool, phase.Accepting, "backlog")
+	acceptingChild.releasedArchitect(t, rig.pool)
 	rig.apply("settled", acceptingChild.settlement())
 
 	if pr := recordedPR(t, rig.pool, acceptingChild.key); pr.CheckedHead != acceptingChild.head {
@@ -230,6 +231,14 @@ func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testin
 	noWake(t, rig, "a settlement of an issue in accepting that stands in backlog")
 	if resumes := podResumesOf(t, rig.pool, acceptingChild.key); len(resumes) != 0 {
 		t.Fatalf("pod resumes of %s = %v, want none", acceptingChild.key, resumes)
+	}
+	child := issueOf(t, rig.pool, rig.engine, acceptingChild.key)
+	if got := settlementWakeRoles(child, child.Hold, child.Running); len(got) != 0 {
+		t.Fatalf("the settlement wake roles of a backlog acceptance = %v, want none", got)
+	}
+	child.Status = PhaseStatus(phase.Accepting)
+	if got, want := settlementWakeRoles(child, child.Hold, child.Running), []claim.Role{claim.RoleArchitect}; !slices.Equal(got, want) {
+		t.Fatalf("the settlement wake roles of an accepting issue in the workflow = %v, want %v", got, want)
 	}
 }
 

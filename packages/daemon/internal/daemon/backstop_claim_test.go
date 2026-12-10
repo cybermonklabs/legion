@@ -1,8 +1,12 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,13 +22,134 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The role's one backstop belongs to the claim that works its step (roleWorkerTx): a release
-// of a pod whose implementer role holds two released claims — the role's own and a numbered agent
-// `…-implementer-2` that works the step — arms one backstop, for the
-// worker alone (armBackstops reads the worker, so the second released claim arms none). A suspend
-// of the role's own claim takes its release over and keeps the backstop, since the own claim is not
-// the worker (takeOverRelease, store's CancelPodBackstopsOf); a suspend of the numbered agent, the
-// step's worker, drops it. The two suspends are each other's control.
+// openBackstopTokens is the claim each open backstop of issue wakes, sorted: the claim its row
+// names, and the role's own token where it names none, as the store reads the row
+// (store.Store's due read of pod_wake_backstops, and armPodBackstop, which writes a role's own
+// token as no claim, claim.Token.NamedForRole).
+func openBackstopTokens(t *testing.T, pool *store.Pool, issue string) []string {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select project, role, claim from pod_wake_backstops where issue = $1 and not fired`, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type backstop struct {
+		Project, Role, Claim string
+	}
+	read, err := pgx.CollectRows(rows, pgx.RowToStructByPos[backstop])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(read))
+	for _, b := range read {
+		token := claim.Token(b.Claim)
+		if token == "" {
+			if token, err = claim.NewToken(b.Project, issue, claim.Role(b.Role)); err != nil {
+				t.Fatalf("the role's own token of the open backstop of %s's %s: %v", issue, b.Role, err)
+			}
+		}
+		got = append(got, string(token))
+	}
+	slices.Sort(got)
+	return got
+}
+
+// seedStepWorker records token on the actual run of role's step. An ended issue keeps the
+// replacement run ended too, so production-check readers still exercise historical ownership.
+func seedStepWorker(t *testing.T, pool *store.Pool, issue string, role claim.Role, token claim.Token) {
+	t.Helper()
+	run := seedEntryRun(t, pool, issue, role, record.RunEntry{Entry: 1}, time.Time{})
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		member, err := records.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		worked, err := restartRun(ctx, tx, records, run, token, run.Entry, time.Time{})
+		if err != nil {
+			return err
+		}
+		if !record.InWorkflow(*member) {
+			_, _, err = records.EndRun(ctx, tx, worked.Ref, "")
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("record the working claim: %v", err)
+	}
+}
+
+func TestAWakeOrAStopOfAnotherClaimOfTheRoleLeavesTheWorkersBackstop(t *testing.T) {
+	t.Parallel()
+	const key, role = "LEGION-208", claim.RoleImplementer
+	for _, act := range []string{"wake", "stop"} {
+		t.Run(act, func(t *testing.T) {
+			ctx := t.Context()
+			var logs bytes.Buffer
+			runner, sup, pool := runnerIn(t, phase.Implementing, "in_progress", &outboxPublisher{}, slog.New(slog.NewTextHandler(&logs, nil)))
+			runner.backstop = time.Hour
+			st := runner.trees.(*store.Store)
+			other := recordedReleasedClaim(t, runner, role).Claim()
+			worker := other
+			worker.Token = mustClaimToken(t, key, claim.RoleTester)
+			worker.Session = "ses-worker"
+			if _, _, err := sup.Create(ctx, worker, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.PutClaim(ctx, worker); err != nil {
+				t.Fatal(err)
+			}
+			seedStepWorker(t, pool, key, role, worker.Token)
+			issue, err := runner.issue(ctx, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := runner.armBackstops(ctx, issue); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{string(worker.Token)}
+			if got := openBackstopTokens(t, pool, key); !slices.Equal(got, want) {
+				t.Fatalf("armed backstops = %q, want only the worker %q", got, want)
+			}
+			if got := logs.String(); !strings.Contains(got, "the claim does not work the step") || strings.Contains(got, "owes that step nothing") {
+				t.Fatalf("armBackstops logs = %q, want the non-worker line and not the owes-nothing line", got)
+			}
+			if act == "wake" {
+				if taken, err := st.TakePodWake(ctx, "legion", key, other.Token, role, pods.WakeAgentMessage, time.Now(), 0); err != nil || !taken {
+					t.Fatalf("take the other claim's wake = %t, %v; want it taken", taken, err)
+				}
+			} else if err := runner.execute(ctx, mustOutboxRow(t, key, record.SuperviseRequest{Op: "suspend", Tree: key,
+				Role: role, Claim: other.Token, Generation: 1, Reason: "parked"}, time.Now())); err != nil {
+				t.Fatal(err)
+			}
+			if got := openBackstopTokens(t, pool, key); !slices.Equal(got, want) {
+				t.Fatalf("backstops after the other claim's %s = %q, want the worker's %q", act, got, want)
+			}
+		})
+	}
+}
+
+func TestAPauseStopOfAStepsWorkerArmsItsBackstop(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t)
+	other := r.claim(claim.RoleImplementer, supervise.StateSuspended)
+	worker := r.claim(claim.RoleTester, supervise.StateSuspended)
+	worker.Role = other.Role
+	r.putClaim(other)
+	r.putClaim(worker)
+	seedStepWorker(t, r.pool, pauseIssue, worker.Role, worker.Token)
+	held := r.pauseLegion()
+	r.mustStop(other, supervise.PauseStop{Pause: held.ID})
+	if got := openBackstopTokens(t, r.pool, pauseIssue); len(got) != 0 {
+		t.Fatalf("backstops after the nonworker's stop = %q, want none", got)
+	}
+	r.mustStop(worker, supervise.PauseStop{Pause: held.ID})
+	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, []string{string(worker.Token)}) {
+		t.Fatalf("backstops after the worker's stop = %q, want only %q", got, worker.Token)
+	}
+}
+
+// A release arms the numbered step worker's own backstop, not the other released claim's.
+// Suspending the role's own claim leaves that row; suspending the worker drops it
+// (takeOverRelease, store.CancelPodBackstopsOf). The two suspends are each other's control.
 func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
@@ -35,19 +160,30 @@ func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *te
 		c.Token, c.ServedEntry, c.GivenEntry = token, 1, 1
 		r.putClaim(c)
 	}
-	// The implementer's actual run holds entry 1 and belongs to the numbered agent.
-	held := seedEntryRun(t, r.pool, pauseIssue, claim.RoleImplementer, record.RunEntry{Entry: 1}, time.Now().UTC())
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := restartRun(ctx, tx, r.pauses.records, held, numbered, held.Entry, time.Time{})
-		return err
-	}); err != nil {
-		t.Fatalf("name the implementer's step for the numbered agent: %v", err)
-	}
+	// The entry belongs to the numbered agent's stored run.
+	seedStepWorker(t, r.pool, pauseIssue, claim.RoleImplementer, numbered)
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
 		now: time.Now, log: quietLogger()}
 	issue, err := runner.issue(r.ctx, pauseIssue)
 	if err != nil {
 		t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)
+	}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		worker, err := store.ClaimTx(ctx, tx, numbered)
+		if err != nil {
+			return err
+		}
+		facts, verdict, err := getsBackstop(ctx, r.pauses.records, tx, issue, worker)
+		if err != nil {
+			return err
+		}
+		if facts.RowEntry != 1 || facts.ServingEntry != 1 || verdict != backstopArmed {
+			t.Fatalf("the no-plan numbered worker's backstop facts = %+v, verdict %v; want its recorded and served entry 1, armed",
+				facts, verdict)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if err := runner.armBackstops(r.ctx, issue); err != nil {
 		t.Fatalf("arm the backstops of %s's release: %v", pauseIssue, err)
@@ -72,12 +208,9 @@ func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *te
 	}
 }
 
-// A due backstop of a role whose step a numbered agent works wakes that agent (`…-implementer-2`),
-// the step's worker, not the role's first released claim: podBackstopDue reads the worker
-// (record.Store.OpenRuns, store's ReleasedClaimOfToken), so the start its wake queues names the
-// numbered agent. The pod holds two released claims of the implementer role; the release armed the
-// backstop for the numbered agent, and its fire brings that claim back. The control is the plant
-// that reads the role's first released claim by token, which wakes the role's own claim.
+// A due backstop wakes the numbered claim its own row names, not the first released claim of
+// that role (store.ReleasedClaimOfToken). The control is reading the role's first released claim,
+// which would wake the role's own claim instead.
 func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.T) {
 	t.Parallel()
 	w, pool, _ := wakeRuntime(t)
@@ -95,13 +228,7 @@ func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.
 			t.Fatalf("store the released claim %s: %v", token, err)
 		}
 	}
-	held := seedEntryRun(t, pool, pauseIssue, claim.RoleImplementer, record.RunEntry{Entry: 1}, time.Now().UTC())
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := restartRun(ctx, tx, record.NewStore(), held, numbered, held.Entry, time.Time{})
-		return err
-	}); err != nil {
-		t.Fatalf("name the implementer's step for the numbered agent: %v", err)
-	}
+	seedStepWorker(t, pool, pauseIssue, claim.RoleImplementer, numbered)
 	// A release recorded, then its backstop armed and due (ArmPodBackstop refuses one with no arm
 	// time).
 	woke := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
@@ -110,7 +237,7 @@ func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.
 		t.Fatalf("record the pod's release: %v", err)
 	}
 	if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: pauseIssue,
-		Role: claim.RoleImplementer, ArmedAt: woke, DueAt: time.Now().UTC().Add(-time.Minute)}); err != nil {
+		Claim: numbered, Role: claim.RoleImplementer, ArmedAt: woke, DueAt: time.Now().UTC().Add(-time.Minute)}); err != nil {
 		t.Fatalf("arm the backstop: %v", err)
 	}
 	podRecords, err := w.idleStore.PodRecordsOf("LEGION")

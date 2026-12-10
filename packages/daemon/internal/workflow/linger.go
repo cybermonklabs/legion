@@ -265,8 +265,6 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if checking, err = issueRoleWorker(ctx, e.store, tx, issue, e.checkRole()); err != nil {
 			return err
 		}
-		// Only a checking claim holds the pod: an issue whose key names no claim has no step
-		// worker (issueRoleWorker), so nothing of it is spared and its pod is free.
 		if checking != "" {
 			podFree = podFree && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
 			for _, path := range paths {
@@ -457,14 +455,15 @@ func (e *Engine) toldPullRequests(ctx context.Context, tx pgx.Tx, issue record.I
 // above child that it left the workflow at status (leave). It starts with "<KEY> is <status>",
 // and it names after that what the move leaves for that architect to act on
 // (dispatch://INFRA-3178/spec R4). The first is each pull request of the child's set that is
-// still open, names (leave's read, toldPullRequests): the daemon closes no pull request, and a
-// merge of one later closes nothing (merged). The second is each recorded issue under the child
-// that is not done, with its status, in key order: the move ends the child alone, so an issue
-// under it in the workflow runs on, and one out of the workflow stays out (record.Beneath, over
-// members, the tree's records). A child with nothing to name gets the first sentence alone, so
-// every reader of that bare reason stays valid. The record holds no state that says a pull
-// request is in the merge queue (the daemon hears only GitHub's removal from it,
-// intake.PullRequestDequeued), so the notice cannot say so.
+// still open, names (leave's read, toldPullRequests): the leave closes no pull request, and a
+// merge of one later closes only the open pull requests of the issue's other tasks (merged,
+// closeOtherTaskPullRequests). The second is each recorded issue under the child that is not
+// done, with its status, in key order: the move ends the child alone, so an issue under it in the
+// workflow runs on, and one out of the workflow stays out (record.Beneath, over members, the
+// tree's records). A child with nothing to name gets the first sentence alone, so every reader of
+// that bare reason stays valid. The record holds no state that says a pull request is in the merge
+// queue (the daemon hears only GitHub's removal from it, intake.PullRequestDequeued), so the
+// notice cannot say so.
 func leftNotice(child record.Issue, status string, names []string, members []record.Issue) string {
 	reason := fmt.Sprintf("%s is %s", child.Key, status)
 	switch {
@@ -1274,12 +1273,11 @@ func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree str
 // (record.SuperviseRequest.ClaimOf). Each row names the root generation whose linger it closes: a
 // member keeps its own generation across re-admission, so only that tells this linger's rows from
 // a later one's. The linger's expiry writes them for every member but one whose retro after its
-// close is open
-// (lingerExpired). The close the end of the tree's last open retro queued writes them for each
-// member whose retro after a close ended at the linger's deadline or later, and for the root where
-// a retro's wake brought its architect back or where the tree's cleanup is not reserved yet, so
-// that a tree_close of the tree reserves that cleanup even once each such member has left the tree
-// (closeAfterRetros, rootCloseOwed).
+// close is open (lingerExpired). The close the end of the tree's last open retro queued writes
+// them for each member whose retro after a close ended at the linger's deadline or later, and for
+// the root where a retro's wake brought its architect back or where the tree's cleanup is not
+// reserved yet, so that a tree_close of the tree reserves that cleanup even once each such member
+// has left the tree (closeAfterRetros, rootCloseOwed).
 func (e *Engine) closeTreeRows(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) error {
 	for _, member := range members {
 		targets, err := e.claimTargets(ctx, tx, member)

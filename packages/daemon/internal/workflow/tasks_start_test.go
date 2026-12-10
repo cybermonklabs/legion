@@ -1,7 +1,9 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -13,6 +15,90 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+// Each task starts once the tasks it needs are done, in the transaction that does the last of
+// them, and the tasks that need nothing start with the first step: the plan of tasks a to e of one
+// step each, a, b, c and d an implementer's and e a tester's, where c needs b, d needs a and c, and
+// e needs d, so e is the task that merges. At the first step a and b run and c, d and e wait, and
+// the starts of a's agent and b's agent are queued, each under its own claim, the agent its step
+// names. b passes: c runs and d waits. a passes, on stepRoot's #42 on the issue's branch, which a
+// took: d still waits, for c. c passes: d runs. d passes: e runs. e passes: its merge, with its
+// retro beside it, since e merges and the run walks the retro beside the merge (main's #6689). b,
+// c and d each pass on a pull request of its own, on the branch its first start takes (seedTaskPRs
+// gives c and d theirs before they start: the names their starts would give).
+//
+// The fault it catches is a task that starts before its needs are done (its control: c's needs
+// taken out of the plan, so c starts at the first step beside a and b, and the assertion that c
+// waits fails).
+func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	noAct := record.TaskPlace{}
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskWaiting},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"b"}, state: record.TaskWaiting},
+		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-4"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
+		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"d"}, state: record.TaskWaiting})
+
+	firstStep(t, pool, engine, root.Key)
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "c", record.TaskWaiting, noAct)
+	assertTask(t, tasks, "d", record.TaskWaiting, noAct)
+	assertTask(t, tasks, "e", record.TaskWaiting, noAct)
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
+		t.Fatalf("%s at its first step stands in %s (hold %+v), want implementing, where a and b run", root.Key, issue.Phase, issue.Hold)
+	}
+	want := []claim.Token{agentClaim(t, root.Key, "implementer"), agentClaim(t, root.Key, "implementer-2")}
+	if got := startClaims(t, pool, root.Key, claim.RoleImplementer); !slices.Equal(got, want) {
+		t.Fatalf("the implementer's starts of %s name the claims %v, want %v: one for the agent of a's step and one for b's", root.Key, got, want)
+	}
+
+	seedTaskPRs(t, pool, root.Key, "b", "c", "d")
+	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "d", record.TaskWaiting, noAct)
+	if got := startClaims(t, pool, root.Key, claim.RoleImplementer); !slices.Contains(got, agentClaim(t, root.Key, "implementer-3")) {
+		t.Fatalf("the implementer's starts of %s name the claims %v, want one of c's agent implementer-3", root.Key, got)
+	}
+
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "d", record.TaskWaiting, noAct)
+
+	taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "c", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "d", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "e", record.TaskWaiting, noAct)
+
+	taskMoves(t, pool, engine, root.Key, "d", TriggerImplementationReady, "")
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "d", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "e", record.TaskRunning, stepPlace(1))
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Testing {
+		t.Fatalf("%s while e tests stands in %s, want testing", root.Key, issue.Phase)
+	}
+
+	taskMoves(t, pool, engine, root.Key, "e", TriggerTesterPassed, "")
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "e", record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge})
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Merging || issue.Hold != nil {
+		t.Fatalf("%s after e passed stands in %s (hold %+v), want merging, with the retro beside it: e is the task that merges", root.Key, issue.Phase, issue.Hold)
+	}
+	if row, found := runRetroOf(t, pool, root.Key, root.Generation); !found || !row.open() {
+		t.Fatalf("the run_retros row of %s after e passed = %+v (found %t), want the retro beside the merge open", root.Key, row, found)
+	}
+}
 
 // stopTasks stops each of tasks of the plan of key at generation for its owner, as the store
 // writes a stop (record.Store.StopTask).
@@ -41,6 +127,47 @@ func laterVersion(t *testing.T, key string, generation uint64, version int, task
 // steps of one implementer of key id, and needs.
 func block(id, text string, needs ...string) plan.Task {
 	return plan.Task{ID: id, Text: "Do " + id + "." + text, Needs: needs, Steps: []plan.Step{{Role: "implementer", Key: id}}}
+}
+
+// A stopped task starts again, when a later version changes it, only where each task it needs is
+// done; else it waits for them, and starts when they are done (startReady). Task a runs, b and d
+// ran and are stopped, d needing a, and c needs a, b and d, so c is the task that merges. A later
+// version that changes b and d starts b again at its first step, under its agent's claim, its pass
+// raised, and d, whose need a is not done, waits at no act with its pass raised and its stop's
+// reason gone. The issue stands in implementing throughout: a runs.
+//
+// The fault it catches is a task that starts again before its needs are done (its control:
+// startAtFirstStep starting the stopped task at its first step whatever its needs, which starts d).
+func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b", "d"}, state: record.TaskWaiting},
+		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+	stopTasks(t, pool, root.Key, root.Generation, "b", "d")
+
+	given := laterVersion(t, root.Key, root.Generation, 2, block("a", ""), block("b", " Again."), block("c", "", "a", "b", "d"), block("d", " Again.", "a"))
+	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", given))
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
+	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
+	if b, d := tasks["b"], tasks["d"]; b.Counts.Pass != 1 || d.Counts.Pass != 1 || d.StoppedReason != "" {
+		t.Fatalf("task b's pass is %d and task d's %d with d stopped for %q, want each pass raised to 1 and d's stop's reason gone", b.Counts.Pass, d.Counts.Pass, d.StoppedReason)
+	}
+	claims := startClaims(t, pool, root.Key, claim.RoleImplementer)
+	if !slices.Contains(claims, agentClaim(t, root.Key, "impl-b")) || slices.Contains(claims, agentClaim(t, root.Key, "impl-d")) {
+		t.Fatalf("the implementer's starts of %s name the claims %v, want one of b's agent impl-b and none of d's", root.Key, claims)
+	}
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
+		t.Fatalf("%s after version 2 stands in %s (hold %+v), want implementing", root.Key, issue.Phase, issue.Hold)
+	}
 }
 
 // A task stopped before its first step went out starts again with its pass where it was, since no
@@ -182,5 +309,60 @@ func TestTheGatesOpeningStartsADeploymentRoleThatIsATasksFirstStep(t *testing.T)
 	}
 	if starts := roleStartsOf(t, pool, root.Key, critic); len(starts) != 1 || starts[0].Phase != phase.Step || starts[0].PlanTask != "a" {
 		t.Fatalf("the critic's starts after the gate opened = %+v, want one, of step, for task a", starts)
+	}
+}
+
+// startClaims is the claim each start of role in key's outbox stands for (startClaim: a start of
+// a role's own claim names none), oldest first.
+func startClaims(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) []claim.Token {
+	t.Helper()
+	var claims []claim.Token
+	for _, start := range roleStartsOf(t, pool, key, role) {
+		claims = append(claims, startClaim(t, key, start))
+	}
+	return claims
+}
+
+// A ready start reads the plan twice: where the start gives the task its branch (startTaskCopy,
+// after record.Store.AssignTaskBranch) and where it writes the issue where its tasks put it
+// (putScope, over the plan read after the task's move). Its scope, its start and the next task's
+// scope read the plan the caller read, as those two reads left it (TaskScope.plan). The one task of
+// a plan of one, waiting at admitted, starts at its first step under its agent's claim: the
+// implementer's, the name record.NameAgents gives the agent of a plan's one implementer step.
+//
+// The fault it catches is a start that reads the plan again for each part of it (its control: the
+// ready start reading the task's scope from the store, Engine.scopeOf, in place of the plan the
+// caller read, which counts three).
+func TestAReadyStartReadsThePlanTwice(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	counting := &planReadCount{Store: engine.store}
+	engine.store = counting
+	root := stepRoot(t, pool, phase.Admitted)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting})
+
+	reads := -1
+	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		counting.reads = 0
+		if err := engine.startReady(ctx, tx, issue, stored, "", "the owner gave version 1 of the plan"); err != nil {
+			return err
+		}
+		reads = counting.reads
+		return nil
+	})
+
+	if reads != 2 {
+		t.Fatalf("the ready start of task a read the plan %d times, want 2", reads)
+	}
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
+	if claims := startClaims(t, pool, root.Key, claim.RoleImplementer); !slices.Equal(claims, []claim.Token{agentClaim(t, root.Key, "implementer")}) {
+		t.Fatalf("the implementer's starts of %s name %v, want a's agent implementer alone", root.Key, claims)
 	}
 }

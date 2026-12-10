@@ -1,18 +1,17 @@
 package daemon
 
 // A task_branch row decides which needs to join on its read of the plan, joins them on GitHub
-// holding no transaction, and then writes what the join found onto the task. Each test here opens
-// that window inside the row's own GitHub call, the merge of the need c, and makes there the store
-// writes of a fact that can land in it, under the lock every fact applies under
-// (intake.SerializeFacts), as that fact makes them. No route reaches the window at this release:
-// register_plan takes no plan of several tasks or with needs (plan.Supported), so these plans are
-// the state the start of tasks reaches once such plans run.
+// holding no transaction, and then applies the end of the join as a fact, which the workflow
+// writes onto the task where the task's step waits for that join. Each test here opens that window
+// inside the row's own GitHub call, the merge of the need c, and makes there the store writes of a
+// fact that can land in it, under the lock every fact applies under (intake.SerializeFacts), as
+// that fact makes them. A plan of several tasks with needs, which register_plan takes, reaches the
+// window; these plans are the state the start of tasks leaves it in.
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -28,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // newWindowRig is newTaskBranchRig whose fake GitHub runs during once, outside any transaction of
@@ -75,7 +73,8 @@ func asAFact(t *testing.T, rig *taskBranchRig, what string, write func(ctx conte
 
 // laterVersionDropsC is the store writes of the owner's stop of task d (taskStopped's StopTask)
 // and of a later version that changes d's needs to a alone (planGiven: givenRows through PutPlan,
-// then the move of the changed stopped task to its first step).
+// then the move of the changed stopped task to its first step, whose step waits for the join of its
+// needs again, one attempt after the last).
 func laterVersionDropsC(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) error {
 	issue := taskBranchIssue
 	v2 := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
@@ -90,7 +89,11 @@ func laterVersionDropsC(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) erro
 	if err := rig.records.PutPlan(ctx, tx, v2, rows, steps); err != nil {
 		return err
 	}
-	return rig.records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+	if err := rig.records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+		return err
+	}
+	_, err = rig.records.WaitForJoin(ctx, tx, issue.Key, issue.Generation, "d", time.Now())
+	return err
 }
 
 // readmitted is the store writes of admission's re-admission of the issue as an orphan root of
@@ -126,11 +129,11 @@ func holdsOnlyItsNeeds(t *testing.T, rig *taskBranchRig) {
 	}
 }
 
-// The join's conflicts are written onto the task only as the row judged it: a later version that
-// changes the task's needs while the row joins them on GitHub leaves the row's conflicts unwritten,
-// and the row waits, so its next run joins the needs the task holds then. The controls: a conflict
-// of a need the task holds is recorded, and a later version taken before the row runs is joined as
-// it stands.
+// The join's conflicts are written onto the task only where its step waits for that join: a later
+// version that changes the task's needs while the row joins them on GitHub starts the task again,
+// whose start waits for a join of its own, so the end of the row's join changes nothing, and the
+// next row joins the needs the task holds then. The controls: a conflict of a need the task holds
+// is recorded, and a later version taken before the row runs is joined as it stands.
 func TestTheJoinsConflictsNameOnlyNeedsTheTaskHolds(t *testing.T) {
 	t.Parallel()
 	t.Run("control: a conflict of a need d holds is recorded", func(t *testing.T) {
@@ -161,11 +164,13 @@ func TestTheJoinsConflictsNameOnlyNeedsTheTaskHolds(t *testing.T) {
 		}, twoNeeds...)
 		a := conflictingNeeds(t, rig)
 
-		err := rig.attempt("d")
+		if err := rig.attempt("d"); err != nil {
+			t.Fatalf("the row whose task changed while it joined answered %v, want it run: the end of its join changes nothing", err)
+		}
 
 		holdsOnlyItsNeeds(t, rig)
-		if !errors.Is(err, wait.ErrWaiting) {
-			t.Errorf("the row whose task changed while it joined answered %v, want a wait: its next run joins the needs d holds now", err)
+		if d := rig.task(t, "d"); d.StepWait != record.StepWaitJoin {
+			t.Fatalf("task d after the row whose join it no longer waits for waits for %q, want its own join", d.StepWait)
 		}
 		rig.run(t, "d")
 		d := rig.task(t, "d")
@@ -180,8 +185,10 @@ func TestTheJoinsConflictsNameOnlyNeedsTheTaskHolds(t *testing.T) {
 
 // The join's conflicts reach the generation the run goes on at: admission's re-admission of the
 // issue as an orphan root, which carries the run to a new generation in the same branches, lands
-// while the row joins, and the row writes what the join found onto the carried task. The controls:
-// a re-admission after the row carries the conflicts the row wrote, and a re-admission that starts
+// while the row joins, so the end of the row's join, of the generation the issue left, changes
+// nothing, and the row of the join the settle of the re-admission queues at the new generation
+// (workflow's joinAgain) writes what its join found onto the carried task. The controls: a
+// re-admission after the row carries the conflicts the row wrote, and a re-admission that starts
 // the plan from its start gets none, since its task's first start there joins its needs itself.
 func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {
 	t.Parallel()
@@ -205,9 +212,19 @@ func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {
 		}, twoNeeds...)
 		conflictingNeeds(t, rig)
 		rig.run(t, "d")
+		if got := rig.taskAt(t, next, "d").JoinConflicts; len(got) != 0 {
+			t.Fatalf("task d at generation %d after the row of generation %d holds join conflicts %v, want none: that join ended at a generation the issue left",
+				next, taskBranchIssue.Generation, got)
+		}
+		row, err := rig.rowOf(next, "d")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rig.runner.execute(context.Background(), row); err != nil {
+			t.Fatalf("execute the branch row of task d at generation %d: %v", next, err)
+		}
 		if got := rig.taskAt(t, next, "d").JoinConflicts; !slices.Equal(got, []string{"c"}) {
-			t.Fatalf("task d at generation %d, the run carried on, holds join conflicts %v (generation %d holds %v); its branch lacks c's work, want [c]",
-				next, got, taskBranchIssue.Generation, rig.task(t, "d").JoinConflicts)
+			t.Fatalf("task d at generation %d, the run carried on, holds join conflicts %v after its own row; its branch lacks c's work, want [c]", next, got)
 		}
 	})
 	t.Run("control: the re-admission that starts the plan from its start inside the row's window", func(t *testing.T) {
@@ -225,11 +242,11 @@ func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {
 	})
 }
 
-// The row judges the task under the lock every fact applies under, not merely again: a later
-// version whose fact holds that lock when the row comes to write is the version the row judges, so
-// the row waits for the fact's commit, writes nothing, and waits for its next run. A judgement read
-// beside the lock would read the version the fact has not committed yet, and write c's conflict
-// onto a task that no longer needs c.
+// The end of the join applies under the lock every fact applies under, not merely again: a later
+// version whose fact holds that lock when the row comes to apply it is the version the end of the
+// join reads, so the row waits for the fact's commit, and its end changes nothing, since the task
+// no longer waits for that join. An end read beside the lock would read the version the fact has
+// not committed yet, and write c's conflict onto a task that no longer needs c.
 func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 	t.Parallel()
 	held := make(chan pgx.Tx, 1)
@@ -272,7 +289,7 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 	err := <-done
 
 	holdsOnlyItsNeeds(t, rig)
-	if !errors.Is(err, wait.ErrWaiting) {
-		t.Errorf("the row whose task a fact changed while it waited to write answered %v, want a wait", err)
+	if err != nil {
+		t.Errorf("the row whose task a fact changed while it waited to apply its end answered %v, want it run: its end changes nothing", err)
 	}
 }

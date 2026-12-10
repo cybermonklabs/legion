@@ -1,0 +1,18 @@
+-- 20261128145838_idle_decline_claim.up.sql — record the claim told about unpushed work.
+-- An empty claim is the role's own token. Existing declines take that default, so a read of the
+-- same work for the role's own claim after the upgrade does not tell it again.
+-- A failed read preserves the last successful recipient.
+--
+-- Stop every daemon using the database before applying the way back.
+-- The way back drops the claim column and version row. It keeps the work and the hold.
+-- A roll-forward still recognizes the role's own claim; a keyed recipient that the rollback
+-- forgot can be told again.
+-- First follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
+-- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, then the newer main
+-- releases' ways back. Run each only where recorded and absent from the destination release.
+--
+-- begin;
+-- alter table idle_release_declines drop column if exists claim;
+-- delete from schema_version where version = 20261128145838;
+-- commit;
+alter table idle_release_declines add column claim text not null default '';

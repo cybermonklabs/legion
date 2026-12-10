@@ -131,7 +131,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			return err
 		}),
 		recordOne("internal/record Postgres.ClaimSession 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := s.ClaimSession(ctx, tx, recordToken)
+			_, _, err := s.ClaimSession(ctx, tx, recordToken)
 			return err
 		}),
 		recordOne("internal/record Postgres.StepAgentClaims 1", scansOf(issueAloneScan(5), treeScan(recordTreeClaims)),

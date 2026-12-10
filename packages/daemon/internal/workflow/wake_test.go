@@ -444,7 +444,7 @@ func TestAWakeTakesOverAResumeOfAPodSinceReleased(t *testing.T) {
 			name: "the backstop",
 			wake: func(rig wakeRig) {
 				id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
-				rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: claim.RoleImplementer})
+				rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, claim.RoleImplementer), Role: claim.RoleImplementer})
 			},
 			kind: pods.WakeBackstop,
 			task: "backstop",
@@ -636,7 +636,7 @@ func TestTheBackstopWakesThePhaseWorker(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
 	id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
-	rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: claim.RoleImplementer})
+	rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, claim.RoleImplementer), Role: claim.RoleImplementer})
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
 }
 
@@ -646,7 +646,7 @@ func TestABackstopReadTwiceFiresOnce(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
 	id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
-	fact := intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: claim.RoleImplementer}
+	fact := intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, claim.RoleImplementer), Role: claim.RoleImplementer}
 	rig.apply("backstop", fact)
 	rig.apply("backstop-again", fact)
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
@@ -700,7 +700,7 @@ func backstopFired(t *testing.T, pool *pgxpool.Pool, id int64) bool {
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t *testing.T) {
 	t.Parallel()
 	fact := func(id int64) intake.PodBackstopDue {
-		return intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: claim.RoleImplementer}
+		return intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, claim.RoleImplementer), Role: claim.RoleImplementer}
 	}
 	// heldUnderADay applies the backstop and fails the test unless it woke nothing, left the row
 	// unfired and left the fact unspent.
@@ -754,12 +754,11 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 
 // R5: an architect gets no backstop. OpenStepsOf is each running step of an issue that takes work,
 // read here of an issue at a phase with no plan rows, as the idle view reads it
-// (record.IssueStanding), and at step with the one plan row of its running step. Its roles
-// (OpenWorkers) are the one statement of "the workers of the open steps" — which roles a release
-// arms a backstop for, which workers a CI settlement wakes, and which live claim has a phase
-// reminder armed in it — and it answers none for a phase the architect works, none for a phase no
-// role works, and at step the role the plan names for the running step. Admitted and accepting
-// are the two the architect works (its own at admitted, and the owner's acceptance, record.PlaceRole);
+// (record.IssueStanding), and at step with the one plan row of its running step. Each open step's
+// role (record.RunningStep.Role) identifies the role whose worker can take its work. OpenStepsOf
+// answers none for a phase the architect works, none for a phase no role works, and at step the
+// role the plan names for the running step. Admitted and accepting are the two the architect works
+// (its own at admitted, and the owner's acceptance, record.PlaceRole);
 // a settlement of an issue in accepting wakes the architect that owns its acceptance
 // (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
 func TestAnArchitectGetsNoBackstop(t *testing.T) {
@@ -786,8 +785,8 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 				standing.Running = []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 1, Role: string(tc.step), At: 1}}
 			}
 			var got claim.Role
-			if open := OpenWorkers(record.IssueStanding("LEGION-208", standing)); len(open) > 0 {
-				got = open[0]
+			if open := OpenStepsOf(record.IssueStanding("LEGION-208", standing)); len(open) > 0 {
+				got = open[0].Role
 			}
 			if got != tc.want {
 				t.Fatalf("the worker of the open step of an issue at %s, step role %q = %q, want %q", tc.p, tc.step, got, tc.want)
@@ -820,7 +819,7 @@ func TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow(t *testing.T) {
 			rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
 			rig.apply("agent-message", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "report-2"})
 			id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
-			rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: claim.RoleImplementer})
+			rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, claim.RoleImplementer), Role: claim.RoleImplementer})
 			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
 				t.Fatalf("supervise start rows after %s = %+v, want none", tc.name, starts)
 			}
@@ -1096,7 +1095,7 @@ func TestAWakeOfARoleWhoseStartIsQueuedTakesNothing(t *testing.T) {
 		}},
 		{name: "a backstop", wake: func(t *testing.T, rig wakeRig) {
 			id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
-			rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: claim.RoleImplementer})
+			rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, claim.RoleImplementer), Role: claim.RoleImplementer})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

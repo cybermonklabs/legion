@@ -94,21 +94,51 @@ func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
 
 // StartHeldByChildren is the one rule of whether a task's start at a phase is held by its issue's
 // wait on its open children: the issue holds a wait (WaitsOnChildren, its own record of the wait,
-// never the copy of its phase), the task is running where the run has plan rows (StandingOfTask),
-// and the phase is the start the issue's wait holds (ChildrenWait.Start), whatever the plan's
-// count of tasks: no task holds a start of its own.
+// never the copy of its phase), the task is the wait's owner by its stored identity
+// (ChildrenWait.Owner, PlanTask.ID) and running (StandingOfTask), and the phase is the start the
+// issue's wait holds (ChildrenWait.Start), whatever the plan's count of tasks. Another running task
+// at that phase, a task of the owner's name at another generation and a run with no plan rows,
+// whose wait can name no task, hold none. Each id is the one the store's read of the plan gives
+// (PlanTask.ID), as the workflow reads it: the plan of planIssue holds a, b and h at generation 1,
+// and a at generation 2.
 func TestStartHeldByChildren(t *testing.T) {
 	t.Parallel()
-	wait := &ChildrenWait{Start: phase.Reviewing, Task: "Review.", Reason: "a child is open"}
-	waiting := Issue{Key: planIssue, Phase: phase.AwaitingChildren, ChildrenWait: wait}
+	st := migratedStore(t)
+	ids := map[uint64]map[string]TaskID{}
+	inTx(t, st, func(tx pgx.Tx) {
+		for generation, tasks := range map[uint64][]string{1: {"a", "b", "h"}, 2: {"a"}} {
+			v := PlanVersion{Issue: planIssue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+				GivenBy: planOwner, GivenAt: planGivenAt}
+			rows := make([]PlanTask, 0, len(tasks))
+			for _, task := range tasks {
+				rows = append(rows, PlanTask{Issue: planIssue, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
+					State: TaskWaiting})
+			}
+			putPlan(t, tx, v, rows, nil)
+			ids[generation] = map[string]TaskID{}
+			for _, task := range tasks {
+				ids[generation][task] = taskOf(t, tx, planIssue, generation, task).ID
+			}
+		}
+	})
+	idOf := func(task string, generation uint64) TaskID {
+		return ids[generation][task]
+	}
+	wait := &ChildrenWait{Owner: idOf("a", 1), Start: phase.Reviewing, Task: "Review.", Reason: "a child is open"}
+	waiting := Issue{Key: planIssue, Generation: 1, Phase: phase.AwaitingChildren, ChildrenWait: wait}
 	several := &StoredPlan{Tasks: []PlanTask{
-		{Task: "a", State: TaskRunning},
-		{Task: "b", State: TaskRunning},
-		{Task: "h", State: TaskHeld},
+		{ID: idOf("a", 1), Task: "a", State: TaskRunning},
+		{ID: idOf("b", 1), Task: "b", State: TaskRunning},
+		{ID: idOf("h", 1), Task: "h", State: TaskHeld},
 	}}
 	one := &StoredPlan{Tasks: []PlanTask{
-		{Task: "a", State: TaskRunning},
+		{ID: idOf("a", 1), Task: "a", State: TaskRunning},
 	}}
+	nextGeneration := &StoredPlan{Tasks: []PlanTask{
+		{ID: idOf("a", 2), Task: "a", State: TaskRunning},
+	}}
+	heldOwner := Issue{Key: planIssue, Generation: 1, Phase: phase.AwaitingChildren,
+		ChildrenWait: &ChildrenWait{Owner: idOf("h", 1), Start: phase.Reviewing, Task: "Review.", Reason: "a child is open"}}
 	for _, tc := range []struct {
 		name   string
 		issue  Issue
@@ -118,31 +148,29 @@ func TestStartHeldByChildren(t *testing.T) {
 		want   bool
 	}{
 		{name: "issue in awaiting_children with nil ChildrenWait",
-			issue: Issue{Key: planIssue, Phase: phase.AwaitingChildren}, stored: several, task: "a", at: phase.Reviewing, want: false},
-		{name: "a phase copy outside awaiting_children does not clear the running task's wait",
-			issue: Issue{Key: planIssue, Phase: phase.Testing, ChildrenWait: wait}, stored: several, task: "a", at: phase.Reviewing, want: true},
-		{name: "a phase copy outside awaiting_children does not clear a wait with no plan",
-			issue: Issue{Key: planIssue, Phase: phase.Testing, ChildrenWait: wait}, stored: nil, task: "default", at: phase.Reviewing, want: true},
-		{name: "plan of several tasks, a running task at ChildrenWait.Start",
+			issue: Issue{Key: planIssue, Generation: 1, Phase: phase.AwaitingChildren}, stored: several, task: "a", at: phase.Reviewing, want: false},
+		{name: "a phase copy outside awaiting_children does not clear the owner's wait",
+			issue: Issue{Key: planIssue, Generation: 1, Phase: phase.Testing, ChildrenWait: wait}, stored: several, task: "a", at: phase.Reviewing, want: true},
+		{name: "plan of several tasks, the owner running at ChildrenWait.Start",
 			issue: waiting, stored: several, task: "a", at: phase.Reviewing, want: true},
-		{name: "plan of several tasks, another running task at ChildrenWait.Start",
-			issue: waiting, stored: several, task: "b", at: phase.Reviewing, want: true},
-		{name: "plan of several tasks, a running task at another phase",
+		{name: "plan of several tasks, another running task at ChildrenWait.Start inherits nothing",
+			issue: waiting, stored: several, task: "b", at: phase.Reviewing, want: false},
+		{name: "plan of several tasks, the owner at another phase",
 			issue: waiting, stored: several, task: "a", at: phase.Testing, want: false},
 		{name: "plan of several tasks, empty phase is never held",
-			issue: waiting, stored: several, task: "b", at: "", want: false},
-		{name: "plan of several tasks, held task is not running",
-			issue: waiting, stored: several, task: "h", at: phase.Reviewing, want: false},
+			issue: waiting, stored: several, task: "a", at: "", want: false},
+		{name: "plan of several tasks, a held owner is not running",
+			issue: heldOwner, stored: several, task: "h", at: phase.Reviewing, want: false},
 		{name: "plan of several tasks, unknown task",
 			issue: waiting, stored: several, task: "z", at: phase.Reviewing, want: false},
-		{name: "plan of one task, running task at ChildrenWait.Start",
+		{name: "plan of one task, the owner running at ChildrenWait.Start",
 			issue: waiting, stored: one, task: "a", at: phase.Reviewing, want: true},
-		{name: "plan of one task, running task at another phase",
+		{name: "plan of one task, the owner at another phase",
 			issue: waiting, stored: one, task: "a", at: phase.Implementing, want: false},
+		{name: "a task of the owner's name at another generation",
+			issue: waiting, stored: nextGeneration, task: "a", at: phase.Reviewing, want: false},
 		{name: "nil plan at ChildrenWait.Start",
-			issue: waiting, stored: nil, task: "default", at: phase.Reviewing, want: true},
-		{name: "nil plan at another phase",
-			issue: waiting, stored: nil, task: "default", at: phase.Implementing, want: false},
+			issue: waiting, stored: nil, task: "default", at: phase.Reviewing, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := StartHeldByChildren(tc.issue, tc.stored, tc.task, tc.at); got != tc.want {
@@ -170,7 +198,7 @@ func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
 			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Build the gadget.", State: TaskWaiting},
 		}, nil)
-		if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, "a"); err != nil {
+		if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID); err != nil {
 			t.Fatalf("give task a its branch: %v", err)
 		}
 		seedAt(t, tx, issue, issue.Phase)

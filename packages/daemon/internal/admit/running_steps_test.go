@@ -89,17 +89,13 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// A promotion brings back the worker of each running step of a member (workflow.PromotedOwners,
-// the owners startMidPhaseMembers starts on their work): a member with task a at the implementer's
+// A promotion brings back the worker of each running step of a member (workflow.OpenStepWorkers,
+// over readSteps' plan, report rows and open runs): a member with task a at the implementer's
 // step and task b at the reviewer's, read as the store reads it, has the implementer and the
 // reviewer as owners while it stands in implementing, and task c stopped at the tester's step adds
 // none. A member on the task default standing in testing, which its seed writes as its first step
 // writes it (seedPut), has its tester, as before; one held from a phase has none, since a held step
 // takes no work; and one at accepting has none, since that step is the architect's own.
-//
-// The promotion is held at its selection here: its start of a step composes the task's work from
-// the walk of the issue, which reads the one task of a plan, so a promotion of a member of two
-// running tasks runs only once each task has a walk of its own.
 //
 // The fault it catches is a promotion that starts one running step of several (its control: the
 // owners read as the single role of the member's phase, which brings back the implementer alone).
@@ -131,7 +127,22 @@ func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
 		"LEGION-703": nil,
 		"LEGION-704": nil,
 	} {
-		if got := workflow.PromotedOwners(issue(t, pool, key)); !slices.Equal(got, want) {
+		member := issue(t, pool, key)
+		var got []claim.Role
+		inTx(t, pool, func(tx pgx.Tx) {
+			steps, err := (&Admission{store: records}).readSteps(ctx, tx, []record.Issue{member})
+			if err != nil {
+				t.Fatal(err)
+			}
+			owners, err := workflow.OpenStepWorkers(member, steps.plans[key], steps.rows[key], steps.runs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, owner := range owners {
+				got = append(got, owner.Step.Role)
+			}
+		})
+		if !slices.Equal(got, want) {
 			t.Errorf("the promotion's owners of %s = %v, want %v", key, got, want)
 		}
 	}
@@ -141,12 +152,12 @@ func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
 // of the running tree in implementing with task a at the implementer's step and task b at the
 // reviewer's (putThreeTasks), each worker's claim suspended by the daemon, has both owners started
 // by startMidPhaseMembers, the implementer and then the reviewer, in task id order, each on the
-// scope of its own task (workflow.Engine.PromotedScope, over the whole plan as the store reads it):
+// scope of its own task (workflow.OpenStepWorkers, over readSteps' plan, report rows and open runs):
 // the implementer's start raises its entry on the run of task a's step 1, and the reviewer's on the
 // run of task b's step 2.
 //
-// The fault it catches is a promotion that starts its first owner alone (its control: the loop over
-// owners[:1]), and one that starts an owner on another task's scope than its step's.
+// The fault it catches is a promotion that starts only its first worker or uses another task's
+// scope for a worker's start.
 func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -163,9 +174,8 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
-		putClaimRow(t, pool, rmRoot, member, "", role, 1, "suspended")
-	}
+	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, "implementer-a"), claim.RoleImplementer, "suspended", "daemon")
+	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, "reviewer-b"), claim.RoleReviewer, "suspended", "daemon")
 	root := issue(t, pool, rmRoot)
 	promoteMembers(t, pool, admission, root)
 	// Each owner's start raises its role's entry on the run it starts at its own task's step
@@ -210,7 +220,7 @@ func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := t.Context(), record.NewStore()
-		if _, err := records.AssignTaskBranch(ctx, tx, key, 1, "b"); err != nil {
+		if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "b")); err != nil {
 			t.Fatal(err)
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: token,

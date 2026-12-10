@@ -1,0 +1,5 @@
+kind: Added
+body: Add stored-run wait declarations and session-news request and response shapes, with optional wait facts in state, issue records and owed answers, under contract entry 20261209015059. Existing WAITING-line behavior remains supported.
+time: 2026-12-09T01:50:59Z
+custom:
+    Issue: pr6145

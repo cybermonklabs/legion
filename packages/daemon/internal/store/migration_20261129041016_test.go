@@ -29,16 +29,19 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // another kind and a merge-queue removal, the merger's other held message. After it the check
 // admits exactly the kinds the outbox's lanes run (record.OutboxLanes) except
 // project_controller_publish (admitted by the later 20261201022639), task_branch (admitted by
-// the task copies' later 20261202072600), the three added above it (close_read and
-// close_wait_publish of 20261201223437, and merge_read of 20261201223438) and the kinds of
-// pullRequestsByRepositoryKinds (rows of outbox_kinds since 20261204192929, which no kind check
-// names): no other kind this release queues is refused, and no kind it cannot run is admitted.
-// Migrating through 20261201022639 then admits project_controller_publish too, and through
-// 20261202072600 (the last migration that writes outbox_kind_check) the check admits exactly
-// record.OutboxLanes but the kinds of pullRequestsByRepositoryKinds, and still refuses
-// merge_holds_changed. Once Migrate applies every migration above it, including 20261203030347
-// (which replaces the check with outbox_kinds and its foreign key) and 20261204192929,
-// outbox_kinds holds exactly record.OutboxLanes and the foreign key still refuses
+// the task copies' later 20261202072600), the three added above 20261129041016 (close_read and
+// close_wait_publish of 20261201223437, and merge_read of 20261201223438), those a migration
+// above 20261203030347 inserts into outbox_kinds (kindsAboveOutboxKinds: cap_prompt of
+// 20261204085751, task_pull_requests_close and task_copy_remove of 20261204104442, and wait_due of
+// 20261208231848) and the kinds of pullRequestsByRepositoryKinds (rows of outbox_kinds since
+// 20261204192929, which no kind check names): no other kind this release queues is refused, and
+// no kind it cannot run is admitted. Migrating through 20261201022639 then admits
+// project_controller_publish too, and through 20261202072600 (the last migration that writes
+// outbox_kind_check) the check admits exactly the kinds of record.OutboxLanes but those of
+// kindsAboveOutboxKinds (laneKindsThroughOutboxKinds) and of pullRequestsByRepositoryKinds, and
+// still refuses merge_holds_changed. Once Migrate applies every migration above it, including
+// 20261203030347 (which replaces the check with outbox_kinds and its foreign key) and
+// 20261204192929, outbox_kinds holds exactly record.OutboxLanes and the foreign key still refuses
 // merge_holds_changed. Its way back, the last paragraph of the migration's header
 // (migrations.WayBack), writes the check again with merge_holds_changed, which the release before
 // queues at each change of the document, and deletes the migration's version row, so the
@@ -151,8 +154,9 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 		t.Fatalf("migrate through every migration above 20261129041016: %v", err)
 	}
 	// After every migration outbox_kinds holds each lane kind, those a migration above
-	// migrations.OutboxKinds inserts into it (kindsAboveOutboxKinds: 20261204085751's cap_prompt;
-	// pullRequestsByRepositoryKinds: 20261204192929's two reads) among them.
+	// migrations.OutboxKinds inserts into it (kindsAboveOutboxKinds: 20261204085751's cap_prompt,
+	// 20261204104442's task_pull_requests_close and task_copy_remove, and 20261208231848's
+	// wait_due; pullRequestsByRepositoryKinds: 20261204192929's two reads) among them.
 	held := rowsAsText(t, store, `select kind from outbox_kinds`)
 	slices.Sort(held)
 	whole := slices.Clone(every)

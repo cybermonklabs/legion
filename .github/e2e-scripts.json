@@ -178,6 +178,28 @@
       "jj": true
     },
     {
+      "script": "tasks.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "TASKS_EVIDENCE_DIR",
+      "timeout_minutes": 35,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/tasks.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself, each issue's pod is a directory of the driver's own under the Kubernetes runtime's fake, and it reaches no outside service; a measured run's proof took 466 seconds on 8 CPU, and its limit is its driver's own deadline of 30 minutes with five more for the build, as owner-steps.sh's 25 is its driver's 20, so the driver's deadline comes before the job's. The job runs it with no TASKS_CONTROL: each control is a run of its own, made by hand or in a build Job",
+      "jj": true
+    },
+    {
+      "script": "task-copies.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "TASK_COPIES_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/task-copies.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself, each issue's pod and the working copies its adoptions make are directories of the driver's own with the real git, it runs no CLI, and it reaches no outside service; no run of it is measured yet, so its limit is the 30 minutes tasks.sh's was before a run of tasks.sh was measured. The job runs it with no TASK_COPIES_CONTROL: each control is a run of its own, made by hand or in a build Job",
+      "jj": true
+    },
+    {
       "script": "owner-steps-client.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

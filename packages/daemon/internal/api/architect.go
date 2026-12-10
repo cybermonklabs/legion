@@ -1553,11 +1553,12 @@ func recordedOutside(tree string, children []releasedChild) []intake.AdoptedChil
 // architect's on an issue it owns (architectOwns, as sign_off), named by the request, from
 // accepting. The workflow decides whether the requester runs the phase (BACKWARD_REFUSED), so a
 // move it applies ends the requester's own step — the worker's phase, or accepting, the owning
-// architect's — which apply waits for the requester's stream before. A phase worker's move carries
-// the entry its claim serves (intake.BackwardMove.PhaseEntry), which the workflow holds to the
-// worker's phases row under the fact's lock, since the phase can be handed to the role again
-// between the turn's decision and the fact; an architect's carries the run of accepting its read
-// found (intake.BackwardMove.Entry), which the workflow holds to the run that stands.
+// architect's — which apply waits for the requester's stream before. A phase worker acts as the
+// role of the running step its claim's agent works, carrying that role's served entry
+// (intake.BackwardMove.PhaseEntry), which the workflow holds to the worker's phases row under the
+// fact's lock, since the phase can be handed to the role again between the turn's decision and the
+// fact; an architect's carries the run of accepting its read found (intake.BackwardMove.Entry),
+// which the workflow holds to the run that stands.
 func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	var req PhaseBackwardRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -1608,7 +1609,7 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	// reads rather than takes from the request, for a plan of any count of tasks: a task the
 	// request names must be that one. A run with no plan rows holds no task, so a task the request
 	// names there is refused before any fact, as the workflow refuses it (TaskOfNoPlan).
-	task, planned, err := s.taskOfAgent(r.Context(), grant.Issue, grant.Claim)
+	task, role, planned, err := s.taskOfAgent(r.Context(), grant.Issue, grant.Claim)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -1625,22 +1626,22 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if role == "" {
+		role = grant.Role
+	}
 	var entry int64
 	if machine, running := s.supervisor.Machine(grant.Claim); running {
-		entry = machine.Claim().ServingEntry()
+		entry = machine.Claim().ServingEntry(role)
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: role, To: req.To, Reason: req.Reason, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
 }
 
-// taskOfAgent is the task of the plan of issue key whose step the claim token runs: the task of the
-// run of the issue that claim runs (record.Store.RunOfClaim: its open run, else its latest run at
-// the issue's generation), read in a snapshot of its own, for a plan of any count of tasks, and
-// whether the issue's run has plan rows: "" and false for an issue with no plan rows and an issue
-// the record does not hold, whose move is the issue's as before, and "" and true for a claim that
-// runs no run of the issue, whose move the workflow refuses.
-func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token) (string, bool, error) {
+// taskOfAgent reads the task and immutable role of the claim's stored run. It also reports
+// whether this generation has a plan, so an unplanned issue keeps its existing move behavior.
+func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token) (string, claim.Role, bool, error) {
 	var task string
+	var role claim.Role
 	var planned bool
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, key)
@@ -1657,11 +1658,11 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 			return err
 		}
 		if ran {
-			task = run.Ref.Task().String()
+			task, role = run.Ref.Task().String(), run.Role
 		}
 		return nil
 	})
-	return task, planned, err
+	return task, role, planned, err
 }
 
 func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {

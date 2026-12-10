@@ -55,3 +55,9 @@ const (
 	PlanStepOne  = planStepOne
 	Unrecorded   = unrecorded
 )
+
+// WithoutReadBy removes only the read provenance, preserving every other pull request field.
+func WithoutReadBy(pr PullRequest) PullRequest {
+	pr.readBy = ""
+	return pr
+}

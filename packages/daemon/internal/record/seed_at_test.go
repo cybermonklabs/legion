@@ -39,7 +39,7 @@ func seedAt(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase) Issue {
 		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
 	}
 	issue.OwnState, issue.Hold = s.own, s.hold
-	if err := seedTasks(ctx, tx, records, issue, s); err != nil {
+	if issue, err = seedTasks(ctx, tx, records, issue, at, s); err != nil {
 		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
 	}
 	if err := records.PutStanding(ctx, tx, issue, PhaseCopy{Phase: at, Hold: s.hold}); err != nil {
@@ -203,9 +203,6 @@ func seedStandingAt(issue Issue, at phase.Phase) (seedStanding, error) {
 	if issue.Awaiting != nil && at != phase.AwaitingPerson {
 		return seedStanding{}, errors.New("it waits on a person (Awaiting), which stands it in awaiting_person, and the record holds that wait in no other phase")
 	}
-	if issue.ChildrenWait != nil && at != phase.AwaitingChildren {
-		return seedStanding{}, errors.New("it waits on its children (ChildrenWait), which the record holds in awaiting_children alone")
-	}
 	var s seedStanding
 	switch at {
 	case phase.Admitted:
@@ -250,28 +247,29 @@ func seedStandingAt(issue Issue, at phase.Phase) (seedStanding, error) {
 }
 
 // seedTasks puts the tasks of issue's plan where s says, with their runs: the default plan written
-// first where the generation has none and s stands on plan rows (recordtest's placeTasks).
-func seedTasks(ctx context.Context, tx pgx.Tx, records Store, issue Issue, s seedStanding) error {
+// first where the generation has none and s stands on plan rows, and answers issue with the owner of
+// its wait on the children named (recordtest's placeTasks, seedOwnedWait).
+func seedTasks(ctx context.Context, tx pgx.Tx, records Store, issue Issue, at phase.Phase, s seedStanding) (Issue, error) {
 	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
-		return err
+		return issue, err
 	}
-	if stored == nil {
-		if !s.planned {
-			return nil
-		}
+	if stored == nil && s.planned {
 		if s.from == phase.Step {
-			return errors.New("today's line holds no step of a role the deployment defines: write the plan whose step stands at step first, then seed the issue over it")
+			return issue, errors.New("today's line holds no step of a role the deployment defines: write the plan whose step stands at step first, then seed the issue over it")
 		}
 		if stored, err = seedDefaultPlan(ctx, tx, records, issue); err != nil {
-			return err
+			return issue, err
 		}
 	}
+	if issue, err = seedOwnedWait(issue, stored, at); err != nil || stored == nil {
+		return issue, err
+	}
 	if len(stored.Tasks) == 1 {
-		return seedTask(ctx, tx, records, issue, stored, s)
+		return issue, seedTask(ctx, tx, records, issue, stored, s)
 	}
 	if s.state != TaskDone {
-		return nil
+		return issue, nil
 	}
 	merging, _ := stored.MergingTask()
 	for _, task := range stored.Tasks {
@@ -283,11 +281,36 @@ func seedTasks(ctx context.Context, tx pgx.Tx, records Store, issue Issue, s see
 			place = TaskPlace{Kind: PlaceMerge}
 		}
 		if err := records.MoveTask(ctx, tx, task.ID, place, TaskDone); err != nil {
-			return err
+			return issue, err
 		}
 	}
 	_, err = seedEndOpenRuns(ctx, tx, records, issue, StepPlace{})
-	return err
+	return issue, err
+}
+
+// seedOwnedWait is issue with the owner of its wait on its open children named, or why no rows
+// hold that wait (recordtest's ownedWait).
+func seedOwnedWait(issue Issue, stored *StoredPlan, at phase.Phase) (Issue, error) {
+	wait := issue.ChildrenWait
+	switch {
+	case wait == nil:
+		return issue, nil
+	case stored == nil:
+		return issue, errors.New("it waits on its children (ChildrenWait), and a wait holds the start of a task of the plan, of which its generation holds none")
+	case len(stored.Tasks) > 1:
+		if wait.Owner == (TaskID{}) {
+			return issue, errors.New("its wait on its children (ChildrenWait) names no task of its plan of several tasks as its owner: read the owner with TaskOf")
+		}
+		return issue, nil
+	case at != phase.AwaitingChildren:
+		return issue, errors.New("it waits on its children (ChildrenWait), which holds the start of the one task of its plan, and that stands it in awaiting_children alone")
+	}
+	if wait.Owner == (TaskID{}) {
+		owned := *wait
+		owned.Owner = stored.Tasks[0].ID
+		issue.SetChildrenWait(&owned)
+	}
+	return issue, nil
 }
 
 // seedTask puts the one task of stored, issue's plan, where s says, with its runs (recordtest's
@@ -331,7 +354,7 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 		}
 	}
 	if place.Started() {
-		if _, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task.Task); err != nil {
+		if _, err := records.AssignTaskBranch(ctx, tx, task.ID); err != nil {
 			return err
 		}
 	}

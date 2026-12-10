@@ -4,6 +4,7 @@ go_library(
     name = "intake",
     srcs = [
         "ackprogress.go",
+        "attestation.go",
         "consume.go",
         "decode.go",
         "defects.go",
@@ -21,6 +22,7 @@ go_library(
         "stage_timing.go",
         "status_change.go",
         "statuses.go",
+        "wait.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/intake",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -54,6 +56,7 @@ go_test(
     srcs = [
         "ackprogress_test.go",
         "ask_events_decode_test.go",
+        "attestation_test.go",
         "auth_service_grant_test.go",
         "backlog_test.go",
         "checks_skipped_test.go",

@@ -54,7 +54,7 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 			}
 		}
 		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, "LEGION-209", 1, task); err != nil {
+			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, "LEGION-209", 1, task)); err != nil {
 				return err
 			}
 		}

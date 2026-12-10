@@ -1221,9 +1221,11 @@ func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) (*sandbox, erro
 // ReleaseIssue keeps a Sandbox owning a kept volume) and the orphan sweep. An update round's
 // replacement (ReplacePod, ReplaceIssuePod) takes the pod, and with it the disk the pod owns, and
 // keeps the Sandbox, Suspended, with its Secrets and a kept volume (replaceRoundPod). A launch that
-// replaces a pod does the same and then runs that Sandbox again, deleting it only to replace it
-// for another disk shape or a volume reset (replaceSupersededSandbox). The project controller's
-// Sandbox is its claim's alone, so releasing that claim deletes it (releaseControllerSandbox).
+// replaces a pod does the same, except that it deletes the role Secret of each slot the new pod
+// drops (deleteRoleSecrets, in relaunch). It then runs that Sandbox again, and deletes the Sandbox
+// only to replace it for another disk shape or a volume reset (replaceSupersededSandbox). The
+// project controller's Sandbox is its claim's alone, so releasing that claim deletes it
+// (releaseControllerSandbox).
 func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	if err := k.Validate(); err != nil {
 		return fmt.Errorf("sandbox runtime: release: %w", err)
@@ -1335,16 +1337,9 @@ func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at run
 
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
-// WorkspaceWork has the shim of the claim token names read whether the issue workspace every claim
-// of the issue shares holds work that no branch or tag on origin holds, over that claim's
-// connection, within Options.SlowCommandTimeout, leaving out mergedHeads, the final heads of the
-// issue's merged pull requests, and their ancestors (runtime.WorkspaceWorkReader), which the frame
-// carries (runtime.Conn.WorkspaceWork). The claim must be one whose process runs in the issue's own
-// running pod (runningClaimConn), since its shim reads the workspace it already works in, so a
-// claim with no locator, one whose pod is not the recorded one, and one with no connection are
-// each a refusal rather than an answer of no work. A role does not name a numbered
-// agent's claim on its step (record.Run.Claim), so the caller names the claim (the outbox reads it from
-// record.IssueWorkspaceCheck.Claim).
+// WorkspaceWork asks the named claim's shim to read unpushed work in the issue's workspace, within
+// SlowCommandTimeout. The claim must have a connection and locator in the recorded running pod.
+// A refused read is not an answer that no work exists. The caller supplies merged heads to exclude.
 //
 // The reviewer is the one role whose shim does not work in the issue workspace: its
 // LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation), which holds none of

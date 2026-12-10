@@ -425,13 +425,8 @@ func giveLookID(check *record.ProductionCheck) {
 // CheckOpenedAt and LookID) rather than on the generation, stamped with the generation the issue
 // holds as the delivery's run (record.Issue.GenerationOf), and carrying the check task of that look
 // from the record's last wake (LastWakeKind, LastWakeDetail), its last mark (Last), each check the
-// look runs, why the read is not usable and its production target (checks, unread and target,
-// lookChecks). It names the claim that worked the checking role's step at the check's generation,
-// which may be a second agent's rather than the role's own (checkWorkerNamed; a row of the role's
-// own claim names none), so the look runs on the agent that did the step. Its retirement
-// (retireLook) and the check's close (closeCheck) reach that same
-// claim. startLook queues it for each look it starts, and the boot queues it, marked LookReissue,
-// as the new task of an open look it gives an id (RepairOpenChecks).
+// look runs, why the read is not usable and its production target (lookChecks). The look's start,
+// retirement and close address the claim recorded at the check's generation (checkWorkerNamed).
 func (e *Engine) lookStart(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck, checks []dispatch.CheckBlock, unread, target string) (record.SuperviseRequest, error) {
 	named, err := e.checkWorkerNamed(ctx, tx, issue, check)
 	if err != nil {
@@ -676,7 +671,7 @@ func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.Check
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.retireLook(ctx, tx, *check, true); err != nil {
+	if err := e.retireLook(ctx, tx, *check, true, fact.Claim); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: production check look reported", "issue", check.Issue, "mergeCommit", check.MergeSHA, "look", check.Looks,
@@ -750,7 +745,7 @@ func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.Productio
 		return err
 	}
 	if !check.Last {
-		if err := e.retireLook(ctx, tx, *check, false); err != nil {
+		if err := e.retireLook(ctx, tx, *check, false, ""); err != nil {
 			return err
 		}
 	}
@@ -1065,7 +1060,7 @@ func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.P
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err
 	}
-	if err := e.retireLook(ctx, tx, *check, false); err != nil {
+	if err := e.retireLook(ctx, tx, *check, false, ""); err != nil {
 		return err
 	}
 	args := []any{"issue", check.Issue, "mergeCommit", check.MergeSHA, "outcome", outcome, "looks", check.Looks}
@@ -1081,24 +1076,32 @@ func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.P
 // that task: a report of the look (checkReported, reported true), a look before the last that
 // ends with no report (endLook), a close of the check (markCheckClosed, the last look's end with
 // no report among them), and an issue that runs again with its check open (RetireOpenLook: a
-// child's re-entry and a root's re-admission). The outbox runs the row through the claim of the
-// check's role (supervise.Machine.RetireLookTask), whose look fence alone decides what goes: the
-// task of that look goes once its look no longer holds, and every other task stays. reported says
+// child's re-entry and a root's re-admission). The outbox resolves the row's claim, defaulting to
+// its role's own token, and retires the task once its look no longer holds
+// (supervise.Machine.RetireLookTask). Every other task stays. reported says
 // the look ended with the role's report, so the claim counts that look served and its prompt
 // budgets start again. The row names no generation, since an issue that runs again is at a later
 // one and its look's task must still end. A check that started no look holds no task to end, and
 // queues nothing.
-func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.ProductionCheck, reported bool) error {
+//
+// A report supplies the claim that ran its look. An unreported end reads the checking run at the
+// check's generation, so a re-entry cannot redirect retirement to a newer run's worker.
+func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.ProductionCheck, reported bool, token claim.Token) error {
 	if check.Looks <= 0 {
 		return nil
 	}
 	issue := record.Issue{Key: check.Issue, Project: check.Project}
-	// The look's task ends on the claim that worked the checking role's step at the check's
-	// generation, even after its run ended (checkWorkerNamed), as its start and close reach it
-	// (lookStart, closeCheck). A row names it only where it is not the
-	// role's own token (record.SuperviseRequest.Claim); the executor reads a row that names none as
-	// that token (ClaimOf).
-	named, err := e.checkWorkerNamed(ctx, tx, issue, check)
+	var named claim.Token
+	var err error
+	if token == "" {
+		named, err = e.checkWorkerNamed(ctx, tx, issue, check)
+	} else {
+		var project string
+		project, err = claim.ProjectToken(check.Project)
+		if err == nil {
+			named, err = record.SuperviseClaimNamed(project, check.Issue, check.Role, token)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -1106,16 +1109,15 @@ func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.Product
 		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, Reported: reported})
 }
 
-// RetireOpenLook retires the look tasks of all open checks without closing their rows.
-// A child re-entering or an issue re-admitted to a new run must not deliver the previous run's
-// look task to the worker of the new run.
+// RetireOpenLook retires the look tasks of all open checks without closing their rows. Re-entry
+// must not deliver the previous run's look task to the worker of the new run.
 func (e *Engine) RetireOpenLook(ctx context.Context, tx pgx.Tx, key string) error {
 	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, key)
 	if err != nil {
 		return err
 	}
 	for _, check := range checks {
-		if err := e.retireLook(ctx, tx, check, false); err != nil {
+		if err := e.retireLook(ctx, tx, check, false, ""); err != nil {
 			return err
 		}
 	}

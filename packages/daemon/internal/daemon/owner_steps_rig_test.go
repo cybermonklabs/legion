@@ -56,6 +56,18 @@ const (
 // on the first issue until on moves them.
 func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project) *ownerStepsRig {
 	t.Helper()
+	r := seededOwnerStepsRig(t, proof, dispatch, issues, project, newStepRecordsGitHub(t))
+	r.boot()
+	r.registerArchitects()
+	return r
+}
+
+// seededOwnerStepsRig is newOwnerStepsRig up to the boot, with github the GitHub its daemon will
+// read: Dispatch holds the run's project and its issues, and the daemon's store holds each issue at
+// admitted (seedAdmitted). A rig that boots the daemon its own way (tasksRig) boots it and then
+// registers the architects (registerArchitects).
+func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, github *stepRecordsGitHub) *ownerStepsRig {
+	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
 	proof.cfg.Project = "OS" + randomSuffix(t)[:6]
@@ -69,7 +81,7 @@ func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: newStepRecordsGitHub(t),
+	r := &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: github,
 		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
@@ -94,13 +106,18 @@ func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 		r.on(created.Key)
 		r.seedAdmitted(created.Rank, created.LastSeq)
 	}
-	r.boot()
+	return r
+}
+
+// registerArchitects registers each tree's architect, whose launch the boot relaunched
+// (seedAdmitted), and moves the walk's steps to the first issue.
+func (r *ownerStepsRig) registerArchitects() {
+	r.t.Helper()
 	for _, issue := range r.issues {
 		r.on(issue.key)
 		r.worker(claim.RoleArchitect)
 	}
 	r.on(r.issues[0].key)
-	return r
 }
 
 // seedAdmitted records the walk's issue as the daemon holds a root its architect has just begun:
@@ -288,7 +305,7 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 		}
 		r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, next)
 	case step == "tester":
-		r.work(claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Verdict: string(answer)}, next)
+		r.work(claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Verdict: string(answer), Commit: stepRecordsHead}, next)
 	case step == "reviewer":
 		state := "APPROVED"
 		if answer == answerFail {

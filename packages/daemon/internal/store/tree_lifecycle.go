@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -381,16 +382,15 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 	return home, nil
 }
 
-// PlanAgents is each agent of the plan in force for issue, by its name, with the role of its first
-// step. The plan in force is the plan_steps rows of the issue's generation. Each step's agent is
-// named by the one rule of a stored step (plan.StoredAgentName): a step of the key owner names no
-// agent, so it is passed over. Steps are read in the order of their task and place, so an agent's
-// role is the role of its first one. The record is the project's own (lower(project) = project).
-// An issue with no plan rows at its generation, or no record, has none.
+// PlanAgents is each usable named slot of the plan in force, with the own role used by its
+// starts and App (pods.AgentRoleSQL). An existing claim keeps its recorded role after plan edits;
+// before a claim exists, the first current planned step supplies the role. A retained name
+// reserved for another configured role gets no named slot: its steps use canonical role slots.
+// Owner steps, issues without a current plan and records from another project have none.
 func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
 	what := fmt.Sprintf("read the agents of the plan of %s", issue)
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
-		rows, err := tx.Query(ctx, `select s.role, s.agent_key, s.agent
+		rows, err := tx.Query(ctx, `select coalesce(`+pods.AgentRoleSQL("s")+`, s.role), s.agent_key, s.agent
 			from plan_steps s join issues i on i.key = s.issue and i.generation = s.generation
 			where i.key = $2 and lower(i.project) = $1
 			order by s.task, s.position`, project, issue)
@@ -405,6 +405,11 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 				return nil, fmt.Errorf("%s: %w", what, err)
 			}
 			name := plan.StoredAgentName(key, claim.Agent(stored))
+			// A retained name reserved for another configured role never gets a plan slot.
+			// Its steps use their own canonical role slots instead (record.PlaceAgents).
+			if pods.ClaimNameReserved(ctx, name, claim.Role(role)) {
+				continue
+			}
 			if _, named := agents[name]; name != "" && !named {
 				agents[name] = claim.Role(role)
 			}

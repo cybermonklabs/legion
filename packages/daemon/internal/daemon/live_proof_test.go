@@ -225,20 +225,31 @@ func (p *liveProof) subjectRepo() string {
 // its id across the shared database, and a proof's runs share one.
 func (p *liveProof) publish(subject, source, eventID, payload string) string {
 	p.t.Helper()
+	eventID, err := p.publishEnvelope(subject, source, eventID, payload)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return eventID
+}
+
+// publishEnvelope is publish's envelope, put on the stream, answering what kept it off rather than
+// ending the test: a fake's HTTP handler, which runs off the test's goroutine, where a test may not
+// end, publishes the event its service sends through it (tasksRig.openPull).
+func (p *liveProof) publishEnvelope(subject, source, eventID, payload string) (string, error) {
 	eventID = p.cfg.Project + "-" + eventID
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID, "topic": subject, "dedupe_key": eventID,
 		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": payload, "trace_id": eventID,
 	})
 	if err != nil {
-		p.t.Fatalf("encode the %s envelope: %v", subject, err)
+		return "", fmt.Errorf("encode the %s envelope: %w", subject, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if _, err := p.js.Publish(ctx, subject, envelope); err != nil {
-		p.t.Fatalf("publish %s: %v", subject, err)
+		return "", fmt.Errorf("publish %s: %w", subject, err)
 	}
-	return eventID
+	return eventID, nil
 }
 
 // publishMergeOf publishes GitHub's merge of the pull request numbered number, issue's, at head

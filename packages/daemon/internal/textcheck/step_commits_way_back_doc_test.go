@@ -12,6 +12,9 @@ import "testing"
 // and a fenced block of the migration's rollback file, docs/rollbacks/20261208143936_step_commits.md,
 // under "Rolling back the release that names the commits of each step's run", which is where an
 // operator reads it at a rollback.
+// The release rollback order runs legacy reviewer runs and every other addition of the later
+// step-run release first. The step-run way back preserves the commit columns and record, so this
+// older release's way back strips the record keys and drops those columns afterward.
 const (
 	stepCommitsVersion        = 20261208143936
 	stepCommitsWayBackSection = "Rolling back the release that names the commits of each step's run"

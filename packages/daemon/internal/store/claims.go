@@ -64,7 +64,7 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
 	c.launch_failures, c.deaths, c.prompt_failures, c.prompt_retires,
 	c.boot_token_hash, c.capability_hash, c.uncertain_streak, c.last_start_row, c.serving_generation,
-	c.given_entry, c.served_entry, c.handshake_entry, c.handshake_generation, c.handshake_queued_at,
+	c.given_entry, c.served_entry, c.role_entries, c.handshake_entry, c.handshake_generation, c.handshake_queued_at,
 	c.handshake_confirmed_at, c.serving_check_look, c.serving_check_opened_at, c.serving_retro_run,
 	c.agent_secrets_enrollment, c.agent_secrets_enrollment_incarnation, c.suspended_by,
 	c.plugin_contract, c.plugin_relaunch_for, c.agent_resume_generation,
@@ -80,13 +80,13 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.step_at, c.turn_started_at, c.step_tool, c.step_call_id, c.step_args_bytes,
 	c.step_args_hash, c.step_started_at, c.step_ended_at,
 	c.activity_at, c.activity_background, c.activity_kinds, c.activity_next_reminder_at,
-	c.start_phase, c.start_generation, c.session_agent, c.step_suspended, c.launch_failure_times, c.readmissions,
+	c.start_phase, c.start_generation, c.start_plan_task, c.session_agent, c.step_suspended, c.launch_failure_times, c.readmissions,
 	d.delivery_id, d.task, d.phase, d.generation, d.entry, d.check_look, d.check_opened_at, d.retro_run,
 	d.queued_at, d.delivered_at, d.marked_by, d.confirmed_at, d.interrupted, d.prompted, d.out_of_memory,
 	d.send_failures, d.last_send_failure_at, d.last_send_error,
 	d.kept_decisions, d.provider_error_retries, d.provider_error_note, d.resume, d.design_news,
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
-	coalesce(d.plan_task, ''), coalesce(d.branch, '')
+	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, '')
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 
 // PutClaim persists an admitted claim's state: every write a claim's machine makes. A claim enters
@@ -577,6 +577,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	if err != nil {
 		return refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its session's run: %w", c.Token, err)
 	}
+	// The entries of each role other than the claim's own whose step it was given a task of
+	// (supervise.Claim.RoleEntries), as JSON: never null, `{}` for a claim that works one role.
+	roleEntries, err := supervise.EncodeRoleEntries(c.RoleEntries)
+	if err != nil {
+		return refusedRow(supervise.RuleJSONEncode, "put claim %s: encode the entries of its other roles: %w", c.Token, err)
+	}
 	var enrollmentID, enrollmentIncarnation *string
 	if c.Enrollment != nil {
 		enrollmentID = &c.Enrollment.ID
@@ -631,14 +637,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		working_repository, working_repository_incarnation,
 		last_death_at, last_start_failure_at, last_death_digest, last_start_failure_digest, session_run,
 		review_launch_head, review_launch_generation,
-		start_phase, start_generation, session_agent, step_suspended, launch_failure_times, readmissions,
+		start_phase, start_generation, start_plan_task, session_agent, role_entries, step_suspended, launch_failure_times, readmissions,
 		retired_at_write_mark, stopped_at, starting_since)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
-		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77,
+		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76::jsonb, $77, $78, $79,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
-		case when $11 = any($78::text[]) then now() end)
+		case when $11 = any($80::text[]) then now() end)
 		on conflict (token) do update set
 		-- The five columns an index of claims reads keep their stored datum where the write sends
 		-- the same value: PostgreSQL makes an update HOT only where each indexed column's stored
@@ -675,8 +681,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		-- agent's ready (record.HolderClaim.StartingSince): this write's own time on the move into
 		-- one of them from a state that is none of them, the moment already held on a move between
 		-- two of them, and nothing once it is ready, in a turn or stopped (this function's doc).
-		starting_since = case when excluded.state <> all($78::text[]) then null
-			when claims.state = any($78::text[]) then claims.starting_since else now() end,
+		starting_since = case when excluded.state <> all($80::text[]) then null
+			when claims.state = any($80::text[]) then claims.starting_since else now() end,
 		serving_generation = excluded.serving_generation,
 		given_entry = excluded.given_entry,
 		served_entry = excluded.served_entry,
@@ -694,9 +700,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		message_mark_at = case when excluded.state = 'retired' then null else claims.message_mark_at end,
 		-- The row stays as the tombstone of an ended mark, which no retry of that row marks again
 		-- (markClaimSignOffTx). The time ends on the move into retired, and where the machine ended
-		-- the mark of the row the store still holds ($79): never a newer mark it has not read.
+		-- the mark of the row the store still holds ($81): never a newer mark it has not read.
 		sign_off_mark_at = case when excluded.state = 'retired' and claims.state <> 'retired'
-			or claims.sign_off_mark_row = nullif($79::bigint, 0) then null else claims.sign_off_mark_at end,
+			or claims.sign_off_mark_row = nullif($81::bigint, 0) then null else claims.sign_off_mark_at end,
 		last_death_cause = excluded.last_death_cause, last_death_at = excluded.last_death_at,
 		last_death_digest = excluded.last_death_digest,
 		last_start_failure = excluded.last_start_failure, last_start_failure_at = excluded.last_start_failure_at,
@@ -729,7 +735,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		handshake_confirmed_at = excluded.handshake_confirmed_at,
 		start_phase = excluded.start_phase,
 		start_generation = excluded.start_generation,
+		start_plan_task = excluded.start_plan_task,
 		session_agent = excluded.session_agent,
+		role_entries = excluded.role_entries,
 		step_suspended = excluded.step_suspended,
 		launch_failure_times = excluded.launch_failure_times,
 		readmissions = excluded.readmissions,
@@ -777,7 +785,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		instant(c.LastDeathAt), instant(c.LastStartFailureAt),
 		causeDigest(c.LastDeathCause, c.LastDeathAt), causeDigest(c.LastStartFailure, c.LastStartFailureAt), sessionRun,
 		c.ReviewLaunchHead, int64(c.ReviewLaunchGeneration),
-		string(c.Start.Phase), int64(c.Start.Generation), string(c.SessionAgent), c.StepSuspended,
+		string(c.Start.Phase), int64(c.Start.Generation), c.Start.PlanTask, string(c.SessionAgent), roleEntries, c.StepSuspended,
 		launchFailureTimes, readmissions, unreadyStates(), endedSignOff,
 	)
 	if err != nil {
@@ -1370,10 +1378,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		confirmed_at, interrupted, prompted, out_of_memory,
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
-		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch)
+		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35)
+		$31, $32, $33, $34, $35, $36, $37)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1389,13 +1397,13 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		carried_ran = excluded.carried_ran, news_only = excluded.news_only,
 		round_named = excluded.round_named, start_at = excluded.start_at, look_id = excluded.look_id, agent = excluded.agent,
 		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark, plan_task = excluded.plan_task,
-		branch = excluded.branch`,
+		branch = excluded.branch, role = excluded.role, wait_id = excluded.wait_id`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
-		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch,
+		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1589,7 +1597,11 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		branch, deliveryAgent       string
 		startPhase                  string
 		startGeneration             int64
+		startPlanTask               string
 		sessionAgent                string
+		roleEntries                 []byte
+		deliveryRole                string
+		waitID                      string
 		readmissions                []byte
 	)
 	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
@@ -1597,7 +1609,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&state, &c.Failure, &c.PodEnd, &cause, &failedAt, &pendingCause, &c.LeakCheckCause,
 		&c.Budgets.LaunchFailures, &c.Budgets.Deaths, &c.Budgets.PromptFailures,
 		&c.Budgets.PromptRetires, &c.BootTokenHash, &c.CapabilityHash, &c.UncertainStreak,
-		&c.LastStartRow, &servingGeneration, &c.GivenEntry, &c.ServedEntry,
+		&c.LastStartRow, &servingGeneration, &c.GivenEntry, &c.ServedEntry, &roleEntries,
 		&c.Handshake.Entry, &handshakeGeneration, &handshakeQueued, &handshakeConfirmed,
 		&servingCheckLook, &servingCheckOpened, &servingRetroRun,
 		&enrollmentID, &enrollmentIC, &by,
@@ -1611,11 +1623,11 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&stepAt, &turnStarted, &c.Step.Tool, &c.Step.CallID, &c.Step.ArgsBytes,
 		&c.Step.ArgsHash, &stepStarted, &stepEnded,
 		&reportedAt, &c.ActivityBackground, &kinds, &reminderAt,
-		&startPhase, &startGeneration, &sessionAgent, &c.StepSuspended, &c.LaunchFailureTimes, &readmissions,
+		&startPhase, &startGeneration, &startPlanTask, &sessionAgent, &c.StepSuspended, &c.LaunchFailureTimes, &readmissions,
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
-		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch)
+		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1651,6 +1663,12 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	// has no confirmed moment, each of which the handshake holds as the zero time.
 	c.Handshake.Generation = uint64(handshakeGeneration)
 	c.Handshake.QueuedAt, c.Handshake.ConfirmedAt = orZero(handshakeQueued), orZero(handshakeConfirmed)
+	// The entries of each role other than the claim's own whose step it was given a task of, `{}`
+	// for none (20261205170634_claim_role_entries), read back as no map so a claim of one role reads
+	// back as the claim that was written.
+	if c.RoleEntries, err = supervise.DecodeRoleEntries(roleEntries); err != nil {
+		return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
+	}
 	if len(outcomes) > 0 {
 		if err := json.Unmarshal(outcomes, &c.TurnOutcomes); err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: decode its turn outcomes: %w", token, err)
@@ -1699,7 +1717,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	// activity_next_reminder_at. The kinds are stored comma-joined in the order the session sent
 	// them, and a claim that named none keeps the nil slice rather than one empty kind.
 	c.ActivityAt, c.ActivityNextReminderAt = orZero(reportedAt), orZero(reminderAt)
-	c.Start = supervise.StartWork{Phase: phase.Phase(startPhase), Generation: uint64(startGeneration)}
+	c.Start = supervise.StartWork{Phase: phase.Phase(startPhase), Generation: uint64(startGeneration), PlanTask: startPlanTask}
 	c.SessionAgent = plan.AgentID(sessionAgent)
 	if kinds != "" {
 		c.ActivityKinds = strings.Split(kinds, ",")
@@ -1726,11 +1744,15 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 		}
 		c.Pending = &supervise.Delivery{
-			ID:          *deliveryID,
-			Task:        *task,
-			Phase:       phase.Phase(*deliveryPhase),
-			Generation:  uint64(orZeroInt(deliveryGeneration)),
-			Entry:       orZeroInt(deliveryEntry),
+			ID:         *deliveryID,
+			Task:       *task,
+			Phase:      phase.Phase(*deliveryPhase),
+			Generation: uint64(orZeroInt(deliveryGeneration)),
+			Entry:      orZeroInt(deliveryEntry),
+			// A delivery a release before 20261205170634_claim_role_entries wrote takes the
+			// column's default, "": a task of the claim's own role, as every task of that release
+			// was weighed.
+			Role:        claim.Role(deliveryRole),
 			CheckLook:   supervise.CheckLook{Look: *deliveryCheckLook, OpenedAt: orZero(deliveryCheckOpened)},
 			RetroRun:    supervise.RetroRun(orZeroInt(deliveryRetroRun)),
 			QueuedAt:    *queuedAt,
@@ -1770,6 +1792,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			// read of its text reads as the plan's one task (workflow.SentTask).
 			PlanTask: planTask,
 			Branch:   branch,
+			WaitID:   waitID,
 		}
 		// Null is a task that starts no working copy (putDelivery).
 		if startAt != nil {

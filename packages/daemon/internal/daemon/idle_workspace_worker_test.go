@@ -17,12 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A workspace check reads through the claim that works the issue's open step, where that claim is
-// live (checkClaim, the claim of the open run the step's role works: pods.IdleView.Runs), and
-// through the first live role's own claim otherwise. Here the tester's open run is the agent of key
-// a's, `…-implementer`, on the tester's step, beside the tester's own claim, `…-tester`, which works
-// no step. The check names the claim's role, and names the claim itself only where it is not that
-// role's own token
+// A workspace check reads through the claim whose open stored run works an open step, where that
+// claim is live, and through the first live claim otherwise. Here key a's agent, implementer,
+// works the tester's step beside the tester's own claim, which works no step. The check
+// names the claim's role, and names the claim itself only where it is not that role's own token
 // (record.IssueWorkspaceCheck.Claim): key a's claim holding the implementer's role is that role's
 // own token and is named by its role alone, and key a's claim holding the tester's role is named
 // beside it, where the tester's role alone would reach the tester's own claim. Where key a's claim
@@ -32,8 +30,8 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 	const issue = "LEGION-208"
 	keyed := mustClaimToken(t, issue, claim.RoleImplementer)
 	view := pods.IdleView{Project: "legion", Issue: issue, Tree: issue, Generation: 1,
-		StepStanding: pods.StepStanding{Phase: phase.Testing},
-		Runs:         map[claim.Role]claim.Token{claim.RoleTester: keyed}}
+		StepStanding: pods.StepStanding{Phase: phase.Testing, Planned: true,
+			Running: []pods.RunningRow{{Task: "keyed-task", Kind: "step", Position: 1, Role: "tester", Agent: "implementer"}}}}
 	view.Root.Generation = 1
 	for _, writer := range []struct {
 		name  string
@@ -64,7 +62,8 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 					{Token: mustClaimToken(t, issue, claim.RoleTester), Role: claim.RoleTester, State: supervise.StateIdle},
 				}
 				if test.role != "" {
-					view.Claims = append(view.Claims, pods.IdleClaim{Token: keyed, Role: test.role, State: supervise.StateIdle})
+					view.Claims = append(view.Claims, pods.IdleClaim{Token: keyed, Role: test.role, State: supervise.StateIdle,
+						WorkTask: "keyed-task", WorkRole: claim.RoleTester, WorkPhase: phase.Testing})
 				}
 				var live []store.ReleasedClaim
 				for _, c := range view.Claims {
@@ -90,7 +89,7 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 }
 
 // A declined workspace check tells the claim the check read through that the release waits for
-// its push (roleDecline): here the implementer's open run is the agent of key a's, `…-tester`,
+// its push (roleDecline): here the implementer's stored run names key a's agent, tester,
 // live on the implementer's step, beside the implementer's own claim, which works no step. The
 // release's check names key a's claim (checkClaim), so its read and its decline's message go to
 // key a's claim, and the implementer's own claim is told nothing.
@@ -121,9 +120,17 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 	rig.runner.notices = notices
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	marked, err := rig.st.ReleaseIdleIssue(ctx, "legion", rig.issue.Key, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		view.Runs = map[claim.Role]claim.Token{claim.RoleImplementer: worker}
+		view.StepStanding = pods.StepStanding{Phase: phase.Implementing, Planned: true,
+			Running: []pods.RunningRow{{Task: "keyed-task", Kind: "step", Position: 1, Role: "implementer", Agent: "tester"}}}
+		for i := range view.Claims {
+			if view.Claims[i].Token == worker {
+				view.Claims[i].WorkTask, view.Claims[i].WorkRole, view.Claims[i].WorkPhase = "keyed-task", claim.RoleImplementer, phase.Implementing
+			}
+		}
 		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
-			{Role: claim.RoleImplementer}, {Role: claim.RoleImplementer}}}, time.Now().UTC())
+			{Token: rig.token, Role: claim.RoleImplementer},
+			{Token: worker, Role: claim.RoleImplementer},
+		}}, time.Now().UTC())
 	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("mark the two-claim release = %t, %v", marked, err)
@@ -137,5 +144,61 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 	}
 	if got := roleMessages(notices, string(rig.token)); len(got) != 0 {
 		t.Fatalf("workspace decline reached older role claim %s: %v", rig.token, got)
+	}
+}
+
+// Each claim's work facts are read from its own stored run. A live worker of task b is selected
+// when a is held, or when a is open but its worker is not live; neither case falls back to the
+// architect or borrows task a's worker.
+func TestCheckClaimReadsTheTasksStepsAgent(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	implA, err := claim.AgentToken("legion", issue, "impl-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	implB, err := claim.AgentToken("legion", issue, "impl-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	arch := mustClaimToken(t, issue, claim.RoleArchitect)
+
+	for _, tc := range []struct {
+		name   string
+		aHeld  bool
+		aState supervise.ClaimState
+	}{
+		{name: "task a is held and both agents are live", aHeld: true, aState: supervise.StateIdle},
+		{name: "both tasks are open and only task b's agent is live", aHeld: false, aState: supervise.StateSuspended},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			view := pods.IdleView{
+				Project: "legion", Issue: issue, Tree: issue, Generation: 1,
+				StepStanding: pods.StepStanding{
+					Phase:   phase.Implementing,
+					Planned: true,
+					Running: []pods.RunningRow{
+						{Task: "a", Held: tc.aHeld, Kind: "step", Position: 1, Role: string(claim.RoleImplementer), Agent: "impl-a", At: 1},
+						{Task: "b", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), Agent: "impl-b", At: 1},
+					},
+				},
+				Claims: []pods.IdleClaim{
+					{Token: arch, Role: claim.RoleArchitect, State: supervise.StateIdle},
+					{Token: implA, Role: claim.RoleImplementer, State: tc.aState, WorkTask: "a", WorkRole: claim.RoleImplementer, WorkPhase: phase.Implementing},
+					{Token: implB, Role: claim.RoleImplementer, State: supervise.StateIdle, WorkTask: "b", WorkRole: claim.RoleImplementer, WorkPhase: phase.Implementing},
+				},
+			}
+			var live []store.ReleasedClaim
+			for _, c := range view.Claims {
+				if c.Live() {
+					live = append(live, store.ReleasedClaim{Token: c.Token, Role: c.Role})
+				}
+			}
+			got := checkClaim(view, live)
+			if got.Token != implB {
+				t.Fatalf("checkClaim = %+v, want task b's agent %s", got, implB)
+			}
+		})
 	}
 }

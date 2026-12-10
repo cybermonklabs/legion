@@ -87,6 +87,23 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 				return err
 			}
 			if ends {
+				stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+				if err != nil {
+					return err
+				}
+				// A sibling task's pull request does not replace this slot binding's pull request:
+				// only a pull request of the binding's task does, the task whose branch it is on,
+				// else the task that merges, as every read of a pull request's task reads it
+				// (pullRequestScopeIn). A run with no plan rows has no sibling task.
+				if stored != nil {
+					task, held := stored.TaskOfBranch(*issue, pr.Repo, pr.Branch)
+					if !held {
+						task, _ = stored.MergingTask()
+					}
+					ends = task == issue.SlotBinding.Task
+				}
+			}
+			if ends {
 				if err := e.endSlotBinding(ctx, tx, issue); err != nil {
 					return err
 				}
@@ -349,7 +366,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		if err := e.mergeForwardLanded(ctx, tx, s, &pr); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.askAtReopen(ctx, tx, s.issue, pr); err != nil {
+		if err := e.askAtReopen(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -646,6 +663,9 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 // them once for each merge: a redelivered merge finds the pull request recorded merged and tells
 // nobody again.
 //
+// It then queues the close of each other open pull request of the issue's tasks where the merged
+// pull request is the one of the task that merges (closeOtherTaskPullRequests).
+//
 // A merge during a parent's wait on its children leaves the held start where it stands: the
 // return from that wait reads the merge and keeps the path of a merged pull request, back to the
 // very start it held (ReturnFromChildren, dispatch://INFRA-3320 R12).
@@ -696,6 +716,9 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	}
 	pr.MergedIntoIssueBase = base != nil
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.closeOtherTaskPullRequests(ctx, tx, *pr, *issue); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.tellBaseMerged(ctx, tx, *pr); err != nil {
@@ -811,6 +834,44 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 	}
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
+}
+
+// closeOtherTaskPullRequests queues the close of each other open pull request of merged's issue
+// that a task of its plan holds, in one row (record.TaskPullRequestsClose) with the comment
+// `Merged in #<n>.`, where merged, the pull request the fact just recorded merged, is the pull
+// request of the task that merges, the row record.Store.MergePullRequestRow reads. Its merge put
+// the work of every task into its base, and GitHub leaves the pull request of each other task
+// open. It closes only a pull request that is a task's (record.PullRequest.Task, the rule by which
+// the record reads the pull request of a task: a task of the plan holds the row's branch), so the
+// implement App closes no pull request Legion did not open: a person's pull request on the
+// issue's own branch that no task holds, and one on a branch
+// whose task a later version removed, are left as they are. The merge of any other task's pull
+// request closes nothing, and neither does the merge of an issue whose other pull requests are
+// closed or that has none, as an issue of one task has none. It is written in the merge's own
+// transaction, so the row is queued once, as GitHub sends the merge once.
+func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue record.Issue) error {
+	own, err := e.store.MergePullRequestRow(ctx, tx, merged.Issue)
+	if err != nil {
+		return fmt.Errorf("read the merge pull request of %s: %w", merged.Issue, err)
+	}
+	if own == nil || own.Number != merged.Number || !e.sameRepository(own.Repo, merged.Repo) {
+		return nil
+	}
+	prs, err := e.store.TaskPullRequestRows(ctx, tx, merged.Issue)
+	if err != nil {
+		return fmt.Errorf("read the pull requests of the tasks of %s: %w", merged.Issue, err)
+	}
+	var open []int
+	for _, pr := range prs {
+		if pr.State == record.PullRequestOpen && pr.Task != "" && (pr.Number != merged.Number || !e.sameRepository(pr.Repo, merged.Repo)) {
+			open = append(open, pr.Number)
+		}
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.TaskPullRequestsClose{Generation: issue.Generation, Numbers: open,
+		Comment: fmt.Sprintf("Merged in #%d.", merged.Number)})
 }
 
 // basePullRequestRow returns the recorded pull request of repo on branch (open, merged or closed)
@@ -1269,9 +1330,9 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		return intake.Result{}, err
 	}
 	if held {
-		return intake.Result{}, e.tellOthersOpen(ctx, tx, issue, prName(pr.Repo, pr.Number), others)
+		return intake.Result{}, e.tellOthersOpen(ctx, tx, issue, s.at(), prName(pr.Repo, pr.Number), others)
 	}
-	return intake.Result{}, e.queueBranchRead(ctx, tx, issue, *pr)
+	return intake.Result{}, e.queueBranchRead(ctx, tx, issue, s.at(), *pr)
 }
 
 // earlierRunChange applies to pr, a pull request whose merge or close (what: "merged" or "closed")
@@ -1340,11 +1401,12 @@ func (e *Engine) earlierRunChange(ctx context.Context, tx pgx.Tx, pr record.Pull
 // closed without a merge while others, the pull requests of the set still open (openOthers), stand
 // open, one of them at least holding the close: a notice of its own kind, `pr-closed-others-open`,
 // which names each of them, and the one thing that close does (dispatch://INFRA-5910 D5).
-func (e *Engine) tellOthersOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, closed string, others []string) error {
+// at is the standing phase of the closed pull request's task, not the issue's derived phase.
+func (e *Engine) tellOthersOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, closed string, others []string) error {
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-closed-others-open", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("%s of %s was closed without a merge while %s was in %s. These pull requests of %s are still open: %s. "+
 			"So nothing of %s moves, and a pull request left closed holds nothing of its close.",
-			closed, issue.Key, issue.Key, issue.Phase, issue.Key, strings.Join(others, ", "), issue.Key)})
+			closed, issue.Key, issue.Key, at, issue.Key, strings.Join(others, ", "), issue.Key)})
 }
 
 // queueBranchRead queues, in the transaction of the close of closed, the last open pull request of
@@ -1352,15 +1414,15 @@ func (e *Engine) tellOthersOpen(ctx context.Context, tx pgx.Tx, issue record.Iss
 // open pull requests on each branch a task of the issue holds (record.PullRequestBranchRead, at the
 // issue's generation, of the branches taskBranches names), and decides nothing of the close: the
 // read's end decides it (pullRequestBranchRead). An issue with no branch to read decides at once
-// (lastClosed).
-func (e *Engine) queueBranchRead(ctx context.Context, tx pgx.Tx, issue record.Issue, closed record.PullRequest) error {
+// (lastClosed), naming at, the standing phase of the closed pull request's task.
+func (e *Engine) queueBranchRead(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, closed record.PullRequest) error {
 	branches, err := e.taskBranches(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
 	name := prName(closed.Repo, closed.Number)
 	if len(branches) == 0 {
-		return e.lastClosed(ctx, tx, issue, name)
+		return e.lastClosed(ctx, tx, issue, at, name)
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.PullRequestBranchRead{Generation: issue.Generation, Repo: closed.Repo, Number: closed.Number,
 		Branches: branches}); err != nil {
@@ -1439,19 +1501,27 @@ func (e *Engine) pullRequestBranchRead(ctx context.Context, tx pgx.Tx, fact inta
 			"issue", fact.Issue, "pullRequest", prName(fact.Repo, fact.Number), "why", why)
 		return intake.Result{}, nil
 	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	s, err := pullRequestScopeIn(*issue, stored, *closed)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	name := prName(closed.Repo, closed.Number)
 	others, held, err := e.openOthers(ctx, tx, *issue, *closed)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if held {
-		return intake.Result{}, e.tellOthersOpen(ctx, tx, *issue, name, others)
+		return intake.Result{}, e.tellOthersOpen(ctx, tx, *issue, s.at(), name, others)
 	}
 	if fact.Unread != "" {
 		e.logOnCommit(ctx, "workflow: the read of a branch of an issue's tasks failed; the close of its last open pull request is decided as if that branch held none open",
 			"issue", issue.Key, "pullRequest", name, "unread", fact.Unread)
 	}
-	return intake.Result{}, e.lastClosed(ctx, tx, *issue, name)
+	return intake.Result{}, e.lastClosed(ctx, tx, *issue, s.at(), name)
 }
 
 // lastClosed decides the close of the pull request named closed, the last open one of issue's set
@@ -1462,13 +1532,14 @@ func (e *Engine) pullRequestBranchRead(ctx context.Context, tx pgx.Tx, fact inta
 // the move tells the architect (close-waits). Where no merge of the issue's task is in hand, the
 // architect gets `pr-closed-unmerged`. A merge in hand that waits for this process's boot
 // (judgedMerge.waits) is told nothing either: the boot's sweep moves the issue as this close would.
-func (e *Engine) lastClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, closed string) error {
+// at is the standing phase of the closed pull request's task, which the notice names.
+func (e *Engine) lastClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, closed string) error {
 	judged, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its last open pull request %s closed without a merge", closed))
 	if err != nil || judged.moved || judged.waits || len(judged.holds) > 0 {
 		return err
 	}
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("pull request %s closed without merging while %s was in %s", closed, issue.Key, issue.Phase)})
+		Reason: fmt.Sprintf("pull request %s closed without merging while %s was in %s", closed, issue.Key, at)})
 }
 
 // openOthers is each pull request of issue's set other than closed that is still open, as
@@ -1647,7 +1718,7 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, rep
 // completion was applied with GitHub unread, or the pull request it read was closed without
 // merging since. The notice names the issue, the repository, the branch and the handoff commit,
 // and the topic of the implementer to tell: the claim that works the implementer's step
-// (issueRoleWorker, the claim of the implementer's open run). It says what to do. It tells
+// (taskWorkerOf, on its stored task's run). It says what to do. It tells
 // nothing when the issue has left implementing, its implementer's handoff is another commit, or an
 // open or merged pull request is recorded: the read asked GitHub before the record changed, or the
 // merge told the architect (merged) and a completion moves the issue on it. A pull request
@@ -1669,7 +1740,7 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil || record.LetsImplementationMove(pr) {
 		return intake.Result{}, err
 	}
-	worker, err := issueRoleWorker(ctx, e.store, tx, issue, claim.RoleImplementer)
+	worker, err := e.taskWorkerOf(ctx, tx, s, claim.RoleImplementer)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1684,25 +1755,28 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 // completion its implementer's row holds waits on a pull request at its own commit while pr, the
 // pull request the record holds open for the issue, stands at another head: the issue stays in
 // implementing (heldImplementationReady, and handoff's hold of a completion applied with GitHub
-// unread). The reason names both heads and the topic of the implementer to tell (issueRoleWorker:
-// the claim of the implementer's open run, which its completion left open while the issue stays in
-// implementing), and says what moves the issue on in a way the `legion` tool takes, which
+// unread). The reason names both heads and the topic of this task's recorded implementer, and
+// says what moves the task on in a way the `legion` tool takes, which
 // holds an implementing round's record to the commit the workspace stands on, `@-`, and that
 // commit to the branch at origin: where the pull request's head holds the completion's commit,
 // the implementer stands on that head and completes there; where the completion's commit is newer,
 // GitHub did not move the pull request onto the push, and the implementer carries it with an empty
-// commit of its own, pushes it and completes there.
-func (e *Engine) tellPullRequestAtAnotherHead(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr record.PullRequest) error {
-	worker, err := issueRoleWorker(ctx, e.store, tx, issue, claim.RoleImplementer)
+// commit of its own, pushes it and completes there. Its jj commands run in the working copy of the
+// task the pull request's branch is of (Engine.WorkingCopyArg): the issue's for its own branch, and
+// the task's own, as its task text names it, for a branch of its own.
+func (e *Engine) tellPullRequestAtAnotherHead(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr record.PullRequest) error {
+	issue := s.issue
+	worker, err := e.taskWorkerOf(ctx, tx, s, claim.RoleImplementer)
 	if err != nil {
 		return err
 	}
+	working := e.WorkingCopyArg(issue, pr.Branch)
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("%s's implementer completed at %s, and its pull request #%d on %s %s is open at %s as the daemon records it, so %s stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. "+
-			"Tell its implementer (envoy_publish to `%s%s`): if %s holds %s, to stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new %s@origin`), write its handoff record with `head` set to %s and complete again; "+
-			"if %s is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, and complete at that new `@-` with a handoff record that names it. "+
+			"Tell its implementer (envoy_publish to `%s%s`): if %s holds %s, to stand on it (`jj -R %s git fetch`, then `jj -R %s new %s@origin`), write its handoff record with `head` set to %s and complete again; "+
+			"if %s is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R %s new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, and complete at that new `@-` with a handoff record that names it. "+
 			"The daemon moves %s to the next step of its task once the pull request's head is the commit its completion reports. "+
 			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
 			issue.Key, row.HandoffCommit, pr.Number, pr.Repo, pr.Branch, pr.HeadSHA, issue.Key, notify.RoleTopicPrefix, worker,
-			pr.HeadSHA, row.HandoffCommit, pr.Branch, pr.HeadSHA, row.HandoffCommit, issue.Key, issue.Key, issue.Key)})
+			pr.HeadSHA, row.HandoffCommit, working, working, pr.Branch, pr.HeadSHA, row.HandoffCommit, working, issue.Key, issue.Key, issue.Key)})
 }

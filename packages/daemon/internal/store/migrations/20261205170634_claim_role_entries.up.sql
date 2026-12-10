@@ -1,0 +1,41 @@
+-- 20261205170634_claim_role_entries.up.sql — the entries of each other role a claim works.
+--
+-- Phase entries are numbered per role: the workflow raises each step's entry above every entry
+-- its role holds. On a plan of several tasks, a claim can work steps of two
+-- roles: a stored run of a step of another role names it (a run keeps the claim its start wrote,
+-- record.StepRunClaim), and the owner's steps run on the issue's own architect's claim. So where a
+-- claim works steps of two roles the one entry
+-- claims.given_entry held was of whichever role the claim was queued last, and a task of the
+-- other role at or below that number was taken as given and queued nothing (supervise.Machine.queue).
+-- From this release, claims.given_entry, claims.served_entry and the handshake columns are the entries of the claim's
+-- own role (claims.role), and claims.role_entries holds, by role, the given and served entry of
+-- each other role whose step's task the claim was queued (supervise.Claim.RoleEntries): a JSON
+-- object, `{}` for a claim that works its own role alone, which every claim this migration finds
+-- is. pending_task_deliveries.role is the role of the task's step where that is a role other than
+-- the claim's own (supervise.Delivery.Role), and '' for a task of the claim's own role, which
+-- every delivery this migration finds is read as.
+--
+-- A claim the release before queued tasks of two roles keeps in given_entry and served_entry the
+-- entry of whichever role it was queued last, which this release reads as its own role's. Only a
+-- plan of several tasks gives a key steps of two roles in two tasks, which register_plan takes from
+-- 20261204223521_plan_added on, and the next task of each role writes its own entry.
+--
+-- The earlier release names neither column: its inserts leave them at their defaults, and its
+-- upserts leave them as they are, so a delivery it writes over one of another role would keep that
+-- role. The way back below drops both and deletes this version's row, so a roll forward finds no
+-- such value; what they held of the other roles' entries is lost, and a claim of two roles is then
+-- read as the earlier release read it, by the one entry given_entry holds. Run it with every daemon
+-- that shares the database stopped, before an earlier image boots. Follow
+-- docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
+-- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, before older main
+-- releases including 20261208143936_step_commits. Run each way back only where recorded and
+-- absent from the destination release. This block follows 20261206214137_task_attestations and
+-- precedes 20261204223521_plan_added. Rolling forward adds both columns again, empty.
+--
+-- begin;
+-- alter table pending_task_deliveries drop column if exists role;
+-- alter table claims drop column if exists role_entries;
+-- delete from schema_version where version = 20261205170634;
+-- commit;
+alter table claims add column role_entries jsonb not null default '{}'::jsonb;
+alter table pending_task_deliveries add column role text not null default '';

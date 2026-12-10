@@ -2,8 +2,8 @@ package store
 
 import (
 	"context"
-	"maps"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -11,8 +11,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, generation uint64, task string) record.TaskID {
@@ -127,18 +129,16 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 	}
 }
 
-// The idle view carries the claim of each open run of the issue (pods.IdleView.Runs), keyed by the
-// role that works it (pods.RunRoleSQL, the role record.Run.Role reads), and the project it was
-// read under, so the worker of a role is read from it as every reader reads it, the claim of the
-// open run the role works: here key k's agent on step 2 of task a, which works the tester's step
-// after its own run of a's first step ended, and another agent on b's first step, the
-// implementer's. A role that works no open run, the reviewer, is absent from view.Runs; a reader of
-// its worker then takes the role's own token (claim.NewToken), which this test does not read.
+// Each idle claim carries its own stored run's task and role, not one worker selected for the
+// whole role. A completed earlier step of the same keyed claim does not replace its open step.
 func TestTheIdleViewCarriesTheClaimOfEachOpenRun(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := record.NewStore()
+	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
+		return record.FillIdleClaims(ctx, records, tx, issue, generation, standing, claims)
+	})
 	const keyed, other = claim.Token("legion-legion-legion-208-k"), claim.Token("legion-legion-legion-208-implementer-b")
 	at := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
 	start := func(tx pgx.Tx, task record.TaskID, position int, token claim.Token) (record.Run, error) {
@@ -200,9 +200,129 @@ func TestTheIdleViewCarriesTheClaimOfEachOpenRun(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the issue, its plan and its runs: %v", err)
 	}
+	for token, role := range map[claim.Token]claim.Role{keyed: claim.RoleTester, other: claim.RoleImplementer} {
+		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+			Role: role, Generation: 1, State: supervise.StateIdle}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	view := idleViewOf(t, st, "LEGION-208")
-	want := map[claim.Role]claim.Token{claim.RoleTester: keyed, claim.RoleImplementer: other}
-	if !view.Found || view.Project != "legion" || !maps.Equal(view.Runs, want) {
-		t.Fatalf("the idle view of project %q carries the claims of the open runs %v, want %v under legion", view.Project, view.Runs, want)
+	if !view.Found || view.Project != "legion" || len(view.Claims) != 2 {
+		t.Fatalf("the idle view = %+v; want both stored claims under legion", view)
+	}
+	for _, c := range view.Claims {
+		task, role, at := "b", claim.RoleImplementer, phase.Implementing
+		if c.Token == keyed {
+			task, role, at = "a", claim.RoleTester, phase.Testing
+		}
+		if c.WorkTask != task || c.WorkRole != role || c.WorkPhase != at {
+			t.Errorf("claim %s works %s/%s/%s; want %s/%s/%s", c.Token, c.WorkTask, c.WorkRole, c.WorkPhase, task, role, at)
+		}
+	}
+}
+
+// A newer report of the same role cannot replace an open step's older entry or its worker.
+// The sibling is another task's run, or an ended run of another place of the same task.
+func TestTheIdleViewKeepsAnOlderStepsOwnRowBesideANewerSibling(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	const own, sibling = claim.Token("legion-legion-legion-208-implementer-2"), claim.Token("legion-legion-legion-208-implementer-3")
+	for _, task := range []string{"a", "b"} {
+		t.Run("the newer run belongs to task "+task, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx, records := t.Context(), record.NewStore()
+			st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
+				return record.FillIdleClaims(ctx, records, tx, issue, generation, standing, claims)
+			})
+			var older, newer record.Run
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				at := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
+				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+					Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-208-architect", GivenAt: at}
+				tasks := []record.PlanTask{
+					{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build a.", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+					{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Build b.", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+				}
+				steps := []record.PlanStep{
+					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
+					{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "implementer", Type: "implementation", Agent: "impl-a"},
+					{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-b"},
+				}
+				if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+					return err
+				}
+				start := func(id string, position int, token claim.Token, entry int64) (record.Run, error) {
+					return records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, id), record.TaskPlace{Kind: record.PlaceStep, Position: position},
+						record.RunStart{Claim: token, StartedAt: at.Add(time.Duration(entry) * time.Minute), Entry: record.RunEntry{Entry: entry},
+							Record: func(record.StepRef) record.StepRecord {
+								return record.StepRecord{Task: id, Step: position, Kind: record.PlaceStep, Role: "implementer", Agent: string(token), Generation: 1, StartedAt: &at}
+							}})
+				}
+				var err error
+				older, err = start("a", 2, own, 7)
+				if err != nil {
+					return err
+				}
+				newer, err = start(task, 1, sibling, 8)
+				if err != nil {
+					return err
+				}
+				if task == "a" {
+					if _, _, err := records.EndRun(ctx, tx, newer.Ref, ""); err != nil {
+						return err
+					}
+				}
+				// The issue is recorded first: a phases row is of a recorded issue (phases_issue_fkey).
+				if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: "root",
+					Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
+					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Implementing); err != nil {
+					return err
+				}
+				for _, run := range []record.Run{older, newer} {
+					if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: run.Role, Claim: run.Claim,
+						StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position()}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, token := range []claim.Token{own, sibling} {
+				if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
+					Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			view := idleViewOf(t, st, key)
+			if !view.Planned || len(view.Running) != 2 || view.Running[0].Task != "a" || view.Running[0].Position != 2 {
+				t.Fatalf("the idle view's steps = %+v; want a at step 2 beside b", view.Running)
+			}
+			index := slices.IndexFunc(view.Claims, func(c pods.IdleClaim) bool { return c.Token == own })
+			if index < 0 {
+				t.Fatal("the idle view lost the older step's actual claim")
+			}
+			if c := view.Claims[index]; c.RowEntry != 7 || c.WorkTask != "a" || c.WorkRole != claim.RoleImplementer || c.WorkPhase != phase.Implementing {
+				t.Fatalf("the older step's claim = %+v; want task a's own stored run at entry 7", c)
+			}
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				rows, err := records.Phases(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				entries, err := records.EntryRuns(ctx, tx, []string{key})
+				if err != nil {
+					return err
+				}
+				row := record.RoleRowNow(rows, entries, key, claim.RoleImplementer)
+				entry, found := record.RoleEntryRun(entries, key, claim.RoleImplementer)
+				if !found || entry.Ref != newer.Ref || entry.Claim != sibling || row.StepTask != task || row.StepPlace != 1 {
+					t.Fatalf("the role's current report = %+v, run %+v; want the newer sibling while the older open claim keeps entry 7", row, entry)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

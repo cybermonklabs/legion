@@ -7,8 +7,9 @@
 -- generation to start, legion/<KEY>.<slug> for each other. '' reads as legion/<KEY>
 -- (record.PlanTask.BranchOf), which is the branch of every task the upgrade finds, since no release
 -- before this one gave a task a branch of its own. plan_tasks.join_conflicts is the id of each need
--- of the task whose merge into the task's branch GitHub refused as a conflict, which the task's
--- first step joins by hand (record's SetJoinConflicts); each join writes it again.
+-- of the task whose merge into the branch its join is made on (the task's branch, or its join
+-- branch where it needs several tasks) GitHub refused as a conflict, which the task's first step
+-- joins by hand (record's SetJoinResult); each join writes it again.
 --
 -- plan_branches is each branch name a generation of an issue gave to one of its tasks. GitHub keeps
 -- a branch and its commits after the task that held it was stopped and a later version removed it,
@@ -62,6 +63,9 @@
 -- several tasks, so a task that starts after the roll forward can take the name of a task a later
 -- version removed before the rollback. While every plan holds one task, no task takes a branch of
 -- its own and the issue's branch is every task's, so the way back costs nothing then.
+-- First follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
+-- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, then the newer main
+-- releases' ways back. Run each only where recorded and absent from the destination release.
 --
 -- begin;
 -- delete from outbox where kind = 'task_branch';

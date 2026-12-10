@@ -120,12 +120,26 @@ func mergingEngineAt(now time.Time) *Engine {
 	}, nil)
 }
 
-// applyFacts applies each fact to pool through engine, failing the test on an error, and returns
-// the fact's result. The boot's open of each run no start counted comes before each fact
+// applyFacts is applyFactsRaw that then ends the join of each task whose step waits for one
+// (joinsEndAll), as the outbox's row of that join ends it: a task that starts on a branch of its
+// own starts its step when its join ends, so a test whose fact starts such a task reads the plan
+// as the start left it once the join ended. A test of the wait itself applies its facts raw.
+func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
+	raw := applyFactsRaw(t, pool, engine)
+	return func(id string, fact intake.Fact) intake.Result {
+		t.Helper()
+		result := raw(id, fact)
+		joinsEndAll(t, pool, engine)
+		return result
+	}
+}
+
+// applyFactsRaw applies each fact to pool through engine, failing the test on an error, and
+// returns the fact's result. The boot's open of each run no start counted comes before each fact
 // (bootBefore), as it comes before any fact the daemon applies, and what the fact left is kept
 // for the next pass's check (factLeft). A plan given carries the read of the plan in force that
 // register_plan makes before its fact (heldAsRead), from the plans given through the same apply.
-func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
+func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
 	documents := map[string]plan.Plan{}
 	return func(id string, fact intake.Fact) intake.Result {
 		t.Helper()

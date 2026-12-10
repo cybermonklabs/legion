@@ -783,9 +783,9 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.Engine, issue record.Issue, c supervise.Claim) {
 	t.Helper()
 	ctx := context.Background()
-	if c.ServingEntry() != 0 {
+	if c.ServingEntry(c.Role) != 0 {
 		t.Fatalf("the claim of %s serves entry %d after the upgrade, want 0: the fill gives a claim that was never given its entry none",
-			issue.Key, c.ServingEntry())
+			issue.Key, c.ServingEntry(c.Role))
 	}
 	project, err := claim.ProjectToken(upgradeProject)
 	if err != nil {

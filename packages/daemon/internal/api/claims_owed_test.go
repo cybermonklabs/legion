@@ -160,15 +160,15 @@ func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 	reviewer.owesNothing(t)
 
 	seedEntryRun(t, h, "LEGION-208", claim.RoleReviewer, record.RunEntry{Entry: 2, Task: "work this phase entry"})
-	if serving := reviewer.claimNow(t).ServingEntry(); serving != 1 {
+	if serving := reviewer.claimNow(t).ServingEntry(claim.RoleReviewer); serving != 1 {
 		t.Fatalf("the reviewer serves entry %d, want 1: the case's own premise", serving)
 	}
 	reviewer.owesNothing(t)
 
 	queueTask(t, h, reviewer.token, "outbox:entry-2", "review entry 2", 2, 1)
-	if now := reviewer.claimNow(t); now.GivenEntry != 2 || now.ServingEntry() != 1 {
+	if now := reviewer.claimNow(t); now.GivenEntry != 2 || now.ServingEntry(claim.RoleReviewer) != 1 {
 		t.Fatalf("the reviewer was given entry %d and serves entry %d, want given 2 and serving 1: the task of entry 2 is queued and unconfirmed",
-			now.GivenEntry, now.ServingEntry())
+			now.GivenEntry, now.ServingEntry(claim.RoleReviewer))
 	}
 	reviewer.owesNothing(t)
 }
@@ -494,7 +494,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		if run := entryRunOf(t, h, "LEGION-208", claim.RoleTester); run.Entry.Entry != 2 || !run.Entry.MovedBack {
 			t.Fatalf("the tester's run = %+v, want entry 2 raised by a move back: the case's own premise", run.Entry)
 		}
-		if serving := tester.claimNow(t).ServingEntry(); serving != 1 {
+		if serving := tester.claimNow(t).ServingEntry(claim.RoleTester); serving != 1 {
 			t.Fatalf("the tester serves entry %d, want 1: the case's own premise", serving)
 		}
 		tester.owesNothing(t)
@@ -810,10 +810,18 @@ func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 		{issue: "LEGION-303", at: phase.Accepting, role: claim.RoleImplementer},
 		{issue: "LEGION-304", at: phase.Accepting, role: claim.RoleArchitect},
 		{issue: "LEGION-305", at: phase.Done, role: claim.RoleImplementer},
+		{issue: "LEGION-306", at: phase.Admitted, role: claim.RoleArchitect},
 	} {
 		t.Run(string(tc.role)+" in "+string(tc.at), func(t *testing.T) {
 			seedIssueAt(t, h, tc.issue, tc.at)
-			newLiveClaim(t, h, tc.issue, tc.role).owesNothing(t)
+			c := newLiveClaim(t, h, tc.issue, tc.role)
+			if tc.role == claim.RoleArchitect {
+				if got := c.owed(t); got != (OwedResponse{}) {
+					t.Fatalf("the ordinary architect in %s is told %+v, want nothing and no architect named", tc.at, got)
+				}
+			} else {
+				c.owesNothing(t)
+			}
 		})
 	}
 }
@@ -1052,6 +1060,18 @@ func TestClaimOwedIsAFailureWhereTheDaemonReadsNoIssueRecord(t *testing.T) {
 	}
 }
 
+// An ordinary architect still owes nothing on a daemon with no issue reader. Letting an owner's
+// retro reach the route must not turn this request into the phase worker's missing-reader failure.
+func TestClaimOwedIsNothingForAnOrdinaryArchitectWithoutAnIssueReader(t *testing.T) {
+	h := newHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	serveOwedOver(h, nil, record.NewStore())
+	if got := architect.owed(t); got != (OwedResponse{}) {
+		t.Fatalf("the ordinary architect on a daemon with no issue reader is told %+v, want nothing and no architect named", got)
+	}
+}
+
 // unreadableIssues is a record store whose read of an issue fails, as a database that is down or
 // refuses the read fails it.
 type unreadableIssues struct{ record.Store }
@@ -1164,11 +1184,11 @@ func TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone(t *testing.T) {
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
 			if stepTask == "" {
-				run, found, err := records.OpenRunOfRole(ctx, tx, key, claim.RoleTester)
+				runs, err := records.OpenRuns(ctx, tx, []string{key})
 				if err != nil {
 					return err
 				}
-				if found {
+				if run, found := record.RunOfRole(runs, key, claim.RoleTester); found {
 					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 						return err
 					}

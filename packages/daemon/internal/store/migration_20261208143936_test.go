@@ -179,11 +179,11 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 // to one row for each place, the latest run of each, and touches neither commit column, so each row
 // keeps its commits there, and the two run again with no error; the roll forward applies the two
 // again, and each run reads its commits once more. A rollback past the step commits runs the legacy
-// reviewer runs' way back and then the step-commits way back first, each the way back of a
-// migration with a higher version than the step runs' (docs/rollbacks/20261207052831_step_runs.md),
-// the second of which drops the commits, then the step-run way back, and the roll forward of the
-// three applies them in the order of their stamps, as a fresh database applies them, over the rows
-// left, which read with no commit and keep their claims.
+// reviewer runs' way back, then the step-run way back, then the step-commits way back, as
+// docs/rollbacks/20261207052831_step_runs.md#release-rollback-order orders the releases rather than
+// their migration stamps. The second folds the rows and keeps their commits; the third drops the
+// commits. The roll forward applies the three in stamp order, as a fresh database does, over the
+// rows left, which read with no commit and keep their claims.
 //
 // The faults it catches are a step-run migration or way back that names a commit column, which a
 // database of one order lacks when it runs, and one that drops or rewrites a row's commits as it
@@ -283,8 +283,8 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
 	execAll(t, store, wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
-	execAll(t, store, wayBackOf(t, stepCommitsVersion, stepCommitsRelease))
 	execAll(t, store, wayBackOf(t, stepRunsVersion, stepRunsRelease))
+	execAll(t, store, wayBackOf(t, stepCommitsVersion, stepCommitsRelease))
 	for _, column := range []string{"start_commit", "end_commit"} {
 		if shape := columnShape(t, store, "step_starts", column); shape != "" {
 			t.Fatalf("step_starts.%s after the three ways back is %q, want it dropped", column, shape)

@@ -47,9 +47,7 @@ import (
 // a row of the ask was last delivered at (askAgainAtLaunch), the worker another role's open merge
 // holds is held again (holdSentWorker), and it is given its phase's task again when it holds that
 // phase with no work pending (supervise.HoldsWork, readyWorkerTask). The ask and the task are the
-// work of the claim that works the role's step, the claim of the open run the role works
-// (RoleWorker), read once here for both, so the worker on a step is asked and given its task by the
-// claim its run names.
+// work of the stored run that this claim works. Each task answers its own worker's ready.
 //
 // The catch-up a start writes in place of a launch (intake.ClaimReady.Paced) is a wake of the
 // architect — it reads its whole context when the catch-up arrives, which is what the per-minute
@@ -77,10 +75,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 			return intake.Result{}, err
 		}
 	} else {
-		// This snapshot serves the ready's step (readyStepOf), ask and hold. An owed-entry send
-		// reads the worker again when it builds its start (started, taskWorkerNamed). The phases
-		// rows below are shared by the phase's task and its review-round naming (readyWorkerTask).
-		runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+		runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -88,18 +83,10 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if err != nil {
 			return intake.Result{}, err
 		}
-		// The plan of the run is read once, for the conflict notice's, the ask's and the hold's task
-		// (agentTask) and the scope of the ready's step (scopeOfStepOn).
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		// Two claims of one issue can hold one role (a second agent of the role runs its step on its
-		// own numbered claim): only the ready of the claim of the worker on a step of the role
-		// (intake.ClaimReady.Claim, the role's own claim where it names none) asks that step's merge
-		// forward again, holds its worker and gives it its phase's task. Of the role's open steps,
-		// the one whose open run the ready claim runs is the ready's step (readyStepOf), so two tasks
-		// whose steps one role works each answer their own claim's ready.
 		ready, err := claimOf(*issue, fact.Role, fact.Claim)
 		if err != nil {
 			return intake.Result{}, err
@@ -107,6 +94,14 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		scope, stepped, works, err := readyStepOf(*issue, stored, fact.Role, ready, runs)
 		if err != nil {
 			return intake.Result{}, err
+		}
+		if !works {
+			last, ran, err := claimRun(ctx, e.store, tx, *issue, ready)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			// An ended implementation run can still owe a merge forward while its task tests.
+			works = ran && last.Ref.Generation() == issue.Generation && last.Role == fact.Role
 		}
 		if !works {
 			return intake.Result{}, nil
@@ -117,7 +112,13 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if err := e.askAgainAtLaunch(ctx, tx, *issue, stored, fact, ready, runs); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.holdSentWorker(ctx, tx, *issue, stored, fact.Role, runs); err != nil {
+		if !stepped {
+			scope, err = e.scopeOfRole(ctx, tx, *issue, fact.Role, ready)
+			if err != nil {
+				return intake.Result{}, err
+			}
+		}
+		if err := e.holdSentWorker(ctx, tx, scope, fact.Role, ready, runs); err != nil {
 			return intake.Result{}, err
 		}
 		if !stepped {
@@ -277,10 +278,8 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
-// work is this claim's (readyStep) - token, the claim of the worker on the role the ready names
-// (RoleWorker, the claim of the open run the role works), and rows, the issue's phases rows, which
-// claimReady read once for the ready - its tree does not linger, and its phase's own terminating
-// fact has not arrived (PhaseFinished) —
+// work is this claim's (readyStepOf), its tree does not linger, and its phase's terminating fact
+// has not arrived —
 // a root whose pull request merged into another issue's branch stands in merging, since that
 // merge moves nothing (record.PullRequest.MergedIntoIssueBase), and its merger must not be handed
 // merging again at every launch. A claim of another project's issue finds no record
@@ -353,7 +352,6 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	role := fact.Role
-	stood := issue.Phase
 	// The step's worker is given its task on the scope of its step's task (readyStepOf,
 	// scopeOfStepOn), at the phase that task stands at (TaskScope.at), which every read below of
 	// the phase the worker works takes.
@@ -390,7 +388,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	if OwedEntry(run, *root, entry.Entry.Entry) {
+	if OwedEntry(run, *root, role, entry.Entry.Entry) {
 		if err := e.sendOwedEntry(ctx, tx, scope, role, entry, rows, startMarks{}); err != nil {
 			return err
 		}
@@ -404,13 +402,11 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	// A reviewer's task names its round from the ready's read of the rows, as the queue would name
-	// it from a read of its own (queuedRow, ReviewerTask): the phase the issue stands in, as the
-	// record holds it, the reviewer's row and the entry of its run.
+	// The reviewer names its own task's report range and stored entry.
 	named := role == claim.RoleReviewer
 	if named {
 		row := phaseRowIn(rows, issue, scope.walk, role)
-		resume = namingReviewRun(resume, stood, row, entry)
+		resume = namingReviewRun(resume, at, row, entry)
 	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -447,15 +443,7 @@ func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
 	return record.RunningStep{}, false
 }
 
-// readyStepOf is the scope of the ready's step: of issue's open steps whose role is role
-// (OpenStepsOf, in task id order), the first whose worker is the claim ready (StepWorker over runs,
-// the issue's open runs: the claim of the step's open run, the role's own claim where its run is
-// not open), on that step's task (scopeOfStepOn), so where two tasks each stand at a step of one
-// role, the ready of each step's claim is that step's own; and whether ready is the worker. stepped
-// says it found such a step. Where role has open steps and none of their workers is ready, ready
-// is no worker. Where role has no open step, ready is the worker where it is the claim of the open
-// run the role works, else the role's own (RoleWorker), which the ready's conflict notice, ask and
-// hold read there.
+// readyStepOf selects the open step whose stored run names this claim.
 func readyStepOf(issue record.Issue, stored *record.StoredPlan, role claim.Role, ready claim.Token, runs []record.Run) (scope TaskScope, stepped, works bool, err error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -467,14 +455,16 @@ func readyStepOf(issue record.Issue, stored *record.StoredPlan, role claim.Role,
 			continue
 		}
 		open = true
-		var worker claim.Token
-		if worker, err = StepWorker(project, issue.Key, step, runs); err != nil {
+		worker, err := StepWorker(project, issue.Key, step, runs)
+		if err != nil {
 			return TaskScope{}, false, false, err
 		}
 		if worker == ready {
-			if scope, err = scopeOfStepOn(issue, stored, step); err != nil {
+			scope, err = scopeOfStepOn(issue, stored, step)
+			if err != nil {
 				return TaskScope{}, false, false, err
 			}
+			scope.attachRun(runs)
 			return scope, true, true, nil
 		}
 	}

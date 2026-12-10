@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -630,12 +631,12 @@ func TestTheReadSetsAsideAReviewAppReviewFromAnotherSession(t *testing.T) {
 	}
 }
 
-// In the reviewer's first round its row names no claim: the reviewer submits the review of its
-// first round before it completes, and only a completion writes a row's claim. The read still
-// tells the reviewer's own review from another review-App session's by the session the claims
-// record holds for the claim the daemon starts the reviewer under (workflow.Engine.ReviewerSession),
-// so the controller's approval it lists is set aside and kept as refused, and the round stays
-// undecided, as in a later round.
+// The workflow's entry writes record.PhaseRow.Claim at each worker's entry, and a row that names
+// no claim (as a row written before entries recorded a claim does) reads as the reviewer role's
+// own token. The read tells the reviewer's own review from another review-App session's by the
+// session the claims record holds for the claim the daemon starts the reviewer under
+// (workflow.Engine.ReviewerSession), so the controller's approval it lists is set aside and kept as
+// refused, and the round stays undecided, as in a later round.
 func TestTheReadSetsAsideAnotherSessionsReviewInTheReviewersFirstRound(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -902,5 +903,143 @@ func TestARateLimitOnTheReviewsReadEndsTheRead(t *testing.T) {
 	readCapture(t, reviewReadRuntime(pool, server.URL))
 	if len(paths) != 2 || paths[1] != "/repos/acme/widgets/pulls/"+strings.TrimPrefix(paths[0], "/repos/acme/widgets/pulls/")+"/reviews" {
 		t.Fatalf("the read read %q, want one pull request and then its reviews, and nothing after the rate limit", paths)
+	}
+}
+
+// On a plan of two tasks whose reviewer steps run under two agents that differ (rev-a and rev-b),
+// while the reviewer's phases row now names a's rev-a, reviewToApply reads the reviewer's session
+// through workflow.Engine.ReviewerSession on the pull request's own task's copy: on task b's pull
+// request #87, on the branch b's start gave it, a review-App review carrying rev-b's session
+// decides the round and one carrying rev-a's session is refused. The tasks are written waiting and
+// given their branches before they move to their reviewer steps, as each start gives a task its
+// branch (record's AssignTaskBranch): a gives first and takes the issue's own branch, #86's, and b
+// takes legion/CAPTURE-1.b. A task written running with no branch reads as holding the issue's own
+// branch, so a branch given beside it is another.
+//
+// The fault it catches is ReviewerSession passing the bare issue to reviewersClaim rather than the
+// task's copy (its control: ReviewerSession passing *recorded instead of s.issue, under which
+// rev-b's review is refused and rev-a's review is accepted).
+func TestReviewReadReadsThePullRequestsTasksReviewerSession(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	const key = "CAPTURE-1"
+	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
+	projectToken, err := claim.ProjectToken("CAPTURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	revA, err := claim.AgentToken(projectToken, key, "rev-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	revB, err := claim.AgentToken(projectToken, key, "rev-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	architect, err := claim.NewToken(projectToken, key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	givenAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	prB := record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 87, Base: "main", HeadSHA: captureHead}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		open, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+		if err := records.DeletePlan(ctx, tx, key, 1); err != nil {
+			return err
+		}
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: givenAt}
+		tasks := []record.PlanTask{
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskWaiting},
+			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskWaiting},
+			{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Merge.", State: record.TaskWaiting,
+				Needs: []string{"a", "b"}},
+		}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
+			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "rev-a"},
+			{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-b"},
+			{Issue: key, Generation: 1, Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "rev-b"},
+			{Issue: key, Generation: 1, Task: "c", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-c"},
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		for _, task := range []string{"a", "b"} {
+			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task))
+			if err != nil {
+				return err
+			}
+			if task == "b" {
+				prB.Branch = branch
+			}
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+				return err
+			}
+		}
+		for _, step := range []struct {
+			task  string
+			token claim.Token
+			entry int64
+		}{{"b", revB, 2}, {"a", revA, 3}} {
+			if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, step.task),
+				record.TaskPlace{Kind: record.PlaceStep, Position: 2},
+				record.RunStart{Claim: step.token, StartedAt: givenAt, Entry: record.RunEntry{Entry: step.entry},
+					Record: func(record.StepRef) record.StepRecord {
+						return record.StepRecord{Task: step.task, Step: 2, Kind: record.PlaceStep, Role: string(claim.RoleReviewer),
+							Agent: string(step.token), Generation: 1, StartedAt: &givenAt}
+					}}); err != nil {
+				return err
+			}
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, StepTask: "b", StepPlace: 2}); err != nil {
+			return err
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 2}); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, prB)
+	}); err != nil {
+		t.Fatalf("seed two-task plan, phases and task b pull request: %v", err)
+	}
+	if want := "legion/" + key + ".b"; prB.Branch != want {
+		t.Fatalf("task b's start gave it the branch %s, want %s: the premise of b's own pull request", prB.Branch, want)
+	}
+	for _, row := range []struct {
+		token   claim.Token
+		session string
+	}{{revA, "ses-rev-a"}, {revB, "ses-rev-b"}} {
+		if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'CAPTURE', $2, $2, 'reviewer', 1, $3, $4, 'working', 0, 0, 0, 0)
+			on conflict (token) do update set session = excluded.session, session_file = excluded.session_file`,
+			string(row.token), key, row.session, "/sessions/"+row.session+".jsonl"); err != nil {
+			t.Fatalf("seed claim %s: %v", row.token, err)
+		}
+	}
+
+	w := reviewReadRuntime(pool, "")
+	reviewOf := func(id int64, session string) githubReview {
+		r := githubReview{ID: id, Body: "ship it" + legionFooter(session, captureHead), State: "APPROVED",
+			CommitID: captureHead, SubmittedAt: givenAt.Add(time.Minute)}
+		r.User.Login = reviewReadApp
+		return r
+	}
+	if _, ok, err := w.reviewToApply(ctx, githubrest.Client{}, prB, []githubReview{reviewOf(41, "ses-rev-a")}); err != nil || ok {
+		t.Fatalf("task a's reviewer session on task b's pull request = (ok=%t, err=%v), want refused (false, nil)", ok, err)
+	}
+	got, ok, err := w.reviewToApply(ctx, githubrest.Client{}, prB, []githubReview{reviewOf(42, "ses-rev-b")})
+	if err != nil || !ok || got.ID != 42 {
+		t.Fatalf("task b's reviewer session on task b's pull request = (id=%d, ok=%t, err=%v), want accepted (42, true, nil)", got.ID, ok, err)
 	}
 }

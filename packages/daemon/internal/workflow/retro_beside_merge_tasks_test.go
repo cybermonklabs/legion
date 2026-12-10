@@ -38,7 +38,7 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 			return err
 		}
 		for _, task := range []string{"b", "a"} {
-			branch, err := st.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, task)
+			branch, err := st.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, st, root.Key, root.Generation, task))
 			if err != nil {
 				return err
 			}

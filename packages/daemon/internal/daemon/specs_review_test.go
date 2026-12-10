@@ -9,13 +9,18 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -54,7 +59,7 @@ func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 			ensured = append(ensured, "workspace "+issue+" "+repo.String()+"@"+defaultBranch)
 			return nil
 		},
-		reviewHead: func(_ context.Context, issue string) (string, error) {
+		reviewHead: func(_ context.Context, issue string, _ claim.Token) (string, error) {
 			headsRead = append(headsRead, issue)
 			return head, refuseHead
 		},
@@ -159,11 +164,113 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	w := readRuntime(pool, "", quietLogger())
-	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "" {
+	if head, err := w.reviewHead(t.Context(), "CAPTURE-1", captureReviewClaim); err != nil || head != "" {
 		t.Fatalf("the head of an issue with no pull request recorded = %q, %v; want none", head, err)
 	}
 	seedCapture(t, pool, phase.Reviewing, "in_progress")
-	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "code" {
+	if head, err := w.reviewHead(t.Context(), "CAPTURE-1", captureReviewClaim); err != nil || head != "code" {
 		t.Fatalf("the head of CAPTURE-1 = %q, %v; want its pull request's recorded head code", head, err)
+	}
+}
+
+func TestAReviewersLaunchReadsTheHeadOfItsOwnTask(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	seedTasks(t, pool, []string{"a", "b"}, "b",
+		openOn(42, "legion/CAPTURE-1", "head-a"),
+		openOn(43, "legion/CAPTURE-1.b", "head-b"))
+	w := readRuntime(pool, "", quietLogger())
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return w.records.SetStepWait(ctx, tx, "CAPTURE-1", 1, "b", record.StepWaitNone, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const token claim.Token = "legion-capture-capture-1-reviewer-2"
+	if head, err := w.reviewHead(ctx, "CAPTURE-1", token); err != nil || head != "head-b" {
+		t.Fatalf("%s reviews %q, %v; want head-b", token, head, err)
+	}
+}
+
+// A reviewer agent that runs no reviewer step reviews the pull request of its latest stored run,
+// not the issue's merge pull request, which is another task's. CAPTURE-1's task b is reviewed by
+// reviewer-2, and its task a needs b, so a merges; b's review passed and b is done, and a runs its
+// implementer's step. The ended run names b's reviewer. It reviews no head while b has no pull
+// request recorded, though a's #42 is the merge's, and b's head once b's #43 is recorded: the head a held
+// message or a resume relaunches it at (supervise's reviewHeadHolds, specs.workerSpawnSpec).
+//
+// The fault it catches is the reviewer of one task relaunched at the merging task's head.
+// The control is reviewedPullRequest taking its MergePullRequestRow fallback when RunOfClaim
+// found an ended run (gate its run branch on run.Mark == record.RunOpen):
+// reviewer-2 then reads a's head-a both times instead of b's missing pull request and head-b.
+func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	const token claim.Token = "legion-capture-capture-1-reviewer-2"
+	records := record.NewStore()
+	branchOf := map[string]string{}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
+			Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
+			return err
+		}
+		v := record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenAt: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)}
+		tasks := []record.PlanTask{
+			{Issue: "CAPTURE-1", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", Needs: []string{"b"}, State: record.TaskWaiting},
+			{Issue: "CAPTURE-1", Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting},
+		}
+		steps := []record.PlanStep{
+			{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
+			{Issue: "CAPTURE-1", Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+			{Issue: "CAPTURE-1", Generation: 1, Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		for _, move := range []struct {
+			task  string
+			at    int
+			state record.TaskState
+		}{{"b", 2, record.TaskDone}, {"a", 1, record.TaskRunning}} {
+			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, move.task))
+			if err != nil {
+				return err
+			}
+			branchOf[move.task] = branch
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, move.task), record.TaskPlace{Kind: record.PlaceStep, Position: move.at}, move.state); err != nil {
+				return err
+			}
+		}
+		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, "b"),
+			record.TaskPlace{Kind: record.PlaceStep, Position: 2},
+			record.RunStart{Claim: token, StartedAt: v.GivenAt, Entry: record.RunEntry{Entry: 1},
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "b", Step: 2, Kind: record.PlaceStep, Role: string(claim.RoleReviewer),
+						Agent: string(token), Generation: 1, StartedAt: &v.GivenAt}
+				}})
+		if err != nil {
+			return err
+		}
+		if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, openOn(42, branchOf["a"], "head-a"))
+	}); err != nil {
+		t.Fatalf("seed CAPTURE-1's tasks a and b: %v", err)
+	}
+	w := readRuntime(pool, "", quietLogger())
+	if head, err := w.reviewHead(ctx, "CAPTURE-1", token); err != nil || head != "" {
+		t.Fatalf("%s, which runs no step and ran b's review, reviews %q, %v while b has no pull request; want none, not the merge's head-a", token, head, err)
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPullRequest(ctx, tx, openOn(43, branchOf["b"], "head-b"))
+	}); err != nil {
+		t.Fatalf("record b's pull request #43: %v", err)
+	}
+	if head, err := w.reviewHead(ctx, "CAPTURE-1", token); err != nil || head != "head-b" {
+		t.Fatalf("%s, which runs no step and ran b's review, reviews %q, %v; want b's head-b, not the merge's head-a", token, head, err)
 	}
 }

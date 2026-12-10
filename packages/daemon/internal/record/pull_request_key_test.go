@@ -66,7 +66,7 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlan(t, tx, v, []PlanTask{{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1,
 			BlockText: "Build the widget.", State: TaskRunning}}, nil)
-		given, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, "a")
+		given, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID)
 		must(t, err)
 		if given != branch {
 			t.Fatalf("task a's branch = %q, want the issue's own, %s", given, branch)
@@ -296,7 +296,7 @@ func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlan(t, tx, v, []PlanTask{{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1,
 			BlockText: "Build the widget.", State: TaskRunning}}, nil)
-		given, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, "a")
+		given, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID)
 		must(t, err)
 		if given != branch {
 			t.Fatalf("task a's branch = %q, want the issue's own, %s", given, branch)

@@ -57,6 +57,7 @@ type projectionStore struct {
 	// planTasks is the task of each issue that has plan rows at its generation, as
 	// record.Store.PlanTasksOf answers them.
 	planTasks []record.PlanTask
+	taskActs  map[string]map[string]record.RunningStep
 	// branchRefusals is the refusal of each issue's branch row at the generation it stands in, as
 	// record.Store.BranchRefusals answers them.
 	branchRefusals []record.BranchRefusal
@@ -70,6 +71,10 @@ func (s projectionStore) RankState(context.Context, pgx.Tx, string) (record.Rank
 
 func (s projectionStore) PlanTasksOf(context.Context, pgx.Tx, string) ([]record.PlanTask, error) {
 	return s.planTasks, nil
+}
+
+func (s projectionStore) TaskActsOf(context.Context, pgx.Tx, string) (map[string]map[string]record.RunningStep, error) {
+	return s.taskActs, nil
 }
 
 func (s projectionStore) BranchRefusals(context.Context, pgx.Tx, string) ([]record.BranchRefusal, error) {
@@ -138,23 +143,24 @@ func (s projectionStore) EntryRuns(context.Context, pgx.Tx, []string) ([]record.
 	return s.runs.entries, nil
 }
 
-// PullRequestSetsAndMergesOf answers the set and the merge of each of issues the store holds a
-// pull request for, by key, as the real store reads them in one read: an issue it holds none for
-// has no entry. The fake's one pull request of an issue is its merge's, and the set answers that
-// same row as the issue's only one, unless sets gives the issue a set of its own.
-func (s projectionStore) PullRequestSetsAndMergesOf(_ context.Context, _ pgx.Tx, issues []string) (map[string][]record.PullRequest, map[string]record.PullRequest, error) {
-	sets := make(map[string][]record.PullRequest, len(issues))
-	merges := make(map[string]record.PullRequest, len(issues))
+// ProjectionPullRequests answers the merge and the set of each of issues the store holds a pull
+// request for, by key, as the real store reads them in one read: an issue it holds none for has no
+// entry. The fake's one pull request of an issue is its merge's, and the set answers that same row
+// as the issue's only one, unless sets gives the issue a set of its own. It answers no task's own
+// pull request.
+func (s projectionStore) ProjectionPullRequests(_ context.Context, _ pgx.Tx, issues []string) (map[string]record.ProjectedPullRequests, error) {
+	requests := make(map[string]record.ProjectedPullRequests, len(issues))
 	for _, issue := range issues {
 		if pr := s.pullRequests[issue]; pr != nil {
-			sets[issue] = []record.PullRequest{*pr}
-			merges[issue] = *pr
+			requests[issue] = record.ProjectedPullRequests{Merge: pr, Set: []record.PullRequest{*pr}}
 		}
 		if set, given := s.sets[issue]; given {
-			sets[issue] = set
+			projected := requests[issue]
+			projected.Set = set
+			requests[issue] = projected
 		}
 	}
-	return sets, merges, nil
+	return requests, nil
 }
 
 // OpenIntakeGiveUps answers no give-up open: the projection's reading of real records is
@@ -1638,7 +1644,7 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 		return record.Issue{Key: key, Project: project, Tree: key, Phase: p, Status: "in_progress",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: key,
 			Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: running,
-				Phase: at, Agent: claim.Agent(running)}},
+				Phase: at, Agent: claim.Agent(running), RunsAsAgent: claim.Agent(running)}},
 			ObservedStepRole: observed}
 	}
 	held := issue("LEGION-71", phase.Held, checker)

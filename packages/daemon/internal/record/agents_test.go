@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
@@ -40,6 +42,55 @@ func TestNameAgentsGivesOneNameToEachAgentAndKeepsAKeysName(t *testing.T) {
 	}
 }
 
+// Default steps keep their role names across generations and when a later version moves a role.
+func TestStepsWithNoKeyAreNamedForTheirRoles(t *testing.T) {
+	t.Parallel()
+	defaults := []PlanStep{
+		{Task: "default", Position: 1, Role: "planner"},
+		{Task: "default", Position: 2, Role: "implementer"},
+		{Task: "default", Position: 3, Role: "tester"},
+		{Task: "default", Position: 4, Role: "reviewer"},
+	}
+	first := ofGeneration(1, NameAgents(nil, nil, nil, defaults))
+	want := []claim.Agent{"planner", "implementer", "tester", "reviewer"}
+	if got := agentNames(first); !slices.Equal(got, want) {
+		t.Fatalf("the default steps' names = %q, want %q", got, want)
+	}
+	if got := agentNames(NameAgents(first, nil, nil, ofGeneration(2, defaults))); !slices.Equal(got, want) {
+		t.Fatalf("the default steps' names over generation 1 = %q, want %q", got, want)
+	}
+	moved := NameAgents(first, nil, nil, []PlanStep{
+		{Task: "default", Position: 1, Role: "implementer"},
+		{Task: "default", Position: 2, Role: "reviewer"},
+		{Task: "default", Position: 3, Role: "acceptance", AgentKey: "owner"},
+	})
+	if got, want := agentNames(moved), []claim.Agent{"implementer", "reviewer", ""}; !slices.Equal(got, want) {
+		t.Fatalf("an owner's version over the default steps = %q, want %q", got, want)
+	}
+}
+
+// The latest unnamed rows of a release before agent names do not erase names in later writes.
+// Control: pass 3 accepting an empty earlier name leaves generations 3 and 4 unnamed.
+func TestAStepWhosePlaceHeldNoNameIsNamedForItsRole(t *testing.T) {
+	t.Parallel()
+	defaults := []PlanStep{
+		{Task: "default", Position: 1, Role: "implementer"},
+		{Task: "default", Position: 2, Role: "tester"},
+	}
+	earlier := append(ofGeneration(1, NameAgents(nil, nil, nil, defaults)), ofGeneration(2, defaults)...)
+	if got := agentNames(earlier[2:]); !slices.Equal(got, []claim.Agent{"", ""}) {
+		t.Fatalf("generation 2's rows hold the names %q, want none: the fixture is not a write of the release before", got)
+	}
+	want := []claim.Agent{"implementer", "tester"}
+	third := ofGeneration(3, NameAgents(earlier, nil, nil, defaults))
+	if got := agentNames(third); !slices.Equal(got, want) {
+		t.Fatalf("generation 3 over generation 2's unnamed rows = %q, want %q, each step named for its role", got, want)
+	}
+	if got := agentNames(NameAgents(append(earlier, third...), nil, nil, defaults)); !slices.Equal(got, want) {
+		t.Fatalf("generation 4 = %q, want %q, the names generation 3 gave", got, want)
+	}
+}
+
 // A key keeps its name when a later version gives the role it was named for to a fresh step that
 // comes before it: every key an earlier row names is named before any new name is given, so the
 // fresh step cannot take it, and a step with no key keeps the name its place had.
@@ -58,7 +109,7 @@ func TestAKeyKeepsItsNameWhenALaterVersionGivesItsRoleToAFreshStep(t *testing.T)
 		t.Errorf("key a in version 2: name %q, want implementer", v2[1].Agent)
 	}
 	if v2[0].Agent != "implementer-2" {
-		t.Errorf("the fresh step 1 of version 2: name %q, want implementer-2, a name of its own", v2[0].Agent)
+		t.Errorf("the fresh step 1 of version 2: name %q, want implementer-2, since key a holds implementer", v2[0].Agent)
 	}
 	if v2[2].Agent != "reviewer" {
 		t.Errorf("step 3 of version 2: name %q, want reviewer", v2[2].Agent)
@@ -383,9 +434,9 @@ func TestAnAgentPassesOverANameAnotherRoleHeld(t *testing.T) {
 // The first form of the migration that added plan_steps.agent, 20261128145833, left every row it
 // found at the empty string, and a row that holds no name now reads as no name
 // (PlanStep.AgentName), so a database that ran that form holds such rows of steps that are not
-// the owner's. The start's claim rule (StepRunClaim) must still name a valid token. The control:
-// rows that hold names still give them to the steps at their places. The fault: pass 3 gave each
-// step at the place of such a row the empty name.
+// the owner's. Such a step starts on its role's own claim (StepRunClaim), as the release that wrote it
+// ran it. The control: rows that hold names still give them to the steps at their places. The
+// fault: pass 3 gave each step at the place of such a row the empty name.
 func TestAStepWithNoKeyTakesANameWhereItsPlacesRowHoldsNone(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -453,13 +504,8 @@ func agentNames(named []PlanStep) []claim.Agent {
 	return got
 }
 
-// A name a key held is that key's alone, in every later version and generation: generation 1 names
-// key a implementer, and generation 2's version gives the implementer's step to key b, which takes a
-// name of its own, implementer-2, so it runs in no claim and no session of key a's. The steps of
-// generation 2 are named from the rows of generation 1, so the name is kept across the generation.
-// When key a comes back in generation 2 beside key b, key a keeps implementer and key b again takes
-// implementer-2. The fault: key b, a key of the later generation, takes implementer, the name key a
-// held in the earlier one.
+// A name a key held stays that key's across generations. Another key takes a numbered name,
+// and the first key keeps its name when it returns beside the second.
 func TestAKeyOfALaterGenerationTakesNoNameAnEarlierKeyHeld(t *testing.T) {
 	first := ofGeneration(1, NameAgents(nil, nil, nil, []PlanStep{
 		{Task: "t", Position: 1, Role: "implementer", AgentKey: "a"},
@@ -481,6 +527,25 @@ func TestAKeyOfALaterGenerationTakesNoNameAnEarlierKeyHeld(t *testing.T) {
 	}))
 	if want := []claim.Agent{"implementer-2", "implementer", "reviewer"}; !slices.Equal(agentNames(back), want) {
 		t.Fatalf("the names with key a back = %q, want %q: key a keeps implementer and key b takes a name of its own", agentNames(back), want)
+	}
+}
+
+// A held key's name stays reserved without plan rows. Without that record the role name is free;
+// with it a fresh agent takes a number and the returning key gets its name back.
+func TestANameOnlyTheRecordHoldsIsTheKeys(t *testing.T) {
+	t.Parallel()
+	held := []KeyName{{Name: "implementer", AgentKey: "a", Generation: 1}}
+	steps := []PlanStep{{Task: "t", Position: 1, Role: "implementer"}, {Task: "t", Position: 2, Role: "reviewer"}}
+	named := NameAgents(nil, held, nil, steps)
+	if got, want := agentNames(named), []claim.Agent{"implementer-2", "reviewer"}; !slices.Equal(got, want) {
+		t.Fatalf("the names beside the record of key a = %q, want %q: the fresh implementer takes no name key a held", got, want)
+	}
+	if got, want := agentNames(NameAgents(nil, nil, nil, steps)), []claim.Agent{"implementer", "reviewer"}; !slices.Equal(got, want) {
+		t.Fatalf("the names with no record = %q, want %q: the record is what keeps implementer key a's", got, want)
+	}
+	keyed := []PlanStep{{Task: "t", Position: 1, Role: "tester", AgentKey: "a"}, {Task: "t", Position: 2, Role: "reviewer"}}
+	if got, want := agentNames(NameAgents(nil, held, nil, keyed)), []claim.Agent{"implementer", "reviewer"}; !slices.Equal(got, want) {
+		t.Fatalf("the names with key a named again = %q, want %q: the key takes the name the record keeps", got, want)
 	}
 }
 
@@ -509,6 +574,45 @@ func TestAKeysNameIsItsNewestAcrossGenerations(t *testing.T) {
 	}
 }
 
+// A dropped key's name is given to no other agent, whether pass 3 or pass 4 would give it.
+// Control: ignoring key-held names gives the fresh agent the dropped key's role name.
+func TestADroppedKeysNameIsTakenByNoOtherAgent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		first []PlanStep
+		later []PlanStep
+		want  []claim.Agent
+	}{
+		{
+			name:  "a step with no key at the key's first role",
+			first: []PlanStep{{Task: "t", Position: 1, Role: "implementer", AgentKey: "a"}, {Task: "t", Position: 2, Role: "tester", AgentKey: "a"}, {Task: "t", Position: 3, Role: "reviewer"}},
+			later: []PlanStep{{Task: "t", Position: 1, Role: "implementer"}, {Task: "t", Position: 2, Role: "tester"}, {Task: "t", Position: 3, Role: "reviewer"}},
+			want:  []claim.Agent{"implementer-2", "tester", "reviewer"},
+		},
+		{
+			name:  "a new key at the dropped key's first role",
+			first: []PlanStep{{Task: "t", Position: 1, Role: "implementer"}, {Task: "t", Position: 2, Role: "tester", AgentKey: "k"}, {Task: "t", Position: 3, Role: "reviewer", AgentKey: "k"}},
+			later: []PlanStep{{Task: "t", Position: 1, Role: "implementer"}, {Task: "t", Position: 2, Role: "tester", AgentKey: "m"}, {Task: "t", Position: 3, Role: "reviewer"}},
+			want:  []claim.Agent{"implementer", "tester-2", "reviewer"},
+		},
+		{
+			name:  "a step with no key at the place the key's step had",
+			first: []PlanStep{{Task: "t", Position: 1, Role: "implementer"}, {Task: "t", Position: 2, Role: "tester", AgentKey: "k"}, {Task: "t", Position: 3, Role: "reviewer", AgentKey: "k"}},
+			later: []PlanStep{{Task: "t", Position: 1, Role: "implementer"}, {Task: "t", Position: 2, Role: "tester"}, {Task: "t", Position: 3, Role: "reviewer"}},
+			want:  []claim.Agent{"implementer", "tester-2", "reviewer"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := ofGeneration(1, NameAgents(nil, nil, nil, tc.first))
+			got := NameAgents(first, nil, nil, tc.later)
+			if !slices.Equal(agentNames(got), tc.want) {
+				t.Fatalf("the names = %q, want %q", agentNames(got), tc.want)
+			}
+		})
+	}
+}
+
 // Rows of the key owner in earlier name no agent: the owner's step of a later version still has no
 // name, and no other key or step takes a name from the owner's rows.
 func TestTheOwnersEarlierRowsNameNoAgent(t *testing.T) {
@@ -526,34 +630,45 @@ func TestTheOwnersEarlierRowsNameNoAgent(t *testing.T) {
 	}
 }
 
-// The claim a start runs a planned step on is the token of the name PlaceAgents gives its claim
-// (StepRunClaim): the agent's own name where it is of the step's role — the role's own
-// name or a numbered name of it — and the step's role's own name where the agent is of another role
-// (a keyed agent's step of another role) or a name outside the agent grammar, so a keyed agent's
-// steps of two roles are two claims and a second agent of a role is one of its own. The key owner's
-// step names no agent, so it runs on the role's own token, which for the accepting place is the
-// issue's own architect's (record.OwnerClaim).
+// A new run uses its stored name, however it is spelled, where the step is of its agent's own
+// role, the role of the first step its agent works in the plan (PlanStep.OfAnotherRole false): a
+// role's own name, a numbered name, an arbitrary name such as impl-b or rev-x, and another role's
+// numbered name that an agent of this role holds. A keyed agent's step of another role
+// (OfAnotherRole) starts on that role's own claim, for Legion's roles and roles the deployment
+// defines alike. A stored name outside the grammar of a name is refused. A step whose row holds no
+// name, which a release before plan_steps.agent writes, runs on its role's own claim; existing runs
+// keep the claim recorded on their row.
 func TestTheClaimAStartRunsAPlannedStepOnIsTheTokenOfTheNameItsClaimRunsOn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
+		name string
 		role claim.Role
 		step PlanStep
 		want claim.Token
 	}{
-		{claim.RoleImplementer, PlanStep{Task: "t", Position: 1, Role: "implementer", AgentKey: "a", Agent: "implementer"}, "legion-legion-legion-209-implementer"},
-		{claim.RoleTester, PlanStep{Task: "t", Position: 2, Role: "tester", AgentKey: "a", Agent: "implementer"}, "legion-legion-legion-209-tester"},
-		{claim.RoleImplementer, PlanStep{Task: "t", Position: 3, Role: "implementer", Agent: "implementer-2"}, "legion-legion-legion-209-implementer-2"},
-		{claim.RoleReviewer, PlanStep{Task: "t", Position: 4, Role: "reviewer", Agent: "reviewer"}, "legion-legion-legion-209-reviewer"},
-		{claim.RoleArchitect, PlanStep{Task: "t", Position: 5, Role: "acceptance", AgentKey: "owner"}, "legion-legion-legion-209-architect"},
+		{"role-owned", claim.RoleImplementer, PlanStep{Task: "t", Position: 1, Role: "implementer", AgentKey: "a", Agent: "implementer"}, "legion-legion-legion-209-implementer"},
+		{"keyed step of another role", claim.RoleTester, PlanStep{Task: "t", Position: 2, Role: "tester", AgentKey: "a", Agent: "implementer", OfAnotherRole: true}, "legion-legion-legion-209-tester"},
+		{"numbered", claim.RoleImplementer, PlanStep{Task: "t", Position: 3, Role: "implementer", Agent: "implementer-2"}, "legion-legion-legion-209-implementer-2"},
+		{"reviewer", claim.RoleReviewer, PlanStep{Task: "t", Position: 4, Role: "reviewer", Agent: "reviewer"}, "legion-legion-legion-209-reviewer"},
+		{"owner", claim.RoleArchitect, PlanStep{Task: "t", Position: 5, Role: "acceptance", AgentKey: "owner"}, "legion-legion-legion-209-architect"},
+		{"unnamed legacy", claim.RoleTester, PlanStep{Task: "t", Position: 6, Role: "tester"}, "legion-legion-legion-209-tester"},
+		{"another role's numbered name on a step of its agent's own role", claim.RoleTester, PlanStep{Task: "t", Position: 7, Role: "tester", Agent: "implementer-2"}, "legion-legion-legion-209-implementer-2"},
+		{"key r's tester", claim.RoleTester, PlanStep{Task: "t", Position: 8, Role: "tester", AgentKey: "r", Agent: "tester"}, "legion-legion-legion-209-tester"},
+		{"key r's reviewer named tester", claim.RoleReviewer, PlanStep{Task: "t", Position: 9, Role: "reviewer", AgentKey: "r", Agent: "tester", OfAnotherRole: true}, "legion-legion-legion-209-reviewer"},
+		{"arbitrary name keeps its claim", claim.RoleImplementer, PlanStep{Task: "t", Position: 11, Role: "implementer", AgentKey: "b", Agent: "impl-b"}, "legion-legion-legion-209-impl-b"},
+		{"arbitrary reviewer name keeps its claim", claim.RoleReviewer, PlanStep{Task: "t", Position: 16, Role: "reviewer", AgentKey: "ar", Agent: "rev-x"}, "legion-legion-legion-209-rev-x"},
+		{"invalid stored name is refused", claim.RoleImplementer, PlanStep{Task: "t", Position: 10, Role: "implementer", Agent: "Implementer"}, ""},
+		{"deployment role-owned", "checker", PlanStep{Task: "t", Position: 12, Role: "checker", AgentKey: "c", Agent: "checker"}, "legion-legion-legion-209-checker"},
+		{"deployment numbered same-role", "checker", PlanStep{Task: "t", Position: 13, Role: "checker", AgentKey: "c", Agent: "checker-2"}, "legion-legion-legion-209-checker-2"},
+		{"deployment cross-role", "critic", PlanStep{Task: "t", Position: 14, Role: "critic", AgentKey: "c", Agent: "checker", OfAnotherRole: true}, "legion-legion-legion-209-critic"},
+		{"deployment cross-role numbered", "critic", PlanStep{Task: "t", Position: 15, Role: "critic", AgentKey: "c", Agent: "checker-2", OfAnotherRole: true}, "legion-legion-legion-209-critic"},
 	} {
-		got, err := StepRunClaim("legion", "LEGION-209", tc.role, tc.step, true)
-		if err != nil || got != tc.want {
-			t.Errorf("the start's claim of step %d = %q, %v; want %q", tc.step.Position, got, err, tc.want)
-		}
-	}
-	// A name outside the agent grammar is of no role (claim.AgentOfRole), so the step runs on its
-	// role's own claim, as a keyed agent of another role does, and the step's token is well-formed.
-	if got, err := StepRunClaim("legion", "LEGION-209", claim.RoleImplementer, PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "Implementer"}, true); err != nil || got != "legion-legion-legion-209-implementer" {
-		t.Errorf("the start's claim of a step named outside the agent grammar = %q, %v; want the role's own token, as an agent of no role", got, err)
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := StepRunClaim("legion", "LEGION-209", tc.role, tc.step, true)
+			if got != tc.want || (err != nil) != (tc.want == "") {
+				t.Errorf("the claim of step %d = %q, %v; want %q", tc.step.Position, got, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -625,58 +740,201 @@ func TestANameTheLastingRecordHoldsForAKeyIsKeptForThatKey(t *testing.T) {
 	}
 }
 
-// PlaceAgents names the agent whose claim runs each step (its claimAgent), which the design news
-// record and its holders key by (RunningStep.RunsAsAgent). Under the plan `implementer reviewer
-// implementer`, step 1 runs in the implementer role's own claim and names implementer, and step 3
-// runs in a second agent's claim and names implementer-2, so their design news is recorded apart,
-// each on its own claim's session. A keyed agent that works a step of another role runs it on that
-// role's own claim until its re-role lands: the tester step of `implementer:a tester:a reviewer`,
-// worked by key a's agent implementer, names tester, its role's own, not implementer, which stays
-// the plan's name of that step's agent (PlaceAgents' agent, RunningStep.Agent). The key owner's
-// step names none. Every place no plan step works — the merge, and the accepting place of a run
-// with no plan rows — names the role of that place (PlaceRole). The control: a claim name that
-// read the stored name on every step would name the tester step implementer, another role's claim,
-// so its news would be kept with the implementer's, and would give both implementer steps one name.
+// A planned step's claim is named by its stored name, however it is spelled, where the step is of
+// its agent's own role, and by its role's own name where it is a keyed agent's step of another
+// role (PlanStep.OfAnotherRole); the plan's agent keeps the stored name in both. The owner has no
+// issue agent, and an unplanned place names its canonical role.
 func TestPlaceAgentsNamesTheClaimThatRunsTheStep(t *testing.T) {
-	claimOf := func(step PlanStep, planned bool, role claim.Role) claim.Agent {
-		_, claimAgent := PlaceAgents(step, planned, role)
-		return claimAgent
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		step      PlanStep
+		planned   bool
+		role      claim.Role
+		want      claim.Agent
+		wantClaim claim.Agent
+	}{
+		{"role-owned", PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "implementer"}, true, claim.RoleImplementer, "implementer", "implementer"},
+		{"reviewer", PlanStep{Task: "t", Position: 2, Role: "reviewer", Agent: "reviewer"}, true, claim.RoleReviewer, "reviewer", "reviewer"},
+		{"numbered", PlanStep{Task: "t", Position: 3, Role: "implementer", Agent: "implementer-2"}, true, claim.RoleImplementer, "implementer-2", "implementer-2"},
+		{"keyed step of another role", PlanStep{Task: "t", Position: 4, Role: "tester", AgentKey: "a", Agent: "implementer", OfAnotherRole: true}, true, claim.RoleTester, "implementer", "tester"},
+		{"another role's numbered name on a step of its agent's own role", PlanStep{Task: "t", Position: 5, Role: "tester", Agent: "implementer-2"}, true, claim.RoleTester, "implementer-2", "implementer-2"},
+		{"owner", PlanStep{Task: "t", Position: 6, Role: "acceptance", AgentKey: "owner"}, true, claim.RoleArchitect, "", ""},
+		{"unnamed legacy", PlanStep{Task: "t", Position: 7, Role: "implementer"}, true, claim.RoleImplementer, "", ""},
+		{"key r's reviewer named tester", PlanStep{Task: "t", Position: 8, Role: "reviewer", AgentKey: "r", Agent: "tester", OfAnotherRole: true}, true, claim.RoleReviewer, "tester", "reviewer"},
+		{"arbitrary name keeps its claim", PlanStep{Task: "t", Position: 9, Role: "implementer", AgentKey: "b", Agent: "impl-b"}, true, claim.RoleImplementer, "impl-b", "impl-b"},
+		{"deployment role-owned", PlanStep{Task: "t", Position: 10, Role: "checker", AgentKey: "c", Agent: "checker"}, true, "checker", "checker", "checker"},
+		{"deployment numbered same-role", PlanStep{Task: "t", Position: 11, Role: "checker", AgentKey: "c", Agent: "checker-2"}, true, "checker", "checker-2", "checker-2"},
+		{"deployment cross-role", PlanStep{Task: "t", Position: 12, Role: "critic", AgentKey: "c", Agent: "checker", OfAnotherRole: true}, true, "critic", "checker", "critic"},
+		{"deployment cross-role numbered", PlanStep{Task: "t", Position: 13, Role: "critic", AgentKey: "c", Agent: "checker-2", OfAnotherRole: true}, true, "critic", "checker-2", "critic"},
+		{"merge", PlanStep{}, false, claim.RoleMerger, "merger", "merger"},
+		{"unplanned acceptance", PlanStep{}, false, claim.RoleArchitect, "architect", "architect"},
+		{"unplanned implementation", PlanStep{}, false, claim.RoleImplementer, "implementer", "implementer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent, claimAgent := PlaceAgents(tc.step, tc.planned, tc.role)
+			if agent != tc.want || claimAgent != tc.wantClaim {
+				t.Errorf("the place's agents = (%q, %q), want (%q, %q)", agent, claimAgent, tc.want, tc.wantClaim)
+			}
+			if got := PlaceAgent(tc.step, tc.planned, tc.role); got != agent {
+				t.Errorf("the plan agent = %q, want %q", got, agent)
+			}
+		})
 	}
-	named := NameAgents(nil, nil, nil, []PlanStep{
-		{Task: "t", Position: 1, Role: "implementer"},
-		{Task: "t", Position: 2, Role: "reviewer"},
-		{Task: "t", Position: 3, Role: "implementer"},
-	})
-	want := []claim.Agent{"implementer", "reviewer", "implementer-2"}
-	for i, step := range named {
-		if got := claimOf(step, true, claim.Role(step.Role)); got != want[i] {
-			t.Errorf("step %d (%s) names %q, want %q: the agent whose claim runs it", step.Position, step.Role, got, want[i])
+}
+
+// threeImplementers is a plan of three tasks, each with one implementer step and no key.
+var threeImplementers = []PlanStep{
+	{Task: "a", Position: 1, Role: "implementer"},
+	{Task: "b", Position: 1, Role: "implementer"},
+	{Task: "c", Position: 1, Role: "implementer"},
+}
+
+// Three tasks with no keys take implementer, implementer-2 and implementer-3. A later version
+// keeps b's and c's names after removing a. Keys also take the first free numbered name.
+//
+// Its control for an agent of a key: pass 4's `default: give(agent, numbered(step.Role))` split
+// into `case agent.Key == "" && noKey[name]: give(agent, numbered(step.Role))` and
+// `default: give(agent, "")`, under which key m of the first row and key n have no name.
+func TestEachSecondAgentOfARoleTakesANumberedName(t *testing.T) {
+	t.Parallel()
+	named := NameAgents(nil, nil, nil, threeImplementers)
+	if got, want := agentNames(named), []claim.Agent{"implementer", "implementer-2", "implementer-3"}; !slices.Equal(got, want) {
+		t.Fatalf("the names of three tasks of one implementer each = %q, want %q", got, want)
+	}
+	later := NameAgents(ofGeneration(1, named), nil, nil, threeImplementers[1:])
+	if got, want := agentNames(later), []claim.Agent{"implementer-2", "implementer-3"}; !slices.Equal(got, want) {
+		t.Fatalf("the names of tasks b and c given again = %q, want %q, the names they had", got, want)
+	}
+	for _, tc := range []struct {
+		name  string
+		steps []PlanStep
+		want  []claim.Agent
+	}{
+		{"an implementer with no key, then key m", []PlanStep{
+			{Task: "a", Position: 1, Role: "implementer"},
+			{Task: "b", Position: 1, Role: "implementer", AgentKey: "m"},
+		}, []claim.Agent{"implementer", "implementer-2"}},
+		{"keys m and n of one role", []PlanStep{
+			{Task: "a", Position: 1, Role: "implementer", AgentKey: "m"},
+			{Task: "b", Position: 1, Role: "implementer", AgentKey: "n"},
+		}, []claim.Agent{"implementer", "implementer-2"}},
+	} {
+		keyed := NameAgents(nil, nil, nil, tc.steps)
+		if got := agentNames(keyed); !slices.Equal(got, tc.want) {
+			t.Fatalf("%s: the names = %q, want %q: a key takes its role's name where it is free, and the role's first free numbered name where it is taken", tc.name, got, tc.want)
 		}
 	}
-	keyed := NameAgents(nil, nil, nil, []PlanStep{
-		{Task: "t", Position: 1, Role: "implementer", AgentKey: "a"},
-		{Task: "t", Position: 2, Role: "tester", AgentKey: "a"},
-		{Task: "t", Position: 3, Role: "reviewer"},
+}
+
+// exampleSteps is the steps of the spec's example plan (dispatch://INFRA-3570/spec), in the order of
+// its tasks: a and b run `implementer reviewer` with no key, c and d `implementer:cd reviewer:r`,
+// and e `tester`.
+var exampleSteps = []PlanStep{
+	{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"},
+	{Task: "b", Position: 1, Role: "implementer"}, {Task: "b", Position: 2, Role: "reviewer"},
+	{Task: "c", Position: 1, Role: "implementer", AgentKey: "cd"}, {Task: "c", Position: 2, Role: "reviewer", AgentKey: "r"},
+	{Task: "d", Position: 1, Role: "implementer", AgentKey: "cd"}, {Task: "d", Position: 2, Role: "reviewer", AgentKey: "r"},
+	{Task: "e", Position: 1, Role: "tester"},
+}
+
+// The example's unkeyed agents and keys each take the next free name, and a later version keeps
+// the names after removing a. Control: naming only unkeyed agents leaves cd and r unnamed.
+func TestTheExamplePlanNamesEachKeyTheNextFreeNameOfItsRole(t *testing.T) {
+	t.Parallel()
+	named := NameAgents(nil, nil, nil, exampleSteps)
+	want := []claim.Agent{"implementer", "reviewer", "implementer-2", "reviewer-2", "implementer-3", "reviewer-3", "implementer-3", "reviewer-3", "tester"}
+	if got := agentNames(named); !slices.Equal(got, want) {
+		t.Fatalf("the names of the example plan = %q, want %q", got, want)
+	}
+	withoutA := NameAgents(ofGeneration(1, named), nil, nil, exampleSteps[2:])
+	if got := agentNames(withoutA); !slices.Equal(got, want[2:]) {
+		t.Fatalf("the names of a later version that removes task a = %q, want %q, the names they had", got, want[2:])
+	}
+}
+
+// A numbered name a key's lasting record holds is not free for another agent: key k holds
+// implementer-2, so three unkeyed implementers take implementer, implementer-3 and implementer-4.
+// Control: ignoring the held names gives the second implementer the key's implementer-2.
+func TestANumberedNameIsOneNoKeyAgentOrRoleHolds(t *testing.T) {
+	t.Parallel()
+	held := []KeyName{{Name: "implementer-2", AgentKey: "k", Generation: 1}}
+	if got, want := agentNames(NameAgents(nil, held, nil, threeImplementers)), []claim.Agent{"implementer", "implementer-3", "implementer-4"}; !slices.Equal(got, want) {
+		t.Fatalf("the names beside key k's implementer-2 = %q, want %q", got, want)
+	}
+}
+
+// A plan of one task names each role once, by the role's own name: each step is named for its
+// role and a key keeps its name, and in a later version a fresh step whose role's name a key holds
+// takes the role's first free numbered name (TestStepsWithNoKeyAreNamedForTheirRoles holds the
+// default steps of a run with no plan to the same names).
+func TestAPlanOfOneTaskNamesEachRoleOnce(t *testing.T) {
+	t.Parallel()
+	steps := []PlanStep{
+		{Task: "t", Position: 1, Role: "planner"},
+		{Task: "t", Position: 2, Role: "implementer"},
+		{Task: "t", Position: 3, Role: "tester", AgentKey: "a"},
+		{Task: "t", Position: 4, Role: "reviewer"},
+		{Task: "t", Position: 5, Role: "acceptance", AgentKey: "owner"},
+	}
+	first := ofGeneration(1, NameAgents(nil, nil, nil, steps))
+	if got, want := agentNames(first), []claim.Agent{"planner", "implementer", "tester", "reviewer", ""}; !slices.Equal(got, want) {
+		t.Fatalf("the names of a plan of one task = %q, want %q", got, want)
+	}
+	later := NameAgents(first, nil, nil, []PlanStep{
+		{Task: "t", Position: 1, Role: "tester"},
+		{Task: "t", Position: 2, Role: "implementer", AgentKey: "a"},
+		{Task: "t", Position: 3, Role: "reviewer", AgentKey: "b"},
 	})
-	if agent, claimAgent := PlaceAgents(keyed[1], true, claim.RoleTester); claimAgent != claim.Agent(claim.RoleTester) || agent != claim.Agent(claim.RoleImplementer) {
-		t.Errorf("the tester step of key a (named implementer, of another role) names the claim %q and the plan's agent %q, want tester, its role's own, and implementer: a keyed agent of another role runs on its role's own claim, and the plan names it as its key's agent", claimAgent, agent)
+	if got, want := agentNames(later), []claim.Agent{"tester-2", "tester", "reviewer"}; !slices.Equal(got, want) {
+		t.Fatalf("the names of a later version of one task = %q, want %q: the fresh tester takes no name key a holds", got, want)
 	}
-	if got := claimOf(PlanStep{Task: "t", Position: 1, Role: "architect", AgentKey: "owner"}, true, claim.RoleArchitect); got != "" {
-		t.Errorf("the key owner's step names %q, want none", got)
+}
+
+// Each unkeyed implementer of three tasks runs on the claim of the name NameAgents gives it.
+// Control: using the role's own claim for a numbered agent collapses the second and third claims.
+func TestEachSecondAgentOfARoleRunsInItsNamesClaim(t *testing.T) {
+	t.Parallel()
+	const project, key = "legion", "LEGION-208"
+	// The named steps are the rows of version 1 of key's plan at generation 1 (PutPlan refuses a
+	// step of another issue or generation).
+	named := NameAgents(nil, nil, nil, threeImplementers)
+	for i := range named {
+		named[i].Issue, named[i].Generation = key, 1
 	}
-	// A planned step stored with no name, as a release before the agent column wrote and as a default
-	// step a key held the name of is stored, runs on its role's own claim, named for its role: its
-	// worker's design news is kept on the record of its role, never on the issue's own.
-	if got := claimOf(PlanStep{Task: "t", Position: 1, Role: "implementer"}, true, claim.RoleImplementer); got != claim.Agent(claim.RoleImplementer) {
-		t.Errorf("a planned step stored with no name names %q, want implementer, its role's own", got)
+	records := NewStore()
+	st := migratedStore(t)
+	ctx := t.Context()
+	want := []claim.Token{
+		"legion-legion-legion-208-implementer",
+		"legion-legion-legion-208-implementer-2",
+		"legion-legion-legion-208-implementer-3",
 	}
-	// Every place no plan step works names the role of that place, as that role's own claim token
-	// names it: the merge names the merger, and the accepting place of a run with no plan rows names
-	// the issue's own architect.
-	if got := claimOf(PlanStep{}, false, claim.RoleMerger); got != claim.Agent(claim.RoleMerger) {
-		t.Errorf("the merge of a run names %q, want the merger, the role of merging", got)
-	}
-	if got := claimOf(PlanStep{}, false, claim.RoleArchitect); got != claim.Agent(claim.RoleArchitect) {
-		t.Errorf("the accepting place of a run with no plan rows names %q, want the architect", got)
-	}
+	inTx(t, st, func(tx pgx.Tx) {
+		var tasks []PlanTask
+		for _, step := range named {
+			tasks = append(tasks, PlanTask{Issue: key, Generation: 1, Task: step.Task, PlanVersion: 1, BlockText: "Implement " + step.Task + ".", State: TaskWaiting})
+		}
+		putPlan(t, tx, PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: planAuthor,
+			Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, tasks, named)
+		for i, step := range named {
+			got, err := StepRunClaim(project, key, claim.RoleImplementer, step, true)
+			must(t, err)
+			if got != want[i] {
+				t.Fatalf("the start claim of task %s = %q; want %q", step.Task, got, want[i])
+			}
+			agent, claimAgent := PlaceAgents(step, true, claim.RoleImplementer)
+			if _, name, _ := got.Cut(); name != agent || name != claimAgent {
+				t.Errorf("claim %q has name %q; the place names (%q, %q)", got, name, agent, claimAgent)
+			}
+			place := StepPlace{Task: step.Task, Kind: PlaceStep, Place: step.Position}
+			run, err := records.StartRun(ctx, tx, taskOf(t, tx, key, 1, step.Task).ID, place.TaskPlace(), runStart(place, got, planGivenAt))
+			must(t, err)
+			worker, found, err := records.RunOfClaim(ctx, tx, key, 1, got)
+			must(t, err)
+			if !found || worker.Ref != run.Ref || worker.Claim != got {
+				t.Errorf("the stored worker of task %s = %+v, found %t; want its own run %+v", step.Task, worker, found, run.Ref)
+			}
+		}
+	})
 }

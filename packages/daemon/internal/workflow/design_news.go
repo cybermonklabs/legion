@@ -327,10 +327,14 @@ func holderRule(issue string, p phase.Phase, back []phase.Phase) string {
 
 // acceptingAnswer is the answer an architect gives the news of an issue it holds in accepting,
 // named as subject: its sign-off, or a move back to back, the phases before the acceptance that a
-// move back reaches (MoveBackTargetsOf), which the daemon's send reads from the task and refuses
-// to send without. It is written once for its two readers: the closing rule of the holder form
-// (holderRule) and the root architect's line for a member it answers itself (memberWords).
+// move back reaches (MoveBackTargetsOf), which the daemon's send reads from the task. A task with
+// no step before its acceptance has no move back, and the answer is its sign-off alone. It is
+// written once for its two readers: the closing rule of the holder form (holderRule) and the root
+// architect's line for a member it answers itself (memberWords).
 func acceptingAnswer(subject string, back []phase.Phase) string {
+	if len(back) == 0 {
+		return fmt.Sprintf("sign %s off with `sign_off`; its task has no step before the acceptance to move it back to", subject)
+	}
 	named := make([]string, len(back))
 	for i, p := range back {
 		named[i] = string(p)

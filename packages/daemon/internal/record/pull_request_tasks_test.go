@@ -3,7 +3,9 @@ package record_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +66,7 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 				Merges: true, State: TaskWaiting},
 		}, nil)
 		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, task); err != nil {
+			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
 				t.Fatalf("give task %s its branch: %v", task, err)
 			}
 		}
@@ -103,6 +105,88 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 		must(t, err)
 		if len(merges) != 2 || merges[planIssue].Number != b.Number || merges[noPlan.Key].Number != alone.Number {
 			t.Fatalf("the pull requests of %s and %s = %+v, want #%d and #%d, the row of each one's merge", planIssue, noPlan.Key, merges, b.Number, alone.Number)
+		}
+	})
+}
+
+// The state's read of the pull requests of every issue in one statement (ProjectionPullRequests,
+// which projection.Project makes) answers each issue what its own reads answer it: the issues it
+// answers are those PullRequestsOf answers, its Merge is the row PullRequestsOf answers for the
+// issue, and its Tasks are the rows TaskPullRequestRows reads of the issue that hold a task, by
+// task, each compared as its row alone. LEGION-208's tasks a and b each hold a pull request, #41
+// on legion/LEGION-208 and #42 on legion/LEGION-208.b, and b, which needs a, merges; LEGION-209 has
+// no plan rows, and its one pull request, #43, is its merge and no task's; LEGION-404 has none, and
+// neither read answers it.
+//
+// The fault it catches is a projection that names as an issue's merge another row than the merge's
+// own read does (its control: ProjectionPullRequests' `if pr.merges && set.Merge == nil {` read as
+// `if set.Merge == nil {`, under which LEGION-208's Merge is a's #41, the first of its rows by
+// branch).
+func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue, noPlan := issueFixture(planIssue), issueFixture("LEGION-209")
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, records.PutIssue(ctx, tx, noPlan))
+		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
+				Merges: true, State: TaskWaiting},
+		}, nil)
+		for _, task := range []string{"a", "b"} {
+			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
+				t.Fatalf("give task %s its branch: %v", task, err)
+			}
+		}
+		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(planIssue, "a", "legion/LEGION-208", 41)))
+		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 42)))
+		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(noPlan.Key, "", "legion/LEGION-209", 43)))
+	})
+	keys := []string{planIssue, noPlan.Key, "LEGION-404"}
+	inTx(t, st, func(tx pgx.Tx) {
+		projected, err := records.ProjectionPullRequests(ctx, tx, keys)
+		must(t, err)
+		merges, err := records.PullRequestsOf(ctx, tx, keys)
+		must(t, err)
+		if got, want := slices.Sorted(maps.Keys(projected)), slices.Sorted(maps.Keys(merges)); !slices.Equal(got, want) {
+			t.Fatalf("ProjectionPullRequests answers the issues %v, want %v, those PullRequestsOf answers", got, want)
+		}
+		for _, key := range keys {
+			set := projected[key]
+			merge, merged := merges[key]
+			switch {
+			case !merged && set.Merge != nil:
+				t.Errorf("%s: ProjectionPullRequests names the merge #%d, PullRequestsOf none", key, set.Merge.Number)
+			case merged && (set.Merge == nil || !reflect.DeepEqual(WithoutReadBy(*set.Merge), WithoutReadBy(merge))):
+				t.Errorf("%s: ProjectionPullRequests names the merge %+v, want %+v, the one PullRequestsOf names", key, set.Merge, merge)
+			}
+			rows, err := records.TaskPullRequestRows(ctx, tx, key)
+			must(t, err)
+			want := map[string]PullRequest{}
+			for _, pr := range rows {
+				if pr.Task != "" {
+					want[pr.Task] = WithoutReadBy(pr)
+				}
+			}
+			got := map[string]PullRequest{}
+			for task, pr := range set.Tasks {
+				got[task] = WithoutReadBy(*pr)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: ProjectionPullRequests names the tasks' pull requests %+v, want %+v, the rows TaskPullRequestRows reads that hold a task", key, got, want)
+			}
+		}
+		// The seed holds what the comparison runs over: two tasks' rows and b's merge on LEGION-208,
+		// and a merge of no task on LEGION-209.
+		if own := projected[planIssue]; own.Merge == nil || own.Merge.Number != 42 || len(own.Tasks) != 2 {
+			t.Fatalf("the projection of %s = %+v, want the merge #42 and two tasks' pull requests", planIssue, own)
+		}
+		if alone := projected[noPlan.Key]; alone.Merge == nil || alone.Merge.Number != 43 || len(alone.Tasks) != 0 {
+			t.Fatalf("the projection of %s = %+v, want the merge #43 and no task's pull request", noPlan.Key, alone)
 		}
 	})
 }
@@ -180,7 +264,7 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	every("both tasks wait with no branch", []string{"#LEGION-208"})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		if branch, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, "a"); err != nil || branch != "legion/LEGION-208" {
+		if branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID); err != nil || branch != "legion/LEGION-208" {
 			t.Fatalf("task a's start took %q, %v, want the issue's branch", branch, err)
 		}
 	})
@@ -199,7 +283,7 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		if branch, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, "b"); err != nil || branch != "legion/LEGION-208.b" {
+		if branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "b").ID); err != nil || branch != "legion/LEGION-208.b" {
 			t.Fatalf("task b's start took %q, %v, want legion/LEGION-208.b", branch, err)
 		}
 	})
@@ -246,7 +330,7 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 		}, nil)
 		// Each task takes its branch at its start, a's first, and then stands where its work is.
 		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, task); err != nil {
+			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
 				t.Fatalf("give task %s its branch: %v", task, err)
 			}
 		}
@@ -263,37 +347,42 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 			must(t, records.PutPullRequest(ctx, tx, pr))
 		}
 	})
-	merged := func(key string) bool {
+	merged := func(issue Issue) bool {
 		t.Helper()
 		claims := []pods.IdleClaim{{Role: claim.RoleMerger}}
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, FillIdleClaims(ctx, records, tx, key, pods.StepStanding{Phase: phase.Merging}, claims))
+			must(t, FillIdleClaims(ctx, records, tx, issue.Key, issue.Generation, pods.StepStanding{Phase: phase.Merging}, claims))
 		})
 		return claims[0].MergedInMerging
 	}
-	if merged(planIssue) {
+	if merged(issue) {
 		t.Fatalf("the merger of %s reads merged in merging while b's #%d is open, want not: a's merged #%d is the work of a task that does not merge",
 			planIssue, ofB.Number, ofA.Number)
 	}
-	if !merged(single.Key) {
+	if !merged(single) {
 		t.Fatalf("the merger of %s, an issue of one task, reads not merged in merging, want merged: its one pull request #%d merged", single.Key, one.Number)
 	}
 	ofB.State, ofB.MergeSHA = PullRequestMerged, "merge-42"
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutPullRequest(ctx, tx, ofB))
 	})
-	if !merged(planIssue) {
+	if !merged(issue) {
 		t.Fatalf("the merger of %s reads not merged in merging once b's #%d merged, want merged", planIssue, ofB.Number)
 	}
 }
 
-// A conflict notice is written on the one pull request its caller read, the one its number names
-// (PutConflictNotice), not on every row of the issue at the notice's head. LEGION-208's plan holds
-// task a, on legion/LEGION-208, and task b, on legion/LEGION-208.b (AssignTaskBranch), with their
-// pull requests #7 and #8, both at head-shared. The notice of head-shared written on #8 is b's
-// alone: b's row holds it, and a's row still holds no notice. A notice on #8 of head-other, a head
-// #8 does not stand at, is refused. Control: the update on the issue and the head alone, which
-// writes the notice on a's row with b's.
+// A conflict notice is written on the one pull request its caller read, the one its repository and
+// number name (PutConflictNotice), not on every row of the issue at the notice's head. LEGION-208's
+// plan holds task a, on legion/LEGION-208, task c, on legion/LEGION-208.c, and task b, which needs
+// both, on legion/LEGION-208.b (AssignTaskBranch). Their pull requests are a's #7 and b's #8 in
+// acme/widgets and c's #8 in acme/gadgets, all at head-shared: b's and c's are pull requests of two
+// repositories with one number at one head, b's the first of them in task order and c's the
+// second. The notice of head-shared written on b's #8 is b's alone: b's row holds it, and neither
+// a's row nor c's holds a notice. A delivered notice of another owner, written next on c's #8, is
+// c's alone: c's row holds it, b's row still holds the notice written on it, and a's row holds
+// none. A notice on #8 of head-other, a head #8 does not stand at, is refused. Controls: the update
+// on the issue and the head alone, which writes the notice on a's row with b's; and the update on
+// the issue, the number and the head, which writes each notice on both b's row and c's.
 func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -301,51 +390,77 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 	issue := issueFixture(planIssue)
 	a := taskPullRequest(planIssue, "a", "legion/LEGION-208", 7)
 	b := taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 8)
-	a.HeadSHA, b.HeadSHA = "head-shared", "head-shared"
+	c := taskPullRequest(planIssue, "c", "legion/LEGION-208.c", 8)
+	c.Repo = "acme/gadgets"
+	a.HeadSHA, b.HeadSHA, c.HeadSHA = "head-shared", "head-shared", "head-shared"
 	notice := ConflictNoticeState{Head: "head-shared", Generation: issue.Generation, Phase: phase.Reviewing,
 		Owner: "legion-legion-legion-208-reviewer"}
+	delivered := ConflictNoticeState{Head: "head-shared", Generation: issue.Generation, Phase: phase.Implementing,
+		Owner: "legion-legion-legion-208-implementer", Delivered: true, SentLaunch: 2}
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlan(t, tx, v, []PlanTask{
 			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
-			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
+			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a", "c"},
 				Merges: true, State: TaskWaiting},
+			{Issue: planIssue, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Package the widget.", State: TaskWaiting},
 		}, nil)
-		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, task); err != nil {
+		for _, task := range []string{"a", "b", "c"} {
+			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
 				t.Fatalf("give task %s its branch: %v", task, err)
 			}
 		}
 		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPullRequest(ctx, tx, a))
 		must(t, records.PutPullRequest(ctx, tx, b))
+		must(t, records.PutPullRequest(ctx, tx, c))
 	})
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutConflictNotice(ctx, tx, planIssue, b.Number, notice))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		noticeOf := func(want PullRequest) *ConflictNoticeState {
-			t.Helper()
-			got, err := records.PullRequestOfTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, want.Task).ID)
-			must(t, err)
-			if got == nil || got.Number != want.Number {
-				t.Fatalf("the pull request of task %s = %+v, want #%d", want.Task, got, want.Number)
-			}
-			return got.ConflictNotice
+	// noticeOf is the conflict notice of want's row, read by its task.
+	noticeOf := func(tx pgx.Tx, want PullRequest) *ConflictNoticeState {
+		t.Helper()
+		got, err := records.PullRequestOfTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, want.Task).ID)
+		must(t, err)
+		if got == nil || got.Repo != want.Repo || got.Number != want.Number {
+			t.Fatalf("the pull request of task %s = %+v, want #%d in %s", want.Task, got, want.Number, want.Repo)
 		}
-		if got := noticeOf(b); got == nil || *got != notice {
+		return got.ConflictNotice
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutConflictNotice(ctx, tx, planIssue, b.Repo, b.Number, notice))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		if got := noticeOf(tx, b); got == nil || *got != notice {
 			t.Fatalf("the conflict notice of b's #%d = %+v, want %+v, the notice written on it", b.Number, got, notice)
 		}
-		if got := noticeOf(a); got != nil {
+		if got := noticeOf(tx, a); got != nil {
 			t.Fatalf("the conflict notice of a's #%d = %+v, want none: the notice was written on #%d alone, though both stand at %s",
 				a.Number, got, b.Number, notice.Head)
+		}
+		if got := noticeOf(tx, c); got != nil {
+			t.Fatalf("the conflict notice of c's #%d in %s = %+v, want none: the notice was written on b's #%d in %s alone, though both stand at %s",
+				c.Number, c.Repo, got, b.Number, b.Repo, notice.Head)
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutConflictNotice(ctx, tx, planIssue, c.Repo, c.Number, delivered))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		if got := noticeOf(tx, c); got == nil || *got != delivered {
+			t.Fatalf("the conflict notice of c's #%d in %s = %+v, want %+v, the notice written on it", c.Number, c.Repo, got, delivered)
+		}
+		if got := noticeOf(tx, b); got == nil || *got != notice {
+			t.Fatalf("the conflict notice of b's #%d in %s = %+v, want %+v, the notice written on it before: the later notice was written on c's #%d in %s alone",
+				b.Number, b.Repo, got, notice, c.Number, c.Repo)
+		}
+		if got := noticeOf(tx, a); got != nil {
+			t.Fatalf("the conflict notice of a's #%d = %+v, want none", a.Number, got)
 		}
 	})
 	moved := notice
 	moved.Head = "head-other"
 	inTx(t, st, func(tx pgx.Tx) {
-		if err := records.PutConflictNotice(ctx, tx, planIssue, b.Number, moved); err == nil || !strings.Contains(err.Error(), "no longer recorded") {
+		if err := records.PutConflictNotice(ctx, tx, planIssue, b.Repo, b.Number, moved); err == nil || !strings.Contains(err.Error(), "no longer recorded") {
 			t.Fatalf("the notice of %s on #%d, which stands at %s = %v, want head %s no longer recorded", moved.Head, b.Number, b.HeadSHA, err, moved.Head)
 		}
 	})
@@ -379,7 +494,7 @@ func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.
 				Merges: true, State: TaskWaiting},
 		}, nil)
 		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, task); err != nil {
+			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
 				t.Fatalf("give task %s its branch: %v", task, err)
 			}
 		}
@@ -453,7 +568,7 @@ func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing
 				Merges: true, State: TaskWaiting},
 		}, nil)
 		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, task); err != nil {
+			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
 				t.Fatalf("give task %s its branch: %v", task, err)
 			}
 		}
@@ -562,7 +677,7 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 							{Issue: planIssue, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Test the widget.", State: TaskWaiting},
 						}, nil)
 						for _, task := range []string{"a", "b", "c"} {
-							if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, task); err != nil {
+							if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
 								t.Fatalf("give task %s its branch: %v", task, err)
 							}
 						}

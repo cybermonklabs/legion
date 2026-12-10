@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // seedStage3 is a project at Stage 3: one root in review whose Dispatch status write has failed
@@ -234,6 +235,153 @@ func seedDaemonController(s *seeding) composition {
 			{Name: "legion-go-LEGION-github", LastHandledAt: caughtUp},
 			{Name: "legion-go-LEGION-wake", LastHandledAt: caughtUp},
 		}}
+}
+
+// seedTaskState puts a five-task issue and a one-task issue in the daemon's store.
+// The reviewer waits on its own pull request, and one of k's steps waits for k to finish another.
+func seedTaskState(s *seeding) composition {
+	const key, single, repo = "LEGION-208", "LEGION-209", "acme/widgets"
+	const generation = 1
+	now := time.Date(2126, 11, 22, 9, 0, 0, 0, time.UTC)
+	cfg := apifixture.LoadSettings(s.t, apiSettings(s.t, "minimalSettingsFile"))
+	issue := func(key string, at phase.Phase, status string, seq int64) recorded {
+		return recorded{
+			issue: record.Issue{Key: key, Tree: key, Project: cfg.Project, Title: key, Phase: at,
+				Status: status, DispatchStatus: status, Generation: generation, HandedOver: true,
+				Repo: repo, GitHubRepo: repo, DefaultBranch: "main", LastDispatchSeq: seq},
+			mirror: record.DispatchReading{Key: key, Project: cfg.Project, Seq: seq, Applied: true,
+				Status: record.Carry(status), Parent: record.Carry(""), Blockers: record.Carry([]string{})},
+			moved: now,
+		}
+	}
+	s.putRecorded(issue(key, phase.Admitted, "in_progress", 9), issue(single, phase.Admitted, "todo", 10))
+	s.openTrees(cfg.Project, key)
+	s.in("the tasks and pull requests of "+key, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: key, Generation: generation, Version: 1,
+			ArtifactID: "plan-tasks", Source: record.PlanSourceOwner,
+			GivenBy: s.token(cfg.Project, key, claim.RoleArchitect), GivenAt: now.Add(-time.Hour)}
+		tasks := []record.PlanTask{
+			{Task: "a", Needs: []string{"b", "c", "d", "e"}, Merges: true, Counts: record.ReturnCounts{Pass: 3, Rounds: 2}},
+			{Task: "b"}, {Task: "c"}, {Task: "d"}, {Task: "e"},
+		}
+		steps := make([]record.PlanStep, 0, len(tasks)+1)
+		for i, agent := range []claim.Agent{"implementer", "implementer-b", "k", "k", "implementer-2"} {
+			task := &tasks[i]
+			task.Issue, task.Generation, task.PlanVersion = key, generation, version.Version
+			task.State, task.BlockText = record.TaskWaiting, "Work on task "+task.Task+"."
+			step := record.PlanStep{Issue: key, Generation: generation, Task: task.Task,
+				Position: 1, Role: "implementer", Type: "implementation", Agent: agent}
+			if agent == "k" {
+				step.AgentKey = "k"
+			}
+			steps = append(steps, step)
+		}
+		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "b",
+			Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"})
+		if err := s.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		var issueBranch, reviewBranch string
+		var stopped record.StepRef
+		project, err := claim.ProjectToken(cfg.Project)
+		if err != nil {
+			return err
+		}
+		for i, task := range tasks {
+			branch, err := s.records.AssignTaskBranch(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, task.Task))
+			if err != nil {
+				return err
+			}
+			at := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+			switch task.Task {
+			case "a":
+				issueBranch = branch
+			case "b":
+				reviewBranch, at.Position = branch, 2
+			}
+			if err := s.records.MoveTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, task.Task), at, record.TaskRunning); err != nil {
+				return err
+			}
+			wait, since := record.StepWaitNone, (*time.Time)(nil)
+			if task.Task == "c" {
+				wait, since = record.StepWaitAgent, &now
+			}
+			if err := s.records.SetStepWait(ctx, tx, key, generation, task.Task, wait, since); err != nil {
+				return err
+			}
+			if task.Task != "c" {
+				step := steps[i]
+				if task.Task == "b" {
+					step = steps[len(steps)-1]
+				}
+				token, err := claim.AgentToken(project, key, step.Agent)
+				if err != nil {
+					return err
+				}
+				run, err := s.records.StartRun(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, task.Task), at,
+					record.RunStart{Claim: token, StartedAt: version.GivenAt, Entry: record.RunEntry{Entry: 1},
+						Record: func(ref record.StepRef) record.StepRecord {
+							return record.StepRecord{ID: workflow.StepID(key, generation, ref.Place(), ref.Starts()), Task: task.Task,
+								Step: at.Position, Kind: at.Kind, Role: step.Role, Agent: string(token), Generation: generation, StartedAt: &version.GivenAt}
+						}})
+				if err != nil {
+					return err
+				}
+				if task.Task == "a" {
+					stopped = run.Ref
+				}
+			}
+		}
+		if err := s.records.StopTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "a"), "its owner stopped it"); err != nil {
+			return err
+		}
+		if _, _, err := s.records.EndRun(ctx, tx, stopped, ""); err != nil {
+			return err
+		}
+		if err := s.records.HoldTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "e"), record.HoldEscalated); err != nil {
+			return err
+		}
+		if err := s.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: version.GivenAt}); err != nil {
+			return err
+		}
+		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 1250,
+			Branch: issueBranch, Base: "main", HeadSHA: "head-a", State: record.PullRequestOpen}); err != nil {
+			return err
+		}
+		const reviewHead = "head-b"
+		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 1251,
+			Branch: reviewBranch, Base: "main", HeadSHA: reviewHead, State: record.PullRequestOpen,
+			MergeState: record.MergeStateBehind, StateReadAt: now, HeadUpdatedAt: now.Add(-time.Minute),
+			CheckRuns: []record.AttemptRun{{Name: "test", ID: 101, Head: reviewHead}, {Name: "lint", ID: 102, Head: reviewHead}},
+		}); err != nil {
+			return err
+		}
+		if err := s.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
+			StepTask: "b", StepPlace: 2,
+			Decision: &record.ReviewDecision{State: "approved", Head: reviewHead,
+				ToldStuckHead: reviewHead, ToldStuckState: record.MergeStateBehind}}); err != nil {
+			return err
+		}
+		recorded, err := s.records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		return workflow.New(s.records, workflow.Config{Project: cfg.Project}, quietLogger()).WriteIssue(ctx, tx, *recorded)
+	})
+	s.in("the only task of "+single, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: single, Generation: generation, Source: record.PlanSourceDefault, GivenAt: now}
+		task := record.PlanTask{Issue: single, Generation: generation, Task: "default",
+			StepsByDefault: true, BlockText: "The project's default steps.", State: record.TaskWaiting}
+		return s.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, nil)
+	})
+	_, err := s.st.RecordBoot(s.ctx, cfg.Project, now.Add(-2*time.Minute))
+	s.must("the boot", err)
+	// Dispatch's delivery rank decision, which every seed with a waiting line records since main's
+	// delivery rank (INFRA-7240): LEGION-209 waits first, LEGION-208 holds its slot.
+	s.ranked(cfg.Project, now, single, []string{single}, []record.RankHolder{{Issue: key}},
+		record.RankBand{Band: "none", Starting: []string{single}})
+	s.published(cfg.Project, now)
+	return composition{cfg: cfg, now: now, startedAt: now.Add(-2 * time.Minute)}
 }
 
 // controllerClaimPodLocator is one role process at generation 1 in the Sandbox sandbox, whose pod

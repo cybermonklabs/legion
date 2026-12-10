@@ -40,8 +40,12 @@
 -- change's writes", as the step an operator runs. internal/textcheck's
 -- TestTheStatusWriteIDsWayBackIsOneTextInTheHeaderAndTheRollbackFile holds the two to one text,
 -- and internal/store's TestTheStatusWriteIDsMigrationAndItsWayBack runs this one. It runs again
--- with no error. Run 20261208143936_step_commits first, where the rollback runs that newer release's
--- way back, then this one.
+-- with no error. Follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order:
+-- first the newer release's ways back, 20261210084214_legacy_reviewer_runs through
+-- 20261204062900_join_wait, including 20261207052831_step_runs, then
+-- 20261206031656_next_change_follows_repo, 20261204192929_pull_requests_by_repository_and_number
+-- and 20261208143936_step_commits, then this conversion, before sign-off wake and older releases.
+-- Run each way back only where recorded and absent from the destination release.
 --
 -- update outbox set payload = jsonb_set(payload, '{kind}', '"ordinary"')
 -- where kind = 'dispatch_status' and payload->>'kind' = 'next-change-todo'

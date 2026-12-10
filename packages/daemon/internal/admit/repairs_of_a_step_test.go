@@ -78,7 +78,7 @@ func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimSt
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
 		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, twoStepsKey, 1, task); err != nil {
+			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, twoStepsKey, 1, task)); err != nil {
 				t.Fatalf("give task %s of %s its branch: %v", task, twoStepsKey, err)
 			}
 		}

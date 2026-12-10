@@ -1664,6 +1664,7 @@ go_test(
         "spec_writer_test.go",
         "statement_timing_test.go",
         "status_change_test.go",
+        "steps_capture_test.go",
         "steps_commits_test.go",
         "steps_models_test.go",
         "steps_test.go",

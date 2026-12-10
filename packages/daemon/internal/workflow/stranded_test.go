@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// strandedStore is the issue record, the admission slots, the open runs and the queued supervise
-// rows Stranded reads; every claim's stored row is the one its role run reads back.
+// strandedStore is the issue record, the admission slots, the runs and the queued supervise rows
+// Stranded reads; every claim's stored row is the one its role run reads back.
 type strandedStore struct {
 	record.Store
 	issues        []record.Issue
@@ -56,6 +56,12 @@ func (s *strandedStore) StoppedStep(context.Context, pgx.Tx, record.Issue, strin
 // role is the role's own claim.
 func (s *strandedStore) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
 	return s.runs, nil
+}
+
+// Runs is the latest run of each place Stranded reads its claims' steps from (record.Store.Runs):
+// each of the fixture's runs is open, and so the latest of its place, so it is OpenRuns' answer.
+func (s *strandedStore) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]record.Run, error) {
+	return s.OpenRuns(ctx, tx, issues)
 }
 
 func (s *strandedStore) Slots(context.Context, pgx.Tx) ([]record.Slot, error) { return s.slots, nil }
@@ -172,12 +178,12 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 
 	resumes := []ReleasedWake{
 		// Woken a minute ago: the replacement pod is still being built.
-		{Issue: "LEGION-2", Role: string(claim.RoleTester), ClockAt: strandedNow.Add(-time.Minute)},
-		// Woken well past the bound with no turn, for both roles of LEGION-3's pod.
-		{Issue: "LEGION-3", Role: string(claim.RoleReviewer), ClockAt: strandedNow.Add(-30 * time.Minute)},
-		{Issue: "LEGION-3", Role: string(claim.RoleArchitect), ClockAt: strandedNow.Add(-30 * time.Minute)},
+		{Claim: fresh.Token, ClockAt: strandedNow.Add(-time.Minute)},
+		// Woken well past the bound with no turn, for both claims of LEGION-3's pod.
+		{Claim: stuck.Token, ClockAt: strandedNow.Add(-30 * time.Minute)},
+		{Claim: architect.Token, ClockAt: strandedNow.Add(-30 * time.Minute)},
 		// The same fact already recorded by the stuck pass, whatever the wake's age reads as now.
-		{Issue: "LEGION-4", Role: string(claim.RolePlanner), ClockAt: strandedNow, Stuck: true},
+		{Claim: marked.Token, ClockAt: strandedNow, Stuck: true},
 	}
 
 	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, claims, resumes, strandedNow)
@@ -190,8 +196,7 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 	}
 
 	// A wake exactly at the bound has not run out of it.
-	atTheBound := []ReleasedWake{{Issue: "LEGION-1", Role: string(claim.RoleImplementer),
-		ClockAt: strandedNow.Add(-StrandedReleaseWake)}}
+	atTheBound := []ReleasedWake{{Claim: never.Token, ClockAt: strandedNow.Add(-StrandedReleaseWake)}}
 	got, err = Stranded(context.Background(), nil, s, "LEGION", nil, []supervise.Claim{never}, atTheBound, strandedNow)
 	if err != nil {
 		t.Fatalf("Stranded at the bound: %v", err)
@@ -208,6 +213,7 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 	t.Parallel()
 	issue := strandedIssue("LEGION-1", "LEGION-1", phase.Testing)
+	issue.Running = []record.RunningStep{{Task: "a", Place: stepPlace(2), Role: claim.RoleTester, Phase: phase.Testing}}
 	keyedToken, err := claim.NewToken("legion", "LEGION-1", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)

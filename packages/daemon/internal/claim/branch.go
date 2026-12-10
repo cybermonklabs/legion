@@ -13,8 +13,8 @@ const issueBranchPrefix = "legion/"
 // JoinBranchSuffix ends the join branch of a task that needs several tasks, its branch and this
 // suffix: the task_branch row creates that branch at the first need's branch, merges each need
 // into it, and then merges it into the task's own branch, so the task's own work stays out of the
-// join (taskBranch and joinBranch in internal/daemon). notSlugs keeps it from any slug, so that no
-// task holds that branch, and this is the one source of its name.
+// join (taskBranch and joinBranchAt in internal/daemon). notSlugs keeps it from any slug, so that
+// no task holds that branch, and this is the one source of its name.
 const JoinBranchSuffix = ".join"
 
 // IssueBranch is the GitHub branch issue is worked on, legion/<KEY>: the jj bookmark of its

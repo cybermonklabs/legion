@@ -704,9 +704,8 @@ type IssueVolumeReader interface {
 // nothing, unless the round is over a drift that breaks the pod (R7 of #5285; a kept volume is no
 // exception). The idle release and
 // the close of a left pod with a live claim make it before they take the pod, and take it only
-// when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The claim
-// is named by its token, since two claims of one issue can hold one role (record.Run.Claim),
-// and its process must run in the issue's pod:
+// when the read finds no work. The caller names the live claim by its token, not its role:
+// multiple claims of one role can run in the same issue pod.
 // its shim reads the workspace with the jj it already works with. The reviewer's shim works in a
 // clone of its own, which holds none of that workspace's work, so a read through a reviewer's
 // claim is made by the launcher of the pod its process runs in (PodWorkspaceReader's read). The

@@ -79,6 +79,8 @@ import {
   LegionStateResponse,
   LegionTaskStopRequest,
   LegionTurnOutcomeResponse,
+  LegionWaitNewsResponse,
+  LegionWaitResponse,
   LegionWaveReleaseRequest,
   LegionWaveReleaseResponse,
   legionStateMessage,
@@ -200,6 +202,8 @@ const schemas: Record<string, z.ZodType> = {
   // state route's body for a caller at this contract, over the daemon's own state source of a
   // seeded database.
   "state.json": LegionStateResponse,
+  // The daemon's task seed projects the tasks of a five-task issue and a one-task issue.
+  "state-tasks.json": LegionStateResponse,
   // The four states below are that composition's too, each over a seed of its own and with the
   // route's marks taken off what it served: a project at Stage 3, an operator's spawn on an issue the
   // workflow keeps no record of, the populated record ten seconds into a pause, which carries
@@ -221,6 +225,18 @@ const schemas: Record<string, z.ZodType> = {
   // One issue's record (`GET /legion/v1/issues/{key}/record`), which answers the very value the
   // state holds under `issues.<key>`: the issue schema the state response already carries.
   "issue-record.json": LegionIssueRecordResponse,
+  "issue-task-record.json": LegionIssueRecordResponse,
+  "task-dirs.json": z.object({
+    cases: z.array(
+      z.object({
+        name: z.string(),
+        workspace: z.string(),
+        branch: z.string(),
+        dir: z.string().optional(),
+        refused: z.boolean().optional(),
+      })
+    ),
+  }),
   // The typed health body (`api.Health`, `GET /healthz`): that the daemon is serving, and the
   // project it serves, which the controller's boot check reads.
   "health.json": LegionHealthResponse,
@@ -244,6 +260,8 @@ const schemas: Record<string, z.ZodType> = {
   // What a session reads at the end of its turn of what its claim owes now (`api.OwedResponse`):
   // the reminder renders the `work` phrase and names no work of its own.
   "owed.json": LegionOwedResponse,
+  "wait.json": LegionWaitResponse,
+  "wait-news.json": LegionWaitNewsResponse,
   "register-controller.json": LegionControllerRegisterResponse,
   "controller-secret.json": LegionControllerSecretResponse,
   "controller-github-credential.json": LegionControllerCredentialResponse,
@@ -552,6 +570,13 @@ test("every Go-written fixture parses to a value equal to the file", () => {
   }
 });
 
+test("the state fixture preserves each served task", () => {
+  const state = fixture("state-tasks.json");
+  expect(droppedFromState(state)).toBeUndefined();
+  const issue = LegionStateResponse.parse(state).issues["LEGION-208"];
+  expect(issue?.tasks?.map((task) => task.id)).toEqual(["a", "b", "c", "d", "e"]);
+});
+
 // The operator's list answers a keyset page with `next`, the token of the page's last claim, while
 // more claims follow, and answers its last page, and every answer that is no page, with none
 // (contract entry 20261205113131 operator-claims-page). A schema that drops or renames the key
@@ -721,6 +746,8 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "defect-report": [LegionDefectReportResponse],
   "defect-withdraw": [LegionDefectWithdrawResponse],
   owed: [LegionOwedResponse],
+  wait: [LegionWaitResponse],
+  "wait-news": [LegionWaitNewsResponse],
 };
 
 /** The reason the refusal's `reasons` is named by no schema of this module. */
@@ -2002,15 +2029,19 @@ test("a failed step's completion names the step its task returns to", () => {
 // the version is taken, with the role whose agent works it; a task that does not run carries none.
 // No plugin code reads a field of the answer, so the reader takes each as optional and refuses
 // only a value of the wrong type; the `legion` tool hands the agent what this schema keeps, so
-// `running` must be kept whole.
-test("register_plan answers each task of the plan it took with its steps and the act it runs", () => {
+// `running` must be kept whole. The contract entry 20261204223640 (several-tasks): each task
+// carries `needs`, the tasks it needs by id, and the plan `added`, the tasks the version added by
+// id, each an empty list for none and never null, and both are kept whole for the same reason.
+test("register_plan answers what its version added and each task with its steps, its needs and the act it runs", () => {
   expect(LegionPlanRegisterResponse.parse(fixture("plan-register.json"))).toEqual({
     plan: {
       version: 4,
+      added: ["a"],
       tasks: [
         {
           id: "a",
           steps: ["implementer", "reviewer"],
+          needs: [],
           running: [{ kind: "step", place: 1, role: "implementer" }],
         },
       ],
@@ -2018,6 +2049,19 @@ test("register_plan answers each task of the plan it took with its steps and the
   });
   const none = { plan: { version: 1, tasks: [{ id: "a", steps: [] }] } };
   expect(LegionPlanRegisterResponse.parse(none)).toEqual(none);
+  const several = {
+    plan: {
+      version: 2,
+      added: ["b"],
+      tasks: [
+        { id: "a", steps: ["implementer"], needs: [] },
+        { id: "b", steps: ["implementer", "reviewer"], needs: ["a"] },
+      ],
+    },
+  };
+  expect(LegionPlanRegisterResponse.parse(several)).toEqual(several);
+  const addsNone = { plan: { version: 3, added: [], tasks: several.plan.tasks } };
+  expect(LegionPlanRegisterResponse.parse(addsNone)).toEqual(addsNone);
   const atRetro = {
     plan: {
       version: 2,
@@ -2037,9 +2081,18 @@ test("register_plan answers each task of the plan it took with its steps and the
     { id: "a", steps: [], running: [{ kind: "step", place: -1, role: "implementer" }] },
     { id: "a", steps: [], running: [{ kind: "", place: 1, role: "implementer" }] },
     { id: "a", steps: [], running: { kind: "step", place: 1, role: "implementer" } },
+    { id: "a", steps: [], needs: null },
+    { id: "a", steps: [], needs: [""] },
+    { id: "a", steps: [], needs: "a" },
   ]) {
     expect(
       LegionPlanRegisterResponse.safeParse({ plan: { version: 1, tasks: [task] } }).success
+    ).toBeFalse();
+  }
+  for (const added of [null, [""], "a"]) {
+    expect(
+      LegionPlanRegisterResponse.safeParse({ plan: { version: 1, added, tasks: none.plan.tasks } })
+        .success
     ).toBeFalse();
   }
   expect(
@@ -2332,8 +2385,12 @@ test("a claim and an issue carry the fields the record decides they serve", () =
   // read past: a pull request of the set names the id of the task whose branch it is on (entry
   // 20261204221307 (pull-requests)), and carries no pending task.
   expect(Object.keys(parsedWorking?.pendingTask ?? {}).sort()).toEqual(["phase", "queuedAt"]);
+  // Each issue's `tasks` are read past too: a served task's waitsFor.task is a plan task ID, not
+  // the text of a claim's pending task.
   expect(
-    JSON.stringify(parsed, (key, value: unknown) => (key === "pullRequests" ? undefined : value))
+    JSON.stringify(parsed, (key, value: unknown) =>
+      key === "tasks" || key === "pullRequests" ? undefined : value
+    )
   ).not.toContain('"task"');
 
   // A cause outside the seven words, a linger that is no instant and an empty key in the chain
@@ -4074,6 +4131,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         claimLeft: _claimLeft,
         productionChecks: _productionChecks,
         startWaitsForPod: _startWaitsForPod,
+        tasks: _tasks,
         pullRequests: _pullRequests,
         ...kept
       } = issue;
@@ -5430,5 +5488,20 @@ test("sign_off, retry_or_escalate and request_backward_move take an optional non
     expect(schema.parse({ ...base, task: "a" }), `${name} with task`).toMatchObject({ task: "a" });
     expect(schema.safeParse({ ...base, task: "" }).success, `${name} empty task`).toBeFalse();
     expect(schema.safeParse({ ...base, task: 7 }).success, `${name} non-string task`).toBeFalse();
+  }
+});
+
+test("claim actions take an optional non-empty planTask naming the task of the role's step", () => {
+  const base = { grantId: "grant-208", issue: "LEGION-209", role: "implementer" };
+  for (const claim of [undefined, "legion-legion-legion-209-implementer-2"]) {
+    const request = { ...base, ...(claim === undefined ? {} : { claim }) };
+    expect(LegionClaimRequest.parse(request)).toEqual(request);
+    expect(LegionClaimRequest.parse({ ...request, planTask: "b" })).toEqual({
+      ...request,
+      planTask: "b",
+    });
+    for (const planTask of ["", 7]) {
+      expect(LegionClaimRequest.safeParse({ ...request, planTask }).success).toBeFalse();
+    }
   }
 });

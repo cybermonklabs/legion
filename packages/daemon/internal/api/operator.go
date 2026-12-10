@@ -31,12 +31,17 @@ const invalidOperatorToken = "Invalid operator token"
 // SpawnRequest is the operator's spawn: the claim on Role of Issue, in the tree Tree roots.
 // Prompt is an optional test override; without it the daemon composes the role prompt itself.
 // Task, when set, is its first delivery, queued before the agent is ready and sent once it is.
+// PlanTask, when set, names the task of the issue's plan whose step of Role the claim works, which
+// an issue whose plan holds several tasks needs where two or more of them run a step of Role
+// (workerToken); on such an issue one that is no task of the plan, or whose task has no step of
+// Role, is refused 409.
 type SpawnRequest struct {
-	Tree   string     `json:"tree"`
-	Issue  string     `json:"issue"`
-	Role   claim.Role `json:"role"`
-	Prompt string     `json:"prompt,omitempty"`
-	Task   string     `json:"task,omitempty"`
+	Tree     string     `json:"tree"`
+	Issue    string     `json:"issue"`
+	Role     claim.Role `json:"role"`
+	Prompt   string     `json:"prompt,omitempty"`
+	Task     string     `json:"task,omitempty"`
+	PlanTask string     `json:"planTask,omitempty"`
 }
 
 // DeliverRequest gives a claim a task.
@@ -85,11 +90,9 @@ func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 // it is given the task, which it is sent once its agent is ready in a pod that runs its role. While
 // the project is paused it creates and launches nothing (refusedWhilePaused). The claim of the
 // request's issue and role is the claim of the agent that works that role's step now
-// (workerToken, record.Run.Claim). The claim is read before the
-// machine's lock, so the launch and the task run on its standing (worksStep, supervise.Standing):
-// a step that moved to another claim before the launch is refused 409 on the machine's refusal
-// alone. That request launches nothing and gives no task. If it stored the claim, it retires it
-// only while still unlaunched.
+// (workerToken, record.Run.Claim). The machine rechecks that standing before launching or giving
+// work. A moved step refuses the request without effects; a newly stored claim is retired only
+// if it has not launched.
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	var req SpawnRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
@@ -107,7 +110,17 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one of %s", req.Role, roleList()))
 		return
 	}
-	token, err := s.workerToken(r.Context(), req.Issue, req.Role)
+	token, err := s.workerToken(r.Context(), req.Issue, req.Role, req.PlanTask)
+	var several *tasksOfRole
+	var notOfRole *planTaskNotOfRole
+	switch {
+	case errors.As(err, &several):
+		s.refuse(w, r, http.StatusConflict, "spawn refused: "+several.Error()+". This request launched no agent and sent no task.")
+		return
+	case errors.As(err, &notOfRole):
+		s.refuse(w, r, http.StatusConflict, "spawn refused: "+notOfRole.Error()+". This request launched no agent and sent no task.")
+		return
+	}
 	if err != nil {
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
@@ -140,7 +153,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	// The operator is waiting on this answer, so the wake pacing never holds this launch
 	// (supervise's reserveWake): one person's spawn is not the wave the pacing exists for, and a
 	// route that answered with a claim parked launching would read as a daemon that did nothing.
-	judged := supervise.Standing(ctx, s.worksStep(req.Issue, req.Role, token))
+	judged := supervise.Standing(ctx, s.worksStep(req.Issue, req.Role, req.PlanTask, token))
 	if err := m.Handle(judged, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil && !waitsForPodRound(m, err) {
 		if errors.Is(err, supervise.ErrStepLeft) {
 			message := fmt.Sprintf("spawn refused: the step %s was read on is another claim's now (%v). This request launched no agent and sent no task, so ask again.", token, err)

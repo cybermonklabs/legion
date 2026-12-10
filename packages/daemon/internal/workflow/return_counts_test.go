@@ -16,11 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// countedClaim is the implementer's own claim of the issue these tests count: the claim that works
-// its step (record.Run.Claim). It is live in the state they project, so the state shows the
-// implementer's view.
-func countedClaim(t *testing.T) claim.Token {
-	return wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
+// countedClaim is the implementer's own claim of key, the issue these tests count. Its stored run
+// names that claim, which is live in the state they project, so the state shows its worker's view.
+func countedClaim(t *testing.T, key string) claim.Token {
+	t.Helper()
+	return wakeTokenOf(t, key, claim.RoleImplementer)
 }
 
 // countedReturns is what three reviews that requested changes and two failed tests count, at
@@ -72,7 +72,7 @@ func implementerView(t *testing.T, pool *pgxpool.Pool, key string) api.PhaseView
 	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 		var err error
 		state, err = projection.Project(t.Context(), projection.Inputs{Tx: tx, Store: record.NewStore(), Project: "LEGION", Claims: []supervise.Claim{
-			{Token: countedClaim(t), Issue: key, Role: claim.RoleImplementer, State: supervise.StateIdle, Session: "ses_implementer"},
+			{Token: countedClaim(t, key), Issue: key, Role: claim.RoleImplementer, State: supervise.StateIdle, Session: "ses_implementer"},
 		}, Now: stepClock})
 		return err
 	}); err != nil {
@@ -92,7 +92,7 @@ func TestAnIssueWithPlanRowsCountsOnItsTask(t *testing.T) {
 	pool := migratedPool(t)
 	engine := stepEngine(nil)
 	root := stepRoot(t, pool, phase.Admitted)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: countedClaim(t)})
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: countedClaim(t, root.Key)})
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	testsFail(t, pool, engine, root.Key, 2)

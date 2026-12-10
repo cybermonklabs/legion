@@ -980,8 +980,27 @@ func sameStrings(got, want []string) bool {
 }
 
 // migratedPool is a pool on a database carrying every migration, cloned from the package's
-// template (testpg.ClonePool).
+// template (testpg.ClonePool), on which each run starts a legacy-mode run: its row of run_retros
+// takes task_attestations false (record.RunRetro.TaskAttestations). This package's engine tests
+// drive phases by raw transitions and facts that bypass the completion route, the join executor
+// and the outbox's ancestry read, so the runs they walk are legacy-mode runs, which production
+// still runs for every run that started before this release: migration 20261206214137 writes
+// false on each row it finds, record.Postgres.MarkRetroStarted writes false for a run with no row
+// and keeps a row's mode, and CarryRunRetro carries it. A test of task attestation takes
+// attestationPool.
 func migratedPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool := testpg.ClonePool(t, "legion_workflow_test")
+	if _, err := pool.Exec(t.Context(), "alter table run_retros alter column task_attestations set default false"); err != nil {
+		t.Fatalf("start the runs of the clone in legacy mode: %v", err)
+	}
+	return pool
+}
+
+// attestationPool is migratedPool's clone with the production default left as the migration set
+// it: each run's start writes task_attestations true (record.Postgres.MarkRunStarted), so the run
+// selects task attestation. Its tests check that their run did (assertAttestationRun).
+func attestationPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	return testpg.ClonePool(t, "legion_workflow_test")
 }

@@ -12,7 +12,11 @@
 -- so a claim starting at the upgrade reads with no time until its next move into a start. It
 -- changes no outbox kind and no queued row.
 --
--- At a rollback, run 20261208143936_step_commits first, where the rollback runs it.
+-- At a rollback, follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order.
+-- First run the newer release's ways back, 20261210084214_legacy_reviewer_runs through
+-- 20261204062900_join_wait, including 20261207052831_step_runs. Then run
+-- 20261206031656_next_change_follows_repo, 20261204192929_pull_requests_by_repository_and_number
+-- and 20261208143936_step_commits, each only where recorded and absent from the target release.
 -- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
 -- where recorded and absent from the destination release.
 -- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped

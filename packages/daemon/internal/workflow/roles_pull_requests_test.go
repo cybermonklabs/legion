@@ -136,15 +136,11 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			at, err := engine.standingPart(t.Context(), tx, s, nil)
+			at, err := engine.standingPart(t.Context(), tx, s, nil, taskPull{})
 			if err != nil {
 				return err
 			}
-			pr, err := engine.store.MergePullRequestRow(t.Context(), tx, root.Key)
-			if err != nil {
-				return err
-			}
-			taskText = retroAfterCloseTask(root, at, pr, "notifications.role.legion-legion-legion-208-architect")
+			taskText = retroAfterCloseTask(root, at, "notifications.role.legion-legion-legion-208-architect")
 			return nil
 		})
 		namesBoth(t, "retro after close", taskText)

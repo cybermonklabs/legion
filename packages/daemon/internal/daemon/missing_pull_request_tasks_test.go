@@ -55,7 +55,7 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 			} else {
 				implementing = id
 			}
-			if _, err := records.AssignTaskBranch(ctx, tx, "CAPTURE-1", 1, id); err != nil {
+			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, id)); err != nil {
 				return err
 			}
 			task, found := stored.TaskOf(id)

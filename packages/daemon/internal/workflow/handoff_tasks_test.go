@@ -20,7 +20,7 @@ func seedTaskPRs(t *testing.T, pool *pgxpool.Pool, key string, tasks ...string) 
 	branches := make([]string, len(tasks))
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for i, task := range tasks {
-			branch, err := records.AssignTaskBranch(t.Context(), tx, key, 1, task)
+			branch, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, key, 1, task))
 			if err != nil {
 				return err
 			}
@@ -53,16 +53,15 @@ func mustRefuse(t *testing.T, what string, result intake.Result, code, message s
 
 // A completion moves the task of its claim's agent's step and no other, whichever task comes first
 // in the issue's order. Two tasks of one role: a and b each stand at their implementer's step, of
-// the agents implementer and implementer-2, each with its own pull request; implementer-2's
-// completion moves b to its review and leaves a implementing, and implementer's then moves a. Two
-// tasks of two roles: a implements and b tests, of the agents implementer and tester; the tester's
-// pass makes b done (it does not merge), and the implementer's completion then moves a to its
+// the agents implementer and implementer-2, each with its own pull request. With GitHub unread,
+// implementer-2's completion waits for b's pull request to reach its commit. That synchronize
+// moves b to its review and leaves a implementing, and implementer's completion then moves a.
+// Two tasks of two roles: a implements and b tests, of the agents implementer and tester. The
+// tester's pass makes b done (it does not merge), and the implementer's completion moves a to its
 // review. A completion of an agent that runs no step of the issue, implementer-3, is refused
 // HANDOFF_NOT_CURRENT_PHASE in words that say so (intake.NoStepOfPlan) and moves nothing.
 //
-// Each completion is at no phase entry: two tasks whose steps share a role share that role's
-// phases row, so in production the second start's entry would refuse the first agent's completion
-// (HANDOFF_STALE_ENTRY) until the row is keyed by the step.
+// Each completion is at no phase entry, so this tests task selection rather than the entry fence.
 //
 // The fault it catches is a completion that moves the other task (its control: the completion
 // moves the plan's first running task in task id order, so implementer-2's completion moves a).
@@ -79,8 +78,19 @@ func TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks(t *testing.T) {
 		seedTaskPRs(t, pool, root.Key, "a", "b")
 		apply := applyFacts(t, pool, engine)
 
-		mustTake(t, "implementer-2's completion", apply("b-implemented", completedBy(t, root.Key, claim.RoleImplementer, "implementer-2", "b", "")))
+		fact := completedBy(t, root.Key, claim.RoleImplementer, "implementer-2", "b", "")
+		fact.GitHubUnread = true
+		fact.Commit = "head-b-handoff"
+		mustTake(t, "implementer-2's unread completion", apply("b-implemented", fact))
 		tasks := tasksOf(t, pool, engine, root.Key)
+		assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
+		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+
+		pr := pullRequestsOf(t, pool, root.Key)[45]
+		mustTake(t, "b's pull request reaching its handoff commit", apply("b-synchronized", intake.PullRequestSynchronized{
+			Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Before: pr.HeadSHA, HeadSHA: fact.Commit, UpdatedAt: stepClock,
+		}))
+		tasks = tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "b", record.TaskRunning, stepPlace(2))
 		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 

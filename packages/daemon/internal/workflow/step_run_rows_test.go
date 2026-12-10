@@ -363,6 +363,31 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 				jsonb_build_object('task', task, 'kind', kind, 'step', place, 'agent', agent, 'generation', 1)
 			from (values `+strings.Join(values, ", ")+`) s (issue, task, kind, place, starts, agent, run)`)
 	}
+	// LEGION-310, a released parent with no plan rows that the release before left waiting in
+	// awaiting_children on its open Dispatch child LEGION-311, holding the start of testing, its
+	// implementer's run ended: the issue and its runs are written in plain SQL in the release
+	// before's columns (no writer of this release made them), the wait's task text, reason, moment
+	// and children among them.
+	const waitingKey, waitingChild = "LEGION-310", "LEGION-311"
+	execSQL(t, pool, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo,
+		default_branch, github_repo, children_wait_start, children_wait_task, children_wait_reason, children_wait_since,
+		children_wait_children, children_waited_at) values ($1, $1, 'LEGION', $1, 'awaiting_children', 1, 'in_progress', 'U', 1,
+		'sjawhar/legion', 'main', 'sjawhar/legion', 'testing', 'Test the widget.', 'a child is open', $2, $3, $2)`,
+		waitingKey, stepClock, []string{waitingChild})
+	seedTreeLifecycle(t, pool, waitingKey)
+	execSQL(t, pool, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled,
+		fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head,
+		required_workflows, required_workflows_head, mergeability, merge_state, base)
+		values ($1, 'sjawhar/legion', 310, $2, $3, now(), '[]', '[]', 0, 0, '[]', 1, '', '', false, 0, 'open', '', '[]', '', 'MERGEABLE',
+		'clean', 'main')`, waitingKey, claim.IssueBranch(waitingKey), "head-"+waitingKey)
+	execSQL(t, pool, `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
+		select $1, 'default', 'step', s.place, 1, s.agent, '2026-12-01T01:00:00Z', 'ended',
+			jsonb_build_object('task', 'default', 'kind', 'step', 'step', s.place, 'agent', s.agent, 'generation', 1)
+		from (values (1, $2), (2, $3)) s (place, agent)`, waitingKey, treeRoleToken(t, waitingKey, claim.RolePlanner),
+		treeRoleToken(t, waitingKey, claim.RoleImplementer))
+	mirrorChild(t, pool, waitingChild, waitingKey, "todo", 1)
+	// The deploy's Migrate applies the step runs and every migration after them, the owner of a
+	// wait on open children (20261209072212_children_wait_owner) among them, and nothing else.
 	if applied, err := st.Migrate(ctx); err != nil || applied != pending {
 		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the %d from the step runs on", applied, err, pending)
 	}
@@ -414,5 +439,34 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 			t.Fatalf("%s's step went on to the runs %+v, want one, %s, open as the %s on its claim %s, the issue's branch and its pull request",
 				issue.key, added, issue.next, issue.nextRole, token)
 		}
+	}
+
+	// The waiting parent's conversion starts no work: its task default, of today's steps, stands
+	// at the start the wait holds, its owner, with no run of it, and the wait keeps its start, task
+	// text, reason and moment.
+	held := storedIssue(t, pool, waitingKey)
+	if wait := held.ChildrenWait; held.Phase != phase.AwaitingChildren || wait == nil || wait.Owner.String() != defaultTask ||
+		wait.Owner.Generation() != 1 || wait.Start != phase.Testing || wait.Task != "Test the widget." || wait.Reason != "a child is open" ||
+		!wait.Since.Equal(stepClock) {
+		t.Fatalf("%s after the migration = phase %s holding %+v, want awaiting_children holding the start of testing of its task default, "+
+			"with the text, reason and moment the release before wrote", waitingKey, held.Phase, wait)
+	}
+	before := runRows(t, pool, waitingKey)
+	if _, ok := runOfKey(before, "default/step/3/1"); ok || len(before) != 2 {
+		t.Fatalf("the runs of %s after the migration = %+v, want the two the release before ended and none of the held tester's step", waitingKey, before)
+	}
+	// The child finishes, and the return releases the held start on the task's own place, role and
+	// claim, once.
+	mirrorChild(t, pool, waitingChild, waitingKey, "done", 2)
+	returnsFromChildren(t, pool, engine, waitingKey)
+	added := addedRuns(before, runRows(t, pool, waitingKey))
+	token := treeRoleToken(t, waitingKey, claim.RoleTester)
+	if len(added) != 1 || added[0].runKey() != "default/step/3/1" || added[0].role != string(claim.RoleTester) || added[0].claim != token ||
+		added[0].run != string(record.RunOpen) || added[0].branch != claim.IssueBranch(waitingKey) || added[0].number == 0 {
+		t.Fatalf("the return of %s started the runs %+v, want one, default/step/3/1, open as the tester on its claim %s, the issue's branch and its pull request",
+			waitingKey, added, token)
+	}
+	if back := storedIssue(t, pool, waitingKey); back.Phase != phase.Testing || back.ChildrenWait != nil {
+		t.Fatalf("%s after the return = phase %s holding %+v, want testing, the start it held, holding no wait", waitingKey, back.Phase, back.ChildrenWait)
 	}
 }

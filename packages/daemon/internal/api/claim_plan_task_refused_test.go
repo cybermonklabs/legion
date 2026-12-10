@@ -1,0 +1,109 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+// readyPlanAgent is the claim of agent on LEGION-209, a worker of the implementer's role in the
+// tree LEGION-208 (implementersOfTwoTasks), launched and ready.
+func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
+	t.Helper()
+	token, err := claim.AgentToken(testProject, "LEGION-209", agent)
+	if err != nil {
+		t.Fatalf("agent token for %s: %v", agent, err)
+	}
+	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+		Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateQueued,
+	}, "role prompt")
+	if err != nil {
+		t.Fatalf("create %s: %v", token, err)
+	}
+	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		t.Fatalf("spawn %s: %v", token, err)
+	}
+	h.ready(token, "ses_"+string(agent), 1)
+	return token
+}
+
+// A request by role of an issue of several tasks that names a plan task the plan cannot answer for
+// is refused, and reaches no agent: on LEGION-209, whose tasks a and b each run a step of the
+// implementer under agents of their own (impl-a and impl-b, both ready) and whose implementer's
+// phases row last named impl-a's claim (implementersOfTwoTasks), a `planTask` that is no task of
+// the plan (bb, a misspelling of b) and a `planTask` that is a task of the plan with no step of the
+// implementer (c, the tester's) are each refused 409 PLAN_TASK_NOT_OF_ROLE at every action of the
+// agent door (stop, retry, suspend, resume, fresh session, compact), with a `claim` named and
+// without, and at the operator's spawn, naming the plan's tasks or the tasks that have a step of
+// the implementer. Each refusal launches nothing and leaves both claims as they were, impl-a's
+// among them, which the role's row names.
+//
+// The fault it catches is an invalid explicit selector reaching another task's worker. The
+// control is workerToken replacing its explicit-task branch with OpenRuns, record.RunOfRole and
+// record.RunWorker, propagating the read error but skipping planTaskOfRole and ambiguity
+// selection. The first implementer run is impl-a's, so an unclaimed invalid request reaches it
+// instead of being refused, and a named request is judged against that wrong selection.
+func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
+	const key = "LEGION-209"
+	for _, tc := range []struct {
+		name     string
+		planTask string
+		want     string
+	}{
+		{
+			name:     "a planTask the plan does not hold",
+			planTask: "bb",
+			want:     "planTask bb is no task of the plan of LEGION-209, whose tasks are a, b, c: name one of them with planTask",
+		},
+		{
+			name:     "a task of the plan with no step of the implementer",
+			planTask: "c",
+			want:     "planTask c of LEGION-209 has no step of the implementer; the tasks with one are a, b: name one of them with planTask",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := retryHarness(t)
+			implementersOfTwoTasks(t, h, true)
+			implA := readyPlanAgent(t, h, "impl-a")
+			implB := readyPlanAgent(t, h, "impl-b")
+			if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implA,
+					StepTask: "a", StepPlace: 1})
+			}); err != nil {
+				t.Fatalf("seed the implementer's row of %s: %v", key, err)
+			}
+			before := map[claim.Token]supervise.Claim{implA: h.stored(implA), implB: h.stored(implB)}
+			launches := len(h.runtime.Calls())
+
+			for _, route := range []string{
+				"/legion/v1/agents/stop", "/legion/v1/agents/retry", "/legion/v1/agents/suspend", "/legion/v1/agents/resume",
+				"/legion/v1/claims/fresh-session", "/legion/v1/claims/compact",
+			} {
+				for _, named := range []claim.Token{"", implB} {
+					recorder := h.request(http.MethodPost, route, ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: key,
+						Role: string(claim.RoleImplementer), Claim: string(named), PlanTask: tc.planTask}, nil)
+					refusedSaying(t, recorder, http.StatusConflict, "PLAN_TASK_NOT_OF_ROLE", tc.want)
+				}
+			}
+			wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{Tree: "LEGION-208", Issue: key,
+				Role: claim.RoleImplementer, Prompt: "role prompt", PlanTask: tc.planTask}), http.StatusConflict,
+				"spawn refused: "+tc.want+". This request launched no agent and sent no task.")
+
+			for token, was := range before {
+				if got := h.stored(token); got.State != was.State || got.Session != was.Session {
+					t.Errorf("after the refusals %s is %s in session %q, want %s in %q as it was", token, got.State, got.Session, was.State, was.Session)
+				}
+			}
+			if got := len(h.runtime.Calls()); got != launches {
+				t.Errorf("the refusals made %d runtime calls, want none", got-launches)
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -759,5 +760,267 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	}
 	if got := readIssue(t, rig.pool, rig.issue.Key); got.Phase != phase.Reviewing {
 		t.Fatalf("the issue stands at %s after the completion of entry 2's task, want reviewing", got.Phase)
+	}
+}
+
+// seedStartFenceTasks puts a at implementing (entry 4) and b at its own step (entry 3).
+// The issue's phase stays implementing. Each task has its own implementer and tester agents.
+func seedStartFenceTasks(t *testing.T, rig oneStartRig, bPosition int, bRole claim.Role) {
+	t.Helper()
+	issue := rig.issue.Key
+	ctx := t.Context()
+	records := record.NewStore()
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		open, err := records.OpenRuns(ctx, tx, []string{issue})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+		if err := records.DeletePlan(ctx, tx, issue, 1); err != nil {
+			return err
+		}
+		for _, row := range roleStartRows(t, rig.pool, issue, claim.RoleImplementer) {
+			if err := records.FinishOutbox(ctx, tx, row.row.ID, ""); err != nil {
+				return err
+			}
+		}
+		v := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "start-fence-plan",
+			Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue, claim.RoleArchitect), GivenAt: time.Now()}
+		var tasks []record.PlanTask
+		var steps []record.PlanStep
+		for _, task := range []string{"a", "b"} {
+			tasks = append(tasks, record.PlanTask{Issue: issue, Generation: 1, Task: task, PlanVersion: 1,
+				BlockText: "Work on " + task, State: record.TaskWaiting})
+			steps = append(steps,
+				record.PlanStep{Issue: issue, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("impl-" + task)},
+				record.PlanStep{Issue: issue, Generation: 1, Task: task, Position: 2, Role: "tester", Type: "testing", Agent: claim.Agent("test-" + task)})
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		for _, found := range []struct {
+			task     string
+			role     claim.Role
+			position int
+			entry    int64
+		}{{"a", claim.RoleImplementer, 1, 4}, {"b", bRole, bPosition, 3}} {
+			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, issue, 1, found.task)); err != nil {
+				return err
+			}
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, issue, 1, found.task), record.TaskPlace{Kind: record.PlaceStep, Position: found.position}, record.TaskRunning); err != nil {
+				return err
+			}
+			agent := claim.Agent("impl-" + found.task)
+			if found.role == claim.RoleTester {
+				agent = claim.Agent("test-" + found.task)
+			}
+			token, err := claim.AgentToken("legion", issue, agent)
+			if err != nil {
+				return err
+			}
+			if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue, 1, found.task),
+				record.TaskPlace{Kind: record.PlaceStep, Position: found.position},
+				record.RunStart{Claim: token, StartedAt: v.GivenAt, Entry: record.RunEntry{Entry: found.entry},
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID(issue, 1, ref.Place(), ref.Starts()), Task: found.task,
+							Step: found.position, Kind: record.PlaceStep, Role: string(found.role), Agent: string(token),
+							Generation: 1, StartedAt: &v.GivenAt}
+					}}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed two tasks for the start fence: %v", err)
+	}
+}
+
+func runTaskStart(t *testing.T, rig oneStartRig, task string, role claim.Role, agent claim.Role, at phase.Phase, entry int64) claim.Token {
+	t.Helper()
+	token := mustClaimToken(t, rig.issue.Key, agent)
+	row := mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
+		Role: role, Claim: token, Generation: 1, Phase: at, PlanTask: task, Entry: entry, Task: "Work on task " + task + "."}, time.Now())
+	if err := rig.runner.execute(t.Context(), row); err != nil {
+		t.Fatalf("execute %s start for task %s: %v", at, task, err)
+	}
+	return token
+}
+
+func assertTaskStart(t *testing.T, rig oneStartRig, token claim.Token, task string, entry int64) {
+	t.Helper()
+	machine, found := rig.sup.Machine(token)
+	if !found {
+		t.Fatalf("task %s's current start created no claim %s", task, token)
+	}
+	machine.Wait()
+	got := machine.Claim().Pending
+	if got == nil || got.PlanTask != task || got.Entry != entry {
+		t.Fatalf("task %s's current start queued %+v, want its task at entry %d", task, got, entry)
+	}
+}
+
+func TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry(t *testing.T) {
+	t.Parallel()
+	rig := newOneStartRig(t)
+	seedStartFenceTasks(t, rig, 1, claim.RoleImplementer)
+
+	staleA := runTaskStart(t, rig, "a", claim.RoleImplementer, "impl-a", phase.Implementing, 3)
+	if _, found := rig.sup.Machine(staleA); found {
+		t.Fatal("task a's start at entry 3 created a claim after a moved to entry 4")
+	}
+	currentB := runTaskStart(t, rig, "b", claim.RoleImplementer, "impl-b", phase.Implementing, 3)
+	assertTaskStart(t, rig, currentB, "b", 3)
+}
+
+func TestTheOutboxFencesEachTaskAgainstItsOwnPhase(t *testing.T) {
+	t.Parallel()
+	rig := newOneStartRig(t)
+	seedStartFenceTasks(t, rig, 2, claim.RoleTester)
+	rig.sup.deps.StepStands = (&workflowRuntime{pool: rig.pool, records: record.NewStore()}).stepStands
+
+	staleA := runTaskStart(t, rig, "a", claim.RoleTester, "test-a", phase.Testing, 3)
+	if _, found := rig.sup.Machine(staleA); found {
+		t.Fatal("task a's testing start created a claim while task a was implementing")
+	}
+	currentB := runTaskStart(t, rig, "b", claim.RoleTester, "test-b", phase.Testing, 3)
+	assertTaskStart(t, rig, currentB, "b", 3)
+}
+
+// The issue's wait on its open child holds a's start of testing, its owner a (record.ChildrenWait.Owner,
+// read from the store): a stands at its testing step with no open run, since the start the wait
+// holds has not gone out. b, at testing or at implementing, is no owner of the wait, so the wait
+// holds none of its starts, and only b has a queued start; both the outbox and the supervisor
+// fence each start against its own task's run, never against another task's wait.
+func seedStartWhileSiblingWaits(t *testing.T, bPhase phase.Phase) (oneStartRig, entryStartRow, record.ChildrenWait) {
+	t.Helper()
+	rig := newOneStartRig(t)
+	bRole, bPosition, bAgent := claim.RoleTester, 2, claim.Role("test-b")
+	if bPhase == phase.Implementing {
+		bRole, bPosition, bAgent = claim.RoleImplementer, 1, "impl-b"
+	}
+	seedStartFenceTasks(t, rig, bPosition, bRole)
+	issue := *readIssue(t, rig.pool, rig.issue.Key)
+	now := time.Now().Truncate(time.Microsecond)
+	var held record.ChildrenWait
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if run.Ref.Task().String() == "a" {
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+					return err
+				}
+			}
+		}
+		task := storedTaskID(t, tx, records, issue.Key, 1, "a")
+		if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			return err
+		}
+		held = record.ChildrenWait{Owner: task, Start: phase.Testing, Task: "Test a.", Reason: "a child is open",
+			Since: now, Children: []string{"LEGION-210"}}
+		issue.SetChildrenWait(&held)
+		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: "LEGION-210", Project: "LEGION", Seq: 1,
+			Status: record.Carry("todo"), Parent: record.Carry(issue.Key)}); err != nil {
+			return err
+		}
+		if err := records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		return workflow.StartOrOwe(ctx, tx, records, issue.Key, record.SuperviseRequest{
+			Op: "start", Tree: issue.Tree, Role: bRole, Claim: mustClaimToken(t, issue.Key, bAgent),
+			Phase: bPhase, PlanTask: "b", Generation: 1, Entry: 3, Task: "Work on b.",
+		}, now)
+	}); err != nil {
+		t.Fatalf("seed the wait and b's testing start: %v", err)
+	}
+	rows := roleStartRows(t, rig.pool, issue.Key, bRole)
+	if len(rows) != 1 || rows[0].request.PlanTask != "b" {
+		t.Fatalf("tester starts while a waits = %+v, want only b's", rows)
+	}
+	return rig, rows[0], held
+}
+
+func assertTaskAStillWaits(t *testing.T, rig oneStartRig, want record.ChildrenWait) {
+	t.Helper()
+	err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, rig.issue.Key)
+		if err != nil {
+			return err
+		}
+		p, err := records.Plan(ctx, tx, rig.issue.Key, 1)
+		if err != nil {
+			return err
+		}
+		if issue == nil || issue.ChildrenWait == nil || issue.ChildrenWait.Start != want.Start ||
+			issue.ChildrenWait.Task != want.Task || issue.ChildrenWait.Reason != want.Reason ||
+			!issue.ChildrenWait.Since.Equal(want.Since) || !record.StartHeldByChildren(*issue, p, "a", phase.Testing) {
+			t.Fatalf("a's issue wait = %+v, want %+v holding a's testing start", issue, want)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read a's issue wait: %v", err)
+	}
+}
+
+func TestTheOutboxStartsATaskWhileItsSiblingWaitsForChildren(t *testing.T) {
+	t.Parallel()
+	for _, at := range []phase.Phase{phase.Testing, phase.Implementing} {
+		t.Run(string(at), func(t *testing.T) {
+			rig, b, held := seedStartWhileSiblingWaits(t, at)
+			if err := rig.runner.execute(t.Context(), b.row); err != nil {
+				t.Fatalf("execute b's queued start: %v", err)
+			}
+			// b is no owner of the issue's wait, so its start goes out at a's phase as at any other.
+			assertTaskStart(t, rig, b.request.Claim, "b", 3)
+			// A duplicate delivery cannot start a while the issue's wait holds a's testing start.
+			a := runTaskStart(t, rig, "a", claim.RoleTester, "test-a", phase.Testing, 4)
+			if _, found := rig.sup.Machine(a); found {
+				t.Fatal("a acquired a claim while its start was held for children")
+			}
+			assertTaskAStillWaits(t, rig, held)
+		})
+	}
+}
+
+func TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren(t *testing.T) {
+	t.Parallel()
+	for _, at := range []phase.Phase{phase.Testing, phase.Implementing} {
+		t.Run(string(at), func(t *testing.T) {
+			rig, b, held := seedStartWhileSiblingWaits(t, at)
+			rig.sup.deps.StepStands = (&workflowRuntime{pool: rig.pool, records: record.NewStore()}).stepStands
+			// Ask the supervisor directly so the outbox's earlier check cannot decide this test.
+			spawn := func(task string, token claim.Token, role claim.Role, at phase.Phase) (*supervise.Machine, error) {
+				m, _, err := rig.sup.Create(t.Context(), supervise.Claim{Token: token, Project: "legion",
+					Tree: rig.issue.Tree, Issue: rig.issue.Key, Role: role, State: supervise.StateQueued}, "")
+				if err != nil {
+					t.Fatalf("create claim for %s: %v", task, err)
+				}
+				return m, m.Handle(t.Context(), supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{
+					Phase: at, Generation: b.request.Generation, PlanTask: task,
+				}})
+			}
+			m, err := spawn("b", b.request.Claim, b.request.Role, at)
+			if err != nil {
+				t.Fatalf("start b under the machine lock: %v", err)
+			}
+			m.Wait()
+			if got := m.Claim(); got.Locator == nil {
+				t.Fatalf("b's accepted start did not launch a process: %+v", got)
+			}
+			a, err := spawn("a", mustClaimToken(t, rig.issue.Key, "test-a"), claim.RoleTester, phase.Testing)
+			if !errors.Is(err, supervise.ErrStartLeft) || a.Claim().Locator != nil {
+				t.Fatalf("start a under the machine lock = %v, want refusal and no process", err)
+			}
+			assertTaskAStillWaits(t, rig, held)
+		})
 	}
 }

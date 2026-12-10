@@ -31,6 +31,7 @@ go_library(
         "relaunch.go",
         "repoint.go",
         "reviewhead.go",
+        "role_entries.go",
         "secrets.go",
         "sessionhold.go",
         "sessionrun.go",
@@ -70,6 +71,7 @@ go_test(
     srcs = [
         "abandonedsession_test.go",
         "adopt_branch_test.go",
+        "adoption_copy_test.go",
         "adoption_refusal_test.go",
         "adoption_retry_test.go",
         "agedsession_test.go",
@@ -168,6 +170,7 @@ go_test(
         "retire_stopped_task_test.go",
         "retirementalreadymade_test.go",
         "review_head_test.go",
+        "role_entries_test.go",
         "root_supersede_test.go",
         "root_task_hold_test.go",
         "root_task_news_test.go",

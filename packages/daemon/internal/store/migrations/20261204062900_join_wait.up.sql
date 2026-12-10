@@ -1,0 +1,79 @@
+-- 20261204062900_join_wait.up.sql — the wait of a task's step for the join of its needs, the
+-- conflict of a join that only the task's own work makes, and the identity of each join attempt.
+--
+-- plan_tasks.step_wait takes a third word, 'join' (record.StepWaitJoin): the step at a running
+-- task's place waits for the end of the join of its task's needs (intake.TaskJoined), the wait a
+-- start of the task writes (workflow's moveTask, record's WaitForJoin) and its end, or the start
+-- after it, ends (workflow's taskJoined). A step that waits for its join is no running step, as one
+-- that waits for its agent is none (plan_tasks_step_wait_since_check holds both to a moment, and
+-- plan_tasks_step_wait_check, written again here, takes the three words). The task's start that
+-- waited is kept as a step that waits for its agent keeps its own (record's KeepWaitedStart).
+--
+-- plan_tasks.join_attempt is the identity of the join the task's step waits for, or last waited
+-- for: each write of the wait 'join' (record's WaitForJoin) makes it one more than the task's last,
+-- in the same statement, and no move and no stop clears it. The task_branch row that makes the join
+-- carries it in its payload (record.TaskBranch's attempt, which an outbox payload takes from this
+-- release on), the executor acts only where it is the task's current attempt, and the end of the
+-- join (intake.TaskJoined) names it, so the late end of a join a stop and a start again of the task
+-- replaced starts nothing. 0 is a task whose step never waited for a join, and the value of every
+-- task the upgrade finds.
+--
+-- plan_tasks.join_unmerged says GitHub refused as a conflict the merge of the task's join branch
+-- (<branch>.join, claim.JoinBranchSuffix) into the task's own branch, which only the task's own
+-- work on that branch makes at a start again (record's SetJoinResult): the first step of the task
+-- is told to merge it by hand there. plan_tasks.join_conflicts, which the release before wrote,
+-- says the same of each need whose merge into the branch the join is made on GitHub refused. Each
+-- end of a join writes both again, and false is the value of every task the upgrade finds.
+--
+-- It changes no outbox kind. It adds a kind of notice, task-join-failed (record.validNoticeKinds),
+-- which rides in the payload of a notice row.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only — so the way
+-- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
+-- with every daemon of the database stopped and before the earlier image is pinned. The earlier
+-- daemon decodes outbox payloads strictly and knows neither the key attempt of a task_branch row
+-- nor the notice kind task-join-failed, so the way back takes `attempt` off each task_branch row and
+-- deletes each notice of that kind not yet sent. It then ends each wait for a join, which the
+-- earlier release reads as a running step whose start is due, writes the check on step_wait without
+-- the word again (a row that held the word would refuse it), drops the two columns and deletes this
+-- migration's version row. Each statement runs again with no error, where the columns are gone,
+-- where 20261204000200's way back dropped step_wait, and where plan_tasks itself is gone (the way
+-- back of 20261117034837 drops it), so it runs in each project's session of a rollback past that
+-- migration too.
+--
+-- The release before this one names each column of plan_tasks in every statement it runs (its
+-- record's PutPlan, CarryPlan and planTaskColumns) and names neither new column, so it boots and
+-- writes a task with the columns in place, each at its default. With the columns dropped and the
+-- row deleted, store.apply runs this file again at the roll forward, which adds them again, with no
+-- join waited for and no attempt counted. What the way back costs: a step that waits for its join
+-- at the rollback reads under the release before as a running step whose start is due, and its
+-- join, which that release never queues, is the owner's to make. Only a plan of several tasks,
+-- which register_plan takes only from the release of 20261204223521_plan_added on, holds a step
+-- that waits for a join.
+-- Follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
+-- 20261210084214_legacy_reviewer_runs through this block, after
+-- 20261204104442_task_pull_request_kinds and before older main releases including
+-- 20261208143936_step_commits. Run each way back only where recorded and absent from the
+-- destination release. Task attestation must clear attestation waits before this block writes
+-- the step_wait check that refuses them.
+--
+-- begin;
+-- update outbox set payload = payload - 'attempt' where kind = 'task_branch' and payload ? 'attempt';
+-- delete from outbox where kind = 'notice' and payload->>'kind' = 'task-join-failed';
+-- do $$
+-- begin
+--   if exists (select 1 from pg_attribute where attrelid = to_regclass('plan_tasks') and attname = 'step_wait' and not attisdropped) then
+--     update plan_tasks set step_wait = '', step_wait_since = null where step_wait = 'join';
+--     alter table plan_tasks drop constraint if exists plan_tasks_step_wait_check;
+--     alter table plan_tasks add constraint plan_tasks_step_wait_check check (step_wait in ('', 'agent'));
+--   end if;
+-- end
+-- $$;
+-- alter table if exists plan_tasks drop column if exists join_unmerged, drop column if exists join_attempt;
+-- delete from schema_version where version = 20261204062900;
+-- commit;
+alter table plan_tasks
+  drop constraint plan_tasks_step_wait_check,
+  add constraint plan_tasks_step_wait_check check (step_wait in ('', 'join', 'agent')),
+  add column join_unmerged boolean not null default false,
+  add column join_attempt integer not null default 0;

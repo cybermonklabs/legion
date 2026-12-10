@@ -159,8 +159,10 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 
 	// A rollback runs the ways back newest first: the legacy reviewer runs', which deletes its
-	// version row alone, before the step runs'.
-	for _, version := range []int{legacyReviewerRunsMigration, stepRunsMigration} {
+	// version row alone, then those of the owner of a wait on open children and of the waits on step
+	// runs, which go back before the step runs do, then the step runs'.
+	wayBacks := []int{legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {
 			t.Fatalf("read the way back of migration %d: %v", version, err)
@@ -181,8 +183,9 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 		t.Fatalf("the columns hold_origin_unknown after the way back = %q, want none: the release before names none", got)
 	}
 
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 2 {
-		t.Fatalf("the roll forward = %d migrations, %v; want the step runs and the legacy reviewer runs again", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != len(wayBacks) {
+		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children and the legacy reviewer runs again",
+			applied, err, len(wayBacks))
 	}
 	for _, key := range keys {
 		writtenOver(t, pool, engine, key)
@@ -294,3 +297,12 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 		}
 	}
 }
+
+// stepRunWaitsMigration and childrenWaitOwnerMigration are the versions of the migrations above the
+// step runs that a declared wait and an issue's wait on its open children stand on
+// (20261208231848_step_run_waits.up.sql, 20261209072212_children_wait_owner.up.sql): a rollback runs
+// their ways back, newest first, before the step runs'.
+const (
+	stepRunWaitsMigration      = 20261208231848
+	childrenWaitOwnerMigration = 20261209072212
+)

@@ -138,6 +138,7 @@ func TestSignOffStartsTheMergerAndTheRetro(t *testing.T) {
 	if result := signsOff(t, r.pool, r.engine, "LEGION-208"); result.Refusal != nil {
 		t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 	}
+	finishRetroWalkAncestry(t, r.pool, r.engine, "LEGION-208", w.Task)
 
 	assertWalksAt(t, r.pool, r.engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 	assertMergerBesideTheRetro(t, r.pool, "LEGION-208", 1, mark)
@@ -155,7 +156,7 @@ func TestTheLastStepWithNoAcceptanceStartsTheMergerAndTheRetro(t *testing.T) {
 	r.walkTo(t, "LEGION-208", phase.Testing)
 
 	mark := lastOutboxID(t, r.pool)
-	move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, roleRowOf(t, r.pool, r.engine, "LEGION-208", claim.RoleTester))
+	r.walkTo(t, "LEGION-208", phase.Merging)
 
 	assertWalksAt(t, r.pool, r.engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 	assertMergerBesideTheRetro(t, r.pool, "LEGION-208", 1, mark)
@@ -192,6 +193,7 @@ func TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 			if result := signsOff(t, r.pool, r.engine, key); result.Refusal != nil {
 				t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 			}
+			finishRetroWalkAncestry(t, r.pool, r.engine, key, readOnlyWalk(t, r.pool, r.engine, key).Task)
 			issueStandsIn(t, r.pool, key, phase.Merging)
 			if row, found := runRetroOf(t, r.pool, key, 1); !found || row.agent != agent {
 				t.Fatalf("the run_retros row of %s run 1 = %+v (found %t), want its retro beside the merge run by %s", key, row, found, agent)
@@ -218,7 +220,7 @@ func TestTheRetroBesideTheMergeStartsTheLastImplementationAgentOnItsOwnClaim(t *
 	move(t, r.pool, r.engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	move(t, r.pool, r.engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	mark := lastOutboxID(t, r.pool)
-	move(t, r.pool, r.engine, key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+	r.walkTo(t, key, phase.Merging)
 	start := assertOneRetroStart(t, r.pool, key, 1, mark)
 	want := claim.Token(treeRoleToken(t, key, claim.RoleImplementer) + "-2")
 	if start.Claim != want || start.Agent != "key:second" {
@@ -790,7 +792,7 @@ func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testi
 	}
 
 	before, mark := len(mergeForwardMessages(t, r.pool)), lastOutboxID(t, r.pool)
-	read := intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: "head",
+	read := intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, HeadChecks: record.HeadChecksConcluded}
 	for i, at := range []time.Duration{3 * time.Hour, 3*time.Hour + conflictConfirmWait + time.Second} {
 		r.at(at)
@@ -798,7 +800,7 @@ func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testi
 			t.Fatalf("conflicting read %d was refused: %+v", i+1, result.Refusal)
 		}
 	}
-	if pr := recordedPR(t, r.pool, key); pr.ConflictingHead != "head" || pr.MergeForward != nil {
+	if pr := recordedPR(t, r.pool, key); pr.ConflictingHead != headOne || pr.MergeForward != nil {
 		t.Fatalf("after the two reads the record holds %q conflicting and the merge forward %+v, want the conflict at head recorded and nothing asked",
 			pr.ConflictingHead, pr.MergeForward)
 	}
@@ -834,7 +836,7 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 	r.walkTo(t, key, phase.Reviewing)
 	approvesReviewOf(t, r.pool, r.engine, key)
 	issueStandsIn(t, r.pool, key, phase.Merging)
-	read := intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: "head",
+	read := intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, HeadChecks: record.HeadChecksConcluded}
 	for i, at := range []time.Duration{time.Hour, time.Hour + conflictConfirmWait + time.Second} {
 		r.at(at)

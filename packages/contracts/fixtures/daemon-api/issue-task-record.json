@@ -1,0 +1,147 @@
+{
+  "key": "LEGION-208",
+  "generation": 1,
+  "phase": "implementing",
+  "status": "in_progress",
+  "tree": "LEGION-208",
+  "treeRuns": true,
+  "repo": "acme/widgets",
+  "defaultBranch": "main",
+  "priority": null,
+  "workers": {},
+  "pullRequest": {
+    "repo": "acme/widgets",
+    "number": 1250,
+    "head": "head-a",
+    "state": "open"
+  },
+  "gatedSteps": [
+    {
+      "step": "spec",
+      "approvedVersion": null,
+      "status": "unregistered"
+    }
+  ],
+  "slot": {
+    "index": 0,
+    "admittedAt": "2126-11-22T08:00:00Z",
+    "state": "idle",
+    "since": "2126-11-22T08:00:00Z"
+  },
+  "phaseEntry": 1,
+  "treeMovedAt": "2126-11-22T09:00:00Z",
+  "quietHours": 0,
+  "tasks": [
+    {
+      "id": "a",
+      "state": "stopped",
+      "needs": [
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "kind": "step",
+      "phase": "implementing",
+      "branch": "legion/LEGION-208",
+      "position": 1,
+      "role": "implementer",
+      "agent": "implementer",
+      "stoppedReason": "its owner stopped it",
+      "pullRequest": {
+        "repo": "acme/widgets",
+        "number": 1250,
+        "head": "head-a",
+        "state": "open"
+      },
+      "counts": {
+        "pass": 3,
+        "rounds": 2
+      }
+    },
+    {
+      "id": "b",
+      "state": "running",
+      "needs": [],
+      "kind": "step",
+      "phase": "reviewing",
+      "branch": "legion/LEGION-208.b",
+      "position": 2,
+      "role": "reviewer",
+      "agent": "reviewer",
+      "pullRequest": {
+        "repo": "acme/widgets",
+        "number": 1251,
+        "head": "head-b",
+        "state": "open",
+        "mergeState": "behind",
+        "reviewDecision": "approved"
+      },
+      "mergeWait": {
+        "waitsOn": "head-b",
+        "mergeState": "behind",
+        "stateReadAt": "2126-11-22T09:00:00Z",
+        "headUpdatedAt": "2126-11-22T08:59:00Z",
+        "checkRuns": 2,
+        "toldHead": "head-b",
+        "toldState": "behind"
+      },
+      "counts": {
+        "pass": 0,
+        "rounds": 0
+      }
+    },
+    {
+      "id": "c",
+      "state": "running",
+      "needs": [],
+      "kind": "step",
+      "phase": "implementing",
+      "branch": "legion/LEGION-208.c",
+      "position": 1,
+      "role": "implementer",
+      "agent": "k",
+      "wait": "agent",
+      "waitsFor": {
+        "agent": "k",
+        "task": "d",
+        "position": 1
+      },
+      "counts": {
+        "pass": 0,
+        "rounds": 0
+      }
+    },
+    {
+      "id": "d",
+      "state": "running",
+      "needs": [],
+      "kind": "step",
+      "phase": "implementing",
+      "branch": "legion/LEGION-208.d",
+      "position": 1,
+      "role": "implementer",
+      "agent": "k",
+      "counts": {
+        "pass": 0,
+        "rounds": 0
+      }
+    },
+    {
+      "id": "e",
+      "state": "held",
+      "needs": [],
+      "kind": "step",
+      "phase": "implementing",
+      "branch": "legion/LEGION-208.e",
+      "position": 1,
+      "role": "implementer",
+      "agent": "implementer-2",
+      "holdReason": "escalated",
+      "counts": {
+        "pass": 0,
+        "rounds": 0
+      }
+    }
+  ]
+}

@@ -14,7 +14,9 @@ import "testing"
 // docs/rollbacks/20261207052802_status_write_ids.md, under "Rolling back the release that keeps the
 // identities of a next change's writes", which is where an operator reads it at a rollback.
 // internal/store's TestTheStatusWriteIDsMigrationAndItsWayBack runs the header's block.
-// A rollback runs 20261208143936_step_commits before this way back where it needs both.
+// A rollback runs legacy reviewer runs and the rest of the step-run release first, then the older
+// main releases' next-change-follows-repo, pull-request key and step-commits ways back, then this
+// conversion for each project, each only where recorded and absent from the destination release.
 const (
 	statusWriteIDsVersion        = 20261207052802
 	statusWriteIDsWayBackSection = "Rolling back the release that keeps the identities of a next change's writes"

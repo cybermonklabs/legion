@@ -95,7 +95,7 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 		must(t, records.PutPullRequest(ctx, tx, pr))
 		v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
 		putPlan(t, tx, v, tasks, steps)
-		_, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, "a")
+		_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID)
 		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -186,12 +186,13 @@ func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
 	}
 }
 
-// Only the whole reads load what a pull request remembers of its settled heads (PullRequest,
-// PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber,
-// PullRequestByBranch); a list read, and a read of the row alone by its issue, its issue's merge,
-// its issue and branch, its number or its branch, loads none of it. So a record such a read made
-// is refused by PutPullRequest, with an error that names the read, and the memory the store holds
-// is left as it was: written, it would have deleted every remembered head.
+// Only the whole reads load what a pull request remembers of its settled heads (PullRequestOfTask,
+// MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber,
+// PullRequestByBranch); a list read, and a read of the rows alone by their issue, or of the row
+// alone by its issue's merge, its issue and branch, its number or its branch, loads none of it. So
+// a record such a read made is refused by PutPullRequest, with an error that names the read, and
+// the memory the store holds is left as it was: written, it would have deleted every remembered
+// head.
 func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

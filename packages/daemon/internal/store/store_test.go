@@ -798,9 +798,9 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 	}
 }
 
-// migrateThrough applies every embedded migration up to and including version, as an older
-// daemon's database stands, and answers how many it applied: a migration whose version row the
-// store holds already is passed over (Store.apply).
+// migrateThrough applies each embedded migration whose stamp is at most version and returns the
+// count applied. It builds a stamp-bounded fixture, not a shipped release, and does not undo any
+// higher-stamped migration already applied.
 func migrateThrough(t *testing.T, store *Store, version int) int {
 	t.Helper()
 	ctx := context.Background()
@@ -1198,9 +1198,13 @@ func inThisRelease(version int) bool {
 }
 
 // kindsAboveOutboxKinds is each outbox kind a migration above migrations.OutboxKinds adds by
-// inserting its row into outbox_kinds (20261204085751_cap_prompt). No kind check that a migration
-// at or below migrations.OutboxKinds writes names one of them.
-var kindsAboveOutboxKinds = []record.OutboxKind{record.OutboxKindCapPrompt}
+// inserting its row into outbox_kinds: cap_prompt (20261204085751_cap_prompt),
+// task_pull_requests_close and task_copy_remove (20261204104442_task_pull_request_kinds), and
+// wait_due (20261208231848_step_run_waits). No kind check that a migration at or below
+// migrations.OutboxKinds writes names one of them.
+var kindsAboveOutboxKinds = []record.OutboxKind{
+	record.OutboxKindCapPrompt, record.OutboxKindTaskPullRequestsClose, record.OutboxKindTaskCopyRemove, record.OutboxKindWaitDue,
+}
 
 // laneKindsThroughOutboxKinds is every kind the outbox's lanes run but those of
 // kindsAboveOutboxKinds: the kinds a test of a kind check at or below migrations.OutboxKinds asks

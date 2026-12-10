@@ -1804,8 +1804,9 @@ func (r *keptRun) handsOverEveryMember() bool {
 	return r.root.issue.Lingers() && r.root.issue.Status == "done"
 }
 
-// pullRequestOpen is whether the record holds an open pull request for key, which is the one fact
-// the narrow rule reads that record.Issue does not carry (record.Store.PullRequest).
+// pullRequestOpen is whether the record holds an open pull request for key's merge, the pull request
+// of the task that merges (record.Store.MergePullRequest), which is the one fact the narrow rule
+// reads that record.Issue does not carry.
 func (r *keptRun) pullRequestOpen(key string) bool {
 	var pr *record.PullRequest
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {

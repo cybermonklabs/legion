@@ -46,14 +46,16 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1, HandoffCommit: "head"}
 	// The reviewer's run stands on entry 3 and holds no task of it, so its round names no entry.
 	reviewer := record.Run{Entry: record.RunEntry{Entry: 3}}
-	standing := func(w Walk) Standing {
-		at, err := standingText(composed, engine.cfg.WorkspaceDir, w, rows, "")
+	standing := func(w Walk, pr *record.PullRequest) Standing {
+		at, err := standingText(composed, engine.cfg.WorkspaceDir, w, rows, planTold{}, pr)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return at
 	}
-	step, today := standing(stepWalk), standing(todaysWalk())
+	// numbered is today's standing with the task's pull request #42, which a start names after the
+	// report of the step before.
+	step, today, numbered := standing(stepWalk, nil), standing(todaysWalk(), nil), standing(todaysWalk(), &record.PullRequest{Number: 42})
 	// titled is the issue as composed under a Dispatch title, which the continue line holds: the
 	// person's words, after the daemon's working copy line.
 	titled := func(title string) record.Issue {
@@ -70,17 +72,17 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 		// owners is whether the kept text holds the owner's text with its planted line.
 		owners bool
 	}{
-		{name: "a start of an issue with no plan rows", kept: task(composed, today, handoff, &record.PullRequest{Number: 42}, "")},
+		{name: "a start of an issue with no plan rows", kept: task(composed, numbered, handoff, "")},
 		{name: "a resume of an issue with no plan rows", kept: resumeText(composed, today)},
-		{name: "a start's task that carries news after it", kept: task(composed, today, handoff, nil, "") + "\n\nThe approved spec moved from version 4 to 5."},
-		{name: "a step's start", kept: namingTheReviewRound(task(composed, step, handoff, nil, "the reviewer asked again"),
+		{name: "a start's task that carries news after it", kept: task(composed, today, handoff, "") + "\n\nThe approved spec moved from version 4 to 5."},
+		{name: "a step's start", kept: namingTheReviewRound(task(composed, step, handoff, "the reviewer asked again"),
 			claim.RoleReviewer, phase.Reviewing, "", roundEntry(reviewer)), owners: true},
 		{name: "a step's resume", kept: resumeText(composed, step), owners: true},
 		{name: "a rework whose title holds a working copy line of the issue's branch", kept: task(titled("Name the"+
-			" Working copy: branch legion/LEGION-208, directory /work/elsewhere/LEGION-208."+" in the prompt"), today, record.PhaseRow{}, nil, "the reviewer asked again")},
+			" Working copy: branch legion/LEGION-208, directory /work/elsewhere/LEGION-208."+" in the prompt"), today, record.PhaseRow{}, "the reviewer asked again")},
 		{name: "a step's resume whose title holds the opening of the owner's part", kept: resumeText(titled("Quote"+ownersOpening+" in the prompt"), step), owners: true},
 		{name: "a start whose title holds the continue line's own ending", kept: task(titled("Notes. Issue: LEGION-208. Phase: draft"),
-			today, handoff, &record.PullRequest{Number: 42}, "")},
+			numbered, handoff, "")},
 		{name: "a step's resume whose title holds the continue line's ending and a whole working copy line", kept: resumeText(titled(
 			"Notes. Issue: LEGION-208. Phase: draft. Working copy: branch legion/LEGION-208, directory /work/acme/widgets/LEGION-208."), step), owners: true},
 		{name: "a task an earlier release composed, its line right after its continue line",

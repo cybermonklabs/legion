@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -120,19 +121,25 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 // A conflicting head's read reads the head's checks wherever the decision on the conflict reads
 // them (classify.ConflictReadsHeadChecks), on the issue as it stands for
 // the pull request's task (workflow.StandingOfPullRequest): in implementing whatever the
-// reviewer's rows hold, and in reviewing where the reviewer's row now (record.RoleRowNow) reviewed
-// the head, and not where only another row of the role did. In testing it reads none, whatever the
-// reviewer's rows hold. The reviewer's runs raised no entry here, so its row now is the row whose
-// own entry, which a release before the runs held entries raised there, is highest
-// (record.PhaseRowsEntry): the rows below are such rows.
+// reviewer's rows hold, and in reviewing where the reviewer's own row reviewed the head, and not
+// where only another row of the role did. In testing it reads none, whatever the reviewer's rows
+// hold. The reviewer's own row is the row of its step on the pull request's task
+// (workflow.ConflictReviewer): the seed walks the default task of today's line (seedCapture,
+// record.TodaysSteps), so the row is that task's at the reviewer's place, and its entry, the
+// highest of the role's rows, makes it the reviewer's row now too. The other rows are the role's
+// row of no step, which a release before steps wrote, and a row of a task the plan does not hold,
+// at the same place: neither is the reviewer's own row, whatever its entry.
 func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
 	t.Parallel()
-	reviewer := func(entry int64, head string) record.PhaseRow {
-		return record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, StepTask: "a", StepPlace: int(entry), Entry: entry,
+	own := record.TodaysSteps[slices.IndexFunc(record.TodaysSteps, func(step record.PlanStep) bool { return step.Role == string(claim.RoleReviewer) })]
+	reviewer := func(task string, place int, entry int64, head string) record.PhaseRow {
+		return record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, StepTask: task, StepPlace: place, Entry: entry,
 			HandoffRecord: "review", HandoffVersion: 1, HandoffCommit: head}
 	}
-	rowNowReviewed := []record.PhaseRow{reviewer(1, "earlier"), reviewer(3, "conflicting"), reviewer(2, "older")}
-	anotherReviewed := []record.PhaseRow{reviewer(1, "conflicting"), reviewer(3, "earlier"), reviewer(2, "conflicting")}
+	rowNowReviewed := []record.PhaseRow{reviewer("", 0, 1, "earlier"), reviewer(own.Task, own.Position, 3, "conflicting"),
+		reviewer("a", own.Position, 2, "older")}
+	anotherReviewed := []record.PhaseRow{reviewer("", 0, 1, "conflicting"), reviewer(own.Task, own.Position, 3, "earlier"),
+		reviewer("a", own.Position, 2, "conflicting")}
 	pr := record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, State: record.PullRequestOpen, HeadSHA: "conflicting"}
 	for _, tc := range []struct {
 		name   string

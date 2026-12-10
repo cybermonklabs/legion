@@ -175,8 +175,8 @@ func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T
 	if p := c.Pending; p == nil || !p.ConfirmedAt.IsZero() || p.Entry != 2 {
 		t.Fatalf("the tester's delivery is %+v, want entry 2's task pending and unconfirmed", p)
 	}
-	if c.ServingEntry() != 1 {
-		t.Fatalf("the tester serves entry %d, want the 1 its confirmed task carried: an unconfirmed task is none it took", c.ServingEntry())
+	if c.ServingEntry(claim.RoleTester) != 1 {
+		t.Fatalf("the tester serves entry %d, want the 1 its confirmed task carried: an unconfirmed task is none it took", c.ServingEntry(claim.RoleTester))
 	}
 
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
@@ -371,7 +371,7 @@ func TestABehindCompletionAtTheRecordedHeadIsTaken(t *testing.T) {
 	if !ok {
 		t.Fatal("no machine for the tester")
 	}
-	if got := machine.Claim().ServingEntry(); got != 1 {
+	if got := machine.Claim().ServingEntry(claim.RoleTester); got != 1 {
 		t.Fatalf("the tester serves entry %d, want the 1 its task carried while the row is on 2", got)
 	}
 

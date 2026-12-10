@@ -355,16 +355,20 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Thirty migrations stand
+// the rows the release before cannot decode and keeps every other. Forty migrations stand
 // above this one by stamp. The test migrates the store through
 // 20261207001429_production_check_of_each_merge by stamp, so it lacks
-// 20261207052802_status_write_ids, 20261208143936_step_commits and
-// 20261209121943_production_close_notice.
+// 20261207052802_status_write_ids, 20261207052831_step_runs, 20261208143936_step_commits,
+// 20261208231848_step_run_waits, 20261209072212_children_wait_owner,
+// 20261209121943_production_close_notice and 20261210084214_legacy_reviewer_runs.
 // Stamps do not give release order. Of the newer releases this fixture holds, their ways back
-// run before this one's as the guide orders them: 20261206031656_next_change_follows_repo's, which
-// drops issues.next_change_follows_repo, next_change_start_number, next_change_start_base and
-// next_change_start_head, then 20261204192929_pull_requests_by_repository_and_number's, which keys
-// pull_requests and pull_request_settled_heads by the issue and the branch again, then
+// run before this one's as the guide orders them: those of the six of dispatch://INFRA-4113 below
+// that stamp, whose release reaches main last, first of all, newest first
+// (20261206214137_task_attestations down to 20261204062900_join_wait), then
+// 20261206031656_next_change_follows_repo's, which drops issues.next_change_follows_repo,
+// next_change_start_number, next_change_start_base and next_change_start_head, then
+// 20261204192929_pull_requests_by_repository_and_number's, which keys pull_requests and
+// pull_request_settled_heads by the issue and the branch again, then
 // 20261206053940_sign_off_wake's, then the three claim-token releases,
 // 20261203182606_release_suspends_claims, then
 // 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent
@@ -418,8 +422,21 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
+	// The six of dispatch://INFRA-4113's release below the production check of each merge reach
+	// main last, so their ways back run first, newest first, in the order their rollback files give
+	// (docs/rollbacks/20261206214137_task_attestations.md, 20261205170634_claim_role_entries.md,
+	// 20261204223521_plan_added.md, 20261204140411_claim_start_plan_task.md,
+	// 20261204104442_task_pull_request_kinds.md and 20261204062900_join_wait.md).
+	runTheWaysBackInOrder(t, conn,
+		releaseWayBack{taskAttestationsVersion, "the task attestations"},
+		releaseWayBack{claimRoleEntriesVersion, "the release that keeps the entries of the other roles a claim works"},
+		releaseWayBack{planAddedVersion, "the tasks a version added"},
+		releaseWayBack{claimStartPlanTaskVersion, "the release that keeps the task of a claim's unfinished start"},
+		releaseWayBack{taskPullRequestKindsVersion, taskPullRequestKindsRelease},
+		releaseWayBack{joinWaitVersion, joinWaitRelease},
+	)
 	if _, err := conn.run(t, wayBackOf(t, nextChangeFollowsRepoVersion, nextChangeFollowsRepoRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs first of them: %v", nextChangeFollowsRepoRelease, err)
+		t.Fatalf("run the way back of %s, which runs after the six of INFRA-4113: %v", nextChangeFollowsRepoRelease, err)
 	}
 	if _, err := conn.run(t, wayBackOf(t, pullRequestsByRepositoryVersion, pullRequestsByRepositoryRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByRepositoryRelease, err)

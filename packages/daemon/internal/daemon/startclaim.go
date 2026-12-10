@@ -142,9 +142,8 @@ func workflowStart(payload record.SuperviseRequest) bool {
 	return payload.CheckLook == 0 && !afterCloseStart(payload)
 }
 
-// entryHolds is whether a task of taskEntry still holds against roleEntry: a worker's run entry,
-// or the architect's own phases-row entry. Work below that number is superseded by a later entry.
-// Its callers ask only for a task that carries an entry (taskEntry > 0).
+// entryHolds compares a task's entry with the current entry of its stored run, or the
+// architect's own row. A later entry supersedes an older task.
 func entryHolds(taskEntry, roleEntry int64) bool {
 	return taskEntry >= roleEntry
 }

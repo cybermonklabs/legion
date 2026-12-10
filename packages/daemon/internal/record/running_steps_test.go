@@ -218,13 +218,13 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 // LiveIssues, SlottedIssues and TreeIssues alike. An issue held from implementing, its two running
 // tasks held for its hold's reason, reads the same two steps, each marked held as its task is.
 // RunningAt(implementing) holds a alone. Each step names two agents (PlaceAgents): the plan's name
-// of its agent (Agent) and the agent of the claim it runs on (RunsAsAgent), its role's own in this
-// release: b's are r and reviewer. So the running step whose plan agent is "r" is b, and
-// "reviewer", the name of b's claim and no plan's name of a running step's agent, names none, nor
-// does "tester": the stopped task c stands at the tester's step, and a stopped task's step is no
-// running step. The run of the reviewer's claim, which b's run starts on, is b's (RunOfClaim), and
-// so is the run of r's, the plan's name of b's agent, while the agent of the stopped task c runs no
-// step, so its claim has no run. An issue on the default plan of today's line (seedAt) holds one
+// of its agent (Agent) and the agent of the claim it runs on (RunsAsAgent), which is the step's
+// stored name: b's are r and r. So the running step whose plan agent is "r" is b, and "reviewer",
+// the role of b's step and no plan's name of a running step's agent, names none, nor does
+// "tester": the stopped task c stands at the tester's step, and a stopped task's step is no
+// running step. The run of r's claim, which b's run starts on, is b's (RunOfClaim), the reviewer's
+// own claim runs none, and the agent of the stopped task c runs no step, so its claim has no run.
+// An issue on the default plan of today's line (seedAt) holds one
 // step of the task default, at the place of its phase on that line, with the role of that phase,
 // and none while it stands at admitted, where it has no plan rows.
 //
@@ -256,7 +256,7 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 
 	step1, step2 := TaskPlace{Kind: PlaceStep, Position: 1}, TaskPlace{Kind: PlaceStep, Position: 2}
 	a := RunningStep{Task: "a", Place: step1, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer", RunsAsAgent: "implementer"}
-	b := RunningStep{Task: "b", Place: step2, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "r", RunsAsAgent: "reviewer"}
+	b := RunningStep{Task: "b", Place: step2, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "r", RunsAsAgent: "r"}
 	heldA, heldB := a, b
 	heldA.Held, heldB.Held = true, true
 	want := map[string][]RunningStep{
@@ -316,10 +316,9 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 			t.Errorf("RunningAt(implementing) of %s = %+v, want a alone: %+v", planned.Key, got, a)
 		}
 		// A fact of an agent names its claim, and its task is the task of that claim's run. Each
-		// step's run starts on the claim the step runs as (RunsAsAgent), so b's run is the
-		// reviewer's own claim's; r, the plan's name of b's agent, is no claim that runs it, so its
-		// claim reads no run (RunOfClaim reads the run's stored claim alone); and tester-3, the agent
-		// of the stopped task c, runs none.
+		// step's run starts on the claim the step runs as (RunsAsAgent), so b's run is r's claim's;
+		// the reviewer's own claim, the role of b's step, runs no run (RunOfClaim reads the run's
+		// stored claim alone); and tester-3, the agent of the stopped task c, runs none.
 		token := func(agent claim.Agent) claim.Token {
 			t.Helper()
 			got, err := claim.AgentToken("legion", planned.Key, agent)
@@ -335,12 +334,12 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 				}})
 			must(t, err)
 		}
-		if run, ran, err := records.RunOfClaim(ctx, tx, planned.Key, planned.Generation, token("reviewer")); err != nil || !ran ||
+		if run, ran, err := records.RunOfClaim(ctx, tx, planned.Key, planned.Generation, token("r")); err != nil || !ran ||
 			run.Ref.Task().String() != "b" || run.Ref.Place() != b.Place.StepPlace("b") || run.Role != claim.RoleReviewer {
-			t.Errorf("the run of the reviewer's claim on %s = %+v of %q, %t, %v; want b's run of the reviewer's step", planned.Key, run.Ref, run.Role, ran, err)
+			t.Errorf("the run of r's claim on %s = %+v of %q, %t, %v; want b's run of the reviewer's step", planned.Key, run.Ref, run.Role, ran, err)
 		}
-		if run, ran, err := records.RunOfClaim(ctx, tx, planned.Key, planned.Generation, token("r")); err != nil || ran {
-			t.Errorf("the run of r's claim on %s = %+v, %t, %v; want none: b's run is on the reviewer's own claim, and a plan's agent name is no claim", planned.Key, run.Ref, ran, err)
+		if run, ran, err := records.RunOfClaim(ctx, tx, planned.Key, planned.Generation, token("reviewer")); err != nil || ran {
+			t.Errorf("the run of the reviewer's claim on %s = %+v, %t, %v; want none: b's run is on r's claim, the step's stored name", planned.Key, run.Ref, ran, err)
 		}
 		if run, ran, err := records.RunOfClaim(ctx, tx, planned.Key, planned.Generation, token("tester-3")); err != nil || ran {
 			t.Errorf("the run of tester-3's claim on %s = %+v, %v; want none: its task c is stopped, and runs no step", planned.Key, run.Ref, err)
@@ -475,7 +474,9 @@ func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T
 	ctx := context.Background()
 	records := NewStore()
 	retro, merge := TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge}
-	atRetro := []RunningStep{{Task: "a", Place: retro, Role: claim.RoleImplementer, Phase: phase.Retro, Agent: "builder", RunsAsAgent: "implementer", Held: true}}
+	// The retro runs on the claim of the stored name of the task's last implementation step,
+	// builder, as every planned step runs on its stored name (PlaceAgents).
+	atRetro := []RunningStep{{Task: "a", Place: retro, Role: claim.RoleImplementer, Phase: phase.Retro, Agent: "builder", RunsAsAgent: "builder", Held: true}}
 	atMerge := []RunningStep{{Task: "a", Place: merge, Role: claim.RoleMerger, Phase: phase.Merging, Agent: "merger", RunsAsAgent: "merger"}}
 	heldAtMerge := []RunningStep{{Task: "a", Place: merge, Role: claim.RoleMerger, Phase: phase.Merging, Agent: "merger", RunsAsAgent: "merger", Held: true}}
 	standings := []struct {

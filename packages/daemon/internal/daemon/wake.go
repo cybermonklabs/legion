@@ -141,8 +141,9 @@ func (w *workflowRuntime) armMissedOwnerBackstops(ctx context.Context, now time.
 		w.log.Warn("wake: could not read the released owners of an acceptance with no backstop; none is armed now", "error", err)
 		return
 	}
-	for _, issue := range owners {
-		if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: w.projectID, Issue: issue, Role: claim.RoleArchitect,
+	for _, owner := range owners {
+		issue := owner.Issue
+		if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: w.projectID, Issue: issue, Claim: owner.Token, Role: claim.RoleArchitect,
 			ArmedAt: now, DueAt: now}); err != nil {
 			w.log.Warn("wake: could not arm the backstop of a released owner of an acceptance", "issue", issue, "error", err)
 			continue
@@ -191,7 +192,7 @@ func (w *workflowRuntime) fireDueBackstops(ctx context.Context, now time.Time) {
 		if waiting[backstop.Issue] && !workflow.PastBound(backstop.ArmedAt, workflow.WaitSilenceBound, now) {
 			continue
 		}
-		fact := intake.PodBackstopDue{ID: backstop.ID, Issue: backstop.Issue, Role: backstop.Role}
+		fact := intake.PodBackstopDue{ID: backstop.ID, Issue: backstop.Issue, Claim: backstop.Claim, Role: backstop.Role}
 		id := fmt.Sprintf("pod-backstop:%d", backstop.ID)
 		if _, err := intake.ApplyFact(ctx, w.pool, "wake", id, fact, w.handlers...); err != nil {
 			w.log.Warn("wake: could not fire a released pod's backstop", "issue", backstop.Issue, "role", backstop.Role, "error", err)
@@ -656,17 +657,15 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 		"issue", issue, "role", role, "detail", detail)
 }
 
-// armBackstops arms the backstops of a release that completed: backstop_minutes from now, for the
-// worker of each of the pod's steps that take work (workflow.OpenWorkers, which reads the running
-// steps with the issue) while that worker gets one
-// (getsBackstop, handed the issue with its running steps), and for the owner of an acceptance, the
-// issue's own architect, while the issue stands in accepting (armOwnerBackstop). Any other
+// armBackstops arms the backstops of a release that completed: backstop_minutes from now, for each
+// released claim that works an open stored run and gets a backstop (armBackstop, getsBackstop's
+// RunOfClaim and StepStands reads), and for the owner of an acceptance, the issue's own architect,
+// while the issue stands in accepting (armOwnerBackstop). Any other
 // architect gets none — nothing of its own is due, and a sub-architect woken for nothing would
 // hold a pod open for the backstop period — and
 // neither does a held step or an issue with no step that takes work. Each row records now as its
-// arm time, the
-// instant its due time is computed from: the backstop of an issue the daemon records as waiting on
-// another issue is measured from it (workflow.WaitSilenceBound, fireDueBackstops).
+// arm time, the instant its due time is computed from: the backstop of an issue the daemon records
+// as waiting on another issue is measured from it (workflow.WaitSilenceBound, fireDueBackstops).
 //
 // A worker that owes its phase nothing gets none either (dispatch://INFRA-2746 R1), but for the
 // two kinds of claim getsBackstop keeps, which it states. Such a worker is one whose completion of
@@ -708,8 +707,7 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	if issue.Phase == phase.Accepting {
 		return r.armOwnerBackstop(ctx, issue)
 	}
-	workers := workflow.OpenWorkers(issue)
-	if len(workers) == 0 {
+	if !slices.ContainsFunc(issue.Running, issue.TakesWork) {
 		return nil
 	}
 	released, err := r.trees.ReleasedClaimsIn(ctx, r.project, issue.Key)
@@ -717,9 +715,6 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 		return err
 	}
 	for _, c := range released {
-		if !slices.Contains(workers, c.Role) {
-			continue
-		}
 		if err := r.armBackstop(ctx, issue, c); err != nil {
 			return err
 		}
@@ -727,48 +722,36 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	return nil
 }
 
-// armBackstop arms the backstop of c, a released claim of the worker of one of issue's steps that
-// take work, where c works the role's step (store.OwnsBackstop: a second released claim of
-// the role, the role's own claim beside a numbered agent on its step, is no backstop's to arm, so
-// a take-over of it leaves the worker's), where it gets one (getsBackstop) and no wake is bringing
-// it back already (armBackstops says why each). It opens no transaction per released claim beyond
-// the one it reads the worker, the whole claim and the backstop verdict in.
+// armBackstop arms c's own backstop while c works an open step and owes work.
 func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervise.Claim) error {
 	// The released-claim read carries no pending delivery, served entry or update round, which
 	// the run and the entry the claim serves are read from (getsBackstop,
 	// supervise.Claim.ServingAt), so the claim is read whole in the transaction that reads its
-	// role's record and the worker of its role's step.
+	// step's record.
 	var facts pods.IdleClaim
-	var gets bool
-	var worker claim.Token
+	var verdict backstopVerdict
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if worker, err = roleWorkerTx(ctx, tx, r.records, r.project, issue.Key, c.Role); err != nil {
-			return err
-		}
-		if !store.OwnsBackstop(c.Token, worker) {
-			return nil
-		}
 		whole, err := store.ClaimTx(ctx, tx, c.Token)
 		if err != nil {
 			return err
 		}
-		facts, gets, err = getsBackstop(ctx, r.records, tx, issue, issue.Phase, whole)
+		facts, verdict, err = getsBackstop(ctx, r.records, tx, issue, whole)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read whether %s's %s gets a backstop before arming one: %w", issue.Key, c.Role, err)
 	}
-	if !store.OwnsBackstop(c.Token, worker) {
+	switch verdict {
+	case backstopNotStepsWorker:
 		return nil
-	}
-	if !gets {
+	case backstopNotOwed:
 		r.log.Info("wake: the release of an issue's pod arms no backstop for an open step's role, which owes that step nothing and holds no task of its run and phase, of its row's entry, of an earlier one or of no entry, that no turn has confirmed",
 			"issue", issue.Key, "role", c.Role, "claim", c.Token, "serving", facts.ServingGeneration, "generation", issue.Generation,
 			"completed", facts.RowCompleted, "merge_forward_held", facts.MergeForwardHeld,
 			"merged", facts.MergedInMerging, "entry", facts.ServingEntry, "row_entry", facts.RowEntry)
 		return nil
 	}
-	return r.armReleasedBackstop(ctx, issue.Key, c.Role, c.Token,
+	return r.armReleasedBackstop(ctx, issue.Key, c.Token, c.Role,
 		"wake: the release of an issue's pod arms no backstop: a wake is already bringing its open step's role back",
 		"wake: the release of an issue's pod arms the backstop of an open step's worker")
 }
@@ -792,16 +775,16 @@ func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error
 	if !slices.ContainsFunc(released, func(c supervise.Claim) bool { return c.Token == owner }) {
 		return nil
 	}
-	return r.armReleasedBackstop(ctx, issue.Key, claim.RoleArchitect, owner,
+	return r.armReleasedBackstop(ctx, issue.Key, owner, claim.RoleArchitect,
 		"wake: the release of an issue's pod arms no backstop: a wake is already bringing the owner of its acceptance back",
 		"wake: the release of an issue's pod arms the backstop of the owner of its acceptance")
 }
 
-// armReleasedBackstop arms the backstop of role on issue, due backstop_minutes after the outbox's
+// armReleasedBackstop arms the backstop of token on issue, due backstop_minutes after the outbox's
 // now, and logs armedLine; where a wake is already bringing that role back (an open resume, which
 // refuses a second wake), it arms none and logs resumedLine. It is the one arm of a released
 // claim's backstop, a phase worker's (armBackstops) and an owner's (armOwnerBackstop).
-func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role claim.Role, token claim.Token, resumedLine, armedLine string) error {
+func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, token claim.Token, role claim.Role, resumedLine, armedLine string) error {
 	if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue, token); err != nil || open {
 		if open {
 			r.log.Info(resumedLine, "issue", issue, "role", role)
@@ -811,15 +794,24 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 	armed := r.now().UTC()
 	due := armed.Add(r.backstop)
 	r.log.Info(armedLine, "issue", issue, "role", role, "due", due.Format(time.RFC3339))
-	return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue, Role: role, ArmedAt: armed, DueAt: due})
+	return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue, Claim: token, Role: role, ArmedAt: armed, DueAt: due})
 }
 
-// getsBackstop is whether c, a claim of the role that works the phase at the issue stands at (the
-// copy of its phase the workflow's one writer keeps, which every caller reads with the issue or
-// from the store), of its run generation, issue.Generation, with the running steps issue carries,
-// whose role works it at step,
-// gets a backstop when its pod is released or a pause stops it: it owes that phase its
-// completion, by the rule the owed answer and the idle release's reminder hold read
+// backstopVerdict is getsBackstop's answer: whether a released or pause-stopped claim of an open
+// phase's role gets a backstop, or which of the two rules refused it.
+type backstopVerdict uint8
+
+const (
+	// backstopArmed: the claim works the step and owes its phase or holds an unconfirmed task.
+	backstopArmed backstopVerdict = iota
+	// backstopNotStepsWorker: another claim works the role's step, so no step facts were read.
+	backstopNotStepsWorker
+	// backstopNotOwed: the claim works the step, owes it nothing and holds no unconfirmed task.
+	backstopNotOwed
+)
+
+// getsBackstop reads the claim's open stored run. A sibling claim of the same role cannot
+// borrow its task, entry or phase. A claim gets a backstop when it owes that run's completion
 // (record.PhaseOwed), or it is of one of the two kinds of claim that owe nothing and
 // still get one: a claim that holds a task of the issue's run and phase that no turn has
 // confirmed, of its row's entry, of an earlier one or of no entry, while it is behind its entry
@@ -850,17 +842,34 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 // delivery the store holds: the release, the cancel and the decline read the claim whole
 // (store.ClaimTx), and the stop hands it the claim it writes, with that delivery, in the same
 // transaction.
-func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, at phase.Phase, c supervise.Claim) (pods.IdleClaim, bool, error) {
+func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue,
+	c supervise.Claim) (pods.IdleClaim, backstopVerdict, error) {
 	generation := issue.Generation
-	facts := []pods.IdleClaim{{Role: c.Role}}
+	run, found, err := records.RunOfClaim(ctx, tx, issue.Key, generation, c.Token)
+	if err != nil || !found || run.Mark != record.RunOpen || run.Ref.Generation() != generation {
+		return pods.IdleClaim{}, backstopNotStepsWorker, err
+	}
+	at, known := run.Phase()
+	if !known {
+		return pods.IdleClaim{}, backstopNotStepsWorker, nil
+	}
+	stands, err := records.StepStands(ctx, tx, issue.Key, generation, c.Token, at)
+	if err != nil || !stands {
+		return pods.IdleClaim{}, backstopNotStepsWorker, err
+	}
+	facts := []pods.IdleClaim{{Token: c.Token, Role: run.Role,
+		WorkTask: run.Ref.Task().String(), WorkRole: run.Role, WorkPhase: at}}
 	facts[0].ReadServing(c, generation, at)
 	if err := record.FillIdleClaimsAt(ctx, records, tx, issue, at, facts); err != nil {
-		return pods.IdleClaim{}, false, err
+		return pods.IdleClaim{}, backstopNotOwed, err
 	}
 	f := facts[0]
 	owes := record.PhaseOwed(f.ServingGeneration, generation, f.ServingEntry, f.RowEntry, f.RowCompleted,
 		f.MergeForwardHeld, f.MergedInMerging)
-	return f, owes || holdsUndeliveredEntryTask(c, f, at, generation) || holdsUndeliveredNewsTask(c, at, generation), nil
+	if !f.WaitStanding && (owes || holdsUndeliveredEntryTask(c, f, at, generation) || holdsUndeliveredNewsTask(c, at, generation)) {
+		return f, backstopArmed, nil
+	}
+	return f, backstopNotOwed, nil
 }
 
 // holdsUndeliveredEntryTask is whether c is of the first of the two kinds of claim that owe their
@@ -950,30 +959,22 @@ func holdsUndeliveredNewsTask(c supervise.Claim, at phase.Phase, generation uint
 // getsBackstop is the package function of that name as the store asks it of a released role that
 // a cancel or a decline of a release stops for a pause (store.ReleaseCancelPause.GetsBackstop, set
 // by pausedCancel for outbox.cancelRelease and outbox.declineRelease), through the outbox's
-// records. The store hands it the phase and the run of the issue it read in tx and no running
-// step, so the running steps of c's issue standing at at are read here, in the same tx
-// (record.Store.RunningSteps, at at with no hold).
+// records. It reads the full issue and then the claim's canonical run in the same transaction.
 func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error) {
-	issue := record.Issue{Key: c.Issue, Generation: generation}
-	running, err := r.records.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: at})
-	if err != nil {
+	issue, err := r.records.Issue(ctx, tx, c.Issue)
+	if err != nil || issue == nil {
 		return false, err
 	}
-	issue.Running = running
-	_, gets, err := getsBackstop(ctx, r.records, tx, issue, at, c)
-	return gets, err
+	if issue.Generation != generation {
+		return false, nil
+	}
+	_, verdict, err := getsBackstop(ctx, r.records, tx, *issue, c)
+	return verdict == backstopArmed, err
 }
 
 // takeOverRelease is what every path that suspends, stops or closes a claim does to a pod that
-// was released: it drops the open backstop the path has taken over, so no later backstop acts on
-// a claim this path owns. A `suspend` row names the claim it takes over, and drops the role's one
-// backstop only where that claim works the role's step (store.OwnsBackstop, the one rule of
-// which backstop a cancel drops): a second claim of the role, or another role of the pod waiting on
-// a deploy with nothing but its own backstop, keeps it. An
-// issue's close and a tree's close name no claim (forgetIdleRelease), and drop every backstop of
-// the issue, since the issue's work is over. The claim's own suspension source is re-stamped by
-// the machine (supervise's suspendedAgain), which is what takes it out of every released-claim
-// read; this drops what is left behind in the record.
+// was released. It drops only the stopped claim's own backstop. Issue and tree closes name no
+// claim and drop every backstop because the issue's work is over.
 //
 // A runner with no tree store does nothing here. Every runner the daemon builds has one
 // (newOutbox), so this is the test that builds a runner by hand for a path of its own, as the
@@ -984,7 +985,7 @@ func (r *outbox) takeOverRelease(ctx context.Context, issue string, token claim.
 		return
 	}
 	if err := r.trees.CancelPodBackstopsOf(ctx, r.project, issue, token); err != nil {
-		r.log.Warn("wake: could not forget the wakes of a pod another path took over", "issue", issue, "token", token, "error", err)
+		r.log.Warn("wake: could not forget the wakes of a pod another path took over", "issue", issue, "claim", token, "error", err)
 	}
 }
 

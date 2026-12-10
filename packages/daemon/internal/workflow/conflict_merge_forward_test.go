@@ -246,8 +246,12 @@ func TestAMergeForwardMessageNamesTheClaimOfItsRolesStep(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			pr := record.PullRequest{Repo: "acme/widgets", Number: 42, HeadSHA: "head1", Base: "main",
 				MergeForward: &record.MergeForward{Head: "head1", Base: "main", Role: claim.RoleImplementer, Why: record.ConflictMergeNext}}
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.tellRole(ctx, tx, issue, &pr, claim.RoleImplementer, record.MergeForwardAsk, nil)
+			onTask(t, pool, engine, issue.Key, plan.DefaultTask, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				to, err := engine.mergeForwardAskedWorkerOf(ctx, tx, s, claim.RoleImplementer)
+				if err != nil {
+					return err
+				}
+				return engine.tellRole(ctx, tx, s, &pr, claim.RoleImplementer, to, record.MergeForwardAsk, nil)
 			})
 			rows := issueOutboxOf(t, pool, issue.Key, string(record.OutboxKindMergeForward))
 			if len(rows) != 1 {
@@ -616,9 +620,10 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 			reads := ready(t, pool, claim.RoleReviewer)
 			starts := superviseRowsOf(t, pool, root.Key, "start")
 			if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != tc.entry || !starts[0].RoundNamed ||
-				!strings.Contains(starts[0].Task, "implement version 1") || !strings.HasSuffix(starts[0].Task, reviewedPartOf("reviewed")+noEntryPart) {
-				t.Fatalf("the reviewer's ready queued the starts %+v, want one of the reviewer at entry %d naming step 1's report, implement version 1, and the round from its row",
-					starts, tc.entry)
+				!namesInOrder(starts[0].Task, "implement version 1", " Pull request: sjawhar/legion#42.", " Resume the existing phase work.") ||
+				!strings.HasSuffix(starts[0].Task, reviewedPartOf("reviewed")+noEntryPart) {
+				t.Fatalf("the reviewer's ready queued the starts %+v, want one of the reviewer at entry %d naming step 1's report, implement version 1,"+
+					" then its task's pull request sjawhar/legion#42 and the resume, and the round from its row", starts, tc.entry)
 			}
 			if reads != 1 {
 				t.Fatalf("the reviewer's ready read the phases rows %d times, want once", reads)
@@ -657,10 +662,14 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 			issue, pr := storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")
 			before := len(mergeForwardMessages(t, pool))
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				if err := engine.holdStartedWorker(ctx, tx, issue, record.StandsAt(issue), &pr, nil); err != nil {
+				s, err := engine.standingScope(ctx, tx, issue)
+				if err != nil {
 					return err
 				}
-				fence, fenced, err := engine.mergedForwardRefusalOf(ctx, tx, issue, claim.RolePlanner, phase.Planning, conflictHead, &pr)
+				if err := engine.holdStartedWorker(ctx, tx, s, &pr, nil); err != nil {
+					return err
+				}
+				fence, fenced, err := engine.mergedForwardRefusalOf(ctx, tx, s, claim.RolePlanner, phase.Planning, conflictHead, &pr)
 				if err != nil {
 					return err
 				}
@@ -670,18 +679,22 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 				}
 				// The failure notice names the hold decision every start makes (holdOf), which it is
 				// built from: the planner's step reached, and held only where its claim is another.
-				hold, err := engine.holdOf(ctx, tx, issue, record.StandsAt(issue), pr, nil)
+				hold, err := engine.holdOf(ctx, tx, s, pr, nil)
 				if err != nil {
 					return err
 				}
-				if want := (mergeHold{worker: claim.RolePlanner, own: tc.one}); hold != want {
+				want := mergeHold{worker: claim.RolePlanner, own: tc.one, claim: seededClaim(t, claim.RolePlanner)}
+				if tc.one {
+					want.claim = seededClaim(t, claim.RoleImplementer)
+				}
+				if hold != want {
 					t.Errorf("the hold decision is %+v, want %+v", hold, want)
 				}
-				s, err := engine.standingScope(ctx, tx, issue)
+				token, err := engine.mergeForwardAskedWorkerOf(ctx, tx, s, claim.RoleImplementer)
 				if err != nil {
 					return err
 				}
-				if clause, err := engine.owedAskClause(ctx, tx, s, claim.RoleImplementer); err != nil || clause == "" {
+				if clause, err := engine.owedAskClause(ctx, tx, s, claim.RoleImplementer, token); err != nil || clause == "" {
 					t.Errorf("the implementer's failure is told with %q (%v), want the merge it owes named", clause, err)
 				}
 				return nil
@@ -1059,7 +1072,13 @@ func TestAnAskOfTheImplementerThatHasNotLandedKeepsItsMergeIntoMerging(t *testin
 	left := func(t *testing.T, pool *pgxpool.Pool, role claim.Role, step record.MergeForwardStep) string {
 		t.Helper()
 		pr := recordedPR(t, pool, "LEGION-208")
-		return leftMergeForwardAt(storedIssue(t, pool, "LEGION-208"), false, &pr, readsAfter(0).cfg.Deployment, role, step, conflictHead)
+		engine := readsAfter(0)
+		var why string
+		onTask(t, pool, engine, "LEGION-208", plan.DefaultTask, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+			why = leftMergeForwardAt(s.issue, s.standsAt(), false, &pr, engine.cfg.Deployment, role, step, conflictHead)
+			return nil
+		})
+		return why
 	}
 
 	t.Run("an ask the release before made in merging", func(t *testing.T) {
@@ -2201,7 +2220,7 @@ func TestAConflictKeepsPhaseSendsACompletionToTheCurrentHeadWhenTheAskOfImplemen
 
 // A backward move gives the workspace to the earlier phase's worker. A queued message must not
 // wake the merger to write or merge there, but the same ask still reaches a hold from merging,
-// except a parent's hold for its children, which stands at its retro (record.StandsAt).
+// except a parent's hold for its children, whose task stands at its retro (TaskScope.standsAt).
 func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 	t.Parallel()
 	for _, target := range []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Retro} {
@@ -2209,29 +2228,47 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 			pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			pr := recordedPR(t, pool, "LEGION-208")
-			issue := storedIssue(t, pool, "LEGION-208")
-			if why := leftMergeForwardAt(issue, false, &pr, readsAfter(0).cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead); why != "" {
-				t.Fatalf("the merger's ask in merging is undelivered: %s", why)
-			}
-			issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Merging}
-			if why := leftMergeForwardAt(issue, false, &pr, readsAfter(0).cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead); why != "" {
-				t.Fatalf("the merger's ask in a hold from merging is undelivered: %s", why)
-			}
-			issue.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldForChildren}
-			if why := leftMergeForwardAt(issue, false, &pr, readsAfter(0).cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead); why == "" {
-				t.Fatal("the merger's ask while the issue is held from merging for its children is still delivered, want it undelivered")
-			}
+			engine := readsAfter(0)
+			onTask(t, pool, engine, "LEGION-208", plan.DefaultTask, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				if why := leftMergeForwardAt(s.issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead); why != "" {
+					t.Fatalf("the merger's ask in merging is undelivered: %s", why)
+				}
+				if err := engine.store.HoldTask(ctx, tx, s.taskID, ""); err != nil {
+					return err
+				}
+				held, err := engine.standingScope(ctx, tx, s.issue)
+				if err != nil {
+					return err
+				}
+				if why := leftMergeForwardAt(held.issue, held.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead); why != "" {
+					t.Fatalf("the merger's ask in a hold from merging is undelivered: %s", why)
+				}
+				if err := engine.store.HoldTask(ctx, tx, s.taskID, record.HoldForChildren); err != nil {
+					return err
+				}
+				held, err = engine.standingScope(ctx, tx, s.issue)
+				if err != nil {
+					return err
+				}
+				if why := leftMergeForwardAt(held.issue, held.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead); why == "" {
+					t.Fatal("the merger's ask while the issue is held from merging for its children is still delivered, want it undelivered")
+				}
+				return engine.store.ReleaseTask(ctx, tx, s.taskID)
+			})
 
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger,
 				To: target, Reason: "the phase's work needs another read before this head can merge"})
 			pr = recordedPR(t, pool, "LEGION-208")
-			issue = storedIssue(t, pool, "LEGION-208")
+			issue := storedIssue(t, pool, "LEGION-208")
 			if issue.Phase != target {
 				t.Fatalf("the backward move left the issue in %s, want %s", issue.Phase, target)
 			}
-			if why := leftMergeForwardAt(issue, false, &pr, readsAfter(0).cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead); why == "" {
-				t.Errorf("a queued merger ask still reaches %s after the backward move", target)
-			}
+			onTask(t, pool, engine, issue.Key, plan.DefaultTask, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				if why := leftMergeForwardAt(s.issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead); why == "" {
+					t.Errorf("a queued merger ask still reaches %s after the backward move", target)
+				}
+				return nil
+			})
 		})
 	}
 }
@@ -2247,10 +2284,13 @@ func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger,
 		To: phase.Retro, Reason: "retro needs to read the merged code"})
 	pr := recordedPR(t, pool, "LEGION-208")
-	issue := storedIssue(t, pool, "LEGION-208")
-	if why := leftMergeForwardAt(issue, false, &pr, readsAfter(0).cfg.Deployment, claim.RoleMerger, record.MergeForwardLanded, conflictHead); why == "" {
-		t.Fatal("the queued merger landing still reaches retro after the backward move")
-	}
+	engine := readsAfter(0)
+	onTask(t, pool, engine, "LEGION-208", plan.DefaultTask, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		if why := leftMergeForwardAt(s.issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardLanded, conflictHead); why == "" {
+			t.Fatal("the queued merger landing still reaches retro after the backward move")
+		}
+		return nil
+	})
 	if !mergedForwardHead(pr) {
 		t.Fatalf("the backward move lost the landing of the merge forward: %+v", pr.MergeForward)
 	}

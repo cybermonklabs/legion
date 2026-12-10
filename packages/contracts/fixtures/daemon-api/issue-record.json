@@ -202,5 +202,30 @@
       "mode": "random",
       "drawnAt": "2126-09-21T18:42:11Z"
     }
+  ],
+  "tasks": [
+    {
+      "id": "default",
+      "state": "running",
+      "needs": [],
+      "kind": "step",
+      "phase": "implementing",
+      "branch": "legion/LEGION-208",
+      "position": 2,
+      "role": "implementer",
+      "agent": "implementer",
+      "pullRequest": {
+        "repo": "acme/widgets",
+        "number": 1247,
+        "head": "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
+        "state": "open",
+        "mergeState": "blocked",
+        "reviewDecision": "changes_requested"
+      },
+      "counts": {
+        "pass": 3,
+        "rounds": 2
+      }
+    }
   ]
 }

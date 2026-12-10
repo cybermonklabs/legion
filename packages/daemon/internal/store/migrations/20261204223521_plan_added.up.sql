@@ -1,0 +1,30 @@
+-- 20261204223521_plan_added.up.sql — the tasks each version of an owner's plan added.
+--
+-- issue_plans.added is record.PlanVersion.Added: the ids of the tasks a version added over the
+-- version in force when the workflow took it, in the plan's order, every task of a generation's
+-- first version (workflow's addedTasks). record's PutPlan writes it with the version, and
+-- CarryPlan copies it with each version it carries. register_plan answers it (`plan.added`), and
+-- reads it from this column once the fact of a give is taken (record.Store.PlanAdded), for a give
+-- of the version in force as for its first: by then the version in force is the version itself or
+-- a later one, over which the version adds none, so only what its first take recorded answers it
+-- again. Every version the upgrade finds reads none: the release before recorded nothing of what
+-- a version added. It changes no outbox kind.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only — so the way
+-- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
+-- with every daemon of the database stopped and before the earlier image is pinned. The earlier
+-- daemon names the column in no statement, so the way back drops it and deletes this migration's
+-- row, so that the roll-forward runs this file again. What it costs is what each version taken
+-- added: a registration given again after the roll-forward answers none. Each statement runs again
+-- with no error.
+-- Follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
+-- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, before older main
+-- releases including 20261208143936_step_commits. Run each way back only where recorded and
+-- absent from the destination release. This block follows 20261205170634_claim_role_entries and
+-- precedes 20261204140411_claim_start_plan_task.
+--
+-- begin;
+-- alter table issue_plans drop column if exists added;
+-- delete from schema_version where version = 20261204223521;
+-- commit;
+alter table issue_plans add column added text[] not null default '{}';

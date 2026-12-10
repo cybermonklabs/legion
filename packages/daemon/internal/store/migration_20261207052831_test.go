@@ -133,6 +133,46 @@ var stepRunsBefore = []string{
 		1, '', '', false, 0, 'open', '', '[]', '', 'MERGEABLE', 'clean', 'main')`,
 }
 
+// stepRunsWaiting is a released parent the release before left waiting, written in plain SQL in
+// that release's columns (no writer of this release made it): LEGION-212, with no plan rows, in
+// awaiting_children on its open Dispatch child LEGION-213, holding the start of testing with the
+// wait's task text, reason, moment and children, its implementer's run ended.
+var stepRunsWaiting = []string{
+	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, children_wait_start,
+		children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at) values
+		('LEGION-212', 'LEGION-212', 'LEGION', 'waiting', 'awaiting_children', 1, 'in_progress', 'L', 1, 'testing',
+		'Test the widget.', 'a child is open', '2026-12-01T02:00:00Z', '{LEGION-213}', '2026-12-01T02:00:00Z')`,
+	`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record) values
+		('LEGION-212', 'default', 'step', 2, 1, 'legion-legion-legion-212-implementer', '2026-12-01T01:00:00Z', 'ended',
+		'{"task": "default", "kind": "step", "step": 2, "agent": "legion-legion-legion-212-implementer", "generation": 1}')`,
+}
+
+// stepRunsWaitingKept is the wait of LEGION-212 (stepRunsWaiting) as the issue row holds it: the
+// phase, the start, the task text, the reason, whether the moments are the release before's, the
+// children and the phase a hold is from.
+const stepRunsWaitingKept = `select concat_ws(' ', phase, children_wait_start, quote_literal(children_wait_task), quote_literal(children_wait_reason),
+	(children_wait_since = '2026-12-01T02:00:00Z')::text, array_to_string(children_wait_children, ','),
+	(children_waited_at = '2026-12-01T02:00:00Z')::text, coalesce(held_from, '-')) from issues where key = 'LEGION-212'`
+
+// assertStepRunsWaitingKept fails unless LEGION-212's wait, task and runs (stepRunsWaiting) are,
+// after the step runs, the wait as the release before wrote it, the task default running at the
+// start the wait holds, testing, step 3 of today's line, and no run but the implementer's it ended:
+// the conversion starts no work. when names the moment, which a failure says.
+func assertStepRunsWaitingKept(t *testing.T, store *Store, when string) {
+	t.Helper()
+	if got, want := rowsAsText(t, store, stepRunsWaitingKept), []string{"awaiting_children testing 'Test the widget.' 'a child is open' true LEGION-213 true -"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("LEGION-212's wait %s = %q, want it as the release before wrote it: %q", when, got, want)
+	}
+	if got, want := rowsAsText(t, store, `select concat_ws(' ', task, state, running_kind, position) from plan_tasks where issue = 'LEGION-212'`),
+		[]string{"default running step 3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("LEGION-212's task %s = %q, want %q: the task default at the start its wait holds", when, got, want)
+	}
+	if got, want := rowsAsText(t, store, `select concat_ws(' ', task, kind, place, starts, run) from step_starts where issue = 'LEGION-212' order by place`),
+		[]string{"default step 2 1 ended"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("LEGION-212's runs %s = %q, want %q: no work started for the held start", when, got, want)
+	}
+}
+
 // stepRunsMigrated is a store of the release before 20261207052831 holding the running issues of
 // stepRunsBefore, and then the rows seeds writes, every migration before this one applied by hand
 // (migrateThrough), and then this one, as the deploy of the release runs it (migrateStepRuns).
@@ -288,6 +328,10 @@ func TestTheStepRunMigrationBackfillsEachRunningStep(t *testing.T) {
 		[]string{"step:2:a"}) {
 		t.Fatalf("claim_agent_from_steps of LEGION-201's implementer = %q, want the agent of the place its latest run named", got)
 	}
+
+	// A released parent waiting on its open child keeps its wait through the step runs, in a store
+	// of its own so the rows above stay the fixture's (stepRunsWaiting).
+	assertStepRunsWaitingKept(t, stepRunsMigrated(t, stepRunsWaiting...), "after the migration")
 }
 
 // stepRunsPullRequestsBefore is a store holding two issues of two repositories, each of which
@@ -703,6 +747,22 @@ func TestTheStepRunMigrationWayBackRestoresTheReleaseBefore(t *testing.T) {
 		where task = 'default' order by issue`), []string{"LEGION-205 false", "LEGION-206 false", "LEGION-237 true"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the reset provenance after the roll forward = %q, want retained plans native and the new conversion legacy: %q", got, want)
 	}
+
+	// A released parent waiting on its open child keeps its wait through the way back, run twice,
+	// and the roll forward, in a store of its own (stepRunsWaiting).
+	waiting := stepRunsMigrated(t, stepRunsWaiting...)
+	execAll(t, waiting, wayBackOf(t, stepRunsVersion, stepRunsRelease))
+	execAll(t, waiting, wayBackOf(t, stepRunsVersion, stepRunsRelease))
+	if got, want := rowsAsText(t, waiting, stepRunsWaitingKept), []string{"awaiting_children testing 'Test the widget.' 'a child is open' true LEGION-213 true -"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("LEGION-212's wait after the way back = %q, want it as the release before wrote it: %q", got, want)
+	}
+	if got := rowsAsText(t, waiting, `select concat_ws(' ', task, state) from plan_tasks where issue = 'LEGION-212'`); !reflect.DeepEqual(got, []string{"default running"}) {
+		t.Fatalf("LEGION-212's plan after the way back = %q, want the plan of one task the migration wrote, which the release before reads", got)
+	}
+	if applied, err := migrateStepRuns(t, waiting); err != nil || applied != 1 {
+		t.Fatalf("the roll forward over the waiting parent = %d migrations, %v; want this one again", applied, err)
+	}
+	assertStepRunsWaitingKept(t, waiting, "after the roll forward")
 }
 
 // Before the way back of 20261207052831 folds step_starts back to one row for each place, it copies

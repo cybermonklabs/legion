@@ -60,7 +60,7 @@ func taskRowsIssue(t *testing.T, pool *pgxpool.Pool, a, b taskRow) {
 			return err
 		}
 		for _, task := range []string{"c", "b", "a"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, "LEGION-209", 1, task); err != nil {
+			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, "LEGION-209", 1, task)); err != nil {
 				return err
 			}
 		}

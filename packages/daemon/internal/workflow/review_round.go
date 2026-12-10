@@ -80,3 +80,9 @@ func roundEntry(run record.Run) int64 {
 	}
 	return run.Entry.Entry
 }
+
+// taskReviewer reads this task's phase and reviewer report row. A review on another task does not
+// change the round or range this task receives.
+func taskReviewer(s TaskScope, rows []record.PhaseRow) (phase.Phase, record.PhaseRow) {
+	return s.at(), phaseRowIn(rows, s.issue, s.walk, claim.RoleReviewer)
+}

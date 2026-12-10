@@ -1072,7 +1072,7 @@ func testPostPauseReviewerRound(t *testing.T, conflict bool) {
 			if err := rig.records.PutPullRequest(ctx, tx, pr); err != nil {
 				return err
 			}
-			return rig.records.PutConflictNotice(ctx, tx, podUpdateIssue, pr.Number, record.ConflictNoticeState{
+			return rig.records.PutConflictNotice(ctx, tx, podUpdateIssue, pr.Repo, pr.Number, record.ConflictNoticeState{
 				Generation: issue.Generation, Head: head, Phase: phase.Reviewing, Owner: token,
 			})
 		}

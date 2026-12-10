@@ -10,6 +10,32 @@ is wrong and, usually, what to do. This page collects the ones an operator or a 
 by where they show up. The commands assume `legion.yaml` and the operator token are in the current
 directory; `<KEY>` is an issue key such as `WIDGETS-12`.
 
+## A task waits while another task runs
+
+Independent tasks can run at the same time in separate working copies of one issue.
+A task with dependencies waits for their own final-step passes and for its join.
+A task also waits if its logical agent or claim is already working another step.
+`legion state --json` shows each task's position, wait and worker.
+
+An input's own pass does not attest its merge.
+A dependent tester or reviewer must attest the current input commit.
+If a joined test fails, only the inputs named by that failure return.
+The dependent task rejoins their fixes before its tester continues.
+
+## A worker has declared a wait
+
+State and issue records list each wait's id, task, attempt, claim, text and wake time.
+`legion state --json` includes those facts under the issue's `waits`.
+An ordinary reminder, silence repair or backstop wake does not interrupt a standing wait.
+The same session retains its wait across a daemon restart, pod release and pod update.
+New work, actual session news, the wake time, a fresh session or the run's end ends it.
+
+A declaration replaces the previous declaration on that run.
+An old news report or timer cannot cancel the replacement.
+The plugin retains failed news reports for its next turn or relaunch.
+While a news report is pending, ordinary reminders are active again.
+WAITING-line waits and the worker's own background-work quiet handling still operate.
+
 ## The daemon will not start
 
 **Run the configuration check first.** It makes every refusal the boot would make from the file,
@@ -1562,11 +1588,15 @@ These tasks adopt nothing:
 
 Notices, hooks, merge-forward messages and phase reminders reach the agent through Envoy or through its plugin, not as a task, so they adopt nothing either.
 
-**A phase task waits for other claims that hold adoption, for background work, and for its own agent's turn.**
-The daemon does not send a phase task while another non-architect claim of the same issue is in a turn.
-A prompt on its way to any other claim of that issue also holds adoption.
+**A phase task waits for other claims that hold adoption in its working copy, for background work there, and for its own agent's turn.**
+A phase task adopts the working copy of its task: the issue's own for the first task of a plan, and for each other task the copy of the task's branch, `legion/<KEY>.<slug>`.
+The daemon does not send a phase task while another non-architect claim of the same issue is in a turn in that working copy.
+A prompt on its way to any other claim of that issue there also holds adoption.
 An architect's live turn alone does not hold another claim's adoption, so the architect can stay active while a phase worker runs.
 An architect's send in flight and any background work that the architect reports still hold adoption.
+A claim's agent works in the copy of the last phase task whose prompt it took, and its turns and jobs stay there after that task ends.
+Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns and background work hold every working copy of the issue.
+So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
 
 When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
 The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.
@@ -1576,7 +1606,7 @@ The daemon queues no further turn-hold notice for that delivery while the task r
 The notice does not release the hold.
 After the holding turn or send ends, the daemon adopts and sends the task at its next decision, unless another hold remains.
 
-The daemon holds adoption while a live claim of the issue, including the waiting claim, reports background work running.
+The daemon holds adoption while a live claim of the issue that may work in that copy reports background work running, and while the waiting claim itself reports it, in any copy.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
 After a turn ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.
@@ -1614,12 +1644,12 @@ A search that finds no line for a time before the first line does not show that 
   The release that carries cybermonklabs/legion#3971 is the first to write this line.
 
 - `supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share` is a phase task that waits.
-  `inTurn` names the claim whose turn or send holds it.
+  `inTurn` names the claim whose turn or send holds it, and `branch` the branch of the working copy the task waits to adopt.
   `supervise: a claim's turn or send still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records a turn or send hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.
 
 - `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share` records the start of a background hold for a delivery and holder.
-  `background` names the holding claim, and `kinds` names the work the session reported, if any.
+  `background` names the holding claim, `branch` the branch of the working copy the task waits to adopt, and `kinds` the work the session reported, if any.
   `reason` distinguishes reported running work from a missing report near turn end.
   `supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records the hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.

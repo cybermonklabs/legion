@@ -30,7 +30,6 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "@legion/pi-shared/daemon-client";
-import type { HandoffReporter } from "@legion/pi-shared/handoff-record";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -38,6 +37,7 @@ import {
   legionToolDescription,
   mintClaimGrant,
   PHASE_OP_SENTENCES,
+  type PhaseOpRuntime,
   phaseOpParameters,
   pluginBuildOf,
   readBuild,
@@ -117,6 +117,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "read_release_records",
     "handoff_complete",
     "ready_for_update",
+    "declare_wait",
     "read_build",
   ],
   "phase-worker": [
@@ -125,6 +126,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "read_release_records",
     "handoff_complete",
     "ready_for_update",
+    "declare_wait",
     "read_build",
     "report_defect",
   ],
@@ -651,11 +653,13 @@ function toolSchema(pi: PiApi): unknown {
     summary: phaseOp.summary,
     verdict: phaseOp.verdict,
     wake_at: phaseOp.wake_at,
+    waiting_on: phaseOp.waiting_on,
     check_opened_at: phaseOp.check_opened_at,
     look_id: phaseOp.look_id,
     plan_rating: phaseOp.plan_rating,
     plan_reason: phaseOp.plan_reason,
     return_to: phaseOp.return_to,
+    failed_tasks: phaseOp.failed_tasks,
     round: phaseOp.round,
     defect: phaseOp.defect,
     head: phaseOp.head,
@@ -906,10 +910,12 @@ const OPEN_BLOCKS_UNDER_A_BASIS = {
 /** The daemon's role-local workflow surface: no operation can schedule a worker. Every operation
  * that writes mints its own grant in-process and posts it with the request; nothing is written
  * to the pane. The phase ops run on the executor every harness shares (`executePhaseOp`):
- * `handoff_complete` is refused here only for the root architect's session, and finds what it
- * reports in the pane first (`handoffReport`); the daemon refuses an architect's completion
- * (ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first), so it is a phase worker's
- * operation. The operations of `OPERATIONS.controller` belong to the controller. */
+ * `handoff_complete` is refused here only for the root architect's session that carries no plan
+ * rating, and finds what it reports in the pane first (`handoffReport`); the daemon takes an
+ * architect's completion only at the retro it does as the owner of a task that merges with no
+ * implementation step, and refuses every other (ACCEPTANCE_IS_SIGN_OFF where nothing else refuses
+ * it first), so it is a phase worker's operation. The operations of `OPERATIONS.controller`
+ * belong to the controller. */
 export function createLegionTool(deps: {
   readonly pi: PiApi;
   readonly daemon: () => LegionDaemonClient;
@@ -920,24 +926,13 @@ export function createLegionTool(deps: {
   /** Told of each `ready_for_update` that succeeded: the session has answered the daemon's
    * update message on its pod, and the turn it answered in is to be continued by no reminder. */
   readonly onUpdateAnswered: (context: SessionContext) => void;
-  /** What a completion by `role` reports beside its summary, read from the daemon's record of the
-   * issue for the claim (`findHandoffReport`): for a file-backed phase the record names for the
-   * claim's completion (`completionPhase`), the newest Dispatch handoff record of that phase and
-   * the head its body names under `head`, which for the implementer's round, while the issue
-   * stands in implementing, must be the commit its workspace stands on, pushed to
-   * `legion/<issue>@origin` (or the merged head of a branch GitHub deleted, `HandoffReporter`);
-   * otherwise, and for a left phase with no record or an implementer's left record naming no
-   * head, the commit the workspace stands on, alone. A rated completion with no verdict whose
-   * record says the claim serves a retro of no phase (`completionRetroReport`) asks it nothing.
-   * Throws naming the remedy when the record names no `completionPhase` (a daemon before that
-   * key, or a claim it selects no phase for), the issue's phase the claim's run stands in has no
-   * record, Dispatch does not answer, or, in implementing, the implementer's record names no
-   * head, the commit its workspace stands on is not pushed (save at that merged head), or its
-   * record's head is not that commit. */
-  readonly handoffReport: HandoffReporter;
-  /** The head of `legion/<issue>@origin` an update signal reports, read with the pane's jj
-   * (`findPushedBranchHead`), and `""` when the branch is not on the remote. */
-  readonly branchHead: () => Promise<string>;
+  readonly onWaitDeclared?: (context: SessionContext, id: string) => void;
+  readonly env?: PhaseOpRuntime["env"];
+  /** The daemon supplies the completion phase (`completionPhase`), and a record that names none is
+   * refused; the delivered task supplies its working copy. A rated completion with no verdict whose
+   * record says the claim serves a retro of no phase (`completionRetroReport`) asks it nothing. */
+  readonly handoffReport: PhaseOpRuntime["handoffReport"];
+  readonly branchHead: PhaseOpRuntime["branchHead"];
   /** Resolves to the pane's Dispatch, the one its `dispatch` commands reach, or to undefined where
    * the pane has none configured. register_gate looks a document reference up there
    * (`resolveIssueDocumentId`, as a `dispatch` command's `--artifact` is) and, for a registration
@@ -997,33 +992,34 @@ export function createLegionTool(deps: {
         "legion label and is not accepted, and the version is that document's latest, approved by a person or asked of one in an " +
         "open request, and refuses any other with a code that names what Dispatch shows; the tool refuses one while your " +
         "document holds an open ask block, as dispatch request-approval does. " +
-        "retry_or_escalate decides an issue the daemon holds after its worker failed (issue, decision): retry puts the issue " +
-        "back in the phase it was held from and starts that phase's worker again, escalate leaves it held for the controller, " +
-        "and an optional reason says why you decided as you did: a retry writes it into the restarted worker's task and the " +
-        "daemon's own log line for the release, and an escalation sends it to the controller with the hold. " +
+        "retry_or_escalate decides a task the daemon holds after its worker failed (issue, decision, and task where two or more " +
+        "tasks of the issue are held, TASK_REQUIRED where it names none): retry puts the task back in the phase it was held from " +
+        "and starts that phase's worker again, escalate leaves it held for the controller, and an optional reason says why you " +
+        "decided as you did: a retry writes it into the restarted worker's task and the daemon's own log line for the release, " +
+        "and an escalation sends it to the controller with the hold. The issue is held with the task only where no other task " +
+        "of it runs. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
-        "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
-        "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, with `implementer` " +
-        "in it and before each `tester`, `reviewer` or `acceptance:owner` step; a step may carry a key after its role, as in " +
-        "`planner:a implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes: " +
-        "acceptance carries `owner` and no other, any other role any key but `owner` or none, " +
-        "and a `tester` or `reviewer` step that reads the work of a task gets a key that no step of the type implementation in that task " +
-        "holds, since an agent passes no work that it wrote: that rule is yours to keep, and Legion does not check it. This release stores " +
-        "each key and the name of its agent, a key keeping the name " +
-        "it held and any other agent taking the name of its first step's role, but still runs each step in the agent of its role. A " +
-        "task that names none runs the project's default steps. Legion runs the merge and the retro itself: the pass of the task's last " +
-        "step starts the merger and the retro together, and the retro moves no work back, holds neither the merge nor the close and, " +
-        "where the task has no acceptance:owner step, reports a requirement it finds unmet as a defect; a run that started before this " +
-        "release keeps the retro before the merge. Give it before the issue's " +
+        "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
+        "Its `steps` names the roles in execution order. A task with no needs includes an implementation step; a task that " +
+        "tests or reviews other tasks may omit it. Such a task reads the pull request Legion opens from the joined work. " +
+        "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
+        "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`; other roles " +
+        "may use another key or no key. A key names one agent, including across roles. Do not assign an implementation " +
+        "agent to pass its own work. A retained key keeps its stored agent name; other agents take free role or numbered " +
+        "names. Each step runs on its named claim. Unkeyed steps have agents of their own. " +
+        "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
+        "passes its own steps, from their joined work; that pass is not an attestation permitting merge. Independent tasks " +
+        "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
+        "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
+        "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
-        "plan Legion took, each task with its steps. A task that runs carries `running`, a list of one entry: the act it stands at " +
+        "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, which also refuses a version that removes a running task " +
-        "or changes more of it than its text: stop it with stop_task first; a version that needs a name that another agent or key " +
-        "of the plan holds, a key's from an earlier version among them; and a plan of an issue " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, or a change to a running task " +
+        "beyond its text: stop that task first; and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +
         "version of the plan written as Markdown (PLAN_VERSION_STORED_FILE), a version below the plan in force " +
@@ -1037,10 +1033,12 @@ export function createLegionTool(deps: {
         "An issue whose experiment's group runs the project's default steps takes only a version that changes just the text of its " +
         "running task default. Legion refuses every other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and " +
         "the same plan given again gets the same answer. " +
-        "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the issue is " +
-        "held, `holdReason` task-stopped, until a later version of the plan, given with register_plan, changes or replaces that task, " +
-        "or, on a root, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
-        "gate and its line, as any task does before its first step); retry_or_escalate does not start it again (TASK_STOPPED). On an " +
+        "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the task is " +
+        "held until a later version of the plan, given with register_plan, changes or replaces it, " +
+        "or, on a root held for the stop, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
+        "gate and its line, as any task does before its first step); retry_or_escalate does not start it again (TASK_STOPPED). The tasks " +
+        "that need it wait for it, and each other task goes on: the issue is held, `holdReason` task-stopped, only where no other task " +
+        "of it runs. On an " +
         "issue whose first step has not run, the stop first settles the plan that step would walk, the newest plan you gave or the " +
         "project's default steps (task default), and then stops its task. The daemon refuses a task the plan does not hold " +
         "(TASK_NOT_FOUND, naming the plan's tasks), one that is done (TASK_DONE), a stop in a tree that lingers after it left the " +
@@ -1050,8 +1048,10 @@ export function createLegionTool(deps: {
         "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +
         "refuses, changing nothing, a stop of an issue outside your tree or one that left it (ISSUE_OUTSIDE_TREE), and a stop of a run " +
         "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
-        "sign_off is the architect's acceptance of an issue in accepting, moving its task to its next step, or, where the " +
-        "acceptance is the task's last step, to merging, starting the merger and the retro together. The daemon refuses, changing nothing, a " +
+        "sign_off (issue, task) is the architect's acceptance of a task of an issue in accepting, moving the task to its next step; where the " +
+        "acceptance is the task's last step, it moves the task that no task needs to merging, starting the merger and the retro together, " +
+        "and any other task is done. task names the task where two or more tasks of the issue stand in accepting " +
+        "(TASK_REQUIRED where it names none, TASK_NOT_AT_PHASE for a task that does not stand there). The daemon refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING) and one on an issue in awaiting_children " +
@@ -1335,7 +1335,16 @@ export function createLegionTool(deps: {
         }
         if (active.kind !== "controller" && isPhaseOp(operation)) {
           const answer = await executePhaseOp(
-            { daemon: daemon(), claim: active, build: BUILD, handoffReport, branchHead, restart },
+            {
+              daemon: daemon(),
+              claim: active,
+              build: BUILD,
+              handoffReport,
+              branchHead,
+              restart,
+              onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
+              ...(deps.env === undefined ? {} : { env: deps.env }),
+            },
             parameters
           );
           // `ready_for_update` answers the pod's update message, and the worker then waits for its

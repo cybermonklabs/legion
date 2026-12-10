@@ -33,7 +33,7 @@ func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testi
 	engine.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository, _ claim.Role) string { return root + repo.String() + "/" + key }
 	composed := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", Title: "root", Phase: phase.Reviewing}
 	left, moved := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("zeta/tools")
-	at, err := standingText(composed, engine.cfg.WorkspaceDir, todaysWalk(), nil, "")
+	at, err := standingText(composed, engine.cfg.WorkspaceDir, todaysWalk(), nil, planTold{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testi
 		// earlier is whether an earlier release composed the task, which a send may leave as kept.
 		earlier bool
 	}{
-		{name: "a start", kept: task(composed, at, record.PhaseRow{}, nil, "")},
+		{name: "a start", kept: task(composed, at, record.PhaseRow{}, "")},
 		{name: "a resume", kept: resumeText(composed, at)},
 		{name: "a task an earlier release composed", kept: earlierOpening + old + " Resume the existing phase work.",
 			at: len(earlierOpening), earlier: true},

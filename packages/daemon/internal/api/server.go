@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -273,6 +274,13 @@ type Options struct {
 	// before the route answers the agent, so it returns at once, and this package reads no GitHub
 	// for it.
 	HandoffCompleted func(issue, task string)
+	// WorkingCopyArg is the working copy, quoted for the shell, that the jj commands of a
+	// completion's HANDOFF_NO_PULL_REQUEST remedy name after -R for the implementer of issue's task
+	// on branch (workflow.Engine.WorkingCopyArg): the directory the working copy line of that task's
+	// text names for a task on a branch of its own, and "$LEGION_WORKSPACE", the issue's working
+	// copy, for the issue's own branch. Nil, a server built with no workflow, names
+	// "$LEGION_WORKSPACE" for every branch.
+	WorkingCopyArg func(issue record.Issue, branch string) string
 	// PromptAgents is the sorted names of every task agent the role prompts dispatch
 	// (prompts.RoleReferences), which the registration answers so a session's capability report
 	// measures the agents its role is told to run (LEGION-663). Nil or empty answers an empty list.
@@ -459,6 +467,9 @@ type server struct {
 	claimReady  func(c supervise.Claim)
 	// handoffCompleted is Options.HandoffCompleted.
 	handoffCompleted func(issue, task string)
+	// workingCopyArg is Options.WorkingCopyArg, never nil here: NewServer names
+	// "$LEGION_WORKSPACE" for every branch where the caller hands none.
+	workingCopyArg func(issue record.Issue, branch string) string
 	// promptAgents and capabilityReported are Options.PromptAgents and Options.CapabilityReported,
 	// releaseRecordStore Options.ReleaseRecords and claimActivity Options.ClaimActivity.
 	promptAgents       []string
@@ -520,9 +531,14 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if opts.Deployment.Roles == nil {
 		opts.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
 	}
+	roles := pods.ClaimRolesOf(opts.Deployment)
 	served := opts.Served
 	if served == nil {
 		served = func(ghrepo.Repository) bool { return false }
+	}
+	workingCopyArg := opts.WorkingCopyArg
+	if workingCopyArg == nil {
+		workingCopyArg = func(record.Issue, string) string { return `"$LEGION_WORKSPACE"` }
 	}
 	s := &server{
 		state:               opts.State,
@@ -566,6 +582,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		dispatch:            opts.Dispatch,
 		claimReady:          opts.ClaimReady,
 		handoffCompleted:    opts.HandoffCompleted,
+		workingCopyArg:      workingCopyArg,
 		promptAgents:        opts.PromptAgents,
 		capabilityReported:  opts.CapabilityReported,
 		roleHoldersChanged:  opts.RoleHoldersChanged,
@@ -609,9 +626,11 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if s.stopping == nil {
 		s.stopping = context.Background()
 	}
+	s.stopping = pods.WithClaimRoles(s.stopping, roles)
 	if s.drained == nil {
 		s.drained = context.Background()
 	}
+	s.drained = pods.WithClaimRoles(s.drained, roles)
 	if s.decisions == nil {
 		s.decisions = NewRouteDecisions()
 	}
@@ -620,9 +639,19 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	for _, route := range s.routes() {
 		mux.HandleFunc(route.pattern, route.handler)
 	}
+	handler := trackTransactions(noteRequesters(mux))
+	// Served requests derive from base, so the handler finds the catalogue already there and keeps
+	// the request as it is; a caller of Handler.ServeHTTP with a context of its own still gets it.
+	base := pods.WithClaimRoles(context.Background(), roles)
 	return &http.Server{
-		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
-		Handler:           statingContract{handler: trackTransactions(noteRequesters(mux))},
+		Addr:        net.JoinHostPort(bind, strconv.Itoa(port)),
+		BaseContext: func(net.Listener) context.Context { return base },
+		Handler: statingContract{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if ctx := pods.WithClaimRoles(r.Context(), roles); ctx != r.Context() {
+				r = r.WithContext(ctx)
+			}
+			handler.ServeHTTP(w, r)
+		})},
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 }
@@ -672,6 +701,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/turn-outcome", s.turnOutcome},
 		{"POST /legion/v1/claims/activity", s.activity},
 		{"POST /legion/v1/claims/owed", s.claimOwed},
+		{"POST /legion/v1/claims/wait", s.wait},
+		{"POST /legion/v1/claims/wait-news", s.waitNews},
 		{"POST /legion/v1/claims/release-records", s.releaseRecords},
 		{"POST /legion/v1/grants", s.grant},
 		{"POST /legion/v1/controller/secret", s.controllerSecret},

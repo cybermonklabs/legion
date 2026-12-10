@@ -279,6 +279,11 @@ func recordedContractAtOrBelow(n int) int {
 // that entry's number (entryNumber(claimStartContract)). It follows strip, and placedByPod places
 // the caller of an answer that carries the key by its pod.
 //
+// The owed answer's row takes off `wait`, the one key the step-run waits entry
+// (contract_20261209015059_step-run-waits.go) added to the owed answer, below that entry's number
+// (entryNumber(stepRunWaitsContract)). It follows strip, and placedByPod places the caller of the
+// owed answer by its pod.
+//
 // On the other side, a caller below fixAttemptsContract is served the two keys that contract
 // removed, each as a stand-in, the one row of the numbered entries' stand-ins (standIns). A
 // settings key no reader types is owed neither a stand-in nor a band, whatever a contract did to
@@ -293,6 +298,15 @@ func recordedContractAtOrBelow(n int) int {
 func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 	var took tookOff
 	switch id {
+	case AnswerOwed:
+		owed, ok := body.(OwedResponse)
+		if !ok {
+			panic(fmt.Sprintf("api: the %s answer was written a %T", id, body))
+		}
+		if strip < entryNumber(stepRunWaitsContract) {
+			owed.Wait = nil
+		}
+		return owed, took
 	case AnswerState:
 		state, isState := body.(State)
 		if !isState {
@@ -338,15 +352,20 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
 	case AnswerPlanRegister:
-		// The running-step entry's row. Every numbered contract reads this answer whole, so it
-		// stands among the numbered entries' identity answers (frozenIdentityAnswers), and this
-		// case, which shapeAnswer reads first, takes `running` off a caller below the entry.
+		// The rows of the running-step and several-tasks entries. Every numbered contract reads
+		// this answer whole, so it stands among the numbered entries' identity answers
+		// (frozenIdentityAnswers), and this case, which shapeAnswer reads first, takes `needs` and
+		// `added` off a caller below the several-tasks entry, and `running` off a caller below the
+		// running-step entry.
 		taken, isTaken := body.(PlanRegisterResponse)
 		if !isTaken {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
+		if strip < entryNumber(severalTasksContract) {
+			taken = withoutNeedsOrAdded(taken)
+		}
 		if strip < entryNumber(runningStepContract) {
-			return withoutRunningSteps(taken), took
+			taken = withoutRunningSteps(taken)
 		}
 		return taken, took
 	case AnswerRegister:
@@ -2531,6 +2550,27 @@ func withoutRunningSteps(taken PlanRegisterResponse) PlanRegisterResponse {
 	return taken
 }
 
+// withoutNeedsOrAdded is taken with no `added` on the plan and no `needs` on any task, the two keys
+// severalTasksContract added to register_plan's answer. The reader of OwnerPlanContract parses the
+// plan and each task as zod objects, which drop a key they do not name, so it would read the body
+// either way; the band serves each contract below the entry the body its record describes. The
+// tasks are copied before one is written, so the body the route built keeps its own, and the list
+// stays non-nil, as register_plan writes it (RegisteredPlan); an answer whose tasks carry no
+// `needs` is not copied.
+func withoutNeedsOrAdded(taken PlanRegisterResponse) PlanRegisterResponse {
+	taken.Plan.Added = nil
+	if !slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return task.Needs != nil }) {
+		return taken
+	}
+	tasks := make([]RegisteredTask, len(taken.Plan.Tasks))
+	for i, task := range taken.Plan.Tasks {
+		task.Needs = nil
+		tasks[i] = task
+	}
+	taken.Plan.Tasks = tasks
+	return taken
+}
+
 // withoutClaimRoundReport is the issue with no claim view carrying `updateState` or `wake`, the
 // two keys shapedAnswersContract added to the claim views.
 func withoutClaimRoundReport(issue Issue) (Issue, bool) {
@@ -2710,7 +2750,7 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // claims (writeAnswerFrom).
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
-	case AnswerReleaseRecords:
+	case AnswerReleaseRecords, AnswerOwed:
 		return true
 	case AnswerRefusal:
 		switch body.(type) {

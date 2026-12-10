@@ -1407,6 +1407,9 @@ func servedShape(want map[string]any, contract int) {
 	}
 	for _, issue := range want["issues"].(map[string]any) {
 		issue := issue.(map[string]any)
+		if contract < entryNumber(tasksContract) {
+			delete(issue, "tasks")
+		}
 		if contract < entryNumber(deliveryRankContract) {
 			if line, ok := issue["waitingLine"].(map[string]any); ok && line["rootKey"] == issue["key"] && line["ownRank"] != nil {
 				line["rootRank"] = line["ownRank"]

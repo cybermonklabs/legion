@@ -1630,6 +1630,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
+		Deployment:          cfg.Deployment(),
 		ReviewAppLogin:      reviewAppLogin,
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
@@ -1872,12 +1873,20 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		// held to it, against the entry the role stands on now, read as the fence reads it
 		// (roleEntryTx). It closes the window between that fence's read and the delivery: a move
 		// that raises the entry between them leaves the task dropped.
-		if d.Entry > 0 && d.Phase != "" {
-			entry, _, err := roleEntryTx(ctx, tx, w.records, c.Issue, c.Role)
+		if (d.Entry > 0 || d.PlanTask != "") && d.Phase != "" {
+			run, found, err := w.records.RunOfClaim(ctx, tx, c.Issue, generation, c.Token)
 			if err != nil {
 				return err
 			}
-			stands = entryHolds(d.Entry, entry)
+			if !found || run.Ref.Generation() != generation ||
+				d.PlanTask != "" && run.Ref.Task().String() != d.PlanTask ||
+				d.Role != "" && run.Role != d.Role {
+				stands = false
+				return nil
+			}
+			if d.Entry > 0 {
+				stands = entryHolds(d.Entry, run.Entry.Entry)
+			}
 		}
 		if stands && c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked() {
 			stands, err = signOffEntryHolds(ctx, w.records, tx, *issue, c.SignOffMarkEntry)
@@ -3050,15 +3059,8 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 		return
 	}
 	w.idlePeriod, w.idleStore, w.idleRuntime = release.Idle(), supervision.supervisor.store, podRuntime
-	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, w.records, tx, issue, standing, claims)
-	})
-	// The cancel and the arm of a role's backstop read the claim that works its step in Go, since
-	// the backstop each acts on is OwnsBackstop's one rule over that worker, and the store cannot
-	// import record either, so the daemon hands in the same reader the daemon's own arm uses
-	// (store.WorkerClaimReader, roleWorkerTx, which reads the role's open run).
-	w.idleStore.ReadWorkerClaimWith(func(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
-		return roleWorkerTx(ctx, tx, w.records, project, issue, role)
+	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
+		return record.FillIdleClaims(ctx, w.records, tx, issue, generation, standing, claims)
 	})
 	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
 	w.outbox.backstop = releaseBackstop(supervision.cfg)
@@ -4162,9 +4164,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	// the notice's walk starts at the child's parent (record.NoticeStartsAtParent), so the
 	// architect above the child hears it, which is who can narrow that child's work.
 	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
-	// Only the controller's notice names the claim, and only where it is not the role's own token
-	// (record.Notice.Claim, intake.NamedClaim): the claim is the key of admission's check for a
-	// waiting notice (record.NoticePerClaim), since two claims can hold one role of an issue (record.Run.Claim).
+	// The controller's notice is keyed by this claim, not by another agent of its role.
 	told := record.ControllerNotice(notice)
 	told.Claim = intake.NamedClaim(c)
 	go func() {

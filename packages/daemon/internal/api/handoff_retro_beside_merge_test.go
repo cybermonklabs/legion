@@ -52,7 +52,7 @@ func newRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt).
 	seedIssueAt(t, h, key, phase.Merging)
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
-	run := seedRetroAfterClose(t, h, key, implementer.token)
+	run := seedRetroAfterClose(t, h, key, implementer.token, 0)
 	if retro := runRetroRow(t, h, key, run); !retro.Open() || !retro.RetroBesideMerge {
 		t.Fatalf("the record of %s run %d = %+v, want the retro open on a run of the retro beside the merge: this case proves nothing", key, run, retro)
 	}

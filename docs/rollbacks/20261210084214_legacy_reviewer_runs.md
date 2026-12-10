@@ -8,7 +8,8 @@ The run takes the count the daemon's boot gives such a run: 0 where the place ho
 Where it follows an `uncounted` row it marks that row ended, as the boot's open does, so the row keeps its key and count and its claim no longer reads as working a step.
 Its claim, entry facts and moment are the row's; it names no pull request, keeps no record and changes no other row.
 
-Run the way back below in a rollback to a release that does not hold this migration, with every project's daemon on that database stopped, after the way back of each recorded migration with a higher version that the destination release does not hold, in descending version order.
+Run the way back below in a rollback to a release that does not hold this migration, with every project's daemon on that database stopped.
+It is first in [the release rollback order](20261207052831_step_runs.md#release-rollback-order), before `20261209072212_children_wait_owner`, `20261208231848_step_run_waits`, `20261207052831_step_runs` and the rest of that release, and before the older `20261208143936_step_commits` release.
 `git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations` lists the migrations the release of `<tag>` holds, and `select version from schema_version order by version desc` lists the versions the store recorded.
 Run it with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`; it is one transaction, and it runs again with no error.
 

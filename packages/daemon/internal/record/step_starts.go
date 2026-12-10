@@ -159,7 +159,7 @@ type RunPullRequest struct {
 // its place on today's line (TodaysSteps); "" for a step no plan step named when the store's
 // upgrade filled the run (store migration 20261207052831). A later version of the plan that puts
 // another role at the run's place, or takes its step off the line, leaves the run its role. It is
-// what tells which run of an issue a role works (RunOfRole, OpenRunOfRole), and the claim of that
+// what tells which run of an issue a role works (RunOfRole), and the claim of that
 // run is the claim of the agent that works the role's step: a step's agent can be the agent of a
 // key, whose claim is the one it started on an earlier step of another role, so neither the role's
 // own token nor the claim's role names it.
@@ -180,6 +180,7 @@ type Run struct {
 	NoticeEndedAt time.Time
 	StartCommit   string
 	EndCommit     string
+	Wait          *RunWait
 }
 
 // ClaimOf is the claim that runs r, and true, where that claim is a claim of project, the project's
@@ -307,7 +308,7 @@ var runRole = builtSQL(pods.RunRoleSQL("step_starts"))
 // alias, as runRole names it.
 var runColumns builtSQL = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
 	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
-	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, ` + runRole
+	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait, ` + runRole
 
 // runKey is the condition that names one run's row by its key, on the parameters $1 to $6 (keyArgs).
 const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
@@ -490,8 +491,7 @@ func (s *Postgres) LatestRun(ctx context.Context, tx pgx.Tx, issue string, place
 // OpenRuns is every open run of each of issues, by issue, task, kind and place, in one read: what
 // the end of a step's run reads of the issues one fact touched (workflow's settleRuns), and every
 // other reader of the runs that have no end yet. A role that works two open runs is read the first
-// in that order (RunOfRole), the order the store's idle view reads them in (its runWorkers) and the
-// order OpenRunOfRole names two in. No issues read nothing.
+// in that order (RunOfRole). No issues read nothing.
 func (s *Postgres) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -517,28 +517,6 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 		return nil, fmt.Errorf("read the latest runs of %v: %w", issues, err)
 	}
 	return runs, nil
-}
-
-// OpenRunOfRole is the open run of issue that role works, and true; the zero Run and false where
-// none is open. The role that works a run is the merger for a merge, the implementer for a retro,
-// the issue's own architect for a step of the key owner (OwnerClaim), and the role of the plan step
-// at the run's place otherwise (Run.Role). A request that names a claim by its issue and its role
-// (an operator's spawn, the controller's agent door) names one run only where the role works one
-// open run: where it works two, of two tasks, the read is refused, naming both, so the caller names
-// the run another way.
-func (s *Postgres) OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (Run, bool, error) {
-	runs, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from step_starts
-		where issue = $1 and run = 'open' and `+string(runRole)+` = $2 order by task, kind, place, starts limit 2`, issue, string(role))
-	switch {
-	case err != nil:
-		return Run{}, false, fmt.Errorf("read the open run of %s's %s: %w", issue, role, err)
-	case len(runs) == 0:
-		return Run{}, false, nil
-	case len(runs) > 1:
-		return Run{}, false, fmt.Errorf("read the open run of %s's %s: the %s works two open runs, %s and %s; name the run by its task",
-			issue, role, role, runs[0].Ref.describe(), runs[1].Ref.describe())
-	}
-	return runs[0], true, nil
 }
 
 // LastRunOfRole is the run role works now or worked last on task of issue at generation: an open
@@ -594,13 +572,14 @@ func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, gene
 }
 
 // RunOfEntry resolves the run a claim's entry reports, even after that claim starts another run:
-// the run of issue at generation that names token (Run.Claim, as RunOfClaim reads it) whose start
-// raised entry, the latest start of such runs first. Entry numbers count per issue and role.
-func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, entry int64) (Run, bool, error) {
+// the run of issue at generation that names token and role whose start raised entry, the latest
+// start of such runs first. Entry numbers count per issue and role, so a keyed claim can hold the
+// same entry in several roles.
+func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error) {
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
-		where issue = $1 and generation = $3 and claim = $2 and entry = $4
+		where issue = $1 and generation = $3 and claim = $2 and role = $5 and entry = $4
 		order by started_at desc nulls last, starts desc, task, kind, place limit 1`,
-		issue, string(token), int64(generation), entry))
+		issue, string(token), int64(generation), entry, string(role)))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read the run of %s at generation %d that %s reports at entry %d: %w", issue, generation, token, entry, err)
 	}
@@ -945,11 +924,11 @@ func scanRun(row pgx.Row) (Run, error) {
 	var repo *string
 	var number *int
 	var at, ended *time.Time
-	var kept, totals []byte
+	var kept, totals, waiting []byte
 	if err := row.Scan(&run.Ref.task.issue, &generation, &run.Ref.task.id, &run.Ref.kind, &run.Ref.place, &run.Ref.starts, &run.Claim,
 		&run.Entry.Entry, &run.Entry.Task, &run.Entry.Given, &run.Entry.From, &run.Entry.MovedBack, &run.PlanArtifact, &run.PlanVersion,
 		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &run.StartCommit, &run.EndCommit, &launch, &run.OwnerTold.Session, &ended,
-		&run.Role); err != nil {
+		&waiting, &run.Role); err != nil {
 		return Run{}, err
 	}
 	run.Ref.task.generation = uint64(generation)
@@ -972,6 +951,12 @@ func scanRun(row pgx.Row) (Run, error) {
 		run.StartTotals = new(StartTotals)
 		if err := json.Unmarshal(totals, run.StartTotals); err != nil {
 			return Run{}, fmt.Errorf("read the start totals of %s: %w", run.Ref.describe(), err)
+		}
+	}
+	if waiting != nil {
+		run.Wait = new(RunWait)
+		if err := json.Unmarshal(waiting, run.Wait); err != nil {
+			return Run{}, fmt.Errorf("read the declared wait of %s: %w", run.Ref.describe(), err)
 		}
 	}
 	return run, nil

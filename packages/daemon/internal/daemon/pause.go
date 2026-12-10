@@ -154,13 +154,13 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // role's unpushed work; and, for a stop that ends after its pause ended, only where no role of the
 // pod is live then (store.IssueHasLiveRoleTx, decision 6) — and its role's open resume closed
 // (store.CloseRoleOpenResumeTx); and either the launch it is owed — a held wake of the pause
-// (store.PodRecords.TakePodWake with pods.WakePause, which cancels the role's backstop where the woken claim is its worker, store.OwnsBackstop)
+// (store.PodRecords.TakePodWake with pods.WakePause, which cancels that claim's own backstop)
 // with its start row (workflow.PauseWakeRow) — or, owed none as the worker of one of the issue's
-// steps that take work (workflow.OpenWorkers), its backstop, where it gets one by the rule a
-// release's backstop reads (getsBackstop, handed the issue with its running steps,
-// dispatch://INFRA-2746 R1). That rule reads the run and the entry the worker serves from the
-// whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the stop reads no run
-// of its own and asks it whatever run the claim was left serving: a fresh claim whose first task
+// steps that take work, its backstop, where it gets one by the rule a release's backstop reads
+// (getsBackstop, handed the issue with its running steps, dispatch://INFRA-2746 R1). That rule
+// selects the claim's stored run (record.Store.RunOfClaim, StepStands) and reads the run and entry
+// the worker serves from the whole claim, as the owed answer does (supervise.Claim.ServingAt).
+// The stop need not resolve a worker by role first: a fresh claim whose first task
 // of the issue's run is not yet delivered serves that task's run and owes its phase. A worker that
 // owes that phase nothing gets no backstop but for the two kinds of such worker that rule keeps,
 // each holding a task of the issue's run and phase that no turn has confirmed, which getsBackstop
@@ -293,23 +293,13 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 		if issue, err = p.records.Issue(ctx, tx, c.Issue); err != nil {
 			return made, pauseStopRefused(err)
 		}
-		if !owed && issue != nil && p.backstop > 0 && slices.Contains(workflow.OpenWorkers(*issue), c.Role) {
-			// The role's one backstop belongs to the claim that works its step (store.OwnsBackstop,
-			// the one rule the release's arm and the backstop's cancel read too), so the stop arms it
-			// only for that worker: a second claim of the role takes the role's one row before the
-			// worker otherwise, and the worker waits with no backstop.
-			worker, err := roleWorkerTx(ctx, tx, p.records, p.token, c.Issue, c.Role)
+		if !owed && issue != nil && p.backstop > 0 && slices.ContainsFunc(issue.Running, issue.TakesWork) {
+			_, verdict, err := getsBackstop(ctx, p.records, tx, *issue, c)
 			if err != nil {
 				return made, err
 			}
-			if store.OwnsBackstop(c.Token, worker) {
-				_, gets, err := getsBackstop(ctx, p.records, tx, *issue, issue.Phase, c)
-				if err != nil {
-					return made, err
-				}
-				if gets {
-					rec.Backstop = &store.PodWakeBackstop{Project: p.token, Issue: c.Issue, Role: c.Role, ArmedAt: at, DueAt: at.Add(p.backstop)}
-				}
+			if verdict == backstopArmed {
+				rec.Backstop = &store.PodWakeBackstop{Project: p.token, Issue: c.Issue, Claim: c.Token, Role: c.Role, ArmedAt: at, DueAt: at.Add(p.backstop)}
 			}
 		}
 	}
@@ -335,7 +325,7 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 	if !owed {
 		return made, nil
 	}
-	taken, err := p.pods.TakePodWake(ctx, tx, c.Issue, c.Role, c.Token, pods.WakePause, at, held.ID)
+	taken, err := p.pods.TakePodWake(ctx, tx, c.Issue, c.Token, c.Role, pods.WakePause, at, held.ID)
 	if err != nil || !taken {
 		return made, err
 	}
@@ -711,8 +701,10 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 //     transaction;
 //   - failed or retired, or no machine at all: the stop row ends `failed`.
 //
-// The claim is the row's claim (record.SuperviseRequest.ClaimOf), on the claim's issue
-// (SuperviseRequest.ClaimIssue). Each line the executor writes names the claim's issue.
+// The claim is the row's claim (record.SuperviseRequest.ClaimOf): the claim it names, else its
+// role's own token, on the claim's issue (SuperviseRequest.ClaimIssue), which on a row keyed by the
+// project is the issue its payload names (pause.StopKey). Each line the executor writes names the
+// claim's issue.
 func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.trees == nil {
 		return errors.New("pause stop executor has no store")

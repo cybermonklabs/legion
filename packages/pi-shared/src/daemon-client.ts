@@ -58,6 +58,10 @@ import {
   LegionTaskStopRequest,
   LegionTurnOutcomeRequest,
   LegionTurnOutcomeResponse,
+  LegionWaitNewsRequest,
+  LegionWaitNewsResponse,
+  LegionWaitRequest,
+  LegionWaitResponse,
   LegionWaveReleaseRequest,
   LegionWaveReleaseResponse,
 } from "@legion/contracts/legion-api";
@@ -119,6 +123,7 @@ export type ActivityInput = z.input<typeof LegionActivityRequest>;
 /** `api.OwedRequest`: the claim, the session it records and the registration's secret, asking what
  * the claim owes now. */
 export type OwedInput = z.input<typeof LegionOwedRequest>;
+export type WaitNewsInput = z.input<typeof LegionWaitNewsRequest>;
 
 export interface LegionDaemonClient {
   /** The daemon's whole state. */
@@ -153,6 +158,13 @@ export interface LegionDaemonClient {
    * schedule's bounded send) aborts it rather than leave it open. */
   readonly ready: (input: ReadyInput, options?: { readonly signal?: AbortSignal }) => Promise<void>;
   readonly readyForUpdate: (input: ReadyForUpdateInput) => Promise<void>;
+  readonly declareWait: (
+    input: z.input<typeof LegionWaitRequest>
+  ) => Promise<z.output<typeof LegionWaitResponse>>;
+  readonly waitNews: (
+    input: z.input<typeof LegionWaitNewsRequest>,
+    options?: { readonly signal?: AbortSignal }
+  ) => Promise<z.output<typeof LegionWaitNewsResponse>>;
   readonly exit: (input: ExitInput) => Promise<void>;
   /** `claim.TurnOutcomeRequest`: how one of the claim's turns ended, under the sequence the
    * reporting plugin counted itself (`packages/pi-legion/src/turn-outcome.ts`). The answer is the
@@ -359,8 +371,10 @@ export interface LegionDaemonClient {
     input: z.input<typeof LegionChildRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** The owner's `register_plan` (contract 219): the plan in one version of a document of the
-   * issue, which the daemon reads from Dispatch at that version. The answer is the plan it took;
-   * a plan whose content it does not take is refused `PLAN_REFUSED`, every reason it names in the
+   * issue, which the daemon reads from Dispatch at that version. The answer is the plan it took,
+   * each task with the tasks it needs and the plan with the tasks its version added (the contract
+   * entry 20261204223640, several-tasks); a plan whose content it does not take is refused
+   * `PLAN_REFUSED`, every reason it names in the
    * sentence (the first reasons of each kind of cause and a count of the rest of that kind), and
    * every other plan of an issue whose experiment's group runs the project's default steps
    * `PLAN_NOT_TAKEN`: such an issue takes only a version that changes nothing but the text of its
@@ -942,6 +956,16 @@ export function createLegionDaemonClient(
     // async, so a request the contract refuses comes back as a rejected promise, not a throw.
     owed: async (input, options) =>
       post("/legion/v1/claims/owed", LegionOwedRequest, LegionOwedResponse, input, options?.signal),
+    declareWait: (input) =>
+      post("/legion/v1/claims/wait", LegionWaitRequest, LegionWaitResponse, input),
+    waitNews: (input, options) =>
+      post(
+        "/legion/v1/claims/wait-news",
+        LegionWaitNewsRequest,
+        LegionWaitNewsResponse,
+        input,
+        options?.signal
+      ),
     releaseRecords: (input) =>
       post(
         "/legion/v1/claims/release-records",

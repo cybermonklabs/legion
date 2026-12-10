@@ -117,9 +117,6 @@ func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 			if !reflect.DeepEqual(row, tc.want) || place != tc.place || found != tc.found {
 				t.Fatalf("RoleRowAt(%s, %+v) = %+v at place %d, found %d; want %+v at place %d, found %d", tc.role, tc.at, row, place, found, tc.want, tc.place, tc.found)
 			}
-			if got := PhaseRowAt(tc.rows, tc.role, "t", tc.at, steps, true, standsIn); !reflect.DeepEqual(got, row) {
-				t.Fatalf("PhaseRowAt(%s, %+v) = %+v, want RoleRowAt's row %+v", tc.role, tc.at, got, row)
-			}
 		})
 	}
 	if row, place, found := RoleRowAt(rows[3:], claim.RoleImplementer, "", step(2), nil, true, phase.Reviewing); !reflect.DeepEqual(row, rows[4]) || place != 0 || found != RowNow {
@@ -371,13 +368,20 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 			v, tasks, steps := plan(one.Key)
 			putPlan(t, tx, v, tasks, steps)
 			for _, id := range []string{"a", "b"} {
-				branch, err := records.AssignTaskBranch(ctx, tx, one.Key, one.Generation, id)
+				branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, one.Key, one.Generation, id).ID)
 				must(t, err)
 				if one.Key == issue.Key {
 					branches[id] = branch
 				}
 				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, one.Key, one.Generation, id).ID,
 					TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+			}
+			if one.ChildrenWait != nil {
+				// The wait of a plan of several tasks holds the start of the one task the test
+				// names, read from the store: b, whose step's completion the guard must leave out.
+				owned := *one.ChildrenWait
+				owned.Owner = taskOf(t, tx, one.Key, one.Generation, "b").ID
+				one.SetChildrenWait(&owned)
 			}
 			seeded := seedAt(t, tx, one, one.Phase)
 			token := claim.Token("legion-legion-" + strings.ToLower(one.Key) + "-implementer")
@@ -467,7 +471,7 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 					putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
 						ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: at}, tasks, steps)
 					for _, id := range ids {
-						_, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, id)
+						_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, id).ID)
 						must(t, err)
 						must(t, records.MoveTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, id).ID,
 							TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
@@ -546,7 +550,7 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				must(t, records.CarryPlan(ctx, tx, issue.Key, issue.Generation, issue.Generation+1, false))
 				issue.Generation++
 				task = taskOf(t, tx, issue.Key, issue.Generation, tc.task)
-				_, err = records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, tc.task)
+				_, err = records.AssignTaskBranch(ctx, tx, task.ID)
 				must(t, err)
 				must(t, records.MoveTask(ctx, tx, task.ID, TaskPlace{Kind: PlaceStep, Position: position}, TaskRunning))
 				issue = seedAt(t, tx, issue, phase.Implementing)

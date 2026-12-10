@@ -170,12 +170,9 @@ type specs struct {
 	// directory a tmux reviewer works in (reviewerGit). nil for a daemon with no workflow, whose
 	// launches work no repository.
 	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error
-	// reviewHead is the head of an issue's pull request as the store records it at the launch, ""
-	// for an issue it records none for (workflowRuntime.reviewHead): the commit a reviewer's launch
-	// is given to review (runtime.SpawnSpec.ReviewHead), at which its own clone stands or its
-	// start is refused (workspace.ProvisionReviewClone), on the daemon's host (ensureReviewClone)
-	// and in a pod's role-init alike. nil for a daemon with no workflow.
-	reviewHead func(ctx context.Context, issue string) (string, error)
+	// reviewHead finds the head of the reviewer's task, which its clone must stand at before
+	// launch. Nil for a daemon with no workflow.
+	reviewHead func(ctx context.Context, issue string, token claim.Token) (string, error)
 	// mergedHeads is the merged heads an issue's record names at the launch, read from the
 	// daemon's own store (launchMergedHeads, over store.Store.MergedHeads): what a worker's launch
 	// carries (runtime.SpawnSpec.MergedHeads) for the read the Sandbox runtime makes before a
@@ -317,7 +314,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
 	if c.Role == claim.RoleReviewer && s.reviewHead != nil && !spec.Repository.IsZero() {
-		if spec.ReviewHead, err = s.reviewHead(ctx, c.Issue); err != nil {
+		if spec.ReviewHead, err = s.reviewHead(ctx, c.Issue, c.Token); err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the head %s reviews: %w", c.Token, err)
 		}
 	}
@@ -428,26 +425,11 @@ func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.R
 	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs()), nil
 }
 
-// reviewHead is specs.reviewHead: the head of the pull request the reviewer's launch reviews as the
-// store records it now (record.PullRequest's HeadSHA), "" where it records none, read in a
-// read-only transaction of its own at each reviewer launch, as owningArchitect reads. That is the
-// pull request of the branch of the reviewer's open run (record.RunOfRole, record.Run.Branch), the
-// run whose step the launch works; where the reviewer works no open run, a launch of no step of
-// its own, it is the pull request of the issue's task that merges (MergePullRequestRow), the one a
-// review is of.
-func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string, error) {
+// reviewHead reads the pull request of the reviewer's stored run, including its last run.
+func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, token claim.Token) (string, error) {
 	var head string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		runs, err := w.records.OpenRuns(ctx, tx, []string{issue})
-		if err != nil {
-			return err
-		}
-		var pr *record.PullRequest
-		if run, works := record.RunOfRole(runs, issue, claim.RoleReviewer); works {
-			pr, err = w.records.PullRequestRowOnBranch(ctx, tx, issue, run.Branch)
-		} else {
-			pr, err = w.records.MergePullRequestRow(ctx, tx, issue)
-		}
+		pr, err := w.reviewedPullRequest(ctx, tx, issue, token)
 		if err != nil || pr == nil {
 			return err
 		}
@@ -457,6 +439,23 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string,
 		return "", fmt.Errorf("read the pull request head of %s: %w", issue, err)
 	}
 	return head, nil
+}
+
+// reviewedPullRequest reads the pull request of the claim's stored run. An issue with no run
+// for the claim retains its merge pull request; a task with a run never borrows a sibling's.
+func (w *workflowRuntime) reviewedPullRequest(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (*record.PullRequest, error) {
+	held, err := w.records.Issue(ctx, tx, issue)
+	if err != nil || held == nil {
+		return nil, err
+	}
+	run, ran, err := w.records.RunOfClaim(ctx, tx, issue, held.Generation, token)
+	if err != nil {
+		return nil, err
+	}
+	if ran {
+		return w.records.PullRequestRowOfRun(ctx, tx, run.Ref)
+	}
+	return w.records.MergePullRequestRow(ctx, tx, issue)
 }
 
 // roleIdentities is the table of every role's identity a launch of c carries

@@ -1265,17 +1265,18 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body, BodyTruncated: bodyTruncated == "true"}, unread, nil
 }
 
-// decodePush decodes a push to a branch: to an issue's branch (claim.BranchIssue), or to the head
-// branch of a pull request an issue links (links), it is the Push the workflow applies to the pull
-// requests it records there, and to any other branch it is a BasePush, the only notice the daemon
-// gets that a pull request's base moved. GitHub recomputes whether each head on a base still merges
-// into it when the base moves and sends no event for the pull request itself, so a head the record
-// holds as clean goes behind or dirty unheard. A push names its branch and no pull request, so the
-// head branch of a linked pull request is one the index holds once a read of it told it
-// (Consumers.SetLinkHead); until then a push of it is a BasePush, as it was before the link. That
-// branch can be the base of other pull requests too, so the workflow applies the Push of it as the
-// base push of that branch as well (workflow's push). A push of the head branch of a pull request
-// the index holds under another name, which a read answered as the event's repository
+// decodePush decodes a push to a branch: to an issue's branch, or a task's (claim.BranchIssue), or
+// to the head branch of a pull request an issue links (links), it is the Push the workflow applies
+// to the pull requests it records there, and to any other branch it is a BasePush. Each is the
+// notice the daemon gets that a pull request's base moved: the workflow applies a Push as a push to
+// a base as well (workflow's push), since the pull request of a task that needs another is based on
+// that task's branch, and a linked pull request's head branch can be the base of other pull
+// requests too. GitHub recomputes whether each head on a base still merges into it when the base
+// moves and sends no event for the pull request itself, so a head the record holds as clean goes
+// behind or dirty unheard. A push names its branch and no pull request, so the head branch of a
+// linked pull request is one the index holds once a read of it told it (Consumers.SetLinkHead);
+// until then a push of it is a BasePush, as it was before the link. A push of the head branch of a
+// pull request the index holds under another name, which a read answered as the event's repository
 // (Consumers.SetLinkRepository), names it by that name, and carries the event's repository as its
 // BaseRepo, under which the other pull requests on that branch are recorded.
 //

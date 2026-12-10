@@ -119,6 +119,8 @@ type Delivery struct {
 	Task string
 	// Branch names the task's working copy. Empty means the issue's own working copy.
 	Branch string
+	// WaitID identifies the declaration whose time produced this task.
+	WaitID string
 	// Generation is the issue generation this task belongs to, from the start row that queued it.
 	// A start delivers to whatever process the claim already has — a live worker is not
 	// relaunched — so the pane's own environment names the run it was launched for, which may be
@@ -135,6 +137,15 @@ type Delivery struct {
 	// was upgraded to number them. The promotion's resume of a mid-phase worker is no such task:
 	// it carries the entry it raised (workflow.Engine.StartPromotedWorker).
 	Entry int64
+	// Role is the role of the step this task is of where that is a role other than the claim's own
+	// (Claim.Role), from the request that queued it (RequestDeliver.Role), and "" for a task of the
+	// claim's own role or of no step's role, which is every task of a claim that works one role.
+	// Entry is numbered among that role's entries alone, so what the task's queue and retirement
+	// write of the entry goes to that role's record (Claim.RoleEntries), and the claim's own
+	// GivenEntry, ServedEntry and Handshake are weighed against the entries of a task of "" alone
+	// (retirePending, supersedes, EntryHandshake). The store keeps it in
+	// pending_task_deliveries.role.
+	Role claim.Role
 	// CheckLook is the look and check instance this task gives the worker. ServingCheck reads it
 	// for the owed route (api/owed.go) and for what the claim is left serving when the task
 	// retires (retirePending); no report reads it, since a report's look id names its look. The
@@ -611,18 +622,22 @@ func pendingID(p *Delivery) string {
 // was queued for. An outbox repeats its row id after a crash before FinishOutbox; the same task
 // and id are therefore accepted without changing the persisted delivery.
 //
-// A request whose entry the claim has already been queued a task of — an Entry at or below
-// Claim.GivenEntry — is accepted and queues nothing, whether that delivery is still pending, was
-// taken back under a new id, or has been retired: that entry's work was given once, and a second
-// row carrying it must not give it again. The rows that carry one entry twice are a row written
-// while an older row of the same entry was leased, and a row run again after a failure that
-// followed its delivery or a crash before the row finished. GivenEntry is raised here, in the
-// transaction that writes the delivery (putClaimAndDelivery), so what the claim was given is
-// durable no later than the task itself; a request carrying an entry goes through that
-// transaction whether or not it names an outbox row. The claim's handshake of that entry
-// (Claim.Handshake) is written in the same write: a task of another entry starts it afresh at this
-// delivery's queued time, and a second task of the entry it names keeps the time the first was
-// queued at (EntryHandshake.queued).
+// A request whose entry the claim has already been queued a task of — an Entry at or below the
+// entry of the request's role the claim was given (Claim.GivenEntryOf: GivenEntry for the claim's
+// own role, its RoleEntries for another) — is accepted and queues nothing, whether that delivery
+// is still pending, was taken back under a new id, or has been retired: that entry's work was given
+// once, and a second row carrying it must not give it again. The rows that carry one entry twice
+// are a row written while an older row of the same entry was leased, and a row run again after a
+// failure that followed its delivery or a crash before the row finished. The entry is weighed
+// against its own role's alone: each role numbers its entries apart, so a claim whose agent works
+// steps of two roles, given a tester's entry 4, is still owed a reviewer's entry 1. The number is
+// raised here, in the transaction that writes the delivery (putClaimAndDelivery), so what the
+// claim was given is durable no later than the task itself; a request carrying an entry goes
+// through that transaction whether or not it names an outbox row. The claim's handshake of that
+// entry (Claim.Handshake), which is its own role's, is written in the same write for a request of
+// that role: a task of another entry starts it afresh at this delivery's queued time, and a
+// second task of the entry it names keeps the time the first was queued at
+// (EntryHandshake.queued).
 //
 // One request carrying an entry is not decided by it: one marked a resend
 // (RequestDeliver.ResendEntry), which is the held phase's retry
@@ -890,7 +905,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	}
 	if queued {
 		m.log.Info("supervise: the claim was given this work already; not queued again",
-			"row", request.Row, "entry", request.Entry, "given", m.claim.GivenEntry, "delivery", id)
+			"row", request.Row, "entry", request.Entry, "role", request.Role, "given", m.claim.GivenEntryOf(request.Role), "delivery", id)
 		return nil
 	}
 	if m.owedWrite != nil && m.owedWrite.retire != "" {
@@ -899,20 +914,26 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	if id == "" {
 		id = rand.Text()
 	}
+	role := m.claim.otherRole(request.Role)
 	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
-		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
-		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask,
+		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry, Role: role,
+		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
 		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: StartAt{StartAt: request.StartAt}}
 	if request.Row > 0 || request.Entry > 0 {
 		// The claim records the row, the entry and its handshake only once the store has them
 		// with the delivery: a write that failed leaves the row undelivered and the entry ungiven,
 		// so its retry queues the task. Memory changes only once the store has taken the write,
-		// so a failure the rule owes leaves nothing to make again (writeFailed).
+		// so a failure the rule owes leaves nothing to make again (writeFailed). The entry of a
+		// task of another role than the claim's own goes to that role's record, and the handshake,
+		// the claim's own role's, stays as it is.
 		stored := m.stored()
 		if request.Row > 0 {
 			stored.DeliveredRows = append(slices.Clone(m.claim.DeliveredRows), request.Row)
 		}
-		if request.Entry > 0 {
+		switch {
+		case request.Entry > 0 && role != "":
+			stored.RoleEntries = stored.RoleEntries.with(role, RoleEntry{Given: request.Entry, Served: stored.RoleEntries[role].Served})
+		case request.Entry > 0:
 			stored.GivenEntry = request.Entry
 			stored.Handshake = m.claim.Handshake.queued(request.Entry, request.Generation, d.QueuedAt)
 		}
@@ -921,7 +942,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		if err := m.writeFailed("PutClaimAndDelivery", written); err != nil {
 			return err
 		}
-		m.claim.DeliveredRows, m.claim.GivenEntry, m.claim.Handshake = stored.DeliveredRows, stored.GivenEntry, stored.Handshake
+		m.claim.DeliveredRows, m.claim.GivenEntry, m.claim.Handshake, m.claim.RoleEntries =
+			stored.DeliveredRows, stored.GivenEntry, stored.Handshake, stored.RoleEntries
 	} else if err := m.writeFailed("PutDelivery", m.putDelivery(ctx, d)); err != nil {
 		return err
 	}
@@ -941,12 +963,13 @@ func (m *Machine) refuseBehindPending(ctx context.Context) error {
 }
 
 // given is whether the claim has already been given the work request carries, so queue queues
-// nothing for it. A request that carries an entry of its own is decided by that entry, and one
-// that carries none — or that resends the entry its role's row already names — by the outbox row
-// it came from.
+// nothing for it. A request that carries an entry of its own is decided by that entry, against
+// the entry of the request's own role the claim was given (Claim.GivenEntryOf), and one that
+// carries none — or that resends the entry its role's row already names — by the outbox row it
+// came from.
 func (m *Machine) given(request RequestDeliver) bool {
 	if request.Entry > 0 && !request.ResendEntry {
-		return request.Entry <= m.claim.GivenEntry
+		return request.Entry <= m.claim.GivenEntryOf(request.Role)
 	}
 	return request.Row > 0 && slices.Contains(m.claim.DeliveredRows, request.Row)
 }
@@ -970,15 +993,17 @@ func (m *Machine) given(request RequestDeliver) bool {
 // entry does.
 //
 // The second is the rule only a tree's root architect is held to (queue): request carries a run,
-// is no resend of an entry (RequestDeliver.ResendEntry), and p is a task of a run that is either
-// earlier than request's or the same run at a lower entry (Delivery.SupersededBy). A task of no
-// run, an operator's own and the daemon's delivery of a relaunch's record among them, is never
-// superseded by it, and neither is a task of no entry, a wake's task (workflow's wakeRow) among
-// them: queue refuses request behind it, unless it is one a newer task replaces whatever it
-// carries (replaceable, asked before this), and StartedBy sends it. A request of no entry
-// supersedes nothing. Two places read it, so each rule is decided once: queue, which retires p and
-// queues request in its place, and StartedBy, which does not send p first when the start's own
-// task is such a request.
+// is no resend of an entry (RequestDeliver.ResendEntry), p is a task of the request's own role
+// (Delivery.Role), and p is a task of a run that is either earlier than request's or the same run
+// at a lower entry (Delivery.SupersededBy). A task of no run, an operator's own and the daemon's
+// delivery of a relaunch's record among them, is never superseded by it, and neither is a task of
+// no entry, a wake's task (workflow's wakeRow) among them: queue refuses request behind it, unless
+// it is one a newer task replaces whatever it carries (replaceable, asked before this), and
+// StartedBy sends it. Nor is a task of another role than the request's: each role numbers its
+// entries apart, so a lower entry of one role is no earlier work of another's, and the request
+// waits behind p as behind any untaken task. A request of no entry supersedes nothing. Two places
+// read it, so each rule is decided once: queue, which retires p and queues request in its place,
+// and StartedBy, which does not send p first when the start's own task is such a request.
 //
 // It answers false while anything of p is in the agent's hands: a send of it in flight
 // (Machine.send), or a prompt of it still outstanding, acknowledged or held (awaitsResult). An
@@ -1002,7 +1027,7 @@ func (m *Machine) supersedes(p Delivery, request RequestDeliver) bool {
 	if p.NewsOnly {
 		return true
 	}
-	if !m.claim.treeRoot() || request.ResendEntry || request.Generation == 0 {
+	if !m.claim.treeRoot() || request.ResendEntry || request.Generation == 0 || p.Role != m.claim.otherRole(request.Role) {
 		return false
 	}
 	return p.SupersededBy(request.Generation, request.Entry)
@@ -1234,6 +1259,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	if drop != keepsTask || !says {
 		switch drop {
+		case dropWaitReplaced:
+			m.log.Info("supervise: the wait-time task's declaration, session or run changed; dropped without delivery", "delivery", p.ID, "wait", p.WaitID)
 		case dropUpdateAsk:
 			round, _ := updateRoundOf(p.ID)
 			m.log.Info("supervise: this task is an ask an older daemon queued for an update round; it is dropped and never sent",
@@ -1383,8 +1410,14 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmByQuestion(ctx, news)
 		}
 	}
+	// The roles of an issue can share a working copy, so a phase task that adopts its task's
+	// working copy waits while another claim of the issue is in a turn there, other than an
+	// architect's, or sending there, while a claim of the issue that may work there, or this claim
+	// in any copy, reports background work running, or while this claim's own agent says it is in a
+	// turn (adoptionHeld).
+	//
 	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
-	// held the same way, whatever adopts answers: the start moves that one working copy too, and
+	// held the same way, whatever adopts answers: the start moves that working copy too, and
 	// the branch moved whether or not this daemon mints the role's identity.
 	if m.adopts(*p) || p.StartAt.owed() {
 		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
@@ -1399,6 +1432,12 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if len(p.Resume) > 0 {
 		sends, err := m.currentRootTask(ctx)
 		if err != nil || !sends {
+			return err
+		}
+	}
+	if m.deps.WaitHolds != nil {
+		holds, err := m.deps.WaitHolds(ctx, m.claim, *p)
+		if err != nil || holds {
 			return err
 		}
 	}
@@ -1429,6 +1468,8 @@ const (
 	// (retroAfterCloseHolds): its retro ended, by its report, its bound, a todo, the merger's return
 	// or a next change's start.
 	dropRetroTaskLeft
+	// dropWaitReplaced is a timer task whose declaration, session or run changed.
+	dropWaitReplaced
 )
 
 // pendingDrop is which of sendPending's drops applies to p, the claim's pending task, asked in
@@ -1445,6 +1486,15 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 	}
 	if p.Relaunch() && !m.claim.EndedWork.Tells() {
 		return dropSpentRelaunch, nil
+	}
+	if p.WaitID != "" && m.deps.WaitTaskCurrent != nil {
+		current, err := m.deps.WaitTaskCurrent(ctx, m.claim, p.WaitID)
+		if err != nil {
+			return keepsTask, err
+		}
+		if !current {
+			return dropWaitReplaced, nil
+		}
 	}
 	drop, err := m.deadPendingDrop(ctx, p)
 	if err != nil || drop != keepsTask {
@@ -2157,9 +2207,9 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // no entry, and a phase task no look, and each leaves what the claim is serving alone. Every
 // retire of a confirmed task of a run writes the row, the second task of one run included: the
 // write is unconditional on the value, not a diff. Which value each takes is the claim's own
-// accessors, read here off the claim this delivery is still pending on, so what the claim is
-// left serving is by construction what ServingRun, ServingEntry and ServingCheck answered while
-// that delivery was pending.
+// accessors, read here off the claim this delivery is still pending on — the entry for the task's
+// own role (ServingEntry of Delivery.Role) — so what the claim is left serving is by construction
+// what ServingRun, ServingEntry and ServingCheck answered while that delivery was pending.
 //
 // A task of an entry the worker never confirmed goes the other way: Claim.GivenEntry is put back
 // to Claim.ServedEntry, so the entry stands above what this claim was given again, the admission
@@ -2168,6 +2218,14 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // claim's GivenEntry: a retirement of an older task must not lower a number a later delivery has
 // already raised. A retired delivery of no entry leaves both numbers where they are, as it leaves
 // the run and the look.
+//
+// Both numbers are of the task's own role. A task of a role other than the claim's own
+// (Delivery.Role) moves that role's two numbers alone (Claim.RoleEntries), by the same two rules,
+// and leaves GivenEntry and ServedEntry as they stand: each role numbers its entries apart, so
+// that role's entry the worker took is no entry of the claim's own role, and its retirement puts
+// back nothing the claim's own role was given. A confirmed task of no entry of that role leaves
+// that role's served entry where it stood, as one of the claim's own role leaves ServedEntry, and
+// lends that role no entry of the claim's own role either: ServingEntry reads each role apart.
 //
 // The claim goes with the delete, in the store's one transaction, and is durable there rather
 // than left for the claim's next write: the wait that follows can be hours long — a tester on CI,
@@ -2242,10 +2300,20 @@ func (m *Machine) retirePending(ctx context.Context) error {
 	m.disarm(TimerPromptRetry)
 	m.disarm(TimerAdoptionRetry)
 	retired := m.stored()
-	if !p.ConfirmedAt.IsZero() {
+	other := retired.RoleEntries[p.Role]
+	switch {
+	case !p.ConfirmedAt.IsZero() && p.Role != "":
+		retired.ServingGeneration, retired.ServingCheckLook, retired.ServingRetroRun =
+			m.claim.ServingRun(), m.claim.ServingCheck(), m.claim.ServingRetro()
+		if served := m.claim.ServingEntry(p.Role); served != other.Served {
+			retired.RoleEntries = retired.RoleEntries.with(p.Role, RoleEntry{Given: other.Given, Served: served})
+		}
+	case !p.ConfirmedAt.IsZero():
 		retired.ServingGeneration, retired.ServedEntry, retired.ServingCheckLook, retired.ServingRetroRun =
-			m.claim.ServingRun(), m.claim.ServingEntry(), m.claim.ServingCheck(), m.claim.ServingRetro()
-	} else if p.Entry != 0 && p.Entry == m.claim.GivenEntry {
+			m.claim.ServingRun(), m.claim.ServingEntry(p.Role), m.claim.ServingCheck(), m.claim.ServingRetro()
+	case p.Entry != 0 && p.Role != "" && p.Entry == other.Given:
+		retired.RoleEntries = retired.RoleEntries.with(p.Role, RoleEntry{Given: other.Served, Served: other.Served})
+	case p.Entry != 0 && p.Role == "" && p.Entry == m.claim.GivenEntry:
 		retired.GivenEntry = retired.ServedEntry
 	}
 	// The deaths were charged against this task, so they end with it, in the same write.
@@ -2393,7 +2461,13 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
 		p.Prompted = true
 	}
-	send := &sending{id: d.ID, generation: generation}
+	// A phase task's prompt puts the agent to work in its task's working copy, which its send
+	// adopts first. Until the agent takes that prompt (takeAck), it may work in either copy.
+	at, _ := d.phaseCopy(m.claim.Issue)
+	if at != "" && at != m.agentCopy {
+		m.agentCopy = ""
+	}
+	send := &sending{id: d.ID, generation: generation, copy: at}
 	m.send, m.helloDuringSend, m.heldSend = send, false, ""
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
@@ -2498,15 +2572,17 @@ func (m *Machine) adopts(d Delivery) bool {
 	return m.deps.Identity != nil && m.claim.Role != claim.RoleController && d.Phase != ""
 }
 
-// issueInTurn names another claim whose turn or send holds this claim's adoption, if any.
-// Deps.IssueInTurn identifies the holding turns and sends from the machines' own state,
-// rather than a second record of who is in a turn. That state moves with everything that
-// ends a turn, including an agent's end, a process found dead, a suspension or a close.
-func (m *Machine) issueInTurn() (claim.Token, bool) {
-	if m.deps.IssueInTurn == nil || m.claim.Issue == "" {
+// issueInTurn names another claim of this claim's issue whose turn or send holds this claim's
+// adoption of the working copy adoption is of, if any: a turn other than an architect's, or a send,
+// that may be in that copy (ClaimView.TurnIn). Deps.IssueInTurn identifies the holding turns and
+// sends from the machines' own state, rather than a second record of who is in a turn. That state
+// moves with everything that ends a turn, including an agent's end, a process found dead, a
+// suspension or a close.
+func (m *Machine) issueInTurn(adoption AdoptionCopy) (claim.Token, bool) {
+	if m.deps.IssueInTurn == nil || adoption.Issue == "" {
 		return "", false
 	}
-	return m.deps.IssueInTurn(m.claim.Issue, m.claim.Token)
+	return m.deps.IssueInTurn(adoption)
 }
 
 // adopt hands the working copy the role's App identity before the phase task d reaches the agent,
@@ -3304,7 +3380,9 @@ const ordinaryEnd = false
 // clearReadMark is a prompt that came to nothing unread, so the copy of the news an unconfirmed
 // task holds (Delivery.Carried) goes back to that of the first prompt still outstanding, or to none
 // (copyTurnNews): the prompt that set it starts no turn. A confirmed task keeps the copy its
-// confirmation credited, which only that confirmation's own take-back moves.
+// confirmation credited, which only that confirmation's own take-back moves. The working copy
+// the prompt's acknowledgement put the agent in goes too (agentCopy, takeAck): the agent never
+// took the prompt, so it may still work in the copy it worked in before.
 func (m *Machine) markRead(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = m.deps.Clock.Now(), p.ID, true
 }
@@ -3312,6 +3390,9 @@ func (m *Machine) markRead(p *Delivery) {
 func (m *Machine) clearReadMark(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = time.Time{}, "", true
 	m.copyTurnNews(p)
+	if at, phase := p.phaseCopy(m.claim.Issue); phase && at == m.agentCopy {
+		m.agentCopy = ""
+	}
 }
 
 // markUnread drops the pending task's read mark without touching its id or its budget: an

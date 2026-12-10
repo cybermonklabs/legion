@@ -21,14 +21,8 @@ import (
 // the outbox marks it once the ask reached a session (supervise's Machine.PublishUpdateAsk), and
 // without this read every sweep between the enqueue and that mark would enqueue the claim again.
 //
-// A row is read by the claim it is for, resolved once, as the outbox delivers it
-// (record.ClaimOrOwn, which this package cannot import: record's own tests import it): the claim
-// it names (record.UpdateAsk.Claim), else the own claim of the role the row was queued for, built
-// as the idle rule builds a row's (heldMessageForNoClaimThisPodAnswers), under the project the
-// issue's key names. The claim's role now is not read: a claim that took another role since its
-// ask was queued is still the claim that row is delivered to. Two claims of one issue can hold one
-// role (record.Run.Claim: a numbered agent `<role>-<n>` of it beside the role's own claim) — and
-// the one's ask in flight is no ask of the other.
+// Each row is read by its stored claim, or its role's own token when the row names none. A later
+// change in the claim's role cannot redirect that ask to another claim.
 //
 // One read answers for every claim of the issue, and it reads the outbox through its issue index
 // (outbox_issue), so it costs one indexed query for an issue the sweep asks and nothing for one it

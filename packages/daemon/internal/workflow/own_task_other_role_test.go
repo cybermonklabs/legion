@@ -60,7 +60,7 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, task); err != nil {
+			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task)); err != nil {
 				return err
 			}
 		}
@@ -86,7 +86,7 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 		seedPR(t, pool, pr)
 		if ask == nil {
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().PutConflictNotice(t.Context(), tx, root.Key, row.number, otherRoleNotice(t, at, row.head))
+				return record.NewStore().PutConflictNotice(t.Context(), tx, root.Key, pr.Repo, row.number, otherRoleNotice(t, at, row.head))
 			})
 		}
 	}
@@ -312,7 +312,7 @@ func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for _, task := range []string{"b", "a"} {
-			if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, task); err != nil {
+			if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, task)); err != nil {
 				return err
 			}
 		}

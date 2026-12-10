@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -93,6 +94,7 @@ func (runs *factRuns) endOf(run runAt) StepEnd {
 // fact, is answered as it is (intake.Settler).
 func (e *Engine) OpenFact(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(factRunsKey{}).(*factRuns); !ok {
+		ctx = pods.WithClaimRoles(ctx, e.claimRoles)
 		ctx = context.WithValue(ctx, factRunsKey{}, &factRuns{ends: map[runAt]StepEnd{}, closed: map[string]bool{}})
 	}
 	return record.WithIssueWrites(ctx)
@@ -105,9 +107,10 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 // the fact left over ends (runOver): the runs of each issue the fact touched, the released parents
 // among them, of each issue whose run it named an end for (nameEnd) though it wrote no record of
 // that issue, as the end of a retro after a close names one (retroReported), and of each member of
-// a tree whose root the fact wrote and which lingers, or whose linger it closed. Last, each agent
-// the fact freed goes to the step that waited longest for it (handOnAgents). A second settle of one
-// fact settles nothing.
+// a tree whose root the fact wrote and which lingers, or whose linger it closed. Then each agent
+// the fact freed goes to the step that waited longest for it (handOnAgents), and last each step
+// that waits for a join no task_branch row of its issue's generation makes is joined there
+// (joinAgain). A second settle of one fact settles nothing.
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
@@ -117,10 +120,90 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err := e.releaseHeldParents(ctx, tx, slices.Concat(record.IssuesWritten(ctx), runs.unrested)); err != nil {
 		return err
 	}
+	if err := e.settleAttestations(ctx, tx, slices.Concat(record.IssuesWritten(ctx), runs.named())); err != nil {
+		return err
+	}
 	if err := e.settleRuns(ctx, tx, runs, append(record.IssuesWritten(ctx), runs.named()...), nil); err != nil {
 		return err
 	}
-	return e.handOnAgents(ctx, tx, record.IssuesWritten(ctx))
+	if err := e.handOnAgents(ctx, tx, record.IssuesWritten(ctx)); err != nil {
+		return err
+	}
+	return e.joinAgain(ctx, tx, record.IssuesWritten(ctx))
+}
+
+// joinAgain is the one place the join of a task's needs is queued again: of keys, each issue the
+// fact wrote, each running task whose step waits for its join (record.StepWaitJoin) and whose join
+// no task_branch row of the issue's generation and the task's attempt makes
+// (record.Store.TaskBranchQueued) goes to Engine.start, which queues it at that generation. Each
+// start of a task queues its join in the transaction that starts it, so such a step is one whose
+// join was queued at a generation the issue has left: admission's re-admission carries a running
+// task, its wait among it, to the next generation, and the row of the generation it left finishes
+// without acting (the outbox's taskBranch), so nothing else would end the wait. The issues that
+// hold such a step are read first, in one query for all of keys (record.Store.IssuesWithJoinWaiters).
+// An issue the record does not hold has no step to join, and the join goes on to the next. An
+// issue of a tree that lingers joins nothing, as no move starts anything there, and its plan is
+// not read; and a step whose start the issue's wait on open Dispatch children holds
+// (record.StartHeldByChildren) is skipped here, as handOn skips a step waiting for its agent, so
+// its join queues at ReturnFromChildren.
+func (e *Engine) joinAgain(ctx context.Context, tx pgx.Tx, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	waiting, err := e.store.IssuesWithJoinWaiters(ctx, tx, keys)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if !slices.Contains(waiting, key) {
+			continue
+		}
+		issue, err := e.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			continue
+		}
+		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+		if err != nil {
+			return err
+		}
+		if lingers {
+			continue
+		}
+		stored, err := e.store.Plan(ctx, tx, key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if stored == nil {
+			continue
+		}
+		merging, _ := stored.MergingTask()
+		for _, row := range stored.Tasks {
+			if row.State != record.TaskRunning || row.StepWait != record.StepWaitJoin {
+				continue
+			}
+			s := scopeOfTask(*issue, stored, row, merging)
+			if record.StartHeldByChildren(*issue, stored, row.Task, s.walk.placePhase()) {
+				continue
+			}
+			queued, err := e.store.TaskBranchQueued(ctx, tx, key, issue.Generation, row.Task, row.JoinAttempt)
+			if err != nil {
+				return err
+			}
+			if queued {
+				continue
+			}
+			w := s.walk
+			e.logOnCommit(ctx, "workflow: the join of a step's task is queued again at its issue's generation", "issue", key, "tree", issue.Tree,
+				"task", row.Task, "generation", issue.Generation, "attempt", row.JoinAttempt)
+			if err := e.start(ctx, tx, s, w.endingRole(w.placePhase()), row.WaitedStart, taskPull{}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // handOnAgents is the one place an agent a step of another task waits for is handed on, after each
@@ -185,15 +268,11 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 // handOn starts the step of task id of the issue keyed key that waits for its agent, where no
 // running step of the issue holds that agent: the issue, the task's scope and the running steps
 // are read again, since each start before it in the same settle changed the issue's running steps.
-// The running steps are read at the task's own standing (Engine.running over TaskScope.standing),
-// not at the issue's aggregate standing: while the issue waits in awaiting_children for another
-// task's phase, record.RunningOf answers no steps at that aggregate phase, but the selected task's
-// standing reads every running step of the issue. A running step of another task whose start the
-// children wait holds (record.StartHeldByChildren, on the stored issue and s.plan) has no start
-// under way, so it does not hold its agent busy (agentBusyIn). A waiting step whose start the
-// children wait holds, by that same rule at the phase of its place (Walk.placePhase), as
-// waitForAgent's scan of the waiters skips it, is skipped here, so its wait settles at the return.
-// The step
+// The agents are those waitForAgent reads (stepAgentsAt). Running steps are read at the task's own
+// standing (Engine.running over TaskScope.standing), not the issue's aggregate standing. A running
+// step whose start the issue's children wait holds has no start under way and does not hold its
+// agent busy (agentBusyIn). The same rule skips a waiting step held by the children wait, so that
+// step starts only after the wait ends. The step
 // starts through Engine.start, the start of every step, which ends its wait where it waited longest
 // for its agent (waitForAgent) and starts it under that agent's claim, raising the entry and
 // telling the task the start that waited kept on its task's row (record.PlanTask.WaitedStart):
@@ -215,9 +294,8 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 		return err
 	}
 	w := s.walk
-	step, ok := w.stepAt(w.Place)
-	agent := step.AgentName()
-	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || !ok || agent == "" ||
+	agents, ok := stepAgentsAt(w)
+	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || !ok ||
 		record.StartHeldByChildren(*issue, s.plan, id, w.placePhase()) {
 		return nil
 	}
@@ -225,17 +303,17 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	if err != nil {
 		return err
 	}
-	if _, busy := agentBusyIn(running, *issue, s.plan, agent, id); busy {
+	if _, busy := agentBusyIn(running, *issue, s.plan, agents, id); busy {
 		return nil
 	}
 	row, ok := s.plan.TaskOf(id)
 	if !ok {
-		return fmt.Errorf("hand agent %s of %s on to task %s: its plan holds no such task", agent, key, id)
+		return fmt.Errorf("hand agent %s of %s on to task %s: its plan holds no such task", agents.name(), key, id)
 	}
 	role := w.endingRole(w.placePhase())
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", key, "tree", issue.Tree, "task", id,
-		"place", placeWords(w.Place), "role", role, "agent", agent)
-	return e.start(ctx, tx, s, role, row.WaitedStart)
+		"place", placeWords(w.Place), "role", role, "agent", agents.name())
+	return e.start(ctx, tx, s, role, row.WaitedStart, taskPull{})
 }
 
 // SlotOwedInFact reports whether the fact may owe a slot since admission last accounted for

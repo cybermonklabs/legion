@@ -140,9 +140,10 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 	// (blockers.ChildRows), so it is walked under blocked. The unlisted fixture is the same parent
 	// once its last open child has gone, here done, which no row of blocked names: it stands there
 	// until the admission pass takes it back to the start it held, and its held row names nothing.
+	waitingParent := treeMember("LEGION-101", "LEGION-100", "LEGION-100", "in_progress", phase.AwaitingChildren)
+	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Reviewing, Since: opened}
 	awaitingChildren := projectionStore{
-		issues: []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted),
-			treeMember("LEGION-101", "LEGION-100", "LEGION-100", "in_progress", phase.AwaitingChildren)},
+		issues:     []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted), waitingParent},
 		slots:      []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: projectedAt}},
 		lifecycles: []string{"LEGION-100"},
 		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},

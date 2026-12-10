@@ -278,9 +278,10 @@ func TestMigrationPullRequestsByTaskKeysEachSettledHeadByItsBranch(t *testing.T)
 // merges, on legion/LEGION-208.b, each with its pull request and a remembered head; LEGION-209's
 // plan holds one task, x, with no branch on its row, whose pull request is on legion/LEGION-209.
 // The way back deletes a's row, which takes a's memory with it, keeps b's row and b's memory and
-// x's row, and leaves the schema of the release before: the key of pull_requests is the issue
-// again, and the version row is gone. The roll-forward applies the file again, and b's row is the
-// merge of LEGION-208 again.
+// x's row. The test migrates through pullRequestsByTaskVersion, runs only that migration's way
+// back, and checks the restored table keys and deleted version row. It does not undo the
+// lower-stamped claim backstop or idle decline migrations. Migrate then applies every missing
+// migration, and b's row is LEGION-208's merge again.
 //
 // The control: a way back that keeps the row on legion/<KEY> of every issue, as an issue of one
 // task holds it, where LEGION-208 keeps a's row and loses b's.

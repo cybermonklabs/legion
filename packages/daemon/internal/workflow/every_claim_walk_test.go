@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -32,10 +34,17 @@ import (
 // retirement and the check's close (lookStart, retireLook, closeCheck name the claim that works the
 // checking role's step), the end of the retro after the issue's close, which spares that claim
 // where it is the retro's agent (stopIssueAfterRetro), and the old tree's suspend of a left issue
-// (StopLeftTree), a leaving issue's close (leave) and a lingering tree's member suspend
-// (beginLinger), each over everyClaim/claimTargets; and the review cap's prompts to every worker of
-// its task (capAgents). A row's control narrows that walk's read of the claim to the role's own
-// token.
+// (StopLeftTree), a leaving issue's close (leave), a lingering tree's member suspend
+// (beginLinger) and the close of that tree at its linger's expiry (closeTreeRows, through
+// lingerExpired), each over everyClaim/claimTargets; the start of each suspended owner of an
+// unfinished phase by the boot's resume by rule and by the cutover's repair of a released merger
+// (booted, cutoverMergerRepair, over suspendedPhaseOwners' read of the stored suspended claims,
+// suspendedRuns); the review cap's prompts to every worker of its task (capAgents); a CI
+// settlement's wake of the released worker of each step of the issue's tasks (wakeOnSettlement,
+// which reads each task's worker from that task's own stored run, mergeForwardAskedWorker); and
+// the target claimTargets gives a role whose step's worker is no stored claim yet (its second
+// loop, RoleWorker), driven through Engine.suspend. A row's control narrows that walk's read of the
+// claim to the role's own token.
 func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -53,7 +62,11 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"StopLeftTree names the second claim of a role left in the old tree in its suspend row", stopLeftTreeReachesSecondClaim},
 		{"leave names the second claim of a role of a leaving issue in its suspend row", leaveReachesSecondClaim},
 		{"beginLinger names the second claim of a role of a lingering tree's member in its suspend row", beginLingerReachesSecondClaim},
+		{"closeTreeRows names the second claim of a role of a lingering tree's member in its tree_close row", lingerCloseReachesSecondClaim},
+		{"suspendedPhaseOwners starts the second claim that works a suspended owner's step", suspendedOwnerReachesSecondClaim},
 		{"capAgents prompts the second claim of a role once across its task's steps", capPromptReachesSecondClaim},
+		{"wakeOnSettlement wakes the second claim of a role that works its own task's step", settlementWakeReachesSecondClaim},
+		{"claimTargets names the second claim that works a role's step before any claim of it is stored", claimTargetsFallbackReachesSecondClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
 	}
@@ -318,9 +331,14 @@ func lookStartReachesSecondClaim(t *testing.T) {
 }
 
 // lookRetirementReachesSecondClaim checks that the look's retirement (retireLook, driven by the
-// check's pass) names the second claim that worked the checking role's ended run. Replacing
-// retireLook's checkWorkerNamed call with workerNamed is the negative control: the ended tester
-// run is absent from that open-run read, so the look's task would stay on the numbered claim.
+// check's pass) names the second claim that worked the checking role's ended run. The pass
+// retires the look twice, and both retire_look rows come out of retireLook's one enqueue: the
+// report's names the claim the report carries (checkReported's reported token), and the check's
+// close names the claim of the checking run at the check's generation (markCheckClosed,
+// checkWorkerNamed). A control that narrowed checkWorkerNamed alone would leave the report's row
+// naming the second claim, so the negative control narrows that enqueue to the role's own token
+// (the retire_look row names no claim: Claim "" in place of named): no retire_look row then
+// names the numbered claim, and the look's task would stay on it.
 func lookRetirementReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	rig, want := lookLifeSecondAgent(t)
@@ -561,11 +579,13 @@ func leaveReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// beginLingerReachesSecondClaim seeds a root whose tree begins lingering with a member holding two
-// claims of its implementer role, and checks that beginLinger's suspend of the member's claims names
-// the second claim. A read narrowed to the role's own token would name it in no suspend row.
-func beginLingerReachesSecondClaim(t *testing.T) {
-	t.Parallel()
+// lingeringTreeOfTwoClaims seeds a root in merging and its member LEGION-209 in implementing,
+// holding two claims of its implementer role (seedTwoImplementerClaims), and begins the root's
+// linger as the root's close does (beginLinger): the state both walks of the linger read, the
+// suspend of the member's claims and, at the linger's expiry, the tree's close (closeTreeRows). It
+// answers the pool, the engine, the root, the member and the numbered agent's token.
+func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, record.Issue, claim.Token) {
+	t.Helper()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -585,7 +605,264 @@ func beginLingerReachesSecondClaim(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("begin the linger of %s: %v", root.Key, err)
 	}
+	return pool, engine, root, member, second
+}
+
+// beginLingerReachesSecondClaim seeds a root whose tree begins lingering with a member holding two
+// claims of its implementer role, and checks that beginLinger's suspend of the member's claims names
+// the second claim. A read narrowed to the role's own token would name it in no suspend row.
+func beginLingerReachesSecondClaim(t *testing.T) {
+	t.Parallel()
+	pool, _, _, member, second := lingeringTreeOfTwoClaims(t)
 	if !rowNamesClaim(t, pool, member.Key, "suspend", second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: beginLinger must reach every claim of the role", member.Key, second)
+	}
+}
+
+// lingerCloseReachesSecondClaim applies the expiry of the linger lingeringTreeOfTwoClaims begins
+// (intake.LingerExpired, under the event id the outbox's linger_close row applies it by) and
+// checks that the tree's close (lingerExpired's closeTreeRows) queues, for the root generation
+// whose linger it closes, a tree_close of the member's second claim beside the one of the role's
+// own claim: the close writes one row for each stored claim of the member (claimTargets), naming
+// the claim where it is not its role's own token. A close whose rows named the role's own token
+// for every target would close the own claim twice and leave the numbered agent's claim running
+// in the tree the close deletes.
+func lingerCloseReachesSecondClaim(t *testing.T) {
+	t.Parallel()
+	pool, engine, root, member, second := lingeringTreeOfTwoClaims(t)
+	if _, err := intake.ApplyFact(context.Background(), pool, "outbox", LingerEventID(root.Key, root.Generation),
+		intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine, admissionStub{}); err != nil {
+		t.Fatalf("ApplyFact the expiry of the linger of %s: %v", root.Key, err)
+	}
+	closes := superviseRowsOf(t, pool, member.Key, "tree_close")
+	closed := func(want claim.Token) bool {
+		for _, row := range closes {
+			if token, err := row.ClaimOf("legion", member.Key); err == nil && token == want && row.Linger == root.Generation {
+				return true
+			}
+		}
+		return false
+	}
+	if !closed(second) {
+		t.Fatalf("no tree_close row of %s for the linger of generation %d names the second claim %s (rows %+v): closeTreeRows must reach every claim of the role",
+			member.Key, root.Generation, second, closes)
+	}
+	if own := claim.Token(treeRoleToken(t, member.Key, claim.RoleImplementer)); !closed(own) {
+		t.Fatalf("no tree_close row of %s for the linger of generation %d names the role's own claim %s beside the second claim %s: the close reaches each claim of the role by a row of its own",
+			member.Key, root.Generation, own, second)
+	}
+}
+
+// suspendedOwnerReachesSecondClaim seeds LEGION-208 whose one running step a numbered agent of its
+// role works — the step's open run is that agent's claim — beside the role's own claim, which
+// works no step, both stored suspended, and applies each fact that starts the suspended owners of
+// the project's unfinished phases in running trees (suspendedPhaseOwners, whose read of the stored
+// suspended claims by token is suspendedRuns'): the boot's resume by rule of a claim the daemon
+// suspended (booted), at an implementer's step, and the cutover's repair of a merger the idle
+// release left released (cutoverMergerRepair), at the merge. The two share that read and the
+// start they build (startSuspendedOwner), and each picks its owners by terms of its own. Each must
+// queue one rule resume naming the second claim and no start of the role's own claim. A read of
+// the suspended claims narrowed to the role's own token answers no suspended owner of the step, so
+// neither fact starts the numbered agent, which stays suspended with its step's work undone.
+func suspendedOwnerReachesSecondClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		role claim.Role
+		seed func(t *testing.T, pool *pgxpool.Pool) (*Engine, string, intake.Fact)
+	}{
+		{"the boot's resume by rule", claim.RoleImplementer, seedBootsSuspendedStep},
+		{"the cutover's repair of a released merger", claim.RoleMerger, seedCutoversReleasedMerge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const key = "LEGION-208"
+			pool := migratedPool(t)
+			engine, id, fact := tc.seed(t, pool)
+			if _, err := intake.ApplyFact(t.Context(), pool, "daemon", id, fact, engine, admissionStub{}); err != nil {
+				t.Fatalf("apply %s: %v", id, err)
+			}
+			second, own := walkSecondAgent(t, key, tc.role), claim.Token(treeRoleToken(t, key, tc.role))
+			var named, ownStarts []record.SuperviseRequest
+			for _, start := range superviseRowsOf(t, pool, key, "start") {
+				token, err := start.ClaimOf("legion", key)
+				if err != nil {
+					t.Fatalf("read the claim of a start of %s: %v", key, err)
+				}
+				switch token {
+				case second:
+					named = append(named, start)
+				case own:
+					ownStarts = append(ownStarts, start)
+				}
+			}
+			if len(named) != 1 || named[0].Role != tc.role || !named[0].RuleResume {
+				t.Fatalf("%s queued the starts %+v naming the second claim %s, want one rule resume of the %s: suspendedPhaseOwners must reach the stored suspended claim that works the step",
+					tc.name, named, second, tc.role)
+			}
+			if len(ownStarts) != 0 {
+				t.Fatalf("%s queued the starts %+v of the role's own claim %s, which works no step, want none beside the second claim's", tc.name, ownStarts, own)
+			}
+		})
+	}
+}
+
+// seedBootsSuspendedStep is the boot's case of suspendedOwnerReachesSecondClaim, as
+// TestTheBootResumesEachTasksSuspendedClaimOfOneRole seeds its tasks: LEGION-208 holding a slot in
+// implementing, its one task a at the implementer's step, which the plan gives the numbered agent
+// implementer-2 and whose open run is that agent's claim, raised at entry 1, and the role's own
+// claim beside it, each suspended by the daemon's rule (seedSuspendedAgent). It answers the engine
+// and the boot's fact under its event id.
+func seedBootsSuspendedStep(t *testing.T, pool *pgxpool.Pool) (*Engine, string, intake.Fact) {
+	t.Helper()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{agent}, state: record.TaskRunning, place: stepPlace(1)})
+	second := seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, agent)
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: second,
+		StepTask: "a", StepPlace: 1, Entry: 1, EntryTask: "work of a"})
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, second,
+		record.RunEntry{Entry: 1, Task: "work of a"}, stepClock, true)
+	seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
+	return testEngine(config.DesignGateRootIssues, nil), "boot:LEGION:1", intake.DaemonBooted{Boot: 1}
+}
+
+// seedCutoversReleasedMerge is the cutover's case of suspendedOwnerReachesSecondClaim:
+// LEGION-208 in merging on its one-task plan `implementer reviewer`, its pull request #42 open,
+// the merge's open run on the numbered merger merger-2, as
+// TestEnteringMergingUsesTheMergersOwnClaimInsteadOfAStaleRun seeds one, started after the runs
+// the merging seed wrote, the merger's row of the merge holding a READY head, and the merger's own
+// claim and merger-2's both left released by the idle release (seedReleasedAgent) with no backstop
+// armed: the merger the `awaiting_merge` cutover left stopped. The repair reads the backstops from
+// the pod records (Config.Pods). It answers the engine and the repair's fact under its event id.
+func seedCutoversReleasedMerge(t *testing.T, pool *pgxpool.Pool) (*Engine, string, intake.Fact) {
+	t.Helper()
+	root := stepRoot(t, pool, phase.Merging)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+	seedAt(t, pool, root, phase.Merging)
+	agent := claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber)
+	second := seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, agent)
+	seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, "merger")
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceMerge}, second,
+		record.RunEntry{Entry: 1, Task: "Merge the pull request."}, time.Now().UTC().Truncate(time.Microsecond), true)
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: second, StepTask: "a", HandoffCommit: "head"})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine.cfg.Pods = wakePods(t, pool)
+	return engine, "cutover-merger-repair:LEGION", intake.CutoverMergerRepair{}
+}
+
+// seedReleasedAgent records the claim of agent on key, a root, as a claim of role the idle release
+// left suspended as `released`, the one suspension the cutover's repair of a stopped merger acts on
+// (cutoverMergerRepair), as seedSuspendedAgent records one the daemon's rule suspended, and
+// answers its token (agentClaim).
+func seedReleasedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, agent claim.Agent) claim.Token {
+	t.Helper()
+	token := agentClaim(t, key, agent)
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
+		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'released')`,
+		string(token), key, string(role)); err != nil {
+		t.Fatalf("seed the released claim of %s on %s: %v", agent, key, err)
+	}
+	return token
+}
+
+// settlementWakeReachesSecondClaim seeds the wake rig's LEGION-208 on a plan of two tasks, a and b,
+// each running at its implementer's step: a's agent the role's own name, whose open run is the
+// role's own claim, and b's the numbered agent implementer-2, whose open run is that agent's claim,
+// each claim left `released` by the pod's release and serving the issue's run. A CI settlement of
+// the issue's pull request, whose branch no one task holds, wakes the worker of each step that
+// takes work (wakeOnSettlement, settlementWakeRoles): the implementer's step of each task, whose
+// worker is the claim of that task's own stored run (mergeForwardAskedWorker). So it wakes both
+// claims, each once, and queues a wake's start naming implementer-2's claim. A read of each task's
+// worker narrowed to the role's own token wakes the own claim once, for both tasks, and leaves
+// implementer-2's claim released with its step's settlement untold.
+func settlementWakeReachesSecondClaim(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
+	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
+		seedTasks(t, pool, key, wakeIssueGeneration,
+			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent(claim.RoleImplementer)}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{agent}, state: record.TaskRunning, place: stepPlace(1)})
+	})
+	own, second := wakeToken(t, claim.RoleImplementer), agentClaim(t, key, agent)
+	for _, run := range []struct {
+		task  string
+		token claim.Token
+	}{{"a", own}, {"b", second}} {
+		seedRunAt(t, rig.pool, key, wakeIssueGeneration, record.StepPlace{Task: run.task, Kind: record.PlaceStep, Place: 1}, run.token,
+			record.RunEntry{Entry: 1}, stepClock, true)
+	}
+	if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation,
+		session, session_file, state, suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, $3, $3, 'implementer', 1, 'session-implementer-2', '', 'suspended', 'released', $4, 0, 0, 0, 0)`,
+		string(second), wakeProjectToken(t), key, wakeIssueGeneration); err != nil {
+		t.Fatalf("seed the released claim %s: %v", second, err)
+	}
+	var woke []claim.Token
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
+		return err
+	}); err != nil {
+		t.Fatalf("wake on the settlement of %s's pull request: %v", key, err)
+	}
+	if len(woke) != 2 || !slices.Contains(woke, own) || !slices.Contains(woke, second) {
+		t.Fatalf("the settlement woke %v, want the role's own claim %s (task a's worker) and the second claim %s (task b's worker), each once",
+			woke, own, second)
+	}
+	if !rowNamesClaim(t, rig.pool, key, "start", second) {
+		t.Fatalf("no start row of %s names the second claim %s: the settlement's wake must start the claim that works task b's step", key, second)
+	}
+}
+
+// claimTargetsFallbackReachesSecondClaim seeds LEGION-208 in implementing whose implementer's step
+// the numbered agent implementer-2 works (the step's open run is that agent's claim, seedStepRun)
+// while the role's own claim is the role's one stored claim: a start already past its fences brings
+// the agent's claim up after a walk reads the stored claims. claimTargets gives each stored claim a
+// target and, in its second loop, each role whose step's worker (RoleWorker) is none of the stored
+// claims a target by that worker, named. So Engine.suspend of the implementer queues a suspend row
+// of the role's own stored claim and one naming implementer-2's claim. A worker read narrowed to the
+// role's own token finds the own claim already reached and queues no row of implementer-2's, which
+// runs on once it comes up.
+func claimTargetsFallbackReachesSecondClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	engine := New(record.NewStore(), Config{Project: "LEGION"}, nil)
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	own := claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer))
+	second := walkSecondAgent(t, issue.Key, claim.RoleImplementer)
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return engine.store.PutIssue(ctx, tx, issue)
+	}); err != nil {
+		t.Fatalf("write the issue: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $3, 'implementer', $4, '', '', 'suspended', 0, 0, 0, 0)`,
+		string(own), issue.Tree, issue.Key, int64(issue.Generation)); err != nil {
+		t.Fatalf("seed the own claim %s: %v", own, err)
+	}
+	seedStepRun(t, pool, issue.Key, issue.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 1, second)
+	var stored int
+	if err := pool.QueryRow(ctx, `select count(*) from claims where token = $1`, string(second)).Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("premise: the second claim %s is stored %d times (%v), want none", second, stored, err)
+	}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return engine.suspend(ctx, tx, issue, claim.RoleImplementer, "the issue's pod stops")
+	}); err != nil {
+		t.Fatalf("suspend the implementer of %s: %v", issue.Key, err)
+	}
+	if !rowNamesClaim(t, pool, issue.Key, "suspend", second) {
+		t.Fatalf("no suspend row of %s names the second claim %s, the step's worker no claim of which is stored: claimTargets must reach it by its step",
+			issue.Key, second)
+	}
+	if !rowNamesClaim(t, pool, issue.Key, "suspend", own) {
+		t.Fatalf("no suspend row of %s reaches the role's own stored claim %s beside the second claim %s", issue.Key, own, second)
 	}
 }

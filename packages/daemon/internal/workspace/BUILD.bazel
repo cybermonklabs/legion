@@ -84,11 +84,13 @@ go_test(
         "stream_test.go",
         "task_copy_test.go",
         "task_suffix_test.go",
+        "taskdir_fixture_test.go",
         "testhelpers_test.go",
         "work_test.go",
         "workspace_test.go",
     ],
     data = [
+        "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
@@ -109,6 +111,7 @@ go_test(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testfifo",
+        "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",

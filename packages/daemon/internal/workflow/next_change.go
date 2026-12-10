@@ -494,9 +494,9 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	ended := issue
 	ended.NextChange = 0
 	// The change's held start goes with it, whichever phase held it: the hold, which the end of
-	// each task ends on its row (endTasks), a wait on a person, and a start held in
-	// awaiting_children (ChildrenWait), which issues_children_wait_shape refuses outside that
-	// phase, as StartNextChange clears them at the change's start.
+	// each task ends on its row (endTasks), a wait on a person, and a start held on the wait on open
+	// children (ChildrenWait), owner and all, whose task the end of the change ends, as
+	// StartNextChange clears them at the change's start.
 	ended.SetChildrenWait(nil)
 	ended.Awaiting = nil
 	if err := e.endTasks(ctx, tx, &ended, phase.Verifying, record.DoneStatus); err != nil {

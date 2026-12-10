@@ -1,9 +1,17 @@
-20261207001429_production_check_of_each_merge, of dispatch://INFRA-4116, fills `openedAt` into each queued `check_bound` row, keys `production_checks` by `(issue, opened_at)` and adds `production_checks.task`; the phase-entry block touches none of these; a rollback past it runs [Rolling back the release that keeps a production check for each merge](#rolling-back-the-release-that-keeps-a-production-check-for-each-merge), its own section, after the way back of each recorded migration with a higher version than `20261207052831_step_runs` that the destination release does not hold, in descending version order, 20261208143936_step_commits among them, then `20261207052831_step_runs` ([the step-run way back](20261207052831_step_runs.md#rolling-back-the-release-that-stores-one-row-for-each-run-of-a-step)), then the ways back of 20261206031656_next_change_follows_repo, 20261204192929_pull_requests_by_repository_and_number, [20261207052802_status_write_ids](20261207052802_status_write_ids.md#rolling-back-the-release-that-keeps-the-identities-of-a-next-changes-writes) for each project that rolls back, 20261206053940_sign_off_wake, 20261203182606_release_suspends_claims, 20261203182604_pod_resume_claim and 20261203131223_step_suspension_and_delivery_agent, whose releases reached main later, where the rollback runs them, and before the way back of every other older migration.
+20261207001429_production_check_of_each_merge fills `openedAt` into each queued `check_bound` row, keys `production_checks` by `(issue, opened_at)` and adds `production_checks.task`, and a rollback past it runs [Rolling back the release that keeps a production check for each merge](#rolling-back-the-release-that-keeps-a-production-check-for-each-merge), its own section.
+The phase-entry block touches none of these.
+First follow [the release rollback order](20261207052831_step_runs.md#release-rollback-order), from `20261210084214_legacy_reviewer_runs` through `20261204062900_join_wait`, before older main releases.
+Then run next change follows repo, pull requests by repository and number, step commits, the status-write-ids conversion for each project, sign-off wake, release claims, pod resume claim and step suspension.
+Run each way back only where recorded and absent from the destination release.
+Run this section after those ways back and before the remaining older releases' ways back.
 
 ## Rolling back the release that keeps a production check for each merge
 
 Stop every daemon on the database before running this block.
-First run the way back of each recorded migration with a higher version than `20261207052831_step_runs` that the destination release does not hold, in descending version order, `20261208143936_step_commits` among them, then [the step-run way back](20261207052831_step_runs.md#rolling-back-the-release-that-stores-one-row-for-each-run-of-a-step), then the next-change-follows-repo, pull-requests-by-repository-and-number and status-write-ids ways back, then [the sign-off-wake way back](20261206053940_sign_off_wake.md), then the release claims', pod resume claim's and step suspension's ways back, before this block.
+First follow [the release rollback order](20261207052831_step_runs.md#release-rollback-order), including `20261210084214_legacy_reviewer_runs` through `20261204062900_join_wait`.
+Then run next change follows repo, pull requests by repository and number, step commits and the status-write-ids conversion for each project, in that order.
+Next run [the sign-off-wake way back](20261206053940_sign_off_wake.md).
+Then run the release claims', pod resume claim's and step suspension's ways back, before this block.
 Run each only where the store recorded it and the destination release does not hold it.
 Run it with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
 Save the list of issues and generations from the first query before the block deletes older checks.

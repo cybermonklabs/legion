@@ -506,13 +506,25 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 	pool := migratedPool(t)
 	engine, _ := loggedEngine()
 	root := stepRoot(t, pool, phase.Admitted)
+	rootPR := recordedPR(t, pool, root.Key)
+	rootPR.HeadSHA = headOne
+	seedPR(t, pool, rootPR)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	// The review event approves the round before the reviewer reports: its row has no report yet.
-	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer))
+	task := taskOf(t, pool, engine, root.Key)
+	run := taskRoleRun(t, pool, engine, root.Key, task.Task, claim.RoleReviewer)
+	pr := recordedPR(t, pool, root.Key)
+	applyRefusingNothing(t, pool, engine,
+		intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA,
+			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded},
+		intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: run.Ref.Starts(), State: "approved",
+			CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: engine.cfg.ReviewAppLogin, SubmittedAt: engine.now(),
+			Body: reviewBodyOfEntry("approved", "ses-reviewer", pr.HeadSHA, run.Entry.Entry)})
+	finishRetroWalkAncestry(t, pool, engine, root.Key, task.Task)
 	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
 		t.Fatalf("%s after the approval stands in %s with hold %+v, want held from retro for its children", root.Key, held.Phase, held.Hold)
 	}

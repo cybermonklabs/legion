@@ -384,6 +384,7 @@ var rebuildFields = map[string]string{
 	"heldNames":              built,
 	"unheldDelivery":         built,
 	"refusalLogged":          built,
+	"agentCopy":              built + ": read off the row's pending task, as a daemon start reads it",
 	"unagedSession":          built,
 	"admitted":               built,
 	"stale":                  built,
@@ -1103,7 +1104,7 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 			}
 		}
 		wantWait("a request", h.handle(RequestDeliver{Claim: h.token, Task: "review the plan"}))
-		wantWait("the entry given", h.m.EntryGiven(h.ctx, 3))
+		wantWait("the entry given", h.m.EntryGiven(h.ctx, "", 3))
 		if read := h.m.ReadProcess(h.ctx); read != ProcessUnanswered {
 			t.Fatalf("the read of the process while the read of the claim is owed answered %s, want %s: nothing is asked", read, ProcessUnanswered)
 		}

@@ -32,9 +32,9 @@ func servingReleasedClaim(t *testing.T, st *Store, role claim.Role) {
 	}
 }
 
-// implementingWorkers stands in for the workflow's rule of which claims work an issue's open steps
-// (ReleaseCancelPause.OpenWorkers) in these tests: the implementer's own claim while the issue's
-// copy of its phase (issues.phase) reads implementing, and no claim otherwise.
+// implementingWorkers is the test's ReleaseCancelPause.OpenWorkers rule, read from the issue in
+// tx: the implementer's own claim while the issue implements, and nobody otherwise. The daemon's
+// pausedCancel builds that rule from workflow.OpenStepsOf and workflow.StepWorker over OpenRuns.
 func implementingWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
 	var stands string
 	if err := tx.QueryRow(ctx, `select phase from issues where key = $1`, issue).Scan(&stands); err != nil {
@@ -219,7 +219,7 @@ func TestACancelWhileThePausedProjectHoldsItRecordsTheStopsAndQueuesNoResume(t *
 			if tc.woken {
 				records := podRecords(t, st)
 				inTx(t, st, func(tx pgx.Tx) error {
-					if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
+					if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
 						t.Fatalf("take the held wake = %t, %v", taken, err)
 					}
 					return nil
@@ -274,9 +274,9 @@ func TestACancelWhileThePausedProjectHoldsItRecordsTheStopsAndQueuesNoResume(t *
 // A paused cancel asks the rule of whether the open phase's worker gets a backstop
 // (ReleaseCancelPause.GetsBackstop) at the run that role's start serves (stopReleasedForPause,
 // IssueRun.StartOf). For a tree root's architect that is the tree's run, which a next change of the
-// root leaves behind the root's own generation. The workflow's rule names no architect as a worker
-// of an open step (workflow.OpenWorkers), so each row gives the store a rule that names its role's
-// own claim as that worker (ReleaseCancelPause.OpenWorkers), and a backstop rule that answers
+// root leaves behind the root's own generation. The workflow's OpenStepsOf names no architect as
+// a worker of an open step, so each row gives the store a rule that names its role's own claim as
+// that worker (ReleaseCancelPause.OpenWorkers), and a backstop rule that answers
 // whether the claim serves the run it is asked at: the store reads the rules it is given, and
 // restates none. The control is the implementer, whose start serves the root's own generation.
 func TestAPausedCancelArmsTheBackstopOfAWorkerServingTheRunItsStartServes(t *testing.T) {
@@ -395,7 +395,7 @@ func TestACancelWhileThePausedProjectRetellsTheStartOfTheWakeItKeeps(t *testing.
 	pause, _ := pauseLegion(t, st, pausedAt)
 	records := podRecords(t, st)
 	inTx(t, st, func(tx pgx.Tx) error {
-		if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
 			t.Fatalf("take the held wake = %t, %v", taken, err)
 		}
 		return nil
@@ -508,8 +508,10 @@ func TestACancelOfAReleaseOfAnotherProjectsIssueReadsThisProjectsPause(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
-	putRunIssue(t, st, record.Issue{Key: otherIssue, Tree: otherIssue, Project: "OTHER", Title: "root", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $1, 'OTHER', 'root', 'implementing', 1, 'in_progress', 'A', 1)`, otherIssue); err != nil {
+		t.Fatalf("record %s as OTHER's issue: %v", otherIssue, err)
+	}
 	markReleaseOf(t, st, otherIssue, otherFirst, otherBoundary, 22, 0)
 	roles := []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
 	for _, role := range roles {
@@ -651,7 +653,7 @@ func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t
 	}
 	records := podRecords(t, st)
 	inTx(t, st, func(tx pgx.Tx) error {
-		if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
 			t.Fatalf("take the implementer's held wake = %t, %v", taken, err)
 		}
 		return nil
@@ -720,8 +722,10 @@ func TestATreesCleanupEndsThePauseHoldsOfItsPods(t *testing.T) {
 		t.Fatalf("hold the pod of %s: %v", other, err)
 	}
 	const recorded = "OTHER-9"
-	putRunIssue(t, st, record.Issue{Key: recorded, Tree: other, Project: "OTHER", Title: "child", Phase: phase.Planning, Generation: 1,
-		Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $2, 'OTHER', 'child', 'planning', 1, 'in_progress', 'A', 1)`, recorded, other); err != nil {
+		t.Fatalf("record %s as OTHER's issue under the tree %s: %v", recorded, other, err)
+	}
 	if err := st.PutClaim(ctx, supervise.Claim{Token: "legion-legion-other-9-architect", Project: "legion", Tree: recorded, Issue: recorded,
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateRetired}); err != nil {
 		t.Fatalf("seed the retired architect of %s: %v", recorded, err)

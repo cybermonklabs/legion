@@ -439,6 +439,54 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	assertServed("after the roll forward")
 }
 
+// A migrated run keeps a numbered reviewer's recorded claim. A decision without an entry and a
+// reviewer's row stamped with an implementer's step name no reviewer run.
+func TestTheLegacyReviewerRunsMigrationKeepsClaimsAndRejectsRowsWithoutReviewerEntries(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := store.EmptyStore(t)
+	store.MigrateThrough(t, st, legacyStepRunsVersion-1)
+	for _, statement := range legacyReviewBefore {
+		if _, err := st.Pool().Exec(ctx, statement); err != nil {
+			t.Fatalf("seed the release before the step runs: %v", err)
+		}
+	}
+	store.MigrateThrough(t, st, legacyReviewerRunsVersion-1)
+	const numberedReviewer = "legion-legion-legion-301-reviewer-2"
+	for _, row := range []struct {
+		query string
+		args  []any
+	}{
+		{`update phases set claim = $1 where issue = 'LEGION-301' and role = 'reviewer'`, []any{numberedReviewer}},
+		{`update phases set entry = 0, decision = '{"state": "approved", "head": "h4"}'
+			where issue = 'LEGION-304' and role = 'reviewer'`, nil},
+		{`update phases set step_place = 2 where issue = 'LEGION-303' and role = 'reviewer'`, nil},
+	} {
+		tag, err := st.Pool().Exec(ctx, row.query, row.args...)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("seed the reviewer boundary (%s): %d rows, %v; want one", row.query, tag.RowsAffected(), err)
+		}
+	}
+	if got := legacyRows(t, st, `select step_run_role('LEGION-303', 1, 'default', 'step', step_place)
+		from phases where issue = 'LEGION-303' and role = 'reviewer'`); !reflect.DeepEqual(got, []string{"implementer"}) {
+		t.Fatalf("LEGION-303's reviewer row is stamped with the roles %q, want the implementer's step", got)
+	}
+	const boundaryRuns = `select concat_ws(' ', issue, task, kind, place, starts, claim, role, run, entry)
+		from step_starts where issue in ('LEGION-301', 'LEGION-303', 'LEGION-304') and kind = 'step'
+		order by issue, place, starts`
+	recorded := "LEGION-303 default step 4 1 legion-legion-legion-303-reviewer reviewer ended 2"
+	if got := legacyRows(t, st, boundaryRuns); !reflect.DeepEqual(got, []string{recorded}) {
+		t.Fatalf("the boundary runs before the migration = %q, want only the recorded reviewer run: %q", got, recorded)
+	}
+	store.MigrateThrough(t, st, legacyReviewerRunsVersion)
+	if got, want := legacyRows(t, st, boundaryRuns), []string{
+		"LEGION-301 default step 4 0 " + numberedReviewer + " reviewer ended 3",
+		recorded,
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the boundary runs after the migration = %q, want %q: keep the numbered claim, and add no run for an entry of zero or another role's step", got, want)
+	}
+}
+
 // standingReviewerBefore is plain SQL, not a write of the daemon: LEGION-306 as the release before
 // 20261207052831_step_runs left it after the roll forward of a rollback below the release that
 // records each step, with no plan rows and the open pull request of its branch. The issue stands in

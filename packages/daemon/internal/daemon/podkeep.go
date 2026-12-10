@@ -140,8 +140,8 @@ func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 // controller was told of the same pod and the same result already, whatever any role was told
 // (store's recordDecline); and the sweep opens no other round over the pod while that read stands
 // (podHolds.keptForWaitingLaunch), so a person decides what becomes of the work. Otherwise the
-// live worker of an open step (openPhaseWorker: the claim the record gives the role of one of the
-// issue's steps that take work, workflow.OpenWorkers of where keep stands, where that claim has a
+// live worker of an open step (openPhaseWorker: workflow.StepWorker reads the claim of each step's
+// stored run, over workflow.OpenStepsOf where keep stands, and selects the first whose claim has a
 // process in the pod and is not gone) is told by a role message when the read succeeds; the
 // architect receives a workspace-kept notice in every other case. The store deduplicates each
 // message by the work or pod it names.
@@ -181,6 +181,7 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 			return false, fmt.Errorf("encode the message of %s's kept pod: %w", issue, err)
 		}
 		decline := declineOf(worker.Role, pod, at, read.work, read.err)
+		decline.Claim = worker.Token
 		decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
 		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
 	}
@@ -232,17 +233,14 @@ func keptMoment(readAt time.Time, group []supervise.Claim) time.Time {
 }
 
 // openPhaseWorker is the claim of the worker of one of the steps that take work of an issue
-// standing where keep says (workflow.OpenWorkers of the issue the keep reads,
+// standing where keep says (workflow.OpenStepsOf of the issue the keep reads,
 // record.IssueStanding), the first in task id order whose claim records a process in round's pod
-// and is not gone: the one claim a round's keep tells by a message of its own (recordPodKept). The
-// worker of a step is a claim, not a role: two claims of one issue can hold the role (a numbered
-// agent `<role>-<n>` of it beside the role's own claim) — and only the claim of the open run the
-// role works runs the role's step (workflow.RoleWorker over the issue's open runs, read in a
-// transaction of its own).
+// and is not gone. Each step selects its own stored run, so another task of the same role
+// cannot hide its live claim.
 func (s *supervision) openPhaseWorker(ctx context.Context, issue string, group []supervise.Claim, round string,
 	keep pods.StepStanding) (supervise.Claim, bool, error) {
-	workers := workflow.OpenWorkers(record.IssueStanding(issue, keep))
-	if len(workers) == 0 {
+	steps := workflow.OpenStepsOf(record.IssueStanding(issue, keep))
+	if len(steps) == 0 {
 		return supervise.Claim{}, false, nil
 	}
 	var runs []record.Run
@@ -253,10 +251,10 @@ func (s *supervision) openPhaseWorker(ctx context.Context, issue string, group [
 	}); err != nil {
 		return supervise.Claim{}, false, fmt.Errorf("read the workers of %s's open steps: %w", issue, err)
 	}
-	for _, role := range workers {
-		worker, err := workflow.RoleWorker(s.plan.project, issue, role, runs)
+	for _, step := range steps {
+		worker, err := workflow.StepWorker(s.plan.project, issue, step, runs)
 		if err != nil {
-			return supervise.Claim{}, false, fmt.Errorf("the %s of %s: %w", role, issue, err)
+			return supervise.Claim{}, false, fmt.Errorf("the %s of %s: %w", step.Role, issue, err)
 		}
 		for _, c := range group {
 			if c.Token == worker && inRoundPod(c, round) && !c.Gone() {

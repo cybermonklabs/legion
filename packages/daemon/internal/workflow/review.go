@@ -394,7 +394,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 				"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "base", base, "phase", at,
 				"required", required, "green", green, "headChecks", pr.HeadChecks)
 		}
-		if err := e.tellConfirmedConflict(ctx, tx, *issue, pr); err != nil {
+		if err := e.tellConfirmedConflict(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -700,20 +700,9 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // tellChecks tells the roles that work the pull request's task what the settlement now standing for
 // the pull request's head says (settledChecks), and moves nothing: the daemon passes the CI result
 // on, and the worker that holds the phase decides whether to re-run, wait or fix. The settlement
-// reaches the task whose branch the pull request is on: settlementReach returns its scope and
-// task-filtered running steps, and the task's standing decides which step hears it. It reaches
-// every step of an issue whose plan holds no one task on that branch, as before tasks held branches
-// of their own. One message goes to each role told: the worker of each running step where the task
-// stands; for a stopped task, the worker of the step the stop ended (record.Store.StoppedStep);
-// the implementer, whose code the checks ran on; and the architect that owns the issue
-// (owningArchitect). Each gets its own role topic (record.RoleMessage). In merging the implementer
-// is not told: the merge and what breaks it are the merger's to decide, and the merger asks the
-// implementer when it needs it. A held task keeps the worker of its step at the phase it is held
-// from. A role named twice is told once, and a task where no step works names no worker of a step
-// (addressRoles).
-// told is what the settlement standing for the head said before this one (settledView), so a
-// second settlement of the same head that leaves the same conclusions tells nobody again, and so
-// does a settlement that stands for no head. Linger holds a member of a closed tree where it stood
+// reaches the task whose branch the pull request is on. Each step's stored worker and the task's
+// implementation worker are told, with the owning architect. Another task's agent of the same role
+// hears nothing. A repeated settlement that changes no conclusions tells nobody.
 // (record.TreeLingers): every role of the tree is suspended there, so
 // the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
@@ -799,11 +788,46 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 	}
 	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return err
+	}
+	tell := func(task string, role claim.Role) error {
+		if role == claim.RoleArchitect {
+			return nil
+		}
+		to := roleRecipient{issue: issue.Key, role: role, row: issue.Key}
+		var err error
+		if task != "" {
+			s, ok := scopeOrNoPlan(issue, stored, task)
+			if !ok {
+				return fmt.Errorf("tell the checks of %s to task %s: its plan holds no such task", issue.Key, task)
+			}
+			// Keep the worker of this task's selected place after its run ends or stops,
+			// including a run whose entry was uncounted.
+			var run record.Run
+			if place, placed := s.walk.runPlace(role); placed {
+				run, _ = record.RunOfStep(runs, issue.Key, record.RunningStep{Task: place.Task, Place: place.TaskPlace()})
+			}
+			to.worker, err = entryWorker(s, role, run)
+		}
+		if err != nil {
+			return err
+		}
+		recipients = append(recipients, to)
+		return nil
+	}
 	working := record.StandsAtOf(at, hold)
-	var roles []claim.Role
 	for _, step := range steps {
-		if step.Phase == working {
-			roles = append(roles, step.Role)
+		if step.Phase != working {
+			continue
+		}
+		if err := tell(step.Task, step.Role); err != nil {
+			return err
 		}
 	}
 	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue, task)
@@ -811,36 +835,14 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		return err
 	}
 	if ok {
-		roles = append(roles, stopped.Role)
-	}
-	if working != phase.Merging {
-		roles = append(roles, claim.RoleImplementer)
-	}
-	var runs []record.Run
-	if selected && len(roles) != 0 {
-		runs, err = e.store.Runs(ctx, tx, []string{issue.Key})
-		if err != nil {
+		if err := tell(stopped.Task, stopped.Role); err != nil {
 			return err
 		}
 	}
-	for _, role := range roles {
-		if role == claim.RoleArchitect {
-			continue
+	if working != phase.Merging {
+		if err := tell(task, claim.RoleImplementer); err != nil {
+			return err
 		}
-		to := roleRecipient{issue: issue.Key, role: role, row: issue.Key}
-		if selected {
-			// A completed or stopped step has no open run. Resolve the recipient at this
-			// task's own place and generation, including a step whose entry was uncounted.
-			var run record.Run
-			if place, placed := scope.walk.runPlace(role); placed {
-				run, _ = record.RunOfStep(runs, issue.Key, record.RunningStep{Task: place.Task, Place: place.TaskPlace()})
-			}
-			to.worker, err = entryWorker(scope, role, run)
-			if err != nil {
-				return err
-			}
-		}
-		recipients = append(recipients, to)
 	}
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
 	if err != nil {
@@ -1026,39 +1028,36 @@ func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullReq
 	return RoundRefusal{}
 }
 
-// ReviewerSession is the session of issue's reviewer, the session a review-App review's Legion
-// footer must name to be the reviewer's own (byReviewer), read as review reads it
-// (reviewersClaim): "" when the issue has no record, the reviewer's claim has no row, or its
-// session is empty, in which case no review-App review is the reviewer's, and each waits
-// (RefusedWhileNoSession). The daemon's read of a pull request's reviews reads it before it judges
-// one (RefusesRound), as review does, so both judge a review-App review alike, in the reviewer's
-// first round as in every later one.
-func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, issue string) (string, error) {
-	recorded, err := e.store.Issue(ctx, tx, issue)
+// ReviewerSession is the session of pr's task's reviewer, the session a review-App review's Legion
+// footer must name to be the reviewer's own (byReviewer), read on the pull request's task copy
+// (pullRequestScope, reviewersClaim) as review reads it: "" when the issue has no record, the
+// reviewer's claim has no row, or its session is empty, in which case no review-App review is the
+// reviewer's, and each waits (RefusedWhileNoSession). The daemon's read of a pull request's
+// reviews reads it before it judges one (RefusesRound), as review does, so both judge a review-App
+// review alike, in the reviewer's first round as in every later one.
+func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (string, error) {
+	recorded, err := e.store.Issue(ctx, tx, pr.Issue)
 	if err != nil || recorded == nil {
 		return "", err
 	}
-	_, session, err := e.reviewersClaim(ctx, tx, *recorded)
+	s, err := pullRequestScope(ctx, e.store, tx, *recorded, pr)
+	if err != nil {
+		return "", err
+	}
+	_, session, err := e.reviewersClaim(ctx, tx, s)
 	return session, err
 }
 
-// reviewersClaim is the claim of the worker on issue's reviewer's step and the session the claims
-// record holds for it (record.Store.ClaimSession), the session of that claim's current launch: the
-// one reading of who issue's reviewer is, for every judgement of a review-App review (byReviewer).
-// The claim is the claim of the reviewer's open run (issueRoleWorker), the claim the start of the
-// reviewer's step wrote on its run, so a review of round 1, which the reviewer submits before it
-// completes, is judged on the claim the daemon starts the reviewer under; and the reviewer role's
-// own token where the reviewer works no open run, a round whose step the review event moved on, or
-// an issue that stands at no review, since no run is then the reviewer's. The session is "" when
-// the claim has no row or records none: the outbox makes the claim with none, and only the
-// registration of the reviewer's agent writes one.
-// An issue whose key names no claim has no reviewer claim and no session to read.
-func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Token, string, error) {
-	token, err := issueRoleWorker(ctx, e.store, tx, issue, claim.RoleReviewer)
+// reviewersClaim reads this task's stored reviewer claim and the session its current launch holds.
+func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.Token, string, error) {
+	if !recordsSteps(s.issue) {
+		return "", "", nil
+	}
+	token, err := e.taskWorkerOf(ctx, tx, s, claim.RoleReviewer)
 	if err != nil || token == "" {
 		return "", "", err
 	}
-	session, err := e.store.ClaimSession(ctx, tx, token)
+	session, _, err := e.store.ClaimSession(ctx, tx, token)
 	return token, session, err
 }
 
@@ -1081,7 +1080,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		return intake.Result{}, err
 	}
 	issue := &s.issue
-	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
+	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1102,7 +1101,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	var reviewerSession string
 	byApp := e.byReviewApp(fact.Author)
 	if byApp {
-		reviewerClaim, reviewerSession, err = e.reviewersClaim(ctx, tx, *issue)
+		reviewerClaim, reviewerSession, err = e.reviewersClaim(ctx, tx, s)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -1116,14 +1115,19 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	}
 	state := strings.ToLower(fact.State)
 	decides := fact.Decides()
-	// A deciding review of an earlier round than the one the reviewer's run stands at decides
-	// nothing, and nothing of it is written: no refusal, no order (earlierRound). A review-App
-	// review that reaches the task while its step waits for its agent (s.walk.Wait) is one.
+	// A review written while the next round waits for its agent is consumed, so ending that wait
+	// cannot let the review decide a later round. Entry and time fences read the stored run.
 	if decides {
-		if why := earlierRound(fact, entry, byApp, s.walk.Wait); why != "" {
-			e.logOnCommit(ctx, "workflow: a review of an earlier round decides nothing: "+why, "issue", issue.Key, "pull_request", pr.Number,
+		if why, seen := earlierRound(fact, entry, byApp, s.walk.Wait); why != "" {
+			e.logOnCommit(ctx, "workflow: a review of a round that is over decides nothing: "+why, "issue", issue.Key, "pull_request", pr.Number,
 				"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "footer_entry", fact.LegionEntry(),
 				"entry", entry.Entry.Entry, "entry_raised_at", entry.StartedAt)
+			if seen {
+				return intake.Result{}, e.seeReview(ctx, tx, pr, fact)
+			}
+			return intake.Result{}, nil
+		}
+		if !reviewFresh(*pr, fact) {
 			return intake.Result{}, nil
 		}
 	}
@@ -1179,15 +1183,8 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		_, err := e.settleReview(ctx, tx, s, reviewer, pulls, before, by, reviewerAnswered)
 		return intake.Result{}, err
 	}
-	if fact.ID != 0 {
-		order := fact.Order()
-		if !order.After(pr.ReviewSeen) {
-			return intake.Result{}, nil
-		}
-		pr.ReviewSeen = order
-		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-			return intake.Result{}, err
-		}
+	if err := e.seeReview(ctx, tx, pr, fact); err != nil {
+		return intake.Result{}, err
 	}
 	// The decision belongs to the review round, not to the pull request's head: the round must
 	// still know, when the reviewer completes, what the review decided, on which head, and what
@@ -1301,50 +1298,43 @@ func reviewedCommitStays(review intake.PullRequestReview, entry record.Run) stri
 	return ""
 }
 
-// earlierRound is why review, a deciding review, is of an earlier round than the one the reviewer's
-// run stands at, entry being the run of the reviewer's entry where the task stands (entryRunOn),
-// and "" when it is not: the review App submitted it (byApp) while the step of its task waits for
-// its agent (wait, record.StepWaitAgent); or it was submitted more than answerSkew before the run's
-// entry was raised (record.Run.StartedAt) - by a person, on that time alone; by the review App,
-// only when its footer also names an entry, and not the run's (LegionEntry). Such a review reaches
-// the daemon after the round it decided ended - delivered late, or replayed from a message the
-// intake gave up on, however late - and taking it would decide, or record a refusal in, a round
-// nobody reviewed it for. review drops it before it writes anything.
-//
-// A step that waits for its agent has been sent no task of its next round: the start that left it
-// waiting raised no entry (Engine.start), so the run still stands at the entry of the round before,
-// and neither the time nor the footer's entry tells a late review of that round from one of the
-// round to come, of which none can exist yet. The start after the wait keeps the reviewer's row as
-// it stands (stepRunRow), so a refusal or a decision written during the wait would stand in the
-// round that start raises. A person's review decides as at any other time: a person may decide the
-// round while the step waits for its agent, and that start keeps the decision.
-//
-// The times are GitHub's clock (the submission) and the daemon's (the raise), which answerSkew
-// already bounds for the reviewer's answer to its completion (reviewersAnswer), so a review
-// submitted within answerSkew of the raise is taken. A review with no submission time, and a run
-// with no raise time, are never of an earlier round by this rule. A review-App review whose footer
-// names no entry, or names the run's, decides as before whatever its time, save while its task's
-// step waits for its agent; and one that names an earlier entry but was submitted after the raise
-// decides too: that is the reviewer's review of the round that stands after a carried hand-over's
+// earlierRound fences a review against the stored entry. A review-App review received during an
+// agent wait is consumed, since it cannot be a review of the round that has not started. A
+// person's decision during that wait remains valid. Other old reviews are judged again on replay
+// by their submission time and footer, with answerSkew allowing the two clocks to differ.
 // promotion raised the entry in the middle of it. A late review of an earlier round whose GitHub
 // time runs ahead of the daemon's clock is taken by the same rule, and decides only when its
 // footer names the pull request's current head (refusesRound).
-func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool, wait record.StepWait) string {
+func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool, wait record.StepWait) (why string, seen bool) {
 	if byApp && wait == record.StepWaitAgent {
-		return fmt.Sprintf("its task's step waits for its agent, so no task of the step's next round has been sent, and the reviewer's run stands at entry %d of the round before", entry.Entry.Entry)
+		return fmt.Sprintf("a step of its task waits for its agent, so no round has begun since the reviewer's run stood at entry %d, the round the review is of", entry.Entry.Entry), true
 	}
 	raised := entry.StartedAt
 	if review.SubmittedAt.IsZero() || raised.IsZero() || !review.SubmittedAt.Before(raised.Add(-answerSkew)) {
-		return ""
+		return "", false
 	}
 	if !byApp {
-		return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, entry.Entry.Entry, raised)
+		return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, entry.Entry.Entry, raised), false
 	}
 	if named := review.LegionEntry(); named != 0 && named != entry.Entry.Entry {
 		return fmt.Sprintf("its footer names entry %d and it was submitted at %s, before entry %d was raised at %s",
-			named, review.SubmittedAt, entry.Entry.Entry, raised)
+			named, review.SubmittedAt, entry.Entry.Entry, raised), false
 	}
-	return ""
+	return "", false
+}
+
+// reviewFresh compares this review with the newest deciding review already consumed.
+func reviewFresh(pr record.PullRequest, review intake.PullRequestReview) bool {
+	return review.ID == 0 || review.Order().After(pr.ReviewSeen)
+}
+
+// seeReview records a consumed deciding review without changing the round.
+func (e *Engine) seeReview(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, review intake.PullRequestReview) error {
+	if review.ID == 0 || !reviewFresh(*pr, review) {
+		return nil
+	}
+	pr.ReviewSeen = review.Order()
+	return e.putPullRequest(ctx, tx, *pr)
 }
 
 // reviewHead is the head review read, which is the head its decision is recorded against and the
@@ -1768,7 +1758,7 @@ func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, s TaskS
 		return e.implementationReady(ctx, tx, s, row, pr)
 	}
 	if tells && pr.State == record.PullRequestOpen {
-		return e.tellPullRequestAtAnotherHead(ctx, tx, s.issue, row, *pr)
+		return e.tellPullRequestAtAnotherHead(ctx, tx, s, row, *pr)
 	}
 	return nil
 }
@@ -1795,12 +1785,22 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
+		if s.plan != nil && s.plan.TaskAttestations && !s.plan.Implements(s.walk.Task) {
+			ready, err := e.rejectedAttestation(ctx, tx, s, row)
+			if err != nil || !ready {
+				return false, err
+			}
+		}
 		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, r.body)
 	case roundApproved:
+		ready, err := e.approveAttestation(ctx, tx, s, row)
+		if err != nil || !ready {
+			return false, err
+		}
 		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
 	case roundStuck:
 		if r.cause == stuckMergeState {
-			return false, e.tellStuckMergeState(ctx, tx, issue, row, r, by)
+			return false, e.tellStuckMergeState(ctx, tx, s, row, r, by)
 		}
 		stuckPR := pulls.own
 		if r.other != nil {
@@ -1828,7 +1828,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
-		return false, e.tellStuckReview(ctx, tx, issue, r, by)
+		return false, e.tellStuckReview(ctx, tx, s, r, by)
 	}
 	return false, nil
 }
@@ -1852,7 +1852,8 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 // is where what the notice names is answered. The architect's notice names no role topic, since
 // no decision of the reviewer's would move this round.
 // Only an issue with a reviewer claim sends the role message.
-func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, r round, by string) error {
+func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, r round, by string) error {
+	issue := s.issue
 	d := r.decisionOf(row)
 	if told(r, d) {
 		return nil
@@ -1860,11 +1861,13 @@ func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, issue recor
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	// The reviewer's worker is the claim of its open run, and its own claim where the round's step
-	// has ended, which no run then is (issueRoleWorker); an issue whose key names no claim has none.
-	reviewer, err := issueRoleWorker(ctx, e.store, tx, issue, claim.RoleReviewer)
-	if err != nil {
-		return err
+	var reviewer claim.Token
+	if recordsSteps(issue) {
+		var err error
+		reviewer, err = e.taskWorkerOf(ctx, tx, s, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
 	}
 	if reviewer != "" {
 		if err := e.enqueue(ctx, tx, issue.Key, record.RoleMessage{Role: string(reviewer),
@@ -1954,9 +1957,7 @@ func toldFinding(r round) record.StuckTold {
 // inside that walk (basePush, Config.ReadBaseMergeStates), since the record it overwrites as it
 // goes is what tells a redelivered push from a first delivery.
 //
-// It reads the pull request's row alone (pullRequestRow, pullRequestRowByBranch, and the row of the
-// completed run's task, completedPullRequestRow): it writes nothing of the record and reads none of
-// what it remembers of its settled heads.
+// The pull request is read as its row alone, by branch, number or the completed run's StepRef.
 func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
 	if e.cfg.ReadMergeState == nil {
 		return nil
@@ -2364,9 +2365,8 @@ func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // capPromptTypes are the types of the steps whose agents the review round cap prompts (capAgents).
 var capPromptTypes = []plan.Type{plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
-// capWriters names each agent whose step has the type implementation by its claim's agent
-// (factAgent), the role's own where the token names none, including a deployment's own role.
-// A round the cap counts returns the work to such a step (returnOf), so a task the cap prompts has one;
+// capWriters names each implementation agent by its stored claim, keeping keyed and numbered
+// workers distinct.
 // where its agent's claim could not be named (capAgents), the step is named by its type.
 func capWriters(agents []capAgent) string {
 	var writers []string
@@ -2382,10 +2382,7 @@ func capWriters(agents []capAgent) string {
 }
 
 // capPrompt is the prompt the review round cap sends each of agents (capAgents): the issue, the
-// task, the cap and the counted rounds, each agent's name (factAgent) and role topic, and the ask.
-// The name is the token's agent, or the role's own where the token names none. The agents of the
-// task's implementation steps (capWriters) record the list and close it with one final patch, and
-// every other agent reads that patch against the list.
+// task, cap, counted rounds, each agent's stored name and topic, and the reconciliation request.
 func capPrompt(issue, task string, value, counted int, agents []capAgent) string {
 	topics := make([]string, len(agents))
 	for i, to := range agents {
@@ -2403,8 +2400,7 @@ func capPrompt(issue, task string, value, counted int, agents []capAgent) string
 // prompted (capPrompt), and "" where it prompted none. It names the task by the one rule the
 // message's own task sentence names it by (taskSentence): on a run with plan rows, which can hold
 // more than one task, and not on a run with none, which has no task to name. Each agent's prompt
-// names the task whatever the run (capPrompt). Each recipient is named by the token's agent
-// (factAgent), the role's own where the token names none, so two agents of one role stay distinct.
+// names the task whatever the run. Each recipient is named by its stored claim.
 func capPrompted(w Walk, agents []capAgent) string {
 	if len(agents) == 0 {
 		return ""

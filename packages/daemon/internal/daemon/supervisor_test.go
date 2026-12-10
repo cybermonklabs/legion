@@ -773,6 +773,89 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 	}
 }
 
+// The tasks of a plan of several each work a working copy of their own and run at one time
+// (dispatch://INFRA-4113, R2), so the daemon's answer to which claim of an issue is in a turn
+// (claimInTurn) names only a claim whose turn or send may be in the working copy a phase task
+// adopts (supervise.ClaimView.TurnIn). The tester's task of task b adopts task b's copy and goes
+// while the implementer works task a in the issue's own copy, in a turn or with that task's prompt
+// on its way; a task of the issue's own copy waits for that turn's end, as every task of an issue
+// of one task does. The daemon walk this guards is the tasks rig's, where the second task's first
+// prompt waited for the first task's turn (dispatch://INFRA-4113).
+func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		branch  string
+		sending bool
+		held    bool
+	}{
+		{name: "task b's copy, beside task a's turn", branch: "legion/LEGION-209.b"},
+		{name: "task b's copy, beside task a's send", branch: "legion/LEGION-209.b", sending: true},
+		{name: "the issue's own copy, under task a's turn", held: true},
+		{name: "the issue's own copy, under task a's send", sending: true, held: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIssueRig(t)
+			gated := newGatedPrompt()
+			implementer, writing := rig.ready(claim.RoleImplementer, gated)
+			testerConn := fake.NewConn()
+			tester, waiting := rig.ready(claim.RoleTester, testerConn)
+
+			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement task a", ID: "outbox:1",
+				Phase: phase.Implementing, Generation: 1}); err != nil {
+				t.Fatalf("deliver the implementer's task: %v", err)
+			}
+			testwait.Receive(t, "the implementer's send to reach its prompt", gated.entered)
+			startTurn := func() {
+				t.Helper()
+				close(gated.release)
+				writing.Wait()
+				if err := writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: implementer}); err != nil {
+					t.Fatalf("the implementer's turn start: %v", err)
+				}
+			}
+			if !tc.sending {
+				startTurn()
+			}
+			adoptions := rig.adoptions()
+
+			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the task", ID: "outbox:2",
+				Phase: phase.Testing, Generation: 1, Branch: tc.branch}); err != nil {
+				t.Fatalf("deliver the tester's task: %v", err)
+			}
+			waiting.Wait()
+
+			if !tc.held {
+				if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the task" {
+					t.Fatalf("the tester was prompted %+v while task a worked another working copy, want its task", prompts)
+				}
+				made := rig.rt.CallsOf("AdoptWorkingCopy")
+				if len(made) != adoptions+1 || made[adoptions].Branch != tc.branch || made[adoptions].Identity.Name != "legion-tester[bot]" {
+					t.Fatalf("adoptions = %+v, want one more, of %s for the tester's App", made, tc.branch)
+				}
+				if tc.sending {
+					startTurn()
+				}
+				return
+			}
+			if prompts := testerConn.Prompts(); len(prompts) != 0 {
+				t.Fatalf("the tester was prompted %+v while task a worked its working copy, want its task held", prompts)
+			}
+			if got := rig.adoptions(); got != adoptions {
+				t.Fatalf("adoptions = %d while task a worked the tester's working copy, want the %d made before", got, adoptions)
+			}
+			if tc.sending {
+				startTurn()
+			}
+			rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
+			testwait.Eventually(t, "the tester's task to be sent once task a's turn ended", func() bool {
+				return len(testerConn.Prompts()) == 1
+			})
+		})
+	}
+}
+
 func TestAPlannerPhaseTaskAdoptsWhileTheArchitectIsInATurn(t *testing.T) {
 	t.Parallel()
 	rig := newIssueRig(t)

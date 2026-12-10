@@ -1,0 +1,5 @@
+kind: Added
+body: Add declare_wait for phase workers. The plugin observes the daemon's standing wait, retains unsent session-news reports across relaunches, and keeps ordinary reminders active when a news report fails. Real tool-call corrections remain active during declared waits and identify their cause in architect notices. WAITING-line waits, pod-update waits and the worker's own background-work quiet handling remain supported.
+time: 2026-12-09T01:50:59Z
+custom:
+    Issue: pr6145

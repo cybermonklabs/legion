@@ -262,6 +262,13 @@ func populatedRecord(s *seeding) {
 	} {
 		run.open(s)
 	}
+	// LEGION-208's second reviewer entry starts at the review event's moment (populatedIntake),
+	// before the current implementation. SeedEntry ends it without moving the task or creating
+	// a live reviewer claim.
+	s.in("the ended review of LEGION-208", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := recordtest.SeedEntry(ctx, tx, s.records, "LEGION-208", claim.RoleReviewer, record.RunEntry{Entry: 2}, at(22, 6, 2, 0))
+		return err
+	})
 	// LEGION-241's checker stands on the entry the move of its task into the checker's step raised,
 	// on the run of that step, which the hold for its failed claim keeps going (recordtest.SeedEntry).
 	s.in("the checker's entry of LEGION-241", func(ctx context.Context, tx pgx.Tx) error {

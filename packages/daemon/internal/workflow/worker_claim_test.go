@@ -101,7 +101,7 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	seedEntry(t, pool, root.Key, claim.RoleReviewer, record.RunEntry{Entry: 2}, seededRaisedAt)
 	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head-42", state: "blocked", reason: "GitHub answers blocked for head head-42"}
 
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, scope TaskScope) error {
 		addressed, err := engine.addressRoles(ctx, tx, root.Project, []roleRecipient{{issue: root.Key, role: claim.RoleReviewer, row: root.Key}}, nil, nil)
 		if err != nil {
 			return err
@@ -109,17 +109,17 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 		if len(addressed) != 1 || addressed[0].token != keyed || addressed[0].role != claim.RoleReviewer {
 			t.Errorf("a role message to the reviewer is addressed to %+v, want %s as the reviewer", addressed, keyed)
 		}
-		held, _, err := engine.reviewersClaim(ctx, tx, root)
+		held, _, err := engine.reviewersClaim(ctx, tx, scope)
 		if err != nil {
 			return err
 		}
 		if held != keyed {
 			t.Errorf("the reviewer's claim is read as %s, want %s", held, keyed)
 		}
-		if err := engine.tellStuckReview(ctx, tx, root, stuck, "the reviewer"); err != nil {
+		if err := engine.tellStuckReview(ctx, tx, scope, stuck, "the reviewer"); err != nil {
 			return err
 		}
-		return engine.tellStuckMergeState(ctx, tx, root, reviewer, stuck, "the reviewer")
+		return engine.tellStuckMergeState(ctx, tx, scope, reviewer, stuck, "the reviewer")
 	})
 
 	var told string
@@ -392,6 +392,9 @@ func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}
 	t.Cleanup(st.Close)
+	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
+		return record.FillIdleClaims(ctx, record.NewStore(), tx, issue, generation, standing, claims)
+	})
 	var view pods.IdleView
 	if _, err := st.ReleaseIdleIssue(ctx, wakeProjectToken(t), "LEGION-208", func(read pods.IdleView) (store.IdleReleaseMark, error) {
 		view = read

@@ -452,6 +452,31 @@
           "mode": "random",
           "drawnAt": "2126-09-21T18:42:11Z"
         }
+      ],
+      "tasks": [
+        {
+          "id": "default",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "implementing",
+          "branch": "legion/LEGION-208",
+          "position": 2,
+          "role": "implementer",
+          "agent": "implementer",
+          "pullRequest": {
+            "repo": "acme/widgets",
+            "number": 1247,
+            "head": "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
+            "state": "open",
+            "mergeState": "blocked",
+            "reviewDecision": "changes_requested"
+          },
+          "counts": {
+            "pass": 3,
+            "rounds": 2
+          }
+        }
       ]
     },
     "LEGION-209": {
@@ -568,6 +593,30 @@
           "variant": "",
           "mode": ""
         }
+      ],
+      "tasks": [
+        {
+          "id": "default",
+          "state": "held",
+          "needs": [],
+          "kind": "step",
+          "phase": "implementing",
+          "branch": "legion/LEGION-210",
+          "position": 2,
+          "role": "implementer",
+          "agent": "implementer",
+          "holdReason": "escalated",
+          "pullRequest": {
+            "repo": "acme/widgets",
+            "number": 1243,
+            "head": "c4a7f0b36d2e18a95f7b0c43e62d1a8f94b7e305",
+            "state": "open"
+          },
+          "counts": {
+            "pass": 1,
+            "rounds": 1
+          }
+        }
       ]
     },
     "LEGION-211": {
@@ -635,7 +684,24 @@
       "phaseEntry": 2,
       "givenEntry": 1,
       "treeMovedAt": "2126-09-21T09:18:00Z",
-      "quietHours": 24
+      "quietHours": 24,
+      "tasks": [
+        {
+          "id": "default",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "implementing",
+          "branch": "legion/LEGION-211",
+          "position": 2,
+          "role": "implementer",
+          "agent": "implementer",
+          "counts": {
+            "pass": 0,
+            "rounds": 1
+          }
+        }
+      ]
     },
     "LEGION-212": {
       "key": "LEGION-212",
@@ -929,7 +995,36 @@
       "phaseEntry": 1,
       "givenEntry": 1,
       "treeMovedAt": "2126-09-22T09:07:21Z",
-      "quietHours": 0.1775
+      "quietHours": 0.1775,
+      "tasks": [
+        {
+          "id": "default",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "reviewing",
+          "branch": "legion/LEGION-218",
+          "position": 4,
+          "role": "reviewer",
+          "agent": "reviewer",
+          "pullRequest": {
+            "repo": "acme/widgets",
+            "number": 1251,
+            "head": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
+            "state": "open",
+            "reviewDecision": "approved"
+          },
+          "mergeWait": {
+            "waitsOn": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
+            "headUpdatedAt": "2126-09-22T08:58:40Z",
+            "checkRuns": 0
+          },
+          "counts": {
+            "pass": 1,
+            "rounds": 0
+          }
+        }
+      ]
     },
     "LEGION-219": {
       "key": "LEGION-219",
@@ -1062,7 +1157,41 @@
         "firstAt": "2126-09-21T22:04:00Z",
         "at": "2126-09-22T09:17:00Z",
         "detail": "async-job"
-      }
+      },
+      "tasks": [
+        {
+          "id": "default",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "reviewing",
+          "branch": "legion/LEGION-219",
+          "position": 4,
+          "role": "reviewer",
+          "agent": "reviewer",
+          "pullRequest": {
+            "repo": "zeta/tools",
+            "number": 642,
+            "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
+            "state": "open",
+            "mergeState": "behind",
+            "reviewDecision": "approved"
+          },
+          "mergeWait": {
+            "waitsOn": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
+            "mergeState": "behind",
+            "stateReadAt": "2126-09-22T09:16:12Z",
+            "headUpdatedAt": "2126-09-20T14:05:33Z",
+            "checkRuns": 2,
+            "toldHead": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
+            "toldState": "behind"
+          },
+          "counts": {
+            "pass": 2,
+            "rounds": 1
+          }
+        }
+      ]
     },
     "LEGION-220": {
       "key": "LEGION-220",
@@ -1151,6 +1280,23 @@
           "role": "checker",
           "token": "legion-legion-legion-220-checker"
         }
+      ],
+      "tasks": [
+        {
+          "id": "default",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "implementing",
+          "branch": "legion/LEGION-220",
+          "position": 2,
+          "role": "implementer",
+          "agent": "implementer",
+          "counts": {
+            "pass": 0,
+            "rounds": 0
+          }
+        }
       ]
     },
     "LEGION-240": {
@@ -1187,7 +1333,23 @@
       },
       "phaseEntry": 1,
       "treeMovedAt": "2126-09-22T08:36:09Z",
-      "quietHours": 0.6975
+      "quietHours": 0.6975,
+      "tasks": [
+        {
+          "id": "a",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "step",
+          "branch": "legion/LEGION-240",
+          "position": 2,
+          "role": "checker",
+          "counts": {
+            "pass": 0,
+            "rounds": 0
+          }
+        }
+      ]
     },
     "LEGION-241": {
       "key": "LEGION-241",
@@ -1249,7 +1411,24 @@
         "reason": "Its phase is held and its checker is stranded at failed, so nothing will wake it."
       },
       "treeMovedAt": "2126-09-22T08:12:47Z",
-      "quietHours": 1.0869444444444445
+      "quietHours": 1.0869444444444445,
+      "tasks": [
+        {
+          "id": "a",
+          "state": "held",
+          "needs": [],
+          "kind": "step",
+          "phase": "step",
+          "branch": "legion/LEGION-241",
+          "position": 2,
+          "role": "checker",
+          "holdReason": "escalated",
+          "counts": {
+            "pass": 0,
+            "rounds": 0
+          }
+        }
+      ]
     }
   },
   "pendingStatusWrites": [],

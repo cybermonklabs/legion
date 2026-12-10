@@ -162,7 +162,7 @@ func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	if run := held.ServingRun(); run != 0 {
 		t.Fatalf("the merger's claim serves run %d after the drop, want none: no turn confirmed a task of it", run)
 	}
-	if run, entry := held.ServingAt(1, phase.Merging); run != 0 || entry != 0 {
+	if run, entry := held.ServingAt(1, phase.Merging, claim.RoleMerger); run != 0 || entry != 0 {
 		t.Fatalf("the merger's claim serves run %d and entry %d of generation 1's merging after the drop, want none: it holds no task to back them", run, entry)
 	}
 	if prompts := conn.Prompts(); len(prompts) != 0 {

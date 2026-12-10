@@ -28,8 +28,8 @@ import (
 // itself does not call this; tests use it to take a wake as a workflow wake leaves one, or as a
 // delivery wake leaves one once no release mark stands.
 //
-// token is the claim the wake brings back, and the role it names is the role woken: a token that
-// names no role is an error. mark is the pause that held the outbox row the wake is taken for
+// token is the claim the wake brings back and role is the role it wakes, which a numbered agent's
+// token does not name (claim.Token.Slot), so the caller passes it. mark is the pause that held the outbox row the wake is taken for
 // (record.OutboxRow.HeldByPause), 0 for a row no pause held, as TakeDeliveryWake reads it.
 //
 // project is the project token the claim-keyed tables hold, as it is for every other
@@ -44,7 +44,7 @@ func (s *Store) TakePodWake(ctx context.Context, project, issue string, token cl
 		if err != nil {
 			return err
 		}
-		taken, err = records.TakePodWake(ctx, tx, issue, role, token, kind, at, pause)
+		taken, err = records.TakePodWake(ctx, tx, issue, token, role, kind, at, pause)
 		return err
 	})
 	return taken, err
@@ -211,7 +211,7 @@ func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, tok
 		if wake.NotReleased = !released; wake.NotReleased {
 			return nil
 		}
-		if wake.Taken, err = records.TakePodWake(ctx, tx, issue, role, token, pods.WakeDelivery, at, held); err != nil || wake.Taken {
+		if wake.Taken, err = records.TakePodWake(ctx, tx, issue, token, role, pods.WakeDelivery, at, held); err != nil || wake.Taken {
 			return err
 		}
 		// The take was refused, and the role's open resume is what refuses it. The read above was
@@ -354,7 +354,7 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 
 // TakePodWake takes one wake of issue's role inside the caller's transaction, and is the whole
 // of what taking a wake is: the mark under the wake's own key, the resume recorded against the
-// release that wake ends, and the role's backstop cancelled where the woken claim is its worker (OwnsBackstop). It answers whether this call
+// release that wake ends, and only the woken claim's backstop cancelled. It answers whether this call
 // took the wake; false is a wake another pass already took, and then the caller resumes nothing,
 // because the first wake is already bringing the pod back.
 //
@@ -456,7 +456,7 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // pause on the resume (pod_resumes.pause_id) and pairs with release 0 rather than the issue's
 // latest release (decision 15 of dispatch://INFRA-3759): the pause, not a release, is what kept
 // the role down, so the release measurements leave its wait out.
-func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token, kind string, at time.Time, pause int64) (bool, error) {
+func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role, kind string, at time.Time, pause int64) (bool, error) {
 	if _, err := lockReleaseMark(ctx, tx, p.project, issue); err != nil {
 		return false, err
 	}
@@ -472,17 +472,7 @@ func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, r
 	if err != nil || !taken {
 		return false, err
 	}
-	// The role's one backstop belongs to the claim that works its step (OwnsBackstop), so a
-	// wake of a second claim of the role leaves it: that claim is no backstop's to cancel, and the
-	// worker it is armed for stays released.
-	worker, err := p.store.workerClaimTx(ctx, tx, p.project, issue, role)
-	if err != nil {
-		return false, err
-	}
-	if !OwnsBackstop(token, worker) {
-		return true, nil
-	}
-	return true, CancelPodBackstops(ctx, tx, p.project, issue, role)
+	return true, CancelPodBackstops(ctx, tx, p.project, issue, token)
 }
 
 // PauseOfWake is the one rule of which pause holds a wake of claim token, issue's role (decision

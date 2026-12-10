@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -94,7 +95,7 @@ func deploymentRoles(t *testing.T) []config.Role {
 func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	t.Parallel()
 	r := newEarlierReleaseRig(t)
-	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
 	if kind, position := r.taskPlace(); kind != "step" || position != 3 {
 		t.Fatalf("after the tester's pass %s's task a stands at %s %d, want step 3", r.key, kind, position)
 	}
@@ -120,6 +121,133 @@ func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	}
 	if recorded != 0 {
 		t.Fatalf("after the way back the store records the version %d %d times, want none", r.migrationVersion, recorded)
+	}
+}
+
+// An owner's plan is registered and replaced through the whole daemon before its gate opens.
+// Version 1 names checker:k after a's implementer; version 2, the owner's upload of plan.md over
+// version 1's token (a quote edit cannot reach a block's steps attribute), changes it to tester:k,
+// retaining the name checker. No current plan role or claim names checker. Task b's independent
+// implementer keeps working while a's tester starts on the tester's own claim and passes, and b
+// can then pass too. The runtime never launches the checker's claim.
+//
+// Control: omitting Deployment from engineConfig leaves the engine's reservation catalogue at
+// Legion's roles alone. The tester's stored start then names the checker's token, not the tester's.
+func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T) {
+	t.Parallel()
+	proof := newLiveProofOn(t, workflowNATS(t))
+	proof.cfg.Roles = deploymentRoles(t)
+	r := newTasksPodRig(t, &proof, false)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	r.boot()
+	r.registerArchitects()
+	architect := r.worker(claim.RoleArchitect)
+	architect.walksSteps.Store(true)
+	architect.turnsAtArrival.Store(true)
+	r.keepSessionFile(r.key, architect.session)
+	ctx := context.Background()
+	checkerStep := string(deploymentChecker) + ":k"
+	p := tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"c": {"a", "b"}},
+		steps: map[string]string{"a": "implementer " + checkerStep, "b": "implementer:b", "c": "reviewer"}}
+	artifact := r.document("plan.md", r.planText(p))
+	r.registeredRunning(artifact, 1)
+	p.steps["a"] = "implementer tester:k"
+	if replaced := r.upload("plan.md", r.planText(p), r.live(artifact).Token); replaced.id != artifact || replaced.version != 2 {
+		t.Fatalf("the owner's replacement of plan.md stored %+v, want version 2 of %s", replaced, artifact)
+	}
+	r.registeredRunning(artifact, 2)
+
+	claimRoles := func() map[claim.Token]claim.Role {
+		t.Helper()
+		rows, err := r.st.Pool().Query(ctx, `select token, role from claims where issue = $1`, r.key)
+		if err != nil {
+			t.Fatalf("read the claims of %s: %v", r.key, err)
+		}
+		defer rows.Close()
+		held := map[claim.Token]claim.Role{}
+		for rows.Next() {
+			var token, role string
+			if err := rows.Scan(&token, &role); err != nil {
+				t.Fatal(err)
+			}
+			held[claim.Token(token)] = claim.Role(role)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	checker, implementer, tester := r.token(deploymentChecker), r.token(claim.RoleImplementer), r.token(claim.RoleTester)
+	rows, err := r.st.Pool().Query(ctx, `select s.task, s.role, coalesce(s.agent_key, ''), coalesce(s.agent, '') from plan_steps s
+		join issues i on i.key = s.issue and i.generation = s.generation where s.issue = $1 order by s.task, s.position`, r.key)
+	if err != nil {
+		t.Fatalf("read the plan steps of %s: %v", r.key, err)
+	}
+	var steps []string
+	for rows.Next() {
+		var task, role, key, agent string
+		if err := rows.Scan(&task, &role, &key, &agent); err != nil {
+			t.Fatal(err)
+		}
+		steps = append(steps, fmt.Sprintf("%s:%s:%s=%s", task, role, key, agent))
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a:implementer:=implementer", "a:tester:k=" + string(deploymentChecker),
+		"b:implementer:b=implementer-2", "c:reviewer:=reviewer"}; !slices.Equal(steps, want) {
+		t.Fatalf("premise: the plan steps of %s's version 2 = %v, want %v: k keeps the checker's name on the tester's step", r.key, steps, want)
+	}
+	for token, role := range claimRoles() {
+		if token == checker || role == deploymentChecker {
+			t.Fatalf("premise: %s already holds the checker's claim %s (%s)", r.key, token, role)
+		}
+	}
+
+	r.openGate(phase.Implementing)
+	starts := r.takeStarts("a", "b")
+	aStep, _ := taskStepOf(starts["a"].prompt)
+	r.workStep(starts["a"].agent, aStep)
+	var started string
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the start of "+r.key+"'s tester step", func() bool {
+		if err := r.st.Pool().QueryRow(ctx, `select coalesce((select claim from step_starts where issue = $1 and task = 'a'
+			and kind = 'step' and place = 2 order by starts desc limit 1), '')`, r.key).Scan(&started); err != nil {
+			t.Fatalf("read the start of %s's tester step: %v", r.key, err)
+		}
+		return started != ""
+	})
+	if claim.Token(started) != tester {
+		t.Fatalf("k's tester step of %s started on %s, want the tester's own claim %s, never the checker's %s", r.key, started, tester, checker)
+	}
+	agent, step := r.nextStep("a's tester to start while b's implementer keeps working")
+	if agent.token != tester || agent.role != claim.RoleTester || step.task != "a" || step.place != 2 || step.phase != string(phase.Testing) {
+		t.Fatalf("a's tester step reached %s (%s) on %+v, want step 2 on the tester's own claim %s", agent.token, agent.role, step, tester)
+	}
+	if sibling := r.taskRows()["b"]; sibling.state != record.TaskRunning || sibling.wait != record.StepWaitNone || !sibling.open {
+		t.Fatalf("while a's tester works, b stands %+v; want its independent step still running with no wait", sibling)
+	}
+	r.workStep(agent, step)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "a's tester to pass its task", func() bool {
+		return r.taskRows()["a"].state.StepsPassed()
+	})
+	if sibling := r.taskRows()["b"]; sibling.state != record.TaskRunning || sibling.wait != record.StepWaitNone || !sibling.open {
+		t.Fatalf("after a's tester passed, b stands %+v; want its own step still running", sibling)
+	}
+	held := claimRoles()
+	b := starts["b"].agent
+	if _, ok := held[checker]; ok || held[implementer] != claim.RoleImplementer || held[tester] != claim.RoleTester ||
+		b.token == tester || b.token == implementer || held[b.token] != claim.RoleImplementer {
+		t.Fatalf("the claims of %s = %v, want distinct implementers %s/%s and tester %s, and no checker %s",
+			r.key, held, implementer, b.token, tester, checker)
+	}
+	bStep, _ := taskStepOf(starts["b"].prompt)
+	r.workStep(b, bStep)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "b's independent implementer to pass its task", func() bool {
+		return r.taskRows()["b"].state.StepsPassed()
+	})
+	if spawns, resumes := r.launchCount(checker, "Spawn"), r.launchCount(checker, "Resume"); spawns+resumes != 0 {
+		t.Fatalf("the runtime launched the checker's claim %s %d times, want none", checker, spawns+resumes)
 	}
 }
 

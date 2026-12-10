@@ -59,7 +59,11 @@ import (
 // generation (record.Run.Phase), and ran whether that claim runs or ran one there at all: the
 // phase a completion is of (selectCompletion). run is that run, the zero run where the claim runs
 // none, and taskID the stored identity of the completing task, "" of an issue with no plan rows:
-// the pull request is read by them (handoffPosition).
+// the pull request is read by them (handoffPosition). workerRole is the role of that run, "" where
+// the claim runs none (stepRole), and plan the issue's stored plan at its generation, nil where it
+// has none.
+// base is the required non-default branch of the task's pull request (StoredPlan.BaseOf).
+// Tasks with no joined inputs retain their existing stacked-branch behavior.
 type completionPosition struct {
 	issue           *record.Issue
 	phase           phase.Phase
@@ -74,6 +78,8 @@ type completionPosition struct {
 	task            string
 	noStep          bool
 	branch          string
+	base            string
+	workerRole      claim.Role
 	pass            int
 	at              record.TaskPlace
 	steps           []record.PlanStep
@@ -87,6 +93,7 @@ type completionPosition struct {
 	newestOpenCheck *record.ProductionCheck
 	stepClaim       claim.Token
 	retro           *record.RunRetro
+	plan            *record.StoredPlan
 }
 
 // roleRow is role's row where the task stands (record.PhaseRowAt, on the task's place, its steps
@@ -103,6 +110,15 @@ func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
 // (record.StandsAtOf over phase and hold).
 func (p completionPosition) standsAt() phase.Phase {
 	return record.StandsAtOf(p.phase, p.hold)
+}
+
+// stepRole is the immutable role of the completing claim's stored run. A claim that has not
+// worked a run retains its own role, as the architect does at sign-off.
+func (p completionPosition) stepRole(role claim.Role) claim.Role {
+	if p.workerRole != "" {
+		return p.workerRole
+	}
+	return role
 }
 
 // runPlace is the place of role's run where the task stands (record.RunPlaceAt, by the rule of
@@ -219,6 +235,18 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if pos.entries, err = s.records.EntryRuns(ctx, tx, []string{key}); err != nil {
 			return err
 		}
+		// The base of the completing task's pull request, where it is a need's branch or its join
+		// branch rather than the issue's default branch (record.StoredPlan.BaseOf): the
+		// implementer's completion is held to a pull request against it (implementationPullRequest).
+		if pos.plan != nil && !pos.noStep {
+			base, err := pos.plan.BaseOf(*issue, pos.task)
+			if err != nil {
+				return err
+			}
+			if base != issue.DefaultBranch {
+				pos.base = base
+			}
+		}
 		if !pos.noStep {
 			switch {
 			case pos.run.Ref.Kind() != "":
@@ -241,8 +269,10 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			}
 			// A record no row of the role holds is new whoever ran the row, so the runs that
 			// say whose row holds one are read only where a row of the role holds what the
-			// completion reports, and only for a completion the route asks it of.
-			if pos.asksPriorHandoff(role) && slices.ContainsFunc(reported, func(text string) bool { return record.HoldsHandoff(pos.rows, role, text) }) {
+			// completion reports, and only for a completion the route asks it of. The role is
+			// the one the claim's run works (stepRole), as the route reads it.
+			stepRole := pos.stepRole(role)
+			if pos.asksPriorHandoff(stepRole) && slices.ContainsFunc(reported, func(text string) bool { return record.HoldsHandoff(pos.rows, stepRole, text) }) {
 				if pos.rowRuns, err = s.records.Runs(ctx, tx, []string{key}); err != nil {
 					return err
 				}
@@ -258,6 +288,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 				return err
 			}
 		}
+		role = pos.stepRole(role)
 		if pos.roleRow(role).StepTask != "" {
 			if pos.stepClaim, err = pos.stepWorker(s.project, role, pos.roleEntry(role)); err != nil {
 				return err
@@ -300,13 +331,14 @@ func selectCompletion(position completionPosition, c *supervise.Claim, token cla
 
 // completionStanding is the position of a completion by the claim completing of issue, read
 // through tx: issue's phases rows, the plan of its generation, the run completing runs, or last
-// ran, at that generation (record.Store.RunOfClaim), the task of the plan that run is of
-// (completingTask), where that task stands and the phase of that run (record.Run.Phase), and the
-// newest retro after a close (record.Store.NewestRetroAfterClose). Its caller reads issue through
-// the same tx. It is the one owner of the reads completion selection needs (selectCompletion), so
-// the completion route (handoffPosition) and the claimed record (describeCompletion) each read them
-// once, in their own snapshot, and select alike for the same stored state. It reads no tree root,
-// entry run, pull request or check.
+// ran, at that generation (record.Store.RunOfClaim), and that run's role, the task of the plan
+// that run is of (completingTask), where that task stands and the phase of that run
+// (record.Run.Phase), and the newest retro after a close (record.Store.NewestRetroAfterClose). Its
+// caller reads issue through the same tx. It is the one owner of the reads completion selection
+// needs (selectCompletion), so the completion route (handoffPosition) and the claimed record
+// (describeCompletion) each read them once, in their own snapshot, and select alike for the same
+// stored state. It reads no tree root, entry run, pull request or check, and leaves the task's base
+// to the completion route (handoffPosition).
 func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *record.Issue, completing claim.Token) (completionPosition, error) {
 	key := issue.Key
 	rows, err := s.records.Phases(ctx, tx, key)
@@ -323,7 +355,8 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 	if err != nil {
 		return completionPosition{}, err
 	}
-	pos := completionPosition{issue: issue, phase: issue.Phase, hold: issue.Hold, branch: claim.IssueBranch(key), rows: rows, run: run}
+	pos := completionPosition{issue: issue, phase: issue.Phase, hold: issue.Hold, branch: claim.IssueBranch(key), rows: rows, run: run,
+		workerRole: run.Role, plan: stored}
 	counts := record.ImplementerCounts(rows)
 	if stored != nil {
 		if task, ok := completingTask(stored, run, ran); !ok {

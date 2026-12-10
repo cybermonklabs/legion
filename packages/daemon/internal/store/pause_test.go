@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -546,10 +545,10 @@ func TestAHeldWakeRecordsItsPauseAndPairsWithNoRelease(t *testing.T) {
 	}
 	records := podRecords(t, st)
 	inTx(t, st, func(tx pgx.Tx) error {
-		if taken, err := records.TakePodWake(ctx, tx, "LEGION-208", claim.RoleImplementer, releasedToken, pods.WakePause, pausedAt, pause.ID); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, "LEGION-208", releasedToken, claim.RoleImplementer, pods.WakePause, pausedAt, pause.ID); err != nil || !taken {
 			t.Fatalf("take the held wake = %t, %v; want it taken", taken, err)
 		}
-		if taken, err := records.TakePodWake(ctx, tx, "LEGION-208", claim.RoleTester, rootToken(claim.RoleTester), pods.WakeChecks, pausedAt, 0); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, "LEGION-208", rootToken(claim.RoleTester), claim.RoleTester, pods.WakeChecks, pausedAt, 0); err != nil || !taken {
 			t.Fatalf("take the tester's wake = %t, %v; want it taken", taken, err)
 		}
 		return nil
@@ -678,10 +677,11 @@ func TestTheResumeNamesTheOperatorsSpawnsItsPauseStoppedOwingALaunch(t *testing.
 	ctx := context.Background()
 	st := migratedStore(t)
 	operator := PauseActor{Kind: PauseByOperator}
-	putRunIssue(t, st, record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
-	putRunIssue(t, st, record.Issue{Key: "OTHER-6", Tree: "OTHER-6", Project: "OTHER", Title: "root", Phase: phase.Planning, Generation: 1,
-		Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1),
+			('OTHER-6', 'OTHER-6', 'OTHER', 'root', 'planning', 1, 'in_progress', 'A', 1)`); err != nil {
+		t.Fatalf("record LEGION-208 and OTHER's OTHER-6: %v", err)
+	}
 	stopOf := func(issue string, state supervise.ClaimState, by supervise.SuspendSource) PauseStopClaim {
 		t.Helper()
 		token, err := claim.NewToken("legion", issue, claim.RoleArchitect)

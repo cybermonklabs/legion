@@ -292,13 +292,19 @@ func dialHelloUntilAcked(t *testing.T, address string, hello shimwire.Hello2) *s
 
 // ackedHello is dialHelloUntilAcked's dialing, answering the last refusal rather than failing the
 // test, for a caller that can say more of why the daemon refused the boot token than the refusal
-// does: the worker stream closes a refused hello with no frame, which reads here as an EOF.
+// does: the worker stream closes a refused hello with no frame, which reads here as an EOF. It
+// dials the unix socket a tmux daemon binds, or the TCP address a Kubernetes daemon binds
+// (`tcp://<host>:<port>`, prepareSandbox), which a pod's launcher dials.
 func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, error) {
 	t.Helper()
+	network, target := "unix", strings.TrimPrefix(address, "unix://")
+	if bound, ok := strings.CutPrefix(address, "tcp://"); ok {
+		network, target = "tcp", bound
+	}
 	var last error
 	var acked *shim
 	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
-		conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
+		conn, err := net.Dial(network, target)
 		if err != nil {
 			last = err
 			return false

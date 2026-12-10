@@ -116,17 +116,38 @@ func TestTheAdoptionOfTheIssuesBranchIsTodays(t *testing.T) {
 	}
 }
 
-// A frame naming a branch of another issue is refused by name, and makes nothing.
+// A frame naming a branch of another issue is refused by name before any command runs, and makes
+// nothing: no git or jj is started for it, and no working copy is made beside the issue's.
 func TestTheAdoptionRefusesABranchOfAnotherIssue(t *testing.T) {
 	testbin.RequireJJFilters(t)
 	pod := newTaskPod(t)
+	// The shim's git and jj, recording each command they run before they hand it on: first on
+	// PATH, where the shim looks them up (openWorkspace, adoptionDir). Each hands the fixture's
+	// own tool the PATH past its own directory, so a tool on PATH that is itself a wrapper looking
+	// its tool up on PATH never finds this one again.
+	record := filepath.Join(t.TempDir(), "commands")
+	bin := t.TempDir()
+	for _, tool := range []string{"git", "jj"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\nprintf '%s\\n' \"" + tool + " $*\" >> '" + record + "'\nPATH=\"${PATH#*:}\" exec '" + path + "' \"$@\"\n"
+		if err := testexec.WriteFile(filepath.Join(bin, tool), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	p := pod.shim(t, nil)
 	for _, branch := range []string{"legion/OTHER-2", "legion/OTHER-2.d"} {
 		if got := pod.adopt(t, p, branch); got.OK || !strings.Contains(got.Error, branch) {
 			t.Fatalf("the adoption of another issue's branch %s answered %#v, want a refusal naming it", branch, got)
 		}
+		if ran := recorded(t, record); ran != "" {
+			t.Fatalf("the refused adoption of another issue's branch %s ran\n%swant no git or jj command: the branch is refused before any command", branch, ran)
+		}
+		pod.requireNoTaskCopy(t)
 	}
-	pod.requireNoTaskCopy(t)
 }
 
 // The reviewer's LEGION_WORKSPACE is its own clone (workspace.ReviewLocation), not the issue's

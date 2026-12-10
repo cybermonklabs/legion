@@ -53,8 +53,8 @@ func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 	}
 	composed := record.Issue{Key: key, Repo: "acme/widgets", Title: "root", Phase: phase.Reviewing}
 	left, moved := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("zeta/tools")
-	standing := func(where dir) Standing {
-		at, err := standingText(composed, where, todaysWalk(), nil, "")
+	standing := func(where dir, pr *record.PullRequest) Standing {
+		at, err := standingText(composed, where, todaysWalk(), nil, planTold{}, pr)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,19 +74,19 @@ func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 		asKept bool
 	}{
 		{name: "a directory that holds a full stop, a space and the words of a continue line",
-			kept:         task(composed, standing(under(continueRoot)), record.PhaseRow{}, &record.PullRequest{Number: 42}, ""),
+			kept:         task(composed, standing(under(continueRoot), &record.PullRequest{Number: 42}), record.PhaseRow{}, ""),
 			composedLine: line(under(continueRoot), left), follows: thisRelease, send: under(continueRoot)},
 		{name: "a directory that holds a full stop and a space, in a resume that carries news after it",
-			kept:         resumeText(composed, standing(under(fullStopRoot))) + "\n\nThe approved spec moved from version 4 to 5.",
+			kept:         resumeText(composed, standing(under(fullStopRoot), nil)) + "\n\nThe approved spec moved from version 4 to 5.",
 			composedLine: line(under(fullStopRoot), left), follows: thisRelease, send: under(fullStopRoot)},
 		{name: "a directory that ends with a full stop, so the line's own stands right before the line break",
-			kept:         task(composed, standing(endsWithAFullStop), record.PhaseRow{}, nil, "the reviewer asked again"),
+			kept:         task(composed, standing(endsWithAFullStop, nil), record.PhaseRow{}, "the reviewer asked again"),
 			composedLine: line(endsWithAFullStop, left), follows: thisRelease, send: endsWithAFullStop},
 		{name: "a runtime whose directories changed between the composing and the send",
-			kept:         resumeText(composed, standing(under(fullStopRoot))),
+			kept:         resumeText(composed, standing(under(fullStopRoot), nil)),
 			composedLine: line(under(fullStopRoot), left), follows: thisRelease, send: under(plainRoot)},
 		{name: "a line composed with the branch alone, sent where the runtime names a directory",
-			kept:         task(composed, standing(nil), record.PhaseRow{}, &record.PullRequest{Number: 42}, ""),
+			kept:         task(composed, standing(nil, &record.PullRequest{Number: 42}), record.PhaseRow{}, ""),
 			composedLine: line(nil, left), follows: thisRelease, send: under(fullStopRoot)},
 		{name: "a task that opens with the line and holds no line break",
 			kept:         line(under(plainRoot), left) + " Continue root. Issue: LEGION-208. Phase: reviewing." + resume,

@@ -30,7 +30,7 @@ func putTasks(t *testing.T, tx pgx.Tx, issue string, generation uint64, version 
 // assign is the branch AssignTaskBranch gives task.
 func assign(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) string {
 	t.Helper()
-	branch, err := NewStore().AssignTaskBranch(context.Background(), tx, issue, generation, task)
+	branch, err := NewStore().AssignTaskBranch(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID)
 	if err != nil {
 		t.Fatalf("assign the branch of task %s of %s at generation %d: %v", task, issue, generation, err)
 	}
@@ -132,7 +132,12 @@ func TestTheFirstTaskToStartTakesTheIssuesBranch(t *testing.T) {
 		}
 	})
 	if err := store.Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := NewStore().AssignTaskBranch(context.Background(), tx, planIssue, 1, "z")
+		putTasks(t, tx, planIssue, 1, 2, "a", "b", "Task C", "z")
+		removed := taskOf(t, tx, planIssue, 1, "z").ID
+		if err := NewStore().DeleteTasks(ctx, tx, planIssue, 1, []string{"z"}); err != nil {
+			return err
+		}
+		_, err := NewStore().AssignTaskBranch(ctx, tx, removed)
 		return err
 	}); err == nil || !strings.Contains(err.Error(), "z") {
 		t.Fatalf("the branch of a task the plan does not hold = %v, want a refusal naming it", err)
@@ -277,7 +282,7 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b")
 		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{}, TaskRunning))
 		assign(t, tx, planIssue, 1, "a")
-		must(t, NewStore().SetJoinConflicts(ctx, tx, planIssue, 1, "a", []string{"c"}))
+		must(t, NewStore().SetJoinResult(ctx, tx, planIssue, 1, "a", []string{"c"}, false))
 		assign(t, tx, planIssue, 1, "b")
 		removeTask(t, tx, planIssue, 1, "b")
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
@@ -301,7 +306,7 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 		}
 	})
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return NewStore().SetJoinConflicts(ctx, tx, planIssue, 1, "z", []string{"c"})
+		return NewStore().SetJoinResult(ctx, tx, planIssue, 1, "z", []string{"c"}, false)
 	}); err == nil || !strings.Contains(err.Error(), "z") {
 		t.Fatalf("the join conflicts of a task the plan does not hold = %v, want a refusal naming it", err)
 	}
@@ -329,7 +334,7 @@ func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 		var got answer
 		got.err = store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			got.branch, err = NewStore().AssignTaskBranch(ctx, tx, planIssue, 1, "b")
+			got.branch, err = NewStore().AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, 1, "b").ID)
 			return err
 		})
 		second <- got
