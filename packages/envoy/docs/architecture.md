@@ -495,8 +495,8 @@ A reading takes the JetStream API counter bank's series per process lifetime, be
 | `envoy_service_durable_pending_sequences` | listener | gauge | none | the matching sequences the census holder keeps for the floor counting, at most 1,000,000 | per listener, against that bound |
 | `envoy_service_durable_ack_floor` | listener | gauge | `durable` | the lowest acknowledgement floor (`AckFloor.Stream`) among the durables of the value, from the last read of the consumer list; only the census holder serves it, and only while it holds the pin: after a pin lapses on a quiet stream, no listener serves it until the next stored message pins one | the holder's sample: no other listener serves one; a missing sample is no observation, never a zero or a durable that stopped |
 | `envoy_census_record_sequence_issued` | listener | gauge | none | the highest census record sequence number the process issued, each number issued before its record is written ("Census records") | per process, read with that process's lifetime below |
-| `envoy_jetstream_api_lifetime_id` | listener, envoy-mcp, natstail | gauge | `part`: `0`, `1`, `2`, `3` | the id of the process's lifetime as four unsigned 32-bit parts, part 0 the id's first 8 hexadecimal digits; registered once from the process's one identity (`metrics.RegisterProcessLifetime`), which the JetStream API counter bank serves beside its counters too | per process: the four parts give back the 128-bit id exactly |
-| `envoy_jetstream_api_lifetime_start_seconds` | listener, envoy-mcp, natstail | gauge | none | the UTC time the process's lifetime started, in Unix seconds | per process |
+| `envoy_jetstream_api_lifetime_id` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | gauge | `part`: `0`, `1`, `2`, `3` | the id of the process's lifetime as four unsigned 32-bit parts, part 0 the id's first 8 hexadecimal digits; registered once from the process's one identity (`metrics.RegisterProcessLifetime`), which the JetStream API counter bank serves beside its counters too | per process: the four parts give back the 128-bit id exactly |
+| `envoy_jetstream_api_lifetime_start_seconds` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail | gauge | none | the UTC time the process's lifetime started, in Unix seconds | per process |
 | `envoy_webhook_deliveries_total` | listener | counter | `route`: `github`, `slack`; `event`; `action`: the action list's values ("The action list", below), `none`, `other`; `hook`; `result`: `published`, `ci_recorded`, `ignored`, `refused`, `failed`, `other`; `route`, `event` and `hook` kept whole ("Labels kept whole", below) | each webhook delivery whose signature verifies, once, before the CI branch returns ("Webhook deliveries", below) | sum |
 | `envoy_webhook_refused_total` | listener | counter | `route`; `reason`: `missing_headers`, `invalid_signature`, `other` | each webhook delivery the route refuses at its header or signature check, with no event and no hook | sum |
 | `envoy_webhook_body_bytes` | listener | histogram | `route` | the body size, in bytes, of each delivery `envoy_webhook_deliveries_total` counts | sum of the buckets |
@@ -1086,10 +1086,14 @@ The counted programs are the listener, with its main and edge connections, Dispa
 The listener installs one bank through `bus.WithJetStreamAPIBank` in the connect options of its main client, role lane, session consumers and the edge's separate relay-socket client.
 The fixed-mode marker reads, the fresh-mode early durable and starting-health selection reads, and the constructor's stream and bucket requests all run after that install.
 envoy-mcp and natstail each make one bank and one process identity before their `bus.Connect`; none attaches the bank after the constructor returns.
+Dispatch's server makes its one process identity, lifetime and bank as it prepares its start (`prepareStartup`, `dispatchMetrics`), before its first NATS client starts, and installs the bank in the connect options of its publisher and of each of its three intake clients, `dispatch-intake`, `dispatch-job-intake` and `dispatch-legion-intake`, whose background connects can send a request at once; its `/metrics` serves that same registry.
+Its agent conversation relay connects with `bus.Dial`, core only, and counts nothing.
+Dispatch's `redeliver-webhooks` mode, `--dry-run` included, which still connects and opens the sweep's state bucket, makes an identity, a lifetime and a bank of its own before it opens the database or calls `bus.Connect`, serves them from then on, and keeps serving until it returns, its final GitHub call included.
 Each keeps its counts in its own registry and serves them on its `/metrics`; envoy-mcp uses its existing HTTP mux, and natstail and the `redeliver-webhooks` sweep serve theirs on the address `ENVOY_METRICS_ADDR` names, when it is set (`internal/metrics.Serve`).
 Each counted process sends its requests under an inbox prefix of its own, `ENVOY_INBOX_PREFIX` for the listener, envoy-mcp and natstail and `DISPATCH_NATS_INBOX_PREFIX` for Dispatch's server and sweep, so a recorder of `$JS.API.>` (`internal/jsapitap`) gives each request to its program by its reply subject.
-`ENVOY_INBOX_PREFIX` is passed unchanged to `bus.WithInboxPrefix` on every connection of those programs.
-When it is unset or empty, an ordinary connection keeps NATS's default and an edge listener keeps `natsgrant.EdgeInboxPrefix(machineID)`.
+`ENVOY_INBOX_PREFIX` is passed unchanged to `bus.WithInboxPrefix` on every connection of those programs, and `DISPATCH_NATS_INBOX_PREFIX` to Dispatch's publisher, intakes and sweep client.
+When either is unset or empty, an ordinary connection keeps NATS's default and an edge listener keeps `natsgrant.EdgeInboxPrefix(machineID)`.
+A hub whose grant admits Dispatch's replies under `_INBOX.>` alone (`natsgrant.Dispatch`) admits a Dispatch prefix inside it, `_INBOX.<name>`, and no other.
 An explicit edge prefix must lie within that machine's existing inbox grant for the connection to work: no grant widens, no prefix is rewritten and no new startup refusal is added.
 Tests give separate processes distinct children of that edge root; a push consumer is adopted only when its deliver subject fits the connection's own inbox prefix.
 
@@ -1101,6 +1105,9 @@ The exempt-program inventory has three entries:
 
 Dispatch's agent-stream connection and the broker also use `bus.Dial` and are no API clients.
 Consumer-name administration is no command mode of `envoy-infra` today, so nothing counts it; a later mode that calls JetStream joins the counted programs in its own change.
+`TestEveryCommandThatLinksTheBusIsCountedOrExempt` (`cmd/dispatch`) drives each counted mode as a real process, on a NATS of its own with an inbox prefix of its own, and finds the bank's lifetime and cut series on its `/metrics`, every request the server received under that prefix counted, and no request under another.
+It holds every other command under `cmd` and `infra/cmd` whose build links `internal/bus` or nats.go (`go list`) to a named exemption: the three above; `cipherd`, whose NATS auth service is `bus.Dial` and core only; `dispatch-grant`, which renders a grant and connects to nothing; `envoy-infra` and its Pulumi plugin, which render grants, settings and subjects and connect to no NATS; and Dispatch's subcommands other than `redeliver-webhooks`, which branch before the server's bus starts.
+A command in neither list fails it.
 
 ### JetStream API families and callers
 
@@ -1149,7 +1156,7 @@ Each attempt, answer and refusal updates the bank under one short mutex, which n
 A cut copies every field, its wall-clock timestamp and the process lifetime while it holds that mutex, and computes B = A − R − F from that copy.
 A scrape serves the attempts, the answers, the refusals, `envoy_jetstream_api_unresolved_balance`, `envoy_jetstream_api_cut_timestamp_seconds` and `envoy_jetstream_api_cut_valid` from one cut, never from counters read one after another.
 The process lifetime is `envoy_jetstream_api_lifetime_id{part}` and `envoy_jetstream_api_lifetime_start_seconds` (above), registered once in each process from its one `metrics.ProcessIdentity` (`metrics.RegisterProcessLifetime`).
-The listener's bank uses the one lifetime registration the listener makes for its census records ("Census records", below); envoy-mcp and natstail each make the same registration for their one identity, never a second copy.
+The listener's bank uses the one lifetime registration the listener makes for its census records ("Census records", below); Dispatch's server, its `redeliver-webhooks` run, envoy-mcp and natstail each make the same registration for their one identity, never a second copy.
 The identity never changes within a lifetime, so every cut of a lifetime reads the same id and start, which in the listener are the ones its census records name.
 
 `envoy_jetstream_api_attempts_total`, `envoy_jetstream_api_answers_total`, `envoy_jetstream_api_raw_refusals_total` and `envoy_jetstream_operation_outcomes_total` serve each combination of their labels from its first count in the lifetime, not each value of their lists at 0 from the start, which would be tens of thousands of series in each program, nearly all of them always 0.

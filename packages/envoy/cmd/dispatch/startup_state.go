@@ -80,10 +80,16 @@ type startupState struct {
 	gitHubCalls     *githubrate.Counter
 	answersLatency  *sessionanswers.Latency
 	built           routes.AppContextOptions
-	met             *metrics.Registry
+	// met is the registry /metrics serves, built in prepareStartup before any NATS client starts
+	// (dispatchMetrics).
+	met *metrics.Registry
 	// intakeCounts is where the delivery intakes and the Legion state intake count each
 	// acknowledgement they send their durables, registered on met (dispatchMetrics).
 	intakeCounts *delivery.IntakeCounts
+	// apiBank is the process's one JetStream API bank, registered on met beside the process's one
+	// lifetime (dispatchMetrics): the publisher and every intake client take it in their connect
+	// options, so the first request a background connect sends counts too.
+	apiBank *bus.JetStreamAPIBank
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
