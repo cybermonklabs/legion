@@ -245,7 +245,7 @@ var (
 func (m *sessionDelivery) fenceFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string, write func() (uint64, filterWriteOutcome)) error {
 	err := fenceFilterWrite(ctx, m.logger, registry, sessionID, after, write)
 	if filterLeftUnconfirmed(err) {
-		m.filterUnconfirmed(sessionID)
+		m.filterUnconfirmed(ctx, sessionID)
 	}
 	return err
 }
@@ -261,9 +261,9 @@ func filterLeftUnconfirmed(err error) bool {
 // path, and asks for the rewrite of the session's entry (sessionRewrites), which sends the
 // listener that answers the session, wherever it runs, to the full path through the revision it
 // compares.
-func (m *sessionDelivery) filterUnconfirmed(sessionID string) {
+func (m *sessionDelivery) filterUnconfirmed(ctx context.Context, sessionID string) {
 	m.registrations.mark(sessionID)
-	m.rewrites.ask(sessionID)
+	m.rewrites.askOn(ctx, sessionID)
 }
 
 // rowMovedUnder reports whether the interest row the bucket answered at revision newest was
@@ -374,7 +374,7 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 	defer cancel()
 	unlock, err := m.locks.lockWithin(ctx, sessionID)
 	if err != nil {
-		m.filterUnconfirmed(sessionID)
+		m.filterUnconfirmed(ctx, sessionID)
 		m.logger.Warn("session consumer filter left unchanged: the session's lock was not free within the filter write's budget; the session's next heartbeat sets it",
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return fmt.Errorf("the session's lock was not free within the filter write's budget: %w", err)

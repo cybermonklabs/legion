@@ -80,6 +80,8 @@ type pendingRewrite struct {
 	again   bool
 	ctx     context.Context
 	cancel  context.CancelFunc
+	// request, where set, is the context each attempt runs on in place of ctx.
+	request context.Context
 }
 
 // newSessionRewrites is the rewrites of registry's entries, their waits armed on clk and their
@@ -97,7 +99,10 @@ func newSessionRewrites(registry *session.SessionRegistry, clk clock.Clock, sent
 
 // ask asks for a rewrite of sessionID's entry, and returns at once: the rewrite runs on a
 // goroutine of its own. Once close has run, it writes the stop's line for sessionID instead.
-func (s *sessionRewrites) ask(sessionID string) {
+func (s *sessionRewrites) ask(sessionID string) { s.askOn(nil, sessionID) }
+
+// askOn is ask, each attempt of the rewrite run on request where it is set.
+func (s *sessionRewrites) askOn(request context.Context, sessionID string) {
 	if s == nil {
 		return
 	}
@@ -117,7 +122,7 @@ func (s *sessionRewrites) ask(sessionID string) {
 	if len(s.pending) == 0 {
 		s.idle = make(chan struct{})
 	}
-	p := &pendingRewrite{}
+	p := &pendingRewrite{request: request}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	s.pending[sessionID] = p
 	s.mu.Unlock()
@@ -137,7 +142,11 @@ func (s *sessionRewrites) run(sessionID string, p *pendingRewrite) {
 		p.writing = true
 		s.mu.Unlock()
 
-		_, outcome, err := s.registry.RewriteUnchanged(p.ctx, sessionID, s.sent)
+		attempt := p.ctx
+		if p.request != nil {
+			attempt = p.request
+		}
+		_, outcome, err := s.registry.RewriteUnchanged(attempt, sessionID, s.sent)
 
 		s.mu.Lock()
 		if s.pending[sessionID] != p {
@@ -150,8 +159,9 @@ func (s *sessionRewrites) run(sessionID string, p *pendingRewrite) {
 		// came while the failed one ran asks for nothing more.
 		again := p.again
 		p.again = false
-		if outcome == session.RewriteLanded || outcome == session.RewriteEntryGone {
-			if again {
+		ended := p.request != nil && p.request.Err() != nil
+		if outcome == session.RewriteLanded || outcome == session.RewriteEntryGone || ended {
+			if again && !ended {
 				s.mu.Unlock()
 				wait = rewriteFirstWait
 				continue

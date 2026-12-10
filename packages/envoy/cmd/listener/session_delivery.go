@@ -636,7 +636,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		// The delete's own rewrite carries this end to the listener that answers the session.
 		m.registrations.mark(sessionID)
 	default:
-		m.filterUnconfirmed(sessionID)
+		m.filterUnconfirmed(ctx, sessionID)
 	}
 	return result
 }
