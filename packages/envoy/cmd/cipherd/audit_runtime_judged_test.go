@@ -396,9 +396,11 @@ func (r *judgedRig) awaitRunEnd(recordID string) string {
 // cutApproval stops the approval inside COMMIT with a deferred constraint trigger. That trigger
 // takes the advisory lock held by connection A, but only for this request's request.judged row.
 // pg_blocking_pids therefore identifies the exact committing backend before the relay is armed.
-// For unknown, connection B first queues for the request row the approval still holds. Once A
-// releases the advisory lock and the approval commits, B holds that row ahead of the landed
-// read. The relay is armed on the backend waiting for share behind B before B releases its lock.
+// For unknown, connection B first queues for the request row the approval still holds. The
+// approval updated that row, so once A releases the advisory lock and the approval commits, B must
+// lock the row's new version again, and the broker's landed read, whose snapshot already sees that
+// version, could lock it first. The relay therefore holds the landed read until B has taken the
+// row; the read then queues behind B, and the relay is armed on it before B releases its lock.
 func (r *judgedRig) cutApproval(t *testing.T, c judgedCase, requestID string, cuts map[string]any) string {
 	t.Helper()
 	ctx := context.Background()
@@ -453,6 +455,9 @@ func (r *judgedRig) cutApproval(t *testing.T, c judgedCase, requestID string, cu
 	var txB pgx.Tx
 	var holderB *pgx.Conn
 	bLocked := make(chan error, 1)
+	landedGate := make(chan struct{})
+	var landedOnce sync.Once
+	defer landedOnce.Do(func() { close(landedGate) })
 	if c.cut == cutCommitAndLandedRead {
 		holderB = connectToBroker(t, r.dbURL)
 		if txB, err = holderB.Begin(ctx); err != nil {
@@ -473,6 +478,13 @@ func (r *judgedRig) cutApproval(t *testing.T, c judgedCase, requestID string, cu
 		if !queued {
 			return "the second barrier never queued behind the approval"
 		}
+		stop := r.relay.Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+			if sourceSQL(s.SQL) == "select 1 from requests where record_id=$1 for share" {
+				return pgrelay.Steering{Hold: landedGate}
+			}
+			return pgrelay.Steering{}
+		})
+		defer stop()
 	}
 	if err := txA.Commit(ctx); err != nil {
 		t.Fatalf("let the approval go: %v", err)
@@ -494,6 +506,8 @@ func (r *judgedRig) cutApproval(t *testing.T, c judgedCase, requestID string, cu
 	case <-time.After(30 * time.Second):
 		return "the second barrier never took the request's row after the approval committed"
 	}
+	// B holds the row's new version, so the landed read the relay held now queues behind it.
+	landedOnce.Do(func() { close(landedGate) })
 	landedRead, _ := r.awaitWaiter(t, holderB.PgConn().PID(), "for share", []uint32{approval})
 	if landedRead == 0 {
 		return "no backend's read of whether the approval landed waited behind the second barrier"
