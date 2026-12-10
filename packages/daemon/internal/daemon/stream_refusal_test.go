@@ -15,10 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// streamRefusal is the error of the 409 the listener answers a send or publish whose forward a
-// sealed stream refused, as writeBusUnavailable writes it (packages/envoy/cmd/listener/api.go):
-// streamRefusedPrefix, then the bus's own error. The answer's code, listenerwire.CodeStreamRefused,
-// is what the daemon reads it by.
+// streamRefusal is the error of the 409 a listener that tells the stream's refusal apart answers a
+// send or publish whose forward a sealed stream refused: that listener's words for the refusal,
+// then the bus's own error. Only such a listener answers that 409. The answer's code,
+// listenerwire.CodeStreamRefused, is what the daemon reads it by.
 const streamRefusal = "envoy: the message bus stream refused the message, and refuses it however often it is sent: " +
 	"bus: the stream did not acknowledge storing the forward: nats: invalid operation on sealed stream"
 

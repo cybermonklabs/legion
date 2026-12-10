@@ -7,7 +7,6 @@ A new script or helper gets a document of its own there rather than a section of
 
 `bun scripts/semantic-line-breaks.ts scripts/e2e/README.md $(find scripts/e2e/docs -type f -name '*.md')` checks the layout of this index and of every document, untracked ones among them, and `--write` fixes it.
 The older command that [the overview](docs/overview.md) names, `bun scripts/semantic-line-breaks.ts scripts/e2e/README.md`, checks only this index, now that each document is a file of its own.
-`bun test scripts/semantic-line-breaks.guides.test.ts` checks the index and every document as well.
 
 ## [Overview](docs/overview.md)
 

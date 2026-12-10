@@ -15,11 +15,7 @@
 // no daemon opens that reader yet.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
-// client links nothing of the server by reading its bodies, and clients_test.go holds each of those
-// clients to these types: one that encodes or decodes a body of its own, even one field of one,
-// fails it. The load-test harness's main package also calls Dispatch, NATS and Cloud SQL, so the
-// test reads its listener client instead, and holds the main package to naming no listener route
-// of its own.
+// client links nothing of the server by reading its bodies.
 //
 // A request's fields are omitempty but where the listener reads an absent field differently from
 // an empty one: the listener only decodes a request, so each client sends the fields it sets. A
@@ -119,12 +115,15 @@ type APIError struct {
 
 // SenderRateLimited is the 429 a send or a publish gets when the sending session's count on the
 // listener pod that took it is empty. Error is what the agent reads: each client shows a refusal's
-// error as it is written and does not send the request again on a 429 (packages/envoy-client's
-// transport sends a request again only on a 5xx or a 408), so the sentence alone says that the
-// session's sending is limited, that this message went nowhere, and when to send it again. Reason
-// is sender_rate_limited, the outcome the listener's request log line records. RetryAfterSeconds
-// is the whole seconds the Retry-After header names too, and MessagesPerMinute and Burst are the
-// pod's limit.
+// error as it is written, and packages/envoy-client's transport does not send a request again on
+// a 429 (it sends one again only on a 5xx or a 408), so the sentence alone says that the session's
+// sending is limited, that this message went nowhere, and when to send it again. Three autonomous
+// publishers send their message again after a 429, each under its own idempotency key and no
+// earlier than the wait the 429 names: the Legion daemon's outbox (under its row's key),
+// packages/pi-legion's stall teller (its notice's key) and packages/pi-shared's phase reminder
+// (its run's report key). Reason is sender_rate_limited, the outcome the listener's request log
+// line records. RetryAfterSeconds is the whole seconds the Retry-After header names too, and
+// MessagesPerMinute and Burst are the pod's limit.
 type SenderRateLimited struct {
 	Error             string `json:"error"`
 	Reason            string `json:"reason"`

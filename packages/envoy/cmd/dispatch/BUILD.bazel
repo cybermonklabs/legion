@@ -536,14 +536,6 @@ filegroup(
     ],
 )
 
-# The guide scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
-# keep
-filegroup(
-    name = "reads_scripts_guides",
-    srcs = ["README.md"],
-    visibility = ["//scripts:__pkg__"],
-)
-
 # The commands built through cmdtest.BuildCommand with the host go: cmd/dev-oidc-issuer
 # (served_addresses_e2e_test.go) and cmd/github-native-cost (native_receipts_test.go).
 # These are their sources (bazel/go:srcs.bzl), not Bazel-built binaries, so dispatch_test's

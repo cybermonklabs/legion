@@ -6878,10 +6878,12 @@ func heldUnder(p string) string {
 // the run held it (queuedAgainMark) is freed instead, as the row that enqueue would have inserted
 // after the delete: no lease, no attempt, no error and no wait for its pod (awaits_pod_since), due
 // at the next_at it holds, which is past, so the lane's next list runs it again at once with what
-// the change made. The delete is the first
-// statement, so an enqueue that marks the row while the delete waits on the row's lock leaves the
-// delete nothing, and the free, a later statement, reads the mark that enqueue committed; an
-// enqueue that waits on the delete's lock instead inserts a fresh row once the delete commits.
+// the change made. lockNoticeRow runs first: for a notice it reads the row's logical id with no
+// row lock and takes the locks of its kept claims and its logical key, none of them the row's own.
+// The delete is the first statement that locks the row, so an enqueue that marks the row while the
+// delete waits on the row's lock leaves the delete nothing, and the free, a later statement, reads
+// the mark that enqueue committed; an enqueue that waits on the delete's lock instead inserts a
+// fresh row once the delete commits.
 func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
 	if _, err := lockNoticeRow(ctx, tx, id, true); err != nil {
 		return false, err

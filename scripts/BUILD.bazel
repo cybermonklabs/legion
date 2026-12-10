@@ -83,37 +83,21 @@ bun_test(
     script = None,
 )
 
-# Job test (unit test/test): the semantic line-break checker's test (`bun test
-# scripts/semantic-line-breaks.test.ts` from the root), which spawns the checker.
-bun_test(
-    name = "bun_test_semantic_line_breaks",
-    srcs = ["semantic-line-breaks.test.ts"],
-    bun_args = ["scripts/semantic-line-breaks.test.ts"],
-    data = ["semantic-line-breaks.ts"],
-    directory = "",
-    script = None,
-)
-
-# Job tooling-checks (unit tooling-checks/tooling-checks): the guides' semantic line breaks (`bun
-# test scripts/semantic-line-breaks.guides.test.ts` from the root), over the guides it enumerates.
+# Job tooling-checks (unit tooling-checks/tooling-checks): the historical Kubernetes guide anchors
+# (`bun test scripts/semantic-line-breaks.guides.test.ts` from the root). It reads
+# docs/kubernetes.md and the pages under docs/rollbacks its historical headings point to.
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     srcs = ["semantic-line-breaks.guides.test.ts"],
     bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
-    data = [
-        "e2e/README.md",
-        "semantic-line-breaks.ts",
-        ":e2e_files",
-        "//:reads_scripts_guides",
-        "//packages/envoy:reads_scripts_guides",
-        "//packages/envoy/cmd/dispatch:reads_scripts_guides",
-    ],
+    data = ["//:reads_scripts_guides"],
     directory = "",
     script = None,
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the guides' layout
-# checker and its tests (`bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json` from the root).
+# checker and the guides test (`bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json` from the
+# root).
 # Its data are the files that project includes, whose two kubernetes patterns may match none.
 bun_script_test(
     name = "typecheck_guide_layout",

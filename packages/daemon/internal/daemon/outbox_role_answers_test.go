@@ -43,7 +43,8 @@ import (
 // Each row is a row of the real store, run by the outbox's own drain (RunOnce) through the daemon's
 // own publisher (notify.HTTPPublisher) against a listener that answers as the real one writes each
 // answer, so a row turns on how the daemon reads the answer's status and body. The 409
-// stream_refused body uses listenerwire.CodeStreamRefused, as writeBusUnavailable writes it.
+// stream_refused body uses listenerwire.CodeStreamRefused; only a listener that tells the stream's
+// refusal apart gives that answer.
 //
 // The test first walks every kind of every lane (record.OutboxLanes, record.LaneKinds), as
 // TestEveryOutboxKindIsInExactlyOneLane does, and fails a kind its tables name neither as a role

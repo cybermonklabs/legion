@@ -1159,16 +1159,6 @@ go_srcs(
     ],
 )
 
-# The files of this package the Bun targets of other packages read, one filegroup for each
-# package whose targets read them, named in those targets' data. Those of packages/envoy/scripts
-# are in that package's own filegroups.
-# keep
-filegroup(
-    name = "reads_scripts_guides",
-    srcs = ["AGENTS.md"],
-    visibility = ["//scripts:__pkg__"],
-)
-
 # The module's changelog configuration and the fragments it has not released, for the check that
 # renders each fragment (//.github/scripts:release_push_fold_check).
 # keep

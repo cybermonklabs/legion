@@ -43,6 +43,8 @@
 
   Run `bash scripts/e2e/role-publishers-retry.sh` in a builds Job with a PostgreSQL 18 pgvector sidecar, never in an issue pod.
   Set `LEGION_TEST_PG_DSN` to that disposable loopback test server, with permission to create and drop databases, and `TMPDIR` to the Job's scratch volume.
+  The run without `--auth-only` needs a listener that answers a sealed stream's `409 stream_refused`, which row b's `sealed-stream` case requires (`packages/daemon/internal/daemon/role_publishers_live_test.go`).
+  Where this checkout's listener (`packages/envoy/cmd/listener`) does not give that answer, run `bash scripts/e2e/role-publishers-retry.sh --auth-only` instead, as [Auth-only proof and companions](#auth-only-proof-and-companions) says.
   Needs `go`, `bun`, `jj`, `curl`, `jq`, `flock`, `python3`, GNU coreutils and download access for Go and Bun dependencies.
   The rig refuses to start without `jj`, since the companion rows of `packages/pi-legion`'s `extensions/legion.test.ts` it runs skip without it.
   The runner builds the listener, the route front and the e2e Go driver and installs the checkout's pinned `nats-server`; `ROLE_PUBLISH_NATS_BIN` may name an already built copy.

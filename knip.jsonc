@@ -50,7 +50,7 @@
         "scripts/e2e/lib/h2-settings.ts",
         // docs/site/src/content/docs/legion/running-legion.md gives its command.
         "scripts/github-apps/create.ts",
-        // scripts/semantic-line-breaks.test.ts runs it as a process.
+        // AGENTS.md has a person run it on a guide to check and fix its layout.
         "scripts/semantic-line-breaks.ts",
         // scripts/sessions/__tests__/message-wait.test.ts runs it as a process.
         "scripts/sessions/message-wait.ts",

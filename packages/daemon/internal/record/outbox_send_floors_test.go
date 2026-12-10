@@ -50,7 +50,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				})
 				got := read()
 				if got.RetryAfterAt == nil || !got.RetryAfterAt.Equal(long) || got.NextAt.Before(long) {
-					t.Fatalf("retry shortened its live floor: %+v, want %s", got, long)
+					t.Fatalf("%s: retry shortened its live floor: %+v, want %s", t.Name(), got, long)
 				}
 			}
 			inTx(t, st, func(tx pgx.Tx) {

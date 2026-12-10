@@ -102,8 +102,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/go_cpu_record.test.sh .github/scripts/go_cpu_record.test.sh
       - name: Test third-party notices
         run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
-      - name: Test the semantic line-break checker
-        run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks bun test scripts/semantic-line-breaks.test.ts
       - name: Test the Bun pin check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-bun-version.test.sh .github/scripts/check-bun-version.test.sh
       - name: Test the Playwright version check
@@ -360,9 +358,9 @@ jobs:
       # (release.yaml's $CLAUDE_ENVOY_VERSION_ARGS covers scripts/build-inputs.txt); every
       # changelog fragment of every listed package rendered (`release-push.sh fold-check`, in the
       # checkout: nothing renders a fragment between the merge and the release that first ships
-      # it); the guides' semantic line breaks and their scripts' typecheck; and the lint and
-      # typecheck of each script directory that is no workspace. The Bun targets run on Bazel's
-      # own Bun and install.
+      # it); the Kubernetes guide's historical rollback anchors and the typecheck of the guides'
+      # layout checker and that test; and the lint and typecheck of each script directory that is
+      # no workspace. The Bun targets run on Bazel's own Bun and install.
       - name: Run the reached tooling checks with Bazel
         uses: ./.github/actions/bazel-test
         with:

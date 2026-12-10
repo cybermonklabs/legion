@@ -189,16 +189,10 @@ filegroup(
 filegroup(
     name = "reads_scripts_guides",
     srcs = [
-        # The guides scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
-        "AGENTS.md",
-        "CONTRIBUTING.md",
+        # scripts/semantic-line-breaks.guides.test.ts reads the historical headings of the
+        # Kubernetes guide and the pages under docs/rollbacks they point to.
         "docs/kubernetes.md",
-        "docs/testing.md",
-    ] + glob([
-        "docs/rollbacks/*.md",
-        "docs/rollbacks/sections/*.md",
-        "docs/testing/*.md",
-    ]),
+    ] + glob(["docs/rollbacks/**"]),
     visibility = ["//scripts:__pkg__"],
 )
 

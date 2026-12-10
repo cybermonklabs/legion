@@ -534,8 +534,9 @@ and for a keep that failed. 404 is nothing kept under a rule (`keep: false`, a r
 can name, or a keep the bus refuses however often it is sent), thrown as an `EnvoyApiError`, and
 the sender's own fallback must run. A sender that keeps a queue of its own passes `keep: false` to
 get the 404. A keep that failed on NATS is a 503 with `Retry-After: 1`, and the sender sends again.
-A send, publish or store write the stream refuses for the message itself (past the stream's
-maxima, or a sealed stream) is a 409 with no `Retry-After`, thrown at once as an `EnvoyApiError`:
+Only a listener that tells the stream's refusal apart answers a send, publish or store write the
+stream refuses for the message itself (past the stream's maxima, or a sealed stream) with a 409
+`stream_refused` and no `Retry-After`; the client throws that 409 at once as an `EnvoyApiError`:
 it fails again however often it is sent. Network failures, timeouts (5 s an attempt, the answer's
 body included), a 408 and 5xx responses retry once after 250 ms, under the same idempotency key.
 A 4xx whose body does not arrive stays an `EnvoyApiError` with its original status and safe error text; except for a 408, the client still sends only one request.

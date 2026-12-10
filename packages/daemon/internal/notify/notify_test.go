@@ -356,16 +356,17 @@ func TestHTTPPublisherTellsAnUnresponsiveHolderFromNoHolder(t *testing.T) {
 // delivery mode (listenerwire.CapabilityRefusal), 403 with no reason when the NATS server denied
 // the forward under the listener's own grant, or 409 when the stream refused the message itself
 // (both writeBusUnavailable, packages/envoy/cmd/listener/api.go). Each is told apart from every
-// other failure, and a 504, 403 or 409 whose body is not that JSON — a proxy's gateway timeout, a
-// reason this daemon does not know — stays an ordinary failure.
+// other failure. A 504, 403 or 409 whose body is not that JSON — a proxy's gateway timeout, a
+// reason this daemon does not know — gets none of those error types; a 403 or 409 whose body
+// arrived whole is still a final refusal below, and a 504 is not.
 //
 // Every answer is also read by the one rule of which answers end a role message for good
 // (FinalRefusal): each 4xx is final, the 409 stream_refused among them, except a 408, any 429,
 // and a complete coded 401 BROKER_TOKEN_NOT_ACTIVE whose exact presentation the broker token
-// transport invalidated; a 5xx, a 504 and a 503 that
-// refusal names the answer's status and the code its body names (its code, else its reason), which
-// the ERROR line that ends the row carries. The 404 that says no live session holds the role
-// keeps its caller's own answer (ErrNoHolder, ErrHolderUnresponsive), which
+// transport invalidated; no 5xx is final, a 504 and a 503 that names stream_refused among them.
+// A final refusal names the answer's status and the code its body names (its code, else
+// its reason), which the ERROR line that ends the row carries. The 404 that says no live session
+// holds the role keeps its caller's own answer (ErrNoHolder, ErrHolderUnresponsive), which
 // TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer holds at every role publisher.
 func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 	// The listener's own 409 for a sealed stream, byte for byte as writeBusUnavailable writes it:
@@ -539,7 +540,7 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 					t.Fatalf("FinalRefusal(%v) = true, want false: every HTTP 429 is retryable", err)
 				}
 				if got := RetryAfter(err, now); got != tc.wantWait {
-					t.Fatalf("RetryAfter(%v) = %s, want %s", err, got, tc.wantWait)
+					t.Fatalf("%s: RetryAfter(%v) = %s, want %s", t.Name(), err, got, tc.wantWait)
 				}
 			})
 		}

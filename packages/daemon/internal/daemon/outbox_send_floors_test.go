@@ -748,7 +748,7 @@ func runUnderReplacedLease(t *testing.T, pool *store.Pool, runner *outbox, rowID
 func checkUnchangedUnderReplacedLease(t *testing.T, rowID int64, atBarrier, after, lease string) {
 	t.Helper()
 	if after != atBarrier {
-		t.Fatalf("the run under a replaced lease changed the kept settlement:\nat the barrier:\n%s\nafter:\n%s", atBarrier, after)
+		t.Fatalf("%s: the run under a replaced lease changed the kept settlement:\nat the barrier:\n%s\nafter:\n%s", t.Name(), atBarrier, after)
 	}
 	if lease != "replaced" {
 		t.Fatalf("row %d lease = %q after the stale run, want the replacing run's", rowID, lease)

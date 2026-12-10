@@ -21,7 +21,7 @@ body: |-
   The catch-up's told and withheld marks remain as `main` writes them, outside the lease check.
   The told mark records a successful publish under its dedupe key before settlement.
   The withheld mark records the text's withholding before publish.
-  If the run's lease lapses after publish, `settleTold` returns `ErrOutboxLeaseLost` without settling.
+  If the run's row is gone or another run holds its lease after the publish, `settleTold` returns `ErrOutboxLeaseLost` without settling.
   The current leased run reads the telling marker and settles the decisions.
 
   A 401 `BROKER_TOKEN_NOT_ACTIVE` retries only when the daemon's listener credential uses the broker token transport that dropped the refused token.

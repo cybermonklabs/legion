@@ -8,7 +8,7 @@ import { gfm } from "micromark-extension-gfm";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 
-/** The guide whose rollback sections and migration entries are files of their own under ROLLBACKS. */
+/** The guide whose rollback sections and migration entries are files of their own under docs/rollbacks. */
 const KUBERNETES_DOC = "docs/kubernetes.md";
 
 /** A node of the mdast tree fromMarkdown reads, by the fields the checks below read. */
@@ -62,8 +62,9 @@ function anchorOf(heading: string): string {
 }
 
 /**
- * The one line under the heading of a section that is a file of its own: its page, in ROLLBACKS
- * or in its sections directory, as the link's text and as the link, and the anchor of the link.
+ * The one line under the heading of a section that is a file of its own: its page, in
+ * docs/rollbacks or in its sections directory, as the link's text and as the link, and the anchor
+ * of the link.
  */
 const SECTION_POINTER =
   /^This section is a file of its own: \[`docs\/(rollbacks\/(?:sections\/)?[^`/]+\.md)`\]\(\1#([^)]+)\)\.$/;

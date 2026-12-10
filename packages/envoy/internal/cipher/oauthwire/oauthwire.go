@@ -643,10 +643,11 @@ func ResultPrincipal(repository, workflow string) string {
 // TokenNotActiveCode is the code of the 401 a resource server answers a token the broker no
 // longer holds as live with (unknown, revoked or expired): Dispatch's (internal/dispatch/api) and
 // the Envoy listener's (cmd/listener's refuseBrokerToken). The Go token transport drops the token
-// it presented on it and trades again (internal/cipherclient's tokenTransport). Dispatch's code
-// table spells it again (apicode.BrokerTokenNotActive, internal/dispatch/api/apicode), and so do
-// the TypeScript clients (packages/envoy-client/src/dispatch-http.ts, tokenNotLive), so the three
-// spellings change together.
+// it presented on it and trades again (internal/cipherclient's tokenTransport). Four constants
+// spell it: this one; Dispatch's code table (apicode.BrokerTokenNotActive,
+// internal/dispatch/api/apicode); the TypeScript clients' BROKER_TOKEN_NOT_ACTIVE
+// (packages/envoy-client/src/bearer.ts); and the Legion daemon's notify.CodeBrokerTokenNotActive
+// (packages/daemon/internal/notify/notify.go). The four spellings change together.
 const TokenNotActiveCode = "BROKER_TOKEN_NOT_ACTIVE"
 
 // MaxProjects is the most projects one token names.

@@ -314,7 +314,7 @@ func TestExpediteOutboxReportsWhetherItMovedARow(t *testing.T) {
 				var due time.Time
 				must(t, tx.QueryRow(ctx, `select next_at from outbox where id=$1`, row.ID).Scan(&due))
 				if moved != test.moved || !due.Equal(test.want) {
-					t.Fatalf("expedite = moved %t, due %s, want %t, %s", moved, due, test.moved, test.want)
+					t.Fatalf("%s: expedite = moved %t, due %s, want %t, %s", t.Name(), moved, due, test.moved, test.want)
 				}
 			})
 		})
