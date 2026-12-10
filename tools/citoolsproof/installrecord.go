@@ -184,8 +184,9 @@ func ObserveInstall(w io.Writer, request InstallRequest) (Observation, error) {
 
 // CheckVersion holds a version process to the pin by its exit status and its standard output
 // alone: a version only its standard error names does not match. Match complete version
-// components, allowing v prefixes and build metadata. Fork tags may answer their upstream
-// version before a dash suffix.
+// components, allowing v prefixes and build metadata. A fork tag may answer its upstream
+// version before its first dash, or its whole tag followed by a dash suffix, such as the
+// build's commit.
 func CheckVersion(pin string, exitStatus int, stdout []byte) error {
 	if exitStatus != 0 {
 		return fmt.Errorf("version process exited %d", exitStatus)
@@ -194,13 +195,14 @@ func CheckVersion(pin string, exitStatus int, stdout []byte) error {
 		return errors.New("missing version pin")
 	}
 	pin = strings.TrimPrefix(pin, "v")
-	base, _, _ := strings.Cut(pin, "-")
+	base, _, fork := strings.Cut(pin, "-")
+	build := pin + "-"
 	for word := range strings.FieldsFuncSeq(string(stdout), func(r rune) bool {
 		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || strings.ContainsRune("._+-", r))
 	}) {
 		word = strings.TrimPrefix(word, "v")
 		version, _, _ := strings.Cut(word, "+")
-		if word == pin || version == pin || base != "" && version == base {
+		if word == pin || version == pin || base != "" && version == base || fork && len(version) > len(build) && strings.HasPrefix(version, build) {
 			return nil
 		}
 	}
