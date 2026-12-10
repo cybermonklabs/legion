@@ -599,27 +599,62 @@ func (r *ciCheckRow) copied() CopiedCheck {
 }
 
 // ciHeadsToAskStatement lists up to $2 enrolled heads that hold no revision and that the backfill
-// has not asked for since $1, the head asked longest ago first and a head never asked before
-// them, through ci_heads_unheld.
+// has not asked for since $1, in the order each became due, the oldest first, and by repository
+// and head SHA where two became due at once: a head never asked is due from its enrollment, and a
+// head asked before is due $3, CIHeadAskAgainAfter, after its last ask. A head so waits only for
+// the heads that became due before it, and the backlog ahead of it divided by ciHeadAsksAPass
+// bounds the passes it waits, the passes that hold it back for budget aside. The heads never asked
+// first by repository and SHA would let newer heads that sort earlier pass over an older head at
+// every pass; the heads never asked first by enrollment would leave a head intake did not answer
+// behind every new head while new heads come faster than ciHeadAsksAPass a pass. Where $5 is not
+// null, it lists only the heads after the head of repository $5 and SHA $6, due at $4, in that
+// order (CIHeadAskCursor). No index holds the order, since a timestamptz plus an interval is no
+// immutable expression, which an index needs: each page sorts the heads that hold no revision,
+// which ci_heads_unheld, a partial index of them, finds.
 const ciHeadsToAskStatement = `
-	select repo, head_sha from ci_heads
+	select repo, head_sha, coalesce(asked_at + $3::interval, enrolled_at) as due from ci_heads
 	where revision is null and enrolled_at is not null and (asked_at is null or asked_at < $1)
-	order by asked_at nulls first, repo, head_sha
+		and ($5::text is null or (coalesce(asked_at + $3::interval, enrolled_at), repo, head_sha) > ($4::timestamptz, $5, $6::text))
+	order by due, repo, head_sha
 	limit $2`
 
-// CIHeadsToAsk lists up to limit heads the backfill asks intake for at now: each enrolled head
-// that holds no revision, at any age, that it has not asked for within CIHeadAskAgainAfter before
-// now, the head asked longest ago first and a head never asked before them.
-func CIHeadsToAsk(ctx context.Context, q store.Queryer, now time.Time, limit int) ([]CIHead, error) {
-	rows, err := q.Query(ctx, ciHeadsToAskStatement, now.Add(-CIHeadAskAgainAfter), limit)
-	if err != nil {
-		return nil, fmt.Errorf("list the CI heads to ask intake for: %w", err)
+// CIHeadAskCursor is where a page of CIHeadsToAsk ended, for the page after it: the last head the
+// page listed and the time it became due. The zero value is the start of the list.
+type CIHeadAskCursor struct {
+	last *CIHead
+	due  time.Time
+}
+
+// CIHeadsToAsk lists up to limit heads the backfill asks intake for at now, after the page that
+// ended at after: each enrolled head that holds no revision, at any age, that it has not asked
+// for within CIHeadAskAgainAfter before now, the head due longest first (ciHeadsToAskStatement).
+// It answers the cursor of the page's end, which is after where the page is empty. A head that
+// becomes due after a page and comes before its end in the order is left to the next pass, and
+// none is listed twice.
+func CIHeadsToAsk(ctx context.Context, q store.Queryer, now time.Time, after CIHeadAskCursor, limit int) ([]CIHead, CIHeadAskCursor, error) {
+	var due, repo, sha any
+	if after.last != nil {
+		due, repo, sha = after.due, after.last.Repo, after.last.HeadSHA
 	}
-	heads, err := pgx.CollectRows(rows, pgx.RowToStructByPos[CIHead])
+	rows, err := q.Query(ctx, ciHeadsToAskStatement, now.Add(-CIHeadAskAgainAfter), limit, CIHeadAskAgainAfter, due, repo, sha)
 	if err != nil {
-		return nil, fmt.Errorf("list the CI heads to ask intake for: %w", err)
+		return nil, after, fmt.Errorf("list the CI heads to ask intake for: %w", err)
 	}
-	return heads, nil
+	var (
+		heads   []CIHead
+		head    CIHead
+		lastDue time.Time
+	)
+	if _, err := pgx.ForEachRow(rows, []any{&head.Repo, &head.HeadSHA, &lastDue}, func() error {
+		heads = append(heads, head)
+		return nil
+	}); err != nil {
+		return nil, after, fmt.Errorf("list the CI heads to ask intake for: %w", err)
+	}
+	if len(heads) == 0 {
+		return nil, after, nil
+	}
+	return heads, CIHeadAskCursor{last: &heads[len(heads)-1], due: lastDue}, nil
 }
 
 // MarkCIHeadsAsked records now as the time of the backfill's last ask of intake for each of heads

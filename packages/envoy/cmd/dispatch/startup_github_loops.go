@@ -219,10 +219,12 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	// resets, one github_rate_reading line for each installation of the App, through a JSON logger
 	// of its own, so a log store reads the line's fields where the rest of the log is text. It reads
 	// with the API's client, which counts on gitHubCalls with the CI reconcile's, and needs the
-	// App's private key.
+	// App's private key. startDelivery, the step after this one, hands the reading's newest core
+	// counter of each installation to the CI head backfill, which holds back the heads of an
+	// installation low on budget.
 	if gitHub := appCtx.GitHub(); gitHub != nil {
 		slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
-		go runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+		startup.rateReading = runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
 			cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset))
 	} else {
 		slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")

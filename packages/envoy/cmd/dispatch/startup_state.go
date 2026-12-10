@@ -103,6 +103,9 @@ type startupState struct {
 	// ciHeadBackfill is the CI head backfill startDelivery builds on the CI revisions reader's
 	// connection, which joinRegistry runs beside the registry prune; nil without NATS.
 	ciHeadBackfill *delivery.CIHeadBackfill
+	// rateReading is the GitHub rate reading startGitHubLoops starts, whose newest core counter of
+	// each installation the CI head backfill startDelivery builds reads; nil without the GitHub App.
+	rateReading *rateReading
 
 	waitIntakes func()
 	waitFill    func()

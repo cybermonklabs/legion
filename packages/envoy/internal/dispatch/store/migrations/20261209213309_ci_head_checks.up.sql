@@ -30,11 +30,13 @@
 --                         read found, when the key was first and last seen, and how many reads
 --                         recorded it.
 --
--- The indexes serve the backfill's listing of the enrolled heads that hold no revision, asked
--- longest ago first (ci_heads_unheld), the retention's scan of the held heads by the time of
--- their newest revision (ci_heads_revision_at), and the results read of a head's runs by name
--- (ci_head_checks_name). A head's checks and statuses go with its row (on delete cascade), so
--- one delete of ci_heads removes a head's rows of all three tables.
+-- The indexes serve the backfill's listing of the enrolled heads that hold no revision
+-- (ci_heads_unheld, partial on those heads; the listing sorts them by the time each became due,
+-- an expression of timestamptz plus an interval, which is not immutable and so no index holds),
+-- the retention's scan of the held heads by the time of their newest revision
+-- (ci_heads_revision_at), and the results read of a head's runs by name (ci_head_checks_name). A
+-- head's checks and statuses go with its row (on delete cascade), so one delete of ci_heads
+-- removes a head's rows of all three tables.
 --
 -- Four new tables: nothing existing is read, written or locked (no foreign key reaches a table
 -- outside them, and ci_parity_mismatches' issue_key has none, as event_write_ids' has none), and

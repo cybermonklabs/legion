@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -14,23 +16,39 @@ import (
 
 // ci_head_backfill.go is the loop of Dispatch's copy of intake's CI evidence (ci_head_copy.go):
 // every ciHeadBackfillInterval one process, under the lease ciHeadBackfillLease, asks intake's read
-// for the enrolled heads the copy holds no revision of (the backfill, through CIHeadReads), deletes
-// the rows of each head the results read cannot read (the retention, ci_head_retention.go), and
-// logs what the pass did and what the copy holds in one line, ciHeadBackfillPassLine. It runs on
-// the goroutine and the lease connection of another loop's pass (LeasedPass, Run).
+// for the enrolled heads the copy holds no revision of (the backfill, through CIHeadReads), but for
+// the heads of an installation low on GitHub budget (CIHeadBudget), deletes the rows of each head
+// the results read cannot read (the retention, ci_head_retention.go), and logs what the pass did
+// and what the copy holds in one line, ciHeadBackfillPassLine. It runs on the goroutine and the
+// lease connection of another loop's pass (LeasedPass, Run).
 
 // ciHeadBackfillInterval is the loop's period: WindowReconcileInterval, the period at which
 // Dispatch's merge window recovers the events it missed, so a head a results read enrolls is asked
 // for within one such period, as a missed event of the window is read again within one.
 const ciHeadBackfillInterval = WindowReconcileInterval
 
-// ciHeadsAskedAPass is the most heads one pass asks intake for, so 600 an hour: intake reads GitHub
-// for each head it does not hold with the App's installation, which GitHub gives at least 5,000
-// REST requests an hour (cmd/dispatch/README.md), and 600 is 12% of that. No age limits the heads
-// asked (CIHeadsToAsk): the results read selects open heads, a repository's newest merged head and
-// an older merged head named with ?at= at any age, and a head asked once is not asked again within
-// CIHeadAskAgainAfter.
-const ciHeadsAskedAPass = 50
+// ciHeadAsksAPass is the most heads one pass asks intake for, so 120 an hour. Each ask makes
+// intake read the head whole from GitHub as Dispatch's App, on the installation that also serves
+// the results reads and the CI reconcile. That read was measured in production at 3.59 REST
+// requests on average (p99 6, largest 10), with about one page more for intake's answer, so 120
+// asks cost about 550 requests an hour at the mean. No age limits the heads asked (CIHeadsToAsk):
+// the results read selects open heads, a repository's newest merged head and an older merged head
+// named with ?at= at any age, and a head asked once is not asked again within CIHeadAskAgainAfter.
+const ciHeadAsksAPass = 10
+
+// ciHeadHoldBackAbove is the share of its REST core limit, in percent, that an installation's
+// newest reading since its counter's last reset may have used for the backfill to still ask for
+// the installation's heads (lowOnBudget): the 20% left, 3,000 of 15,000, keeps the results reads
+// and the CI reconcile answered until the reset. The rate reading reads each installation every 10
+// minutes (githubrate.Interval). A missing or stale reading holds nothing back, because the bound
+// of ciHeadAsksAPass already keeps the backfill's cost small.
+const ciHeadHoldBackAbove = 80
+
+// ciHeadsToAskAPage is how many heads one statement of a pass lists (CIHeadsToAsk). A pass reads
+// on, page after page, past the heads it holds back, so the heads of an installation low on
+// budget, ahead in the order, keep no other installation's heads from their asks, and it holds no
+// more than a page of heads at once however many wait.
+const ciHeadsToAskAPage = 100
 
 // ciHeadBackfillLease is the lease each pass runs under, so one process at a time asks intake and
 // deletes rows, and one process serves each period (duty.Exclusive), as the merge window reconcile
@@ -55,6 +73,18 @@ const ciHeadAskRecordTimeout = time.Second
 // context.DeadlineExceeded) ends the pass's asks (askIntake).
 type CIHeadAsk func(ctx context.Context, head CIHead, now time.Time) error
 
+// CIHeadBudget is what the backfill reads of an installation's GitHub budget, to hold back the
+// heads of an installation low on it (CIHeadBackfill.HoldBackBy). InstallationOf answers the
+// installation of the App that covers the repository owner/name; the server's is
+// githubapp.Client.RepositoryInstallation, which caches it. NewestCore answers the newest REST core
+// reading of an installation that the process's GitHub rate reading holds, and whether it holds
+// one; the server's is cmd/dispatch's rate reading's. The backfill asks GitHub for no rate of its
+// own.
+type CIHeadBudget struct {
+	InstallationOf func(ctx context.Context, owner, name string) (int64, error)
+	NewestCore     func(installation int64) (githubrate.Bucket, bool)
+}
+
 // CIHeadBackfill is the loop of the copy's backfill and retention (Run). NewCIHeadBackfill makes
 // one.
 type CIHeadBackfill struct {
@@ -67,6 +97,9 @@ type CIHeadBackfill struct {
 	// interval is the loop's period: ciHeadBackfillInterval, or the shorter one a test process
 	// sets (Every).
 	interval time.Duration
+	// budget is what each pass reads of a head's installation's budget to hold the head back
+	// (HoldBackBy): none, which holds nothing back, unless the server set one.
+	budget CIHeadBudget
 	// clock is what Run's ticks and the backfill's due moments come on, and what each pass reads
 	// its moment from: the moment it lists the heads to ask at, records its asks at, and runs the
 	// retention and counts the heads at, and the bound of its record of the asks
@@ -94,6 +127,14 @@ func (b *CIHeadBackfill) Every(d time.Duration) *CIHeadBackfill {
 	if d > 0 {
 		b.interval = d
 	}
+	return b
+}
+
+// HoldBackBy makes each pass hold back the heads of an installation low on budget, as budget reads
+// it (heldBack). A budget missing either function holds nothing back, as a backfill given none
+// does: the server gives one only where it has the GitHub App, whose rate reading it reads.
+func (b *CIHeadBackfill) HoldBackBy(budget CIHeadBudget) *CIHeadBackfill {
+	b.budget = budget
 	return b
 }
 
@@ -176,11 +217,12 @@ func (b *CIHeadBackfill) Run(ctx context.Context, leases duty.Leases, beside Lea
 // pass is one pass at the clock's present: it asks intake for the heads due an ask (askIntake),
 // deletes the rows of each head the retention removes, counts the heads of the copy
 // (CIBackfillCounts), and logs one line ciHeadBackfillPassLine at INFO with the heads enrolled, the
-// heads held, the heads asked, the heads that wait for a revision more than CIHeadLateAfter and the
-// heads deleted. The line is the pass's record, logged whatever the pass found, which a reader with
-// no read of the database reads to see whether the backfill has caught up, and no fault, so it logs
-// at the level of the parity run's other lines (ci_parity_hour). The counts are read after the
-// retention, so they are of the copy the pass leaves.
+// heads held, the heads held back for budget, the heads asked, the heads that wait for a revision
+// more than CIHeadLateAfter and the heads deleted. The line is the pass's record, logged whatever
+// the pass found, which a reader with no read of the database reads to see whether the backfill
+// has caught up, and no fault, so it logs at the level of the parity run's other lines
+// (ci_parity_hour). The counts are read after the retention, so they are of the copy the pass
+// leaves.
 //
 // A step that fails is logged and the steps after it still run: a failed list asks nothing, and a
 // failed deletion or count leaves its fields out of the line, which never holds a count it did not
@@ -188,7 +230,7 @@ func (b *CIHeadBackfill) Run(ctx context.Context, leases duty.Leases, beside Lea
 // and duty.Exclusive leaves its period unserved.
 func (b *CIHeadBackfill) pass(ctx context.Context) {
 	now := b.clock.Now()
-	asked := b.askIntake(ctx, now)
+	asked, heldBack := b.askIntake(ctx, now)
 	deleted, deleteErr := b.attributor.DeleteCIHeadsTheResultsReadCannotRead(ctx, b.pool, now)
 	b.stepFailed(ctx, "delete the rows of the heads the results read cannot read", deleteErr)
 	counts, countErr := CIBackfillCounts(ctx, b.pool, now)
@@ -196,11 +238,11 @@ func (b *CIHeadBackfill) pass(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	line := make([]slog.Attr, 0, 5)
+	line := make([]slog.Attr, 0, 6)
 	if countErr == nil {
 		line = append(line, slog.Int64("enrolled", counts.Enrolled), slog.Int64("held", counts.Held))
 	}
-	line = append(line, slog.Int("asked", asked))
+	line = append(line, slog.Int("held_back", heldBack), slog.Int("asked", asked))
 	if countErr == nil {
 		line = append(line, slog.Int64("waiting", counts.Waiting))
 	}
@@ -210,9 +252,15 @@ func (b *CIHeadBackfill) pass(ctx context.Context) {
 	b.logger.LogAttrs(ctx, slog.LevelInfo, ciHeadBackfillPassLine, line...)
 }
 
-// askIntake asks intake for each head CIHeadsToAsk lists at now, at most ciHeadsAskedAPass, one
-// after the other, and records now as the time of each ask that was sent (MarkCIHeadsAsked). It
-// answers how many asks were sent.
+// askIntake asks intake for the heads CIHeadsToAsk lists at now, in its order, the head due
+// longest first, and one after the other, at most ciHeadAsksAPass, passing over each head its
+// installation's budget holds back (heldBack), and records now as the time of each ask that was
+// sent (MarkCIHeadsAsked). It lists the heads a page at a time (ciHeadsToAskAPage) until it has
+// made ciHeadAsksAPass asks or no head is left, so the held-back heads of a busy installation,
+// ahead in the order, keep no other installation's heads from their asks in the same pass. A head
+// held back is not recorded as asked, so a later pass asks for it once its installation's reading
+// allows. It answers how many asks were sent and how many heads it held back on its way to its
+// asks.
 //
 // An ask that fails is logged at WARN with its head, and is not recorded, so the next pass asks for
 // the head again; a head whose asks keep failing counts among the pass line's waiting heads. An
@@ -220,36 +268,52 @@ func (b *CIHeadBackfill) pass(ctx context.Context) {
 // did not answer, and each ask after it would wait as long for nothing, holding the goroutine the
 // pass shares with another loop's (Run) for one ask's bound a head; the heads left are asked at the
 // next pass. A failed list or record is logged at ERROR (stepFailed): a statement of Dispatch's own
-// database failed, a fault of Dispatch's, and the next pass makes it again. A record that fails
-// leaves the heads it sent to be asked again at the next pass, at most ciHeadsAskedAPass asks more.
-// The record runs on a context detached from ctx's end and bounded by ciHeadAskRecordTimeout, so a
-// shutdown that ends the asks still records those sent before it, and no process asks for them
-// again within CIHeadAskAgainAfter.
-func (b *CIHeadBackfill) askIntake(ctx context.Context, now time.Time) int {
-	heads, err := CIHeadsToAsk(ctx, b.pool, now, ciHeadsAskedAPass)
-	if err != nil {
-		b.stepFailed(ctx, "list the heads to ask intake for", err)
-		return 0
-	}
-	sent := make([]CIHead, 0, len(heads))
-	for i, head := range heads {
-		if ctx.Err() != nil {
+// database failed, a fault of Dispatch's, and the next pass makes it again; a list that fails
+// after a page ends the pass's asks with those made. A record that fails leaves the heads it sent
+// to be asked again at the next pass, at most ciHeadAsksAPass asks more. The record runs on a
+// context detached from ctx's end and bounded by ciHeadAskRecordTimeout, so a shutdown that ends
+// the asks still records those sent before it, and no process asks for them again within
+// CIHeadAskAgainAfter.
+func (b *CIHeadBackfill) askIntake(ctx context.Context, now time.Time) (asked, heldBack int) {
+	held := map[string]bool{}
+	sent := make([]CIHead, 0, ciHeadAsksAPass)
+	tries := 0
+	var after CIHeadAskCursor
+asks:
+	for tries < ciHeadAsksAPass {
+		heads, next, err := CIHeadsToAsk(ctx, b.pool, now, after, ciHeadsToAskAPage)
+		if err != nil {
+			b.stepFailed(ctx, "list the heads to ask intake for", err)
 			break
 		}
-		if err := b.ask(ctx, head, now); err != nil {
-			if ctx.Err() != nil {
+		for _, head := range heads {
+			if tries == ciHeadAsksAPass || ctx.Err() != nil {
+				break asks
+			}
+			if b.heldBack(ctx, held, head, now) {
+				heldBack++
 				continue
 			}
-			if errors.Is(err, context.DeadlineExceeded) {
-				b.logger.Warn("dispatch: CI head backfill: ask intake for a head the copy holds no revision of; the ask ran out of time, so the pass asks for no more heads and the next pass asks again",
-					"repo", head.Repo, "head", head.HeadSHA, "heads_left", len(heads)-i-1, "error", err)
-				break
+			tries++
+			if err := b.ask(ctx, head, now); err != nil {
+				if ctx.Err() != nil {
+					break asks
+				}
+				if errors.Is(err, context.DeadlineExceeded) {
+					b.logger.Warn("dispatch: CI head backfill: ask intake for a head the copy holds no revision of; the ask ran out of time, so the pass asks for no more heads and the next pass asks again",
+						"repo", head.Repo, "head", head.HeadSHA, "asks_left", ciHeadAsksAPass-tries, "error", err)
+					break asks
+				}
+				b.logger.Warn("dispatch: CI head backfill: ask intake for a head the copy holds no revision of; the next pass asks again",
+					"repo", head.Repo, "head", head.HeadSHA, "error", err)
+				continue
 			}
-			b.logger.Warn("dispatch: CI head backfill: ask intake for a head the copy holds no revision of; the next pass asks again",
-				"repo", head.Repo, "head", head.HeadSHA, "error", err)
-			continue
+			sent = append(sent, head)
 		}
-		sent = append(sent, head)
+		if len(heads) < ciHeadsToAskAPage {
+			break
+		}
+		after = next
 	}
 	recordCtx, cancel := b.clock.WithTimeout(context.WithoutCancel(ctx), ciHeadAskRecordTimeout)
 	defer cancel()
@@ -257,7 +321,41 @@ func (b *CIHeadBackfill) askIntake(ctx context.Context, now time.Time) int {
 		b.logger.Error("dispatch: CI head backfill: record the asks of intake; the next pass asks for those heads again",
 			"heads", len(sent), "error", err)
 	}
-	return len(sent)
+	return len(sent), heldBack
+}
+
+// heldBack is whether the pass at now holds head back: whether the newest core reading of its
+// repository's installation is low on budget (lowOnBudget). held is the pass's answers by
+// repository, which it fills, so a pass looks up each repository's installation once. With no
+// budget (HoldBackBy), no reading of the installation, or a lookup that fails, the head is not
+// held back; a failed lookup is logged at WARN with the repository, once a pass.
+func (b *CIHeadBackfill) heldBack(ctx context.Context, held map[string]bool, head CIHead, now time.Time) bool {
+	if b.budget.InstallationOf == nil || b.budget.NewestCore == nil {
+		return false
+	}
+	if low, ok := held[head.Repo]; ok {
+		return low
+	}
+	low := false
+	owner, name, _ := strings.Cut(head.Repo, "/")
+	installation, err := b.budget.InstallationOf(ctx, owner, name)
+	if err == nil {
+		core, read := b.budget.NewestCore(installation)
+		low = read && lowOnBudget(core, now)
+	} else if ctx.Err() == nil {
+		b.logger.Warn("dispatch: CI head backfill: look up the installation of a repository to read its budget; the pass holds back none of its heads",
+			"repo", head.Repo, "error", err)
+	}
+	held[head.Repo] = low
+	return low
+}
+
+// lowOnBudget is whether core, an installation's newest core reading, holds the installation's
+// heads back at now: its counter has not reset since the reading, whose reset is still ahead of
+// now, and it has used more than ciHeadHoldBackAbove percent of its limit. A reading whose reset
+// has passed says nothing of the counter now, and holds nothing back.
+func lowOnBudget(core githubrate.Bucket, now time.Time) bool {
+	return core.Reset.After(now) && core.Limit > 0 && core.Used*100 > core.Limit*ciHeadHoldBackAbove
 }
 
 // stepFailed logs at ERROR that the pass's step what failed with err, where err is not nil and ctx
