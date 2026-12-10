@@ -505,7 +505,7 @@ func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 	rig.register(t, s, token.token, "epoch-1")
 
 	sent := rig.publish(t, s.id)
-	frame := client.next(testwait.UntilGiveUp(t))
+	frame := client.next(15 * time.Second)
 	if got := envelopeOf(t, frame); got.EventID != sent.EventID || frame.sid(t) != 1 {
 		t.Fatalf("the socket sent %s, want the message %s under sid 1", frame.raw, sent.EventID)
 	}
@@ -559,7 +559,7 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 	}
 	// The frame names an event of the token's project, which the edge's rule passes to this
 	// socket (edgeFrameVerdict), so only the socket's subscriptions keep it away.
-	stray := &natsgo.Msg{Subject: bus.DeliverSubject(other), Reply: relayFrameReceipt(s.id), Data: []byte(`{"stray":true}`),
+	stray := &natsgo.Msg{Subject: bus.DeliverSubject(other), Reply: bus.RelayReplyPrefix + "stray.1", Data: []byte(`{"stray":true}`),
 		Header: natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relayLiveProject + "." + relayLiveProject + "-1.comment.created"}}}
 	if err := rig.dispatch.Connection().PublishMsg(stray); err != nil {
 		t.Fatalf("publish a frame of %s: %v", other, err)
@@ -571,7 +571,7 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 	}
 
 	client.pub(bus.RelayReplyPrefix+"never.forwarded", relayReplyDone)
-	if frame := client.next(testwait.UntilGiveUp(t)); frame.Op != "err" || frame.Code != relayErrPublishNotGranted {
+	if frame := client.next(5 * time.Second); frame.Op != "err" || frame.Code != relayErrPublishNotGranted {
 		t.Fatalf("a pub to a receipt subject never forwarded was answered %s, want err %s", frame.raw, relayErrPublishNotGranted)
 	}
 	rig.requireNoViolation(t)
@@ -613,7 +613,7 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	if state := send(); state != sessionStateConnected {
 		t.Fatalf("a send to %s, whose socket subscribes its relay subject, read %q, want %q", s.id, state, sessionStateConnected)
 	}
-	frame := client.next(testwait.UntilGiveUp(t))
+	frame := client.next(15 * time.Second)
 	if _, probe := frame.Headers[bus.ConnectionProbeHeader]; probe {
 		t.Fatalf("the socket forwarded the connection probe: %s", frame.raw)
 	}
@@ -651,7 +651,7 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	rig.register(t, s, token.token, "epoch-1")
 
 	held := rig.publish(t, s.id)
-	if got := envelopeOf(t, client.next(testwait.UntilGiveUp(t))); got.EventID != held.EventID {
+	if got := envelopeOf(t, client.next(15*time.Second)); got.EventID != held.EventID {
 		t.Fatalf("the socket sent %s, want %s", got.EventID, held.EventID)
 	}
 	closed := requireClosed(t, client, time.Until(token.expires)+relayLiveCloseBound, relaySocketCloseExpired, relaySocketReasonExpired,
@@ -836,7 +836,7 @@ func TestAnOpenSocketClosesWhenItsPersonIsHeld(t *testing.T) {
 	heldClient, keptClient := rig.open(t, held, heldToken), rig.open(t, kept, keptToken)
 	rig.register(t, held, heldToken, "epoch-1")
 	sent := rig.publish(t, held.id)
-	if got := envelopeOf(t, heldClient.next(testwait.UntilGiveUp(t))); got.EventID != sent.EventID {
+	if got := envelopeOf(t, heldClient.next(15*time.Second)); got.EventID != sent.EventID {
 		t.Fatalf("the socket sent %s, want %s", got.EventID, sent.EventID)
 	}
 
@@ -876,7 +876,7 @@ func TestAnOpenSocketClosesWhenItsPersonsDeadlinePasses(t *testing.T) {
 	lapsedClient, keptClient := rig.open(t, lapsed, lapsedToken), rig.open(t, kept, keptToken)
 	rig.register(t, lapsed, lapsedToken, "epoch-1")
 	sent := rig.publish(t, lapsed.id)
-	if got := envelopeOf(t, lapsedClient.next(testwait.UntilGiveUp(t))); got.EventID != sent.EventID {
+	if got := envelopeOf(t, lapsedClient.next(15*time.Second)); got.EventID != sent.EventID {
 		t.Fatalf("the socket sent %s, want %s", got.EventID, sent.EventID)
 	}
 
