@@ -365,7 +365,7 @@ func checkMachineIDEscape(machineID string) error {
 // RoleLaneQueue is the queue group every listener subscribes the role lanes in, whatever its
 // machine, so NATS hands each role message to one listener and the holder's stream copy is
 // forwarded once. A listener whose NATS user may not subscribe in it (a hub whose grant predates
-// it) subscribes in its machine's group, ListenerQueue, instead (ConnectRoleLane).
+// it) subscribes in its machine's group, ListenerQueue, instead (rolelane.ConnectRoleLane).
 const RoleLaneQueue = "envoy-roles"
 
 // DeliverSubjectPrefix begins the relay subject a listener publishes a session's consumer

@@ -1,5 +1,5 @@
 package rawapi
 
-import internalbus "github.com/sjawhar/envoy/internal/bus"
+import "github.com/sjawhar/envoy/internal/bus/rooms"
 
-type AliasLeak = internalbus.RoomMessage
+type AliasLeak = rooms.RoomMessage

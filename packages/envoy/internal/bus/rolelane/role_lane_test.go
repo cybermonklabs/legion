@@ -1,4 +1,4 @@
-package bus_test
+package rolelane_test
 
 import (
 	"os"
@@ -7,6 +7,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/rolelane"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -43,7 +44,7 @@ func TestRoleLaneSubscribesInTheSharedQueueGroup(t *testing.T) {
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+bus.RoleLaneQueue), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	received := make(chan string, 1)
-	lane, queue, err := bus.ConnectRoleLane([]string{uri}, roleLaneMachine, func(msg *natsgo.Msg) { received <- msg.Subject })
+	lane, queue, err := rolelane.ConnectRoleLane([]string{uri}, roleLaneMachine, func(msg *natsgo.Msg) { received <- msg.Subject })
 	if err != nil {
 		t.Fatalf("connect the role lane: %v", err)
 	}
@@ -67,7 +68,7 @@ func TestRoleLaneFallsBackToTheMachinesQueueGroupWhenTheSharedOneIsRefused(t *te
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+machineQueue), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	received := make(chan string, 1)
-	lane, queue, err := bus.ConnectRoleLane([]string{uri}, roleLaneMachine, func(msg *natsgo.Msg) { received <- msg.Subject })
+	lane, queue, err := rolelane.ConnectRoleLane([]string{uri}, roleLaneMachine, func(msg *natsgo.Msg) { received <- msg.Subject })
 	if err != nil {
 		t.Fatalf("connect the role lane: %v", err)
 	}
@@ -87,44 +88,8 @@ func TestRoleLaneWithNeitherQueueGroupGrantedIsAnError(t *testing.T) {
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>"), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	if lane, _, err := bus.ConnectRoleLane([]string{uri}, roleLaneMachine, func(*natsgo.Msg) {}); err == nil {
+	if lane, _, err := rolelane.ConnectRoleLane([]string{uri}, roleLaneMachine, func(*natsgo.Msg) {}); err == nil {
 		lane.Close()
 		t.Fatal("ConnectRoleLane succeeded for a user granted no role-lane queue group")
 	}
-}
-
-// A client counts each slow consumer its connection reports: a core subscription narrowed to one
-// pending message, its handler held, falls behind at the third message.
-func TestClientCountsSlowConsumers(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	client, err := bus.Connect([]string{uri})
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	const topic = "notifications.team.slow"
-	sub, err := client.SubscribeCore(topic, func(*natsgo.Msg) { <-release })
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
-	if err := sub.SetPendingLimits(1, -1); err != nil {
-		t.Fatalf("narrow the pending limits: %v", err)
-	}
-	if err := client.Conn.Flush(); err != nil {
-		t.Fatalf("flush: %v", err)
-	}
-	publisher := testnats.Connect(t, uri)
-	t.Cleanup(publisher.Close)
-	for range 3 {
-		if err := publisher.Publish(topic, []byte("{}")); err != nil {
-			t.Fatalf("publish: %v", err)
-		}
-	}
-	if err := publisher.Flush(); err != nil {
-		t.Fatalf("flush the publishes: %v", err)
-	}
-	waitFor(t, "the client to count the slow consumer", func() bool { return client.SlowConsumers() == 1 })
 }

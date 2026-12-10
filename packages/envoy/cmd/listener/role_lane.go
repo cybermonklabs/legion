@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/rolelane"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -21,7 +22,7 @@ import (
 // roleForwardWaitLimit bounds the role forwards the role lane holds at once, queued behind their
 // holder's earlier forwards or waiting for their outcome. When it is reached the role lane's
 // handler waits for one to end, which only holds role messages in the lane's subscription, whose
-// pending limits are far above any backlog that wait can build (bus.ConnectRoleLane).
+// pending limits are far above any backlog that wait can build (rolelane.ConnectRoleLane).
 const roleForwardWaitLimit = 4096
 
 // roleLaneSlowConsumerInterval is how often the role lane's slow-consumer count is read for a change
@@ -271,7 +272,7 @@ func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
 // roleForwardStart publishes a frame and returns its acknowledgement wait.
 type roleForwardStart func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error)
 
-// roleLane is the listener's role lane at shutdown: its own client (bus.ConnectRoleLane), the
+// roleLane is the listener's role lane at shutdown: its own client (rolelane.ConnectRoleLane), the
 // forwards its handler hands over, and stopWatch, which ends watchRoleLaneSlowConsumers. An edge
 // listener subscribes no role lane, so its roleLane holds the forwards alone.
 type roleLane struct {
@@ -281,9 +282,9 @@ type roleLane struct {
 }
 
 // startRoleLane opens the listener's role lane: a core-NATS queue subscription on a connection of
-// its own with finite pending limits (bus.RoleLanePendingMsgs, bus.RoleLanePendingBytes;
-// bus.ConnectRoleLane), in the queue group every listener shares, or this machine's group on a hub
-// whose grant predates it, whose messages handler takes. During a rolling deploy the task being
+// its own with finite pending limits (rolelane.RoleLanePendingMsgs, rolelane.RoleLanePendingBytes;
+// rolelane.ConnectRoleLane), in the queue group every listener shares, or this machine's group on a
+// hub whose grant predates it, whose messages handler takes. During a rolling deploy the task being
 // replaced is a member too, and NATS hands each role message to one member of a group, so opening
 // the lane before the durable binds forwards no message twice. It counts the lane's slow-consumer
 // errors on met and watches them (watchRoleLaneSlowConsumers) until the lane's drain.
@@ -304,7 +305,7 @@ func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler,
 		logger.Info("role lane not subscribed: an edge listener takes no role message; a shared listener forwards each to its holder's agent subject")
 		return roleLane{forwards: forwards}, nil
 	}
-	client, queue, err := bus.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, handler, start.options()...)
+	client, queue, err := rolelane.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, handler, start.options()...)
 	if err != nil {
 		return roleLane{}, err
 	}

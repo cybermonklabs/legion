@@ -189,6 +189,8 @@ jobs:
       BAZEL_UNIT: envoy-go-race/packages[2]
       BAZEL_TARGETS: >-
         //packages/envoy/internal/bus:bus_test
+        //packages/envoy/internal/bus/rolelane:rolelane_test
+        //packages/envoy/internal/bus/rooms:rooms_test
         //packages/envoy/internal/store:store_test
         //packages/envoy/internal/session:session_test
         //packages/envoy/internal/kvwatch/...

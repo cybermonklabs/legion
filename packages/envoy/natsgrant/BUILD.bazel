@@ -12,6 +12,7 @@ go_library(
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/rooms",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/legiontasks",
@@ -46,6 +47,7 @@ go_test(
         ":natsgrant",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/rooms",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

@@ -217,10 +217,10 @@ func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
 // reply inboxes and the webhook sweeper's KV watch, and the listener's carries its notification
 // stream consumer and the reply inboxes of its role forwards. The role-lane subscription whose
 // handler forwards runs on a connection of its own under limits far above any backlog its handler
-// can build (ConnectRoleLane), so it reports a slow consumer only under a flood no measured load
-// comes near; every other subscription keeps nats.go's defaults (500,000 messages, 64 MiB per
-// subscription), at which one that falls far enough behind to report a slow consumer, twice around
-// one publish, is rare. So it is accepted.
+// can build (rolelane.ConnectRoleLane), so it reports a slow consumer only under a flood no
+// measured load comes near; every other subscription keeps nats.go's defaults (500,000 messages,
+// 64 MiB per subscription), at which one that falls far enough behind to report a slow consumer,
+// twice around one publish, is rare. So it is accepted.
 func confirmPublished(ctx context.Context, conn *nats.Conn, subject string, before connState) error {
 	after, answered := observeWithin(ctx, conn)
 	after.connected = after.connected && answered
@@ -238,7 +238,7 @@ func confirmedAcross(subject string, before, after connState) error {
 	if !after.connected || after.reconnects != before.reconnects {
 		return fmt.Errorf("bus: %w: NATS disconnected during the publish to %q", ErrPublishUnconfirmed, subject)
 	}
-	if sameError(after.lastError, before.lastError) {
+	if SameError(after.lastError, before.lastError) {
 		return nil
 	}
 	if denied := publishDenial(after.lastError, subject); denied != nil {
@@ -265,12 +265,12 @@ func publishDenial(err error, subject string) error {
 	return nil
 }
 
-// sameError reports whether a and b are the same error value. nats.go records each permissions
+// SameError reports whether a and b are the same error value. nats.go records each permissions
 // violation as a new error (processErr), so a denial never equals the error it replaced; a shared
 // nats.go value recorded again (confirmPublished names the one that matters) does. A value that
 // cannot be compared - a struct holding a slice in an interface field, say - counts as different
 // rather than panicking.
-func sameError(a, b error) bool {
+func SameError(a, b error) bool {
 	if a == nil || b == nil {
 		return a == b
 	}

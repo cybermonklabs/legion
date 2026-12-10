@@ -125,7 +125,7 @@ func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 				}
 				if grace.past {
 					reported := logs.Lines(errorLine)
-					if reported == "" || !strings.Contains(reported, `"level":"ERROR"`) || !strings.Contains(reported, errRunSuperseded.Error()) {
+					if reported == "" || !strings.Contains(reported, `"level":"ERROR"`) || !strings.Contains(reported, ErrRunSuperseded.Error()) {
 						t.Fatalf("a superseded run %s into the stall was not reported as the stall's ERROR; the report:\n%s%s%s",
 							stall, logs.Lines(supersededLine), logs.Lines(warnLine), reported)
 					}
@@ -151,7 +151,7 @@ func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 	}
 }
 
-// runSuperseded counts a run superseded when its context ended or its connection is not
+// RunSuperseded counts a run superseded when its context ended or its connection is not
 // CONNECTED, whichever it reads first. The context is cancelled by a goroutine of its own
 // (whileConnected), and nats.go sets the connection RECONNECTING before that goroutine hears of it,
 // so a hook that failed at once on the connection's loss returns while the context still reads
@@ -165,13 +165,13 @@ func TestARunWhoseConnectionLeftConnectedIsSuperseded(t *testing.T) {
 	}
 	t.Cleanup(conn.Close)
 
-	if err := runSuperseded(context.Background(), conn); err != nil {
+	if err := RunSuperseded(context.Background(), conn); err != nil {
 		t.Fatalf("a live run on a CONNECTED connection reads %v, want nil", err)
 	}
 	ended, end := context.WithCancel(context.Background())
 	end()
-	if err := runSuperseded(ended, conn); !errors.Is(err, errRunSuperseded) || !errors.Is(err, context.Canceled) {
-		t.Fatalf("a run whose context ended reads %v, want errRunSuperseded with the context's cause", err)
+	if err := RunSuperseded(ended, conn); !errors.Is(err, ErrRunSuperseded) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("a run whose context ended reads %v, want ErrRunSuperseded with the context's cause", err)
 	}
 
 	srv.Stop(t)
@@ -179,8 +179,8 @@ func TestARunWhoseConnectionLeftConnectedIsSuperseded(t *testing.T) {
 		status := conn.Status()
 		return status, status == nats.RECONNECTING
 	})
-	err = runSuperseded(context.Background(), conn)
-	if !errors.Is(err, errRunSuperseded) || !errors.Is(err, errRunConnectionLost) {
-		t.Fatalf("a live run on a RECONNECTING connection reads %v, want errRunSuperseded for the lost connection", err)
+	err = RunSuperseded(context.Background(), conn)
+	if !errors.Is(err, ErrRunSuperseded) || !errors.Is(err, errRunConnectionLost) {
+		t.Fatalf("a live run on a RECONNECTING connection reads %v, want ErrRunSuperseded for the lost connection", err)
 	}
 }

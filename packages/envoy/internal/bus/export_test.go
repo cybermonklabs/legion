@@ -198,8 +198,9 @@ func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan time.Time
 
 // WithClosedHook runs hook at the start of the client's handling of each close of a connection it
 // dialled (onClosed), before the recovery the close starts, so a test can hold that work and catch
-// a caller that returned before it ran. It is compiled into the package's tests only; no
-// production connect can set it.
+// a caller that returned before it ran. It is package bus's own test-only spelling, compiled into
+// the package's tests alone. Tests in other packages, which cannot reach this file, set the same
+// hook through WithClosedHookForTest, the non-test spelling in rooms_testhooks.go.
 func WithClosedHook(hook func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closedHook = hook })
 }
@@ -219,11 +220,4 @@ func WithCloseSettleBound(bound time.Duration) ConnectOption {
 // tests only; no production connect can set it.
 func WithWatchWentOn(went func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.watchWentOn = went })
-}
-
-// HookCoverage reads the connection events and how many the successful hook runs covered.
-func HookCoverage(c *Client) (events, covered uint64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.connEvents, c.hookedEvents
 }

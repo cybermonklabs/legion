@@ -76,7 +76,7 @@ type listenerDeps struct {
 	keepRoleWithoutSourceSession bool
 	// ciStore is nil on a listener that mounts no GitHub webhook route, the one route that uses it.
 	ciStore *cistore.Store
-	// roleLane is the role lane's own client (bus.ConnectRoleLane), nil in a test that builds the
+	// roleLane is the role lane's own client (rolelane.ConnectRoleLane), nil in a test that builds the
 	// handlers without it.
 	roleLane *bus.Client
 	// consumers manages the session consumers registrations ask for (sessionDelivery); nil in a
@@ -622,7 +622,7 @@ var errCacheNeedsRead = errors.New("the cache does not follow its bucket and no 
 // forwards no role message (roleLaneInactive).
 var errRoleLaneInactive = errors.New("role lane subscription inactive")
 
-// roleLaneInactive reports whether lane, the role lane's own client (bus.ConnectRoleLane),
+// roleLaneInactive reports whether lane, the role lane's own client (rolelane.ConnectRoleLane),
 // forwards no role message: its connection is not connected, or it holds no valid subscription
 // that the server accepted (bus.Client.CoreSubOK). A nil lane, an edge listener's, which opens
 // none (startRoleLane), or a test's that builds the handlers without it, is not inactive. /healthz
@@ -1901,7 +1901,7 @@ func main() {
 	// answer from a copy that stopped following the bucket. A move whose run is over (bus.RunEnded:
 	// its context ended, or the connection left CONNECTED) is no failure: this hook logs no WARN
 	// for it and the store arms no retry for it, since the run is superseded and the run the next
-	// connection event brings moves the store again (bus.errRunSuperseded). The store still counts
+	// connection event brings moves the store again (bus.ErrRunSuperseded). The store still counts
 	// it a failed move, so the move that succeeds after it logs the store's INFO "back" line
 	// (attemptRepair).
 	client.AddDisconnectHook(known.Disconnected)

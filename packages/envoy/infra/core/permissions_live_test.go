@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/rolelane"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -792,7 +793,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 
 			// The listener's role lanes: the shared queue group, and its machine's, which a listener of
 			// an earlier release subscribes in.
-			lane, queue, err := bus.ConnectRoleLane([]string{uri}, liveMachineID, func(*natsgo.Msg) {}, environment)
+			lane, queue, err := rolelane.ConnectRoleLane([]string{uri}, liveMachineID, func(*natsgo.Msg) {}, environment)
 			require.NoError(t, err)
 			t.Cleanup(lane.Close)
 			require.Equal(t, bus.RoleLaneQueue, queue)

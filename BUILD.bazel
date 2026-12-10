@@ -843,6 +843,8 @@ filegroup(
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/bus/bustest:all_files",
         "//packages/envoy/internal/bus/kvrecords:all_files",
+        "//packages/envoy/internal/bus/rolelane:all_files",
+        "//packages/envoy/internal/bus/rooms:all_files",
         "//packages/envoy/internal/bus/signedrecord:all_files",
         "//packages/envoy/internal/cipher/answer:all_files",
         "//packages/envoy/internal/cipher/api:all_files",

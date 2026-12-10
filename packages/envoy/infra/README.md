@@ -4905,7 +4905,7 @@ session listener's stream connection, through `bus.WithSilentCutDetection`
 (`packages/envoy/cmd/listener/main.go`). The TypeScript plugins ping every 10 s
 (`packages/envoy-client/src/nats-connection.ts`, `NATS_PING_INTERVAL_MS`). Each client PING sets
 the server's `lastIn`, so while these connections are up the server skips the 20 s PING. The 1 s
-ping is opt-in: the listener's role-lane connection (`bus.ConnectRoleLane`, opened in the
+ping is opt-in: the listener's role-lane connection (`rolelane.ConnectRoleLane`, opened in the
 listener's `main.go`) and session-consumer connection (`bus.ConnectSessionConsumers`, opened in
 `connectSessionDelivery`, `packages/envoy/cmd/listener/session_delivery.go`) and other Go clients
 keep nats.go's 2-minute default, so the server pings each of them when it is idle for a whole

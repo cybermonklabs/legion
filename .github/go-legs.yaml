@@ -363,8 +363,9 @@ packages/envoy:
       - cmd/listener: 1
     2:
       - cmd/listener: 2
-    # The bus, the registry store, the session cache, kvwatch, the NATS credentials and the test
-    # NATS servers. internal/testnats took 16 s alone under the detector on 8 CPUs (a build Job).
+    # The bus with its role lane and document rooms, the registry store, the session cache,
+    # kvwatch, the NATS credentials and the test NATS servers. internal/testnats took 16 s alone
+    # under the detector on 8 CPUs (a build Job).
     3:
       - internal/bus                            # 458 s
       - internal/store                          # 308 s
@@ -373,6 +374,8 @@ packages/envoy:
       - natscred                                # 32 s
       - internal/testnats
       - internal/kvwatch/kvwatchtest
+      - internal/bus/rolelane
+      - internal/bus/rooms
     # Dispatch's delivery, with the packages under it and under the Dispatch store, beside the NATS
     # auth service and the sign-in code flow; the times beside them are their Elapsed in throwaway
     # run 46045787166, which ran these packages in two legs of their own. Delivery's time is its
