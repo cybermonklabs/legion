@@ -388,7 +388,13 @@ packages/envoy:
       - internal/dispatch/delivery/deliveryseed
       - internal/dispatch/delivery/deliverytest
       - internal/dispatch/delivery/linearhistory
+      - internal/dispatch/store/accessrule
       - internal/dispatch/store/cmd/connections
+      - internal/dispatch/store/dpopreplay
+      - internal/dispatch/store/migrationcensus
+      - internal/dispatch/store/peoplestore
+      - internal/dispatch/store/projectowners
+      - internal/dispatch/store/reporename
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/lockstep
     # The Dispatch store, in two legs, a group of its tests each (modelled 295 s a group):
