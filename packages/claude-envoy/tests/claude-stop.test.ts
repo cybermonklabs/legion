@@ -1093,10 +1093,9 @@ test.each([false, true])(
   "Stop names restored attempt 1 while attempt 2 is handed, withdrawing the newer too: %s",
   async (withdrawNewer) => {
     const id = messageId(310)
-    const key = `${id}#1`
     const rig = await bridge(undefined, undefined, {
       receipts: true,
-      restored: { handled: [key], commands: [], rows: [], receipt_states: [[key, "reserved"]] },
+      restored: reservedAttempt(id, 1),
     })
     let sent: Promise<unknown> = Promise.resolve()
     try {
@@ -1226,7 +1225,11 @@ for (const found of [false, true] as const) {
       const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
       const stop = await rig.next(1)
       stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
-      expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [id], withdrawn_attempts: [8] })
+      expect(await stopped).toEqual({
+        outcome: "stopped",
+        withdrawn: [id],
+        withdrawn_attempts: [8],
+      })
       expect((await readUserTurnState(rig.stateFile)).withdrawn).toEqual([[`${id}#8`, ""]])
       line.answer({ ok: false, code: "withdrawn" })
       expect(await sent).toBe("withdrawn")

@@ -6,7 +6,11 @@ import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"
 import { IDEMPOTENCY_KEY_COMMITTED, legacyAgentSubject } from "@legion/contracts"
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential"
-import type { DeliveryReplyArgs, DeliveryReplyTarget } from "@legion/envoy-client/delivery"
+import type {
+  DeliveryReplyArgs,
+  DeliveryReplyTarget,
+  DispatchDelivery,
+} from "@legion/envoy-client/delivery"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
 import { ENVOY_INBOUND_VAR } from "@legion/envoy-client/envoy-settings"
 import { NATS_AUTH_VAR } from "@legion/envoy-client/nats-credential"
@@ -123,8 +127,9 @@ function expectedRelayTiming(request: unknown, storedAt: string) {
   }
 }
 
+/** A reply the router asked for, with the delivery the server passed as its target. */
 interface RecordedReply {
-  readonly target: DeliveryReplyTarget
+  readonly target: DeliveryReplyTarget & Partial<DispatchDelivery>
   readonly result: { readonly body?: string; readonly error?: string; readonly followUp?: boolean }
 }
 
@@ -1826,19 +1831,20 @@ test("the Codex server names itself to Dispatch as codex-envoy and its release",
 
     // The client the Codex user-turn router reads with, and the reply it posts to a delivery.
     await codexDispatchClient(active, 5_000).whoami()
+    const delivery: DispatchDelivery = {
+      resource: "message",
+      id: "44444444-4444-4444-8444-444444444444",
+      attempt: 1,
+      mode: "btw",
+      replyPath: "/api/v1/messages/44444444-4444-4444-8444-444444444444/reply",
+      replyFields: {},
+      issueKey: null,
+      body: "A message Codex was not handed.",
+    }
     await postDispatchReply(
       new SessionIdentity("ses_codex", process.cwd()),
       configFile,
-      {
-        resource: "message",
-        id: "44444444-4444-4444-8444-444444444444",
-        attempt: 1,
-        mode: "btw",
-        replyPath: "/api/v1/messages/44444444-4444-4444-8444-444444444444/reply",
-        replyFields: {},
-        issueKey: null,
-        body: "A message Codex was not handed.",
-      },
+      delivery,
       { error: "not handed to Codex" },
       CODEX_ENVOY_USER_AGENT,
     )
@@ -1921,19 +1927,17 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
       // The answer the router posts to a delivery it took, through the reply the session built.
       const reply = replies.at(-1)
       if (reply === undefined) throw new Error("the session built no router")
-      await reply(
-        {
-          resource: "message",
-          id: "66666666-6666-4666-8666-666666666666",
-          attempt: 1,
-          mode: "btw",
-          replyPath: "/api/v1/messages/66666666-6666-4666-8666-666666666666/reply",
-          replyFields: {},
-          issueKey: null,
-          body: "A question the router took.",
-        },
-        { error: "not answered" },
-      )
+      const delivery: DispatchDelivery = {
+        resource: "message",
+        id: "66666666-6666-4666-8666-666666666666",
+        attempt: 1,
+        mode: "btw",
+        replyPath: "/api/v1/messages/66666666-6666-4666-8666-666666666666/reply",
+        replyFields: {},
+        issueKey: null,
+        body: "A question the router took.",
+      }
+      await reply(delivery, { error: "not answered" })
 
       expect(sent).toEqual([
         {
@@ -1986,19 +1990,20 @@ test("a replacement Claude session posts the reply without the old command's out
     const id = "66666666-6666-4666-8666-666666666666"
     const replyPath = `/api/v1/messages/${id}/reply`
 
+    const delivery: DispatchDelivery = {
+      resource: "message",
+      id,
+      attempt: 1,
+      mode: "steer",
+      replyPath,
+      replyFields: {},
+      issueKey: null,
+      body: "/context",
+    }
     await postDispatchReply(
       identity,
       sessionConfigFile("claude", process.env),
-      {
-        resource: "message",
-        id,
-        attempt: 1,
-        mode: "steer",
-        replyPath,
-        replyFields: {},
-        issueKey: null,
-        body: "/context",
-      },
+      delivery,
       { body: "Original output.", command_outcome: "ran", followUp: true },
       CLAUDE_ENVOY_USER_AGENT,
       acceptingSessionId,

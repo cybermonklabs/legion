@@ -521,8 +521,8 @@ export interface ChannelSessionOptions {
   /** A bridge's native transcript user UUIDs for the session id it is given. Restore reads them
    *  before publishing routing, so a Stop cannot withdraw a Send already present there; one that
    *  rejects leaves only the restored Sends waiting, and recovery reads them again
-   *  (`restoreTurns`). Claude Code's reads one native transcript for a session id, the one its
-   *  first read named (`restoredNativeUserRows`). Other hosts keep their own rule. */
+   *  (`restoreTurns`). Claude Code's reader reads one native transcript for a session id, the
+   *  one its first read named (`restoredNativeUserRows`). Other hosts keep their own rule. */
   readonly nativeUserRows?: (sessionId: string) => Promise<ReadonlySet<string>>
   readonly client: Pick<
     EnvoyClient,
@@ -1168,6 +1168,16 @@ export function createChannelDelivery(input: {
       },
     )
 
+  /** Settles a withdrawal of attempt `key` that `state` records (`StopRecord.settle`). */
+  const settleStopWithdrawal =
+    (state: UserTurnState, key: string): StopRecord["settle"] =>
+    (onDisk, isNamed) => {
+      if (!onDisk) return false
+      if (isNamed) namedByStops.set(key, state)
+      else state.withdrawalUnnamed(key)
+      return !isNamed
+    }
+
   return {
     enqueue({ subject, raw, late, frame }, lifetime) {
       const recipient = input.identity.id
@@ -1626,13 +1636,7 @@ export function createChannelDelivery(input: {
                 fromRestored.push({
                   id,
                   attempt,
-                  onDisk: state.withdraw(key, "").then(
-                    () => true,
-                    (error: unknown) => {
-                      input.stderr(`envoy-channel: ${withdrawalNotRecorded(id, error)}\n`)
-                      return false
-                    },
-                  ),
+                  onDisk: recordStopWithdrawal(state, key, id),
                   // One the answer leaves out has no frame here to answer: its answer is owed at
                   // once, and the recovery pass below posts the Stop's error reply where Dispatch
                   // holds the attempt accepted and unsettled.
@@ -1666,12 +1670,7 @@ export function createChannelDelivery(input: {
                     state === undefined
                       ? Promise.resolve(false)
                       : recordStopWithdrawal(state, key, id),
-                  settle: (onDisk, isNamed) => {
-                    if (!onDisk || state === undefined) return false
-                    if (isNamed) namedByStops.set(key, state)
-                    else state.withdrawalUnnamed(key)
-                    return !isNamed
-                  },
+                  settle: state === undefined ? () => false : settleStopWithdrawal(state, key),
                 },
               })
             }
@@ -1799,12 +1798,7 @@ export function createChannelDelivery(input: {
                   id,
                   attempt: attempt.attempt,
                   onDisk: entry.recordWithdrawal(),
-                  settle: (onDisk, isNamed) => {
-                    if (!onDisk) return false
-                    if (isNamed) namedByStops.set(entry.key, entry.state)
-                    else entry.state.withdrawalUnnamed(entry.key)
-                    return !isNamed
-                  },
+                  settle: settleStopWithdrawal(entry.state, entry.key),
                 })
               }
             }

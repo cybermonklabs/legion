@@ -975,28 +975,32 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     unrecordedReplies.delete(key)
   }
 
+  /** Posts the error reply `error` on the attempt `target` names, then saves its record
+   *  (`recordReply`), once in this process (`replyRecorded`), as the attempt's action its caller
+   *  holds. */
+  const errorReplyRecorded = (target: DeliveryReplyTarget, error: string): Promise<void> => {
+    const key = handledAttemptKey(target.id, target.attempt)
+    return replyRecorded(
+      key,
+      target.id,
+      async () => {
+        await postHeld(target, { error })
+        return "posted"
+      },
+      () => recordReply(key),
+    )
+  }
+
   /** This session's record of its Stops' withdrawals, as the shared accept step and recovery read
    *  it. A withdrawal whose Stop answer Dispatch never recorded, from a process before this one or
    *  from this one once Dispatch can no longer record it, is answered, where Dispatch answers the
    *  attempt accepted and unsettled or refuses its accept as stale, with the error reply a Stop
-   *  posts where no answer of it names the Send (`STOP_WITHDREW_SEND`), as the attempt's action
-   *  its caller holds, once in this process (`replyRecorded`). */
+   *  posts where no answer of it names the Send, `STOP_WITHDREW_SEND` (`errorReplyRecorded`). */
   const withdrawals: UserTurnWithdrawals = {
     withdrawn: (key) => state.withdrawal(key) !== undefined,
     now: state.now,
     stopAnswerDue: state.stopAnswerDue,
-    answer(target) {
-      const key = handledAttemptKey(target.id, target.attempt)
-      return replyRecorded(
-        key,
-        target.id,
-        async () => {
-          await postHeld(target, { error: STOP_WITHDREW_SEND })
-          return "posted"
-        },
-        () => recordReply(key),
-      )
-    },
+    answer: (target) => errorReplyRecorded(target, STOP_WITHDREW_SEND),
     async answered(key) {
       await state.confirmReceipt(key)
       unrecordedReplies.delete(key)
@@ -1074,23 +1078,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /** Answers the Send whose write cannot be told (`UserTurnState.writeUnknown`), which Dispatch
    *  holds `accepted` and unsettled, as the attempt's action its caller holds: one error reply,
-   *  `NATIVE_WRITE_UNKNOWN_REPLY`, then its record (`replyRecorded`). A reply that fails rejects
-   *  and leaves the reservation to the next step. */
+   *  `NATIVE_WRITE_UNKNOWN_REPLY`, then its record (`errorReplyRecorded`). A reply that fails
+   *  rejects and leaves the reservation to the next step. */
   const answerUnknownWrite = async (
     accepted: Extract<AcceptedUserTurnDelivery, { receipt: "unwritten" }>,
   ): Promise<void> => {
     const { delivery } = accepted
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     if (!state.writeUnknown(key)) return
-    await replyRecorded(
-      key,
-      delivery.id,
-      async () => {
-        await postHeld(delivery, { error: NATIVE_WRITE_UNKNOWN_REPLY })
-        return "posted"
-      },
-      () => recordReply(key),
-    )
+    await errorReplyRecorded(delivery, NATIVE_WRITE_UNKNOWN_REPLY)
   }
 
   /** Whether Dispatch's thread of the message `messageId` holds its attempt `attempt` and no
