@@ -66,9 +66,12 @@
 // request after another, with RequestPace between two of them; and the shared rate limits every
 // Dispatch process obeys (githubapp/ratelimit) are read before the pass starts and before each
 // head it reads, with a limit in force ending the pass where it stands and leaving the heads it did
-// not reach for the pass after it. Once an hour a pass also compares the repositories
-// projects default to with the App's installations, and names at WARN each one the App is missing
-// from (checkApp).
+// not reach for the pass after it. A process's first pass also asks GitHub's GraphQL API for the
+// CI rollups of the heads it takes up, in a query for each installation's heads, a hundred at most
+// to a query, at the same pace and under the same limits, each followed by a wait that holds those
+// queries to RollupGraphQLTimePerMinute of GitHub's GraphQL time; no later pass sends a GraphQL
+// query. Once an hour a pass also compares the repositories projects default to with the App's
+// installations, and names at WARN each one the App is missing from (checkApp).
 //
 // After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
 // repository a project defaults to, it lists the runs of the two CI-results workflows
@@ -87,10 +90,11 @@
 // keep the runs from being read.
 //
 // A process's first pass reads the records of the heads it takes up from the CI bucket alone
-// before it takes up any, logs what the bucket holds of them, and takes up first the heads with no
-// record at all (readStart); every pass logs each head whose read repaired its record
-// (noteRepair). So the log shows what a new process started with and what its passes mended,
-// which the pass line's counts do not.
+// before it takes up any, logs what the bucket holds of them, asks GitHub for the heads' CI
+// rollups and logs what they say, and takes up first the heads whose CI concluded, the heads with
+// no record at all first among them, and last the heads with no CI at all (readStart, startOrder);
+// every pass logs each head whose read repaired its record (noteRepair). So the log shows what a
+// new process started with and what its passes mended, which the pass line's counts do not.
 //
 // A deployment bounds one pass at its loop's interval (Reconciler.PassTimeout).
 // A test process can end it at its own give-up instead (Reconciler.PassDeadline).
