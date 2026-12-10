@@ -292,6 +292,18 @@ harness_test(
     ],
 )
 
+# Job test: the shared Bazel bootstrap and the setup-bazel action's run body. A loopback
+# origin serves release and registry fixtures through the real ci-tools helper.
+harness_test(
+    name = "setup_bazel_bootstrap_test",
+    src = "setup-bazel-bootstrap.test.sh",
+    data = [
+        "ci-tools.sh",
+        "test-lib.sh",
+        "//.github/actions/setup-bazel:all_files",
+    ],
+)
+
 # Job test: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
 harness_test(
     name = "mirror_ci_tools_test",
@@ -1083,6 +1095,7 @@ harness_test(
         "//.github/actions/bazel-test:all_files",
         "//:github_workflows",
         "//bazel:bazel-select.sh",
+        "//bazel:event-outputs.jq",
     ],
 )
 
