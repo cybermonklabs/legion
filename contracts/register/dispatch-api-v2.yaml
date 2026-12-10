@@ -2189,6 +2189,10 @@ copies:
   - {path: "packages/envoy/cmd/cipherd/approval_page_test.go", symbol: "errorBody", schema: "BrokerRefusalV2", child: "broker-api"}
   - {path: "packages/envoy/loadtest/live.go", symbol: "liveMessage", schema: "ResolveAskStateInput", child: "events"}
   - {path: "packages/envoy/loadtest/live.go", symbol: "liveMessage", schema: "RetractResultStateInput", child: "events"}
+  - {path: "packages/envoy/cmd/cipherd/named_issuers_test.go", symbol: "registered/struct", schema: "ProjectControllerInput", child: "broker-api"}
+  - {path: "packages/envoy/cmd/listener/registration_loss_test.go", symbol: "answer/struct", schema: "CreateCommentDeliveryInput", child: "listener-api"}
+  - {path: "packages/envoy/cmd/listener/registration_loss_test.go", symbol: "answer/struct", schema: "ResolveAskStateInput", child: "listener-api"}
+  - {path: "packages/envoy/cmd/listener/registration_loss_test.go", symbol: "answer/struct", schema: "RetractResultStateInput", child: "listener-api"}
 kept_names:
   - {path: "docs/research/temporal-evaluation-2026-11/prototype/internal/dtx/dtx.go", symbol: "Message", reason: "KN, storage row — durabletask-go `NewEvents`/`NewTasks` work item, including dequeue/lock/visibility fields; not Dispatch message. `:247-268`."}
   - {path: "docs/research/temporal-evaluation-2026-11/prototype/internal/exp18/exp18.go", symbol: "Deploy", reason: "Starts a durabletask-go worker: \"Deploy starts one deployment with the given registry\"; `dtx.Start(runCtx, r, Options(dsn, schema))`"}
