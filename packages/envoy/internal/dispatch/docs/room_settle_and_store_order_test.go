@@ -67,7 +67,7 @@ func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 		t.Fatal("task B's change armed a settlement on task A, which had none armed: two processes would each version the burst")
 	}
 
-	// Task A's own peer types: its settlement is armed a settle delay out (an hour here).
+	// Task A's own peer types: its settlement is armed a settle delay out (stagedAhead here).
 	editAsConnectedPeer(t, pair.taskA, pair.artifactID, 2, model.Actor{Kind: "user", ID: "alice-on-task-a"}, appendBlocks(t, "Alice's paragraph.\n"))
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
 	before, armed, generation := settleOf()

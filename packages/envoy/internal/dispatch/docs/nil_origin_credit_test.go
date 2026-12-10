@@ -72,7 +72,7 @@ func nilOriginDocument() string {
 }
 
 // newNilOriginService is newRenderReuseServiceTo on nilOriginDocument: a service on a database of
-// its own whose settlement waits an hour and whose rooms stay resident for the test's run
+// its own whose settlement waits stagedAhead and whose rooms stay resident for the test's run
 // (holdRoomsResident), with renders watched from before the document is seeded. No room holds the
 // document yet.
 func newNilOriginService(t *testing.T) (*Service, string, *renderShadow) {

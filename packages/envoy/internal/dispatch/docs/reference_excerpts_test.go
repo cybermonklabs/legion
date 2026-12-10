@@ -289,7 +289,7 @@ func newExcerptServiceOn(t *testing.T, database *store.Store, persistence Versio
 }
 
 // newExcerptServiceWith builds the excerpt tests' service from deps, with the events, origins and
-// an hour's settle delay every one of them takes, and shuts it down through the shared wait.
+// the stagedAhead settle delay every one of them takes, and shuts it down through the shared wait.
 func newExcerptServiceWith(t *testing.T, deps Deps) *Service {
 	t.Helper()
 	deps.Events, deps.Origins, deps.Settle = events.NewBroker(), testOrigins, stagedAhead

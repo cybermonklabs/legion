@@ -33,7 +33,7 @@ func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	return blockIndexServiceOnClock(t, nil)
 }
 
-// blockIndexServiceOnClock is a document service whose settle delay is an hour, so no timer
+// blockIndexServiceOnClock is a document service whose settle delay is stagedAhead, so no timer
 // settles a document during a test, on a database of its own (blockIndexServiceOn). It runs on
 // serviceClock (blockIndexProcessOnClock).
 func blockIndexServiceOnClock(t *testing.T, serviceClock clock.Clock) (*store.Store, *Service) {
@@ -42,7 +42,7 @@ func blockIndexServiceOnClock(t *testing.T, serviceClock clock.Clock) (*store.St
 	return database, blockIndexServiceOn(t, database, serviceClock)
 }
 
-// blockIndexServiceOn is a document service whose settle delay is an hour, so no timer settles a
+// blockIndexServiceOn is a document service whose settle delay is stagedAhead so no timer settles a
 // document during a test, on database, which it seeds with project CORE and its issues CORE-1,
 // where the documents live unless a test puts one on CORE-2, and CORE-2, which they cite. It runs
 // on serviceClock (blockIndexProcessOnClock).
@@ -66,7 +66,7 @@ func blockIndexProcess(t *testing.T, database *store.Store, commit string) *Serv
 }
 
 // blockIndexProcessOnClock is one process's document service on database, serving the build of
-// commit (the empty string: an unstamped build's), whose settle delay is an hour, so no timer
+// commit (the empty string: an unstamped build's), whose settle delay is stagedAhead, so no timer
 // settles a document during a test. It runs on serviceClock (Deps.Clock): a nil clock is the real
 // clock. Every bound and timer that runs on the service's clock runs on serviceClock. A test that
 // builds a second one on the same database has a second process of that build start beside the

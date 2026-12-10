@@ -36,7 +36,7 @@ import (
 // owner lock from its read to its commit (lockArtifactOwner), so the documents of one issue
 // settle one after another; on issues of their own a pass's settlements, and each failing one's
 // retries, run beside each other. Which documents a pass arms reads only the pending-settlement
-// rows, not their issues. And the services' settle delay is an hour, so no settlement runs on its
+// rows, not their issues. The services' settle delay is stagedAhead, so no settlement runs on its
 // timer: the test runs each settlement a pass armed, and each retry of a failed one, itself
 // (settleThePassNow), so they start as the test runs them and the tests wait out no timer.
 
@@ -167,7 +167,7 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 	requireStillFailing(t, pair.database, failing)
 }
 
-// boundedResumptionService is a document service with its test hooks on and an hour's settle
+// boundedResumptionService is a document service with its test hooks on and the stagedAhead settle
 // delay, on a database holding project CORE, whose issues the seed creates (seedOwedDocuments).
 // Its cleanup's Shutdown waits for each resident room's durable appends and settles each that
 // still owes one, the failing documents among them, and a durable append the drain cuts short
@@ -367,8 +367,8 @@ func resumptionCounts(t *testing.T, service *Service, ids []string) map[string]i
 }
 
 // settleThePassNow runs the settlement the pass armed for each of rooms now (SettleNow), where its
-// timer would run it only once the services' hour of settle delay had passed, and runs each retry
-// of a failed one (retrySettleLocked), which the service arms that hour out, now too: it waits
+// timer would run it only once the services' settle delay (stagedAhead) had passed, and runs each
+// retry of a failed one (retrySettleLocked), which the service arms that far out, now too: it waits
 // until each settlement it ran has ended or has failed and armed its retry, runs those retries,
 // and returns once no settlement of rooms is armed or running on service and no room of them is
 // failed and not yet evicted (settlementUnderway). So each settlement a pass armed has ended, its

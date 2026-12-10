@@ -74,7 +74,7 @@ func (*excerptLeasePassBackend) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Tr
 
 // newLeasedLoopService is a document service on database whose leased loops tick on fake and
 // write their lease lines to logger (Deps.Logger), as one envoy-dispatch process running them. Its
-// settle delay is an hour, so no settlement a pass arms runs while the test reads the lease.
+// settle delay is stagedAhead, so no settlement a pass arms runs while the test reads the lease.
 func newLeasedLoopService(t *testing.T, database *store.Store, fake *clocktest.Fake, logger *slog.Logger) *Service {
 	t.Helper()
 	deps := testServiceDeps(database)

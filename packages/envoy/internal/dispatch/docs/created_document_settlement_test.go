@@ -16,7 +16,7 @@ import (
 )
 
 // createdDocuments is a document service on a database of its own, holding project DOC and its
-// issue DOC-1, whose settlements wait an hour, so only a test's own calls run one. It counts each
+// issue DOC-1, whose settlements wait stagedAhead: only a test's own calls run one. It counts each
 // room a settlement takes (afterSettleWarm).
 type createdDocuments struct {
 	database *store.Store

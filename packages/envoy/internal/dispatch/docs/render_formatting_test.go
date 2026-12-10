@@ -266,7 +266,7 @@ func formattingDocument() string {
 	return "# Formatting\n\n**_" + formattingRun + "_**\n\nAlpha beta gamma.\n\n- Delta epsilon\n- Zeta eta\n\n```\ncode stays plain\n```\n\nTheta iota kappa.\n"
 }
 
-// newFormattingRoom is a service whose settlement waits an hour and whose rooms stay resident for
+// newFormattingRoom is a service whose settle is stagedAhead and whose rooms stay resident for
 // the test's run (holdRoomsResident), with renders watched from before the formatting document is
 // seeded, its room loaded, and its replica started and caught up by one browser edit.
 func newFormattingRoom(t *testing.T) (*Service, string, *renderShadow, *crdt.Doc, *renderedReplica) {

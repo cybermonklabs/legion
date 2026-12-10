@@ -5716,7 +5716,7 @@ func TestShutdownContextDoesNotWaitForBlockedSettlement(t *testing.T) {
 	// Let the append schedule any settlement it needs before taking the timer out of the register.
 	waitForLandedAppends(t, service, artifactID)
 	// Take the timer's settleWG count, not just its generation: Shutdown will join this
-	// settlement exactly as it would join the callback. The one-hour timer never needs to fire.
+	// settlement exactly as it would join the callback. The stagedAhead timer never needs to fire.
 	state := service.room(artifactID)
 	state.mu.Lock()
 	generation := state.roomGeneration

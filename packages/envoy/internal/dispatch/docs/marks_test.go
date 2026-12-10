@@ -61,7 +61,7 @@ func TestMarkQuoteWritesMarkAndReturnsCoveredText(t *testing.T) {
 }
 
 // A mark written inside a caller's transaction reaches the room only once that transaction
-// commits, and never once it rolls back. No settlement runs in the test (settle is an hour): the
+// commits, and never once it rolls back. No settlement runs in the test (settle: stagedAhead): the
 // seed's would fire into the transaction's window and take the document the transaction holds,
 // work the test asserts nothing about.
 func TestMarkQuoteJoinsTheCallerTransaction(t *testing.T) {
@@ -1237,7 +1237,7 @@ func TestTransactionalMarkWritesSettleWithoutAVersion(t *testing.T) {
 }
 
 // A replacement re-anchors the open rows in its own transaction. No settlement runs in the test
-// (settle is an hour), so no settlement's refresh can stand in for the replacement's.
+// (settle is stagedAhead), so no settlement's refresh can stand in for the replacement's.
 func TestReplaceTextReanchorsOpenRows(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

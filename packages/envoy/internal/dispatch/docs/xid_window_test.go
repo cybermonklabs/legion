@@ -58,8 +58,8 @@ func xidServiceOn(t *testing.T, database *store.Store) (*Service, *store.Store, 
 	return service, traced, tracer
 }
 
-// xidDeps is what xidService builds its document service on database from, settling after an
-// hour.
+// xidDeps is what xidService builds its document service on database from, settling after
+// stagedAhead.
 func xidDeps(database *store.Store) Deps {
 	return Deps{
 		Store:    database,

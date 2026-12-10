@@ -17,7 +17,7 @@ import (
 )
 
 // lockOrderServiceFor is a document service on database whose settle timer stays out of the test
-// (Settle: time.Hour), shut down through the shared wait once the test ends (docstest.Shutdown).
+// (Settle: stagedAhead), shut down through the shared wait once the test ends (docstest.Shutdown).
 // A shutdown that fails fails the test.
 func lockOrderServiceFor(t *testing.T, database *store.Store) *Service {
 	t.Helper()

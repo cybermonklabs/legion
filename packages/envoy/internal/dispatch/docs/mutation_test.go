@@ -1230,8 +1230,8 @@ func TestSettledVersionNamesChangedReferenceTargets(t *testing.T) {
 // on the artifact event it appends, so a batched backlink count refreshes without a reload. Each
 // edit also arms the room's settlement, which writes the same version itself once its delay
 // passes, and then the writer under test reports no change: SnapshotVersion writes nothing, and
-// NamedVersion writes a copy whose references settlement already indexed. So settlement waits an
-// hour here, as in every test of a version writer's own write.
+// NamedVersion writes a copy whose references settlement already indexed. So settlement waits
+// stagedAhead here, as in every test of a version writer's own write.
 func TestVersionWritersReportChangedReferenceTargets(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

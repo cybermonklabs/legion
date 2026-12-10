@@ -89,7 +89,7 @@ var (
 // comment row's created_at, fixed so both revisions write the same marks.
 const writeCorpusCreatedAt = "2026-10-28T00:00:00Z"
 
-// newWriteCorpusService is a service with a store of its own whose settlement waits an hour, so
+// newWriteCorpusService is a service with a store of its own whose settlement waits stagedAhead, so
 // no settlement runs while the writes do.
 func newWriteCorpusService(t *testing.T) *Service {
 	t.Helper()

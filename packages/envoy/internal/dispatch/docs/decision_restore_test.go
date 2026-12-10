@@ -1963,8 +1963,8 @@ func TestAnAskBlockNoRowNamesThatIsACopyMovesIntoTheSpecKeepingWhatAVersionKeeps
 // A copy that moves takes into the spec the state its source holds when the step runs, not the
 // state the copy showed at its own last settlement. The decisions document's copy of the ask of
 // notes.md settles while that ask is open. Then alice answers the ask as the answer route does
-// (answerArmingCopies): the copy's settlement again is armed, and under the issue's settle delay of
-// an hour it has not run when the step runs, so the copy still shows the ask open. The step's
+// (answerArmingCopies): the copy's settlement again is armed, and under the issue's settle delay
+// (stagedAhead) it has not run when the step runs, so the copy still shows the ask open. The step's
 // version of the spec opens the moved copy answered, by alice, at the time of her answer, with its
 // copied_from and copied_from_document.
 func TestAMovedCopyTakesItsSourcesStateWhereTheCopysOwnSettlementHasNotRun(t *testing.T) {

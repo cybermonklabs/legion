@@ -126,7 +126,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 		t.Fatalf("anchor the comment: %v", err)
 	}
 	// Both attempts name one token, of the stored tree keptID comes from: no room holds the
-	// document (its settlement waits an hour), so that tree is the one a read outside any write
+	// document (its settlement waits stagedAhead), so that tree is the one a read outside any write
 	// takes the token of (documentTokenForReplacement). The refused attempt leaves the stored
 	// history as it was (rebuildRefused), so the token stands for the tree the retry's write
 	// reads, and that write checks it under its own locks as the first attempt's does.
