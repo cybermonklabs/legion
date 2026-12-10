@@ -1,4 +1,4 @@
-@milkdown/prose 7.22.1 with two changes of the repository's own, in `customInputRules`, the plugin
+@milkdown/prose 7.22.1 with three changes of the repository's own, in `customInputRules`, the plugin
 that runs every input rule of the editor, in `lib/index.js`, the one build the package loads.
 
 The plugin hands an input rule the text a person puts in before that text is in the document: the
@@ -30,11 +30,20 @@ than one character that holds a line break (`\r` or `\n`), so the text stays as 
 break. `packages/proof-editor/src/whole-text-input.ts` puts such a text in itself, and offers it
 to every `handleTextInput` but the rules'.
 
+Third, a rule applies to a text that arrives in one piece only where its match covers all of that
+text, as prosemirror-inputrules' own `run` requires (`match[0].length < text.length` skips a rule);
+the match may start in text already in the document. `run` skips a shorter match before it puts
+the text in, the run at the end of the inserted text skips a match shorter than that text, and the
+`compositionend` handler's run skips a match shorter than the composition's text: one inserted or
+composed `x **Zed**`, which the strong rule's match `**Zed**` does not cover, stays as it came,
+while `d**` put in after `x **Ze` makes `Zed` bold. A key typed one by one is one character, which
+every match covers, so typing keeps the result it had.
+
 Milkdown 7.25.0's `run` hands its rules the same range, so the first change stays until upstream
 holds an equivalent.
 
 diff --git a/lib/index.js b/lib/index.js
-index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..58b6f8476be2871073345a5ed25f50498fb925fe 100644
+index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..bd22351109b30240282401636c346f5318e50270 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -38,8 +38,9 @@ var browser = /*#__PURE__*/Object.freeze({
@@ -42,22 +51,25 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..58b6f8476be2871073345a5ed25f5049
  });
  
 -function run(view, from, to, text, rules, plugin) {
-+function run(view, from, to, text, rules, plugin, insert) {
++function run(view, from, to, text, rules, plugin, insert, covers = text.length) {
    if (view.composing) return false;
 +  if (text.length > 1 && /[\r\n]/.test(text)) return false;
    const state = view.state;
    const $from = state.doc.resolve(from);
    if ($from.parent.type.spec.code) return false;
-@@ -52,6 +53,8 @@ function run(view, from, to, text, rules, plugin) {
+@@ -52,7 +53,10 @@ function run(view, from, to, text, rules, plugin) {
    for (let _matcher of rules) {
      const matcher = _matcher;
      const match = matcher.match.exec(textBefore);
-+    if (match && match[0] && text.length > 1)
+-    const tr = match && match[0] && matcher.handler(state, match, from - (match[0].length - text.length), to);
++    if (!match || !match[0] || match[0].length < covers) continue;
++    if (text.length > 1)
 +      return insertThenRun(view, from, to, text, rules, plugin, insert);
-     const tr = match && match[0] && matcher.handler(state, match, from - (match[0].length - text.length), to);
++    const tr = matcher.handler(state, match, from - (match[0].length - text.length), to);
      if (!tr) continue;
      if (matcher.undoable !== false)
-@@ -61,6 +64,15 @@ function run(view, from, to, text, rules, plugin) {
+       tr.setMeta(plugin, { transform: tr, from, to, text });
+@@ -61,6 +65,15 @@ function run(view, from, to, text, rules, plugin) {
    }
    return false;
  }
@@ -67,13 +79,13 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..58b6f8476be2871073345a5ed25f5049
 +  view.dispatch(tr);
 +  const { doc } = view.state;
 +  if (end <= doc.content.size && doc.textBetween(end - text.length, end, void 0, "\uFFFC") === text)
-+    run(view, end, end, "", rules, plugin);
++    run(view, end, end, "", rules, plugin, void 0, text.length);
 +  return true;
 +}
  const customInputRulesKey = new PluginKey("MILKDOWN_CUSTOM_INPUTRULES");
  function customInputRules({ rules }) {
    const plugin = new Plugin({
-@@ -77,11 +89,12 @@ function customInputRules({ rules }) {
+@@ -77,14 +90,16 @@ function customInputRules({ rules }) {
        }
      },
      props: {
@@ -85,7 +97,12 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..58b6f8476be2871073345a5ed25f5049
        handleDOMEvents: {
 -        compositionend: (view) => {
 +        compositionend: (view, event) => {
-+          if (/[\r\n]/.test(event.data || "")) return false;
++          const composed = event.data || "";
++          if (/[\r\n]/.test(composed)) return false;
            setTimeout(() => {
              const { $cursor } = view.state.selection;
-             if ($cursor) run(view, $cursor.pos, $cursor.pos, "", rules, plugin);
+-            if ($cursor) run(view, $cursor.pos, $cursor.pos, "", rules, plugin);
++            if ($cursor) run(view, $cursor.pos, $cursor.pos, "", rules, plugin, void 0, composed.length);
+           });
+           return false;
+         },
