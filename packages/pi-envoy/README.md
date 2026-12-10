@@ -200,15 +200,30 @@ each warning of a claim that landed at warn level with the role and the session.
 The session's messages come from a durable consumer the listener keeps for it on Envoy's
 notification stream and relays on `notifications.envoy.deliver.<session id>`, which
 the session subscribes before it registers: its own agent subject, the stored copies of role
-messages to a role it holds, and every followed topic, in stream order. No session receives from
-any other NATS subscription. The
-session answers each frame `received` as it decodes, `done` once Oh My Pi wrote the card or turn
-to the session file (its `message_end`) and no sooner, and `nak` when the host lets the frame go
-unwritten, so a frame not written when the session stops, or published while it was down or
-disconnected, comes again and is shown once, for up to 72 hours. A
-`notifications.team.<name>` topic is stored and delivered like any other followed topic.
+messages to a role it holds, and every followed topic, in stream order.
+No session receives from any other NATS subscription.
+The session answers each frame `received` as it decodes.
+It answers `done` after writing the card or turn to the session file (`message_end`).
+It also answers `done` when it deliberately skips or suppresses the frame.
+It answers `nak` when the host leaves the frame unwritten and unsettled.
+After a stop or disconnect, frames without `done` return for up to 72 hours.
+A frame published while the session is stopped or disconnected also waits for replay.
+Each frame is shown once unless the session skips or suppresses it.
+A `notifications.team.<name>` topic is stored and delivered like any other followed topic.
 `packages/envoy/docs/architecture.md`, "Runtime shape", states the listener's side for every host
 (its "Session consumers" item).
+
+A Legion controller's role-owned watched default-branch workflow topics receive completed runs
+of the configured events.
+Before claiming a delivery or sending a card, the extension acknowledges an explicit
+`conclusion: "success"` in a GitHub envelope's JSON object payload with `done` and persists the
+consumer's resume point.
+That run creates no inbox entry, card, model turn or deferred wake.
+Only a completed default-branch workflow subject bound to the controller's role qualifies;
+ordinary subscriptions, including a controller's non-role-bound subscriptions, still deliver
+successful runs.
+Every other conclusion and every missing, unreadable or non-object payload keeps ordinary
+delivery, even when its summary says "success".
 
 A message published while the session's NATS connection was down, or while the session was not
 running, waits in that consumer: nothing has to be fetched back. It is shown once when the
