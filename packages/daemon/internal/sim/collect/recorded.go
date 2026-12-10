@@ -49,7 +49,8 @@ const kindAudit = "audit"
 // check runs and statuses (readHeadResults), and, with its owner's admin read token, its rules and
 // grants (readRules, readGrants); without that token the manifest names the facts those give as
 // unread for want of the grant. A command that writes no raw directory (GitWants) reads none of
-// them.
+// them. A refused listing of the week's pull requests ends its reads, with the repository named
+// unread.
 func (c *collection) readRecorded(ctx context.Context, r *repoReads) error {
 	if c.out == "" {
 		return nil

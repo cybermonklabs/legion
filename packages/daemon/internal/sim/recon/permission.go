@@ -678,12 +678,12 @@ func previousAppPermissions(e AuditEntry) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		for _, name := range slices.Sorted(maps.Keys(changed)) {
+		for name, raw := range changed {
 			var change struct {
 				Old string `json:"old"`
 			}
 			switch {
-			case json.Unmarshal(changed[name], &change) == nil && change.Old != "":
+			case json.Unmarshal(raw, &change) == nil && change.Old != "":
 				unchanged[name] = change.Old
 			case name == "contents":
 				return nil, fmt.Errorf("%s %s has no old value", key, name)

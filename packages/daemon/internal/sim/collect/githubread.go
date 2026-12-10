@@ -871,9 +871,11 @@ func (c *collection) readPullRequests(ctx context.Context, r *repoReads) error {
 // numbers apart (week): only the recorded facts are read of them, after every read the git phase
 // and git-wants rest on, so neither the walks of the base branches nor the merges of git name
 // them, and a resume sends the reads before the walk it carries on as an uninterrupted
-// collection sent them.
-func (c *collection) readWeek(ctx context.Context, r *repoReads) (bool, error) {
-	listed, err := c.readWeekPulls(ctx, r)
+// collection sent them. It says whether GitHub listed the week's pull requests (listed): a
+// refused listing names the repository unread (cannotRead) and returns false with no error, and
+// the caller then reads no recorded fact of that repository.
+func (c *collection) readWeek(ctx context.Context, r *repoReads) (listed bool, err error) {
+	pulls, err := c.readWeekPulls(ctx, r)
 	if err != nil {
 		if reason, detail, failed := readFailure(err); failed {
 			c.cannotRead("repository", r.name, reason, "the pull requests of "+r.name+": "+detail)
@@ -881,11 +883,11 @@ func (c *collection) readWeek(ctx context.Context, r *repoReads) (bool, error) {
 		}
 		return false, err
 	}
-	for _, number := range slices.Sorted(maps.Keys(listed)) {
+	for _, number := range slices.Sorted(maps.Keys(pulls)) {
 		if slices.Contains(r.numbers, number) {
 			continue
 		}
-		if err := c.readPullAndTimeline(ctx, r, number, listed[number]); err != nil {
+		if err := c.readPullAndTimeline(ctx, r, number, pulls[number]); err != nil {
 			return false, err
 		}
 		r.week = append(r.week, number)
