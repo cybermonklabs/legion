@@ -337,6 +337,7 @@ exports_files(
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envoy-session-no-interests.json",
+        "fixtures/legion-wake-envelopes.json",
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
