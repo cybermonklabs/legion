@@ -883,9 +883,10 @@ func (b BlockIndexing) Held() BlockIndex {
 //
 // A pair (block, target) that survives keeps its created version, time and source event. A new
 // pair takes this version and the date and position its plan gives it (planBlockRefs): versionAt
-// and the source event QueueStamp gives it, or, on the document's first indexing (no block rows
-// yet), the created_at and source_seq of the document's own refs row for that target, where one
-// exists and, on a late pass, no block of the document held that target before it.
+// and the source event QueueStamp gives it, except where the document's own refs row for that
+// target exists and, on a late pass, no block of the document held that target before it. Then the
+// pair takes that row's created_at on the document's first indexing (no block rows yet), and that
+// row's source_seq on a first indexing or a late pass.
 func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	if !b.won {
 		graphstore.QueueNodes(batch, b.stated)
