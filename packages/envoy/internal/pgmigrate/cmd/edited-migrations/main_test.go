@@ -1,0 +1,139 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/fixtureenv"
+)
+
+// repository makes a git repository of files, each a path below its root and its text, commits
+// them and runs the test from its root, as the check runs from the checkout.
+func repository(t *testing.T, files map[string]string) string {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root := t.TempDir()
+	for name, text := range files {
+		file := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", "-A"},
+		{"-c", "user.name=edited-migrations", "-c", "user.email=edited-migrations@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "base"},
+	} {
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %q: %v: %s", args, err, out)
+		}
+	}
+	t.Chdir(root)
+	return root
+}
+
+// storeFiles is one forward migration of each store.
+func storeFiles() map[string]string {
+	files := map[string]string{}
+	for _, store := range stores {
+		files[path.Join(store.dir, "0001_init.up.sql")] = "create table " + store.name + "_things (id int);\n"
+	}
+	return files
+}
+
+// fact sets CI_COMPARISON_KIND to kind for the rest of t, or leaves it unset where set is false.
+func fact(t *testing.T, kind string, set bool) {
+	t.Helper()
+	if !set {
+		fixtureenv.Unset(t, "CI_COMPARISON_KIND")
+		return
+	}
+	t.Setenv("CI_COMPARISON_KIND", kind)
+}
+
+// TestTheCommandTakesABaseOrTheNoBaseFact: the command takes --base <commit>, or the no-base fact
+// CI_COMPARISON_KIND=none and no --base. It refuses, before it reads the repository, a blank
+// --base or an argument without the fact, the fact beside --base, given even empty, and
+// CI_COMPARISON_KIND of another value, naming each.
+func TestTheCommandTakesABaseOrTheNoBaseFact(t *testing.T) {
+	// A repository whose base is itself, where a command that read it would compare and pass.
+	repository(t, storeFiles())
+	const usage = "usage: edited-migrations --base <commit>, or CI_COMPARISON_KIND=none edited-migrations\n"
+	for _, tc := range []struct {
+		kind    string
+		set     bool
+		args    []string
+		refusal string
+	}{
+		{args: []string{}, refusal: usage},
+		{args: []string{"--base", ""}, refusal: usage},
+		{args: []string{"--base", "  "}, refusal: usage},
+		{args: []string{"--base", "HEAD", "extra"}, refusal: usage},
+		{kind: "none", set: true, args: []string{"extra"}, refusal: usage},
+		{kind: "none", set: true, args: []string{"--base", "HEAD"}, refusal: "edited-migrations: --base \"HEAD\" names a base, and CI_COMPARISON_KIND=none says this run has none\n"},
+		{kind: "none", set: true, args: []string{"--base", ""}, refusal: "edited-migrations: --base \"\" names a base, and CI_COMPARISON_KIND=none says this run has none\n"},
+		{kind: "commit", set: true, args: []string{"--base", "HEAD"}, refusal: "edited-migrations: CI_COMPARISON_KIND is \"commit\": a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND\n"},
+		{kind: "", set: true, args: []string{"--base", "HEAD"}, refusal: "edited-migrations: CI_COMPARISON_KIND is \"\": a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND\n"},
+		{kind: "NONE", set: true, args: []string{}, refusal: "edited-migrations: CI_COMPARISON_KIND is \"NONE\": a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND\n"},
+	} {
+		fact(t, tc.kind, tc.set)
+		var stdout, stderr bytes.Buffer
+		if status := run(tc.args, &stdout, &stderr); status != 2 || stdout.Len() != 0 {
+			t.Errorf("CI_COMPARISON_KIND %q (set: %t), %q: exit %d, stdout %q; want 2 and no verdict", tc.kind, tc.set, tc.args, status, stdout.String())
+		}
+		if stderr.String() != tc.refusal {
+			t.Errorf("CI_COMPARISON_KIND %q (set: %t), %q: stderr %q; want %q", tc.kind, tc.set, tc.args, stderr.String(), tc.refusal)
+		}
+	}
+}
+
+// TestTheNoBaseFactComparesNothingAndLoadsTheHead: with CI_COMPARISON_KIND=none the command
+// compares no migration and invents no base set: it exits 0 where both stores' sets load, saying
+// each store has no base, and 2 where a set does not load. The same tree with a base and no fact,
+// here itself, compares each store's migration and exits 0.
+func TestTheNoBaseFactComparesNothingAndLoadsTheHead(t *testing.T) {
+	root := repository(t, storeFiles())
+	fact(t, "", false)
+	var stdout, stderr bytes.Buffer
+	if status := run([]string{"--base", "HEAD"}, &stdout, &stderr); status != 0 {
+		t.Fatalf("--base HEAD: exit %d: %s%s", status, &stdout, &stderr)
+	}
+
+	fact(t, "none", true)
+	stdout.Reset()
+	stderr.Reset()
+	if status := run(nil, &stdout, &stderr); status != 0 {
+		t.Fatalf("CI_COMPARISON_KIND=none: exit %d: %s%s", status, &stdout, &stderr)
+	}
+	for _, store := range stores {
+		if want := "edited-migrations: " + store.name + ": NO BASE: this run has no base (CI_COMPARISON_KIND=none), so none of this tree's 1 migrations is compared\n"; !strings.Contains(stdout.String(), want) {
+			t.Errorf("CI_COMPARISON_KIND=none printed %q, which lacks %q", stdout.String(), want)
+		}
+	}
+	if !strings.HasSuffix(stdout.String(), "edited-migrations: no base: nothing compared\n") {
+		t.Errorf("CI_COMPARISON_KIND=none printed %q, which does not end saying nothing was compared", stdout.String())
+	}
+
+	// A file of no migration's name in one store: that set does not load.
+	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(stores[0].dir), "notes.txt"), []byte("notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if status := run(nil, &stdout, &stderr); status != 2 {
+		t.Errorf("CI_COMPARISON_KIND=none over a set that does not load: exit %d, want 2: %s%s", status, &stdout, &stderr)
+	}
+	if want := "edited-migrations: " + stores[0].name + ": load this tree's " + stores[0].dir + ": "; !strings.Contains(stderr.String(), want) {
+		t.Errorf("CI_COMPARISON_KIND=none over a set that does not load said %q, which lacks %q", stderr.String(), want)
+	}
+}

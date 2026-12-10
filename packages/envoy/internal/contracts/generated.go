@@ -350,6 +350,13 @@ const SpecCheckObservedEnd = 1381
 // one source, whatever that bound becomes.
 const SpecCheckResultBound = 60000 * time.Millisecond
 
+// SessionWritesSinceHumanMax is the most writes a write's advice counts in
+// session_writes_since_human: the read stops at it and answers it for any count at or above it,
+// so it means that many writes or more. Generated from SESSION_WRITES_SINCE_HUMAN_MAX in
+// packages/contracts, so Dispatch's read and the `dispatch` command's "or more" stop at one
+// number.
+const SessionWritesSinceHumanMax = 100
+
 // MaxThreadPageLimit is the most threads one page of an issue's threads holds, and
 // DefaultThreadPageLimit the page size when a caller names no limit: GET
 // /api/v1/issues/{key}/comments, GET /api/v1/issues/{key}/messages and GET
