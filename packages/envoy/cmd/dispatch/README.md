@@ -6057,7 +6057,7 @@ No statement of this release reads or writes them, no trigger writes them any mo
 `dispatch_app` holds no privilege on them, and a later release drops them.
 The migration inserts no row of `search_coverage_project_filled`, so the counts loop fills the new tables once at deploy, and the route answers `503 SEARCH_COVERAGE_NOT_FILLED` until that fill ends.
 Rolled back past it, the triggers keep writing delta rows of the new tables, which no process folds until this release runs again, and the release before it recounts its own tables at its start.
-It sets its own `lock_timeout` of 500 ms, as `20261124011834` does, and its census answers `0` for the reason `0133`'s gives: the update fills a column only this release reads, changes no value any reader had, and cannot be named by the census, which runs before the column exists.
+It sets its own `lock_timeout` of 500 ms, as `20261124011834` does, and its update fills a column only this release reads and changes no value any reader had.
 
 Migrations `20261124011835_embeddings_window_unembedded_since` and `20261124011836_embeddings_window_embedded_since` create `embeddings_window_unembedded_since` on `embeddings (kind, dead, pending_since)` and `embeddings_window_embedded_since` on `embeddings (kind, dead, model, pending_since)`, and `20261124011837_drop_embeddings_window_embedded` and `20261124011838_drop_embeddings_window_unembedded` drop `20261118011208`'s `embeddings_window_embedded` and `20261118011258`'s `embeddings_window_unembedded` behind them.
 The coverage route reads kept counts (`20261124011834`), and its oldest lacking age is no count:
