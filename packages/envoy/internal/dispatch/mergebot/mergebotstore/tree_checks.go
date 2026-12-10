@@ -21,7 +21,7 @@ func (s *Store) NewMergeGroups(ctx context.Context, repo string, limit int) ([]m
 	}
 	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, `select id, sha, members from merge_bot_stagings
-		where repo=$1 and ended_at is not null and verdict in ('passed','lands') and tree_heads_recorded_at is null
+		where repo=$1 and ended_at is not null and ended_mode='land' and verdict in ('passed','lands') and tree_heads_recorded_at is null
 		order by ended_at,id limit $2 for update skip locked`, repo, limit)
 	if err != nil {
 		return nil, err

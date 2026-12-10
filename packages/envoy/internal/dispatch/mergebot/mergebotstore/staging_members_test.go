@@ -27,7 +27,7 @@ func TestPassedStagingLookupFindsMembersWrittenThroughTheStore(t *testing.T) {
 	if ok, err := st.RecordStagingBuild(t.Context(), staging.Repo, staging.ID, "commit", "tree", []string{"one", "commit"}); err != nil || !ok {
 		t.Fatalf("build = %t, %v", ok, err)
 	}
-	if ok, err := st.EndStaging(t.Context(), staging.Repo, staging.ID, 0, 0, mergebot.StagingPassed, nil, nil); err != nil || !ok {
+	if ok, err := st.EndStaging(t.Context(), staging.Repo, staging.ID, 0, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); err != nil || !ok {
 		t.Fatalf("end = %t, %v", ok, err)
 	}
 	var at time.Time
