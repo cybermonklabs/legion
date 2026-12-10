@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
+	goscanner "go/scanner"
 	"go/token"
 	"go/types"
 	"io"
@@ -29,11 +31,18 @@ type importSpec struct {
 }
 
 // fileCtx is what a type expression of a file resolves in: the file's package, its imports and
-// the directory of the Go module that builds it, where `go list` finds those imports.
+// the build `go list` finds those imports in.
 type fileCtx struct {
-	pkg     *goPackage
-	module  string
+	pkg *goPackage
+	build
 	imports []importSpec
+}
+
+// build is the directory of the Go module that builds a file, and the build tags, comma-separated
+// as `go list -tags` takes them, under which the file compiles: "" for the default build.
+type build struct {
+	module string
+	tags   string
 }
 
 // goPackage is the file-level type declarations of one package, by name.
@@ -397,7 +406,8 @@ func (s *scanner) members(root resolved) ([]string, string) {
 	return names, ""
 }
 
-// listedPackage is what `go list` says of one import path in one module's build.
+// listedPackage is what `go list` says of one import path in one build, and the package parsed
+// from the files it names, once load parses them.
 type listedPackage struct {
 	ImportPath string
 	Name       string
@@ -405,15 +415,17 @@ type listedPackage struct {
 	GoFiles    []string
 	CgoFiles   []string
 	Error      *struct{ Err string }
+	pkg        *goPackage
 }
 
 // loader reads the packages a struct embeds a type of: each import path through `go list` in the
-// module of the file that imports it, so it is the package that module builds, and each package's
-// type declarations parsed once.
+// build of the file that imports it, its module with the tags it compiles under, so it is the
+// package that build compiles, and each package's type declarations parsed once for each build,
+// directory and list of files.
 type loader struct {
 	root    string
 	modules map[string]string
-	listed  map[string]map[string]*listedPackage
+	listed  map[build]map[string]*listedPackage
 	parsed  map[string]*goPackage
 	fset    *token.FileSet
 }
@@ -422,7 +434,7 @@ func newLoader(root string) *loader {
 	return &loader{
 		root:    root,
 		modules: map[string]string{},
-		listed:  map[string]map[string]*listedPackage{},
+		listed:  map[build]map[string]*listedPackage{},
 		parsed:  map[string]*goPackage{},
 		fset:    token.NewFileSet(),
 	}
@@ -444,23 +456,104 @@ func (l *loader) module(dir string) string {
 	return found
 }
 
-// prefetch lists, in one `go list` a module, every import of each file of files that embeds a
+// goBuildLine is the expression of a file's //go:build line, the first among the comments above
+// its package clause, where the Go parser reads it, or nil where it has none or that line does not
+// parse. tf is the file the parser read src into.
+func goBuildLine(tf *token.File, src []byte) constraint.Expr {
+	var sc goscanner.Scanner
+	sc.Init(tf, src, nil, goscanner.ScanComments)
+	for {
+		_, tok, lit := sc.Scan()
+		if tok != token.COMMENT {
+			return nil
+		}
+		if constraint.IsGoBuild(lit) {
+			expr, err := constraint.Parse(lit)
+			if err != nil {
+				return nil
+			}
+			return expr
+		}
+	}
+}
+
+// buildTags is the tags, comma-separated as `go list -tags` takes them, under which a file's
+// //go:build line holds, so its imports are listed in the build that compiles it: each tag the
+// line names only plainly, none it names only negated, as such a tag's presence can only make it
+// false, and of the tags it names both ways the first subset, in a fixed order, under which it
+// holds. It is "", the default build, for a file with no such line and for one whose line no set
+// of its tags satisfies.
+func buildTags(tf *token.File, src []byte) string {
+	expr := goBuildLine(tf, src)
+	if expr == nil {
+		return ""
+	}
+	plain, negated := map[string]bool{}, map[string]bool{}
+	var walk func(x constraint.Expr, not bool)
+	walk = func(x constraint.Expr, not bool) {
+		switch x := x.(type) {
+		case *constraint.TagExpr:
+			if not {
+				negated[x.Tag] = true
+			} else {
+				plain[x.Tag] = true
+			}
+		case *constraint.NotExpr:
+			walk(x.X, !not)
+		case *constraint.AndExpr:
+			walk(x.X, not)
+			walk(x.Y, not)
+		case *constraint.OrExpr:
+			walk(x.X, not)
+			walk(x.Y, not)
+		}
+	}
+	walk(expr, false)
+	set := map[string]bool{}
+	var mixed []string
+	for tag := range plain {
+		if negated[tag] {
+			mixed = append(mixed, tag)
+		} else {
+			set[tag] = true
+		}
+	}
+	slices.Sort(mixed)
+	for drop := range 1 << len(mixed) {
+		for i, tag := range mixed {
+			set[tag] = drop&(1<<i) == 0
+		}
+		if expr.Eval(func(tag string) bool { return set[tag] }) {
+			var tags []string
+			for tag, on := range set {
+				if on {
+					tags = append(tags, tag)
+				}
+			}
+			slices.Sort(tags)
+			return strings.Join(tags, ",")
+		}
+	}
+	return ""
+}
+
+// prefetch lists, in one `go list` a build, every import of each file of files that embeds a
 // type of another package, so the lookups of the directory's structs start no go command each.
 func (l *loader) prefetch(files []*goFile) {
-	wanted := map[string][]string{}
+	wanted := map[build][]string{}
 	for _, f := range files {
 		if f.module == "" || !embedsSelector(f.ast) {
 			continue
 		}
 		for _, imp := range f.imports {
-			if _, done := l.listed[f.module][imp.path]; !done {
-				wanted[f.module] = append(wanted[f.module], imp.path)
+			if _, done := l.listed[f.build][imp.path]; !done {
+				wanted[f.build] = append(wanted[f.build], imp.path)
 			}
 		}
 	}
-	for module, paths := range wanted {
+	for b, paths := range wanted {
 		slices.Sort(paths)
-		l.list(module, slices.Compact(paths))
+		l.list(b, slices.Compact(paths))
 	}
 }
 
@@ -498,16 +591,21 @@ func embedsSelector(file *ast.File) bool {
 	return found
 }
 
-// list runs `go list -e -deps` over paths in module, the workspace that governs it deciding the
-// versions, and keeps what it says of each package it lists, the dependencies of paths included.
-// A path go cannot list is kept with the error it gives.
-func (l *loader) list(module string, paths []string) {
-	if l.listed[module] == nil {
-		l.listed[module] = map[string]*listedPackage{}
+// list runs `go list -e -deps` over paths in b's module with b's tags, the workspace that governs
+// it deciding the versions, and keeps what it says of each package it lists, the dependencies of
+// paths included. A path go cannot list is kept with the error it gives.
+func (l *loader) list(b build, paths []string) {
+	if l.listed[b] == nil {
+		l.listed[b] = map[string]*listedPackage{}
 	}
-	args := append([]string{"list", "-e", "-deps", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,Error"}, paths...)
-	cmd := exec.Command("go", args...)
-	cmd.Dir = module
+	args := []string{"list", "-e", "-deps", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,Error"}
+	command := "go list"
+	if b.tags != "" {
+		args = append(args, "-tags", b.tags)
+		command += " -tags " + b.tags
+	}
+	cmd := exec.Command("go", append(args, paths...)...)
+	cmd.Dir = b.module
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GOWORK=") })
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -521,15 +619,15 @@ func (l *loader) list(module string, paths []string) {
 			}
 			break
 		}
-		l.listed[module][p.ImportPath] = &p
+		l.listed[b][p.ImportPath] = &p
 	}
 	for _, p := range paths {
-		if _, ok := l.listed[module][p]; !ok {
-			why := fmt.Sprintf("go list in %s listed no package %s", module, p)
+		if _, ok := l.listed[b][p]; !ok {
+			why := fmt.Sprintf("%s in %s listed no package %s", command, b.module, p)
 			if err != nil {
-				why = fmt.Sprintf("go list in %s: %v: %s", module, err, strings.TrimSpace(stderr.String()))
+				why = fmt.Sprintf("%s in %s: %v: %s", command, b.module, err, strings.TrimSpace(stderr.String()))
 			}
-			l.listed[module][p] = &listedPackage{ImportPath: p, Error: &struct{ Err string }{why}}
+			l.listed[b][p] = &listedPackage{ImportPath: p, Error: &struct{ Err string }{why}}
 		}
 	}
 }
@@ -543,7 +641,7 @@ func (l *loader) lookup(ctx *fileCtx, qualifier string) (*goPackage, error) {
 	var unnamed []string
 	for _, imp := range ctx.imports {
 		if imp.name == qualifier {
-			return l.load(ctx.module, imp.path)
+			return l.load(ctx.build, imp.path)
 		}
 		if imp.name == "" {
 			unnamed = append(unnamed, imp.path)
@@ -551,22 +649,22 @@ func (l *loader) lookup(ctx *fileCtx, qualifier string) (*goPackage, error) {
 	}
 	var missing []string
 	for _, p := range unnamed {
-		if _, ok := l.listed[ctx.module][p]; !ok {
+		if _, ok := l.listed[ctx.build][p]; !ok {
 			missing = append(missing, p)
 		}
 	}
 	if len(missing) > 0 {
-		l.list(ctx.module, missing)
+		l.list(ctx.build, missing)
 	}
 	var errs []string
 	for _, p := range unnamed {
-		listed := l.listed[ctx.module][p]
+		listed := l.listed[ctx.build][p]
 		if listed.Error != nil {
 			errs = append(errs, listed.Error.Err)
 			continue
 		}
 		if listed.Name == qualifier {
-			return l.load(ctx.module, p)
+			return l.load(ctx.build, p)
 		}
 	}
 	if len(errs) > 0 {
@@ -575,28 +673,37 @@ func (l *loader) lookup(ctx *fileCtx, qualifier string) (*goPackage, error) {
 	return nil, fmt.Errorf("no import of its file is package %s", qualifier)
 }
 
-// load is the type declarations of the package path that module builds, parsed from the files
-// `go list` names for it.
-func (l *loader) load(module, importPath string) (*goPackage, error) {
-	listed, ok := l.listed[module][importPath]
+// load is the type declarations of the package path that b compiles, parsed from the files
+// `go list` names for it. One build shares one parse of a directory's files; another build, of
+// another module or with other tags, parses them apart, so each file's imports are listed in the
+// build that listed the file.
+func (l *loader) load(b build, importPath string) (*goPackage, error) {
+	listed, ok := l.listed[b][importPath]
 	if !ok {
-		l.list(module, []string{importPath})
-		listed = l.listed[module][importPath]
+		l.list(b, []string{importPath})
+		listed = l.listed[b][importPath]
 	}
 	if listed.Error != nil {
 		return nil, fmt.Errorf("go list cannot read %s: %s", importPath, listed.Error.Err)
 	}
-	if pkg := l.parsed[listed.Dir]; pkg != nil {
+	if listed.pkg != nil {
+		return listed.pkg, nil
+	}
+	files := append(slices.Clone(listed.GoFiles), listed.CgoFiles...)
+	key := b.module + "\x00" + b.tags + "\x00" + listed.Dir + "\x00" + strings.Join(files, "\x00")
+	if pkg := l.parsed[key]; pkg != nil {
+		listed.pkg = pkg
 		return pkg, nil
 	}
-	pkg := &goPackage{key: listed.Dir, types: map[string][]*typeDecl{}}
-	for _, name := range append(slices.Clone(listed.GoFiles), listed.CgoFiles...) {
+	pkg := &goPackage{key: key, types: map[string][]*typeDecl{}}
+	for _, name := range files {
 		file, err := parser.ParseFile(l.fset, filepath.Join(listed.Dir, name), nil, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, fmt.Errorf("the Go parser refuses %s of %s: %v", name, importPath, err)
 		}
-		pkg.add(file, &fileCtx{pkg: pkg, module: module, imports: importsOf(file)})
+		pkg.add(file, &fileCtx{pkg: pkg, build: b, imports: importsOf(file)})
 	}
-	l.parsed[listed.Dir] = pkg
+	l.parsed[key] = pkg
+	listed.pkg = pkg
 	return pkg, nil
 }

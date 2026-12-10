@@ -192,9 +192,10 @@ func (s *scanner) scanDir(files []string) {
 			pkg = &goPackage{key: path.Dir(rel) + "\x00" + file.Name.Name, types: map[string][]*typeDecl{}}
 			packages[file.Name.Name] = pkg
 		}
-		ctx := &fileCtx{pkg: pkg, module: s.loader.module(path.Dir(rel)), imports: importsOf(file)}
+		tf := fset.File(file.Pos())
+		ctx := &fileCtx{pkg: pkg, build: build{s.loader.module(path.Dir(rel)), buildTags(tf, src)}, imports: importsOf(file)}
 		pkg.add(file, ctx)
-		parsed = append(parsed, &goFile{fileCtx: ctx, path: rel, src: src, tf: fset.File(file.Pos()), ast: file})
+		parsed = append(parsed, &goFile{fileCtx: ctx, path: rel, src: src, tf: tf, ast: file})
 	}
 	s.loader.prefetch(parsed)
 	var emitted []*record

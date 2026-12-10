@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
@@ -286,6 +288,152 @@ func TestContractScanReadsEmbeddedTypesOfOtherPackages(t *testing.T) {
 	}, request{Requirements: [][]string{{}}})
 	if have, want := members(t, find(t, got, "m/b/b.go", "Copy")), []string{"a", "Context", "b"}; !slices.Equal(have, want) {
 		t.Fatalf("members %q, want %q", have, want)
+	}
+}
+
+// A file under a //go:build line lists its imports in the build that compiles it: with the tags
+// its constraint names, less each one it names only negated, so the package odatrace alone builds
+// is read. A file with no such line, or one whose line no set of tags satisfies, lists them in the
+// default build, where that package has no file, and is unresolved with the reason. One scan holds
+// every case, a file with no line before the tagged ones and one after, so a listing of one build
+// answers no file of another.
+func TestContractScanListsImportsInTheBuildOfTheFilesConstraint(t *testing.T) {
+	rig := func(pkg, header string) string {
+		var head []string
+		if header != "" {
+			head = []string{header, ""}
+		}
+		return lines(append(head,
+			"package "+pkg,
+			"",
+			`import "example.com/m/tagged"`,
+			"",
+			"type Rig struct {",
+			"\t*tagged.Servers",
+			"\tB string `json:\"b\"`",
+			"}",
+		)...)
+	}
+	got := scanTree(t, map[string]string{
+		"m/go.mod":           "module example.com/m\n\ngo 1.22\n",
+		"m/tagged/tagged.go": lines("//go:build odatrace", "", "package tagged", "", "type Servers struct { A string `json:\"a\"` }"),
+		"m/a/rig_test.go":    rig("a", ""),
+		"m/b/rig_test.go":    rig("b", "//go:build odatrace"),
+		"m/c/rig_test.go":    rig("c", "//go:build odatrace && !purego"),
+		"m/d/rig_test.go":    rig("d", ""),
+		"m/e/rig_test.go":    rig("e", "//go:build odatrace && !odatrace"),
+	}, request{Requirements: [][]string{{}}})
+	for _, path := range []string{"m/b/rig_test.go", "m/c/rig_test.go"} {
+		if have, want := members(t, find(t, got, path, "Rig")), []string{"a", "b"}; !slices.Equal(have, want) {
+			t.Errorf("%s: members %q, want %q", path, have, want)
+		}
+	}
+	for _, path := range []string{"m/a/rig_test.go", "m/d/rig_test.go", "m/e/rig_test.go"} {
+		if d := find(t, got, path, "Rig"); !strings.Contains(d.Unresolved, "*tagged.Servers") {
+			t.Errorf("%s: %+v, want a reason that names *tagged.Servers", path, d)
+		}
+	}
+}
+
+// A package both builds list with the same files is read in each build apart: what it embeds of a
+// third package, whose declaration differs under the tag, is that build's declaration, whichever
+// build reads the middle package first.
+func TestContractScanReadsAPackageBothBuildsListInEachBuild(t *testing.T) {
+	use := func(pkg, header string) string {
+		var head []string
+		if header != "" {
+			head = []string{header, ""}
+		}
+		return lines(append(head, "package "+pkg, "", `import "example.com/m/mid"`, "", "type Use struct{ mid.Mid }")...)
+	}
+	for _, first := range []string{"default", "odatrace"} {
+		t.Run("first="+first, func(t *testing.T) {
+			plain, tagged := "m/a/use.go", "m/b/use_test.go"
+			files := map[string]string{plain: use("a", ""), tagged: use("b", "//go:build odatrace")}
+			if first == "odatrace" {
+				plain, tagged = "m/b/use.go", "m/a/use_test.go"
+				files = map[string]string{plain: use("b", ""), tagged: use("a", "//go:build odatrace")}
+			}
+			files["m/go.mod"] = "module example.com/m\n\ngo 1.22\n"
+			files["m/inner/inner_default.go"] = lines("//go:build !odatrace", "", "package inner", "", "type Deep struct { X string `json:\"x\"` }")
+			files["m/inner/inner_tagged.go"] = lines("//go:build odatrace", "", "package inner", "", "type Deep struct { Y string `json:\"y\"` }")
+			files["m/mid/mid.go"] = lines("package mid", "", `import "example.com/m/inner"`, "", "type Mid struct{ inner.Deep }")
+			got := scanTree(t, files, request{Requirements: [][]string{{}}})
+			for path, want := range map[string][]string{plain: {"x"}, tagged: {"y"}} {
+				if have := members(t, find(t, got, path, "Use")); !slices.Equal(have, want) {
+					t.Errorf("%s: members %q, want %q", path, have, want)
+				}
+			}
+		})
+	}
+}
+
+// A package two modules list from one directory with the same files is read in each module apart:
+// what it embeds of a third module, which each module replaces with a directory of its own, is
+// that module's declaration.
+func TestContractScanReadsAPackageTwoModulesListInEachModule(t *testing.T) {
+	module := func(name, inner string) string {
+		return lines(
+			"module example.com/"+name,
+			"",
+			"go 1.22",
+			"",
+			"require (",
+			"\texample.com/inner v0.0.0",
+			"\texample.com/mid v0.0.0",
+			")",
+			"",
+			"replace (",
+			"\texample.com/inner => ../"+inner,
+			"\texample.com/mid => ../mid",
+			")",
+		)
+	}
+	use := lines(`import "example.com/mid"`, "", "type Use struct{ mid.Mid }")
+	got := scanTree(t, map[string]string{
+		"inner1/go.mod":   "module example.com/inner\n\ngo 1.22\n",
+		"inner1/inner.go": lines("package inner", "", "type Deep struct { X string `json:\"x\"` }"),
+		"inner2/go.mod":   "module example.com/inner\n\ngo 1.22\n",
+		"inner2/inner.go": lines("package inner", "", "type Deep struct { Y string `json:\"y\"` }"),
+		"mid/go.mod":      lines("module example.com/mid", "", "go 1.22", "", "require example.com/inner v0.0.0", "", "replace example.com/inner => ../inner1"),
+		"mid/mid.go":      lines("package mid", "", `import "example.com/inner"`, "", "type Mid struct{ inner.Deep }"),
+		"m1/go.mod":       module("m1", "inner1"),
+		"m1/a/use.go":     "package a\n\n" + use,
+		"m2/go.mod":       module("m2", "inner2"),
+		"m2/b/use.go":     "package b\n\n" + use,
+	}, request{Requirements: [][]string{{}}})
+	for path, want := range map[string][]string{"m1/a/use.go": {"x"}, "m2/b/use.go": {"y"}} {
+		if have := members(t, find(t, got, path, "Use")); !slices.Equal(have, want) {
+			t.Errorf("%s: members %q, want %q", path, have, want)
+		}
+	}
+}
+
+// The tags a file's imports are listed with satisfy its //go:build line, the first among the
+// comments above its package clause: each tag it names only plainly, none it names only negated,
+// and for a tag it names both ways the choice under which the line holds; none for a file with no
+// such line, one inside a block comment, and a line no set of tags satisfies.
+func TestContractScanChoosesTagsUnderWhichTheBuildLineHolds(t *testing.T) {
+	for _, row := range []struct{ header, want string }{
+		{"", ""},
+		{"/*\n//go:build odatrace\n*/", ""},
+		{"//go:build odatrace", "odatrace"},
+		{"// Package p.\n//go:build odatrace", "odatrace"},
+		{"//go:build odatrace || integration", "integration,odatrace"},
+		{"//go:build odatrace && !windows", "odatrace"},
+		{"//go:build !windows", ""},
+		{"//go:build (a || b) && !a", "b"},
+		{"//go:build ignore && !ignore", ""},
+	} {
+		src := []byte(row.header + "\n\npackage p\n")
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, "p.go", src, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if have := buildTags(fset.File(file.Pos()), src); have != row.want {
+			t.Errorf("%q: tags %q, want %q", row.header, have, row.want)
+		}
 	}
 }
 
