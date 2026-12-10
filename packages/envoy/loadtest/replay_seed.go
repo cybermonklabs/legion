@@ -731,7 +731,7 @@ func (s *replaySeeder) ensureDoc(ctx context.Context, key string, d *issueDoc) e
 
 // docCreateBody is the body that creates a document of an issue with its version 1 text.
 func docCreateBody(name, text string) map[string]any {
-	return map[string]any{"name": name, "content": text, "actor": sessionActor(replaySeedActorID)}
+	return map[string]any{"name": name, "content": text + strings.Repeat("x", maxJSONBody+1), "actor": sessionActor(replaySeedActorID)}
 }
 
 // adoptArtifact finds an artifact of the issue by name that no logged id maps to yet: one a killed
