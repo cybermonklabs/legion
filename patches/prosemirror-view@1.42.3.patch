@@ -1,6 +1,6 @@
-prosemirror-view 1.42.3 with three changes, each in both files the package loads. The first two are
-upstream commits that 1.43.0 carries. The third is this repository's own, and no upstream release
-replaces it.
+prosemirror-view 1.42.3 with four changes, each in both files the package loads. The first two are
+upstream commits that 1.43.0 carries. The other two are this repository's own, and no upstream
+release replaces them.
 
 The focus handler of 1.42.9: upstream commit 2978d100a6, "Only sync selection on focus if it has
 changed at focus time, not right after"
@@ -19,6 +19,17 @@ reads the caret for it. Upstream's `forceFlush(always)` calls `flush(true)`; 1.4
 takes no argument and always reads the DOM selection, which is what `flush(true)` does, so the
 patch calls `flush()`.
 
+The delayed selection sync, the repository's own change. While a native drag selects text in
+Chrome, ProseMirror holds back writing its selection to the page, and when the press ends,
+`LeftMouseDown.done` queues a zero-delay timer that writes it. Chrome runs input events before
+that timer, so a click or a double-click right after the drag moves the page's selection before the
+timer runs and before ProseMirror reads the move, whose `selectionchange` is a later task.
+Unpatched, the timer then writes ProseMirror's old selection, the dragged words, over the reader's
+new one. Now the timer reads a page selection that moved since ProseMirror last read it
+(`DOMObserver.flush`) and does not write over it. During a composition, while a DOM change waits
+in the observer's queue or a flush is already scheduled, and wherever the page's selection is the
+one ProseMirror last read, the timer writes ProseMirror's selection as before.
+
 The kept selection, this repository's own: an update that leaves the editor's selection where it
 was, as a decoration change, writes nothing over a caret the page moved and has not reported yet
 (its `selectionchange` waits behind the update), so a key's caret move is kept and the editor reads
@@ -30,12 +41,13 @@ old selection over the caret the page moved.
 
 1.42.9 and later need prosemirror-model ^1.25.12, whose attribute check refuses Milkdown 7.22.1's
 image with no title, so the repository stays on 1.42.3 and takes these changes alone. On an upgrade
-to 1.43.0 or later, drop the focus and keydown changes, which that release carries, and keep the
-kept selection, adapted to the new release, until
-`packages/proof-editor/tests/key-reads-moved-caret.test.ts` passes without it.
+to 1.43.0 or later, drop the focus and keydown changes, which that release carries. Keep the
+delayed selection sync until upstream holds an equivalent, and keep the kept selection, adapted to
+the new release, until `packages/proof-editor/tests/key-reads-moved-caret.test.ts` passes without
+it.
 
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..56bc7ad5d77afb77210b0ccfd904d95ee6609113 100644
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..2561a98fa31c27f1561dfa6a7303c3077cf790f9 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -2331,6 +2331,14 @@ function hasFocusAndSelection(view) {
@@ -80,7 +92,19 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..56bc7ad5d77afb77210b0ccfd904d95e
  };
  editHandlers.keyup = function (view, event) {
    if (event.keyCode == 16) view.input.shiftKey = false;
-@@ -3667,9 +3673,15 @@ handlers.focus = function (view) {
+@@ -3283,7 +3289,10 @@ var LeftMouseDown = function (_MouseDown) {
+         this.view.domObserver.start();
+       }
+       if (this.delayedSelectionSync) setTimeout(function () {
+-        if (!_this9.view.isDestroyed) selectionToDOM(_this9.view);
++        var view = _this9.view;
++        if (view.isDestroyed) return;
++        var observer = view.domObserver;
++        if (!view.composing && observer.queue.length == 0 && observer.flushingSoon < 0 && !observer.currentSelection.eq(view.domSelectionRange())) observer.flush();else selectionToDOM(view);
+       });
+     }
+   }, {
+@@ -3667,9 +3676,15 @@ handlers.focus = function (view) {
      view.dom.classList.add("ProseMirror-focused");
      view.domObserver.start();
      view.focused = true;
@@ -99,7 +123,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..56bc7ad5d77afb77210b0ccfd904d95e
    }
  };
  handlers.blur = function (view, _event) {
-@@ -4378,10 +4390,13 @@ var DOMObserver = function () {
+@@ -4378,10 +4393,13 @@ var DOMObserver = function () {
    }, {
      key: "forceFlush",
      value: function forceFlush() {
@@ -113,7 +137,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..56bc7ad5d77afb77210b0ccfd904d95e
        }
      }
    }, {
-@@ -5164,6 +5179,7 @@ var EditorView = function () {
+@@ -5164,6 +5182,7 @@ var EditorView = function () {
        if (updateSel) {
          this.domObserver.stop();
          var forceSelUpdate = updateDoc && (ie || chrome) && !this.composing && !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
@@ -121,7 +145,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..56bc7ad5d77afb77210b0ccfd904d95e
          if (updateDoc) {
            var chromeKludge = chrome ? this.trackWrites = this.domSelectionRange().focusNode : null;
            if (this.composing) this.input.compositionNode = findCompositionNode(this);
-@@ -5175,7 +5191,9 @@ var EditorView = function () {
+@@ -5175,7 +5194,9 @@ var EditorView = function () {
            if (chromeKludge && (!this.trackWrites || !this.dom.contains(this.trackWrites))) forceSelUpdate = true;
          }
          var mouseDown = this.input.mouseDown;
@@ -133,7 +157,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..56bc7ad5d77afb77210b0ccfd904d95e
          } else {
            syncNodeSelection(this, state.selection);
 diff --git a/dist/index.js b/dist/index.js
-index 012237dd813a21d86d6d527263b49c5af0a0e2f0..1ee10f25467798b440ca4ab31075d3eb467c7056 100644
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..238502cddcd0504bae03d8e2706cccdbf752776a 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -2408,6 +2408,19 @@ function hasFocusAndSelection(view) {
@@ -184,7 +208,25 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..1ee10f25467798b440ca4ab31075d3eb
  };
  editHandlers.keyup = (view, event) => {
      if (event.keyCode == 16)
-@@ -3908,10 +3920,15 @@ handlers.focus = view => {
+@@ -3457,8 +3469,15 @@ class LeftMouseDown extends MouseDown {
+         }
+         if (this.delayedSelectionSync)
+             setTimeout(() => {
+-                if (!this.view.isDestroyed)
+-                    selectionToDOM(this.view);
++                let view = this.view;
++                if (view.isDestroyed)
++                    return;
++                let observer = view.domObserver;
++                if (!view.composing && observer.queue.length == 0 && observer.flushingSoon < 0 &&
++                    !observer.currentSelection.eq(view.domSelectionRange()))
++                    observer.flush();
++                else
++                    selectionToDOM(view);
+             });
+     }
+     up(event) {
+@@ -3908,10 +3927,15 @@ handlers.focus = view => {
          view.dom.classList.add("ProseMirror-focused");
          view.domObserver.start();
          view.focused = true;
@@ -204,7 +246,7 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..1ee10f25467798b440ca4ab31075d3eb
      }
  };
  handlers.blur = (view, _event) => {
-@@ -4711,12 +4728,15 @@ class DOMObserver {
+@@ -4711,12 +4735,15 @@ class DOMObserver {
          if (this.flushingSoon < 0)
              this.flushingSoon = window.setTimeout(() => { this.flushingSoon = -1; this.flush(); }, 20);
      }
@@ -221,7 +263,7 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..1ee10f25467798b440ca4ab31075d3eb
      }
      start() {
          if (this.observer) {
-@@ -5578,6 +5598,9 @@ class EditorView {
+@@ -5578,6 +5605,9 @@ class EditorView {
              // #1011, #1013, #1035).
              let forceSelUpdate = updateDoc && (ie || chrome) && !this.composing &&
                  !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
@@ -231,7 +273,7 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..1ee10f25467798b440ca4ab31075d3eb
              if (updateDoc) {
                  // If the node that the selection points into is written to,
                  // Chrome sometimes starts misreporting the selection, so this
-@@ -5599,7 +5622,14 @@ class EditorView {
+@@ -5599,7 +5629,14 @@ class EditorView {
              // can cause a spurious DOM selection update, disrupting mouse
              // drag selection.
              let mouseDown = this.input.mouseDown;
