@@ -74,7 +74,7 @@ func Name(i int) string { return "pvc-" + Pod(i) }
 // ConnectOperator connects to the hub as the operator, reconnecting as `envoy-infra hold` does, so
 // each reconnect is decided again under the row's phase at that moment. The connection is closed
 // when the stack's test ends, so one a test leaves open stops reconnecting there.
-func (s *Stack) ConnectOperator(context.Context) (*nats.Conn, error) {
+func (s *Stack[B, I]) ConnectOperator(context.Context) (*nats.Conn, error) {
 	nc, err := nats.Connect(s.Cluster.URL(), append(s.OperatorCredential(), nats.Name("envoy-infra hold"),
 		nats.MaxReconnects(-1), nats.ReconnectWait(100*time.Millisecond), nats.Timeout(10*time.Second))...)
 	if err == nil {
@@ -92,7 +92,7 @@ func ProtectedBuckets() []string {
 
 // Prepare moves the released row to prepare under a new hold id and starts the hold's journal for
 // w, as `envoy-infra hold prepare` does, and returns the id.
-func (s *Stack) Prepare(t testing.TB, w holdrecord.Workflow) string {
+func (s *Stack[B, I]) Prepare(t testing.TB, w holdrecord.Workflow) string {
 	t.Helper()
 	id := nuid.Next()
 	ctx := context.Background()
@@ -112,7 +112,7 @@ func (s *Stack) Prepare(t testing.TB, w holdrecord.Workflow) string {
 // HoldWithoutTheSteps moves the prepared hold id to held the way `hold set` writes its journal (its
 // intent with the row prepare, the move, its done entry), without the steps it runs against the
 // hub, for a test of what comes after a set hold rather than the steps themselves.
-func (s *Stack) HoldWithoutTheSteps(t testing.TB, id string) {
+func (s *Stack[B, I]) HoldWithoutTheSteps(t testing.TB, id string) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := s.Records.Admit(ctx, id, holdrecord.Request{Command: holdrecord.CommandSet}, nil); err != nil {
@@ -132,7 +132,7 @@ func (s *Stack) HoldWithoutTheSteps(t testing.TB, id string) {
 
 // Release releases the held hold id as `hold release` does: its admission, the row moved to
 // released, then its done entry, which ends the hold.
-func (s *Stack) Release(t testing.TB, id string) {
+func (s *Stack[B, I]) Release(t testing.TB, id string) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := s.Records.Admit(ctx, id, holdrecord.Request{Command: holdrecord.CommandRelease}, nil); err != nil {
@@ -155,7 +155,7 @@ func (s *Stack) Release(t testing.TB, id string) {
 // them), and each other protected bucket the declared set does not name, as the hub holds them:
 // the operator makes them under a hold of its own (the held grant is the one that creates a
 // protected stream), which is then released with nothing else changed.
-func (s *Stack) SeedProtectedStreams(t testing.TB) {
+func (s *Stack[B, I]) SeedProtectedStreams(t testing.TB) {
 	t.Helper()
 	ctx := context.Background()
 	id := s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
@@ -221,7 +221,7 @@ type jsz struct {
 // AwaitStreamLeaders waits until every member sees a leader for every stream of names: after a
 // hold's restarts the R3 groups elect their leaders again, and a hold whose preflight reads a
 // stream with none yet is UNKNOWN, as it must be, so a test waits before its next hold.
-func (s *Stack) AwaitStreamLeaders(t *testing.T, names []string) {
+func (s *Stack[B, I]) AwaitStreamLeaders(t *testing.T, names []string) {
 	t.Helper()
 	testwait.Eventually(t, "every stream named has a leader on every member", func() bool {
 		for i := range s.Cluster.Servers {

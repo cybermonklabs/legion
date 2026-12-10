@@ -834,9 +834,6 @@ func (a *testSupportAnalysis) rule1Importers() []string {
 		if pf.inModule && (a.isTestSupport(pf.pkgRel) || a.namedMains[pf.pkgRel]) {
 			continue
 		}
-		if !pf.inModule && anyPathElemEndsInTest(filepath.ToSlash(filepath.Dir(pf.displayPath))) {
-			continue
-		}
 		for _, imp := range pf.imports {
 			targetRel, ok := a.isModuleImport(imp)
 			if !ok || !a.isTestSupport(targetRel) {

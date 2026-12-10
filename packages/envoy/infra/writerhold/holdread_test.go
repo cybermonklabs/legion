@@ -22,11 +22,11 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// holdStack is the writer hold's whole stack (holdtest.Start) with the stack's own replica of the
+// holdStack is the writer hold's whole stack (startHoldStack) with the stack's own replica of the
 // auth service closed, so every decision is made by the replicas the row starts itself.
-func holdStack(t *testing.T) *holdtest.Stack {
+func holdStack(t *testing.T) *testStack {
 	t.Helper()
-	s := holdtest.Start(t)
+	s := startHoldStack(t, holdtest.Options{})
 	s.Auth.Close()
 	return s
 }
@@ -41,7 +41,7 @@ type holdClient struct {
 // connectToHold connects to the hub's first member with opts and no reconnect, and answers the
 // server's refusal. One member, because nats.go tries every server it is given before it answers
 // a refused connect, and each try is one decision of the auth service: a row counts decisions.
-func connectToHold(s *holdtest.Stack, opts ...nats.Option) (*holdClient, error) {
+func connectToHold(s *testStack, opts ...nats.Option) (*holdClient, error) {
 	c := &holdClient{errs: make(chan error, 64)}
 	all := append([]nats.Option{nats.NoReconnect(), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 		select {
@@ -55,12 +55,12 @@ func connectToHold(s *holdtest.Stack, opts ...nats.Option) (*holdClient, error) 
 }
 
 // connectListener connects as the listener entry of the stack's first machine.
-func connectListener(s *holdtest.Stack, opts ...nats.Option) (*holdClient, error) {
+func connectListener(s *testStack, opts ...nats.Option) (*holdClient, error) {
 	return connectToHold(s, append([]nats.Option{s.ListenerCredential(holdtest.ListenerMachines[0])}, opts...)...)
 }
 
 // connectOperator connects as the operator, with its inbox prefix.
-func connectOperator(s *holdtest.Stack, opts ...nats.Option) (*holdClient, error) {
+func connectOperator(s *testStack, opts ...nats.Option) (*holdClient, error) {
 	return connectToHold(s, append(s.OperatorCredential(), opts...)...)
 }
 
@@ -176,7 +176,7 @@ func failOpen(keys []ed25519.PublicKey, key ed25519.PrivateKey) func(holdtest.Ho
 }
 
 // moveRow moves the hold row from its current gen to phase under holdID, as the operator does.
-func moveRow(t *testing.T, s *holdtest.Stack, phase natsgrant.OperatorPhase, holdID string) {
+func moveRow(t *testing.T, s *testStack, phase natsgrant.OperatorPhase, holdID string) {
 	t.Helper()
 	row, err := s.Records.Row(t.Context())
 	require.NoError(t, err)
@@ -190,7 +190,7 @@ func moveRow(t *testing.T, s *holdtest.Stack, phase natsgrant.OperatorPhase, hol
 // A's reads then time out, its path to Postgres stalled; B reads held, and the operator, decided
 // by B, runs the writer census under the held grant; B closes, so the writer is decided by A
 // alone. The row is released at the end.
-func redTeamSchedule(t *testing.T, s *holdtest.Stack, holdID string, wrap func(holdtest.HoldRead) holdtest.HoldRead) (bool, *holdtest.Replica) {
+func redTeamSchedule(t *testing.T, s *testStack, holdID string, wrap func(holdtest.HoldRead) holdtest.HoldRead) (bool, *holdtest.Replica) {
 	t.Helper()
 	ctx := t.Context()
 	a := s.StartReplica(t, holdtest.ReplicaConfig{Wrap: wrap})

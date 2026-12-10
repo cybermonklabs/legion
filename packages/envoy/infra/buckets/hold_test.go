@@ -27,10 +27,27 @@ import (
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
+
+func startHoldStack(t testing.TB, opts holdtest.Options) *holdtest.Stack[*holdrecordtest.Broker, *oidctest.Issuer] {
+	t.Helper()
+	broker, issuer := holdrecordtest.Start(t), oidctest.New(t)
+	probeKey := issuer.PublishKey(t, "holdtest-probe-key")
+	return holdtest.StartWith(t, holdtest.StackDeps[*holdrecordtest.Broker, *oidctest.Issuer]{
+		Broker: broker, Pool: broker.Pool, VerifyKey: broker.VerifyKey,
+		HoldView: broker.HoldView, Client: broker.Client,
+		OperatorAccount: holdrecordtest.OperatorAccount, OperatorToken: holdrecordtest.OperatorToken,
+		ProbeIssuer: issuer,
+		MintProbe: func(subject string, audience []string, expiry time.Time) string {
+			return issuer.Mint(t, probeKey, map[string]any{"iss": issuer.URL(), "sub": subject, "aud": audience,
+				"iat": time.Now().Add(-time.Minute).Unix(), "exp": expiry.Unix()})
+		},
+	}, opts)
+}
 
 // heldBuckets is a buckets hold row's surrounding: holdtest's whole stack (the broker's real hold
 // routes on a test Postgres, the callout cluster, the real auth service reading the row, the hub's
@@ -38,7 +55,7 @@ import (
 // the Deps that hand both to the command.
 type heldBuckets struct {
 	t  *testing.T
-	s  *holdtest.Stack
+	s  *holdtest.Stack[*holdrecordtest.Broker, *oidctest.Issuer]
 	op *writerhold.Operator
 	d  writerhold.Deps
 }
@@ -53,7 +70,7 @@ func (d stackDisks) DiskID(_ context.Context, disk writerhold.DiskRef) (uint64, 
 func newHeldBuckets(t *testing.T) *heldBuckets {
 	t.Helper()
 	t.Setenv(bus.ReplicasEnvVar, "3")
-	s := holdtest.Start(t)
+	s := startHoldStack(t, holdtest.Options{})
 	op := &writerhold.Operator{
 		Hub: writerhold.Hub{Host: writerhold.KubeHub{Client: s.Kube.Client, Namespace: holdtest.Namespace, StatefulSet: holdtest.StatefulSet,
 			ConfigMap: holdtest.ConfigMap, Forward: s.Kube, Disks: stackDisks{holdtest.NewDisks(len(s.Cluster.Servers))}}},

@@ -611,7 +611,7 @@ func readHoldKey(t *testing.T, nc *nats.Conn, subject string) holdKeyRecord {
 // client; this row does not read ChosenSubjectPublish's measurement.
 func TestHoldNothingTrustedIsInNATS(t *testing.T) {
 	ctx := t.Context()
-	s := holdtest.Start(t)
+	s := startHoldStack(t, holdtest.Options{})
 	target := "$KV." + bus.SessionConsumersBucket + ".hold"
 
 	// The first hold: the operator, under held, makes what the attacks read, the notification
