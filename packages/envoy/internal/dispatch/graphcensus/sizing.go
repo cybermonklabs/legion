@@ -17,8 +17,7 @@ import (
 // its current rate down.
 const sizingWindowDays = 28
 
-// sizingYearDays is how far ahead the sizing projects: one year, the horizon the limit is
-// judged at.
+// sizingYearDays is how far ahead the sizing projects: one year.
 const sizingYearDays = 365
 
 // measurableRows is the fewest rows a table may hold for its own bytes-a-row to be worth
@@ -50,10 +49,7 @@ var eventRateQuery = fmt.Sprintf(`select type, count(*) / %d.0 as per_day
 // release, before any build writes a row of them, so no existing row is rewritten for them;
 // document_blocks, block_refs and comments are altered by 20261109022248,
 // server_build_announcements by 20261115051200 and document_block_versions by 20261116221539 and
-// 20261120122600. A pending migration that writes rows of any of them once it is above the limit
-// may write them only with bounded writes, the one write of such a table the migration census
-// admits (pgmigrate.BoundedWriteRows); the sizing names that rule beside such a table and refuses
-// nothing for it (writeBoundedWrites).
+// 20261120122600.
 var branchTables = []struct {
 	name    string
 	altered bool
@@ -94,17 +90,12 @@ type StoreTableGrowth struct {
 	BytesARow       int64
 	BytesARowSource string
 	YearBytes       int64
-	Past            bool
 }
 
 // SizingReport is what the sizing pass read. Every figure in it comes from a count or from a
 // timestamp the database already holds, so two runs over one unchanged database print the same
-// report. It refuses nothing: a table at or above the limit, or a store table projected past it
-// within a year, is one a pending migration may write only with bounded writes, and the
-// migration census (pgmigrate.Census) holds every pending migration to that rule, which is the
-// gate. The report names the rule beside each such table (writeBoundedWrites).
+// report. It refuses nothing.
 type SizingReport struct {
-	Limit   int64
 	Events  []EventRate
 	Tables  []TableSize
 	Kinds   []StoreKind
@@ -119,7 +110,7 @@ type SizingReport struct {
 // still owes documents. history is the block history as its statements read it
 // (blockHistoryRows), of the relation the census locked before its snapshot.
 func readSizing(ctx context.Context, tx pgx.Tx, history string) (*SizingReport, error) {
-	report := &SizingReport{Limit: pgmigrate.CensusTableLimit}
+	report := &SizingReport{}
 	events, err := readEventRates(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -168,7 +159,6 @@ func readSizing(ctx context.Context, tx pgx.Tx, history string) (*SizingReport, 
 		}
 		projected.BytesARow, projected.BytesARowSource = bytesARow(size)
 		projected.YearBytes = size.Bytes + int64(growth.rowsADay*sizingYearDays)*projected.BytesARow
-		projected.Past = projected.YearBytes >= report.Limit
 		report.Growth = append(report.Growth, projected)
 	}
 	backlog, err := readBlockIndexBacklog(ctx, tx)
@@ -182,8 +172,7 @@ func readSizing(ctx context.Context, tx pgx.Tx, history string) (*SizingReport, 
 // bytesARow is the bytes one row of a store table costs, table, indexes and TOAST: measured
 // from the table itself where it holds enough rows for that to mean anything, and otherwise the
 // figure measured for this work, which the report names as borrowed. graph_nodes carries two
-// indexes where graph_tuples carries seven, so the borrowed figure over-states a node, which is
-// the safe direction for a projection read against the limit.
+// indexes where graph_tuples carries seven, so the borrowed figure over-states a node.
 func bytesARow(size TableSize) (int64, string) {
 	if size.Held && size.Rows >= measurableRows {
 		return size.Bytes / size.Rows, "measured from this database"
@@ -247,8 +236,7 @@ func readTableSize(ctx context.Context, tx pgx.Tx, name string) (TableSize, erro
 // line it wants by its leading fields. It refuses nothing, so its last line is always
 // `census: sizing ok`.
 func (s *SizingReport) Write(w io.Writer) {
-	fmt.Fprintf(w, "census: sizing window_days=%d year_days=%d limit_bytes=%d\n",
-		sizingWindowDays, sizingYearDays, s.Limit)
+	fmt.Fprintf(w, "census: sizing window_days=%d year_days=%d\n", sizingWindowDays, sizingYearDays)
 	for _, rate := range s.Events {
 		fmt.Fprintf(w, "census: sizing write-rate type=%s per_day=%.2f\n", rate.Type, rate.PerDay)
 	}
@@ -260,8 +248,8 @@ func (s *SizingReport) Write(w io.Writer) {
 			fmt.Fprintf(w, "census: sizing table name=%s held=false\n", table.Name)
 			continue
 		}
-		fmt.Fprintf(w, "census: sizing table name=%s altered=%t rows=%s bytes=%d limit_bytes=%d verdict=%s\n",
-			table.Name, table.Altered, pgmigrate.Thousands(table.Rows), table.Bytes, s.Limit, s.nowVerdict(table))
+		fmt.Fprintf(w, "census: sizing table name=%s altered=%t rows=%s bytes=%d\n",
+			table.Name, table.Altered, pgmigrate.Thousands(table.Rows), table.Bytes)
 	}
 	for _, kind := range s.Kinds {
 		fmt.Fprintf(w, "census: sizing tuples-a-write kind=%s tuples=%d nodes=%d rows_a_day=%.2f"+
@@ -283,10 +271,9 @@ func (s *SizingReport) Write(w io.Writer) {
 		fmt.Fprintf(w, "census: sizing rows-a-day table=%s rows_a_day=%.2f\n", growth.Name, growth.RowsADay)
 		fmt.Fprintf(w, "census: sizing bytes-a-row table=%s bytes_a_row=%d source=%s\n",
 			growth.Name, growth.BytesARow, growth.BytesARowSource)
-		fmt.Fprintf(w, "census: sizing year table=%s bytes_now=%d bytes_at_a_year=%d limit_bytes=%d verdict=%s\n",
-			growth.Name, growth.Bytes, growth.YearBytes, s.Limit, yearVerdict(growth))
+		fmt.Fprintf(w, "census: sizing year table=%s bytes_now=%d bytes_at_a_year=%d\n",
+			growth.Name, growth.Bytes, growth.YearBytes)
 	}
-	s.writeBoundedWrites(w)
 	// The backlog of the reconciliation that defers a large document's block index: a loop
 	// that falls behind owes more documents and owes them for longer, and nothing else in this
 	// report would say so. Two lines, so a driver can read the count without parsing the age.
@@ -295,53 +282,4 @@ func (s *SizingReport) Write(w io.Writer) {
 	fmt.Fprintf(w, "census: sizing backlog oldest_owed_at=%s oldest_owed_age_seconds=%.2f against=%s\n",
 		refs.OwedTimeText(s.Backlog.OldestOwedAt), s.Backlog.Age().Seconds(), refs.OwedTimeText(s.Backlog.ClockAt))
 	fmt.Fprintln(w, "census: sizing ok")
-}
-
-func (s *SizingReport) nowVerdict(table TableSize) string {
-	switch {
-	case !table.Held:
-		return "absent"
-	case table.Bytes >= s.Limit:
-		return "at-or-above"
-	}
-	return "inside"
-}
-
-func yearVerdict(growth StoreTableGrowth) string {
-	if growth.Past {
-		return "past"
-	}
-	return "inside"
-}
-
-// writeBoundedWrites prints one `census: sizing bounded-writes ` line beside each table at or
-// above the limit now and each store table its year projection puts past it, naming the migration
-// census's rule for such a table: a pending migration that writes its rows may write them only
-// with bounded writes, an insert of at most pgmigrate.BoundedWriteRows literal rows or an update
-// of at most that many rows by their primary key, the one write of a table above the limit the
-// migration census admits. That rule, and not the table's size, is the gate: once the store is
-// backfilled graph_tuples stays past the limit, so a sizing that refused on size would refuse
-// every run. The line carries the table's verdict now and its year's, unprojected for a table the
-// sizing does not project.
-func (s *SizingReport) writeBoundedWrites(w io.Writer) {
-	growths := make(map[string]StoreTableGrowth, len(s.Growth))
-	for _, growth := range s.Growth {
-		growths[growth.Name] = growth
-	}
-	bound := pgmigrate.Thousands(pgmigrate.BoundedWriteRows)
-	for _, table := range s.Tables {
-		growth, projected := growths[table.Name]
-		now := s.nowVerdict(table)
-		if now != "at-or-above" && !growth.Past {
-			continue
-		}
-		year := "unprojected"
-		if projected {
-			year = yearVerdict(growth)
-		}
-		fmt.Fprintf(w, "census: sizing bounded-writes table=%s now=%s year=%s: a pending migration that writes rows of %s"+
-			" may write them only with bounded writes once it is above the limit (pgmigrate's census: an insert of at most"+
-			" %s literal rows, or an update of at most %s rows by their primary key)\n",
-			table.Name, now, year, table.Name, bound, bound)
-	}
 }

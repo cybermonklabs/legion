@@ -588,8 +588,9 @@ job_steps_test(
         # The multiprocess job's step "Fetch main's history and the release tags, without their
         # files".
         "//.github/scripts:fetch-main-history.sh",
-        # The dashboard job's step "Run bun install --frozen-lockfile".
+        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
+        "//packages/contracts:api_documents",
         # The multiprocess job's step "Find the retention pair the roll rows need".
         "//packages/dispatch:e2e/tools/retention-pair.ts",
         "//packages/envoy:go.mod",
@@ -621,8 +622,9 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-reading-row-durations.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
-        # The dashboard job's step "Run bun install --frozen-lockfile".
+        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
+        "//packages/contracts:api_documents",
         "//packages/envoy:go.mod",
     ],
 )
@@ -792,9 +794,10 @@ job_steps_test(
 # document is generated from the route table" runs `openapi --check` of the dispatch binary, which
 # reads the committed entries of the two documents from the checkout; its architecture-check and
 # spec-check steps judge the actions' default directories (.dispatch/architecture and
-# .dispatch/spec); and its spec-check guard step reads every regular file under .github/workflows,
-# .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs). The walk does not
-# reach those directories or OpenAPI entries, so they are named here.
+# .dispatch/spec); its spec-check guard step reads every regular file under .github/workflows,
+# .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs); and its migration lint
+# reads .squawk.toml from the checkout. The walk does not reach those directories, OpenAPI entries
+# or configuration, so they are named here.
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [
@@ -807,6 +810,7 @@ job_steps_test(
         ":action_spec_check",
         "//:.github/go-release-targets.json",
         "//:.github/workflows/ci-job-envoy-go-build.yaml",
+        "//:.squawk.toml",
         "//:dispatch_architecture",
         "//:dispatch_spec",
         "//.github/actions:tree",
@@ -881,7 +885,6 @@ job_steps_test(
         "//:.github/workflows/ci-job-envoy-go-race-api.yaml",
         "//.github/scripts:pg-client-from-service.sh",
         "//:bun_install_inputs",
-        "//packages/contracts:api_documents",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:database-skips-targets.py",
         "//packages/envoy/scripts:database-skips.sh",
@@ -1000,12 +1003,11 @@ job_steps_test(
 # formal-models: .github/workflows/ci-job-formal-models.yaml. Its unit is the selection's alone: no
 # step runs it with bazel test, and the models command runs every model, one leg each, once Bazel
 # reaches a target of the unit. So this target holds what that command reads beside the steps'
-# own files, each named in tests/models/manifest.json, the manifest itself among them. The
-# step-transitive-reads case of .github/scripts/ci-bazel-jobs.test.sh holds this list to the paths
-# the models command itself reads for each model, which its verb reads prints with their roles: it
-# fails on each such path this data does not hold by the rule of its role: a Go workspace module or
-# a Go replacement path by its go.mod and go.sum (//:go_work holds them for the workspace's
-# modules); every other path whole. The list holds:
+# own files, each named in tests/models/manifest.json, the manifest itself among them.
+# `go -C tools run ./models/cmd/models reads` prints each path the models command itself reads
+# for a model, with its role. This target holds each such path whole, except a Go workspace
+# module or a Go replacement path, which it holds by its go.mod and go.sum; //:go_work supplies
+# those files for the workspace's modules. The list holds:
 # - the manifest and every file of the fixture model's directory, tests/models/fixture, its fault
 #   patch included (//tests/models:tree);
 # - every file of the airlock model's directory, internal/cipher/proxyrules/lean, its Lean
@@ -1165,11 +1167,9 @@ job_steps_test(
 )
 
 # proof-sdk-offline: .github/workflows/ci-job-proof-sdk-offline.yaml. The job's two installs read
-# //:bun_install_inputs and run the root postinstall (packages/contracts/scripts/gen-api.ts, which
-# assembles the two OpenAPI documents from their committed entries,
-# //packages/contracts:api_documents), and no test target of the job holds them: this one does, so
-# a change to the lock, a manifest, the proof editor's tarball or the postinstall inputs runs the
-# job.
+# //:bun_install_inputs and run no lifecycle script (each passes --ignore-scripts), and no test
+# target of the job holds those inputs: this one does, so a change to the lock, a manifest or the
+# proof editor's tarball runs the job.
 job_steps_test(
     name = "proof-sdk-offline_steps",
     data = [
@@ -1177,7 +1177,6 @@ job_steps_test(
         ":action_setup_bun",
         "//:bun_install_inputs",
         "//.github/scripts:ci-fault-proxy.py",
-        "//packages/contracts:api_documents",
     ],
 )
 
@@ -1235,6 +1234,7 @@ job_steps_test(
         "//.github/scripts:harness_line_times.py",
         "//.github/scripts:test-lib.sh",
         "//:go_work",
+        "//packages/contracts:api_documents",
         "//packages/daemon:go.mod",
     ],
 )
@@ -1466,9 +1466,8 @@ job_steps_test(
 # dispatch_two_builds_go gates: its test target is //packages/envoy/cmd/dispatch:dispatch_test
 # (under --config=twobuild), and this target holds the files the step reads beside it:
 # the tagged-test lister, the two builds' script, the service checks, the install the twobuild
-# CLI rows run bun from, and the contracts that install's postinstall generates the API types from
-# and this tree's dispatch command imports there, so a change to the contracts alone runs the
-# rows that pair the previous build's server with this tree's CLI.
+# CLI rows run bun from, and the contracts this tree's dispatch command imports there, so a change
+# to the contracts alone runs the rows that pair the previous build's server with this tree's CLI.
 job_steps_test(
     name = "dispatch_two_builds_go_steps",
     data = [
@@ -1486,8 +1485,8 @@ job_steps_test(
 # dispatch-two-builds-same (ci-job-dispatch-two-builds.yaml), its unit same: the step "Build this
 # tree as the previous build" runs //packages/envoy/scripts:dispatch_previous_build with
 # PREVIOUS_COMMIT=HEAD, and build-dispatch-build.sh builds this tree from its `git archive`:
-# `bun install --frozen-lockfile` (the install's inputs, and the postinstall's
-# packages/contracts/scripts/gen-api.ts), the contracts' `bun run gen:go` and `bun run build`,
+# `bun install --frozen-lockfile --ignore-scripts` (the install's inputs alone: it runs no
+# postinstall), the contracts' `bun run gen:go` and `bun run build`,
 # `bun run build:web` in packages/dispatch, `go build ./cmd/dispatch` in packages/envoy under the
 # root Go workspace, the dispatch command's bundle by packages/envoy-client's build-dispatch-cli.sh,
 # and copies of pmdoc's corpus and block manifest and of text's testdata. The unit's Go suite reads

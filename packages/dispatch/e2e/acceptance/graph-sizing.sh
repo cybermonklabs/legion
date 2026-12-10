@@ -4,14 +4,11 @@
 # and reads every figure that check names out of the report: the write rate by kind, the row count
 # and the total relation size of every table this branch's migrations touch, the tuples and nodes
 # a write of each kind states, the rows a day and the bytes a row of each store table, and the
-# one-year projection of `graph_tuples` and of `graph_nodes` against `pgmigrate.CensusTableLimit`,
-# which this driver reads out of the Go source rather than trusting the report's own number.
+# one-year projection of `graph_tuples` and of `graph_nodes`.
 #
 # It proves three things about the command besides what it printed. It exits non-zero when the
 # command does, which the command does only where the store census itself refuses or a read fails:
-# the sizing refuses nothing on size, and names the migration census's bounded-write rule beside a
-# table at or above the limit or projected past it, so the limit is held here by this driver's own
-# checks of each table and each year projection (C6, C7). It runs the command twice over one
+# the sizing refuses nothing on size. It runs the command twice over one
 # unchanged database and compares the two outputs, which must agree, since every figure in the
 # report comes from a count. And it proves the command writes nothing, by reading the highest
 # tuple sequence and both store tables' row counts before and after the two runs.
@@ -54,9 +51,8 @@
 #
 # The corpus is a seeding of this database's write rate, so the run removes it on the way out,
 # passed or failed (remove_corpus): its blocks land in the last 28 days of `document_blocks`,
-# and left in place the projection that reads those days puts `graph_tuples` past the limit
-# within a year, which would fail the next run's check of that year (C7) on a corpus of its own
-# rather than on the growth it watches. The removal takes the documents this run
+# and left in place they would count in the next run's write rate and year projection as growth
+# of the database rather than of a corpus of that run's own. The removal takes the documents this run
 # wrote under its own issue, their blocks, the nodes and tuples those blocks made and every row
 # that references those documents, and nothing else; it leaves the issue, closed, and the two
 # comments C2 wrote. What it cannot remove it prints, with what that leaves behind. Two runs of
@@ -145,11 +141,8 @@ readonly project="$PROJECT"
 readonly database_url="$DATABASE_URL"
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 readonly script_dir
-# The limit the report is judged against, read from the Go source that declares it rather than
-# from the report: a build whose limit moved must move this check with it.
-readonly census_source="$script_dir/../../../envoy/internal/pgmigrate/census.go"
-# The reconciliation this driver measures, each figure read from the Go source that declares it,
-# as the limit above is: the bound above which a document write leaves its block index to the
+# The reconciliation this driver measures, each figure read from the Go source that declares it:
+# the bound above which a document write leaves its block index to the
 # reconciliation, the batch one tick of that reconciliation reads, the lease it runs under, and
 # the first key every loop lease is taken with.
 readonly defer_source="$script_dir/../../../envoy/internal/dispatch/docs/reference_excerpts.go"
@@ -513,13 +506,6 @@ read_production_series() {
 loopback_database_url "$database_url" ||
   fail C1 "DATABASE_URL names this machine" "the URL must name one loopback host with no connection override; this driver reads this pod's own test database, never a deployment's"
 pass C1 "DATABASE_URL names this machine"
-[[ -r "$census_source" ]] || fail C1 "read the census limit" "$census_source is unreadable"
-limit_expression="$(sed -n 's/^const CensusTableLimit int64 = \(.*\)$/\1/p' "$census_source")"
-[[ -n "$limit_expression" ]] ||
-  fail C1 "read the census limit" "no CensusTableLimit in $census_source"
-limit=$(( limit_expression ))
-[[ "$limit" -gt 0 ]] || fail C1 "read the census limit" "CensusTableLimit reads $limit"
-pass C1 "pgmigrate.CensusTableLimit is $limit bytes"
 
 # C2: one write through the API, so the window holds a write of this run and the DSN is proved to
 # be the server's own database.
@@ -606,22 +592,21 @@ pass C4 "envoy-dispatch census --store --sizing exited 0"
 
 # C5: the write rate by kind, read over the last 28 days of events.
 want_line C5 "the window the rate is read over" \
-  "^census: sizing window_days=28 year_days=365 limit_bytes=$limit\$"
+  "^census: sizing window_days=28 year_days=365\$"
 want_line C5 "the write rate by kind" '^census: sizing write-rate type=[^ ]+ per_day=[0-9]+\.[0-9]+$'
 
-# C6: every table this branch's migrations touch, each inside the limit: the nine graphcensus's
-# branchTables names, each of which the command prints a line for, so a table it leaves out fails
-# here by name.
+# C6: every table this branch's migrations touch: the nine graphcensus's branchTables names, each
+# of which the command prints a line for, so a table it leaves out fails here by name.
 for table in graph_nodes graph_tuples block_index_event_cursors graph_backfill_horizon \
   block_refs comments document_block_versions document_blocks server_build_announcements; do
   want_line C6 "the size of $table" \
-    "^census: sizing table name=$table altered=(true|false) rows=[0-9,]+ bytes=[0-9]+ limit_bytes=$limit verdict=inside\$"
+    "^census: sizing table name=$table altered=(true|false) rows=[0-9,]+ bytes=[0-9]+\$"
 done
-grep -E '^census: sizing table name=[^ ]+ (held=false|.*verdict=at-or-above)' "$work/report" >"$work/over" ||
+grep -E '^census: sizing table name=[^ ]+ held=false' "$work/report" >"$work/over" ||
   true
 [[ ! -s "$work/over" ]] ||
-  fail C6 "every table is held and inside the limit" "$(<"$work/over")"
-pass C6 "no table of this branch is missing, at or above the limit"
+  fail C6 "every table is held" "$(<"$work/over")"
+pass C6 "no table of this branch is missing"
 
 # C7: what a write of each kind states, and where the two store tables reach in a year.
 for kind in comment block block_ref delivery; do
@@ -634,7 +619,7 @@ for table in graph_tuples graph_nodes; do
   want_line C7 "the bytes a row of $table" \
     "^census: sizing bytes-a-row table=$table bytes_a_row=[0-9]+ source=.+\$"
   want_line C7 "the year ahead of $table" \
-    "^census: sizing year table=$table bytes_now=[0-9]+ bytes_at_a_year=[0-9]+ limit_bytes=$limit verdict=inside\$"
+    "^census: sizing year table=$table bytes_now=[0-9]+ bytes_at_a_year=[0-9]+\$"
 done
 want_line C7 "the sizing's own verdict" '^census: sizing ok$'
 

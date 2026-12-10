@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -362,7 +363,7 @@ func (w heldWindow) write(t *testing.T, database *store.Store) {
 // and whether it answered one. A search whose parameters carry the keyword table at a cut
 // (searchParameters.versions) runs with that cut on its context too, as the search handler sets
 // both.
-func searchHitOf(t *testing.T, read *server, parameters searchParameters, kind, id string) (model.SearchResult, bool) {
+func searchHitOf(t *testing.T, read *server, parameters searchParameters, kind, id string) (displaymodel.SearchResult, bool) {
 	t.Helper()
 	ctx := context.Background()
 	if parameters.versions != nil {
@@ -381,11 +382,11 @@ func searchHitOf(t *testing.T, read *server, parameters searchParameters, kind, 
 			return result, true
 		}
 	}
-	return model.SearchResult{}, false
+	return displaymodel.SearchResult{}, false
 }
 
 // writtenHit writes out a hit whole.
-func writtenHit(t *testing.T, hit model.SearchResult) string {
+func writtenHit(t *testing.T, hit displaymodel.SearchResult) string {
 	t.Helper()
 	written, err := json.Marshal(hit)
 	if err != nil {

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -105,7 +105,7 @@ func keywordSearchResults(t *testing.T, handler http.Handler, word string) strin
 // searchFound reports whether the results hold the document.
 func searchFound(t *testing.T, results, artifactID string) bool {
 	t.Helper()
-	var hits []model.SearchResult
+	var hits []displaymodel.SearchResult
 	if err := json.Unmarshal([]byte(results), &hits); err != nil {
 		t.Fatalf("decode search results: %v", err)
 	}
