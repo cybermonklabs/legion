@@ -109,12 +109,15 @@
     },
     "packages/dispatch/e2e": {
       "entry": [
-        // acceptance/outside-agent-codex.sh.
-        "acceptance/outside-agent-codex-model.ts",
-        "acceptance/outside-agent-codex-provenance.ts",
-        // acceptance/outside-agent-public.sh, acceptance/outside-agent-codex.sh and
-        // acceptance/outside-agent-peer.sh.
-        "acceptance/outside-agent-probe.ts",
+        // Each path below climbs to the repository root and names the directory whole, so the
+        // path stays right when the directory leaves this workspace.
+        // packages/dispatch/e2e/acceptance/outside-agent-codex.sh.
+        "../../../packages/dispatch/e2e/acceptance/outside-agent-codex-model.ts",
+        "../../../packages/dispatch/e2e/acceptance/outside-agent-codex-provenance.ts",
+        // packages/dispatch/e2e/acceptance/outside-agent-public.sh,
+        // packages/dispatch/e2e/acceptance/outside-agent-codex.sh and
+        // packages/dispatch/e2e/acceptance/outside-agent-peer.sh.
+        "../../../packages/dispatch/e2e/acceptance/outside-agent-probe.ts",
         "fake-github.ts",
         // visual-run.sh.
         "harness-up.ts",
