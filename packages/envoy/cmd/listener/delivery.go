@@ -41,7 +41,7 @@ const roleForwardTimeout = 2 * time.Second
 // (storeRequestWaitOr), the wait that build gives each answer of the server, so a listener process
 // a row starts does not end a forward the row needs answered at 2 s of a loaded machine. The kept
 // lane's forward goes through listenerDeliveryHandlerConfig's forwardRole (startRoleForward),
-// which makes it with bus.Client.StartRequestStoredWithin under a context of this bound on the
+// which makes it with bus.Client.StartRequestStoredWithinBy under a context of this bound on the
 // clock startRoleForward was built on (clock.Real in production). The publish route's forward
 // waits the client's request wait instead (forwardWindow), which a test's own client sets too.
 func roleForwardBound() time.Duration {
@@ -92,11 +92,13 @@ type listenerDeliveryHandlerConfig struct {
 	// report, since the grant may not publish the wake topic (reportNoRecordWake, reportFollowedWakes).
 	edge *edgeGrant
 	// forwardRole publishes a role-lane envelope to the holder's agent subject under msgID, its
-	// Nats-Msg-Id when not empty, and returns the wait for its outcome; main.go wires
-	// startRoleForward(client, clock.Real()). The forward counts as delivered once the stream acknowledges
-	// storing it, which is what its wait returns the acknowledgement for: the sequence of the copy
-	// the stream holds under msgID, and Duplicate where an earlier forward stored it. The wait's
-	// error wraps errEarlierAttemptInProcess (earlierAttemptInProcess) when the stream refused a
+	// Nats-Msg-Id when not empty, as a forward of the caller its call passes, and returns the wait
+	// for its outcome; main.go wires startRoleForward(client, clock.Real()). The publish route and
+	// the role lane pass bus.CallerStoredPublish, and the kept lane's walk bus.CallerKeptLane. The
+	// forward counts as delivered once the stream acknowledges storing it, which is what its wait
+	// returns the acknowledgement for: the sequence of the copy the stream holds under msgID, and
+	// Duplicate where an earlier forward stored it. The wait's error wraps
+	// errEarlierAttemptInProcess (earlierAttemptInProcess) when the stream refused a
 	// send of the forward as still in process under an earlier forward under msgID and timeout
 	// ended, or a later send failed, before an answer named that forward's copy: a forward under
 	// msgID reached the stream and may yet be stored, whether or not the error also wraps
@@ -202,26 +204,30 @@ type listenerDeliveryHandlerConfig struct {
 	// that is open, so every copy of the configuration reads that one answer. A test rig sets an
 	// answer of its own, and may set it again over an earlier one.
 	consumerGrant *consumerGrantAnswer
-	// keepPublish is the stored publish a keep (keepRoleMessage) and a takeover's copy
-	// (keepTakenRoleFrame) make onto a role's kept lane, and a handover makes onto the next
-	// session's subject: main.go and the test configurations use bus.Client.PublishStoredAckKeptFor,
-	// while a test that answers that publish itself replaces it on its copy.
+	// keepPublish is the stored publish a keep (keepRoleMessage), a takeover's copy
+	// (keepTakenRoleFrame) and a withdrawal mark (withdrawLateForward) make onto a role's kept lane,
+	// and a handover makes onto the next session's subject (handOverDirectFrame), each passing
+	// bus.CallerKeptLane as the caller its operation counts under: main.go and the test
+	// configurations use bus.Client.PublishStoredAckKeptForBy, while a test that answers that
+	// publish itself replaces it on its copy.
 	keepPublish keptRolePublish
 	// publishDeadLetter stores a dead letter, item, on subject - the agent subject of the session
-	// whose kept copy a walk dropped - under the Nats-Msg-Id msgID, and returns the stream's
-	// refusal or failure; a duplicate the stream drops is no error (endKeptCopyWithDeadLetter).
-	// main.go sets it to client.PublishStoredAs, and so does every test that builds a config,
-	// while a test that must fail a dead letter's publish alone, with the cursor's writes going
-	// through, replaces it on its copy.
-	publishDeadLetter func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
+	// whose kept copy a walk dropped - under the Nats-Msg-Id msgID, as a publish of caller, which
+	// the walk passes as bus.CallerKeptLane, and returns the stream's refusal or failure; a
+	// duplicate the stream drops is no error (endKeptCopyWithDeadLetter). main.go sets it to
+	// client.PublishStoredAsBy, and so does every test that builds a config, while a test that must
+	// fail a dead letter's publish alone, with the cursor's writes going through, replaces it on its
+	// copy.
+	publishDeadLetter func(ctx context.Context, caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string) error
 	// publishExpiryNotice stores notice, the expiry notice of a copy Dispatch answers for that a
 	// walk dropped (an outbox copy, or a copy of Dispatch's delivery of a post), on its role's
-	// expiry subject under the copy's own message id, and returns the stream's refusal or
-	// failure; a duplicate the stream drops is no error (endKeptCopyWithExpiryNotice). main.go
-	// sets it to client.PublishKeptCopyExpiry, and so does every test that builds a config, while
-	// a test that stops a walk at the notice - before it, or after it and before the confirm -
-	// replaces it on its copy.
-	publishExpiryNotice func(ctx context.Context, notice bus.KeptCopyExpiry) error
+	// expiry subject under the copy's own message id, as a publish of caller, which the walk passes
+	// as bus.CallerKeptLane, and returns the stream's refusal or failure; a duplicate the stream
+	// drops is no error (endKeptCopyWithExpiryNotice). main.go sets it to
+	// client.PublishKeptCopyExpiryBy, and so does every test that builds a config, while a test that
+	// stops a walk at the notice - before it, or after it and before the confirm - replaces it on
+	// its copy.
+	publishExpiryNotice func(ctx context.Context, caller bus.JetStreamCaller, notice bus.KeptCopyExpiry) error
 	// unplaceableRetryWindow is the one wait a message on the agent subject of a session with no
 	// record takes before this listener decides it (noRecordAgentDelivery,
 	// decideNoRecordAgentMessage): hands it to a stopped Legion agent's daemon, or reports the

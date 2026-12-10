@@ -138,16 +138,22 @@ func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamCon
 	return namedRequests{JetStreamContext: js, conn: conn}
 }
 
-// withoutOperations is js with the namedRequests it holds, directly or under the bound of a
-// requestsUnder, counting no operation, and the bank that one counted in: a refusalReads put over
-// js counts each call in that bank itself, as the outermost wrapper of the call (readsRefusals,
-// readsOwnRefusals), so a call counts once, with its final answer, whichever methods it reaches
-// below.
+// withoutOperations is js with its operation observers disabled, and the bank they counted in.
+// An outer refusalReads counts the final result itself (readsRefusals, readsOwnRefusals), as does
+// KeptRoleForLaneSubjectsBy when its caller supplies an operation caller. SDK traces and request
+// behavior stay unchanged.
 func withoutOperations(js nats.JetStreamContext) (nats.JetStreamContext, *JetStreamAPIBank) {
 	switch wrapped := js.(type) {
 	case namedRequests:
 		bank := wrapped.operations
 		wrapped.operations = nil
+		return wrapped, bank
+	case refusalReads:
+		inner, bank := withoutOperations(wrapped.JetStreamContext)
+		if wrapped.operations != nil {
+			bank = wrapped.operations
+		}
+		wrapped.JetStreamContext, wrapped.operations = inner, nil
 		return wrapped, bank
 	case contextRequests:
 		inner, bank := withoutOperations(wrapped.JetStreamContext)

@@ -201,7 +201,7 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 				now := time.Now()
 				report.At = now.UnixMilli()
 				key = followedWakeID(report.Session, report.Topic, now)
-				stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key)
+				stored = storeKeyedWake(context.Background(), reportClock, client, logger, bus.CallerStoredPublish, report, key)
 			})
 		})
 		if stored != nil {

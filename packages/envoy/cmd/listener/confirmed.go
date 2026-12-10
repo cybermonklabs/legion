@@ -96,7 +96,7 @@ func (o sendOutcome) deliveryStatus() string {
 // itself and is shown one that bounds nothing, so the window is roleForwardTimeout, and the send
 // ends when ctx does: when a test moves the routes' clock past the send's window. The window is
 // the forward's bound: the forward (startRoleForward, through listenerDeliveryHandlerConfig's
-// forwardRole) is made with bus.Client.StartRequestStoredWithin under a context of that window on
+// forwardRole) is made with bus.Client.StartRequestStoredWithinBy under a context of that window on
 // the clock startRoleForward was built on (clock.Real in production; the held clock of a rig that
 // holds the configuration's bounds, holdDeliveryBounds), and its publish and its read of the
 // stream's acknowledgement end when that context does. A client with a request wait of its own
@@ -122,9 +122,10 @@ func pauseBeforeRetry(ctx context.Context) bool {
 // forward did, and the kept lane's drain moves its cursor past the copy (walkKeptRole), where the
 // role lane hands the wait over and reports it later. The outcome is the stream's acknowledgement
 // that it stored the forward, nothing more: the holder answers no receipt and reads the stored
-// copy from its session consumer (startRoleForward).
-func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
-	wait, err := cfg.forwardRole(subject, item, msgID, window, keep)
+// copy from its session consumer (startRoleForward). The forward is one operation of caller: the
+// publish route passes bus.CallerStoredPublish, and the kept lane's walk bus.CallerKeptLane.
+func (cfg listenerDeliveryHandlerConfig) forwardAndWait(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
+	wait, err := cfg.forwardRole(caller, subject, item, msgID, window, keep)
 	if err != nil {
 		return bus.StoredAck{}, err
 	}
@@ -961,7 +962,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			// captures agent subjects, keeps one copy of it per message and recipient however
 			// many attempts this send makes.
 			attempt, msgID := past.forward(forwarded, send.holder, subject)
-			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window, past.keep)
+			ack, err := d.delivery.forwardAndWait(bus.CallerStoredPublish, subject, attempt, msgID, window, past.keep)
 			if err == nil {
 				send.record.charge.stored()
 				if send.answeredLateForward(ctx, resolvedAt, attempt, ack) {

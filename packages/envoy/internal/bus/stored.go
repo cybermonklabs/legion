@@ -52,7 +52,14 @@ type StoredMessage struct {
 // reconnects the connection waits for it within ctx, and fails as ErrReconnecting when ctx ends
 // first or when the read fails while the connection is still not connected (requestConfirmed).
 func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
-	return c.storedMessage(ctx, struct {
+	return c.NextStoredMessageBy(ctx, CallerStoredRead, subject, seq)
+}
+
+// NextStoredMessageBy is NextStoredMessage's read made by caller, whose raw request and operation
+// count under caller in place of stored_read: the listener's kept lane passes CallerKeptLane
+// (docs/architecture.md, "JetStream API families and callers").
+func (c *Client) NextStoredMessageBy(ctx context.Context, caller JetStreamCaller, subject string, seq uint64) (StoredMessage, error) {
+	return c.storedMessage(ctx, caller, struct {
 		Seq     uint64 `json:"seq"`
 		NextFor string `json:"next_by_subj"`
 	}{Seq: seq, NextFor: subject})
@@ -79,7 +86,14 @@ type lastStoredMessageRequest struct {
 // publish could not be confirmed, which then answers the error wrapping ErrPublishUnconfirmed; and
 // ErrReconnecting while NATS is reconnecting (requestConfirmed).
 func (c *Client) LastStoredMessage(ctx context.Context, subject string) (StoredMessage, error) {
-	return c.storedMessage(ctx, lastStoredMessageRequest{LastFor: subject})
+	return c.LastStoredMessageBy(ctx, CallerStoredRead, subject)
+}
+
+// LastStoredMessageBy is LastStoredMessage's read made by caller, whose raw request and operation
+// count under caller in place of stored_read: the kept lane's lane-head and cursor reads pass
+// CallerKeptLane.
+func (c *Client) LastStoredMessageBy(ctx context.Context, caller JetStreamCaller, subject string) (StoredMessage, error) {
+	return c.storedMessage(ctx, caller, lastStoredMessageRequest{LastFor: subject})
 }
 
 // LastStoredSequence returns the newest stored sequence on subject (wildcards allowed), or zero
@@ -88,14 +102,21 @@ func (c *Client) LastStoredMessage(ctx context.Context, subject string) (StoredM
 // are raw requests of the caller stored_read, each with an operation of its own: the info's
 // (storedSubjectTotal) and the message's (requestStoredMessage).
 func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64, error) {
-	total, err := c.storedSubjectTotal(ctx, subject)
+	return c.LastStoredSequenceBy(ctx, CallerStoredRead, subject)
+}
+
+// LastStoredSequenceBy is LastStoredSequence's read made by caller: both of its requests, and
+// their operations, count under caller in place of stored_read. The kept-role sweep's walk of the
+// kept copies passes CallerKeptLane.
+func (c *Client) LastStoredSequenceBy(ctx context.Context, caller JetStreamCaller, subject string) (uint64, error) {
+	total, err := c.storedSubjectTotal(ctx, caller, subject)
 	if err != nil || total == 0 {
 		return 0, err
 	}
 	type sequenceOnly struct {
 		Sequence uint64 `json:"seq"`
 	}
-	last, err := requestStoredMessage[sequenceOnly](ctx, c, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
+	last, err := requestStoredMessage[sequenceOnly](ctx, c, caller, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		// Retention can remove the last matching message after the info read.
 		return 0, nil
@@ -110,9 +131,10 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 }
 
 // storedSubjectTotal is LastStoredSequence's filtered stream info: how many of the stream's
-// subjects subject matches, one operation of the caller stored_read.
-func (c *Client) storedSubjectTotal(ctx context.Context, subject string) (total int, err error) {
-	defer func() { c.apiBank().operationReturned(CallerStoredRead, OperationAPI, err) }()
+// subjects subject matches, one operation of caller, stored_read unless the read's caller passed
+// its own (LastStoredSequenceBy).
+func (c *Client) storedSubjectTotal(ctx context.Context, caller JetStreamCaller, subject string) (total int, err error) {
+	defer func() { c.apiBank().operationReturned(caller, OperationAPI, err) }()
 	// The server reports the total number of matching subjects even past the last page.
 	// Skip the subject list, which can otherwise hold up to 100,000 entries in one reply.
 	request := struct {
@@ -123,7 +145,7 @@ func (c *Client) storedSubjectTotal(ctx context.Context, subject string) (total 
 	if err != nil {
 		return 0, err
 	}
-	reply, err := c.requestConfirmed(ctx, CallerStoredRead, streamInfoSubject, data)
+	reply, err := c.requestConfirmed(ctx, caller, streamInfoSubject, data)
 	if err != nil {
 		return 0, err
 	}
@@ -158,7 +180,7 @@ func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, err
 	type sequenceOnly struct {
 		Sequence uint64 `json:"seq"`
 	}
-	stored, err := requestStoredMessage[sequenceOnly](ctx, c, struct {
+	stored, err := requestStoredMessage[sequenceOnly](ctx, c, CallerStoredRead, struct {
 		Seq      uint64 `json:"seq"`
 		NoHeader bool   `json:"no_hdr"`
 	}{Seq: seq, NoHeader: true})
@@ -182,11 +204,20 @@ func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, err
 // than holding its caller to ctx's end. The listener bounds this read by roleKeepDrainWindow,
 // one KeptRoleClaimWindow.
 func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[string]uint64, error) {
+	return c.KeptRoleForLaneSubjectsBy(ctx, CallerStreamSubjects, role)
+}
+
+// KeptRoleForLaneSubjectsBy keeps KeptRoleForLaneSubjects' SDK request at caller none, but counts
+// its StreamInfo operation under caller instead of stream_subjects. The listener's kept lane
+// passes CallerKeptLane.
+func (c *Client) KeptRoleForLaneSubjectsBy(ctx context.Context, caller JetStreamCaller, role string) (map[string]uint64, error) {
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return nil, err
 	}
 	info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
-		return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: KeptRoleForSubjects(role)}, nats.Context(ctx))
+		js, bank := withoutOperations(c.JS())
+		info, err := js.StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: KeptRoleForSubjects(role)}, nats.Context(ctx))
+		return countedOperation(bank, caller, info, err)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("bus: list role %s's keep-time lanes: %w", role, err)
@@ -320,7 +351,14 @@ func (c *Client) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKep
 // ReadKeptRoleCursorAt reads a default or keep-time drain cursor by subject, with the same
 // interpretation of absence, stored time and cursor body as ReadKeptRoleCursor.
 func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string) (StoredKeptRoleCursor, error) {
-	stored, err := c.LastStoredMessage(ctx, subject)
+	return c.ReadKeptRoleCursorAtBy(ctx, CallerStoredRead, role, subject)
+}
+
+// ReadKeptRoleCursorAtBy is ReadKeptRoleCursorAt's read made by caller, whose raw request and
+// operation count under caller in place of stored_read: the listener's kept lane passes
+// CallerKeptLane, and Dispatch's outbox reads through ReadKeptRoleCursor as stored_read.
+func (c *Client) ReadKeptRoleCursorAtBy(ctx context.Context, caller JetStreamCaller, role, subject string) (StoredKeptRoleCursor, error) {
+	stored, err := c.LastStoredMessageBy(ctx, caller, subject)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return StoredKeptRoleCursor{}, nil
 	}
@@ -335,8 +373,8 @@ func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string)
 }
 
 // storedMessage reads the full message for NextStoredMessage, LastStoredMessage,
-// and FirstStoredMessageSince.
-func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage, error) {
+// and FirstStoredMessageSince, as a read of caller (requestStoredMessage).
+func (c *Client) storedMessage(ctx context.Context, caller JetStreamCaller, request any) (StoredMessage, error) {
 	type fullMessage struct {
 		Subject  string    `json:"subject"`
 		Sequence uint64    `json:"seq"`
@@ -344,7 +382,7 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 		Data     []byte    `json:"data"`
 		Time     time.Time `json:"time"`
 	}
-	message, err := requestStoredMessage[fullMessage](ctx, c, request)
+	message, err := requestStoredMessage[fullMessage](ctx, c, caller, request)
 	if err != nil {
 		return StoredMessage{}, err
 	}
@@ -369,16 +407,17 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 
 // requestStoredMessage decodes the fields the caller needs from a stored-message reply.
 // It returns the stream's API error as-is and rejects a reply with neither a message nor an error.
-// Its request is a raw request of the caller stored_read, and what it returns one operation of
-// that caller: every stored-message read is one (storedMessage, StoredMessageExists,
-// LastStoredSequence).
-func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (message *T, err error) {
-	defer func() { c.apiBank().operationReturned(CallerStoredRead, OperationAPI, err) }()
+// Its request is a raw request of caller, and what it returns one operation of that caller: every
+// stored-message read is one (storedMessage, StoredMessageExists, LastStoredSequence). caller is
+// stored_read but for a read whose caller passed its own (NextStoredMessageBy,
+// LastStoredMessageBy, LastStoredSequenceBy, ReadKeptRoleCursorAtBy).
+func requestStoredMessage[T any](ctx context.Context, c *Client, caller JetStreamCaller, request any) (message *T, err error) {
+	defer func() { c.apiBank().operationReturned(caller, OperationAPI, err) }()
 	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	reply, err := c.requestConfirmed(ctx, CallerStoredRead, storedMessageAPI, body)
+	reply, err := c.requestConfirmed(ctx, caller, storedMessageAPI, body)
 	if err != nil {
 		return nil, err
 	}

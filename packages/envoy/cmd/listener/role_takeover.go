@@ -744,7 +744,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return nil
 	}
 	for i, scanBound := 0, cfg.keptScanBound(); i < scanBound && (!bounded || next <= last); i++ {
-		message, err := nextStoredThrough(ctx, cfg.client, agent, next, last)
+		message, err := nextStoredThrough(ctx, cfg.client, bus.CallerStoredRead, agent, next, last)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			reachedEnd = true
 			break
@@ -968,7 +968,7 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	msgID := takenFrameMsgID(key, role, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, subject, kept, msgID, keep)
+		return cfg.keepPublish(ctx, bus.CallerKeptLane, subject, kept, msgID, keep)
 	})
 	if err != nil {
 		return ack, fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, item.EventID, err)
@@ -1074,7 +1074,7 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 					return bus.StoredAck{}, err
 				}
 			}
-			return cfg.keepPublish(publishCtx, subject, mark, msgID, keep)
+			return cfg.keepPublish(publishCtx, bus.CallerKeptLane, subject, mark, msgID, keep)
 		})
 		if err != nil {
 			cancel()

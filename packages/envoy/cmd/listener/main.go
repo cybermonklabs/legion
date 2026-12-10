@@ -1985,9 +1985,9 @@ func main() {
 		roleKeptSweepWalked:   roleKeptSweepWalked,
 		roleKeptSweepPasses:   roleKeptSweepPasses,
 		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
-		publishDeadLetter:     client.PublishStoredAs,
-		publishExpiryNotice:   client.PublishKeptCopyExpiry,
-		keepPublish:           client.PublishStoredAckKeptFor,
+		publishDeadLetter:     client.PublishStoredAsBy,
+		publishExpiryNotice:   client.PublishKeptCopyExpiryBy,
+		keepPublish:           client.PublishStoredAckKeptForBy,
 
 		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
 

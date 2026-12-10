@@ -3677,34 +3677,49 @@ type StoredAck struct {
 // failure after a send that nothing answered wraps ErrUnacknowledged, since the stream may hold the
 // copy (sendStored).
 func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, nil)
+	return c.PublishStoredAckBy(ctx, CallerStoredPublish, subject, item, msgID)
+}
+
+// PublishStoredAckBy is PublishStoredAck's publish made by caller, whose operation counts under
+// caller in place of stored_publish (sendStored): the listener's kept-role sweep passes
+// CallerKeptLane for its wake report.
+func (c *Client) PublishStoredAckBy(ctx context.Context, caller JetStreamCaller, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
+	return c.publishStoredAck(ctx, caller, subject, item, msgID, nil)
 }
 
 // PublishStoredAckKeptFor publishes like PublishStoredAck and stores a positive keep time
 // and the send's dedupe key in the keep headers, without changing the envelope.
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, keep.header())
+	return c.PublishStoredAckKeptForBy(ctx, CallerStoredPublish, subject, item, msgID, keep)
+}
+
+// PublishStoredAckKeptForBy is PublishStoredAckKeptFor's publish made by caller, whose operation
+// counts under caller in place of stored_publish: the listener's writes onto a kept lane (the keep,
+// a takeover's copy, a withdrawal mark) and its takeover's handover copies pass CallerKeptLane.
+func (c *Client) PublishStoredAckKeptForBy(ctx context.Context, caller JetStreamCaller, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
+	return c.publishStoredAck(ctx, caller, subject, item, msgID, keep.header())
 }
 
 // publishStoredAck checks the stored subject and stream path before publishing the envelope,
-// with the same refusal and acknowledgement for writes with or without a header.
-func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+// with the same refusal and acknowledgement for writes with or without a header, as a publish of
+// caller (sendStored).
+func (c *Client) publishStoredAck(ctx context.Context, caller JetStreamCaller, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredEnvelope(ctx, subject, item, msgID, header)
+	return c.publishStoredEnvelope(ctx, caller, subject, item, msgID, header)
 }
 
 // publishStoredEnvelope is the body of a stored publish of an envelope once its subject has been
 // checked (checkSubject) and its path decided: the envelope's encoding, the acknowledgement bound,
-// the connect and the send (sendStored). It reads no verdict of its own (publishPathOf): its two
-// callers decide the path before it: publishStoredAck by its own refusal of a subject the deployed
-// stream does not capture (undeployedOnFreshRead), and publishJetStream through its caller,
-// publishAckOn (PublishAckOn and PublishAckWithinKeptFor).
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+// the connect and the send (sendStored), as a publish of caller. It reads no verdict of its own
+// (publishPathOf): its two callers decide the path before it: publishStoredAck by its own refusal
+// of a subject the deployed stream does not capture (undeployedOnFreshRead), and publishJetStream
+// through its caller, publishAckOn (PublishAckOn and PublishAckWithinKeptFor).
+func (c *Client) publishStoredEnvelope(ctx context.Context, caller JetStreamCaller, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
@@ -3718,7 +3733,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 	if msgID != "" {
 		options = append(options, nats.MsgId(msgID))
 	}
-	return c.sendStored(ctx, &nats.Msg{Subject: subject, Data: data, Header: header}, options...)
+	return c.sendStored(ctx, caller, &nats.Msg{Subject: subject, Data: data, Header: header}, options...)
 }
 
 // PublishStoredAs is PublishStoredAck for a caller that needs no acknowledgement: the listener's
@@ -3728,7 +3743,14 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 // the ordinary case for such a letter rather than a fault. Its refusals are PublishStoredAck's,
 // ErrSubjectNotDeployed among them.
 func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
-	_, err := c.PublishStoredAck(ctx, subject, item, msgID)
+	return c.PublishStoredAsBy(ctx, CallerStoredPublish, subject, item, msgID)
+}
+
+// PublishStoredAsBy is PublishStoredAs's publish made by caller, whose operation counts under
+// caller in place of stored_publish: the kept lane's walk passes CallerKeptLane for its dead
+// letters (cmd/listener's publishDeadLetter).
+func (c *Client) PublishStoredAsBy(ctx context.Context, caller JetStreamCaller, subject string, item contracts.Envelope, msgID string) error {
+	_, err := c.PublishStoredAckBy(ctx, caller, subject, item, msgID)
 	return err
 }
 
@@ -3780,7 +3802,7 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
-	return c.publishStoredEnvelope(ctx, item.Topic, item, msgID, header)
+	return c.publishStoredEnvelope(ctx, CallerStoredPublish, item.Topic, item, msgID, header)
 }
 
 // ErrUnacknowledged is wrapped by the error of a stored publish that failed and may still have put
@@ -3854,10 +3876,13 @@ func unacknowledged(err error, mayHold bool) error {
 // name the copy the first send stored.
 //
 // It is the one boundary of a stored publish's operation in the client's bank: what it returns,
-// whichever of its callers sent it, is one operation of the caller stored_publish, kind publish. A
-// stream publish is no JetStream API request, so it counts no attempt.
-func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.PubOpt) (stored StoredAck, err error) {
-	defer func() { c.apiBank().operationReturned(CallerStoredPublish, OperationPublish, err) }()
+// whichever of its callers sent it, is one operation of caller, kind publish. caller is
+// stored_publish for every publish but one whose caller passes its own: the listener's kept lane
+// passes CallerKeptLane (PublishStoredAckBy, PublishStoredAckKeptForBy, PublishStoredAsBy,
+// PublishCursorAtBy, PublishKeptCopyExpiryBy). A stream publish is no JetStream API request, so it
+// counts no attempt.
+func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *nats.Msg, options ...nats.PubOpt) (stored StoredAck, err error) {
+	defer func() { c.apiBank().operationReturned(caller, OperationPublish, err) }()
 	type answer struct {
 		ack *nats.PubAck
 		err error
@@ -3944,7 +3969,14 @@ var ErrCursorMoved = errors.New("the cursor moved under this write")
 // sequence wraps ErrUnacknowledged too, not ErrCursorMoved: the first send may have stored it and
 // moved the cursor itself, so the caller reads the cursor back to tell (cursorMoved).
 func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byte, expected uint64) (uint64, error) {
-	ack, err := c.publishStoredRaw(ctx, subject, data, nats.ExpectLastSequencePerSubject(expected))
+	return c.PublishCursorAtBy(ctx, CallerStoredPublish, subject, data, expected)
+}
+
+// PublishCursorAtBy is PublishCursorAt's write made by caller, whose operation counts under caller
+// in place of stored_publish: the listener's kept lane passes CallerKeptLane for every write of its
+// drain cursor (cmd/listener's roleKeepLaneCursor.write).
+func (c *Client) PublishCursorAtBy(ctx context.Context, caller JetStreamCaller, subject string, data []byte, expected uint64) (uint64, error) {
+	ack, err := c.publishStoredRaw(ctx, caller, subject, data, nats.ExpectLastSequencePerSubject(expected))
 	if err != nil {
 		return 0, cursorMoved(err)
 	}
@@ -3987,7 +4019,7 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if msgID != "" {
 		id = nats.MsgId(msgID)
 	}
-	return c.publishStoredRaw(ctx, subject, data, id)
+	return c.publishStoredRaw(ctx, CallerStoredPublish, subject, data, id)
 }
 
 // publishStoredRaw publishes the raw bytes data to the notification stream on subject - bytes of
@@ -4005,8 +4037,9 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 //
 // extra is one option rather than a variadic list because each caller has exactly one or none:
 // a list would have the caller build a slice and this method append to it, where the two sends
-// below build sendStored's own variadic slice once, exactly as each caller built it before.
-func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, extra nats.PubOpt) (StoredAck, error) {
+// below build sendStored's own variadic slice once, exactly as each caller built it before. The
+// write is one operation of caller (sendStored).
+func (c *Client) publishStoredRaw(ctx context.Context, caller JetStreamCaller, subject string, data []byte, extra nats.PubOpt) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
@@ -4021,9 +4054,9 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	}
 	msg := &nats.Msg{Subject: subject, Data: data}
 	if extra == nil {
-		return c.sendStored(ctx, msg, nats.Context(ctx))
+		return c.sendStored(ctx, caller, msg, nats.Context(ctx))
 	}
-	return c.sendStored(ctx, msg, nats.Context(ctx), extra)
+	return c.sendStored(ctx, caller, msg, nats.Context(ctx), extra)
 }
 
 // cursorMoved names a cursor write's lost precondition (preconditionLost) as the ErrCursorMoved it
@@ -4148,7 +4181,7 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep Keep) (*PendingForward, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	forward, err := c.startStoredForward(ctx, subject, item, msgID, keep)
+	forward, err := c.startStoredForward(ctx, CallerStoredPublish, subject, item, msgID, keep)
 	if err != nil {
 		return nil, err
 	}
@@ -4164,7 +4197,15 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 // so a context a fake made, which keeps its deadline to itself, is passed shown one
 // (clock.WithShownDeadline). ctx must stay live until Wait returns.
 func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
-	forward, err := c.startStoredForward(ctx, subject, item, msgID, keep)
+	return c.StartRequestStoredWithinBy(ctx, CallerStoredPublish, subject, item, msgID, keep)
+}
+
+// StartRequestStoredWithinBy is StartRequestStoredWithin's forward made by caller, whose operation
+// counts under caller in place of stored_publish, where the start fails or where its Wait returns:
+// the listener's kept-lane walk passes CallerKeptLane for each forward to the role's holder, and its
+// publish route and role lane pass CallerStoredPublish (cmd/listener's startRoleForward).
+func (c *Client) StartRequestStoredWithinBy(ctx context.Context, caller JetStreamCaller, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
+	forward, err := c.startStoredForward(ctx, caller, subject, item, msgID, keep)
 	if err != nil {
 		return nil, err
 	}
@@ -4173,13 +4214,13 @@ func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, i
 }
 
 // startStoredForward is the publish both forms make, within ctx: the forward to subject under
-// msgID, with its reply inbox subscribed first. A forward is one operation of the caller
-// stored_publish, kind publish, in the client's bank: its outcome counts here when the start fails,
-// and in Wait otherwise, which every returned forward is waited for with.
-func (c *Client) startStoredForward(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (forward *PendingForward, err error) {
+// msgID, with its reply inbox subscribed first. A forward is one operation of caller, kind
+// publish, in the client's bank: its outcome counts here when the start fails, and in Wait
+// otherwise, which every returned forward is waited for with.
+func (c *Client) startStoredForward(ctx context.Context, caller JetStreamCaller, subject string, item contracts.Envelope, msgID string, keep Keep) (forward *PendingForward, err error) {
 	defer func() {
 		if err != nil {
-			c.apiBank().operationReturned(CallerStoredPublish, OperationPublish, err)
+			c.apiBank().operationReturned(caller, OperationPublish, err)
 		}
 	}()
 	if msgID == "" {
@@ -4218,7 +4259,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		endReplies(replies, false)
 		return nil, err
 	}
-	return &PendingForward{replies: replies, life: life, unconfirmed: err, operations: c.apiBank()}, nil
+	return &PendingForward{replies: replies, life: life, unconfirmed: err, operations: c.apiBank(), caller: caller}, nil
 }
 
 // PendingForward is a forward StartRequestStoredTo or StartRequestStoredWithin published, whose
@@ -4237,8 +4278,10 @@ type PendingForward struct {
 	// stream's acknowledgement may still overrule; nil when it confirmed the publish.
 	unconfirmed error
 	// operations is the bank of the client that published the forward, which Wait counts the
-	// forward's outcome in; nil for a client that counts nothing.
+	// forward's outcome in under caller, the forward's caller (startStoredForward); nil for a
+	// client that counts nothing.
 	operations *JetStreamAPIBank
+	caller     JetStreamCaller
 }
 
 // next reads the forward's next reply within its window. A window that ended is nats.ErrTimeout,
@@ -4278,7 +4321,7 @@ func (f *PendingForward) next() (*nats.Msg, error) {
 // reconnect's handshake can hold nats.go's connection lock, which the unsubscribe waits for. So a
 // reply taken then, also one that was waiting in the inbox, ends the inbox off that goroutine.
 func (f *PendingForward) Wait() (stored StoredAck, err error) {
-	defer func() { f.operations.operationReturned(CallerStoredPublish, OperationPublish, err) }()
+	defer func() { f.operations.operationReturned(f.caller, OperationPublish, err) }()
 	replied := false
 	defer func() { endReplies(f.replies, replied && lifeCurrent(f.life)) }()
 	for {
