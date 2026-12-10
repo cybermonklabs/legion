@@ -296,6 +296,12 @@ go_test_part(
         "--check",
     ],
     data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
+    # pmdoc_test's tags, and quality: a part that gives tags of its own takes none of its of's.
+    tags = [
+        "no-sandbox",
+        "quality",
+        "requires-network",
+    ],
 )
 
 # envoy-go-build's tables in a build without inlining: this target compiles pmdoc's own sources

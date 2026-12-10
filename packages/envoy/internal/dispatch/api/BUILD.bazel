@@ -2001,6 +2001,12 @@ go_test_part(
         anchored(REPOSITORY_WALKS),
     ],
     data = ["//:tree"],
+    # api_test's tags, and quality: a part that gives tags of its own takes none of its of's.
+    tags = [
+        "no-sandbox",
+        "quality",
+        "requires-network",
+    ],
 )
 
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
@@ -2133,6 +2139,12 @@ go_test_part(
     data = [
         ":commands_go_srcs",
         "//packages/envoy:tree",
+    ],
+    # api_test's tags, and quality: a part that gives tags of its own takes none of its of's.
+    tags = [
+        "no-sandbox",
+        "quality",
+        "requires-network",
     ],
 )
 

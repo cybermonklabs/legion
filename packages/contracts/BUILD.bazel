@@ -45,6 +45,7 @@ bun_script_test(
         ["**"],
         exclude = ["dist/**"],
     ) + ["//packages/test-fixtures:srcs"],
+    tags = ["quality"],
 )
 
 # Jobs contracts, envoy-client, pi-envoy, pi-legion, pi-legion-build and envoy-session-stall,
@@ -56,6 +57,7 @@ bun_script_test(
         ["**"],
         exclude = ["dist/**"],
     ),
+    tags = ["quality"],
 )
 
 # Job envoy-go-build (unit envoy-go-build/envoy-go-build): the Go contracts' check (`bun run
@@ -68,6 +70,7 @@ bun_script_test(
         exclude = ["dist/**"],
     ) + _GO_READS,
     script = "check:go",
+    tags = ["quality"],
 )
 
 # The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the

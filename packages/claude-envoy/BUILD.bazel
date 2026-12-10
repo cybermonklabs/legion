@@ -67,6 +67,7 @@ bun_script_test(
         "--config-path=biome.json",
     ],
     data = _PACKAGE,
+    tags = ["quality"],
 )
 
 # Job claude-envoy (unit claude-envoy/claude-envoy): the typecheck (`bun run typecheck`:
@@ -76,6 +77,7 @@ bun_script_test(
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tags = ["quality"],
 )
 
 # Jobs claude-envoy (unit claude-envoy/claude-envoy) and tooling-checks (unit
@@ -88,6 +90,7 @@ bun_script_test(
     bun_args = ["../../../claude-envoy-built.tar"],
     data = _BUILD_DATA,
     script = "verify-build",
+    tags = ["quality"],
 )
 
 # Job claude-envoy (unit claude-envoy/claude-envoy): the test script (`bun run test`), after the
@@ -129,7 +132,10 @@ bun_test(
     data = _BUILD_DATA + ["//packages/test-fixtures:srcs"],
     script = None,
     store_in_copy = True,
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
 )
 
 # Job claude-envoy (unit claude-envoy/claude-envoy): the release's two packs, the Claude Code
@@ -148,6 +154,7 @@ bun_script_test(
         "//:reads_claude_envoy",
         "//scripts:daemon-contract.sh",
     ],
+    tags = ["quality"],
 )
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): `bun run test:stall`
