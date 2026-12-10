@@ -10,7 +10,7 @@
      composition_issue text primary key,
 --- a/packages/envoy/internal/dispatch/workgraph/operations.go
 +++ b/packages/envoy/internal/dispatch/workgraph/operations.go
-@@ -295,15 +295,6 @@
+@@ -299,15 +299,6 @@
  	return &held, nil
  }
  
@@ -23,10 +23,10 @@
 -	return nil
 -}
 -
- // checkReservation checks locked control state once, with the exact revision
- // before binding authority. Both a standalone change and a selection use it.
- func checkReservation(ctx context.Context, q store.Queryer, in ReservationInput, work WorkRecord) (*WorkBindingRecord, *WorkReservationRecord, error) {
-@@ -345,9 +336,6 @@
+ // checkReservation checks locked control state once, in this order: the exact revision, that only
+ // an original task holds an execution reservation, and binding authority. A standalone change
+ // calls it before it collects any consent, so a stale request, or one on a work that cannot hold
+@@ -348,9 +339,6 @@
  	var written WorkReservationRecord
  	var err error
  	if in.Action == ActionAcquire {
