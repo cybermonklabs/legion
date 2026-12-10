@@ -6,9 +6,10 @@
  *  (e2e/stub/live-frames.ts), and there is no Go server, no Postgres, no fake listener, no
  *  sign-in and no database reset in the run at all.
  *
- *  A file that holds such rows is named `*.stub.e2e.ts`, which is the `testMatch` of both
- *  stubbed projects - `stub` and `stub-phone` - and every other project's `testIgnore`
- *  (e2e/playwright.config.ts). It declares its own `test` with `stubbed(seed)`:
+ *  A file that holds such rows is named `*.stub.e2e.ts`, which is the `testMatch` of the
+ *  stubbed projects `stub` and `stub-phone` and every other project's `testIgnore`
+ *  (e2e/playwright.config.ts); `stub-layout` runs one such file, `layout-rule.stub.e2e.ts`,
+ *  which `stub` ignores. Each such file declares its own `test` with `stubbed(seed)`:
  *
  *      const test = stubbed(async () => {
  *        await createProject({ key: "CORE", name: "Core" });
