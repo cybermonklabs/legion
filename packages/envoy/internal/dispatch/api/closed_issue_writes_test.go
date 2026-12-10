@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A closed issue still takes a conversation: comments and messages, from a person or an agent,
@@ -42,7 +43,7 @@ func closedIssueListenerOn(t *testing.T, now func() time.Time) (*httptest.Server
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener, &sends
 }
 

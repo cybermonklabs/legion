@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -236,14 +237,14 @@ func quietWaitRoomUpdate(t *testing.T) {
 		documentService = docs.New(docs.Deps{
 			Store: database, Persistence: appends, Identity: headerIdentity(database), Settle: xidFixtureSettlesNothing,
 		})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	registerQuietServer(t, database, served, documentService)
 	// The release runs first of the cleanups, before the server's wait and the service's
 	// shutdown, which a held append would hold.
 	releaseOnce := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseOnce)
+	testcleanup.Add(t, releaseOnce)
 	issue := createInteractionIssue(t, handler, "QWR", "A held room update", "A spec.\n")
 	// The spec's own settlement runs first, so nothing but the browser's append stores its edit.
 	if err := documentService.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
@@ -454,7 +455,7 @@ func quietWaitOtherBackend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the held transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	if _, err := tx.Exec(ctx, `insert into people (email) values ($1)`, "xid@quiet.example"); err != nil {
 		t.Fatalf("write in the held transaction: %v", err)
 	}

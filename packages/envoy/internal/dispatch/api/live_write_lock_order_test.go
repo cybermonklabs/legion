@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -71,7 +72,7 @@ func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 			f := newUploadRaceFixture(t)
 			token := readDocumentPrecondition(t, f.handler, f.document.ID).Token
 			ctx, cancel := context.WithCancel(context.Background())
-			t.Cleanup(cancel)
+			testcleanup.Add(t, cancel)
 
 			f.persistence.holdNextAppend()
 			uploads := make(chan *httptest.ResponseRecorder, 1)
@@ -124,8 +125,8 @@ func newUploadRaceFixture(t *testing.T) *uploadRaceFixture {
 		})
 		// The release below runs before the service shuts down, cleanups running last first: a
 		// failed assertion must not leave the upload held inside its transaction.
-		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
-		t.Cleanup(f.persistence.release)
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
+		testcleanup.Add(t, f.persistence.release)
 		f.docs = &engagingDocs{API: service, engaged: make(chan struct{})}
 		return f.docs
 	})
@@ -139,7 +140,7 @@ func newUploadRaceFixture(t *testing.T) *uploadRaceFixture {
 	if err != nil {
 		t.Fatalf("connect database probe: %v", err)
 	}
-	t.Cleanup(func() { _ = probe.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = probe.Close(context.Background()) })
 	f.probe = probe
 	return f
 }
@@ -185,7 +186,7 @@ func (f *uploadRaceFixture) waitForWriteToEngage(t *testing.T) {
 // and a deadlocked pair is cut loose before the fixture shuts its services down.
 func awaitWithin(t *testing.T, responses <-chan *httptest.ResponseRecorder, cancel context.CancelFunc, name string) *httptest.ResponseRecorder {
 	t.Helper()
-	t.Cleanup(cancel)
+	testcleanup.Add(t, cancel)
 	return testwait.Receive(t, name+" to answer", responses)
 }
 

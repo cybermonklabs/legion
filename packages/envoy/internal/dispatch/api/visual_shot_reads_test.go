@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -619,7 +620,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	seedPipelineFixture(t, database, pipelineSettings())
 	upsertPR(t, database, hubPR(1, pipelineFixtureTime(32, 10, 0)))
 	socketServer := httptest.NewServer(handler)
-	t.Cleanup(socketServer.Close)
+	testcleanup.Add(t, socketServer.Close)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(socketServer.URL, "http")+"/ws/live", http.Header{"Cookie": {cookie.String()}}).servedBy(database).read()
 	runsRead := false
 	for _, kind := range listed.Live {
@@ -653,10 +654,10 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	// beside the server's clock, so the settlement an edit in the room arms runs in such a wait.
 	roomClock := clocktest.New(time.Now())
 	documents := docs.New(docs.Deps{Store: traced, Identity: cookies, Clock: roomClock})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documents) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documents) })
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	roomServer := httptest.NewServer(sockets.serve(documents.ServeHTTP))
-	t.Cleanup(roomServer.Close)
+	testcleanup.Add(t, roomServer.Close)
 	statements.watch()
 	page := &syncedPeer{
 		wsURL: "ws" + strings.TrimPrefix(roomServer.URL, "http") + "/ws/doc/" + corpus.spec, sockets: sockets,

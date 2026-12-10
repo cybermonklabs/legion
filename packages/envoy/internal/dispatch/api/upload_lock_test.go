@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -144,7 +145,7 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 		if err != nil {
 			t.Fatalf("begin a hold: %v", err)
 		}
-		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, key); err != nil {
 			t.Fatalf("take a hold: %v", err)
 		}
