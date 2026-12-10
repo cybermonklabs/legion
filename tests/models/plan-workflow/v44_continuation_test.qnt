@@ -8,6 +8,24 @@ module v44_continuation_test {
   import examples.* from "./examples"
   import v44_input.named from "./v44_cases"
   import v44_cases(CASE = named("session-loss"), FAULT = "") as session from "./v44_cases"
+  import v44_cases(CASE = named("early"), FAULT = "") as reviewerless from "./v44_cases"
+  import v44_cases(CASE = named("evidence-lifecycle"), FAULT = "") as pendingChecks from "./v44_cases"
+
+  run missingReviewerPlanAdmittedTest = reviewerless::init
+    .expect(refusals(earlyPlan, "approved") == Set() and
+      not(stepIds(earlyPlan).exists(s => earlyPlan.steps.get(s).role == Review)) and
+      reviewerless::declarationRefusals(earlyPlan, noComposition) == Set() and reviewerless::admits(named("early")))
+    .then(reviewerless::start(0)).then(reviewerless::group(0, 0, true))
+    .expect(reviewerless::state.writes.get(0) == 1 and reviewerless::safe)
+
+  run productionPendingChecksNoticeTest = pendingChecks::mergedIndependent.then(pendingChecks::productionResult(0, "none"))
+    .expect(pendingChecks::state.graph.productionEnded == Set(0) and
+      pendingChecks::state.graph.checks == Set((0, 0)) and pendingChecks::state.graph.checkPasses == Set() and
+      pendingChecks::state.notices.contains((0, "checks-pending")) and pendingChecks::safe)
+    .then(pendingChecks::mergedIndependent).then(pendingChecks::production(0))
+    .expect(pendingChecks::state.graph.productionPasses == Set(0) and
+      pendingChecks::state.graph.checks == Set((0, 0)) and pendingChecks::state.graph.checkPasses == Set() and
+      pendingChecks::state.notices.contains((0, "checks-pending")) and pendingChecks::safe)
 
   // R22: a person's request for new work on the closed, merged issue starts one next change of that issue, not a new
   // run of the whole tree.

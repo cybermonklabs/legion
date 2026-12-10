@@ -18,6 +18,8 @@ The fast check is five jobs under the one `ci.yaml` job: `model-plan-workflow` w
 The approved-source procedure typechecks every main module, runs the model tests, checks all 33 properties, reaches all 43 witnesses, and tests and typechecks the generators.
 Every hold must include `noLostWork`, `externalInterruption` and the independent `defectNotice`; an old 32-property result proves no 33-property conjunction.
 `model-plan-workflow-tests` runs `workflow_test.qnt`, `workflow_rules_test.qnt` and `faults_test.qnt`, and `model-plan-workflow-composition-tests` runs `v44_test.qnt`, `v44_continuation_test.qnt` and `faults_v44_test.qnt`, one test module to a leg, including the disposition, composition, interruption and noticed-owner repair cases.
+The catalog has 135 rules, seven refusal faults and four action faults, 146 planted faults in all: 130 name a breaking property and 16 explain why none breaks.
+Three faults with missing properties have fixed-action behavior controls for pending-check notices, post-close retro recipients and refusal completeness.
 `workflow_test.qnt` and `workflow_rules_test.qnt` hold, in their order, the tests of the one module whose `quint test` call took 261 s in run 48364514902.
 `v44_test.qnt` and `v44_continuation_test.qnt` hold, in their order, the tests of the one module whose `quint test` call took 264 s in run 48396934736.
 The eleven witness legs run three or four witnesses each, grouped so that each leg's checker steps, each at its slowest measured time, sum to at most 240 s.

@@ -197,18 +197,33 @@ test("each test of faults_test.qnt runs a fault that breaks a property, and chec
   }
 });
 
-test("each v44 fault test drops one runtime rule and checks its declared property", async () => {
+test("each v44 fault test drops one rule and checks its property or its cataloged unmonitored behavior", async () => {
   const { tests, aliases } = await faultTests("faults_v44_test.qnt");
   for (const alias of aliases) {
     expect(tests.filter((t) => t.alias === alias)).toHaveLength(1);
   }
   for (const { run, fault, breaks } of tests) {
-    const property = breaking.get(fault)?.breaks;
-    expect({ run, fault, checks: property !== undefined && breaks.includes(property) }).toEqual({
-      run,
-      fault,
-      checks: true,
-    });
+    const entry = FAULTS.find((f) => f.name === fault);
+    if (entry?.breaks !== undefined) {
+      expect({ run, fault, checks: breaks.includes(entry.breaks) }).toEqual({
+        run,
+        fault,
+        checks: true,
+      });
+    } else {
+      expect(entry?.why).toBeDefined();
+      expect(entry?.behaviorTest).toBe(run);
+      expect(breaks).toEqual([]);
+    }
+  }
+});
+
+test("each cataloged unmonitored behavior has its named fixed-action fault test", async () => {
+  const { tests } = await faultTests("faults_v44_test.qnt");
+  for (const { name, why, behaviorTest } of FAULTS) {
+    if (behaviorTest === undefined) continue;
+    expect(why).toBeDefined();
+    expect(tests.filter((t) => t.fault === name).map((t) => t.run)).toEqual([behaviorTest]);
   }
 });
 

@@ -282,7 +282,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-composition-test-faults
   job: model-plan-workflow / model-plan-workflow-composition-tests
-claim: Every test of the version 44 faults test module passes, so each planted fault of a rule of root spec version 44 breaks its named property by fixed actions from its fixture.
+claim: Every test of the version 44 faults test module passes, so each property-breaking fault tested there breaks its named property by fixed actions, and each of the three faults whose property is missing takes away its notice or adds its refusal by fixed actions.
 procedure_text:
   - Install the pinned Quint as the install action for model tools does.
   - From the model's directory, run the shared Quint script with the kind test on the version 44 faults test module.

@@ -9,6 +9,12 @@ module faults_v44_test {
   import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = [], DROP = "return-waits-fix",
     FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 0, MERGE_REFUSALS = 0,
     STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as rwf from "./workflow"
+  import workflow(PLANS = [earlyPlan], TEXTS = Set("approved"), SETUPS = [], DROP = "refusal-complete",
+    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as missingReviewer from "./workflow"
+  import v44_cases(CASE = named("evidence-lifecycle"), FAULT = "close-production") as unpassedLook from "./v44_cases"
+  import v44_cases(CASE = named("evidence-lifecycle"), FAULT = "production-pending-notice") as pendingNotice from "./v44_cases"
+  import v44_cases(CASE = named("defect-returned"), FAULT = "retro-findings-notice") as retroNotice from "./v44_cases"
 
   pure val noDisposition = named("version-slot").with("proposals",
     [proposal(0, versionSlotAdded), proposal(0, versionSlotBase).with("dispositions", Map())])
@@ -325,5 +331,34 @@ module faults_v44_test {
     .then(rwf::ciReport(1, "fail")).then(rwf::startFix(1)).then(rwf::reportFailure(0, Set(1), -1))
     .then(rwf::settle(0)).expect(rwf::state.fix.get(1) == rwf::noFix and rwf::state.pos.get(1) == 2 and
       rwf::state.sst.get(3) == rwf::Ready and rwf::viol == Set("returnAccounting") and not(rwf::returnAccounting))
+
+  run unpassedProductionLookCloseFaultTest = unpassedLook::mergedIndependent.then(unpassedLook::check(0, 0))
+    .expect(unpassedLook::state.graph.production == Set(0) and unpassedLook::state.graph.productionPasses == Set())
+    .then(unpassedLook::close)
+    .expect(unpassedLook::closed(0) and not(unpassedLook::closeOnlyWhenDone) and
+      unpassedLook::viol == Set("closeOnlyWhenDone"))
+
+  // The same pending agreed check remains after both ways a look can end without a failed observation.
+  run productionPendingNoticeFaultTest = pendingNotice::mergedIndependent.then(pendingNotice::productionResult(0, "none"))
+    .expect(pendingNotice::state.graph.productionEnded == Set(0) and
+      pendingNotice::state.graph.checks == Set((0, 0)) and pendingNotice::state.graph.checkPasses == Set() and
+      not(pendingNotice::state.notices.contains((0, "checks-pending"))) and pendingNotice::safe)
+    .then(pendingNotice::mergedIndependent).then(pendingNotice::production(0))
+    .expect(pendingNotice::state.graph.productionPasses == Set(0) and
+      pendingNotice::state.graph.checks == Set((0, 0)) and pendingNotice::state.graph.checkPasses == Set() and
+      not(pendingNotice::state.notices.contains((0, "checks-pending"))) and pendingNotice::safe)
+
+  run retroFindingsNoticeFaultTest = retroNotice::mergedIndependent.then(retroNotice::close)
+    .then(retroNotice::endRetro(0, true))
+    .expect(retroNotice::closed(0) and not(retroNotice::state.notices.contains((-1, "retro-findings"))) and
+      retroNotice::waitingDefects == Set() and retroNotice::state.retroRunning == Set() and retroNotice::safe)
+
+  run missingReviewerRefusalFaultTest = all {
+    assert(refusals(earlyPlan, "approved") == Set() and
+      not(stepIds(earlyPlan).exists(s => earlyPlan.steps.get(s).role == Review)) and
+      missingReviewer::admissionStepRefusals(earlyPlan) == Set("missing-reviewer") and
+      not(missingReviewer::accepts(earlyPlan, "approved")) and missingReviewer::setups == Set()),
+    missingReviewer::init.fail()
+  }
 
 }

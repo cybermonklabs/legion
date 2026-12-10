@@ -643,6 +643,8 @@ Flags behind `WITNESS_FLAGS` still do not control guards or property verdicts.
 
 `gen/faults.ts` is executable TypeScript, not a list inferred from comments.
 Each entry states its exact DROP name, root citation, rule, primary fixture and either a breaking property or `why`.
+The current catalog has 135 rules, seven refusal faults and four action faults: 146 planted faults.
+Of these, 130 name a breaking property and 16 give a `why`; three of the latter have fixed-action behavior tests.
 `gen/faults.test.ts` reads workflow declarations and the fixed-action test imports/assertions.
 It compares rule/refusal/action names, fixtures, property names and actual test coverage.
 No new program checks the prose clause map.
@@ -800,6 +802,10 @@ Only the targeted cases under Results have recorded outcomes for this source.
 | `defect-exemption-cached` (R2) | a resume cannot clear or widen the route-derived classification | `externalInterruption` | Fixture sixteen; `cachedExemptionClearedByResumeFaultTest`; the positive resume-classification assertion must fail. |
 | `defect-notice` (R2, R22) | record each role-reported defect's own notice to the issue's owner in that move | `defectNotice` | Fixture fourteen; `ownDefectNoticeCannotUseInterruptionNoticeFaultTest`, with interruption notices kept. |
 | `close-defect-exemption` (R22) | the real close receives no Completion exemption | `closeOnlyWhenDone` | Fixture fourteen; `realCloseReceivesCompletionExemptionFaultTest`. |
+| `close-production` (R13, R22) | automatic close waits for every actual-merge production look of the issue and its included children to pass | `closeOnlyWhenDone` | `evidence-lifecycle`<br>`faults_v44_test.qnt::unpassedProductionLookCloseFaultTest` |
+| `production-pending-notice` (R22) | when a production look ends, each target's owner is told that agreed checks still lack passes | No independent property checks the pending-check notice or its exact check-name payload. | `evidence-lifecycle`<br>`faults_v44_test.qnt::productionPendingNoticeFaultTest` |
+| `retro-findings-notice` (R23) | findings from a retro that ends after close go to the project's controller without reopening the issue | No independent property checks this controller recipient. | `defect-returned`<br>`faults_v44_test.qnt::retroFindingsNoticeFaultTest` |
+| `refusal-complete` (R14) | admission adds no refusal for an unlisted missing step; the fault adds missing-reviewer | No independent refusal-completeness property proves admission of every plan with no R14 reason. | `early`<br>`faults_v44_test.qnt::missingReviewerRefusalFaultTest` |
 
 
 ### Faults that break no property
@@ -812,6 +818,9 @@ The `c-properties` combined control removes both own-pass and substitution in th
 It is not evidence that one ordinary DROP breaks `noOwnPass`.
 The failed-replay and return/fix controls now expose returnAccounting violations.
 Merger-start-time and replay-ended-notice controls remain distinct from property-breaking tests.
+The `production-pending-notice`, `retro-findings-notice` and `refusal-complete` faults have fixed-action behavior tests, not property-breaking tests.
+Their approved controls are `productionPendingChecksNoticeTest`, `retroFindingsAfterCloseTellControllerTest` and `missingReviewerPlanAdmittedTest` in `v44_continuation_test.qnt`.
+These controls show notice presence versus absence, and admission versus an unlisted refusal; they add no independent monitor.
 No unsearched fault gains an exhaustive conclusion from a simulator `ok` result.
 
 ## Reductions
@@ -1145,7 +1154,7 @@ Finding codes refer to the source limitations below. They are not permitted gaps
 | `R13.L111.S23` — After a merge, Legion opens the production check of the project as today, where the project has one. | doMerge / mergeIssue / graph.production | verificationLifecycle | production-look | `actualMergeOpensProductionLookTest` checks creation. Actual production launch uses [v-production]. |
 | `R13.L111.S24.C1` — That check is no step of a plan either | doMerge / productionEvidence | verificationLifecycle | production-look | The look has no StepDef or task slot. |
 | `R13.L111.S24.C2` — no task waits for it | productionEvidence / canStartTask / finishChecks | verificationLifecycle | production-look | Ordinary task scheduling does not read productionPasses. |
-| `R13.L111.S25` — The issue waits for it (R22). | canClose / productionEvidence | closeOnlyWhenDone | — | Automatic close requires every created look to pass. No fault separately removes that conjunct. |
+| `R13.L111.S25` — The issue waits for it (R22). | closeEligible / canClose / productionEvidence | closeOnlyWhenDone | close-production | Automatic close requires every created look to pass. `unpassedProductionLookCloseFaultTest` closes with an unpassed look and breaks the existing monitor. |
 
 ### R14
 
@@ -1171,7 +1180,7 @@ Finding codes refer to the source limitations below. They are not permitted gaps
 | `R14.L115.S16.C1` — It does not refuse two steps with one key that run together | freeForStep / acquire | oneStepPerAgent | v-serialize-joined | Stated |
 | `R14.L115.S16.C2` — their one agent does them one after the other (R6) | freeForStep / acquire | oneStepPerAgent | v-serialize-joined | Stated |
 | `R14.L115.S17` — The third group of an experiment (R19) is outside the refusals that R24 brings. | admits / certificateRun / Composition.experiment | attestedDone | declaration-admission | Owner-only exception is explicit. |
-| `R14.L115.S18` — Legion refuses no plan for any other step that the plan lacks. | refusalsAt / declarationRefusals | No independent monitor | — | Behavior only: only listed refusal predicates exist. The model does not prove every possible missing-step plan accepted. |
+| `R14.L115.S18` — Legion refuses no plan for any other step that the plan lacks. | admits / admissionStepRefusals / refusalsAt / declarationRefusals | No independent monitor | refusal-complete | The fault adds missing-reviewer to admission and refuses earlyPlan despite no R14 reason. `missingReviewerPlanAdmittedTest` runs its first step without the fault. No refusal-completeness property proves every such plan accepted. |
 
 ### R15
 
@@ -1313,7 +1322,7 @@ Finding codes refer to the source limitations below. They are not permitted gaps
 | `R22.L151.S19.C2` — the merged work does not return | preserve-done / doReportFailure | doneStays | preserve-done, v-late-defect | Stated |
 | `R22.L151.S20` — It starts when no task of the issue runs. | canNextChange(i) / ownTasks / waitingIn / nextChangeOk | verificationLifecycle | next-change-done, issue-continuation | The issue's work and mergers gate its continuation. Unrelated parent work does not. |
 | `R22.L151.S21` — Legion closes no issue over a failed check. | checkEvidence / graph.checkPasses / canClose(i) | closeOnlyWhenDone, verificationLifecycle | evidence-invalidates, close-agreed | A failed/pending agreed check loses its pass. A failed production look also holds automatic close. |
-| `R22.L151.S22` — It tells the owner of the issue which checks have no pass when the production check ends. | productionEvidence / graph.checks / checkPasses / notices | No exact payload monitor | — | The action records checks-pending when checks lack passes. Exact check names and message delivery use [v-done]. |
+| `R22.L151.S22` — It tells the owner of the issue which checks have no pass when the production check ends. | productionEvidence / graph.checks / checkPasses / notices | No exact payload monitor | production-pending-notice | Fixed-action fault and approved controls end a look with pass and with none while a check lacks a pass; only the approved run records checks-pending. No independent notice monitor exists. Exact check names and message delivery use [v-done]. |
 | `R22.L151.S23` — A check that is wrong changes only by a new version of the verification document, which a person approves. | External mechanism | — | — | External: approved Verification document update. [v-done] |
 | `R22.L151.S24.C1` — After the issue closed, a failed check reopens nothing | afterClose(i) / checkEvidence / issueClosed | verificationLifecycle | post-close-notifies | `failedResultAfterCloseTellsControllerTest` retains root closure. `closedChildFailureNotifiesWithoutReopenTest` checks child closure separately. |
 | `R22.L151.S24.C2` — Legion tells the project's controller | checkEvidence / afterClose / notices | verificationLifecycle | post-close-notifies | Authoritative check failure after close adds the controller notice without reopening. |
@@ -1340,7 +1349,7 @@ Finding codes refer to the source limitations below. They are not permitted gaps
 | `R23.L155.S12.C1` — The check of the goal is the owner's | External mechanism | — | — | External: acceptance and retro read of goal/requirements. [v-forward-judge] |
 | `R23.L155.S12.C2` — its acceptance reads the goal and each requirement before the last step passes, as dispatch://INFRA-6533/spec says in "The retro's other duties" | External mechanism | — | — | External: acceptance and retro read of goal/requirements. [v-forward-judge] |
 | `R23.L155.S13` — Where the task has no acceptance step, the retro reports an unmet requirement as a defect, which starts the next change of the issue (R22). | endRetro / addDefects / nextChange | verificationLifecycle | next-change-work | The outcome is modeled. Reading the requirement and deciding it is unmet use [v-forward-judge]. |
-| `R23.L155.S14` — A retro that ends after its issue closed sends its findings as R11 of dispatch://INFRA-5581/spec says. | endRetro / POST_CLOSE / notices | No dedicated recipient monitor | — | `retroFindingsAfterCloseTellControllerTest` asserts controller notice without reopening. A retro end with no finding after the close changes only retroRunning, which neither close reads, so the model takes it before the close. Actual delivery uses [v-forward-judge]. |
+| `R23.L155.S14` — A retro that ends after its issue closed sends its findings as R11 of dispatch://INFRA-5581/spec says. | endRetro / POST_CLOSE / notices | No dedicated recipient monitor | retro-findings-notice | `retroFindingsAfterCloseTellControllerTest` asserts controller notice without reopening; `retroFindingsNoticeFaultTest` drops it with no property break. A retro end with no finding after the close changes only retroRunning, which neither close reads, so the model takes it before the close. Actual delivery uses [v-forward-judge]. |
 | `R23.L155.S15` — A new version of the design that a person approved moves the work as today. | External mechanism | — | — | External: design-gate API and approved new design. v35 v-change does not exercise that design-gate path. [v-change] |
 
 ### R24
@@ -2240,8 +2249,9 @@ The catalog/module migration moved both runs to `faults_v44_test.qnt` without ch
 Both passed in the measured local 69-case fault run. This is not a final PR-head result.
 `returnAccounting` also audits deferred causal review reports independently of the outcome helpers.
 `verificationLifecycle` audits actual merge subjects, look creation/reopening, requests and per-issue closure.
-No fault separately removes the production-pass conjunct of `canClose`.
-No dedicated fault covers every response reason string, reminder, withdrawal or no-merge continuation outcome.
+The `close-production` fault removes only the production-pass conjunct of `canClose` and breaks `closeOnlyWhenDone`.
+Pending-check notices, post-close retro recipients and refusal completeness have behavior controls but no independent properties.
+Response reason strings, reminders, withdrawal and no-merge continuation outcomes still lack dedicated faults for every case.
 Fixed-action assertions are not substitutes for independent monitors or exhaustive reachability.
 
 ### External proof

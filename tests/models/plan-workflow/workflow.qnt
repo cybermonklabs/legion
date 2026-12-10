@@ -69,6 +69,10 @@ module workflow {
     "close-done",        // R22
     "close-ci",          // R22
     "close-no-defect",   // R22
+    "close-production", // R13, R22: every actual-merge production look must pass before automatic close.
+    "production-pending-notice", // R22: a look that ends tells the owner which checks lack passes.
+    "retro-findings-notice", // R23: findings after close go to the project's controller.
+    "refusal-complete", // R14: no refusal for another missing step, including a missing reviewer.
     "v-confirm-stale",   // R7, R13, R24; F-A: fixes.go confirmations
     "v-cleanup-readonly",// R24, R26; F-A: fixes.go confirmations
     "v-substitute",      // R6, R24, R26: variants.go mustReplace
@@ -743,11 +747,14 @@ module workflow {
     "refuse-steps-and-owner" -> "steps-and-owner", "refuse-unattested" -> "unattested",
     "refuse-attester-keyed" -> "attester-keyed", "refuse-merge-wait" -> "merge-wait",
     "refuse-wait-cycle" -> "wait-cycle")
+  // R14's fault adds an unlisted missing-reviewer refusal only at admission, leaving plan_form's values unchanged.
+  pure def admissionStepRefusals(p: Plan): Set[str] = addIf(DROP == "refusal-complete" and
+    not(stepIds(p).exists(s => p.steps.get(s).role == Review)), "missing-reviewer")
   pure def admits(r: Setup): bool = {
     val allowed = if (refusalFaults.keys().contains(DROP)) Set(refusalFaults.get(DROP)) else Set()
     val initial = initialTasks(r.plan).exclude(allNextWork(r.plan, r.composition))
     planRefusals(r.plan, r.composition, r.text, initial).exclude(if (r.composition.experiment == 2)
-      Set("unattested", "attester-keyed") else Set()).subseteq(allowed) and
+      Set("unattested", "attester-keyed") else Set()).union(admissionStepRefusals(r.plan)).subseteq(allowed) and
       (DROP == "declaration-admission" or declarationRefusals(r.plan, r.composition) == Set()) and
       compositionRefusals(r.plan, r.composition, initial, DROP, r.composition.legacy) == Set() and
       allNext(r.composition).subseteq(taskIds(r.plan)) and allNext(r.composition).forall(t => r.plan.tasks.get(t).parent == -1) and
@@ -2335,7 +2342,8 @@ module workflow {
       val ended = w.with("retroRunning", w.retroRunning.exclude(Set(t)))
         .with("left", if (finding) w.left.with("defects", w.left.defects - 1) else w.left)
       val updated = if (not(finding)) ended
-        else if (issueClosed(w, mergeIssue(w, t))) ended.with("notices", ended.notices.union(Set((-1, "retro-findings"))))
+        else if (issueClosed(w, mergeIssue(w, t))) ended.with("notices", ended.notices.union(
+          if (rule(w, "retro-findings-notice", false)) Set() else Set((-1, "retro-findings"))))
         else addDefects(ended, "role", Set(t)).with("notices",
           ended.notices.union(if (rule(w, "defect-notice", false)) Set() else Set((t, "told"))))
       applyStep(updated, "endRetro", arg(t).with("push", finding))
@@ -2608,7 +2616,7 @@ module workflow {
       val targets = lookIssues(w, t)
       val openTargets = targets.filter(i => not(issueClosed(w, i)))
       val closedTargets = targets.filter(i => issueClosed(w, i))
-      val pending = targets.filter(i =>
+      val pending = if (rule(w, "production-pending-notice", false)) Set() else targets.filter(i =>
         not(g.checks.filter(k => ancestry(g, k._1).contains(i)).subseteq(g.checkPasses)))
         .map(i => (i, "checks-pending"))
       val updated = if (res == "pass")
@@ -3011,7 +3019,7 @@ module workflow {
       rule(w, "close-included", w.graph.checks.filter(k => k._1 != i and includedIssues.contains(k._1))
         .subseteq(w.graph.checkPasses) and includedIssues.filter(j => j != 0 and w.graph.issues.get(j).view == -1 and
           not(w.graph.parked.contains(j))).forall(j => childReadyExcept(w, j, exempt))) and
-      includedIssues.forall(j => looksFor(w, j).subseteq(w.graph.productionPasses))
+      rule(w, "close-production", includedIssues.forall(j => looksFor(w, j).subseteq(w.graph.productionPasses)))
   }
   pure def canClose(w: WorkflowState, i: int): bool = closeEligible(w, i,
     if (rule(w, "close-defect-exemption", false)) interruptions(w).map(x => x.unit) else Set())

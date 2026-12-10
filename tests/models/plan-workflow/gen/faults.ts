@@ -7,9 +7,9 @@
  *
  * gen/faults.test.ts holds the catalog to the model: it fails when FAULTS and workflow.qnt name
  * different faults, when a fault names neither a property that workflow.qnt declares nor a reason,
- * when a fault's fixture is no fixture of examples.qnt, and when the fixed-action tests of
- * faults_deep_test.qnt and faults_test.qnt test a fault that breaks no property, check another
- * property than the catalog's, or leave a fault that breaks a property untested.
+ * when a fault's fixture is no fixture of examples.qnt, and when a fixed-action test checks another
+ * property than the catalog's or leaves a property-breaking fault untested. faults_v44_test.qnt
+ * also tests cataloged unmonitored behavior, with a `why` rather than a claimed property break.
  */
 import { join } from "node:path";
 
@@ -26,6 +26,8 @@ interface Fault {
   breaks?: string;
   /** Why no property breaks, for a fault without `breaks`. */
   why?: string;
+  /** A fixed-action test in faults_v44_test.qnt of behavior that has no independent property. */
+  behaviorTest?: string;
   /**
    * The primary fixture (examples.qnt `FIXTURES`, by name) of the fault's tests: its test in
    * faults_deep_test.qnt starts there (`FIXTURE`). Tests in faults_test.qnt also cover regression plans,
@@ -528,6 +530,37 @@ export const FAULTS: Fault[] = [
     rule: "included child verification and required unbound child work hold automatic close",
     breaks: "closeOnlyWhenDone",
     fixture: "composition-readiness",
+  },
+  {
+    name: "close-production",
+    cites: "R13, R22",
+    rule: "automatic close waits for every actual-merge production look of the issue and its included children to pass",
+    breaks: "closeOnlyWhenDone",
+    fixture: "evidence-lifecycle",
+  },
+  {
+    name: "production-pending-notice",
+    cites: "R22",
+    rule: "when a production look ends, each target's owner is told that agreed checks still lack passes",
+    why: "no independent property checks the pending-check notice or its exact check-name payload when a production look ends",
+    behaviorTest: "productionPendingNoticeFaultTest",
+    fixture: "evidence-lifecycle",
+  },
+  {
+    name: "retro-findings-notice",
+    cites: "R23",
+    rule: "a retro that ends with findings after its issue closed tells the project's controller without reopening the issue",
+    why: "no independent property checks the controller recipient of findings from a retro that ends after close",
+    behaviorTest: "retroFindingsNoticeFaultTest",
+    fixture: "defect-returned",
+  },
+  {
+    name: "refusal-complete",
+    cites: "R14",
+    rule: "admission adds no refusal for an unlisted missing step; the fault refuses a plan with no reviewer",
+    why: "no independent refusal-completeness property proves that every plan with no R14 reason is admitted",
+    behaviorTest: "missingReviewerRefusalFaultTest",
+    fixture: "early",
   },
   {
     name: "composition-cycle",
