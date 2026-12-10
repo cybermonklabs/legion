@@ -1,3 +1,5 @@
+import { goTrimSpace } from "@legion/contracts/go-blank";
+
 import type { DecisionEntry, DisplayTree } from "../../api/types";
 import { readTextReferences } from "../refs/text-references";
 import { ownWords } from "./decision-words";
@@ -74,8 +76,10 @@ function isPlainTitleBlock(node: DisplayTree): boolean {
 }
 
 /** Characters or block openers that draw more than plain text in markdown: a list, quote,
- *  thematic break, link, image, code span, emphasis, strikethrough, HTML, or escape. */
-const PLAIN_TITLE_MARKDOWN = /^(?![-*+>]\s|\d+[.)]\s|-{3,}$)[^\n`*_~[\]<>\\]+$/;
+ *  thematic break, link, image, code span, emphasis, strikethrough, HTML, or escape. A list
+ *  marker opens a list only before a space or a tab, as Markdown reads one, never before U+00A0,
+ *  U+FEFF or another character JavaScript's `\s` also holds. */
+const PLAIN_TITLE_MARKDOWN = /^(?![-*+>][ \t]|\d+[.)][ \t]|-{3,}$)[^\n`*_~[\]<>\\]+$/;
 /** A bare address that GFM turns into a link when the browser parses markdown. */
 const AUTOLINK_ADDRESS = /https?:\/\/|mailto:|www\./i;
 
@@ -93,6 +97,13 @@ function holdsNoReference(text: string): boolean {
   return readTextReferences(text).references.length === 0;
 }
 
+/** A blank line between two blocks of a decision's markdown, as the server's Markdown parser
+ *  reads one: a line of nothing but spaces and tabs, with the carriage return of a CR LF ending.
+ *  JavaScript's `\s` is not that set: it also holds U+FEFF, U+00A0 and the other Unicode spaces,
+ *  and a line of only those is a line of the paragraph around it, so splitting there would cut
+ *  one paragraph the server reads into two blocks. */
+const BLANK_LINE = /\n[ \t\r]*\n/;
+
 /** The top-level blocks of a decision's text that a view draws below the card's heading (R21):
  *  the Decisions tab, the margin and the Dashboard each draw these, so a decision's name is drawn
  *  once, in the card's own heading. A heading is left out: the decision's own, which the card
@@ -102,11 +113,15 @@ function holdsNoReference(text: string): boolean {
  *  blocks (`text` as nodes), that is the naming block (`nameBlock`) where `isPlainTitleBlock`
  *  holds, as a converted section's plain first paragraph is. Where the answer carried no reading -
  *  a pod of the build before this one serves none during a rolling deploy - `text` is the
- *  markdown: it is split at its blank lines, a block that opens with `#` is a heading, and the
- *  first block names the decision where it equals `name` and holds plain text alone
- *  (`isPlainTitleMarkdown`), since the name there is the first line of the markdown
+ *  markdown: it is split at its blank lines (`BLANK_LINE`), a block that opens with `#` is a
+ *  heading, and the first block names the decision where it equals `name` and holds plain text
+ *  alone (`isPlainTitleMarkdown`), since the name there is the first line of the markdown
  *  (`decisionName`). A multi-line paragraph, a directive fence, or a block with a link, mark,
- *  image or reference stays in the body. */
+ *  image or reference stays in the body. Each block is trimmed as Go's `strings.TrimSpace` trims
+ *  it (`goTrimSpace`), not by `trim`, which also cuts every leading U+FEFF: a leading U+FEFF
+ *  stays for the block's reference read to judge as the server judges it, which reads the first
+ *  block of a whole text past one byte order mark and finds no key right after a U+FEFF that is
+ *  a character of the text. */
 export function blocksBelowHeading(text: string, name: string | undefined): string[];
 export function blocksBelowHeading(
   text: readonly DisplayTree[],
@@ -118,8 +133,8 @@ export function blocksBelowHeading(
 ): string[] | DisplayTree[] {
   if (typeof text === "string") {
     const blocks = text
-      .split(/\n\s*\n/)
-      .map((block) => block.trim())
+      .split(BLANK_LINE)
+      .map((block) => goTrimSpace(block))
       .filter((block) => block !== "");
     const named = name !== undefined && blocks[0] === name && isPlainTitleMarkdown(name);
     return blocks.filter((block, index) => !block.startsWith("#") && !(named && index === 0));
@@ -133,18 +148,22 @@ export function blocksBelowHeading(
  *  words of the first block of its own content that holds any (`nameBlock`), so a heading is
  *  named by its words and never by the `#` that marks it one. Read from the tree the server read
  *  the text into; for an answer that carried no reading, from the first line of its own markdown
- *  that holds anything but a directive's fence, its heading marker taken off. */
+ *  that holds anything but a directive's fence, its heading marker taken off with the spaces and
+ *  tabs after it, the only characters Markdown reads as the marker's: a U+FEFF or U+00A0 after
+ *  it stays a character of the name. The name is trimmed as Go trims it (`goTrimSpace`), as
+ *  `blocksBelowHeading` trims the block the first line must equal to name the decision: a
+ *  heading reads the name's references, and a leading U+FEFF stays for that read to judge. */
 export function decisionName(tree: DisplayTree | undefined, text: string): string {
   const content = ownTree(tree)?.content;
   if (tree !== undefined && Array.isArray(content)) {
     const block = nameBlock(content as DisplayTree[]);
-    return block === undefined ? "" : wordsOf(block).trim();
+    return block === undefined ? "" : goTrimSpace(wordsOf(block));
   }
   const line = ownWords(text)
     .split("\n")
-    .map((written) => written.trim())
+    .map((written) => goTrimSpace(written))
     .find((written) => written !== "" && !written.startsWith(":::"));
-  return line === undefined ? "" : line.replace(/^#+\s*/, "");
+  return line === undefined ? "" : line.replace(/^#+[ \t]*/, "");
 }
 
 /** The word that opens a paragraph a decision's words give as its doubt, which a view draws
@@ -169,15 +188,16 @@ export function isUnsureBlock(node: DisplayTree): boolean {
 }
 
 /** Whether a decision's own words hold their `Unsure:` paragraph: a top-level block of their
- *  reading that is one, or, for an answer that carried no reading, a block of their markdown
- *  that starts with the word. */
+ *  reading that is one, or, for an answer that carried no reading, a block of their markdown,
+ *  split at its blank lines as `blocksBelowHeading` splits it (`BLANK_LINE`), that starts with
+ *  the word. */
 export function holdsUnsureParagraph(tree: DisplayTree | undefined, text: string): boolean {
   const content = ownTree(tree)?.content;
   if (tree !== undefined && Array.isArray(content)) {
     return (content as DisplayTree[]).some(isUnsureBlock);
   }
   return ownWords(text)
-    .split(/\n\s*\n/)
+    .split(BLANK_LINE)
     .some((block) => block.trim().startsWith(UNSURE_PREFIX));
 }
 

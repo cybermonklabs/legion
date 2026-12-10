@@ -31,7 +31,8 @@ import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
  *  it is drawn again (`textBelowHeading`, as the Dashboard's renderer reads it). The passage is a
  *  record of the document the decision is written in (`source`), read with the text's own extent
  *  (`DecisionText.wholeText`): below a reading its references are read from the decision's whole
- *  markdown, and with none from its blocks, which `blocksBelowHeading` trims of a leading U+FEFF.
+ *  markdown, and with none from its blocks, which `blocksBelowHeading` trims as Go trims them,
+ *  keeping a leading U+FEFF for the reference read to judge.
  *  The card hands its renderer a new text object on each of its renders - a placement the margin
  *  moved, a hover, the card selected - so the body is made again only when the words, their
  *  reading or the name change: a body made from a reading holds a new copy of it (`tree`), which

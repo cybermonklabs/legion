@@ -438,6 +438,93 @@ test("a passage of an ask's answer that opens with a byte order mark links the k
   }
 });
 
+/** Draws the margin's card of `shown` with CORE-1 known to the cache, so a bare `CORE-1` a text
+ *  cites links, and answers the references the card links once the block that opens with
+ *  `CORE-1 ships Friday.` has linked its key: the card's text is read in one body, so by then it
+ *  has linked all it cites. The row names what a text links, never what a title says, so the
+ *  summary's own read stays out and reaches no network when the cached answer goes stale. */
+async function linksOnceFridayLinks(shown: DecisionMarginItem): Promise<string[]> {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Cut the release",
+  });
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const view = renderPlain(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <DecisionCard
+          isClosed={false}
+          issueKey="CORE-1"
+          item={shown}
+          onSelect={() => {}}
+          selected={false}
+          statementExcerpt={NO_EXCERPT}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const card = screen.getByRole("article");
+    await waitFor(() =>
+      expect(
+        within(card)
+          .getByText(/ships Friday/)
+          .querySelector("[data-dispatch-ref]")
+          ?.getAttribute("data-dispatch-ref")
+      ).toBe("dispatch://CORE-1")
+    );
+    return [...card.querySelectorAll("[data-dispatch-ref]")].map(
+      (reference) => reference.getAttribute("data-dispatch-ref") ?? ""
+    );
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+}
+
+// An agent's decision is its block's own content, cut from inside its document, where a U+FEFF it
+// starts with is its first character and the key against it cites nothing (`blockTextIsAPiece`).
+// With no reading the card's text is the decision's blocks, trimmed as Go trims them, so the mark
+// stays and the key after it links nothing there either, as the Decisions tab links it. The block
+// after it starts with the key, which it cites, so the passage links that one key.
+test("a passage of an agent's decision with no reading whose content opens with a U+FEFF links no key against it", async () => {
+  const { decision, ...rest } = item({ text: "\ufeffCORE-1 confirmed\n\nCORE-1 ships Friday." });
+  expect(
+    await linksOnceFridayLinks({ ...rest, decision: { ...decision, text_tree: undefined } })
+  ).toEqual(["dispatch://CORE-1"]);
+});
+
+// An ask's answer is a whole stored text, which the server reads past the one byte order mark it
+// starts with: a second mark is a character of the text, and the key against it cites nothing.
+// With no reading the card's text is the answer's blocks, trimmed as Go trims them, which keeps
+// both marks, so the answer read as a whole text links no key after them, as the Decisions tab
+// links it. The block after it starts with the key, which it cites, so the passage links that one.
+test("a passage of an ask's answer with no reading that opens with two byte order marks links no key after them", async () => {
+  const askId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  expect(
+    await linksOnceFridayLinks(
+      item({
+        answer: "\ufeff\ufeffCORE-1 confirmed\n\nCORE-1 ships Friday.",
+        answer_state: "answered",
+        answered_at: "2026-10-02T00:00:00Z",
+        answered_by: "bob",
+        kind: "person",
+        node: { id: askId, kind: "ask" },
+        question: "Name them notices",
+        ref: `dispatch://CORE-1/ask/${askId}`,
+        selected: [],
+        text: "Name them notices",
+      })
+    )
+  ).toEqual(["dispatch://CORE-1"]);
+});
+
 // The name is a record of that document too, so the card's name reads a `#id` in it as the
 // question it names in that document. Handed no record, the name keeps `#q2`.
 test("a #id in the heading names the question of the decision's document in the card's name", async () => {
