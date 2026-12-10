@@ -2480,6 +2480,16 @@ for (const [before, after, caret, items] of [
       ["Two", null, 1, null],
     ],
   ],
+  [
+    "- One\n\n      - \n- Two",
+    "- One\n\n- \n      - \n- Two",
+    9,
+    [
+      ["One", null, 1, null],
+      ["", null, 1, null],
+      ["Two", null, 1, null],
+    ],
+  ],
 ] as const) {
   test(`the newline key puts the new item's marker line after the blank lines its item goes on after: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before, before.indexOf("\n"))).toEqual({ caret, text: after });
