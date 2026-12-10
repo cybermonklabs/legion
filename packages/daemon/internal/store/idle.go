@@ -155,6 +155,10 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
 	or (i.key = i.tree and ` + pods.RetroWakeHoldsSQL("i.key", "now()") + `))`)
 
+// checkHoldsPod is the pod's open-check eligibility, not permission to wake every claim of a
+// closed issue. The workflow and outbox additionally hold each wake to the check's worker.
+const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)`
+
 // StandsForUnstartedClaim is whether issue still asks a claim no start has run against to stand,
 // read in tx with the issue's row and its root's locked for share. A start that has just stored a
 // claim of issue asks it in a transaction of its own: a leave or a linger reads the issue's claims
@@ -289,8 +293,8 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // UnownedPods is every issue of project whose pod no role can use, in key order: one that holds
 // at least one claim, holds no claim whose state is outside ('failed', 'retired', 'suspended')
 // — no live claim, that is — and whose own row and whose tree root's row both still stand in
-// the workflow, or whose pod a retro after a close holds (retroHoldsPod), which the pod gate
-// reads as the workflow's to run too. It is the candidate list of the second release rule
+// the workflow, or whose pod an open production check or a retro after a close holds.
+// The pod gate reads those pods as the workflow's to release too. This is the candidate list
 // (workflow.UnownedPodRelease), beside IdlePods, which answers the other half: the pods a live
 // claim still holds. Such a pod holds its reservation (2 CPU and 8 GiB at the defaults) with no
 // role that can take a turn in it, which is what the rule releases.
@@ -308,9 +312,8 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // (record.OutOfWorkflowStatuses), which the store does not restate: the gate every other path
 // reads is a Go predicate (pods.InWorkflowNotLingering) and a select cannot call one, so the
 // rule arrives as a list and the filter is this statement's three conditions per row — the
-// status outside that list, the phase short of done, and no linger — or the gate's one exception,
-// a pod a retro after a close holds (retroHoldsPod): an issue whose key is an open retro's issue,
-// or a tree root whose tree takes the wake of a retro's finding.
+// status outside that list, the phase short of done, and no linger — or a pod still used by
+// an open production check or eligible retro.
 //
 // Those three conditions are what the filter is for, since the claim states alone would answer
 // every issue of the deployment whose roles ever stopped. Every candidate costs one read-only
@@ -320,8 +323,14 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // every fact. The reading behind the filter: on one deployment, 1,136 issues held claims while 5
 // stood in the workflow under a live tree.
 //
-// It adds no index of its own, and the answer is read once a minute. The statement is the union
-// of two parts, so that each keeps the index that serves it. The partial index issues_live
+// The production-check part is driven by open checks and reaches each issue by key.
+// It adds no index of its own, and the answer is read once a minute. It lists only an issue
+// whose open check the gate counts: one in verifying, or one out of the workflow by its phase or
+// its status (pods.InWorkflowNotLingering). An issue running again with an earlier run's check
+// still open is the live part's while its tree runs, and no candidate under a linger: the root's
+// close that began the linger suspended it, since a member that runs again is never spared
+// (workflow's beginLinger). The statement is the union
+// of three parts, so that each keeps the index that serves it. The partial index issues_live
 // (migrations/0062_live_issue_reads.up.sql) serves the issue rows of the live part: its
 // i.phase <> 'done' implies that index's predicate, which an `or` of the retro predicate in the
 // same filter would no longer imply. The retro part is driven by the rows of run_retros that hold
@@ -347,6 +356,11 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 			join issues root on root.key = i.tree
 			where rr.opened_at is not null and i.project = $1
 			and `+string(retroHoldsPod)+`
+			and `+unownedClaims+`
+			union
+			select i.key from production_checks pc join issues i on i.key = pc.issue
+			where pc.closed_at is null and i.project = $1
+			and (i.phase in ('verifying', 'done') or i.status = any($2))
 			and `+unownedClaims+`
 			order by key`, project, outOfWorkflow, claimProject)
 		if err != nil {
@@ -378,9 +392,13 @@ const unownedClaims = `exists (select 1 from claims c where c.issue = i.key and 
 // again, so a pod of it that still stands — one an operator's resume, task or retry, or the
 // controller's fresh session, built again after that close and whose roles have stopped since —
 // is a pod no other rule takes. Nearly every issue this answers has no pod at all, because its
-// close deleted it; the caller asks the runtime before it opens a transaction for one. A pod a
-// retro after the close holds (retroHoldsPod) is none of these: its retro's agent works in it, the
-// idle release takes it as an issue's in the workflow, and the retro's end stops it.
+// close deleted it; the caller asks the runtime before it opens a transaction for one. Two pods
+// are none of these. One is a pod a retro after the close holds (retroHoldsPod): its retro's agent
+// works in it, the idle release takes it as an issue's in the workflow, and the retro's end stops
+// it. The other is a pod of an issue whose production check is still open (checkHoldsPod): the
+// idle rules decide it (workflow.IdleRelease), and the close of the issue's last open check stops
+// it. That eligibility is the pod's alone: of the issue's claims, a wake reaches only the check's
+// own worker between looks (workflow.CheckWakeOf).
 func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
 	what := "list the pods of " + project + " whose issue left the workflow under a running tree"
 	var issues []string
@@ -393,6 +411,7 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 			and not exists (select 1 from claims c where c.issue = i.key and c.project = $3
 				and c.state not in ('failed', 'retired', 'suspended'))
 			and not `+string(retroHoldsPod)+`
+			and not (`+checkHoldsPod+`)
 			order by i.key`, project, outOfWorkflow, claimProject)
 		if err != nil {
 			return err
@@ -1188,7 +1207,7 @@ func (s *Store) idleRecordsOf() IdleRecords {
 // a root's next change raises the root's own generation and ends no member's pod.
 var idleIssueSQL = builtSQL(`select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
 		root.phase, root.status, root.tree_generation, root.linger_until,
-		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + pods.RunningColumn("i.key", "i.generation") + `
+		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
 
 // readIdleView is issue's pod as the idle rules read it (pods.IdleView), through tx; project is
@@ -1222,7 +1241,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	err := tx.QueryRow(ctx, string(idleIssueSQL), issue, project).Scan(
 		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration, &view.LingerUntil,
 		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
-		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &running)
+		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &view.CheckOpen, &running)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return view, nil
@@ -1298,18 +1317,15 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		}
 	}
 
-	// The rows of a close are read with the rows that wait for a role, in the one statement:
-	// a role stop of the issue (each supervise op a close, a linger's close or an idle release
-	// stops a role with), the issue's Sandbox suspension, the bound row of an open look of its
-	// production check, whose end is a close of its own, and a workspace check, which a left
-	// pod's close queues before any stop (the outbox kind keeps the name of the release's save,
-	// record.OutboxKindIssueBundle).
+	// Read the outstanding role and pod effects beside queued deliveries. Active look ownership
+	// comes from the check itself: a pending report ends it before the look-bound row runs.
+	// A left pod's workspace check remains the outbox kind of the earlier workspace save.
 	if err := tx.QueryRow(ctx, `select
 		exists (select 1 from outbox where issue = $1 and `+string(idleWaitingRow)+`),
 		exists (select 1 from outbox where issue = $1 and kind = 'supervise'
 			and payload->>'op' in ('suspend', 'issue_close', 'tree_close', 'release')),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_suspend'),
-		exists (select 1 from outbox where issue = $1 and kind = 'check_look'),
+		exists (select 1 from production_checks where issue = $1 and closed_at is null and look_open),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_bundle')`,
 		issue, idleWaitingKinds).Scan(&view.Waiting, &view.RoleStopQueued,
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {

@@ -1731,9 +1731,10 @@ type SuperviseRequest struct {
 	// open at that look with the look open) instead of on the generation and the lingering tree.
 	CheckLook int `json:"checkLook,omitempty"`
 	// CheckOpenedAt identifies the check the look belongs to (ProductionCheck.OpenedAt).
-	// Each merge's check counts its looks from one. The outbox only starts the look of the
-	// check this row identifies. A zero opening is from a release before the field and
-	// can identify only the newest check at generation zero.
+	// A wake or cancelled release's resume with CheckLook zero also names the open check whose
+	// inter-look wait it resumes, without a look task or report. That row is fenced on this check
+	// and its worker claim, not the issue's phase. Each merge's check counts its looks from one.
+	// A look with a zero opening is an older row and can identify only the newest generation-zero check.
 	CheckOpenedAt time.Time `json:"checkOpenedAt,omitzero"`
 	// LookID is the secret look id of the look a start of a look starts (CheckLook): the id the
 	// check recorded for that look (ProductionCheck.LookID), which the start's Task gives the
@@ -2191,11 +2192,13 @@ func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundl
 // generations and this row's ID fence a start or a re-admission that came after, as an
 // IssueSuspend's do.
 //
-// Unlike a close, the issue stays in the workflow: the claims keep their phase and their pending
-// task, and the next wake for one of the roles brings a new pod, whose workspace provisioning makes
-// again from what was pushed to the issue's branch. The check took the pod only because the
-// workspace held nothing that was not pushed. A new pod of a kept Sandbox mounts the volume the
-// last pod used.
+// Unlike a close, the release ends no claim: the claims keep their phase and their pending task,
+// and the next wake of a claim the pod serves brings a new pod, whose workspace provisioning makes
+// again from what was pushed to the issue's branch. For an issue in the workflow that is a wake of
+// any of its roles; for a pod an open production check or a retro after a close keeps, only the
+// check's worker between looks (workflow.CheckWakeOf) or a claim the retro uses
+// (workflow.RetroWakeOf). The check took the pod only because the workspace held nothing that was
+// not pushed. A new pod of a kept Sandbox mounts the volume the last pod used.
 //
 // PodUID, on the teardown of a release whose check reads the workspace first, through a live role
 // or the pod's launcher, is the pod that check was queued over (IssueWorkspaceCheck.PodUID): the
@@ -2755,8 +2758,8 @@ type MergeReadAnswer struct {
 // transaction that moves the check's wake: workflow's checkWakeDue, for an issue back in the
 // workflow, which finishes the row it came from, and a failure of the checking role's claim
 // between looks, which names the next look later (workflow's failedBetweenLooks) and leaves the
-// row before it standing. Nothing else wakes a check: no boot, no build and no deploy event reads
-// production any more.
+// row before it standing. Nothing else starts a look: no boot, no build and no deploy event reads
+// production any more. A message can resume the checking session without starting a look.
 //
 // Look is the look the check stood at when the wake was named, so a row left over from an earlier
 // look starts nothing. OpenedAt identifies the check, since each merge's check counts

@@ -663,9 +663,10 @@ What each part is for:
   opened before this release keeps the implementer.
 
   The checking agent names its own next look, with `wake_at` on each `pending` report but the
-  check's last, and nothing else wakes a check. `projects.<KEY>.deploys` is still accepted and
-  read for nothing: the loader warns once per project that sets it, `legion start` logs each
-  warning as it boots, and `legion config check` prints each after its `Config OK` line
+  check's last, and nothing else starts a look of a check. Between looks a message to the checking
+  role still reaches its saved session, and it starts no look. `projects.<KEY>.deploys` is still
+  accepted and read for nothing: the loader warns once per project that sets it, `legion start`
+  logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
 - **`projects.<KEY>.memory`** (optional) decides what each tree that project opens runs with.
   The block **is** the experiment named `memory` (`projects.<KEY>.experiments` below): the daemon

@@ -20,6 +20,8 @@
 # running, and the run fails when any step failed. A step of parts prints each part between
 # `-- <part>: <what>` and `ok <part>` or `FAIL <part> at <assertion>`, where <part> is `part <n>`
 # or, for the one part no check numbers, its name, and fails naming each part that failed.
+# Between looks the checker stays live and its ended look task is retired. The next scheduled
+# look uses that same connection unless an independent stop or the archived control released it.
 #
 #   late turn                      c-late-turn: a report the checking role makes in the turn of
 #                                  the open look's task is recorded against that look, also when

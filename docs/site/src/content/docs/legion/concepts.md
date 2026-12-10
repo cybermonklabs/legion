@@ -1045,13 +1045,17 @@ Checks of different merges in the same run stay open together; the close waits f
 
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but
 the check's last carries `wake_at`, an RFC 3339 time: when the agent wants to look again. The
-look ends and the checking role's claim is suspended. The pod goes once no role of the issue has
-had a turn for ten minutes, as [Phase workers](#phase-workers) says — and its disk with it, since
-an issue's disk belongs to its pod — while the conversation is kept in the session database. At
-the time the agent named, a pod comes back and the same session takes the
-next look. A time less than 60 seconds ahead becomes 60 seconds ahead, and a time at or after the
+look ends, and the checking session stays live and reachable between looks.
+Once every role is idle for the deployment's ordinary idle-release period, the daemon checks the
+workspace, stops its processes and frees the pod. Unpushed work or another active role keeps it.
+The conversation stays in the session database. A role-topic message, direct Envoy message or
+Dispatch-routed human comment or answer reaches the live session, or resumes that same session
+after release. No controller resume is needed, including for a done issue or a lingering tree.
+A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
+At the named time, the same session takes the next look. A time less than 60 seconds ahead becomes
+60 seconds ahead, and a time at or after the
 check's own bound starts no look of its own, because the look at that bound already stands.
-Nothing else wakes an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
+Nothing else starts a look of an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
 no daemon boot, and the daemon reads no deployment's production workflows at all.
 A look is bounded at two hours, and a look nobody reported — its two hours or a hold the
 operator or the controller put on the agent — starts the next look two hours later. An agent
@@ -1079,17 +1083,19 @@ are open and the oldest of them, with when its next look is due.
 
 A child's close deletes its pod, or the end of its retro after the close does, and the disk goes
 with it.
-Where a merged child closes while its production check is still to open or open, the pod and its
-disk go when each look of the check ends, the next look's wake makes them again, and the check's
-close takes them for good; a retro after the close holds the pod until it ends.
+Where a merged child closes while a production check remains open, its waiting checker stays
+messageable. Ordinary idle release frees its unused pod, and a message or scheduled look resumes
+its saved session. When the last check closes, the ordinary close takes the remaining resources.
+Independent operator/controller holds, a project pause, a new run, and failed or retired claims
+keep their existing rules. An open check makes no other role of a done issue wakeable.
 A root's close releases any admission
 slot its issues still held, which happens once no other issue of its tree is still in the
 workflow, and the finished tree **lingers** for
 `linger_hours` (72 by default) in case work resumes, each member's conversation kept in the session
 database.
-Its Sandboxes are deleted at the root's close, except a member's whose retro after a close is
-still open, which goes when that retro ends; a production check's next look makes its issue's
-Sandbox again for that look.
+Its Sandboxes are deleted at the root's close unless an open production check or retro still uses
+that member's session. Ordinary idle release frees such a member's unused pod. A message or
+scheduled look resumes the saved checker without reopening the issue or tree.
 Closing a root yourself
 from the Dispatch dashboard lingers the tree at once, children and all: your decision outranks
 that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch: a
