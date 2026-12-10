@@ -1,7 +1,17 @@
 import type { MutationKey } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useContext, useId, useMemo, useState } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+} from "react";
 
 import type { DispatchApiClient } from "../../api/client";
+import { askThreadQuery } from "../../api/queries";
 import type { AskRead, AskUrgency, OpenAskOwner } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
@@ -16,7 +26,8 @@ import { markdownText } from "../ask-body/ask-text";
 import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
-import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
+import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
+import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -98,7 +109,8 @@ const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
  * thread above it where the reader's thread order puts the answer box at the foot (Oldest first),
  * else below it. The urgency is the card's coloured edge alone, and its name for a screen reader:
  * no label on the card repeats it, in a phone's reading view either. It also holds the form that
- * holds the ask's state (`useAskAnswerForm`), which reads the ask's thread.
+ * holds the ask's state (`useAskAnswerForm`), which reads the ask's thread while the card stands
+ * on screen or near it (`useQueriesOnScreen`).
  */
 export function AskCard({
   artifactSlug,
@@ -119,6 +131,12 @@ export function AskCard({
   currentReplyId,
   threadOn,
 }: AskCardProps): ReactNode {
+  // Only a card on screen or near it reads its thread, so a refresh of every query (an
+  // incomplete replay's) asks nothing for the cards a long page holds out of sight. Such a card
+  // keeps the thread it holds, which the refresh marks stale, and reads it once it comes near.
+  // The card reports its thread where it stands, so that refresh reads the threads of the cards
+  // the reader sees before every other read it owes.
+  const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
     ask,
     getAskThread: getThread,
@@ -126,6 +144,7 @@ export function AskCard({
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
     onAnswered,
+    readThread: nearScreen,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
@@ -149,6 +168,10 @@ export function AskCard({
   const dense = useContext(ReadingViewSlotsContext) !== null;
   // The card's element, which says whether an Inbox row stands around it (`tabIndex` below).
   const [article, setArticle] = useState<HTMLElement | null>(null);
+  // The elements whose places say whether the card is near the screen: an open card's own, and a
+  // settled card's record and thread (`settledRef` below), since a settled card draws no element of
+  // its own.
+  useEffect(() => nearRef(article), [article, nearRef]);
   // The thread's own "still open?" wording must track the post-answer ask, not the possibly
   // stale prop passed to this instance: `completed` renders before an invalidated `ask` prop
   // round-trips down from the parent.
@@ -222,9 +245,23 @@ export function AskCard({
       ? { quote: (blocks) => quoteInto(replyQuoteKey, blocks) }
       : null
   );
+  // The Quote reply ref of a settled card's record and of its thread, which the body and the
+  // thread put on their elements, and with it the card's watch of where each stands: a long
+  // thread can stand on screen while its record stands far above it.
+  const settledRef = useCallback<QuoteRef>(
+    (element) => {
+      const unwatch = nearRef(element);
+      const unquote = answeredQuoteRef(element);
+      return () => {
+        unwatch?.();
+        unquote();
+      };
+    },
+    [answeredQuoteRef, nearRef]
+  );
   const threadQuote = {
     key: replyQuoteKey,
-    ref: completed === null ? openThreadQuoteRef : answeredQuoteRef,
+    ref: completed === null ? openThreadQuoteRef : settledRef,
   };
   // The two mounts share no spread, because the composer census reads each mount's address
   // props as they are written here (`__tests__/composer-census`).
@@ -271,7 +308,7 @@ export function AskCard({
       markRecord={answerIsNewest ? markNewest : undefined}
       onAnswered={onAnswered}
       owner={askOwner}
-      quote={{ answer: answerQuoteKey, record: answeredQuoteRef }}
+      quote={{ answer: answerQuoteKey, record: settledRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}
     />

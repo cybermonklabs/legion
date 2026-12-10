@@ -13,7 +13,8 @@ import {
 
 interface UseAskThreadReadOptions {
   readonly ask: Pick<Ask, "id" | "issue_key">;
-  /** Whether the thread is read at all (`GET /api/v1/asks/{id}`). Default `true`; a host that
+  /** Whether the thread is read at all (`GET /api/v1/asks/{id}`). Default `true`. `AskCard` turns
+   *  it on only while the card stands on screen or near it (`useQueriesOnScreen`), and a host that
    *  draws no thread and sends no such read turns it off (`useAskAnswerForm`'s `readThread`). */
   readonly enabled?: boolean;
   /** Reads the thread through `reader`, the client the thread query's fetch was bound to. */

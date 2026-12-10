@@ -1,5 +1,5 @@
 import { hashKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import {
@@ -10,6 +10,7 @@ import {
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useReadRetries } from "../../api/read-retry";
 import type { IssueDetails } from "../../api/types";
@@ -27,10 +28,32 @@ import {
 import { addAskedReference, citedReferences } from "./row-references";
 import { NO_TARGET_NAMING, targetNaming } from "./target-naming";
 import { askState } from "./tree-drafts";
+import {
+  blocksKey,
+  blocksUnreadable,
+  type FailedRead,
+  failedLines,
+  type LineRetry,
+  NO_FAILED_READS,
+  SOURCE_LINES,
+} from "./tree-read-state";
 import { useLineRefusals } from "./useLineRefusals";
 
 /** The issue's tree, and how far the reads it is built from have got. */
 export interface IssueTreeView {
+  /** The lines of the source reads that stand failed: the six reads in query order, then each
+   *  document's blocks. The names' line is separate (`namesFailure`). */
+  readonly failed: readonly FailedRead[];
+  /** The conversation answers and whether all six source reads hold an answer. */
+  readonly reads: {
+    readonly asks: IssueTreeReads["asks"];
+    readonly comments: IssueTreeReads["comments"];
+    readonly held: boolean;
+    readonly messages: IssueTreeReads["messages"];
+  };
+  /** Every source read, including each document's blocks, has answered with data or failure.
+   *  Neither the reader's login nor the names place rows, so neither holds this back. */
+  readonly readsSettled: boolean;
   /** Whether every document the tree reads (`treeDocumentIds`) holds blocks, which `root` is
    *  built from: what a view that draws from the blocks it holds waits on. A refetch that fails
    *  over blocks already read keeps them held - TanStack keeps a query's data through a failed
@@ -262,6 +285,20 @@ export const issueMessagesQuery = (key: string) =>
  */
 export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const key = issue.key;
+  // Each failed line's Retry is the reader's read of that read alone, which joins a fetch of it
+  // out and promotes it (`useReadRetries`). It is made once for each read's observer, whose
+  // `refetch` is one function for as long as the read is observed, so a line that says the same
+  // is the same value. The names line's Retry goes through the same Retries (`namesFailure`).
+  const retries = useReadRetries();
+  const [presses] = useState(() => new WeakMap<object, () => void>());
+  const lineRetry: LineRetry = (queryKey, read) => {
+    let retry = presses.get(read.refetch);
+    if (retry === undefined) {
+      retry = () => void retries.retry(queryKey, read.refetch);
+      presses.set(read.refetch, retry);
+    }
+    return { retry, retrying: retries.retrying(queryKey, read.isFetching) };
+  };
   // Every read here takes `EVENT_FRESH`: events refresh it, and a slot mounted again reads
   // nothing.
   // The page's stage mounts the tree's slot again on every press of a view, so under the app's
@@ -287,14 +324,62 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // hold another set reads again under a key of its own, and only a change under an address the
   // tree already names needs a rule. No rule names `["whoami"]`, which the tree reads with
   // `EVENT_FRESH` too: the reader's login does not change while a page is open.
-  const coverage = useQuery({ ...issueCoverageQuery(key), ...EVENT_FRESH });
-  const decisions = useQuery({ ...issueDecisionsQuery(key, true), ...EVENT_FRESH });
-  const results = useQuery({ ...issueResultsQuery(key), ...EVENT_FRESH });
-  const asks = useQuery({ ...issueAsksQuery(key), ...EVENT_FRESH });
-  // Under the keys the margin, the history and the focused row's facts read too, so a reader
-  // opening the panel after the tree finds them answered rather than read a second time.
-  const comments = useQuery({ ...issueCommentsQuery(key), ...EVENT_FRESH });
-  const messages = useQuery({ ...issueMessagesQuery(key), ...EVENT_FRESH });
+  // The six source reads, by the `IssueTreeReads` field each fills, so each answer is paired with
+  // its line (`SOURCE_LINES`) and its key by name.
+  const sources = {
+    coverage: { ...issueCoverageQuery(key), ...EVENT_FRESH },
+    decisions: { ...issueDecisionsQuery(key, true), ...EVENT_FRESH },
+    results: { ...issueResultsQuery(key), ...EVENT_FRESH },
+    asks: { ...issueAsksQuery(key), ...EVENT_FRESH },
+    // The keys the margin, history and focused row's facts read too.
+    comments: { ...issueCommentsQuery(key), ...EVENT_FRESH },
+    messages: { ...issueMessagesQuery(key), ...EVENT_FRESH },
+  };
+  // One observer group owns both the model's answers and their compact read state. `combine`
+  // shares each projection separately, so failure changes never replace the model's inputs.
+  const own = useQueries({
+    combine: (
+      answers
+    ): {
+      data: Pick<IssueTreeReads, keyof typeof SOURCE_LINES>;
+      failed: readonly FailedRead[];
+      held: boolean;
+      pending: boolean;
+    } => {
+      const [coverage, decisions, results, asks, comments, messages] = answers;
+      return {
+        data: {
+          asks: asks.data,
+          comments: comments.data,
+          coverage: coverage.data,
+          decisions: decisions.data,
+          messages: messages.data,
+          results: results.data,
+        },
+        failed: failedLines(
+          [
+            [coverage, sources.coverage.queryKey, SOURCE_LINES.coverage],
+            [decisions, sources.decisions.queryKey, SOURCE_LINES.decisions],
+            [results, sources.results.queryKey, SOURCE_LINES.results],
+            [asks, sources.asks.queryKey, SOURCE_LINES.asks],
+            [comments, sources.comments.queryKey, SOURCE_LINES.comments],
+            [messages, sources.messages.queryKey, SOURCE_LINES.messages],
+          ],
+          lineRetry
+        ),
+        held: answers.every((answer) => answer.data !== undefined),
+        pending: answers.some((answer) => answer.isPending),
+      };
+    },
+    queries: [
+      sources.coverage,
+      sources.decisions,
+      sources.results,
+      sources.asks,
+      sources.comments,
+      sources.messages,
+    ],
+  });
   // The reader, whose own turn an open question may be (`IssueTreeReads.viewer`): the shell's
   // one read of who is signed in, so it costs no request of its own.
   const who = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
@@ -309,11 +394,32 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const documents = useQueries({
     combine: (
       answers
-    ): { blocks: DocumentBlocks[]; held: boolean; pending: boolean; read: boolean } => ({
+    ): {
+      blocks: DocumentBlocks[];
+      failed: readonly FailedRead[];
+      held: boolean;
+      pending: boolean;
+      read: boolean;
+    } => ({
       blocks: answers.map((answer, index) => ({
         artifactId: documentIds[index] ?? "",
         blocks: answer.data ?? [],
       })),
+      // A document's line is built only for a read that stands failed: its words look the
+      // document up in the issue.
+      failed: failedLines(
+        answers.flatMap((answer, index) => {
+          if (!standsFailed(answer)) return [];
+          const id = documentIds[index] ?? "";
+          const line = {
+            bringsQuestions: false,
+            key: blocksKey(id),
+            message: blocksUnreadable(issue, id),
+          };
+          return [[answer, artifactBlocksQuery(id).queryKey, line] as const];
+        }),
+        lineRetry
+      ),
       held: answers.every((answer) => answer.data !== undefined),
       pending: answers.some((answer) => answer.isPending),
       read: answers.every((answer) => answer.isSuccess),
@@ -323,30 +429,15 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // One value, so the model is given the reads and nothing else.
   const reads = useMemo<IssueTreeReads>(
     () => ({
-      asks: asks.data,
-      comments: comments.data,
-      coverage: coverage.data,
-      decisions: decisions.data,
+      ...own.data,
       documents: documents.blocks,
       issue,
-      messages: messages.data,
-      results: results.data,
       viewer,
     }),
-    [
-      asks.data,
-      comments.data,
-      coverage.data,
-      decisions.data,
-      documents.blocks,
-      issue,
-      messages.data,
-      results.data,
-      viewer,
-    ]
+    [documents.blocks, issue, own.data, viewer]
   );
   const unnamed = useMemo(() => buildIssueTree(reads), [reads]);
-  const refs = useMemo(() => treeReferences(unnamed, asks.data), [unnamed, asks.data]);
+  const refs = useMemo(() => treeReferences(unnamed, own.data.asks), [unnamed, own.data.asks]);
   // One request for every name, not one per read that landed. Each of these reads adds nodes to
   // the tree as it arrives, so asking while any is still out would ask for the addresses known
   // so far and ask again for the rest: measured on this pod, that cost the first load two reads
@@ -357,15 +448,8 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // always enabled, so each ends in an answer or an error and none of them holds the names for
   // good. Nothing waits on the names: until they land the tree draws with each chip naming its
   // target's address.
-  const treeRead =
-    !asks.isPending &&
-    !comments.isPending &&
-    !coverage.isPending &&
-    !decisions.isPending &&
-    !messages.isPending &&
-    !results.isPending &&
-    !who.isPending &&
-    !documents.pending;
+  const readsSettled = !own.pending && !documents.pending;
+  const treeRead = readsSettled && !who.isPending;
   // The last answer stands while the next one loads and after it fails, because the key is the
   // set of addresses itself: one comment, message, ask or block arriving changes that set, and
   // without this the whole page would fall back to no names at all - every block row drawn with
@@ -492,7 +576,6 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       { errorUpdateCount: more.errorUpdateCount, failing: !moreAnswered, hash: moreHash },
     ],
   ]);
-  const retries = useReadRetries();
   const retrying =
     (!targetsAnswered && retries.retrying(targetsQuery.queryKey, targets.isFetching)) ||
     (!moreAnswered && retries.retrying(moreQuery.queryKey, more.isFetching));
@@ -565,15 +648,44 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
         : buildIssueTree({ ...reads, targets: named }),
     [first, firstTree, named, reads]
   );
+  const conversation = useMemo(
+    (): IssueTreeView["reads"] => ({
+      asks: own.data.asks,
+      comments: own.data.comments,
+      held: own.held,
+      messages: own.data.messages,
+    }),
+    [own.data.asks, own.data.comments, own.data.messages, own.held]
+  );
+  const failed = useMemo(
+    () =>
+      own.failed.length + documents.failed.length === 0
+        ? NO_FAILED_READS
+        : [...own.failed, ...documents.failed],
+    [documents.failed, own.failed]
+  );
   return useMemo(
     () => ({
       blocksHeld: documents.held,
       blocksRead: documents.read,
+      failed,
       namesFailure,
       namesHeld,
       published,
       root,
+      reads: conversation,
+      readsSettled,
     }),
-    [documents.held, documents.read, namesFailure, namesHeld, published, root]
+    [
+      conversation,
+      documents.held,
+      documents.read,
+      failed,
+      namesFailure,
+      namesHeld,
+      published,
+      readsSettled,
+      root,
+    ]
   );
 }

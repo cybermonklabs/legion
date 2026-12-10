@@ -84,7 +84,7 @@ import {
  */
 
 /** The two reads that say which entries there are, in the order the body says which of them
- *  stands refused, each by the key the outline draws its line under (`outline-reads.ts`). */
+ *  stands refused, each by the key the outline draws its line under (`tree-read-state.ts`). */
 type DecisionsRead = "issue-decisions" | "asks";
 
 /** The seam's answer: the view's parts, and beside them whether the reads that say which
