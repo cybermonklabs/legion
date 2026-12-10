@@ -135,7 +135,8 @@ jobs:
         //packages/envoy/internal/dispatch/envoy:envoy
         //packages/envoy/internal/testnats/cmd/refillrig:refillrig
         //packages/envoy/loadtest/listenerclient:listenerclient
-      # The linux vet's unit: a step of its own, outside the darwin vet step's GOCACHE.
+      # The linux vet's unit: a step of its own, whose env names the linux vet's own build cache
+      # directory as GOCACHE.
       BAZEL_UNIT_4: envoy-go-build/vet-linux
       BAZEL_TARGETS_4: //packages/envoy:go_vet_linux
     steps:
@@ -215,14 +216,15 @@ jobs:
           path: ${{ runner.temp }}/go-build-darwin
           key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-darwin-vet-{0}-{1}-', runner.os, runner.arch) }}
-      # A lookup: no step of this job reads the linux vet build cache yet, so it downloads nothing.
-      # Rule 14 of check-workflow-files.sh refuses a ci-caches.yaml family no ci.yaml run restores.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restore the linux vet's own build cache, the GOCACHE of the step "Vet envoy for linux, its
+      # tagged and race files included", before any Bazel step runs.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-linux'] != null
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/go-build-linux-vet
           key: go-envoy-linux-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-linux-vet-{0}-{1}-', runner.os, runner.arch) }}
-          lookup-only: true
       # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
       # the step's own directory and environment, beside the others and beside the Bazel steps, and
       # "Wait for the script harnesses and judge them" is their verdict and prints each one's log.
@@ -357,10 +359,12 @@ jobs:
           flags: --test_timeout=1800
       # The linux vet a native go test runs before a package's tests: every tag set, then, under
       # -race, the packages of the files only a -race build compiles (packages/envoy/BUILD.bazel,
-      # go_vet_linux). No env sets GOCACHE here, so it reads the job's host cache, which the
-      # go-envoy restore fills.
+      # go_vet_linux). Its env sets GOCACHE to the linux vet's own build cache directory, which the
+      # go-envoy-linux-vet restore above fills, as the darwin vet's step sets its own.
       - name: Vet envoy for linux, its tagged and race files included
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-linux'] != null
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-linux-vet
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}

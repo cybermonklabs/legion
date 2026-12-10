@@ -1084,8 +1084,9 @@ go_vet_darwin(name = "go_vet_darwin")
 
 # Job envoy-go-build (unit envoy-go-build/vet-linux): its step "Vet envoy for linux, its tagged and
 # race files included" (.github/workflows/ci-job-envoy-go-build.yaml), the vet a native go test runs
-# before a package's tests (bazel/go/defs.bzl, go_vet_linux). Its step sets no GOCACHE, so the unit
-# passes the job's host one (--test_env=GOCACHE), which the go-envoy restore fills.
+# before a package's tests (bazel/go/defs.bzl, go_vet_linux). The unit passes the step's own
+# GOCACHE (--test_env=GOCACHE), the linux vet's build cache directory that the job's
+# go-envoy-linux-vet restore fills.
 # keep
 go_vet_linux(name = "go_vet_linux")
 
