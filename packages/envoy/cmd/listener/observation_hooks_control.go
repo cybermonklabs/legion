@@ -102,8 +102,8 @@ func startObservation(lookup func(string) (string, bool), logger *logging.Logger
 			continue
 		}
 		if !processBarrier(barrier) {
-			return fmt.Errorf("%s names %q, which is no process barrier: it holds %s, %s and %s",
-				observationHoldSetting, barrier, barrierListenerBeforeBind, barrierListenerBeforeHealthCheck, barrierListenerBeforeOwnershipDrain)
+			return fmt.Errorf("%s names %q, which is no process barrier: it holds %s, %s, %s and %s",
+				observationHoldSetting, barrier, barrierListenerBeforeBind, barrierListenerBeforeHealthCheck, barrierListenerBeforeOwnershipDrain, barrierCensusBeforeFetch)
 		}
 		holds = append(holds, barrier)
 	}
