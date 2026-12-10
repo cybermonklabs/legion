@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -21,6 +22,40 @@ func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: key, Project: "LEGION", Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
+}
+
+func seedSessionIssue(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase) {
+	t.Helper()
+	seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: key, Project: "LEGION", Title: key, Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U", HandedOver: true})
+}
+
+// seedSessionPlan names agents as the plan writer does and records the standing step's own run.
+func seedSessionPlan(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, words ...string) {
+	t.Helper()
+	var steps []record.PlanStep
+	place := record.TaskPlace{Kind: record.PlaceRetro}
+	for i, word := range words {
+		role, agentKey, _ := strings.Cut(word, ":")
+		steps = append(steps, record.PlanStep{Task: "a", Position: i + 1, Role: role, AgentKey: agentKey,
+			Type: record.BuiltinDeployment.Roles[role].Type})
+		if plan.RunsAs(role) == at {
+			place = record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}
+		}
+	}
+	steps = record.NameAgents(nil, nil, nil, steps)
+	var agents []claim.Agent
+	for _, step := range steps {
+		agents = append(agents, step.Agent)
+	}
+	seedTasks(t, pool, key, 1, planTask{id: "a", steps: words, agents: agents, state: record.TaskRunning, place: place})
+	step, planned := record.StepOfPlace(steps, place)
+	role := record.PlaceRole(place.Kind, step)
+	token, err := record.StepRunClaim("legion", key, role, step, planned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedRunAt(t, pool, key, 1, place.StepPlace("a"), token, record.RunEntry{}, stepClock, true)
 }
 
 // A forgotten session is posted on the issue and told to its architect, and the controller is told
@@ -36,6 +71,8 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd3"
 	for _, row := range []struct {
 		name   string
+		steps  []string
+		at     phase.Phase
 		fact   intake.SessionLost
 		kind   string
 		says   []string
@@ -47,6 +84,25 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 				Detail: "the session ses-abc this claim recorded is in no session store the runtime could resume it from"},
 			kind: "session-lost",
 			says: []string{"ses-abc", "lost the session it recorded", "fresh agent"},
+		},
+		{
+			name:  "gone of a keyed tester",
+			steps: []string{"implementer", "reviewer", "tester:a"},
+			fact:  intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "gone", Session: "ses-abc"},
+			kind:  "session-lost",
+			says: []string{"The agent tester of LEGION-209, on its tester step, lost the session it recorded",
+				"Each later step of that agent runs in the fresh session."},
+			denies: []string{"The tester of"},
+		},
+		{
+			name:  "gone of a keyed implementer in retro",
+			steps: []string{"implementer:a", "tester", "reviewer"},
+			at:    phase.Retro,
+			fact:  intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleImplementer, Cause: "gone", Session: "ses-abc"},
+			kind:  "session-lost",
+			says: []string{"The agent implementer of LEGION-209 lost the session it recorded",
+				"Each later step of that agent runs in the fresh session."},
+			denies: []string{", on its", "The implementer of"},
 		},
 		{
 			name: "not-resumed-by-id",
@@ -64,10 +120,28 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			},
 			denies: []string{"lost", "no session store"},
 		},
+		{
+			name:  "not-resumed-by-id of a keyed tester",
+			steps: []string{"implementer", "reviewer", "tester:a"},
+			fact:  intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "not-resumed-by-id", Session: session},
+			kind:  "session-forgotten",
+			says: []string{"The agent tester of LEGION-209, on its tester step, forgot the session it recorded",
+				"The agent tester is running a fresh agent", "Each later step of that agent runs in the fresh session."},
+			denies: []string{"lost", "The tester of"},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedTestingIssue(t, pool, "LEGION-209")
+			if len(row.steps) > 0 {
+				at := row.at
+				if at == "" {
+					at = phase.Testing
+				}
+				seedSessionIssue(t, pool, row.fact.Issue, at)
+				seedSessionPlan(t, pool, row.fact.Issue, at, row.steps...)
+			} else {
+				seedTestingIssue(t, pool, row.fact.Issue)
+			}
 
 			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "session-lost:legion-legion-209-tester:3", row.fact,
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
@@ -97,6 +171,24 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestALostSessionOfAKeyedAgentOfSeveralTasksNamesThatAgent(t *testing.T) {
+	t.Parallel()
+	pool, engine, root := aWaitsWhileMWorks(t)
+	named, err := record.SuperviseClaimNamed("legion", root.Key, claim.RoleImplementer, agentClaim(t, root.Key, "k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTake(t, "the loss of k's session", applyFacts(t, pool, engine)("k-session-lost", intake.SessionLost{
+		Issue: root.Key, Role: claim.RoleImplementer, Claim: named, Cause: "gone", Session: "ses-k"}))
+	want := "The agent k of " + root.Key + ", on its implementer step, lost the session it recorded"
+	for _, body := range messageBodies(t, pool) {
+		if strings.Contains(body, want) && strings.Contains(body, "Each later step of that agent runs in the fresh session.") {
+			return
+		}
+	}
+	t.Fatalf("the issue was told %q, want %q and the fresh-session notice", messageBodies(t, pool), want)
 }
 
 // A session store that cannot be asked is posted on the issue and told to the controller, which

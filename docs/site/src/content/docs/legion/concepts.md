@@ -239,15 +239,16 @@ with `implementer` among them and before each `tester`, `reviewer` and `acceptan
 since each of those reads the pull request the implementer opens,
 where `acceptance:owner` is the architect's own acceptance in `accepting`.
 Any other step may carry a key after its role, as in `planner:a implementer:a tester reviewer`,
-which records that one agent works the steps of that key.
+which runs one agent on one claim and session across roles, with each step's own role, prompt and GitHub App.
 A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
-To a `tester` or `reviewer` step that reads the work of a task, the owner gives a key that
-no step of the type implementation in that task holds, since an agent passes no work that it
-wrote: that rule is the owner's to keep, and Legion does not check it. This release stores each
-key and the name of its agent, but still runs each step in the
-agent of its role. A key keeps the name it held in an earlier version, and any other agent takes
-the name of its first step's role, so a later version that needs a name another agent or key
-holds is refused. The owner writes
+To a `tester` or `reviewer` step that attests the work of a task, the owner gives a key that no implementation step of that task holds.
+An agent cannot attest work it wrote.
+Each step with no key gets an agent of its own.
+This release stores each key and its agent's name, and starts each named non-owner step on that agent's claim in a plan of one task or several.
+A key keeps the name it held in an earlier version.
+Other agents take the name of their first step's role, with a number from 2 when another agent or key holds that name.
+When a keyed agent loses its session, its step starts fresh on the same claim, and the owner is told that its later steps use that fresh session too.
+The owner writes
 the plan as the issue's `plan.md` document, with one `plan_task` block such as
 `:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
@@ -257,7 +258,7 @@ yet, and the child's first step takes the newest plan its owner gave. Legion run
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
 rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
-take, a key's 32 bytes and a name another agent or key holds. The answer holds the
+take and a key's 32 bytes. The answer holds the
 first reasons of each kind of cause, and one more reason for each kind with more that counts the
 rest of it. Each reason quotes the plan's words and lists its task ids within a bound of bytes,
 and a task id outside the form Dispatch records a step's task under (lowercase letters, digits and

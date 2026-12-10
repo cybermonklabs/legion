@@ -755,7 +755,7 @@ func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (pods.Step
 			return err
 		}
 		keep.Phase, keep.HeldFrom = phase.Phase(issuePhase), phase.Phase(heldFrom)
-		keep.Running, keep.Planned, err = pods.DecodeRunning(ctx, running)
+		keep.Running, keep.Planned, err = pods.DecodeRunning(running)
 		return err
 	})
 	if err != nil {
@@ -1095,7 +1095,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 	view.Found = true
 	view.Phase, view.Root.Phase, view.HeldFrom = phase.Phase(issuePhase), phase.Phase(rootPhase), phase.Phase(heldFrom)
-	if view.Running, view.Planned, err = pods.DecodeRunning(ctx, running); err != nil {
+	if view.Running, view.Planned, err = pods.DecodeRunning(running); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read %s for its idle view: %w", issue, err)
 	}
 	view.Generation, view.Root.Generation = uint64(issueGeneration), uint64(rootGeneration)

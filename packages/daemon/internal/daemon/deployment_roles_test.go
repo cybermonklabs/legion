@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -71,6 +72,135 @@ func deploymentRoles(t *testing.T) []config.Role {
 		{Name: deploymentChecker, Type: "testing", PromptFile: write("checker.md", deploymentCheckerPrompt), Model: deploymentCheckerModel, GitHubApp: config.RoleAppReview},
 		{Name: deploymentProber, Type: "testing", PromptFile: write("prober.md", "You are the prober of this deployment: probe the change and report pass or fail."), GitHubApp: config.RoleAppReview},
 	}
+}
+
+// Each issue uses its own owner's plan, including deployment roles and the default plan.
+// The controls exercise an unmodelled role, deleted plan rows and a removed deployment role.
+func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
+	t.Parallel()
+	roles := deploymentRoles(t)
+	proof := newLiveProofOn(t, workflowNATS(t))
+	proof.cfg.Roles = roles
+	r := newOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 6, config.Project{})
+	byDefault, checked, reordered, unmodelled, rowsDeleted, refused := r.issues[0].key, r.issues[1].key, r.issues[2].key,
+		r.issues[3].key, r.issues[4].key, r.issues[5].key
+
+	r.on(byDefault)
+	r.openGate(phase.Planning)
+	r.walkSteps(ownerStepsDefault)
+	waitDeploymentSteps(r.stepRecordsRig, "default", false, []deploymentStepWant{
+		{kind: "step", step: 1, role: "planner", typ: "planning", model: stepRecordsModel},
+		{kind: "step", step: 2, role: "implementer", typ: "implementation", model: stepRecordsModel},
+		{kind: "step", step: 3, role: "tester", typ: "testing", model: stepRecordsModel},
+		{kind: "step", step: 4, role: "reviewer", typ: "review", model: stepRecordsModel},
+		{kind: "retro", role: "implementer"}, {kind: "merge", role: "merger"},
+	})
+	r.on(checked)
+	r.givePlan("implementer", "checker")
+	if err := r.walkImplementerChecker(); err != nil {
+		t.Fatal(err)
+	}
+	waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
+		{kind: "step", step: 1, role: "implementer", typ: "implementation", model: stepRecordsModel},
+		{kind: "step", step: 2, role: "checker", typ: "testing", model: deploymentCheckerModel},
+		{kind: "retro", role: "implementer"}, {kind: "merge", role: "merger"},
+	})
+	r.on(reordered)
+	r.givePlan("implementer", "reviewer", "tester")
+	r.openGate(phase.Implementing)
+	r.github.open("legion/"+r.key, r.number)
+	r.work(claim.RoleImplementer, "implement", implementCompletion, phase.Reviewing)
+	r.review("APPROVED", phase.Testing)
+	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), r.lastStepInto())
+	r.retro()
+	r.merge()
+	waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
+		{kind: "step", step: 1, role: "implementer", typ: "implementation", model: stepRecordsModel},
+		{kind: "step", step: 2, role: "reviewer", typ: "review", model: stepRecordsModel},
+		{kind: "step", step: 3, role: "tester", typ: "testing", model: stepRecordsModel},
+		{kind: "retro", role: "implementer"}, {kind: "merge", role: "merger"},
+	})
+	t.Run("control 1: a role with no model", func(t *testing.T) {
+		r.on(unmodelled)
+		r.givePlan("implementer", "prober")
+		r.openGate(phase.Implementing)
+		r.github.open("legion/"+r.key, r.number)
+		r.work(claim.RoleImplementer, "implement", implementCompletion, phase.Step)
+		prober := r.worker(deploymentProber)
+		if model := lastLaunch(t, r.rt, prober.token).Model; model != "" {
+			t.Fatalf("prober's launch names model %q, want none", model)
+		}
+		prober.take()
+		r.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
+		r.retro()
+		r.merge()
+		waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
+			{kind: "step", step: 1, role: "implementer", typ: "implementation", model: stepRecordsModel},
+			{kind: "step", step: 2, role: "prober", typ: "testing", model: stepRecordsModel},
+			{kind: "retro", role: "implementer"}, {kind: "merge", role: "merger"},
+		})
+	})
+	t.Run("control 2: the plan rows deleted before the gate opens", func(t *testing.T) {
+		r.on(rowsDeleted)
+		r.givePlan("implementer", "checker")
+		r.deletePlanRows()
+		err := r.walkImplementerChecker()
+		if want := rowsDeleted + "'s gate opened and its first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("the plan-less walk returned %v, want %q", err, want)
+		}
+		r.awaitLaunch(r.token(claim.RolePlanner))
+	})
+	t.Run("control 3: checker taken out of the settings", func(t *testing.T) {
+		r.restartWith(func() {
+			r.cfg.Roles = slices.DeleteFunc(slices.Clone(roles), func(role config.Role) bool { return role.Name == deploymentChecker })
+			for token, c := range r.claims {
+				if c.issue != rowsDeleted && c.issue != refused {
+					delete(r.claims, token)
+				}
+			}
+		})
+		r.on(refused)
+		status, body := r.registerPlan(r.document("plan.md", planOf("implementer", "checker")), 1)
+		if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, string(deploymentChecker)) {
+			t.Fatalf("register_plan without checker = %d %s, want 409 PLAN_REFUSED naming checker", status, body)
+		}
+	})
+}
+
+func (r *ownerStepsRig) walkImplementerChecker() error {
+	r.t.Helper()
+	if first := r.firstStep(); first != phase.Implementing {
+		return fmt.Errorf("%s's gate opened and its first step is %s, want implementing", r.key, first)
+	}
+	r.github.open("legion/"+r.key, r.number)
+	r.work(claim.RoleImplementer, "implement", implementCompletion, phase.Step)
+	checker := r.worker(deploymentChecker)
+	spec := lastLaunch(r.t, r.rt, checker.token)
+	if spec.Model != deploymentCheckerModel {
+		return fmt.Errorf("checker's launch model = %q, want %s", spec.Model, deploymentCheckerModel)
+	}
+	prompt, err := runtime.ComposePrompt(spec.Prompt)
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(prompt, deploymentCheckerPrompt) {
+		return fmt.Errorf("checker's launch prompt lacks %q: %s", deploymentCheckerPrompt, prompt)
+	}
+	task := checker.takeTask()
+	for _, want := range []string{r.key, "Make the change the issue asks for.", " Step 1 (implementer) reported:"} {
+		if !strings.Contains(task, want) {
+			return fmt.Errorf("checker's task lacks %q: %s", want, task)
+		}
+	}
+	r.finish(checker, "", api.HandoffCompleteRequest{Summary: "every check holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
+	r.retro()
+	r.merge()
+	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleTester} {
+		if launches := r.launchesOfRole(role); len(launches) != 0 {
+			return fmt.Errorf("%s's %s launched %v, want never", r.key, role, launches)
+		}
+	}
+	return nil
 }
 
 // An issue the release before this one left at testing goes on under this release. The store holds
@@ -124,16 +254,10 @@ func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	}
 }
 
-// An owner's plan is registered and replaced through the whole daemon before its gate opens.
-// Version 1 names checker:k after a's implementer; version 2, the owner's upload of plan.md over
-// version 1's token (a quote edit cannot reach a block's steps attribute), changes it to tester:k,
-// retaining the name checker. No current plan role or claim names checker. Task b's independent
-// implementer keeps working while a's tester starts on the tester's own claim and passes, and b
-// can then pass too. The runtime never launches the checker's claim.
-//
-// Control: omitting Deployment from engineConfig leaves the engine's reservation catalogue at
-// Legion's roles alone. The tester's stored start then names the checker's token, not the tester's.
-func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T) {
+// A key retains its name across a plan edit from checker:k to tester:k. Its tester step runs
+// on that retained claim, re-roled to tester, while an independent implementation keeps working.
+// The canonical tester claim runs no step.
+func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsKeysClaim(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Roles = deploymentRoles(t)
@@ -217,12 +341,12 @@ func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T
 		}
 		return started != ""
 	})
-	if claim.Token(started) != tester {
-		t.Fatalf("k's tester step of %s started on %s, want the tester's own claim %s, never the checker's %s", r.key, started, tester, checker)
+	if claim.Token(started) != checker {
+		t.Fatalf("k's tester step of %s started on %s, want its retained claim %s, not %s", r.key, started, checker, tester)
 	}
 	agent, step := r.nextStep("a's tester to start while b's implementer keeps working")
-	if agent.token != tester || agent.role != claim.RoleTester || step.task != "a" || step.place != 2 || step.phase != string(phase.Testing) {
-		t.Fatalf("a's tester step reached %s (%s) on %+v, want step 2 on the tester's own claim %s", agent.token, agent.role, step, tester)
+	if agent.token != checker || agent.role != claim.RoleTester || step.task != "a" || step.place != 2 || step.phase != string(phase.Testing) {
+		t.Fatalf("a's tester step reached %s (%s) on %+v, want step 2 on key k's claim %s as tester", agent.token, agent.role, step, checker)
 	}
 	if sibling := r.taskRows()["b"]; sibling.state != record.TaskRunning || sibling.wait != record.StepWaitNone || !sibling.open {
 		t.Fatalf("while a's tester works, b stands %+v; want its independent step still running with no wait", sibling)
@@ -236,18 +360,18 @@ func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T
 	}
 	held := claimRoles()
 	b := starts["b"].agent
-	if _, ok := held[checker]; ok || held[implementer] != claim.RoleImplementer || held[tester] != claim.RoleTester ||
-		b.token == tester || b.token == implementer || held[b.token] != claim.RoleImplementer {
-		t.Fatalf("the claims of %s = %v, want distinct implementers %s/%s and tester %s, and no checker %s",
-			r.key, held, implementer, b.token, tester, checker)
+	if _, ok := held[tester]; ok || held[implementer] != claim.RoleImplementer || held[checker] != claim.RoleTester ||
+		b.token == checker || b.token == implementer || held[b.token] != claim.RoleImplementer {
+		t.Fatalf("the claims of %s = %v, want distinct implementers %s/%s and keyed tester %s, and no canonical tester %s",
+			r.key, held, implementer, b.token, checker, tester)
 	}
 	bStep, _ := taskStepOf(starts["b"].prompt)
 	r.workStep(b, bStep)
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "b's independent implementer to pass its task", func() bool {
 		return r.taskRows()["b"].state.StepsPassed()
 	})
-	if spawns, resumes := r.launchCount(checker, "Spawn"), r.launchCount(checker, "Resume"); spawns+resumes != 0 {
-		t.Fatalf("the runtime launched the checker's claim %s %d times, want none", checker, spawns+resumes)
+	if spawns, resumes := r.launchCount(checker, "Spawn"), r.launchCount(checker, "Resume"); spawns+resumes != 1 {
+		t.Fatalf("the runtime launched key k's retained claim %s %d times, want once as tester", checker, spawns+resumes)
 	}
 }
 

@@ -379,10 +379,6 @@ type PlanStep struct {
 	AgentKey   string
 	// Agent is the stored name NameAgents assigns. The run stores the claim that actually starts.
 	Agent claim.Agent
-	// OfAnotherRole selects the role's own claim instead of the stored name: this is another
-	// role's step (pods.AgentRoleSQL), or the retained name is another configured role's reserved
-	// claim identity (pods.ClaimNameReserved). Reads compute it; no plan column stores it.
-	OfAnotherRole bool
 }
 
 // PlanAgent is the agent of the step (plan.AgentOf): the agent of its key, which every step of that
@@ -913,7 +909,7 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 		if err := steps.Scan(append([]any{&task}, scan.targets()...)...); err != nil {
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
-		scan.addTo(ctx, plan.Steps, issue, generation, task)
+		scan.addTo(plan.Steps, issue, generation, task)
 	}
 	if err := steps.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -1001,7 +997,7 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
 		stored.Tasks = append(stored.Tasks, planned)
-		steps.addTo(ctx, stored.Steps, planned.Issue, planned.Generation, planned.Task)
+		steps.addTo(stored.Steps, planned.Issue, planned.Generation, planned.Task)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -1162,39 +1158,34 @@ func (s *planTaskScan) task() (PlanTask, error) {
 	return task, nil
 }
 
-// planStepArrays supplies the columns planStepsScan reads, ordered by step position: each step's
-// own columns, and whether it is of another role than its agent's own (pods.OfAnotherRoleSQL).
-var planStepArrays = `coalesce(array_agg(s.position order by s.position), '{}') positions,
+// planStepArrays supplies the columns planStepsScan reads, ordered by step position.
+const planStepArrays = `coalesce(array_agg(s.position order by s.position), '{}') positions,
 	coalesce(array_agg(s.role order by s.position), '{}') roles, coalesce(array_agg(s.type order by s.position), '{}') types,
-	coalesce(array_agg(s.agent_key order by s.position), '{}') keys, coalesce(array_agg(s.agent order by s.position), '{}') agents,
-	coalesce(array_agg(` + pods.OfAnotherRoleSQL("s") + ` order by s.position), '{}') of_another_role`
+	coalesce(array_agg(s.agent_key order by s.position), '{}') keys, coalesce(array_agg(s.agent order by s.position), '{}') agents`
 
 type planStepsScan struct {
 	positions                  []int
 	roles, types, keys, agents []string
-	ofAnotherRole              []bool
 }
 
 func (s *planStepsScan) targets() []any {
-	return []any{&s.positions, &s.roles, &s.types, &s.keys, &s.agents, &s.ofAnotherRole}
+	return []any{&s.positions, &s.roles, &s.types, &s.keys, &s.agents}
 }
 
-func (s *planStepsScan) steps(ctx context.Context, issue string, generation uint64, task string) []PlanStep {
+func (s *planStepsScan) steps(issue string, generation uint64, task string) []PlanStep {
 	steps := make([]PlanStep, len(s.positions))
 	for i, position := range s.positions {
-		name := plan.StoredAgentName(s.keys[i], claim.Agent(s.agents[i]))
 		steps[i] = PlanStep{Issue: issue, Generation: generation, Task: task, Position: position,
-			Role: s.roles[i], Type: plan.Type(s.types[i]), AgentKey: s.keys[i], Agent: claim.Agent(s.agents[i]),
-			OfAnotherRole: s.ofAnotherRole[i] || pods.ClaimNameReserved(ctx, name, claim.Role(s.roles[i]))}
+			Role: s.roles[i], Type: plan.Type(s.types[i]), AgentKey: s.keys[i], Agent: claim.Agent(s.agents[i])}
 	}
 	return steps
 }
 
 // addTo adds to steps, under task, the steps the row read of task of issue at generation, in place
 // order. A task of no step adds nothing, so it gets no entry.
-func (s *planStepsScan) addTo(ctx context.Context, steps map[string][]PlanStep, issue string, generation uint64, task string) {
+func (s *planStepsScan) addTo(steps map[string][]PlanStep, issue string, generation uint64, task string) {
 	if len(s.positions) != 0 {
-		steps[task] = s.steps(ctx, issue, generation, task)
+		steps[task] = s.steps(issue, generation, task)
 	}
 }
 
@@ -1479,7 +1470,7 @@ func (s *Postgres) AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, ge
 	if err := tx.QueryRow(ctx, string(agentWaitersQuery), issue, int64(generation)).Scan(&raw); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	rows, _, err := pods.DecodeRunning(ctx, raw)
+	rows, _, err := pods.DecodeRunning(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}

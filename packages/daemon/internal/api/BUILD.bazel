@@ -68,6 +68,7 @@ go_library(
         "contract_20261206051627_launch-due-and-failure-hour.go",
         "contract_20261206215122_task-attestations.go",
         "contract_20261206223543_second-agent.go",
+        "contract_20261206233948_key-roles.go",
         "contract_20261207092854_plan-stored-file.go",
         "contract_20261207105549_completion-phase.go",
         "contract_20261207143754_reviewer-no-auto-maintenance.go",

@@ -189,6 +189,7 @@ go_test(
         "session_by_id_ends_test.go",
         "session_by_id_states_test.go",
         "session_by_id_test.go",
+        "session_lost_agent_test.go",
         "sessionforget_test.go",
         "sessiongone_test.go",
         "sessionhold_test.go",

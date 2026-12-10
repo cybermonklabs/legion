@@ -2563,16 +2563,17 @@ func missingList(list []record.VolumeMissing) string {
 // carry no detail; they name the session the claim forgot (intake.SessionLost.Session), which the
 // agent's registration chose, quoted the same way.
 //
-// A lost session of a keyed claim names the agent, as the current plan identifies it: a token
-// named for its role can belong to a keyed or an unkeyed step. The fact's claim selects its stored
-// run (record.Store.RunOfClaim), never another claim's run of that role. The notice names the
-// run's immutable role only while that run is open at its task's own standing.
+// A lost session of a keyed claim names the agent and says that its later steps use the fresh
+// session, including when the loss is on its first step. The current plan identifies the key:
+// a token named for its role can belong to a keyed or an unkeyed step. The fact's claim selects
+// its stored run, never another claim's run of that role. The notice names the run's immutable
+// role only while that run is open at its task's own standing.
 func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.SessionLost) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	subject, runner := fmt.Sprintf("The %s of %s", fact.Role, issue.Key), "The "+string(fact.Role)
+	subject, runner, later := fmt.Sprintf("The %s of %s", fact.Role, issue.Key), "The "+string(fact.Role), ""
 	if recordsSteps(*issue) {
 		token, err := claimOf(*issue, fact.Role, fact.Claim)
 		if err != nil {
@@ -2596,7 +2597,7 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 			}
 			if keyed {
 				subject = fmt.Sprintf("The agent %s of %s", agent, issue.Key)
-				runner = "The agent " + string(agent)
+				runner, later = "The agent "+string(agent), " Each later step of that agent runs in the fresh session."
 				run, found, err := e.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
 				if err != nil {
 					return intake.Result{}, err
@@ -2614,15 +2615,15 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 		}
 	}
 	kind := record.NoticeKind("session-lost")
-	told := fmt.Sprintf("%s lost the session it recorded: %s. It is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.",
-		subject, strconv.Quote(fact.Detail))
+	told := fmt.Sprintf("%s lost the session it recorded: %s. It is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.%s",
+		subject, strconv.Quote(fact.Detail), later)
 	line := "workflow: a worker's recorded session was in no session store"
 	fields := []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "detail", fact.Detail}
 	if fact.Cause == supervise.SessionLossNotResumedByID {
 		kind = "session-forgotten"
 		told = fmt.Sprintf("%s forgot the session it recorded, %s: its pod's launcher is older than this release and could not look the session up by its id, and Oh My Pi did not resume it by that id. "+
-			"The daemon deleted nothing of that session. %s is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.",
-			subject, strconv.Quote(fact.Session), runner)
+			"The daemon deleted nothing of that session. %s is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.%s",
+			subject, strconv.Quote(fact.Session), runner, later)
 		line = "workflow: a worker forgot its recorded session, which its pod's launcher could not look up and Oh My Pi did not resume by its id"
 		fields = []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
 	}

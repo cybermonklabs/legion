@@ -308,17 +308,9 @@ func TestAGateMoveTellsASharedKeyedClaimOnce(t *testing.T) {
 	})
 }
 
-// One key on two roles runs each of its steps on the claim of that step's role, and the entry of
-// each keeps its worker's design news on the record of that claim's name, for that claim's
-// session. The owner's plan `implementer:a tester:a reviewer` names key a implementer, the role of
-// its first step, and the tree's gate stands approved at version 3. The implementer's entry writes
-// the record implementer for the session of the implementer's claim; the implementer's completion
-// starts the tester on the tester's claim, whose entry writes the record tester for that claim's
-// session, from the implementer's before it, and leaves the implementer's record to the
-// implementer's own session. The fault: both entries name key a's name implementer, so the
-// tester's finds the record implementer held by another session and writes it again for the
-// tester's, and the tester has no record of its own.
-func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T) {
+// One key on two roles keeps the design news on its one claim's record and session. Entering
+// the tester's step must not create a record for the canonical tester claim.
+func TestOneKeyOnTwoRolesKeepsItsNewsOnTheRecordOfItsOneClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -344,11 +336,11 @@ func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T
 
 	records := holderRecords(t, pool, key, key)
 	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
-	for _, c := range claims {
-		if got, held := records[claim.Agent(c.role)]; !held || got.Session != c.session || !reflect.DeepEqual(got.Versions, took3) {
-			t.Fatalf("the record %s after the tester's entry = %+v (held %t), want its own for the session %s at %v; the holder records are %+v",
-				c.role, got, held, c.session, took3, records)
-		}
+	if got, held := records[claim.Agent(claim.RoleImplementer)]; !held || got.Session != "ses-implementer" || !reflect.DeepEqual(got.Versions, took3) {
+		t.Fatalf("the implementer's record = %+v (held %t), want its keyed session at %v", got, held, took3)
+	}
+	if got, held := records[claim.Agent(claim.RoleTester)]; held {
+		t.Fatalf("the tester's own claim got a record %+v, but works no step", got)
 	}
 }
 

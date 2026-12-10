@@ -133,7 +133,7 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 // (StartFirstPhase, reviveArchitect); others come from elsewhere, an operator's retry or the
 // controller's fresh_session among them. One that its own exit retired gets no worker-died, and
 // nothing reports it, this report included. Nor does it name a claim of a phase worker's role that
-// is not the worker of that role's step, the claim the record gives the step (worksItsRolesStep):
+// is not the worker of that role's step, the claim the record gives the step (isStepWorker):
 // a start of the phase brings the worker back, and no other claim of its role.
 // A tree that is not running is a lingering tree — a root that leaves the workflow, closed or
 // moved out by a person, always lingers first (leave) — whose members its re-admission starts
@@ -291,8 +291,9 @@ func mayStrand(c supervise.Claim) bool {
 	return c.State == supervise.StateSuspended || c.State == supervise.StateFailed || c.State == supervise.StateRetired
 }
 
-// worksItsRolesStep compares a claim with the worker recorded for this task's place.
-func worksItsRolesStep(c supervise.Claim, issue record.Issue, step record.RunningStep, runs []record.Run) bool {
+// isStepWorker compares a claim with the worker recorded for this task's place, regardless of
+// the role the claim holds before or after that run.
+func isStepWorker(c supervise.Claim, issue record.Issue, step record.RunningStep, runs []record.Run) bool {
 	run, ran := record.RunOfStep(runs, issue.Key, step)
 	if ran && run.Ref.Generation() != issue.Generation {
 		ran = false
@@ -312,7 +313,7 @@ type stoppedStep struct {
 func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, c supervise.Claim,
 	runs []record.Run, stopped map[string]stoppedStep) (record.RunningStep, bool, error) {
 	for _, step := range issue.Running {
-		if worksItsRolesStep(c, issue, step, runs) {
+		if isStepWorker(c, issue, step, runs) {
 			return step, true, nil
 		}
 	}
@@ -325,7 +326,7 @@ func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.I
 		read = stoppedStep{step: step, ok: ok}
 		stopped[issue.Key] = read
 	}
-	if !read.ok || !worksItsRolesStep(c, issue, read.step, runs) {
+	if !read.ok || !isStepWorker(c, issue, read.step, runs) {
 		return record.RunningStep{}, false, nil
 	}
 	return read.step, true, nil

@@ -555,11 +555,9 @@ func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, g
 // claim ran none. A claim that runs two open runs at generation, a keyed agent of two tasks,
 // answers the one whose start came last.
 //
-// A run token runs is one that names token (Run.Claim): a start runs its step on the claim the
-// plan's agent of that step works under (StepRunClaim, PlaceAgents), a second agent of a
-// role on its own numbered claim and a keyed agent of another role on that role's own claim, so
-// the claim a run stores is the claim that reports it. A plan step's agent name is no claim: a
-// keyed agent of the implementer named on a tester step runs that step on the tester's claim.
+// A run token runs is one that names token (Run.Claim). New starts use the stored agent's claim
+// across roles, while existing runs keep the claim their start recorded. Neither the claim's
+// current role nor a later plan can replace a run's worker.
 func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error) {
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
 		where issue = $1 and generation = $3 and claim = $2

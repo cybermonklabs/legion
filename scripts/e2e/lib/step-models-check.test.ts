@@ -42,6 +42,7 @@ const [, D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, T1, S1] = sixteenC;
 const A = "LEGION-3550";
 const B = "LEGION-3551";
 const D = "LEGION-3552";
+const K = "LEGION-3553";
 const implementer = "legion-legion-legion-3550-implementer";
 const tester = "legion-legion-legion-3550-tester";
 const omp = "gateway-openai/openai/gpt-6.1-sol";
@@ -67,6 +68,25 @@ const completionLog = join(data, "daemon-log-reads-completion.jsonl");
 // The same log with line 6, A2's end read, cut to its first 200 bytes, as a copy made while the
 // daemon writes may be. The cut line still holds the read line's message.
 const cutLog = join(dir, "daemon-log-cut.jsonl");
+// One keyed claim runs two roles at their own configured models in the same transcript.
+const keyed = "legion-legion-legion-3553-implementer";
+const keyedSession = join(dir, "omp-session-keyed.jsonl");
+const keyedLog = join(dir, "daemon-log-keyed.jsonl");
+const K1 = `default 2 step implementer implementation attempt 1 ${keyed} ${omp} 2026-11-22T10:00:00.081234Z 2026-11-22T10:00:10.104521337Z passed set ${omp} answered ${omp}=3(100%)`;
+const K2 = `default 3 step tester testing attempt 1 ${keyed} ${sonnet} 2026-11-22T10:01:00.081234Z 2026-11-22T10:01:10.104521337Z stopped set ${sonnet} answered ${sonnet}=2(100%)`;
+const N = "LEGION-3554";
+const longRoles = [
+  { bytes: 31, role: "s".repeat(31), letter: "s" },
+  { bytes: 32, role: "r".repeat(32), letter: "r" },
+].map((long) => {
+  const claim = `legion-legion-legion-3554-${long.letter.repeat(30)}-2`;
+  return {
+    ...long,
+    claim,
+    log: join(dir, `daemon-log-numbered-${long.bytes}.jsonl`),
+    N1: `default 2 step ${long.role} implementation attempt 1 ${claim} ${omp} 2026-11-22T10:00:00.081234Z 2026-11-22T10:00:10.104521337Z passed set ${omp} answered ${omp}=3(100%)`,
+  };
+});
 beforeAll(() => {
   const one = (claim: string, harness: string, transcript: string, setModel: string) =>
     JSON.stringify({ [claim]: { harness, transcript: join(data, transcript), setModel } });
@@ -101,6 +121,92 @@ beforeAll(() => {
   const log = readFileSync(daemonLog, "utf8").split("\n");
   log[5] = log[5].slice(0, 200);
   writeFileSync(cutLog, log.join("\n"));
+  const response = (timestamp: string, model: string, op = "") => {
+    const slash = model.indexOf("/");
+    return {
+      type: "message",
+      timestamp,
+      message: {
+        role: "assistant",
+        provider: model.slice(0, slash),
+        model: model.slice(slash + 1),
+        stopReason: "toolUse",
+        content: [
+          op === ""
+            ? { type: "toolCall", name: "bash" }
+            : { type: "toolCall", name: "legion", arguments: { op } },
+        ],
+      },
+    };
+  };
+  const session = [
+    { type: "session", version: 3, timestamp: "2026-11-22T09:59:50.120Z" },
+    { type: "model_change", timestamp: "2026-11-22T09:59:50.530Z", model: omp },
+    response("2026-11-22T10:00:03.000Z", omp),
+    response("2026-11-22T10:00:06.000Z", omp),
+    response("2026-11-22T10:00:09.950Z", omp, "handoff_complete"),
+    { type: "model_change", timestamp: "2026-11-22T10:00:30.000Z", model: sonnet },
+    response("2026-11-22T10:01:03.000Z", sonnet),
+    response("2026-11-22T10:01:06.000Z", sonnet),
+  ];
+  writeFileSync(keyedSession, `${session.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+  const readsOf =
+    (issue: string, claim: string) =>
+    (place: number, startedAt: string, side: string, readAt: string, endedBy?: string) =>
+      JSON.stringify({
+        msg: "workflow: a step used a read of its agent's calls",
+        issue,
+        task: "default",
+        kind: "step",
+        place,
+        startedAt,
+        side,
+        claim,
+        generation: 1,
+        final: false,
+        readAt,
+        endedBy,
+      });
+  const read = readsOf(K, keyed);
+  const reads = [
+    read(2, "2026-11-22T10:00:00.081234Z", "start", "2026-11-22T10:00:00.000318273Z"),
+    read(2, "2026-11-22T10:00:00.081234Z", "end", "2026-11-22T10:00:10.000216347Z", "agent"),
+    read(3, "2026-11-22T10:01:00.081234Z", "start", "2026-11-22T10:01:00.000318273Z"),
+    read(3, "2026-11-22T10:01:00.081234Z", "end", "2026-11-22T10:01:10.000216347Z", "TaskStopped"),
+  ];
+  writeFileSync(keyedLog, `${reads.join("\n")}\n`);
+  for (const long of longRoles) {
+    const readN = readsOf(N, long.claim);
+    const numberedReads = [
+      readN(2, "2026-11-22T10:00:00.081234Z", "start", "2026-11-22T10:00:00.000318273Z"),
+      readN(2, "2026-11-22T10:00:00.081234Z", "end", "2026-11-22T10:00:10.000216347Z", "agent"),
+    ];
+    writeFileSync(long.log, `${numberedReads.join("\n")}\n`);
+    writeFileSync(
+      agentsFile(`numbered-long-${long.bytes}`),
+      JSON.stringify({ [long.claim]: { harness: "omp", transcript: keyedSession, setModel: omp } })
+    );
+  }
+  for (const [name, testerModel] of [
+    ["keyed", sonnet],
+    ["keyed-tester-fallback", fallback],
+  ]) {
+    writeFileSync(
+      agentsFile(name),
+      JSON.stringify({
+        [keyed]: {
+          harness: "omp",
+          transcript: keyedSession,
+          setModel: omp,
+          setModelByRole: { tester: testerModel },
+        },
+      })
+    );
+  }
+  writeFileSync(
+    agentsFile("keyed-own-role"),
+    JSON.stringify({ [keyed]: { harness: "omp", transcript: keyedSession, setModel: omp } })
+  );
 });
 
 const readOf = fakeDispatchRead(script, dir, []);
@@ -817,5 +923,46 @@ describe("step-models-check.sh", () => {
     );
     expect(run.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: UNKNOWN"]);
     expect(run.code).toBe(0);
+  });
+
+  test("a keyed agent's step of each role is held to the model the settings give that role", () => {
+    const run = check({ [K]: [K1, K2] }, agentsFile("keyed"), { log: keyedLog });
+    expect(run.stdout).toContain(`PASS: c-real: harness omp: ${K} default 2 step attempt 1: ${omp}=3`);
+    expect(run.stdout).toContain(
+      `PASS: live-at-both-reads: harness omp: ${K} default 3 step attempt 1: ${sonnet}=2`
+    );
+    expect(run.stdout).not.toContain("FAIL");
+    expect(run.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: PASS"]);
+    expect(run.code).toBe(0);
+    const other = check({ [K]: [K1, K2] }, agentsFile("keyed-tester-fallback"), { log: keyedLog });
+    expect(other.stdout).toContain(
+      `FAIL: live-at-both-reads: harness omp: ${K} default 3 step attempt 1: its set model is ${sonnet}, and the settings give its role ${fallback}`
+    );
+    expect(other.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: FAIL"]);
+    expect(other.code).toBe(0);
+  });
+
+  test("a keyed agent's step of a role its agents file gives no model is UNKNOWN", () => {
+    const run = check({ [K]: [K1, K2] }, agentsFile("keyed-own-role"), { log: keyedLog });
+    expect(run.stdout).toContain(`PASS: c-real: harness omp: ${K} default 2 step attempt 1: ${omp}=3`);
+    expect(run.stdout).toContain(
+      `UNKNOWN: live-at-both-reads: harness omp: ${K} default 3 step attempt 1: the agents file gives ${keyed} no model of the role tester`
+    );
+    expect(run.stdout).not.toContain("FAIL");
+    expect(run.stdout).not.toContain("PASS: live-at-both-reads");
+    expect(run.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: UNKNOWN"]);
+    expect(run.code).toBe(0);
+  });
+
+  test("a step of the second agent of a role of 31 or 32 bytes is held to that role's model", () => {
+    for (const long of longRoles) {
+      const run = check({ [N]: [long.N1] }, agentsFile(`numbered-long-${long.bytes}`), { log: long.log });
+      expect(run.stdout, `${long.bytes} bytes`).toContain(
+        `PASS: c-real: harness omp: ${N} default 2 step attempt 1: ${omp}=3`
+      );
+      expect(run.stdout, `${long.bytes} bytes`).not.toContain("FAIL");
+      expect(run.verdicts, `${long.bytes} bytes`).toEqual(["c-real: PASS", "live-at-both-reads: UNKNOWN"]);
+      expect(run.code, `${long.bytes} bytes`).toBe(0);
+    }
   });
 });

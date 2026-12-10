@@ -56,6 +56,8 @@ type stepRecordsRig struct {
 	github   *stepRecordsGitHub
 	issues   []walkIssue
 	claims   map[claim.Token]*stepClaimant
+	// wrapRuntime adds issue-pod capabilities around the same recorded fake, where a test needs them.
+	wrapRuntime func(*fake.Runtime) runtime.Runtime
 	// reviews counts the reviews published, which numbers each.
 	reviews int
 	// waits names the claim of each agent's request that began its wait for the claim's machine
@@ -226,7 +228,7 @@ func newStepRecordsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDis
 // walkTitles is the title of each issue of a run, in order. Dispatch refuses a new issue whose
 // title is a near copy of an open one's (POSSIBLE_DUPLICATE), so no two share a word that counts.
 var walkTitles = []string{"One issue walks to done", "A second change rates its plan", "Third piece merges after its retro", "Fourth job refused unrated",
-	"Fifth ticket runs reordered"}
+	"Fifth ticket runs reordered", "Sixth request names absent role"}
 
 // on moves the walk's steps to issue key of the run.
 func (r *stepRecordsRig) on(key string) {
@@ -346,7 +348,11 @@ func (r *stepRecordsRig) boot() {
 		}
 		return nil
 	}
-	o := fakeRuntime(r.rt, r.built)
+	var rt runtime.Runtime = r.rt
+	if r.wrapRuntime != nil {
+		rt = r.wrapRuntime(r.rt)
+	}
+	o := fakeRuntime(rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	o.streamWaitBegan = func(token claim.Token) {

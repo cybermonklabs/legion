@@ -379,21 +379,19 @@ func QueuedStartStandsSQL(row string) string {
 // merger's own, which no plan step names, and its row carries the step for the one read of a merge
 // as the retro: a parent held for its children before both, which stands at its retro on every
 // line (record.RunningOf). Role, Key, Agent and At are that step's role, agent key, agent name and
-// place (record.PlanStep's Role, AgentKey, Agent and Position), and OfAnotherRole whether that step
-// is of another role than its agent's own (OfAnotherRoleSQL, record.PlanStep.OfAnotherRole), each
-// empty, zero or false where the task has no such step: a retro or a merge of a task with no step
+// place (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero where the task
+// has no such step: a retro or a merge of a task with no step
 // of the type implementation. It holds the rows as the store keeps them and decides nothing:
 // record.RunningOf reads the steps from them.
 type RunningRow struct {
-	Task          string `json:"task"`
-	Held          bool   `json:"held"`
-	Kind          string `json:"kind"`
-	Position      int    `json:"position"`
-	Role          string `json:"role"`
-	Key           string `json:"key"`
-	Agent         string `json:"agent"`
-	At            int    `json:"at"`
-	OfAnotherRole bool   `json:"of_another_role"`
+	Task     string `json:"task"`
+	Held     bool   `json:"held"`
+	Kind     string `json:"kind"`
+	Position int    `json:"position"`
+	Role     string `json:"role"`
+	Key      string `json:"key"`
+	Agent    string `json:"agent"`
+	At       int    `json:"at"`
 }
 
 // RunningColumn is the one read of an issue's running steps from its plan rows: an SQL expression
@@ -437,9 +435,8 @@ func stepsColumn(key, generation, which, order string) string {
 	return `case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind, ` +
 		`'position', t.position, 'role', coalesce(a.role, ''), 'key', coalesce(a.agent_key, ''), 'agent', coalesce(a.agent, ''), ` +
-		`'at', coalesce(a.position, 0), 'of_another_role', coalesce(a.of_another_role, false)) order by ` + order + `) ` +
-		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position, ` +
-		OfAnotherRoleSQL("s") + ` as of_another_role from plan_steps s ` +
+		`'at', coalesce(a.position, 0)) order by ` + order + `) ` +
+		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +
 		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
 		`and (t.running_kind = 'step' and s.position = t.position or t.running_kind in ('retro', 'merge') and s.type = 'implementation') ` +
 		`order by s.position desc limit 1) a on true ` +
@@ -492,12 +489,10 @@ func ClaimNameReserved(ctx context.Context, name claim.Agent, role claim.Role) b
 	return slices.Contains(roles, claim.Role(name))
 }
 
-// AgentRoleSQL is the own role of the named agent on a plan_steps row. Its claim's recorded role
-// decides after that claim exists. Before then, its first step in the current plan supplies the
-// role, by task id byte for byte (collate "C") and then place: the one order record.NameAgents
-// names new agents in, so the role an agent is named for is the role that owns it. Starts, busy
-// checks and pod-slot Apps read this expression; a stored run's worker remains its own recorded
-// claim, independent of later plan changes.
+// AgentRoleSQL supplies the App of a plan agent's pod slot before a launch: the claim's current
+// role where it exists, otherwise the first step's role in naming order (task id, then place).
+// A start selects its claim by the stored agent name and changes that claim to its step's role
+// after the credential wait. A stored run keeps its own worker and role.
 func AgentRoleSQL(step string) string {
 	token := `'legion-' || (select regexp_replace(lower(agent_issue.project), '[^a-z0-9]', '', 'g') from issues agent_issue ` +
 		`where agent_issue.key = ` + step + `.issue) || '-' || lower(` + step + `.issue) || '-' || ` + step + `.agent`
@@ -508,27 +503,14 @@ func AgentRoleSQL(step string) string {
 		`and agent_step.agent_key <> 'owner' order by agent_step.task collate "C", agent_step.position limit 1))`
 }
 
-// OfAnotherRoleSQL compares a named plan step's role with its agent's own role (AgentRoleSQL).
-// Owner and unnamed migrated steps have no named issue agent. Every plan-step projection uses
-// this comparison; after a run starts, readers take the worker from that run's stored claim.
-func OfAnotherRoleSQL(step string) string {
-	return `(` + step + `.agent <> '' and ` + step + `.agent_key <> 'owner' and ` +
-		step + `.role <> ` + AgentRoleSQL(step) + `)`
-}
-
 // DecodeRunning reads what RunningColumn, StoppedColumn and ActsColumn answer: planned is false
 // for NULL, a run with no plan rows, and rows is the array otherwise, in its order.
-func DecodeRunning(ctx context.Context, raw []byte) (rows []RunningRow, planned bool, err error) {
+func DecodeRunning(raw []byte) (rows []RunningRow, planned bool, err error) {
 	if raw == nil {
 		return nil, false, nil
 	}
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		return nil, false, fmt.Errorf("decode the plan rows %s: %w", raw, err)
-	}
-	for i := range rows {
-		row := &rows[i]
-		row.OfAnotherRole = row.OfAnotherRole ||
-			ClaimNameReserved(ctx, plan.StoredAgentName(row.Key, claim.Agent(row.Agent)), claim.Role(row.Role))
 	}
 	return rows, true, nil
 }

@@ -1,6 +1,6 @@
 //go:build e2e
 
-// scripts/e2e/agents.sh drives the real daemon and Dispatch with two owner plans.
+// scripts/e2e/agents.sh drives the real daemon and Dispatch with four owner plans.
 // GitHub and runtime are the driver's fakes; this proves no real pod or model conversation.
 package daemon
 
@@ -13,12 +13,26 @@ import (
 
 func TestAgentsLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
-	l := newOwnerStepsLive(t, "scripts/e2e/agents.sh", 2)
-	twice, second := l.issues[0].key, l.issues[1].key
+	l := newOwnerStepsLive(t, "scripts/e2e/agents.sh", 4)
+	twice, second, keyed, control := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key
 	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s and %s; daemon at dispatch_url %s",
 		l.dispatch.base, l.cfg.Project, liveRepo, twice, second, l.cfg.DispatchURL)
 	l.check("role-two-times", func() { l.on(twice); l.roleTwiceRead() })
 	l.check("second-agent", func() { l.on(second); l.secondAgentRead() })
+	l.check("one-key-two-roles", func() { l.on(keyed); l.oneKeyRead(oneKeyPlan, true) })
+	l.check("control-no-key-on-step-2", func() { l.on(control); l.oneKeyRead(oneKeyControlPlan, false) })
+}
+
+func (l *ownerStepsLive) oneKeyRead(steps []string, keyed bool) {
+	l.t.Helper()
+	records := l.walkOneKey(steps, keyed)
+	if err := oneKeyHolds(l.ownerStepsRig, records, keyed); err != nil {
+		l.t.Fatal(err)
+	}
+	for place, record := range records {
+		l.note("%s: step %d names %s in %s", l.key, place+1, record.Agent, record.Session)
+	}
+	l.printedFirstRuns(records)
 }
 
 func (l *ownerStepsLive) roleTwiceRead() {

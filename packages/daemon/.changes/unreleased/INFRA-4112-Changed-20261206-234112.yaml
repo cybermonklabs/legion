@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The steps of one key run as one agent on one claim and session across roles, in a plan of one
+  task or several (contract entry 20261206233948, key-roles). Each named non-owner step starts on
+  its stored agent's claim; the re-role and credential wait give it that step's role, prompt and
+  GitHub App. Unkeyed steps keep their own agents, and the owner's acceptance stays on its
+  architect's claim. A return resumes the key's session. Existing runs keep their recorded
+  workers and entries, including across an upgrade. The idle reminder and stranded-claim readers
+  use the step's stored run, not the claim's current role. A lost or forgotten session notice
+  identifies the keyed agent and says that each later step uses the fresh session, including
+  when the loss happens on its first step. Plan validation already admits keys across roles;
+  every other refusal is unchanged.
+time: 2026-12-06T23:41:12Z
+custom:
+  Issue: INFRA-4112

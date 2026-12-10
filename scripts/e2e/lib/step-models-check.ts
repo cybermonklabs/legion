@@ -11,6 +11,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 //     --daemon-log <file> --agents <file> [--lower-one]
 //
 // Each `--steps` file is what `dispatch steps --issue <KEY>` printed, in `--issue` order.
+// The agents file may give a keyed claim a setModelByRole for steps of its other roles.
 
 /** The two harnesses an agents file names: Oh My Pi and Claude Code. */
 export type Harness = "omp" | "claude";
@@ -236,6 +237,7 @@ interface StepLine {
   task: string;
   place: number;
   kind: string;
+  role: string;
   attempt: string;
   agent: string;
   /** The model that answered last, or null for `-`. */
@@ -310,6 +312,7 @@ function stepLine(issue: string, line: string): StepLine {
     task: words[0],
     place: Number(words[1]),
     kind: words[2],
+    role: words[3],
     attempt: words[6],
     agent: words[7],
     lastModel: words[8] === "-" ? null : words[8],
@@ -352,15 +355,33 @@ function stepLines(issue: string, path: string): StepLine[] {
   return steps;
 }
 
-/** One claim of the agents file: its harness, its transcript and the model its settings give. */
+/** One claim's harness, transcript and the model its settings give each role it runs. */
 interface Agent {
   harness: Harness;
   transcript: string;
-  setModel: string;
+  models: Map<string, string>;
 }
 
-/** The agents file. A relative transcript path is read from the file's own directory. */
-function agentsOf(path: string): Map<string, Agent> {
+// The claim name is everything after the project and issue, as claim.Token.Cut reads it.
+const CLAIM_NAME = /^legion-[^-]+-[^-]+-[^-]+-(.+)$/;
+const NUMBERED_AGENT = /-([2-9]|[1-9][0-9]+)$/;
+const MAX_AGENT_NAME = 32;
+
+/** claim.NumberedAgentRole's rule, including names cut to fit a long role and its number. */
+function numberedAgentRole(name: string, roles: Iterable<string>): string | undefined {
+  const number = NUMBERED_AGENT.exec(name)?.[1];
+  if (number === undefined || name.length > MAX_AGENT_NAME) return undefined;
+  const suffix = `-${number}`;
+  for (const role of roles) {
+    if (role !== name && role.slice(0, MAX_AGENT_NAME - suffix.length) + suffix === name) {
+      return role;
+    }
+  }
+  return undefined;
+}
+
+/** Relative transcripts resolve from this file; setModelByRole overrides the own-role model. */
+function agentsOf(path: string, roles: ReadonlySet<string>): Map<string, Agent> {
   const text = readText(path, "the agents file");
   const file = jsonObject(text);
   if (file === null) throw new Unknown([`the agents file ${path} is no JSON object`]);
@@ -379,12 +400,34 @@ function agentsOf(path: string): Map<string, Agent> {
         `the agents file ${path} does not give ${claim} a harness of omp or claude, a transcript and a setModel`,
       ]);
     }
+    const name = CLAIM_NAME.exec(claim)?.[1];
+    if (name === undefined) {
+      throw new Unknown([
+        `the agents file ${path} names ${claim}, which is no claim token of an issue's agent, legion-<project>-<issue>-<name>`,
+      ]);
+    }
+    const byRole = agent.setModelByRole === undefined ? {} : object(agent.setModelByRole);
+    if (
+      byRole === null ||
+      Object.values(byRole).some((model) => typeof model !== "string" || model === "")
+    ) {
+      throw new Unknown([
+        `the agents file ${path} gives ${claim} a setModelByRole that is no object of roles and models`,
+      ]);
+    }
+    const numberedRole = numberedAgentRole(name, roles);
+    const ownRoles = numberedRole === undefined ? [name] : [name, numberedRole];
+    if (name === "architect") ownRoles.push("acceptance");
+    const setModel = agent.setModel;
     agents.set(claim, {
       harness: agent.harness,
       transcript: isAbsolute(agent.transcript)
         ? agent.transcript
         : resolve(dirname(path), agent.transcript),
-      setModel: agent.setModel,
+      models: new Map([
+        ...ownRoles.map((role): [string, string] => [role, setModel]),
+        ...(Object.entries(byRole) as Array<[string, string]>),
+      ]),
     });
   }
   if (agents.size === 0) throw new Unknown([`the agents file ${path} names no claim`]);
@@ -645,13 +688,17 @@ function sameCounts(a: Answer[], b: Answer[]): boolean {
 
 type Verdict = "PASS" | "FAIL" | "UNKNOWN";
 
-/** The four things a taken step must show, on the counts `--lower-one` may have lowered. */
+/** Judge each step against its own role's model, not another role of its keyed claim. */
 function judge(comparison: string, taken: Judged, window: Window, lowerOne: boolean): string[] {
   const { step, agent } = taken;
   const faults: string[] = [];
-  if (step.setModel !== agent.setModel) {
+  const unknowns: string[] = [];
+  const settings = agent.models.get(step.role);
+  if (settings === undefined) {
+    unknowns.push(`the agents file gives ${step.agent} no model of the role ${step.role}`);
+  } else if (step.setModel !== settings) {
     faults.push(
-      `its set model is ${step.setModel ?? "-"}, and the settings give its role ${agent.setModel}`
+      `its set model is ${step.setModel ?? "-"}, and the settings give its role ${settings}`
     );
   }
   let answers = step.answers;
@@ -672,14 +719,19 @@ function judge(comparison: string, taken: Judged, window: Window, lowerOne: bool
   }
   // Each line of a taken step names its harness, so a pass shows each harness it covered.
   const head = `${comparison}: harness ${agent.harness}: ${stepName(step)}`;
-  if (faults.length > 0) return faults.map((fault) => `FAIL: ${head}: ${fault}`);
+  if (faults.length > 0 || unknowns.length > 0) {
+    return [
+      ...faults.map((fault) => `FAIL: ${head}: ${fault}`),
+      ...unknowns.map((reason) => `UNKNOWN: ${head}: ${reason}`),
+    ];
+  }
   return [`PASS: ${head}: ${countsText(answers ?? [])}`];
 }
 
 /**
  * One comparison. For each harness, it takes the first step that `takes` accepts on its end read,
  * in `--issue` order and then in printed order. It holds that step to the four things. A harness
- * with no such step is UNKNOWN.
+ * with no such step, or with no model for that step's role, is UNKNOWN.
  */
 function compare(
   comparison: string,
@@ -702,6 +754,7 @@ function compare(
     lines.push(...judge(comparison, taken, taken.window, lowerOne));
   }
   const failed = lines.some((line) => line.startsWith("FAIL: "));
+  if (lines.some((line) => line.startsWith("UNKNOWN: "))) unknown = true;
   return { lines, verdict: failed ? "FAIL" : unknown ? "UNKNOWN" : "PASS" };
 }
 
@@ -763,7 +816,7 @@ function stepModelsCheck(argv: string[]): { lines: string[]; code: number } {
   const inputs = inputsOf(argv);
   const steps = inputs.steps.flatMap(([issue, path]) => stepLines(issue, path));
   const reads = readLines(inputs.daemonLog);
-  const agents = agentsOf(inputs.agents);
+  const agents = agentsOf(inputs.agents, new Set(steps.map((step) => step.role)));
   const missing = [
     ...new Set(
       steps

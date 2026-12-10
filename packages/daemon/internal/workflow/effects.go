@@ -1767,13 +1767,10 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	works := s.workPhase()
 	held, _ := record.RoleEntryRun(entries, issue.Key, role)
 	entry := max(held.Entry.Entry, record.PhaseRowsEntry(rows, role)) + 1
-	// The claim the step's run opens on, chosen before that run exists by the start's one rule
-	// (record.StepRunClaim, over the plan step at the place the task stands in, stepOf): a second
-	// agent of a role runs its step on its own numbered claim, and a keyed agent that works a step
-	// of another role runs it on that role's own claim. The run names that claim from the step's
-	// entry on, so every read of the worker on the step reaches it (StepWorker), and a completion
-	// from another claim of the role is no report of the step. agent is the name of that claim's
-	// agent, under which the step's record of the design news is kept (agentOf).
+	// Select the claim before the run exists from the stored agent at this place (StepRunClaim).
+	// Numbered agents and keyed agents working another role each keep their own claim.
+	// The run then records that worker, so a completion from any other claim is no report of it.
+	// agent names the same worker's design-news record (agentOf).
 	var token claim.Token
 	agent := claim.RoleAgentName(role)
 	place, placed := w.placeIn(works)

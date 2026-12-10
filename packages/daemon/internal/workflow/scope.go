@@ -485,7 +485,8 @@ func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.Ru
 	return s, nil
 }
 
-// scopeOfRole selects a stored run by its claim and role, then its canonical task scope.
+// scopeOfRole selects the claim's open run, regardless of the role the claim currently holds,
+// then that run's canonical task scope. Role is only the fallback where no run names the claim.
 func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, named claim.Token) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -509,7 +510,7 @@ func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		}
 		runsRead = true
 		for _, run := range runs {
-			if run.Claim == token && run.Role == role {
+			if run.Claim == token {
 				return finish(scopeOrStanding(issue, stored, run.Ref.Task().String()))
 			}
 		}
