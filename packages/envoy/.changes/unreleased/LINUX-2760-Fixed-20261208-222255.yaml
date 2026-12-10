@@ -25,7 +25,9 @@ body: |-
   leaves a line of three or more `-` or `*` markers, which Markdown
   reads as a rule, the innermost list takes the other of `-` and `*`. On the empty last item of a
   sublist, the newline key moves the item out one level, as Shift+Tab does, an empty task as an
-  unchecked task. On another empty item of a sublist, it removes the marker and leaves a line of
+  unchecked task; where the parent item has blocks after that sublist, such as a paragraph, they
+  become an item of their own after the moved item, as in a document, where they fell out of the
+  list. On another empty item of a sublist, it removes the marker and leaves a line of
   the parent item, and at the first level it removes the marker and ends the list; either way a
   blank line separates that line from the list items before and after it, so the words typed
   there are a paragraph of their own; where the empty item's marker follows its parent's on the
@@ -63,7 +65,8 @@ body: |-
   after a paragraph, so the Markdown keeps the paragraph and the emptied items, where the bare
   marker made the paragraph a heading.
   Shift+Tab in a writing box also keeps the blocks that follow a moved item in its parent item,
-  such as another sublist or a paragraph, in the moved item, as a document does.
+  such as another sublist or a paragraph, in the moved item, as a document does; where the moved
+  item is empty, they start on the line under its marker, where a blank line would end it.
   Tab and Shift+Tab with the caret before a list item's words in a writing box, such as at the
   start of its line or in its marker or task box, move that item, as a document does, and leave
   the caret at the start of the item's words, past the opening delimiters of formatting they

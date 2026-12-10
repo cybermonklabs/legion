@@ -3,6 +3,7 @@ import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import {
+  blockWords,
   firstItem,
   type GfmItem,
   gfmItems,
@@ -525,6 +526,191 @@ for (const [before, after, items, paragraphs] of [
         const at = before.indexOf(word);
         if (at !== -1) expect(edit.map(at + 3)).toBe(moved.indexOf(word) + 3);
       }
+    });
+  }
+}
+
+// An empty lifted item that ends its list and holds nothing beyond its marker line would end at a
+// blank line after it and leave the parent's later blocks out of the list. The editor's Shift+Tab
+// keeps them in the lifted item, after its empty paragraph, which Markdown cannot write: there the
+// blank lines between the item's marker line and the blocks go, so the blocks stay in it at its
+// content column, and GFM reads a paragraph there as the item's words (`items`). The lifted item
+// is the first item with the words `lifted` names, as CommonMark reads them, and holds the blocks
+// it names. A caret on the empty item's line and a selection from Alpha's words to that line lift
+// it alike, and the caret ends at the end of its marker line, where `Zed` typed joins that
+// paragraph (`typed`), the one way the box's words differ from the editor's there.
+for (const [before, after, caret, items, lifted, typed] of [
+  [
+    "- Alpha\n- Echo\n\n    - \n\n  Para\n- Charlie",
+    "- Alpha\n- Echo\n\n- \n  Para\n- Charlie",
+    18,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    ["Para", ["Para"]],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed\nPara", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "> - Alpha\n> - Echo\n>\n>     - \n>\n>   Para\n> - Charlie",
+    "> - Alpha\n> - Echo\n>\n> - \n>   Para\n> - Charlie",
+    25,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    ["Para", ["Para"]],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed\nPara", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "1. Alpha\n2. Echo\n\n   1. \n\n   Para\n3. Charlie",
+    "1. Alpha\n2. Echo\n\n1. \n   Para\n3. Charlie",
+    21,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    ["Para", ["Para"]],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed\nPara", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "- [x] Alpha\n- [x] Echo\n\n    - \n\n  Para\n- [x] Charlie",
+    "- [x] Alpha\n- [x] Echo\n\n- \n  Para\n- [x] Charlie",
+    26,
+    [
+      ["Alpha", null, 1, true],
+      ["Echo", null, 1, true],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, true],
+    ],
+    ["Para", ["Para"]],
+    [
+      ["Alpha", null, 1, true],
+      ["Echo", null, 1, true],
+      ["Zed\nPara", null, 1, null],
+      ["Charlie", null, 1, true],
+    ],
+  ],
+  [
+    "- [ ] Alpha\n- [ ] Echo\n\n    - [ ] \n\n  Para\n- [ ] Charlie",
+    "- [ ] Alpha\n- [ ] Echo\n\n- [ ] \n  Para\n- [ ] Charlie",
+    30,
+    [
+      ["Alpha", null, 1, false],
+      ["Echo", null, 1, false],
+      ["Para", null, 1, false],
+      ["Charlie", null, 1, false],
+    ],
+    ["[ ]\nPara", ["[ ]\nPara"]],
+    [
+      ["Alpha", null, 1, false],
+      ["Echo", null, 1, false],
+      ["Zed\nPara", null, 1, false],
+      ["Charlie", null, 1, false],
+    ],
+  ],
+  [
+    "- Alpha\n- Echo\n\n    - \n\n  ```\n  code\n  ```\n- Charlie",
+    "- Alpha\n- Echo\n\n- \n  ```\n  code\n  ```\n- Charlie",
+    18,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    ["", ["code"]],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n- Echo\n\n    - \n\n  1. Other\n- Charlie",
+    "- Alpha\n- Echo\n\n- \n  1. Other\n- Charlie",
+    18,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["", null, 1, null],
+      ["Other", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    ["", ["list"]],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Other", "Zed", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n- Echo\n\n    - \n\n  Para\n\n  More\n- Charlie",
+    "- Alpha\n- Echo\n\n- \n  Para\n\n  More\n- Charlie",
+    18,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    ["Para", ["Para", "More"]],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed\nPara", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+] satisfies readonly (readonly [
+  string,
+  string,
+  number,
+  readonly GfmItem[],
+  readonly [string, readonly string[]],
+  readonly GfmItem[],
+])[]) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Shift+Tab keeps the parent's later blocks in an empty lifted item: ${JSON.stringify(before)}`, () => {
+      const line = before.search(/\n[> ]*[ \t]+([-*]|\d+\.)( \[[ xX]\])? \n/) + 1;
+      const lineEnd = before.indexOf("\n", line);
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, lineEnd, true)
+          : listSelectionTabEdit(before, before.indexOf("Alpha"), lineEnd, true);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(edit.map(lineEnd)).toBe(caret);
+      expect(gfmItems(moved)).toEqual(items);
+      const [words, blocks] = lifted;
+      const item = firstItem(fromMarkdown(moved), (node) => itemWords(node) === words);
+      expect(blockWords(item)).toEqual(blocks);
+      expect(gfmItems(`${moved.slice(0, caret)}Zed${moved.slice(caret)}`)).toEqual(typed);
     });
   }
 }

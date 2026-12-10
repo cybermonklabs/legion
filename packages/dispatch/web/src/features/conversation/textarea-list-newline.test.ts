@@ -42,30 +42,31 @@ function typeMore(text: string, caret: number): string {
   return text.slice(0, typing.start) + typing.text + text.slice(typing.end);
 }
 
-/** The blocks GFM reads in the first list item of `markdown`, or in the first whose own words are
- *  `words` where given, in order: each paragraph as its words, a task's box not among them, and
- *  each other block as its type. */
-function firstItemBlocks(markdown: string, words?: string): readonly string[] {
-  const tree = fromMarkdown(markdown, {
+/** `markdown` as GFM reads it, with its task items: a task's box is none of its item's words. */
+function gfmTree(markdown: string): MarkdownNode {
+  return fromMarkdown(markdown, {
     extensions: [gfmTaskListItem()],
     mdastExtensions: [gfmTaskListItemFromMarkdown()],
   });
-  return blockWords(
-    firstItem(tree, words === undefined ? undefined : (item) => itemWords(item) === words)
-  );
 }
 
-/** The own words of each item of the first list CommonMark reads in `markdown` that holds an
- *  item whose own words are `words`, in order, or none where no list holds one. */
-function listWords(markdown: string, words: string): readonly string[] {
+/** The blocks GFM reads in the first list item of `markdown`, in order: each paragraph as its
+ *  words, a task's box not among them, and each other block as its type. */
+function firstItemBlocks(markdown: string): readonly string[] {
+  return blockWords(firstItem(gfmTree(markdown)));
+}
+
+/** The blocks GFM reads in each item of the first list of `markdown` that holds an item whose own
+ *  words are `words`, in order, as `firstItemBlocks` reads them, or none where no list holds one. */
+function listBlocks(markdown: string, words: string): readonly (readonly string[])[] {
   const lists = (node: MarkdownNode): MarkdownNode[] => [
     ...(node.type === "list" ? [node] : []),
     ...(node.children ?? []).flatMap(lists),
   ];
-  const list = lists(fromMarkdown(markdown)).find((node) =>
+  const list = lists(gfmTree(markdown)).find((node) =>
     node.children?.some((item) => itemWords(item) === words)
   );
-  return list?.children?.map(itemWords) ?? [];
+  return list?.children?.map(blockWords) ?? [];
 }
 
 // The newline key at the end of a list item's line starts the next item of the same list, with
@@ -3090,8 +3091,7 @@ for (const [before, after, caret, inner] of [
       [inner, "", 2, null],
       ["Charlie", null, 1, null],
     ]);
-    expect(firstItemBlocks(after, "")).toEqual(["list", "Para"]);
-    expect(listWords(after, "Charlie")).toEqual(["Zed", "", "Charlie"]);
+    expect(listBlocks(after, "Charlie")).toEqual([["Zed"], ["list", "Para"], ["Charlie"]]);
     expect(listTypingEdit(after, caret, "More")).toBeDefined();
     const typed = typeMore(after, caret);
     expect(gfmItems(typed)).toEqual([
@@ -3100,8 +3100,7 @@ for (const [before, after, caret, inner] of [
       [inner, "More", 2, null],
       ["Charlie", null, 1, null],
     ]);
-    expect(firstItemBlocks(typed, "More")).toEqual(["More", "list", "Para"]);
-    expect(listWords(typed, "Charlie")).toEqual(["Zed", "More", "Charlie"]);
+    expect(listBlocks(typed, "Charlie")).toEqual([["Zed"], ["More", "list", "Para"], ["Charlie"]]);
   });
 }
 
@@ -3476,6 +3475,285 @@ for (const [before, at, after, caret, items, typed] of [
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
     expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
+// Where the parent of that empty last item holds blocks after its sublist, such as a paragraph,
+// code or another sublist, an empty item a blank line follows would end there and leave them out
+// of the list. The editor's Enter lifts the item and puts those blocks in an item of their own
+// right after it, as ProseMirror's lift does, with the box of a task parent before a paragraph, as
+// that item copies the parent. So does the newline key, wherever the caret stands on the line:
+// the blocks' first line takes the next marker of the moved item's list, and the blank lines
+// between the moved item and them go, and those before the moved item where it goes on the
+// parent's list, so the list stays tight, as the editor writes it. GFM reads the editor's items
+// (`items`); `Zed` typed at the caret goes into the moved item (`typed`), and the blocks stay an
+// item of their own in its list (`blocks`).
+for (const [before, at, after, caret, items, typed, blocks] of [
+  [
+    "- Alpha\n- Echo\n\n    - \n\n  Para\n- Charlie",
+    22,
+    "- Alpha\n- Echo\n- \n- Para\n- Charlie",
+    17,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [["Alpha"], ["Echo"], ["Zed"], ["Para"], ["Charlie"]],
+  ],
+  [
+    "- Alpha\n- Echo\n\n    - \n\n  Para\n- Charlie",
+    16,
+    "- Alpha\n- Echo\n- \n- Para\n- Charlie",
+    17,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [["Alpha"], ["Echo"], ["Zed"], ["Para"], ["Charlie"]],
+  ],
+  [
+    "> - Alpha\n> - Echo\n>\n>     - \n>\n>   Para\n> - Charlie",
+    29,
+    "> - Alpha\n> - Echo\n> - \n> - Para\n> - Charlie",
+    23,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [["Alpha"], ["Echo"], ["Zed"], ["Para"], ["Charlie"]],
+  ],
+  [
+    "1. Alpha\n2. Echo\n\n   1. \n\n   Para\n3. Charlie",
+    24,
+    "1. Alpha\n2. Echo\n1. \n2. Para\n3. Charlie",
+    20,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [["Alpha"], ["Echo"], ["Zed"], ["Para"], ["Charlie"]],
+  ],
+  [
+    "- [x] Alpha\n- [x] Echo\n\n    - \n\n  Para\n- [x] Charlie",
+    30,
+    "- [x] Alpha\n- [x] Echo\n- \n- [x] Para\n- [x] Charlie",
+    25,
+    [
+      ["Alpha", null, 1, true],
+      ["Echo", null, 1, true],
+      ["", null, 1, null],
+      ["Para", null, 1, true],
+      ["Charlie", null, 1, true],
+    ],
+    [
+      ["Alpha", null, 1, true],
+      ["Echo", null, 1, true],
+      ["Zed", null, 1, null],
+      ["Para", null, 1, true],
+      ["Charlie", null, 1, true],
+    ],
+    [["Alpha"], ["Echo"], ["Zed"], ["Para"], ["Charlie"]],
+  ],
+  [
+    "- [ ] Alpha\n- [ ] Echo\n\n    - [ ] \n\n  Para\n- [ ] Charlie",
+    34,
+    "- [ ] Alpha\n- [ ] Echo\n- [ ] \n- [ ] Para\n- [ ] Charlie",
+    29,
+    [
+      ["Alpha", null, 1, false],
+      ["Echo", null, 1, false],
+      ["[ ]", null, 1, null],
+      ["Para", null, 1, false],
+      ["Charlie", null, 1, false],
+    ],
+    [
+      ["Alpha", null, 1, false],
+      ["Echo", null, 1, false],
+      ["Zed", null, 1, false],
+      ["Para", null, 1, false],
+      ["Charlie", null, 1, false],
+    ],
+    [["Alpha"], ["Echo"], ["Zed"], ["Para"], ["Charlie"]],
+  ],
+  [
+    "- Alpha\n- Echo\n\n    - \n\n  ```\n  code\n  ```\n- Charlie",
+    22,
+    "- Alpha\n- Echo\n- \n- ```\n  code\n  ```\n- Charlie",
+    17,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["", null, 1, null],
+      ["", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [["Alpha"], ["Echo"], ["Zed"], ["code"], ["Charlie"]],
+  ],
+  [
+    "- Alpha\n- Echo\n\n    - \n\n  1. Other\n- Charlie",
+    22,
+    "- Alpha\n- Echo\n- \n- 1. Other\n- Charlie",
+    17,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["", null, 1, null],
+      ["", null, 1, null],
+      ["Other", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["Other", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [["Alpha"], ["Echo"], ["Zed"], ["list"], ["Charlie"]],
+  ],
+  [
+    "- Alpha\n- Echo\n\n    - Kid\n    - \n\n  Para\n- Charlie",
+    32,
+    "- Alpha\n- Echo\n\n    - Kid\n- \n- Para\n- Charlie",
+    28,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Kid", "Echo", 2, null],
+      ["", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Kid", "Echo", 2, null],
+      ["Zed", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [["Alpha"], ["Echo", "list"], ["Zed"], ["Para"], ["Charlie"]],
+  ],
+  [
+    "- Alpha\n  - Echo\n\n      - \n\n    Para\n  - Charlie\n- Delta",
+    26,
+    "- Alpha\n  - Echo\n  - \n  - Para\n  - Charlie\n- Delta",
+    21,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", "Alpha", 2, null],
+      ["", "Alpha", 2, null],
+      ["Para", "Alpha", 2, null],
+      ["Charlie", "Alpha", 2, null],
+      ["Delta", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", "Alpha", 2, null],
+      ["Zed", "Alpha", 2, null],
+      ["Para", "Alpha", 2, null],
+      ["Charlie", "Alpha", 2, null],
+      ["Delta", null, 1, null],
+    ],
+    [["Echo"], ["Zed"], ["Para"], ["Charlie"]],
+  ],
+  [
+    "1. Alpha\n2. Echo\n\n   - \n\n   Para\n3. Charlie",
+    23,
+    "1. Alpha\n2. Echo\n\n- \n- Para\n3. Charlie",
+    20,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [["Zed"], ["Para"]],
+  ],
+  [
+    "- Alpha\n- Echo\n\n    - \n\n  Para\n\n  More\n- Charlie",
+    22,
+    "- Alpha\n- Echo\n- \n- Para\n\n  More\n- Charlie",
+    17,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [["Alpha"], ["Echo"], ["Zed"], ["Para", "More"], ["Charlie"]],
+  ],
+] as const) {
+  test(`the newline key on an empty last item puts its parent's later blocks in an item of their own: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+    const zed = typeZed(after, caret);
+    expect(gfmItems(zed)).toEqual(typed);
+    expect(listBlocks(zed, "Zed")).toEqual(blocks);
   });
 }
 
