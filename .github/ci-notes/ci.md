@@ -658,7 +658,7 @@ So such a dispatch does what that pull request's run does:
 
 - it holds back each slow suite whose `lane:<output>` label the list does not carry, and attempt-orders, which no label turns on, whatever the list holds (#how-a-slow-suite-is-held-back-on-a-pull-request);
 
-- it starts the jobs only a pull request runs exactly where that pull request would: `dispatch-browser-pr`, whose legs run the reference rows the answer lists, and `changelog-fragments`, which reads the fragments added since the base the changes job found; `worker-image`, which runs on a merge group's first attempt alone, starts on neither (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only);
+- it starts the jobs only a pull request runs exactly where that pull request would: `dispatch-browser-pr`, whose legs run the reference rows the answer lists, `changelog-fragments`, which reads the fragments added since the base the changes job found, and `bazel-disk-superseded`, which deletes the Bazel disk entries of the run's ref that its saves superseded (.github/ci-notes/ci-caches.md#what-bazel-disk-superseded-deletes); `worker-image`, which runs on a merge group's first attempt alone, starts on neither (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only);
 
 - it runs lint's pull-request steps against that base (the daemon API contract check, the ShellCheck of the changed shell files and the quality report), and daemon-go's pull-request fuzz and property counts;
 
@@ -677,8 +677,8 @@ A refused value fails the run's first job, `changes`, so the fail-open jobs run 
 Those jobs are a strict subset of what an `every-job` dispatch runs, so the input opens no new way to start a held-back suite by hand.
 
 `.github/scripts/ci-router-outputs.test.sh` runs the event step over the payload each case's event carries and holds this: `["lane:envoy_go"]` runs envoy-go's lane alone of the slow suites, `[]` holds them all back, and an empty value selects what the same dispatch without the input selects.
-Over four answers of the tool and seven label lists, `lane:attempt_orders` in one of them, no list makes the dispatch run a slow suite the plain dispatch would not, change any output but the slow suites', or start a job but the two only a pull request runs; every list holds attempt_orders off, and each selection is that pull request's.
-It also holds the refusals, the two jobs' starts, the base step's sole event-only condition, the six conditions that pair the event with the changes job's `pull_request` output, and the absence of direct event-label reads by gates.
+Over four answers of the tool and seven label lists, `lane:attempt_orders` in one of them, no list makes the dispatch run a slow suite the plain dispatch would not, change any output but the slow suites', `dispatch_browser_pr` and `pull_request`, or start a job but the three only a pull request runs; every list holds attempt_orders off, and each selection is that pull request's.
+It also holds the refusals, the three jobs' starts, the base step's sole event-only condition, the six conditions that pair the event with the changes job's `pull_request` output, and the absence of direct event-label reads by gates.
 `bazel/bazel-select.test.sh` holds the event fields and the refusals, and holds the plan and the answer of such a dispatch equal to a pull request's of the same change.
 `.github/scripts/ci-ok.test.sh` holds its verdict equal to the pull request's.
 `.github/scripts/ci_router_outputs.py#interpolate` reads step environments, concurrency keys and matrix values.
@@ -1256,8 +1256,8 @@ What that gives, with each job's 90th percentile in minutes:
   it was; its script tests 17.4), pi-legion (14.8 as one job), envoy-infra-go (14.0 as one
   job), test (12.3 as one job), dispatch-browser (the full lane), dispatch-two-builds 13.7,
   envoy-smoke 11.4 and step-models-chain (unmeasured when it joined; its step's own -timeout is
-  40 minutes), and attempt-orders (`attempt_orders`; three runs under its label on one pull
-  request rather than a 90th percentile: 11.6 minutes and 97 runner-minutes on 25 shares at
+  40 minutes), and attempt-orders (`attempt_orders`; three runs on one pull request rather
+  than a 90th percentile: 11.6 minutes and 97 runner-minutes on 25 shares at
   d41e9ab8, 13.3 minutes and 98 runner-minutes on 23 shares at a5bf7b3c, and 11.8 minutes and
   125 runner-minutes on 47 shares at 66ac5b92);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -

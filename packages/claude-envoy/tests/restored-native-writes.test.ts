@@ -4,7 +4,6 @@ import { dirname, join } from "node:path"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import { MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
-import type { ModEvent } from "../hooks/mod-protocol"
 import { readClaudeNativeUserRows } from "../src/claude-transcript"
 import {
   type ChannelDeliveryPath,
@@ -22,10 +21,13 @@ import {
 } from "../src/user-turn-router"
 import { readUserTurnState, type UserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
-  directSubject,
+  bridgeRow,
+  liveRow,
   openDelivery,
+  personSend,
   sessionOptions,
   settled,
+  transcriptOf,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
@@ -45,46 +47,9 @@ const SEND_KEY = `${SEND}#7`
 /** A person's new Send to the restarted pane, unrelated to anything it restored. */
 const FRESH = "66666666-6666-4666-8666-666666666666"
 
-/** The user row the Legion bridge writes under `uuid`, as Claude Code's transcript holds it. */
-function bridgeRow(uuid: string): string {
-  return `${JSON.stringify({ type: "user", uuid, message: { role: "user" } })}\n`
-}
-
 /** The row the Legion bridge writes for the Send of attempt `attempt` of `messageId`. */
 function sendRow(messageId: string, attempt: number): string {
   return bridgeRow(inboxAttemptUUID({ messageId, attempt }))
-}
-
-/** A person's Send of attempt `attempt` of `messageId`, as the listener relays it. */
-function personSend(messageId: string, attempt: number): string {
-  return JSON.stringify({
-    event_id: `evt-${messageId}-${attempt}`,
-    source: "dispatch",
-    source_event_id: `src-${messageId}`,
-    topic: directSubject,
-    dedupe_key: `agent.${SESSION}.${messageId}:steer`,
-    issued_at: 1_760_000_000_000,
-    payload_summary: "frame words",
-    payload: JSON.stringify({
-      event: {
-        actor: { id: "alice", kind: "user" },
-        issue_key: null,
-        payload: {
-          author: { id: "alice", kind: "user" },
-          body: "frame words",
-          created_at: "2026-09-30T00:00:00Z",
-          deliveries: [],
-          id: messageId,
-          in_reply_to: null,
-          issue_key: null,
-          target: `session:${SESSION}`,
-        },
-        type: "message.created",
-      },
-      delivery: { attempt, mode: "steer" },
-    }),
-    trace_id: "trace-send",
-  })
 }
 
 for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const) {
@@ -100,7 +65,7 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
       }),
     )
     const config = join(directory, "claude-config")
-    const transcript = join(config, "projects", "project", `${SESSION}.jsonl`)
+    const transcript = transcriptOf(directory)
     await mkdir(dirname(transcript), { recursive: true })
     if (mode === "written") {
       await writeFile(transcript, sendRow(MESSAGE, 7))
@@ -239,7 +204,7 @@ async function restartedPane(input: {
   await mkdir(dirname(file), { recursive: true })
   await writeFile(file, JSON.stringify(input.restored))
   const config = join(directory, "claude-config")
-  const transcript = join(config, "projects", "project", `${SESSION}.jsonl`)
+  const transcript = transcriptOf(directory)
   await mkdir(dirname(transcript), { recursive: true })
   if (input.rows !== undefined) await writeFile(transcript, input.rows.map(bridgeRow).join(""))
   const reads: string[] = []
@@ -375,13 +340,7 @@ test("a restored Send whose tagged row the bridge writes after the restore's tra
     holding = actOnAttempt(SEND_KEY, () => release.promise)
     await appendFile(pane.transcript, sendRow(SEND, 7))
 
-    const row: ModEvent = {
-      kind: "append",
-      uuid: inboxAttemptUUID({ messageId: SEND, attempt: 7 }),
-      door: "prompt",
-      origin: { kind: "user" },
-      message: { type: "user", role: "user", content: [{ type: "text", text: "stored words" }] },
-    }
+    const row = liveRow(inboxAttemptUUID({ messageId: SEND, attempt: 7 }))
     routing.router.observe({ ...row, uuid: "unrelated-row-with-equal-text" })
     expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
     routing.router.observe({ ...row, message: { ...row.message, type: "assistant" } })
@@ -393,12 +352,7 @@ test("a restored Send whose tagged row the bridge writes after the restore's tra
     expect(routing.state.withdrawal(SEND_KEY)).toBeUndefined()
     release.resolve()
     await holding
-    expect(
-      await pane.channel.enqueue(
-        { subject: directSubject, raw: personSend(SEND, 7) },
-        openDelivery,
-      ),
-    ).toBe(true)
+    expect(await pane.channel.enqueue(personSend(SEND, 7), openDelivery)).toBe(true)
     await routing.router.recover()
     expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
     expect(pane.requests).toContain(`written ${SEND}`)
@@ -459,19 +413,12 @@ test("a failed transcript read at restore leaves a working router: only the rest
 
     expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
     expect(routing.state.withdrawal(SEND_KEY)).toBeUndefined()
-    await expect(
-      pane.channel.enqueue({ subject: directSubject, raw: personSend(SEND, 7) }, openDelivery),
-    ).rejects.toThrow()
+    await expect(pane.channel.enqueue(personSend(SEND, 7), openDelivery)).rejects.toThrow()
     expect(pane.lines).toEqual([])
     expect(pane.cards).toEqual([])
     expect(pane.requests.filter((request) => request.includes(SEND))).toEqual([])
 
-    expect(
-      await pane.channel.enqueue(
-        { subject: directSubject, raw: personSend(FRESH, 1) },
-        openDelivery,
-      ),
-    ).toBe(true)
+    expect(await pane.channel.enqueue(personSend(FRESH, 1), openDelivery)).toBe(true)
     expect(pane.lines).toEqual([FRESH])
     expect(routing.state.receiptConfirmed(`${FRESH}#1`)).toBe(true)
 

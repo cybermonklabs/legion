@@ -216,8 +216,10 @@ import {
   type CommandRefusalReply,
   commandRecoveryAnswer,
   createUserTurnRouter,
+  nativeWritesUnread,
   type PreparedUserTurn,
   replyWarning,
+  restoredTimesUnsaved,
   STOP_WITHDREW_SEND,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -2189,9 +2191,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       try {
         nativeRows = await read()
       } catch (error) {
-        sessionStderr(
-          `envoy-channel: could not read native writes from this session's transcript (${messageFor(error)}); its restored messages wait for a later read\n`,
-        )
+        sessionStderr(`envoy-channel: ${nativeWritesUnread(error)}\n`)
         nativeRows = { read }
       }
     }
@@ -2204,9 +2204,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     const saving = state.saveRestoredTimes()
     if (saving !== undefined) {
       await saving.catch((error: unknown) => {
-        sessionStderr(
-          `envoy-channel: could not save the time this restore gave the Stop withdrawals an earlier release recorded (${messageFor(error)}); their answers wait for a later save\n`,
-        )
+        sessionStderr(`envoy-channel: ${restoredTimesUnsaved(error)}\n`)
       })
       if (identity.id !== sessionId) return
     }

@@ -60,11 +60,7 @@ func (w stopOrderWorld) prefix() string { return fmt.Sprintf("/api/v%d", w.versi
 // own turn: the one attempt a command outcome may be reported on.
 func (w stopOrderWorld) send(body string) model.Message {
 	w.t.Helper()
-	created := postAgentMessage(w.t, w.handler, interruptTestSession, map[string]any{"body": body, "delivery": "steer"}, "alice")
-	if created.Code != http.StatusCreated {
-		w.t.Fatalf("send %q: %d %s", body, created.Code, created.Body)
-	}
-	message := decodeBody[model.Message](w.t, created)
+	message := w.delivered(body)
 	if len(message.Deliveries) != 1 || message.Deliveries[0].SessionID != interruptTestSession {
 		w.t.Fatalf("send %q: want one attempt to %s, got %+v", body, interruptTestSession, message.Deliveries)
 	}
@@ -376,11 +372,7 @@ func TestAReplyThatCommitsWhileAStopWaitsForTheAttemptWins(t *testing.T) {
 // any accept, as attempt 1 stands after that Stop.
 func (w stopOrderWorld) withdrawnSend(body string) (model.Message, model.MessageDelivery) {
 	w.t.Helper()
-	created := postAgentMessage(w.t, w.handler, interruptTestSession, map[string]any{"body": body, "delivery": "steer"}, "alice")
-	if created.Code != http.StatusCreated {
-		w.t.Fatalf("send %q: %d %s", body, created.Code, created.Body)
-	}
-	message := decodeBody[model.Message](w.t, created)
+	message := w.delivered(body)
 	expectInterrupt(w.t, w.stop("withdraw", message), "withdraw", agentstream.Stopped, []string{message.ID}, "")
 	withdrawn := w.attempts(message)
 	if len(withdrawn) != 1 || withdrawn[0].WithdrawnAt == nil || withdrawn[0].SessionID != interruptTestSession {

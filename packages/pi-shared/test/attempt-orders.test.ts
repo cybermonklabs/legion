@@ -301,10 +301,12 @@ test("an unsent Stop answer becomes a Stop error, not a silently recorded withdr
 // saves that write. The restarted process reads the row back from the host's own transcript
 // before any Stop can withdraw the Send, so the Send counts as written: the Stop withdraws and
 // names nothing, no frame hands the Send over again, and recovery confirms its write. Claude
-// Code's recovery asks Dispatch which attempt it is first, since the bridge's row names the
-// message and no attempt; Oh My Pi's startup recovery confirms the attempt its saved acceptance
-// names. Where the restore cannot read the write back, the order is not enumerated: a Claude Code
-// terminal prompt's row carries no tag, and Codex reads its marked row by a rule of its own.
+// Code's recovery asks Dispatch to recover the attempt first: the bridge's row names the attempt,
+// but the restore holds that evidence in memory alone until Dispatch authorizes the attempt, and
+// never saves it as the attempt's own write. Oh My Pi's startup recovery confirms the attempt its
+// saved acceptance names. Where the restore cannot read the write back, the order is not
+// enumerated: a Claude Code terminal prompt's row carries no tag, and Codex reads its marked row by
+// a rule of its own.
 test("a write whose save the process's death interrupts counts as written after the restart: the Stop names it not, and recovery confirms it", () => {
   for (const [host, mode, events, recovered] of [
     ["claude", "bridge", ["pass", "recover"], ["1/recover/1", "1/written/1"]],

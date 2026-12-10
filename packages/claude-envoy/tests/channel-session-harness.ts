@@ -7,6 +7,7 @@
  * the rest of this package's tests do, rather than one file per entry point.
  */
 import { randomBytes } from "node:crypto"
+import { join } from "node:path"
 import type { DeliveryCapability } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { RelayHeader, TaskHeader } from "@legion/envoy-client/relay-frame"
@@ -17,6 +18,7 @@ import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories"
+import type { ModEvent } from "../hooks/mod-protocol"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -647,3 +649,64 @@ export const deliveryRaw = JSON.stringify({
   urgency: "high",
   payload_summary: "Use the channel",
 })
+
+/** A person's Send of attempt `attempt` of `messageId` to `ses_claude`, as the listener relays it. */
+export function personSend(messageId: string, attempt: number) {
+  return {
+    subject: directSubject,
+    raw: JSON.stringify({
+      event_id: `evt-${messageId}-${attempt}`,
+      source: "dispatch",
+      source_event_id: `src-${messageId}`,
+      topic: directSubject,
+      dedupe_key: `agent.ses_claude.${messageId}:steer`,
+      issued_at: 1_760_000_000_000,
+      payload_summary: "frame words",
+      payload: JSON.stringify({
+        event: {
+          actor: { id: "alice", kind: "user" },
+          issue_key: null,
+          payload: {
+            author: { id: "alice", kind: "user" },
+            body: "frame words",
+            created_at: "2026-09-30T00:00:00Z",
+            deliveries: [],
+            id: messageId,
+            in_reply_to: null,
+            issue_key: null,
+            target: "session:ses_claude",
+          },
+          type: "message.created",
+        },
+        delivery: { attempt, mode: "steer" },
+      }),
+      trace_id: "trace-send",
+    }),
+  }
+}
+
+/** Claude Code's transcript of the pane `ses_claude` whose state is in `directory`, under the
+ *  `claude-config` directory a test reads it from (`readClaudeNativeUserRows`). */
+export function transcriptOf(directory: string): string {
+  return join(directory, "claude-config", "projects", "project", "ses_claude.jsonl")
+}
+
+/** The user row the Legion bridge writes under `uuid`, as Claude Code's transcript holds it. */
+export function bridgeRow(uuid: string): string {
+  return `${JSON.stringify({ type: "user", uuid, message: { role: "user" } })}\n`
+}
+
+/** The bridge's user row of a person's own message, appended to Claude Code's conversation live,
+ *  under `uuid` and saying `text`, as the router hears it (`observe`). */
+export function liveRow(
+  uuid: string,
+  text = "stored words",
+): Extract<ModEvent, { kind: "append" }> {
+  return {
+    kind: "append",
+    uuid,
+    door: "prompt",
+    origin: { kind: "user" },
+    message: { type: "user", role: "user", content: [{ type: "text", text }] },
+  }
+}

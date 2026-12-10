@@ -302,6 +302,7 @@ A shell launch checks saved withdrawal and command state before spawning.
 It launches nothing already withdrawn, refused, launched or answered.
 The launch releases the owner after spawning.
 Execution waits outside that owner, and the command's reply acquires the owner separately.
+Each answer the session posts to an attempt, a first one or a later one, reads whether a Stop withdrew that attempt as its action on the attempt, and nothing is posted on a withdrawn attempt: Dispatch stores no reply there, and the Stop's own error reply goes out apart from those answers.
 A BTW reply takes no owner: no accept, recovery or handoff acts on its attempt.
 A Stop withdraws a Send without taking the owner, and every path that would hand the Send to Pi, settle a frame of it or show it as a card reads that withdrawal, its record on disk or the cancellation of its pending input, as its action on the attempt.
 A Stop that withdraws a Send from Pi's own queue records that withdrawal on disk too, before its answer names the Send.
@@ -340,9 +341,9 @@ The accepts are idempotent for this session, regardless of which acquires the lo
 Its answer supplies the turn, or the card on a final refusal, unless a Stop withdrew the attempt.
 A withdrawn Send reaches neither Pi nor card.
 The accepted answer finishes its withdrawal when the answer is owed, also for an attempt Dispatch never accepted before recovery.
+After that ordinary accept settles, answered or refused for good, this process asks the recovery route about that attempt no more, and confirms its native write directly.
 A final refusal retires its reservation without a card.
 The one exception is the unaccepted path's accept returning `ACCEPT_STALE` for a saved withdrawn attempt: Dispatch judges an accept stale only where no session holds the attempt accepted, and no later accept can commit, so Pi keeps the reservation until the owed Stop error reply posts and confirms.
-After that accept settles, this process asks the recovery route about that attempt no more, and confirms its native write directly.
 Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the reservation.
 A definite token-check refusal, or a local failure before the first POST, can keep its card without giving a later frame recovery authority.
 All three hosts use the shared acceptance boundary and the client's write certainty: a handler's echoed 401, or an authentication refusal after a potentially committed presentation, remains deferred.
@@ -447,8 +448,8 @@ and lists rebuilt after a restart, while no other attempt of a message reached t
 A message stays in that context where another attempt of it did: the session's branch holds its
 tagged user row, before the stop or after it, or another attempt's saved write receipt says the
 session wrote it, Dispatch holds its outcome, or the plugin holds it accepted for the host.
-An entry an earlier build wrote names no attempt, and keeps its message out until a later tagged
-delivery of it.
+An entry an earlier build wrote names no attempt, and keeps its message out until a tagged user
+row of it follows that entry in the session's branch.
 A subagent's inherited list uses its parent's withdrawal records.
 Other messages, answers and comments remain available.
 The filter changes no Dispatch history or stored message, and a later tagged delivery can run.

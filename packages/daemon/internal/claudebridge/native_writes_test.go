@@ -803,13 +803,7 @@ func TestADeliveryAnEarlierReadFoundIsTakenThoughTheReadThatAnswersItFails(t *te
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
-			path := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(nativeRow("an-earlier-native-turn")), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			r.transcriptHolds(nativeRow("an-earlier-native-turn"))
 			held := r.holdTranscriptIn("held")
 			turn := r.beginStopPrompt("wait r1")
 			inbox := r.dialInbox()

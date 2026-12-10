@@ -573,11 +573,13 @@ for (const host of ["Claude Code", "Codex"] as const) {
       rig.firstWrite.resolve()
       rig.secondWrite.resolve()
       const stateFile = userTurnStateFile(rig.stateDirectory, recipient)
-      // What reaches the host for a Send is Dispatch's stored body, and a Claude Code pane line
-      // names the person's Dispatch message, which a Stop withdraws by.
+      // What reaches the host for a Send is Dispatch's stored body, under the person's Dispatch
+      // message as its event id. A Claude Code pane line also names that message, which a Stop
+      // withdraws by, and the attempt, which the bridge's row id of the line names.
       const written = (messageId: string) => ({
         content: `stored ${messageId}`,
-        messageId: host === "Claude Code" ? messageId : undefined,
+        eventId: messageId,
+        ...(host === "Claude Code" ? { messageId, nativeAttempt: { messageId, attempt: 1 } } : {}),
       })
       const replayFile = replayStateFile(rig.stateDirectory, recipient)
       try {
@@ -601,9 +603,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
         // A distinct Send to the same session arrives while the first still cannot recover.
         relayed(rig.nats, 4, listenerSend("later-send", { messageId: SECOND_SEND, recipient }))
         expect(await rig.nats.settled("_INBOX.4")).toBe("done")
-        expect(rig.writes.map(({ content, messageId }) => ({ content, messageId }))).toEqual([
-          written(SECOND_SEND),
-        ])
+        expect(rig.writes).toEqual([written(SECOND_SEND)])
         expect(rig.accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND, SECOND_SEND])
         expect(rig.recoveries.map(({ messageId }) => messageId)).toEqual([FIRST_SEND, FIRST_SEND])
 
@@ -612,10 +612,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
         expect(await rig.nats.settled("_INBOX.5")).toBe("done")
         relayed(rig.nats, 6, first, recipient, 5)
         expect(await rig.nats.settled("_INBOX.6")).toBe("done")
-        expect(rig.writes.map(({ content, messageId }) => ({ content, messageId }))).toEqual([
-          written(SECOND_SEND),
-          written(FIRST_SEND),
-        ])
+        expect(rig.writes).toEqual([written(SECOND_SEND), written(FIRST_SEND)])
         expect(rig.recoveries.map(({ messageId, request }) => ({ messageId, request }))).toEqual(
           Array.from({ length: 3 }, () => ({
             messageId: FIRST_SEND,

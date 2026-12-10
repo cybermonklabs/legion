@@ -3968,11 +3968,13 @@ test("the Stop's error reply owed on a Send whose first reply Dispatch refused i
  * someone tells it otherwise; it refuses an accept of it as stale (`ACCEPT_STALE`) once a minute
  * has passed on the session's clock since the person asked for it (`acceptFresh`), and `accepted`
  * says whether it ever took one. `advance` moves the session's clock; `stopReplies` counts the
- * Stop's error replies posted, and `stopRepliesOn` those on one message; `threadReads` counts the
- * reads of the Send's message. `replying` is awaited inside each reply the router posts, with the
- * delivery it answers and the session's turn file: a throw is the post failing. `reading` is
- * awaited inside each read of the Send's message: a throw is the read failing. `restart` starts
- * the next process on the same turn file, Dispatch and clock, as a restart does.
+ * Stop's error replies posted, and `stopRepliesOn` the replies asked for on one message, the
+ * router's Stop error replies and each reply asked of Dispatch's reply route, a post that then
+ * failed among them; `threadReads` counts the reads of the Send's message. `replying` is awaited
+ * inside each reply the router posts, with the delivery it answers and the session's turn file: a
+ * throw is the post failing. `reading` is awaited inside each read of the Send's message: a throw
+ * is the read failing. `restart` starts the next process on the same turn file, Dispatch and
+ * clock, as a restart does.
  */
 async function unreservedWithdrawal(
   options: {

@@ -106,10 +106,10 @@ for each key of its matrix whose value is an expression, as that expression eval
 prints instead `<job>=<true|false>` for each job of <workflow> itself, its `if:` evaluated over the
 changes job's outputs and needs.changes.result as under --steps, on the run's attempt and a pull
 request that is no draft.
---held-back prints, one per line, the outputs a pull request holds back without a label, the slow
-suites'. It finds each by the
-label read in its expression's text rather than by evaluating it, so a broken term cannot drop one
-from that list.
+--held-back prints, one per line, the outputs a pull request holds back unless it carries their
+`lane:<output>` label: the slow suites' but attempt_orders, which no label turns on. It finds each
+by the label read in its expression's text rather than by evaluating it, so a broken term cannot
+drop one from that list.
 --verdict-event prints what the EVENT that the verdict step (id `verdict`) of <workflow>'s ci-ok
 job hands ci-ok.sh evaluates to, the expression read off the file as it writes it, on a run of
 --event whose changes job succeeded and wrote the outputs --changes-outputs gives (a JSON object,

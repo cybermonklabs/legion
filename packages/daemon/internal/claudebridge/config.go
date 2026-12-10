@@ -49,12 +49,13 @@
 // Claude Code writes some user messages to its transcript without echoing them: those that hold
 // `<local-command-stdout>` or `<bash-stdout>`. So a step that ends without the echo of a delivery
 // with a UUID leaves it unanswered, and the bridge reads the transcript again, each file on from
-// where the last read of it ended, so the read costs what was written since. The delivery is
-// taken where that read finds its user row, and not taken where it does not or where the read
-// fails, which has Envoy deliver it again. A redelivery of its UUID that comes meanwhile waits
-// for the same answer and is not written to Claude Code a second time. A step a stop ended is
-// such a step too: the stop settles once that read ends, and a delivery the read finds is taken,
-// never withdrawn.
+// where the last read of it ended, so the read costs what was written since. Once that read ends,
+// the delivery is taken where the loaded snapshot records its user row, which that read, a read
+// before it or an echo since put there, and not taken where it does not, which has Envoy deliver
+// it again; a read that fails adds nothing to the snapshot and takes nothing from it
+// (answerUnechoed). A redelivery of its UUID that comes meanwhile waits for the same answer and is
+// not written to Claude Code a second time. A step a stop ended is such a step too: the stop
+// settles once that read ends, and a delivery the snapshot then records is taken, never withdrawn.
 //
 // The inbox serves newline-delimited JSON. A delivery line has no kind.
 // LEGION_CLAUDE_INBOX_STOP advertises Stop only when it names the same socket as

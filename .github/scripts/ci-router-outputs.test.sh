@@ -118,7 +118,8 @@ others_equal() {
   pattern=${pattern%|}
   [ "$(grep -Ev "$pattern" <<<"$got")" = "$(grep -Ev "$pattern" <<<"$base")" ] && echo true || echo false
 }
-# held_of <workflow>: the outputs a pull request holds back without a label, one per line, found
+# held_of <workflow>: the outputs a pull request holds back unless it carries their lane label,
+# attempt_orders not among them since no label turns it on, one per line, found
 # by the label read in each expression's text (ci_router_outputs.py --held-back), so no broken
 # term of an output can take it out of the set the cases below test.
 held_of() { "$script_dir/ci_router_outputs.py" "$1" --held-back; }

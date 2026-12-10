@@ -4705,7 +4705,8 @@ type MessageAcceptedEventPayload struct {
 	Target     string `json:"target"`
 }
 
-// MessageWithdrawnEventPayload is message.withdrawn on the latest attempt to SessionID.
+// MessageWithdrawnEventPayload is message.withdrawn on the attempt to SessionID that the Stop's
+// answer names, or, where it names none, the newest attempt to SessionID at the press.
 // Target is the original message target, including the session owning an issue-less event.
 type MessageWithdrawnEventPayload struct {
 	MessageID string `json:"message_id"`

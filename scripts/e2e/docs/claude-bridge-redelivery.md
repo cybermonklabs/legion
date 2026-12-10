@@ -21,7 +21,7 @@ bash scripts/e2e/claude-bridge-redelivery.sh --legion "$TMPDIR/legion-head" --la
 The driver writes each delivery on one inbox connection, as the plugin's notifier does (`createInboxNotifier` in `packages/claude-envoy/src/legion-inbox.ts`), with an id and a native UUID that stay the same on every redelivery.
 It reads the answers in the order it wrote the lines.
 After each refusal it writes the same line again after the delay Envoy's listener asks the server for (`relayNakDelayFor` in `packages/envoy/cmd/listener/session_relay.go`): 1 s after a frame's first delivery, doubling with each delivery, up to 30 s.
-It watches each delivery for 30 s from its first send, which holds four of those redeliveries (five sends): their delays are 1, 2, 4, 8 and 16 s, so the sends come at about 0, 1, 3, 7 and 15 s, and the next at about 31 s.
+It watches each delivery for 30 s from its first send, which holds four of those redeliveries (five sends): their delays are 1, 2, 4 and 8 s, so the sends come at about 0, 1, 3, 7 and 15 s, and the next delay, 16 s, puts the send after them at about 31 s, past the window.
 It records every user message the bridge writes to Claude Code and every answer in that time.
 
 The fake Claude Code is the driver run as `fake-claude`.

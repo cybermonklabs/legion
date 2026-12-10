@@ -15,8 +15,8 @@
 # the script takes the event as a string and knows no workflow's
 # triggers. docs also stands for one of the slow suites, whose output a pull request
 # without the job's own `lane:<output>` label holds false whatever the tool
-# answered: seven cases hand the run the tool's own answer beside the outputs, bazel_units
-# (with_units below), and hold the report to telling that skip from a job the change never
+# answered: seven of the cases that hand the run the tool's own answer beside the outputs,
+# bazel_units (with_units below), hold the report to telling that skip from a job the change never
 # reached, and to naming such a job as not run at this head, with its own lane label, in its log
 # and its job summary, only where the pull request held it back. LABEL_GATED, the outputs a lane
 # label turns on, which ci-ok-classes.sh reads off ci.yaml's outputs, lists docs and envoy_client;
@@ -139,9 +139,10 @@ browser_pr_selects='{"typecheck": "true", "envoy_client": "false", "worker_image
 
 # `changes` publishes the tool's own answer beside its outputs (ci.yaml's changes job,
 # bazel_units): each job whose units the tool reached, and their legs, as the JSON text toJSON()
-# gives. The slow suites' outputs carry a `lane:<output>` term in front of that answer, so on a
-# pull request without that label the output is false whatever the tool said; docs stands for one
-# of them below.
+# gives. Each slow suite's output but attempt_orders' carries a `lane:<output>` term in front of
+# that answer, so on a pull request without that label the output is false whatever the tool
+# said; attempt_orders' is false on every pull request, whatever its labels. docs stands for one
+# of the labelled outputs below.
 with_units() { # with_units <outputs> <job the tool reached>...
   local outputs=$1
   shift

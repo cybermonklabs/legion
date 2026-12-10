@@ -238,15 +238,13 @@ export function handoffModesFor(
 type AttemptVariantKey = {
   [Host in AttemptHost]: `${Host}/${AttemptKind}/${(typeof HOST_HANDOFF_MODES)[Host][number]}`;
 }[AttemptHost];
-/** The key of the variant `host`, `kind`, `mode`; a mode the host does not run throws, naming
- *  it. */
+/** The key of the variant `host`, `kind`, `mode`, `mode` being one of the host's own
+ *  (`handoffModesFor`). */
 function attemptVariantKey(
   host: AttemptHost,
   kind: AttemptKind,
   mode: AttemptHandoffMode
 ): AttemptVariantKey {
-  const modes: readonly AttemptHandoffMode[] = HOST_HANDOFF_MODES[host];
-  if (!modes.includes(mode)) throw new Error(`${host} runs no ${mode} handoff`);
   return `${host}/${kind}/${mode}` as AttemptVariantKey;
 }
 /**
@@ -3363,7 +3361,7 @@ const orderCellOutcomes: Readonly<Partial<Record<OrderCellKey, string>>> = {
  * Claude Code's saved window keeps it out of every step of an order (`restartAttempt`), and only
  * settlement posts it, which the Claude Code model suite checks of its cell cover instead.
  */
-const orderCellHosts: Readonly<Partial<Record<string, readonly AttemptHost[]>>> = {
+const orderCellHosts: Readonly<Partial<Record<OrderCellKey, readonly AttemptHost[]>>> = {
   "accept-open/reply": codex,
   "accepted/stop-answer": claude,
   "accepted/unsaved-write": ["claude", "pi"],
@@ -3385,15 +3383,14 @@ export const ORDER_ATTEMPT_CELLS: readonly AttemptCell[] = Object.entries(modelS
         event === "stop-answer" ||
         event === "command-start" ||
         event === "command-result";
+      // Built from the pair `modelStateEvents` holds, which is what `OrderCellKey` spells.
+      const cell = `${state}/${event}` as OrderCellKey;
       return {
         key: `${state}/${event}/order`,
         state,
         event,
-        hosts:
-          orderCellHosts[`${state}/${event}`] ??
-          (stopOrCommand ? (["claude", "pi"] as const) : all),
-        // Built from the pair `modelStateEvents` holds, which is what `OrderCellKey` spells.
-        outcome: orderCellOutcomes[`${state}/${event}` as OrderCellKey] ?? effects[event],
+        hosts: orderCellHosts[cell] ?? (stopOrCommand ? (["claude", "pi"] as const) : all),
+        outcome: orderCellOutcomes[cell] ?? effects[event],
         codePaths: [],
         tests: [],
       };

@@ -17,7 +17,6 @@ import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/
 import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import type { ModEvent } from "../hooks/mod-protocol"
 import { readClaudeNativeUserRows } from "../src/claude-transcript"
 import {
   type ChannelNotification,
@@ -28,13 +27,20 @@ import {
 import { createInboxNotifier, type InboxRows, inboxUserUUID } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
-import { createUserTurnRouter, type UserTurnRouter } from "../src/user-turn-router"
+import {
+  createUserTurnRouter,
+  NATIVE_WRITE_UNKNOWN_REPLY,
+  type UserTurnRouter,
+} from "../src/user-turn-router"
 import { readUserTurnState, type UserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
-  directSubject,
+  bridgeRow,
+  liveRow,
   openDelivery,
+  personSend,
   sessionOptions,
   settled,
+  transcriptOf,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
@@ -62,52 +68,6 @@ const Z2 = `${Z}#2`
 /** Another person's message, whose restored Send no row of the transcript names. */
 const Y = "88888888-8888-4888-8888-888888888888"
 const Y1 = `${Y}#1`
-const UNKNOWN_WRITE = "cannot tell whether this message reached the session"
-
-/** A person's Send of attempt `attempt` of `messageId`, as the listener relays it. */
-function frame(messageId: string, attempt: number) {
-  return {
-    subject: directSubject,
-    raw: JSON.stringify({
-      event_id: `evt-${messageId}-${attempt}`,
-      source: "dispatch",
-      source_event_id: `src-${messageId}`,
-      topic: directSubject,
-      dedupe_key: `agent.${SESSION}.${messageId}:steer`,
-      issued_at: 1_760_000_000_000,
-      payload_summary: "frame words",
-      payload: JSON.stringify({
-        event: {
-          actor: { id: "alice", kind: "user" },
-          issue_key: null,
-          payload: {
-            author: { id: "alice", kind: "user" },
-            body: "frame words",
-            created_at: "2026-09-30T00:00:00Z",
-            deliveries: [],
-            id: messageId,
-            in_reply_to: null,
-            issue_key: null,
-            target: `session:${SESSION}`,
-          },
-          type: "message.created",
-        },
-        delivery: { attempt, mode: "steer" },
-      }),
-      trace_id: "trace-send",
-    }),
-  }
-}
-
-/** Claude Code's transcript of the pane whose state is in `directory`. */
-function transcriptOf(directory: string): string {
-  return join(directory, "claude-config", "projects", "project", `${SESSION}.jsonl`)
-}
-
-/** The user row the Legion bridge writes under `uuid`, as Claude Code's transcript holds it. */
-function bridgeRow(uuid: string): string {
-  return `${JSON.stringify({ type: "user", uuid, message: { role: "user" } })}\n`
-}
 
 /** The ids of the user rows `transcript` holds. */
 function rowIds(transcript: string): string[] {
@@ -401,8 +361,8 @@ async function paneProcess(input: {
   }
 }
 
-/** A pane restarted over the turn file `restored` and a transcript holding the rows `rows`, which
- *  an earlier release's bridge wrote, its inbox and router made for `inboxRows`. */
+/** A pane restarted over the turn file `restored` and a transcript holding the user rows `rows`,
+ *  which a bridge wrote before the restart, its inbox and router made for `inboxRows`. */
 async function restoredPane(input: {
   readonly restored: Record<string, unknown>
   readonly rows: readonly string[]
@@ -434,18 +394,6 @@ async function restoredPane(input: {
   }
 }
 
-/** The bridge's user row of a person's own message, appended to Claude Code's conversation live,
- *  under `uuid` and saying `text`, as the router hears it (`observe`). */
-function liveRow(uuid: string, text = "stored words"): ModEvent {
-  return {
-    kind: "append",
-    uuid,
-    door: "prompt",
-    origin: { kind: "user" },
-    message: { type: "user", role: "user", content: [{ type: "text", text }] },
-  }
-}
-
 /**
  * The two histories of message Z the review found, over `directory`, each leaving the same turn
  * file: Z/1 accepted and reserved, Z/2 handled, its accept refused, and its reservation retired.
@@ -464,10 +412,10 @@ async function history(
   bridge.answer = (line) =>
     line.message === Z ? (which === "Send refused" ? "refuse" : "withhold") : "write"
   const first = await paneProcess({ directory, fake, bridge, rows })
-  const send = first.channel.enqueue(frame(Z, 1), openDelivery)
+  const send = first.channel.enqueue(personSend(Z, 1), openDelivery)
   if (which === "Send refused") {
     await expect(send).rejects.toThrow()
-    expect(await first.channel.enqueue(frame(Z, 2), openDelivery)).toBe(true)
+    expect(await first.channel.enqueue(personSend(Z, 2), openDelivery)).toBe(true)
     await first.close()
   } else {
     await waitFor(async () => rowIds(transcript).length === 1, "the bridge's row of Z/1's Send")
@@ -477,7 +425,7 @@ async function history(
     // recovery of Z/1 gets no answer, so the turn file it leaves is the other history's.
     fake.recovers = false
     const second = await paneProcess({ directory, fake, bridge, rows })
-    expect(await second.channel.enqueue(frame(Z, 2), openDelivery)).toBe(true)
+    expect(await second.channel.enqueue(personSend(Z, 2), openDelivery)).toBe(true)
     await second.close()
     fake.recovers = true
   }
@@ -561,7 +509,7 @@ test("a redelivered frame of the refused Send is handed to the bridge under its 
     try {
       await pane.routing().router.recover()
       const before = bridge.lines.length
-      expect(await pane.channel.enqueue(frame(Z, 1), openDelivery)).toBe(true)
+      expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
       const sent = bridge.lines.slice(before)
       const sentUUID = sent[0]?.uuid
       if (sentUUID === undefined) throw new Error("the bridge has no Send row UUID")
@@ -596,7 +544,7 @@ test("an earlier release's row beside a lone reserved Send and a retired retry c
   try {
     const { state, router } = pane.routing()
     expect(state.nativeWritten(Z1)).toBe(false)
-    const sent = pane.channel.enqueue(frame(Z, 1), openDelivery)
+    const sent = pane.channel.enqueue(personSend(Z, 1), openDelivery)
     await settled()
     gate.resolve()
     await expect(sent).rejects.toThrow()
@@ -604,7 +552,7 @@ test("an earlier release's row beside a lone reserved Send and a retired retry c
     expect(pane.lines).toEqual([])
     expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
     expect(fake.replies).toEqual([
-      { key: Z1, error: expect.stringContaining(UNKNOWN_WRITE), followUp: false },
+      { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
     ])
     expect(state.receiptConfirmed(Z1)).toBe(true)
   } finally {
@@ -657,12 +605,12 @@ test("rows under the message's id alone leave one turn file and transcript in hi
         gate.resolve()
         await router.recover()
         expect(fake.replies.slice(replied)).toEqual([
-          { key: Z1, error: expect.stringContaining(UNKNOWN_WRITE), followUp: false },
+          { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
         ])
         expect(
           fake.requests.slice(requested).filter((request) => request.startsWith("written")),
         ).toEqual([])
-        expect(await pane.channel.enqueue(frame(Z, 1), openDelivery)).toBe(true)
+        expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
         expect(bridge.lines.slice(handed)).toEqual([])
         expect(state.withdrawal(Z1)).toBeUndefined()
       } finally {
@@ -700,7 +648,7 @@ test("an earlier release's row of an accepted retry does not protect the earlier
   try {
     const { state, router } = pane.routing()
     expect(state.nativeWritten(Z1)).toBe(false)
-    const sent = pane.channel.enqueue(frame(Z, 1), openDelivery)
+    const sent = pane.channel.enqueue(personSend(Z, 1), openDelivery)
     await settled()
     gate.resolve()
     await expect(sent).rejects.toThrow()
@@ -731,7 +679,7 @@ test("an unavailable thread read leaves a lone attempt under an earlier release'
   try {
     const { state, router } = pane.routing()
     expect(state.nativeWritten(Z1)).toBe(false)
-    const sent = pane.channel.enqueue(frame(Z, 1), openDelivery)
+    const sent = pane.channel.enqueue(personSend(Z, 1), openDelivery)
     await settled()
     gate.resolve()
     await expect(sent).rejects.toThrow()
@@ -740,7 +688,7 @@ test("an unavailable thread read leaves a lone attempt under an earlier release'
     expect(pane.lines).toEqual([])
     expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
     expect(fake.replies).toEqual([
-      { key: Z1, error: expect.stringContaining(UNKNOWN_WRITE), followUp: false },
+      { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
     ])
   } finally {
     gate.resolve()
@@ -764,7 +712,7 @@ test("a miss on the attempt's own row id beside an ambiguous earlier release's r
   })
   try {
     const { state, router } = pane.routing()
-    await expect(pane.channel.enqueue(frame(Z, 1), openDelivery)).rejects.toThrow()
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
     gate.resolve()
     await router.recover()
     expect(state.nativeWritten(Z1)).toBe(false)
@@ -793,7 +741,7 @@ test("an earlier release's row of a message whose thread holds one attempt is th
     await router.recover()
     expect(state.receiptConfirmed(Z1)).toBe(true)
     expect(fake.requests).toContain(`written ${Z1}`)
-    expect(await pane.channel.enqueue(frame(Z, 1), openDelivery)).toBe(true)
+    expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
     expect(pane.bridge?.lines).toEqual([])
     expect(fake.replies).toEqual([])
   } finally {
@@ -818,14 +766,14 @@ test("an earlier release's row of a message whose thread holds only another atte
   })
   try {
     const { state, router } = pane.routing()
-    await expect(pane.channel.enqueue(frame(Z, 2), openDelivery)).rejects.toThrow()
+    await expect(pane.channel.enqueue(personSend(Z, 2), openDelivery)).rejects.toThrow()
     gate.resolve()
     await router.recover()
     expect(state.nativeWritten(Z2)).toBe(false)
     expect(pane.bridge?.lines).toEqual([])
     expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
     expect(fake.replies).toEqual([
-      { key: Z2, error: expect.stringContaining(UNKNOWN_WRITE), followUp: false },
+      { key: Z2, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
     ])
   } finally {
     gate.resolve()
@@ -888,12 +836,12 @@ test("an earlier release's row appended after the restore's read holds the resto
     expect(state.nativeUnknown(Z1)).toBe(false)
     router.observe(liveRow(inboxUserUUID(Z)))
     expect(state.nativeWritten(Z1)).toBe(false)
-    await expect(pane.channel.enqueue(frame(Z, 1), openDelivery)).rejects.toThrow()
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
     await router.recover()
     expect(pane.lines).toEqual([])
     expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
     expect(fake.replies).toEqual([
-      { key: Z1, error: expect.stringContaining(UNKNOWN_WRITE), followUp: false },
+      { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
     ])
   } finally {
     await pane.close()
@@ -917,7 +865,7 @@ test("an earlier release's row appended while a frame of the restored Send waits
     await router.recover()
     fake.gate = gate.promise
     const waits = fake.waits
-    const sent = pane.channel.enqueue(frame(Z, 1), openDelivery)
+    const sent = pane.channel.enqueue(personSend(Z, 1), openDelivery)
     await waitFor(async () => fake.waits > waits, "the frame's wait on Dispatch")
     router.observe(liveRow(inboxUserUUID(Z)))
     expect(state.nativeWritten(Z1)).toBe(false)
@@ -952,7 +900,7 @@ async function behindQueuedLine(input: {
   const bridge = await bridgeStandIn(transcript, input.guarded)
   bridge.answer = (line) => (line.message === Z ? "queue" : "write")
   const earlier = await paneProcess({ directory, fake, bridge, rows: "message" })
-  const sent = earlier.channel.enqueue(frame(Z, 1), openDelivery)
+  const sent = earlier.channel.enqueue(personSend(Z, 1), openDelivery)
   await waitFor(async () => bridge.lines.length === 1, "the earlier process's line of Z/1")
   await earlier.close()
   await sent.catch(() => undefined)
@@ -981,18 +929,18 @@ for (const old of ["still queued", "written after the restore's read"] as const)
       const { state, router } = pane.routing()
       if (old === "written after the restore's read") bridge.release()
       const handed = bridge.lines.length
-      await expect(pane.channel.enqueue(frame(Z, 1), openDelivery)).rejects.toThrow()
+      await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
       expect(bridge.lines.slice(handed).map((line) => line.legacy_uuid)).toEqual([inboxUserUUID(Z)])
       expect(state.nativeWritten(Z1)).toBe(false)
       expect(state.nativeUnknown(Z1)).toBe(true)
       expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
       expect(state.withdrawal(Z1)).toBeUndefined()
-      await expect(pane.channel.enqueue(frame(Z, 1), openDelivery)).rejects.toThrow()
+      await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
       expect(bridge.lines).toHaveLength(handed + 1)
       await router.recover()
       expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
       expect(fake.replies).toEqual([
-        { key: Z1, error: expect.stringContaining(UNKNOWN_WRITE), followUp: false },
+        { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
       ])
       bridge.release()
       expect(rowIds(transcript)).toEqual([inboxUserUUID(Z)])
@@ -1015,7 +963,7 @@ test("on a guarded bridge a held-back Send whose earlier release's line is then 
   })
   try {
     const { state, router } = pane.routing()
-    await expect(pane.channel.enqueue(frame(Z, 1), openDelivery)).rejects.toThrow()
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
     bridge.release()
     router.observe(liveRow(inboxUserUUID(Z)))
     expect(state.nativeWritten(Z1)).toBe(false)
@@ -1045,9 +993,9 @@ test("on a bridge without the guard a Send behind an earlier release's queued li
   })
   try {
     const { state } = pane.routing()
-    await expect(pane.channel.enqueue(frame(Z, 1), openDelivery)).rejects.toThrow()
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
     bridge.release()
-    expect(await pane.channel.enqueue(frame(Z, 1), openDelivery)).toBe(true)
+    expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
     await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's write receipt")
     expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([
       `written ${Z1}`,
@@ -1075,7 +1023,7 @@ test("on a bridge without the guard a Send's taken answer, which another attempt
   })
   try {
     const { state, router } = pane.routing()
-    expect(await pane.channel.enqueue(frame(Z, 2), openDelivery)).toBe(true)
+    expect(await pane.channel.enqueue(personSend(Z, 2), openDelivery)).toBe(true)
     expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
     expect(pane.bridge?.lines.map(({ uuid }) => uuid)).toEqual([inboxUserUUID(Z)])
     expect(state.nativeWritten(Z2)).toBe(false)
@@ -1084,7 +1032,7 @@ test("on a bridge without the guard a Send's taken answer, which another attempt
     expect(state.withdrawal(Z2)).toBeUndefined()
     await router.recover()
     expect(fake.replies).toEqual([
-      { key: Z2, error: expect.stringContaining(UNKNOWN_WRITE), followUp: false },
+      { key: Z2, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
     ])
     expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
   } finally {
@@ -1105,7 +1053,7 @@ test("on a bridge without the guard a Send's taken answer counts its write once 
   })
   try {
     const { state } = pane.routing()
-    expect(await pane.channel.enqueue(frame(Z, 1), openDelivery)).toBe(true)
+    expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
     await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's write receipt")
     expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([
       `written ${Z1}`,
@@ -1134,13 +1082,13 @@ test("a superseded answer to a Send's line holds the Send unknown on a bridge wi
     const bridge = pane.bridge
     if (bridge === undefined) throw new Error("the pane has no bridge")
     bridge.answer = () => "supersede"
-    await expect(pane.channel.enqueue(frame(Z, 1), openDelivery)).rejects.toThrow()
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
     expect(state.nativeUnknown(Z1)).toBe(true)
-    await expect(pane.channel.enqueue(frame(Z, 1), openDelivery)).rejects.toThrow()
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
     expect(bridge.lines).toHaveLength(1)
     await router.recover()
     expect(fake.replies).toEqual([
-      { key: Z1, error: expect.stringContaining(UNKNOWN_WRITE), followUp: false },
+      { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
     ])
     expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
   } finally {
@@ -1164,7 +1112,7 @@ test("a pending guarded Send ignores another attempt's same-text native row unti
     const bridge = pane.bridge
     if (bridge === undefined) throw new Error("the pane has no bridge")
     bridge.answer = (line) => (line.message === Z ? "queue" : "write")
-    sent = pane.channel.enqueue(frame(Z, 1), openDelivery)
+    sent = pane.channel.enqueue(personSend(Z, 1), openDelivery)
     await waitFor(async () => bridge.lines.length === 1, "Z/1's held inbox answer")
     const own = bridge.lines[0]
     if (own === undefined) throw new Error("the bridge has no Send line")
@@ -1224,7 +1172,7 @@ test("a pending guarded Send ignores another message's same-text row, which the 
     const bridge = pane.bridge
     if (bridge === undefined) throw new Error("the pane has no bridge")
     bridge.answer = (line) => (line.message === Z ? "queue" : "write")
-    sent = pane.channel.enqueue(frame(Z, 1), openDelivery)
+    sent = pane.channel.enqueue(personSend(Z, 1), openDelivery)
     await waitFor(async () => bridge.lines.length === 1, "Z/1's held inbox answer")
     const own = bridge.lines[0]
     if (own === undefined) throw new Error("the bridge has no Send line")
@@ -1320,7 +1268,7 @@ for (const path of ["a legacy ACK", "recovery"] as const) {
       const action =
         path === "recovery"
           ? router.recover()
-          : pane.channel.enqueue(frame(Z, 1), openDelivery)
+          : pane.channel.enqueue(personSend(Z, 1), openDelivery)
       let finished = false
       void action.then(
         () => {

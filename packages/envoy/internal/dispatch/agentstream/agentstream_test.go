@@ -270,25 +270,18 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 			}
 			if row.Valid {
 				// The fixture's answer as a plain decode of its JSON reads it, with a null attempt
-				// as 0, the attempt ParseInterruptAnswer reads for one.
+				// as 0, the attempt ParseInterruptAnswer reads for one: encoding/json leaves the
+				// element a null stands for at its zero value.
 				var wire struct {
 					Outcome           agentstream.StopOutcome `json:"outcome"`
 					Withdrawn         []string                `json:"withdrawn"`
-					WithdrawnAttempts []*int32                `json:"withdrawn_attempts"`
+					WithdrawnAttempts []int32                 `json:"withdrawn_attempts"`
 					Reason            string                  `json:"reason"`
 				}
 				if err := json.Unmarshal(row.Value, &wire); err != nil {
 					t.Fatalf("decode fixture %s: %v", row.Value, err)
 				}
-				want := agentstream.InterruptAnswer{Outcome: wire.Outcome, Withdrawn: wire.Withdrawn, Reason: wire.Reason}
-				if wire.WithdrawnAttempts != nil {
-					want.WithdrawnAttempts = make([]int32, len(wire.WithdrawnAttempts))
-					for i, attempt := range wire.WithdrawnAttempts {
-						if attempt != nil {
-							want.WithdrawnAttempts[i] = *attempt
-						}
-					}
-				}
+				want := agentstream.InterruptAnswer{Outcome: wire.Outcome, Withdrawn: wire.Withdrawn, WithdrawnAttempts: wire.WithdrawnAttempts, Reason: wire.Reason}
 				if !reflect.DeepEqual(got, want) {
 					t.Fatalf("decoded = %+v, want %+v", got, want)
 				}

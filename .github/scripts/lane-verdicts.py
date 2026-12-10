@@ -5,9 +5,11 @@ The answer step (bazel/bazel-select.sh) writes, for every output of
 `.github/workflows/ci.yaml#changes` job, whether the tool reached one of its job's targets, which
 for a slow suite on a pull request without its label says the opposite of what the run does: the
 suite's output is false and the suite does not run on this head. This step prints one line for
-each output a pull request holds back without a label (ci_router_outputs.held_back). Whether the
-line says the suite runs is the output's own expression, evaluated by ci_router_outputs.Evaluator
-over what this step is handed; the reason beside it is a fact the step is handed too: that the run
+each output a pull request holds back unless it carries the output's lane label
+(ci_router_outputs.held_back), every slow suite's but attempt_orders', which no label turns on.
+Whether the line says the suite runs is the output's own expression, evaluated by
+ci_router_outputs.Evaluator over what this step is handed; the reason beside it is a fact the step
+is handed too: that the run
 selects every job, that the tool reached the suite's targets (and, where the first job runs the
 job whole, why it does), that the job retains complete native execution, or the label the pull
 request carries. Native admission outputs do not require graph reach. Contradictions between a

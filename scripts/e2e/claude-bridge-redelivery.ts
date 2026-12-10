@@ -44,8 +44,9 @@ type Message = {
 // packages/daemon/internal/claudebridge/bridge.go.
 const notTaken = "Claude Code ended the step without taking the delivery";
 // Every case watches each delivery this long from its first send: four of Envoy's redeliveries
-// (five sends) of a frame the session goes on refusing. Their delays are 1, 2, 4, 8 and 16 s
-// (redeliveryDelayMs), so the sends come at about 0, 1, 3, 7 and 15 s, and the next at about 31 s.
+// (five sends) of a frame the session goes on refusing. Their delays are 1, 2, 4 and 8 s
+// (redeliveryDelayMs), so the sends come at about 0, 1, 3, 7 and 15 s; the next delay, 16 s, puts
+// the send after them at about 31 s, past the window.
 const windowMs = 30_000;
 // The pinned Claude Code under bunx can take a while to start; the fake starts at once.
 const startupMs = 120_000;

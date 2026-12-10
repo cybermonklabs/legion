@@ -1274,7 +1274,8 @@ function withdrawalRecord(
 // reservation stays, also while the withdrawal's answer is not owed yet, and once it is owed a
 // pass or a frame posts the Stop's error reply on the attempt, once, and confirms the
 // reservation. Dispatch's refusal for another attempt of the message (`ACCEPT_ALREADY_ACCEPTED`)
-// names another owner: it retires the reservation, and nothing is posted.
+// names another owner: it retires the reservation, nothing is posted, and a frame reports the
+// refusal once, as a failed accept.
 test("a stale refusal of a withdrawn attempt's unaccepted-path accept keeps its reservation until the Stop's error reply posts, and a refusal naming another attempt retires it with no reply", async () => {
   for (const entry of ["pass", "frame"] as const) {
     for (const refusal of ["ACCEPT_STALE", "ACCEPT_ALREADY_ACCEPTED"] as const) {
@@ -1344,6 +1345,9 @@ test("a stale refusal of a withdrawn attempt's unaccepted-path accept keeps its 
       );
       if (entry === "frame") expect(later).toBe(stale ? "taken" : "withdrawn");
       expect(warnings).toEqual([]);
+      if (entry === "frame") {
+        expect(session.refusals.map(({ reason }) => reason)).toEqual(stale ? [] : ["failed"]);
+      }
       session.endFrame();
     }
   }

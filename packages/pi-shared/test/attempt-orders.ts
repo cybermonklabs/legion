@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import type { AgentStreamInterruptAnswer } from "@legion/contracts";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { executeDispatchTool } from "@legion/envoy-client/dispatch-execute";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
@@ -214,13 +215,7 @@ interface JsonObject {
   withdrawn?: unknown;
   withdrawn_attempts?: unknown;
 }
-type StopAnswer = {
-  readonly v: 1;
-  readonly outcome: "stopped";
-  readonly withdrawn: readonly string[];
-  /** One attempt per entry of `withdrawn`, or null where the session does not know it. */
-  readonly withdrawn_attempts?: readonly (number | null)[];
-};
+type StopAnswer = Extract<AgentStreamInterruptAnswer, { outcome: "stopped" }>;
 interface HttpAnswer {
   readonly status: number;
   readonly body: JsonObject;
@@ -1257,7 +1252,7 @@ export async function answersThrough(
  *
  * `settle` advances held host effects, unsettled relay frames and recovery passes
  * until nothing changes. It returns at each HTTP boundary, never awaiting an answer
- * the runner holds. Unsents Stop answers are lost, and the injected Stop clock is
+ * the runner holds. Unsent Stop answers are lost, and the injected Stop clock is
  * advanced beyond its answer window before owed-answer recovery.
  * The runner alternates this with arrival-ordered HTTP releases until a fixed point.
  * Readers are cumulative across restart, so a duplicate effect cannot disappear.

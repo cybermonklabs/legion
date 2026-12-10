@@ -184,6 +184,20 @@ export function withdrawalNotRecorded(messageId: string, error: unknown): string
   return `could not record that a Stop withdrew message ${messageId} — ${messageFor(error)}`
 }
 
+/** What stderr says of a read of Claude Code's transcript for the restored plain reservations
+ *  that failed (`UserTurnState.readNativeWrites`): those reservations wait for a later read. The
+ *  channel's restore (`./envoy-channel-server`) and each recovery pass say it in these words. */
+export function nativeWritesUnread(error: unknown): string {
+  return `could not read native writes from this session's transcript (${messageFor(error)}); its restored messages wait for a later read`
+}
+
+/** What stderr says of a failed save of the times a restore gave the withdrawals of a file an
+ *  earlier release wrote (`UserTurnState.saveRestoredTimes`): their answers wait for a later save.
+ *  The channel's restore (`./envoy-channel-server`) and each recovery pass say it in these words. */
+export function restoredTimesUnsaved(error: unknown): string {
+  return `could not save the time this restore gave the Stop withdrawals an earlier release recorded (${messageFor(error)}); their answers wait for a later save`
+}
+
 /** The error reply of a Send a Stop withdrew that no `stopped` answer Dispatch recorded names:
  *  one whose withdrawal the Stop could not record (`markWaitingPersonMessages`,
  *  `./envoy-channel-server`), and one whose Stop answer is owed, where Dispatch answers the
@@ -239,6 +253,14 @@ class ReplyNotRecordedError extends Error {
   }
 }
 
+/** The message `messageId` in Dispatch's `thread`: its root, or else the first reply with that
+ *  id. */
+function threadMessage(thread: MessageRead, messageId: string): MessageRead["message"] | undefined {
+  return thread.message.id === messageId
+    ? thread.message
+    : thread.replies?.find((reply) => reply.id === messageId)
+}
+
 /** Whether Dispatch holds the outcome of attempt `attempt` of message `messageId`, by its read of
  *  the message's conversation as the session `actorId` (`DispatchClient.getMessageThread`): the
  *  attempt is withdrawn there (`withdrawn_at`), which is how Dispatch records a Stop's answer that
@@ -254,10 +276,7 @@ async function attemptSettledAtDispatch(
   actorId: string,
 ): Promise<boolean> {
   const thread = await dispatch.getMessageThread(messageId, actorId)
-  const message =
-    thread.message.id === messageId
-      ? thread.message
-      : thread.replies?.find((reply) => reply.id === messageId)
+  const message = threadMessage(thread, messageId)
   const delivery = message?.deliveries?.find((each) => each.attempt === attempt)
   if (delivery === undefined) {
     throw new Error(`Dispatch's read of message ${messageId} holds no attempt ${attempt}`)
@@ -690,7 +709,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     /** Takes the bridge's evidence of this write, its answer `taken` or the row it wrote: on a
      *  bridge without the guard, that evidence is message-scoped (`messageTagWrite`). */
     const bridgeWritten =
-      written !== undefined && options.inbox !== undefined && inboxRows === "message"
+      written !== undefined && inPane && inboxRows === "message"
         ? () => messageTagWrite(delivery, written)
         : written
     /** Read inside an action on the attempt (`actOnAttempt`): the outcome this session saved for
@@ -756,13 +775,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           turn.body,
           turn.messageId,
           key,
-          options.inbox === undefined
-            ? undefined
-            : inboxLineRows(
+          inPane
+            ? inboxLineRows(
                 { nativeAttempt: { messageId: delivery.id, attempt: delivery.attempt } },
                 turn.messageId,
                 inboxRows,
-              ).uuid,
+              ).uuid
+            : undefined,
           bridgeWritten,
         )
         const writing = start(expected)
@@ -903,7 +922,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** Waits for `posting`, a reply to `delivery`: one Dispatch made and gave no copy of its answer
    *  for (`DispatchWriteLandedError`) is posted, and stderr says so (`replyWarning`); any other
    *  failure rejects. */
-  const posted = async (delivery: DispatchDelivery, posting: Promise<void>): Promise<void> => {
+  const posted = async (
+    delivery: Pick<DispatchDelivery, "id">,
+    posting: Promise<void>,
+  ): Promise<void> => {
     try {
       await posting
     } catch (error) {
@@ -1346,9 +1368,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           const reading = state.readNativeWrites()
           if (reading !== undefined) {
             await reading.catch((error: unknown) => {
-              warn(
-                `could not read native writes from this session's transcript (${messageFor(error)}); its restored messages wait for a later read`,
-              )
+              warn(nativeWritesUnread(error))
             })
           }
           // A restore of a file an earlier release wrote gave its withdrawals the restore's time;
@@ -1356,9 +1376,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           const saving = state.saveRestoredTimes()
           if (saving !== undefined) {
             await saving.catch((error: unknown) => {
-              warn(
-                `could not save the time this restore gave the Stop withdrawals an earlier release recorded (${messageFor(error)}); their answers wait for a later save`,
-              )
+              warn(restoredTimesUnsaved(error))
             })
           }
           if (options.sessionId() !== actorId) return
@@ -1412,16 +1430,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                         `Dispatch holds the outcome of attempt ${key}, which a Stop withdrew, so its error reply is not posted`,
                       )
                     } else {
-                      try {
-                        await dispatch.deliveryReply("message", parsed.messageId, {
+                      await posted(
+                        { id: parsed.messageId },
+                        dispatch.deliveryReply("message", parsed.messageId, {
                           actor: { kind: "session", id: actorId },
                           attempt: parsed.attempt,
                           error: STOP_WITHDREW_SEND,
-                        })
-                      } catch (error) {
-                        if (!(error instanceof DispatchWriteLandedError)) throw error
-                        warn(replyWarning(parsed.messageId, error))
-                      }
+                        }),
+                      )
                       stopReplies.add(key)
                     }
                   }
@@ -1621,7 +1637,7 @@ function threadHoldsOnly(
   thread: MessageRead,
   { messageId, attempt }: { readonly messageId: string; readonly attempt: number },
 ): boolean {
-  const message = [thread.message, ...(thread.replies ?? [])].find(({ id }) => id === messageId)
+  const message = threadMessage(thread, messageId)
   const attempts = new Set((message?.deliveries ?? []).map((delivery) => delivery.attempt))
   return attempts.size === 1 && attempts.has(attempt)
 }

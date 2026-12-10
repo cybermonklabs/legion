@@ -43,8 +43,8 @@
 # setup each session is told (one model turn) to follow the issue topic
 # notifications.dispatch.issue.<KEY>.> and the run's own team topic
 # notifications.team.live-delivery-<run>, and to hold a role of its own; the listener's registry is
-# then read to show them. Then seven windows run, one disruption each, with every event of the
-# window published while the disruption holds:
+# then read to show them. Then eight windows run, or those --disruptions names, one disruption
+# each, with every event of the window published while the disruption holds:
 #
 #   a  both sessions SIGKILLed and resumed under the same id (omp --resume <session file>; the
 #      bridge relaunched with claude --resume <id>)
@@ -133,9 +133,8 @@
 # was published.
 #
 #   bash scripts/e2e/envoy-session-delivery.sh [--disruptions a,b,c,d,e,f,g,h]
-#       [--build-from <rev> [--expect-lost <agent,issue,role,team>]] [--plugins-from <rev>]
-#       [--resume-plugins-from <rev>]
-#       [--dispatch-from-build]
+#       [--build-from <rev> [--expect-lost <agent,issue,role,team>] [--dispatch-from-build]]
+#       [--plugins-from <rev>] [--resume-plugins-from <rev>] [--issue-topic-form old|new]
 #       [--second-followed-issue] [--serve [--log-model-requests]]
 #
 # --build-from <rev> builds the listener, pi-envoy, claude-envoy and the `legion` bridge from <rev>
@@ -642,14 +641,40 @@ isolated_exec() {
   exec "$@"
 }
 
+# probe_try OUTPUT PROBE...: runs PROBE once in a subshell, with what it prints in the file OUTPUT,
+# and returns its status. A PROBE that ends the run (`fail`) has OUTPUT printed, its FAIL line
+# among it, and the run then exits with its status.
+probe_try() {
+  local output=$1 status=0
+  shift
+  rm -f -- "$output.status"
+  (
+    if "$@"; then returned=0; else returned=$?; fi
+    printf '%s\n' "$returned" >"$output.status"
+  ) >"$output" 2>&1 || status=$?
+  if [[ ! -s "$output.status" ]]; then
+    cat -- "$output"
+    exit "$status"
+  fi
+  return "$(<"$output.status")"
+}
+# wait_until SECONDS PROBE...: tries PROBE every half second while SECONDS have not passed, until
+# it succeeds, then once more, and returns that try's status. Each try runs apart (probe_try), so a
+# probe sets nothing its caller reads, and its output replaces the try before's: a wait that ends
+# with PROBE still false prints what its last try printed.
 wait_until() {
-  local deadline=$((SECONDS + $1))
+  local deadline=$((SECONDS + $1)) output="$work/logs/wait-until.out" status=0
   shift
   while ((SECONDS < deadline)); do
-    if "$@" >/dev/null 2>&1; then return 0; fi
+    if probe_try "$output" "$@"; then return 0; fi
     sleep 0.5
   done
-  "$@" >/dev/null 2>&1
+  probe_try "$output" "$@" || status=$?
+  if ((status != 0)) && [[ -s "$output" ]]; then
+    note "$1 is still false at the end of its wait; its last try printed:"
+    cat -- "$output"
+  fi
+  return "$status"
 }
 # await LABEL LOG SECONDS COMMAND...: wait_until, failing at once with LOG's tail when LABEL's
 # process exits first.
@@ -2210,9 +2235,10 @@ fi
 # deletes the consumer it answered each registration with: the stream must
 # then carry a consumer for neither of them, so a hub's consumer cap is spent on no session that
 # ended. The judgement names those two session ids rather than every `s-` consumer on the stream:
-# a window that SIGKILLs a session (a, b, g) leaves one that deregistered nothing, and such a
-# consumer goes with the sweep's first pass after the session's record leaves the bucket, an hour
-# past this run. The negative control above returns before this: a tree from before session
+# a window that SIGKILLs a session it never resumes (h, which replaces the Claude Code session)
+# leaves one that deregistered nothing, and such a consumer goes with the sweep's first pass after
+# the session's record leaves the bucket, an hour past this run. The negative control above
+# returns before this: a tree from before session
 # consumers were deleted leaves them behind by construction, and that is what --expect-lost went
 # to measure. In the fresh naming mode the judgement reads each session's selection record and the
 # consumers carrying its id as envoy.logical instead (session_consumer_gone).

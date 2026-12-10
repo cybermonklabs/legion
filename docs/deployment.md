@@ -1057,13 +1057,15 @@ For such a role the pane's shim runs `legion claude-bridge -- claude -p --input-
 --output-format stream-json --verbose --replay-user-messages --thinking-display summarized
 --permission-mode bypassPermissions --strict-mcp-config …`.
 With `--replay-user-messages` Claude Code re-emits each user message it takes,
-and the bridge acknowledges an Envoy delivery only after that echo.
+and the bridge acknowledges an Envoy delivery once that echo comes, or, for a message Claude Code writes to its transcript without one or wrote before the bridge started, once the bridge's read of the transcript holds its user row.
 The bridge's `LEGION_CLAUDE_INBOX` socket also exposes a watch of the running turn and a stop for the turn that watch named.
 Clients can use those lines when `LEGION_CLAUDE_INBOX_STOP` equals `LEGION_CLAUDE_INBOX`.
 A stop can withdraw a person's message that was waiting when the stop arrived; it keeps later messages, queued agent deliveries and phase notices.
 The stop does not restart Claude Code or replace its session.
 When `LEGION_CLAUDE_INBOX_ATTEMPT_ROWS` equals `LEGION_CLAUDE_INBOX`, a delivery can name a `legacy_uuid`, the message UUID an older claude-envoy gives the same message, beside its attempt's own `uuid`.
-The bridge then writes the message once across both forms: it answers `legacy_unknown`, and writes nothing, for an attempt's line whose legacy UUID the transcript, an earlier write or a queued line already holds, and `superseded` for an older client's line whose UUID an attempt's line claimed first.
+The bridge then writes the message once across both forms; a line whose own `uuid` the transcript or a line the bridge holds already has is answered as any such line is.
+Otherwise the bridge answers `legacy_unknown`, and writes nothing, for an attempt's line whose legacy UUID's line is in the transcript, was written to Claude Code, or waits in the queue unclaimed.
+It answers `superseded`, and writes nothing, for an older client's line whose UUID an attempt's line claimed first, or that an attempt's line waiting in the queue for the bridge's first read of the transcript names as its legacy UUID.
 An attempt's `uuid` is the legacy UUID with its low 31 bits XORed with the attempt's number, so after the bridge restarts an older client's line is also `superseded` where the transcript holds a row of another attempt of its message: a row equal to its UUID in all but those 31 bits.
 Two attempts' rows and lines never stop each other: each attempt's line is decided by its own `uuid`, and such a match is evidence of one message, never proof of a write.
 With `--thinking-display summarized` it writes the text of its thinking rather than a thinking block with none,

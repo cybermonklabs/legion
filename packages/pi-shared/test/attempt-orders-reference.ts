@@ -63,8 +63,12 @@ class SettlingDispatch extends FakeDispatch {
   }
 }
 
-/** How a stand-in host departs from the reference: a write's receipt posted at the write
- *  while another request holds the attempt, or one `/recover` at the handoff's return. */
+/** How a stand-in host departs from the reference: a write's receipt posted at the write while
+ *  another request holds the attempt (`early-written`), one `/recover` at the handoff's return
+ *  (`extra-recover`), a relay acknowledgement it never commits (`no-ack`), a native input of the
+ *  stale frame's body (`wrong-body`) or of another command (`wrong-command`) in place of what
+ *  Dispatch stored, or a corrupt saved result in the reply of a command that ran
+ *  (`corrupt-result`). */
 type Misbehaviour =
   | "early-written"
   | "extra-recover"
@@ -98,7 +102,7 @@ function requestBody(
  * A stand-in host that does what the reference does. It follows the model through each host
  * control and through each Dispatch boundary the runner releases, posts each request the model
  * makes at the flush after it makes it, and settles by the model's own settlement. A
- * misbehaviour adds one request the reference does not make at that point.
+ * misbehaviour departs from it in the one way `Misbehaviour` names.
  */
 export class ReferenceDriver implements HostDriver {
   readonly host: AttemptHost;
@@ -305,7 +309,7 @@ export class ReferenceDriver implements HostDriver {
         v: 1,
         outcome: "stopped",
         withdrawn: withdrawn.map(() => this.dispatch.messageID),
-        withdrawn_attempts: withdrawn,
+        withdrawn_attempts: [...withdrawn],
       });
     }
     for (const request of state.requests) {
