@@ -266,20 +266,19 @@ describe.skipIf(skipWithout("bash", "curl"))("the shell Dispatch request functio
   );
 
   test(
-    "passes each --header to curl as one -H argument, and the stand-in receives it as sent",
+    "passes a --header-file to curl as one -H @FILE argument, and the stand-in receives each header as written",
     () =>
       withDispatch({}, async (url, seen) => {
-        const run = await send(url, [
-          "--no-credential",
-          "--header",
-          "Dispatch-Trees: 1",
-          "--header",
-          "X-Fixture: two words: and a colon",
-        ]);
+        const headers = ["Dispatch-Trees: 1", "X-Fixture: two words: and a colon"];
+        const run = await send(url, ["--no-credential", "--header-file", "more headers"], {
+          "more headers": headers.map((header) => `${header}\n`).join(""),
+        });
         expect(run).toMatchObject({ code: 0, stdout: "200", stderr: "" });
         expect(seen).toHaveLength(1);
         expect(seen[0]?.headers.get("dispatch-trees")).toBe("1");
         expect(seen[0]?.headers.get("x-fixture")).toBe("two words: and a colon");
+        for (const header of headers) expect(run.argv.join("\n")).not.toContain(header);
+        expect(run.argv.join("\n")).not.toContain("two words");
         expect(run.argv).toEqual([
           "-q",
           "-sS",
@@ -291,9 +290,7 @@ describe.skipIf(skipWithout("bash", "curl"))("the shell Dispatch request functio
           "--noproxy",
           "*",
           "-H",
-          "Dispatch-Trees: 1",
-          "-H",
-          "X-Fixture: two words: and a colon",
+          "@more headers",
           "-w",
           "%{http_code}",
           "--",
@@ -301,42 +298,6 @@ describe.skipIf(skipWithout("bash", "curl"))("the shell Dispatch request functio
         ]);
       }),
     rowGuard("short")
-  );
-
-  test(
-    "refuses a --header with no colon, and one that names Authorization or Cookie in any case; exits 2 and sends nothing",
-    () =>
-      withDispatch({}, async (url, seen) => {
-        const noColon = "--header takes Name: value, and its value holds no colon";
-        const cases = [
-          { header: "Dispatch-Trees 1", diagnostic: noColon },
-          { header: `Bearer ${bearer}`, diagnostic: noColon },
-          {
-            header: `Authorization: Bearer ${bearer}`,
-            diagnostic: "--header takes no Authorization header",
-          },
-          {
-            header: ` aUtHoRiZaTiOn : Bearer ${bearer}`,
-            diagnostic: "--header takes no aUtHoRiZaTiOn header",
-          },
-          { header: `Cookie: ${cookie}`, diagnostic: "--header takes no Cookie header" },
-          { header: `COOKIE: ${cookie}`, diagnostic: "--header takes no COOKIE header" },
-        ];
-        const results = await Promise.all(
-          cases.map(async ({ header, diagnostic }) => ({
-            run: await send(url, ["--no-credential", "--header", header]),
-            diagnostic,
-          }))
-        );
-        for (const { run, diagnostic } of results) {
-          expect(run).toMatchObject({ code: 2, stdout: "", argv: [], body: "" });
-          expect(run.stderr).toContain(diagnostic);
-          expect(run.stderr).not.toContain(bearer);
-          expect(run.stderr).not.toContain(cookie);
-        }
-        expect(seen).toEqual([]);
-      }),
-    rowGuard({ atOnce: ["short", "short", "short", "short", "short", "short"] })
   );
 
   test(

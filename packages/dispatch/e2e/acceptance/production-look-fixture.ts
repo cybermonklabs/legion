@@ -217,7 +217,7 @@ export function standInFunctions(
 
 /** The text of a file of `dir`, empty where the file is missing. Any other failure to read it
  *  throws. */
-function recordedText(dir: string, name: string): string {
+export function recordedText(dir: string, name: string): string {
   try {
     return readFileSync(join(dir, name), "utf8");
   } catch (error) {

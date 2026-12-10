@@ -12,20 +12,18 @@
 # that format, print 000 if curl printed nothing, as where it never ran because the --stderr file
 # or the write-out's scratch file could not be opened; then the status is that failure's, never 0.
 # Choose exactly one credential: --bearer-file FILE, --cookie-file FILE with --origin URL, or
-# --no-credential. A header file holds the whole Authorization or Cookie header and is passed
-# by reference, never by value.
+# --no-credential. A credential's file holds the whole Authorization or Cookie header and is
+# passed by reference, never by value.
 # Other options: --method METHOD, --json-file FILE, --max-time SECONDS, --write-out FORMAT,
-# --compressed, --user-agent AGENT, --no-proxy, --stderr FILE, and --header 'Name: value', one
-# header more, which curl gets as one -H argument. A --header value with no colon, or whose name
-# is Authorization or Cookie in any case, is refused with 2 before curl runs: a credential goes
-# only through its header file.
+# --compressed, --user-agent AGENT, --no-proxy, --stderr FILE, and --header-file FILE, a file of
+# more headers, one `Name: value` a line, which curl reads by reference, so no value of it
+# reaches argv.
 dispatch_request() {
   if [ "$#" -lt 2 ]; then
     printf 'dispatch_request: OUT and URL are required\n' >&2
     return 2
   fi
   local out="$1" url="$2" credential='' origin='' origin_given='' write_out='%{http_code}' stderr=''
-  local header_name
   local -a args=(-q -sS -g -o "$out")
   shift 2
   while [ "$#" -gt 0 ]; do
@@ -42,7 +40,7 @@ dispatch_request() {
       --no-credential) shift; continue ;;
       --compressed) args+=(--compressed); shift; continue ;;
       --no-proxy) args+=(--noproxy '*'); shift; continue ;;
-      --bearer-file | --cookie-file | --origin | --method | --json-file | --max-time | --write-out | --user-agent | --stderr | --header)
+      --bearer-file | --cookie-file | --origin | --method | --json-file | --max-time | --write-out | --user-agent | --stderr | --header-file)
         if [ "$#" -lt 2 ]; then
           printf 'dispatch_request: %s requires a value\n' "$1" >&2
           return 2
@@ -51,7 +49,7 @@ dispatch_request() {
       *) printf 'dispatch_request: unknown option %s\n' "$1" >&2; return 2 ;;
     esac
     case $1 in
-      --bearer-file | --cookie-file) args+=(-H "@$2") ;;
+      --bearer-file | --cookie-file | --header-file) args+=(-H "@$2") ;;
       --origin) origin=$2; origin_given=1 ;;
       --method) args+=(-X "$2") ;;
       --json-file) args+=(-H 'Content-Type: application/json' --data-binary "@$2") ;;
@@ -59,25 +57,6 @@ dispatch_request() {
       --write-out) write_out=$2 ;;
       --user-agent) args+=(-A "$2") ;;
       --stderr) stderr=$2 ;;
-      --header)
-        case $2 in
-          *:*) ;;
-          *)
-            printf 'dispatch_request: --header takes Name: value, and its value holds no colon\n' >&2
-            return 2
-            ;;
-        esac
-        header_name=${2%%:*}
-        header_name=${header_name#"${header_name%%[![:space:]]*}"}
-        header_name=${header_name%"${header_name##*[![:space:]]}"}
-        case ${header_name,,} in
-          authorization | cookie)
-            printf 'dispatch_request: --header takes no %s header: a credential goes only through its header file\n' "$header_name" >&2
-            return 2
-            ;;
-        esac
-        args+=(-H "$2")
-        ;;
     esac
     shift 2
   done
@@ -432,7 +411,7 @@ fleet_waits() {
 # `fleet_serves_merge` read. `send_probe` refuses a first answer of a form that is not 200, which
 # ends the look as one that cannot measure, and checks the rest of that answer through the look's
 # own `probe_first_answer FORM`, which nothing here defines. `probe_log_wait` calls the read and
-# the test of completeness it is given, as `hold_roles` calls the look's `send`.
+# the test of completeness it is given.
 
 # probe_numbers: sets the probe's numbers, which each look takes from here. Each look calls it
 # before `probe_inputs`, its first step of the probe, so no other script that sources this file

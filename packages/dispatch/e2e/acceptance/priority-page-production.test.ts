@@ -46,6 +46,7 @@ import {
   probeLogAnswer,
   probeOf,
   recorded,
+  recordedText,
   requestLine,
   requiredInputs,
   said,
@@ -125,8 +126,19 @@ function standIns(dir: string, production: Production): Record<string, string> {
   const page = JSON.stringify({ issues, total: issues.length, limit: pageRequest.rows, offset: 0 });
   const list = JSON.stringify(issues);
   const curl = [
-    // Every argument, the headers among them, before `curlArguments` reads them away.
-    'local argv="$*"',
+    // Every argument, before `curlArguments` reads them away; and the text of each header file
+    // but the bearer's, read at the call since the look removes $work as it ends, one record a
+    // call, ended by a NUL.
+    'local argv="$*" previous="" each',
+    "{",
+    '  for each in "$@"; do',
+    '    if [ "$previous" = -H ]; then',
+    '      case $each in @*/auth) ;; @*) cat -- "${each#@}" ;; esac',
+    "    fi",
+    "    previous=$each",
+    "  done",
+    "  printf '\\0'",
+    `} >>'${join(dir, "curl-headers")}'`,
     ...curlArguments,
     `printf '%s %s\\n' "$agent" "$url" >>'${join(dir, "curl-calls")}'`,
     `printf '%s\\n' "$argv" >>'${join(dir, "curl-argv")}'`,
@@ -161,11 +173,12 @@ function standIns(dir: string, production: Production): Record<string, string> {
 }
 
 /** What one look did: what it printed, and what the stand-ins recorded in the row's directory:
- *  each request `curl` was asked for and its arguments, the arguments of each `gh` and `gcloud`
- *  call, and each pause `sleep` was asked for. */
+ *  each request `curl` was asked for, its arguments and the text of its header files but the
+ *  bearer's, the arguments of each `gh` and `gcloud` call, and each pause `sleep` was asked for. */
 interface Look extends Printed {
   readonly requests: readonly { readonly agent: string; readonly url: string }[];
   readonly argv: readonly string[];
+  readonly headers: readonly string[];
   readonly gh: readonly string[];
   readonly gcloud: readonly (readonly string[])[];
   readonly sleeps: readonly string[];
@@ -207,6 +220,7 @@ async function look(
       return { agent: text.slice(0, space), url: text.slice(space + 1) };
     }),
     argv: recorded(dir, "curl-argv"),
+    headers: recordedText(dir, "curl-headers").split("\0").slice(0, -1),
     gh: recorded(dir, "gh-calls"),
     gcloud: gcloudCalls(dir),
     sleeps: recorded(dir, "sleeps"),
@@ -439,7 +453,12 @@ test(
         agents: [...new Set(run.requests.slice(2).map((request) => request.agent))],
         headers: run.argv
           .slice(2)
-          .every((argv) => argv.includes("-H Dispatch-Trees: 1") && /-H @\S+\/auth /.test(argv)),
+          .every(
+            (argv, index) =>
+              /-H @\S+\/auth /.test(argv) &&
+              !argv.includes("Dispatch-Trees") &&
+              run.headers[index + 2] === "Dispatch-Trees: 1\n"
+          ),
         logReads: run.gcloud,
       },
       said(run)
@@ -487,13 +506,13 @@ test(
   async () => {
     const log = [...distinct.map((ms) => line(ms)), ...otherLines];
     const run = await look("page request", { announcement: servedLong(), log });
-    const sends = (argv: string) =>
-      pageRequest.headers.every((header) => argv.includes(`-H ${header}`));
+    const sends = (text: string) =>
+      text === pageRequest.headers.map((header) => `${header}\n`).join("");
     expect(
       {
         headers: pageRequest.headers.length > 0,
         paths: [...new Set(readsOf(run))],
-        sent: [...new Set(run.argv.slice(2).map(sends))],
+        sent: [...new Set(run.headers.slice(2).map(sends))],
       },
       said(run)
     ).toEqual({ headers: true, paths: [pagedPath], sent: [true] });

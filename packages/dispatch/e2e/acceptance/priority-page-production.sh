@@ -97,10 +97,10 @@ readonly page_request
 
 # read_page_request: the page's first-page request from `page_request`: page_rows, its rows per
 # page; page_form, its path and query with `{priority}` and `{rows}` where the priority's id and
-# page_rows go; and page_headers, the headers sent with it, `--header` and `Name: value` each, as
-# `fetch` takes them. A fixture that holds no such request cannot measure (exit 2).
+# page_rows go; and $work/page-headers, the headers sent with it, one `Name: value` a line, the
+# file `fetch` takes as its --header-file. A fixture that holds no such request cannot measure
+# (exit 2).
 read_page_request() {
-  local header
   jq -e '(.rows | type == "number" and . >= 1 and . == floor)
     and (.path | type == "string" and startswith("/api/v1/issues?") and contains("{priority}"))
     and (.headers | type == "array" and all(type == "string" and test("^[A-Za-z0-9-]+: .")))' \
@@ -108,8 +108,7 @@ read_page_request() {
     cannot_measure "$page_request holds no first-page request: a count of rows (rows), a path of /api/v1/issues that names {priority} (path) and the headers sent with it (headers)"
   page_rows="$(jq -r '.rows' "$page_request")"
   page_form="$(jq -r '.path' "$page_request")"
-  page_headers=()
-  while IFS= read -r header; do page_headers+=(--header "$header"); done < <(jq -r '.headers[]' "$page_request")
+  jq -r '.headers[]' "$page_request" >"$work/page-headers"
 }
 
 work_dir
@@ -130,7 +129,7 @@ else
   # the page asks for cannot measure that request. BEFORE_DEPLOY=1 sends `main`'s path, which
   # names no rows, with the fixture's headers.
   read_page_request
-  readonly page_rows page_form page_headers
+  readonly page_rows page_form
 
   # First and second: the commit every live server process serves carries the merge, and the fleet
   # has served it for three hours, which BEFORE_DEPLOY=1 skips (`fleet_serves_merge`).
@@ -155,7 +154,7 @@ else
   stopped=none slow=0 client_reads=0
   : >"$work/client"
   for ((i = 1; i <= reads_per_form; i++)); do
-    fetch "$work/body" "$base$path" --bearer-file "$work/auth" "${page_headers[@]}" \
+    fetch "$work/body" "$base$path" --bearer-file "$work/auth" --header-file "$work/page-headers" \
       --user-agent "$agent_prefix/$probe_id"
     client_reads=$i
     if ((i == 1)); then

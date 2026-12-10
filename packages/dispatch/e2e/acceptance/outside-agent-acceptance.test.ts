@@ -413,11 +413,14 @@ while IFS= read -r value; do whole_seconds "$value" 900; done <"$values"
  * `sleep` of a number no other process runs. The stop's failure names each process it found, so
  * the row holds that it found the session: the tmux server and, below it, that leaf. A start that
  * never ran a session, as one on a socket path tmux refuses, lists neither, and fails the row.
+ * The row skips where `/proc` is missing, because the stop's failure names each process from it.
  * The stop does not wait for the processes it kills to end, so the row then waits until neither
  * that sleep nor a tmux server on the row's socket is left: a process the stop missed keeps that
  * wait going to its deadline, which ends before the row's guard. Whatever the last look found,
  * the row stops by its pid and by that socket. */
-describe.skipIf(skipWithout("bash", "tmux", "sleep", "pgrep"))("a leg that its bound stops", () => {
+const skipsBoundStop =
+  skipWithout("bash", "tmux", "sleep", "pgrep") || !existsSync("/proc/self/stat");
+describe.skipIf(skipsBoundStop)("a leg that its bound stops", () => {
   test(
     "the stop at the bound reaches the detached tmux session that peer_start started with env -i",
     async () => {
