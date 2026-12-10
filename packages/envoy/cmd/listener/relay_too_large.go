@@ -91,6 +91,7 @@ func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID str
 		return errors.Join(refusal, err)
 	}
 	frame.Data = notice
+	frame.Header.Del(bus.RelayHeaderStreamID)
 	if err := m.delivery.consumers.Publish(ctx, frame); err != nil {
 		return errors.Join(refusal, fmt.Errorf("publish its notice: %w", err))
 	}
