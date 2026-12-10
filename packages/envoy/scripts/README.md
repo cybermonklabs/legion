@@ -1911,6 +1911,14 @@ cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_
   go test ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
 ```
 
+Both exports, this one and `near-copy-replay.sh`, read each spec version through
+`lib/dispatch-export.sh`. Its `get` refuses a 2xx that is an attachment (`Content-Disposition:
+attachment`, in any letter case and with any parameters), a stored file's bytes: the export then
+stops, naming the read, and writes no file. So does a version answer with no `markdown` string; a
+version whose markdown is `""` is exported as `""`. `dispatch-export.test.sh` holds both rules to a
+fake Dispatch, with the real curl, in about a second, and `envoy-go-checks` runs it in the merge
+queue: `cd packages/envoy && bash scripts/dispatch-export.test.sh`.
+
 ## Measuring Dispatch's statements and its write routes on the seeded database
 
 These are INFRA-325's own measurements: every changed statement's plan and time (A8), and the

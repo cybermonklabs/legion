@@ -25,7 +25,7 @@ job combines the reports from the shard and alone legs and publishes the run's f
 Two lanes, one input.
 `pull-request` runs the projects a pull request is held to (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the fake-embedder job, which holds a check of the pull request it is on, and the ask-card job, which runs the ask card's rows the full real-stack share of the `@pr` rows cannot hold ([its section](#ask-card)); `full` runs every parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual review and that same embedder job, over every row, the ask card's among them.
 If a pull-request run selects `full`, the router does not also select `pull-request`: its rows and embedder already run in `full` on that same head.
-A pull request without that full selection runs its ordinary `pull-request` lane when Bazel reaches one of that lane's targets.
+A pull request without that full selection still runs its ordinary `pull-request` lane.
 The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
 each of which has the wall time for them. The reference rows are a preview on a pull request that
 gates nothing; the pull-request lane's own legs run them after their rows
@@ -83,8 +83,8 @@ two: its call passes no `ci-ok-changes`, so the report step skips there and no c
 
 ## Bazel budgets
 
-The browser jobs run rows as Bazel targets.
-Two steps come before the browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
+The modelled jobs run rows as Bazel targets; ask-card retains its complete native command and setup.
+For modelled jobs, two steps come before the browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
 "Set up Bazel" restores the shared repository cache and the job's disk cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
 Each job's `timeout-minutes` is a ceiling that no change raises.
@@ -95,21 +95,22 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
 
   job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
   shard            4 s        59 s  1,068 s                21 min     34   3,369 s, 56 min 9 s         56, 9 s short
-  alone            5 s        62 s    141 s                3 min      3   1,135 s, 18 min 55 s        18, 55 s short
+  alone            5 s        62 s    176 s                4 min      4   1,195 s, 19 min 55 s        18, 115 s short
   multiprocess     2 s        43 s    431 s                9 min     10   1,945 s, 32 min 25 s        33
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
   visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
 
 The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
+The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts`: its 176 s on run 47943619221 ([the alone job's budget](#alone-budget)); the other legs' bound stays 3 minutes, from 141 s.
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
-The multiprocess, embedder and ask-card steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
+The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
 Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sections derive; the job sum counts the fetch, the two downloads, the retention, the install and the connections steps at their budgets (2 + 2 + 2 + 3 + 4 + 2 min) and the steps without a budget at 280 s, as its section counts them.
 The shard, alone and visual jobs do not fit.
 The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
-So their ceilings stay 56, 18 and 15 minutes, 9 s, 55 s and 44 s below their sums, since no change raises a ceiling.
+So their ceilings stay 56, 18 and 15 minutes, 9 s, 115 s and 44 s below their sums, since no change raises a ceiling.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
 The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.
@@ -131,10 +132,6 @@ Leg `<n>` runs `//packages/dispatch:e2e_<lane>_shard_<n>`, whose `--shard=<n>/6`
 
 The embedder job's unit is its one target, a unit of each of the two jobs whose lanes run it, and each job's own step files (`//.github/ci/jobs:<job>_steps`, which a change to one of its actions or scripts reaches, running the job whole).
 They stand in this unit and not in the first, the shard legs: those run in the CI container, and the embedder job on the runner whose python3 the target's check (bazel/sh/job-steps.sh) runs with.
-
-The pull-request lane's `dispatch-browser-pr/ask-card` unit names `//packages/dispatch:e2e_ask_card` and `//.github/ci/jobs:dispatch-browser-pr_steps`.
-Its job tests the unit's presence in `bazel_units`, so another selected browser unit does not start ask-card.
-The `ask-card-share` display name reflects that change-dependent membership; its job id and artifact keys stay `ask-card`.
 
 ci.yaml's call runs the legs of its job's shard unit, and of its alone unit, where the first job listed it; a caller that passes no ci-ok-changes (the nightly) lists no unit and runs every leg.
 The alone job's unit is its four projects' targets, which hold the same data, so ci.yaml's first job lists all four legs or none; each project runs the leg its target is at in the unit's sorted labels.
@@ -1079,7 +1076,7 @@ job and rides in it, which is what keeps one job list and not two
 (dispatch://INFRA-1443). The shard job's head says what each option is for and why the
 digest is a literal.
 
-The browser step's budget, its `timeout-minutes: 3`, which the job's ceiling leaves it beside the Bazel steps ([the Bazel steps' section](#bazel-budgets)), is measured on the full lane.
+The browser step's budget of the legs other than chromium-alone, its `timeout-minutes: 3`, which the job's ceiling leaves it beside the Bazel steps ([the Bazel steps' section](#bazel-budgets)), is measured on the full lane.
 The pull-request lane runs no leg of this job, so there is one run and three legs behind each
 figure, in seconds:
 
@@ -1143,12 +1140,25 @@ that budget plus the maxima above of every step without one, which summed to 137
 The shard job's note "THE TWO NETWORK READS, AT A BUSY HOUR" holds here too, and one of its
 two legs is this job's: in run 44213916667 alone (chromium-alone) spent 355 s pulling the
 image, and the 6-minute budget cancelled it 3 s into its checkout. The download carries the
-same budget and second attempt as there, and the pull is counted at that 355 s. The job's
-budget counts the browser step (180 s), four bounded artifact attempts (120 s each), and
-137 - 5 - 45 + 355 - 35 + 1 = 408 s for the steps without a budget. The total is 1,068 s,
-or 17 min 48 s, rounded up to 18 minutes.
-The browser step's own budget is unchanged, and it still
-fires first.
+same budget and second attempt as there, and the pull is counted at that 355 s. So the steps
+without a budget count 137 - 5 - 45 + 355 - 35 + 1 = 408 s in the job's budget, which the
+paragraphs below add up.
+
+chromium-alone runs the wall-clock specs `clockSpecNames` names, and it alone runs
+`conversation-large.e2e.ts`, whose three rows read one issue of 3,500 comments that its
+`beforeAll` seeds once. On pull-request run 47943619221, at 0fe7764b4d70, chromium-alone's
+browser step ran 27 rows in 176 s (23:38:55Z to 23:41:51Z; 2.9 min in Playwright's report),
+46 s of it that seed. The other three legs' browser steps took 43 s (firefox-alone), 60 s
+(webkit-alone) and 20 s (chromium-bus). So chromium-alone's browser step has a budget of its
+own: 176 x 1.15 = 202.4 s, rounded up to 4 minutes. The other legs keep 141 x 1.15 = 162 s
+-> 3 min, which none of them came near. One run is a thin reading, as the 141 s above was,
+and a leg that outruns its budget fails the browser step by name.
+
+The job's sum counts the longest leg's browser step, chromium-alone's 240 s, four bounded
+artifact attempts (120 s each), the 408 s above for the steps without a budget and the two
+Bazel steps at their maxima, 5 s and 62 s ([the Bazel steps' section](#bazel-budgets)):
+1,195 s, 19 min 55 s. The job's ceiling stays 18 minutes, since no change raises a ceiling,
+so the sum is 115 s over it. Each leg's browser step still fires first.
 
 ## Bus leg
 
@@ -1214,15 +1224,18 @@ median 428 s over the legs its budget was read from.
 ## Alone binaries
 
 What the binaries job built, in place of this job's own actions/setup-go
-and go-envoy cache restore, which are gone: the shard job's step of this name says why,
-and this job runs the same two scripts from the same directory.
+and go-envoy cache restore, which are gone: the shard job's step of this name says why.
+This job runs the server out of the same directory as the shard job, through run-server.sh, and
+`chromium-bus`'s natsd out of it, through packages/dispatch/e2e/harness-bus.ts; its projects
+select no row of packages/dispatch/e2e/broker-approval.e2e.ts, so it starts no run-broker.sh
+(packages/dispatch/e2e/harness-real-broker.ts).
 The shard job's steps of these names say why each attempt carries its own budget and
 directory and why there is a second; the four steps are the same here.
 
 ## Alone executable bits
 
 actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
-`packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable,
+`packages/dispatch/e2e/run-server.sh#server_bin` refuses a server that is not executable,
 and `packages/dispatch/e2e/harness-bus.ts#natsdBinary` refuses a natsd that is not, and that
 refusal would otherwise surface in a stack's own log, far from this cause.
 
@@ -1264,8 +1277,9 @@ not in this step's `env:`, for the reason the job's head gives.
 
 No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
 legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
-`chromium-alone` runs all five wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`, `heavy-bodies`,
-`inbox-dismissed-timing` and `nested-directive` (`packages/dispatch/e2e/configurations.ts#clockSpecNames`).
+`chromium-alone` runs all six wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`,
+`conversation-large`, `heavy-bodies`, `inbox-dismissed-timing` and `nested-directive`
+(`packages/dispatch/e2e/configurations.ts#clockSpecNames`).
 `firefox-alone` and `webkit-alone` run `heavy-bodies` only.
 The Dismissed focus and row-count spec stays in the regular Chromium project.
 And `packages/dispatch/e2e/harness-pool.ts#stackBucket` makes no bucket at one stack: it
@@ -1285,10 +1299,11 @@ beside the stack's own run directory: a file
 this step wrote into the checkout would leave it dirty afterwards. The blob report
 goes beside the list reporter's output, so a green run reports what it ran too.
 
-The step's budget, `timeout-minutes: 3`, is the 3 minutes the job's head derives from the sharded head's own
-run, and the containerised reading taken on sha256:ba003193 does not move it: the most
-this step took over the nine legs the job's head lists is 69 s, well under
-webkit-alone's 141 s there, so the pooled maximum the rule reads is still 141 s.
+The step's budget is 4 minutes for chromium-alone and 3 for the other legs, which
+[the alone job's budget](#alone-budget) derives: chromium-alone's 176 s on
+run 47943619221 gives its 4, and the other legs' 141 s gives their 3. The containerised
+reading taken on sha256:ba003193 moves neither: the most this step took over the nine legs
+listed there is 69 s.
 
 ## Alone blobs
 
@@ -1561,7 +1576,7 @@ nothing can make it launch another engine, and so keeps this one download.
 ## Postgres image
 
 The image the harness starts each Playwright run's Postgres from, pulled here so the browser steps of its job after it do not pay for it inside their own budgets, as the visual job pulls it.
-The digest is written in each job's pull step and in each Bazel browser step, including the by-name step for a caller that passes no `ci-ok-changes`.
+The digest is the browser steps', written in each job that cites this section once in its pull and once in each of its browser steps: four times in the two-process job, twice in the embedder and ask-card jobs.
 A job's copies must stay the same: a pull of another digest leaves a browser step to pull its own.
 Each new step's name carries the lane, as the embedder job's build step's does, for the reason .github/ci-notes/dispatch-browser.md#embedder-server gives.
 
@@ -1691,16 +1706,13 @@ multiprocess job's step that builds the same binary.
 
 ## Ask card
 
-The ask card's rows (e2e/ask-card-rewrite.e2e.ts, ask-card-define.e2e.ts, ask-card-menu.e2e.ts and ask-card-quote.e2e.ts) run in a separate pull-request unit when Bazel reaches its inputs.
-The shard job's real-stack share is full, at the 150 rows e2e/__tests__/pull-request-lane.test.ts holds it to, so these rows carry no `@pr`.
+The ask card's rows (e2e/ask-card-rewrite.e2e.ts, ask-card-define.e2e.ts, ask-card-menu.e2e.ts and ask-card-quote.e2e.ts), which a pull request must see on every push, where the shard job's lane cannot hold them: its real-stack share is full, at the 150 rows e2e/__tests__/pull-request-lane.test.ts holds it to, so they carry no `@pr` and the pull-request lane runs them here.
 On the full lane the shard job runs them with every untagged row, so this job runs on the pull-request lane alone, and no row runs twice in one run.
 Not on `references` either: that lane runs the spec files its arm of .github/scripts/dispatch-browser-shard-suite.sh names, and these four are none of them.
-The router requires the pull-request caller's own graph answer and still lets a selected full lane replace it.
-The ask-card job also requires `inputs.lane == 'pull-request'` and its own unit in `bazel_units`, unless the caller passes no `ci-ok-changes`.
-It sets up Bazel, builds `//packages/dispatch:e2e_data` and runs the unit through `.github/actions/bazel-test`.
-With no `ci-ok-changes`, it runs `//packages/dispatch:e2e_ask_card` by name.
-Both browser steps pass `HOME`, `DISPATCH_E2E_PG_IMAGE`, `DISPATCH_E2E_PG_CONNECTIONS`, `GITHUB_WORKSPACE`, `RUNNER_TEMP`, `LC_ALL` and `LANG` through `--test_env`.
-Those preserve the installed browser, the harness's Postgres settings, the checkout and output paths, and Chromium's filename encoding.
+The router admits this native job's pull-request caller even when Bazel reaches no browser target.
+It retains the existing full-lane replacement rule and the `inputs.lane == 'pull-request'` condition.
+No prepared target declaration is used to select or execute ask-card.
+`bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`, retaining its files, projects and pull-request-only eligibility.
 
 It is the embedder job's shape: one Chromium install, one stack on the harness's own Postgres, the server built once so the harness finds it current, its own contracts build, and the dashboard job's build, downloaded and placed as every job that runs rows takes it ([that section](#dashboard-downloads)), so the job needs the dashboard job.
 
@@ -1721,8 +1733,7 @@ All eleven browser steps ran `bun run e2e`, so their seconds hold the contracts 
 So the browser step is 258 s x 1.15 = 297 s -> 5 min, the install step keeps the 4 min of .github/ci-notes/dispatch-browser.md#chromium-install, the connections read takes the two-minute floor, and each of the two dashboard downloads has its two minutes.
 Every step without a budget took at most 170 s (429 - 250 - 9), a figure that holds the 20 to 23 s the runner spent starting the `services:` container of the first two runs, and at most 151 s (427 - 258 - 8 - 9 - 1) in the eight.
 The contracts step is inside the 170 s, at the 0 s it took in the first two runs, and the dashboard's placement adds the 1 s its section counts, so the steps without a budget count at 171 s; the pull counts at the 120 s the embedder job counts it at.
-The job keeps a 20-minute ceiling and a five-minute browser bound.
-The ceiling also bounds Bazel setup and the data build, which have no separate step timeouts.
+The job's budget is 4 + 5 + 2 + 2 + 2 min plus 171 s and 120 s = 19 min 51 s -> 20 min.
 
 ## Ask card server
 
@@ -1731,7 +1742,7 @@ The name carries the lane to distinguish this server build in the logs from the 
 
 ## Ask card rows
 
-`//packages/dispatch:e2e_ask_card` runs `bun run e2e:ask-card:run`, which runs Playwright over the four spec files in two projects: `chromium`, which runs every row of them but the one tagged `@phone-only`, and `iphone`, which runs the rows tagged `@phone`, as the shard job's pull-request lane names the two (.github/scripts/dispatch-browser-shard-suite.sh).
+`bun run e2e:ask-card:run`, which runs Playwright over the four spec files in two projects: `chromium`, which runs every row of them but the one tagged `@phone-only`, and `iphone`, which runs the rows tagged `@phone`, as the shard job's pull-request lane names the two (.github/scripts/dispatch-browser-shard-suite.sh).
 It builds neither contracts nor the dashboard: the job's "Build contracts for dispatch e2e" step makes the first, and the dashboard job the second, which the steps before this one download and place; `bun run e2e:ask-card`, the command a person runs, makes both first (packages/dispatch/package.json).
 Today `iphone` runs one row, ask-card-quote.e2e.ts's Quote reply on a phone, and `chromium` the other 58.
 The `iphone` project is Chromium at an iPhone 13's screen, so the one Chromium install serves both.
@@ -1942,7 +1953,7 @@ and not nine.
 
 When a shard or alone job was admitted, this job runs after a failure too and reads the upstream results itself.
 When both blob-producing jobs were skipped, no blob report is owed, so the merge job skips.
-That includes a pull-request call whose only selected test unit is ask-card.
+That includes a pull-request call whose only test job is native ask-card.
 Standalone jobs still decide the called workflow's result directly: their failure or cancellation cannot become success because the report merge skipped.
 
 `!cancelled()` prevents the report job from surviving a cancelled run.
@@ -1987,18 +1998,18 @@ setup-bun 1 s, Post checkout 1 s, Complete job 1 s.
 
 One step carries a budget of its own: "Reading one, the rows", which calls
 .github/scripts/dispatch-browser-run-reads.sh and so waits on gh-read.sh's ladder. The
-ladder bounds that wait rather than measuring it - three attempts, each bounded by
-`timeout 30`, with waits of 10 s and 20 s between them - and a bound takes no 15 per cent.
-The read is paginated, so gh-read.sh can read no answer of its own: after an attempt that
-exits 1 it reads GitHub's rate_limit route, bounded by its own `timeout 30`. So each attempt
-takes up to 30 + 30 s, and the ladder 3 x 60 + 10 + 20 = 210 s at most. The step's own work
-has a measured maximum of 4 s; it now also runs
-packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists (1.1 MB for the
-full lane's 1,617 rows at four legs; each leg lists the whole selection and its own rows, so at
-six legs and 2,255 rows about 2.1 MB), measured at 0.02 to 0.08 s on the development box over
-three runs;
-counted at a whole second, (4 + 1) x 1.15 = 5.75 s, and 210 + 5.75 = 215.75 s, at the next
-whole minute above, is the 4 min that step carries. The rule's two-minute floor does not bind.
+ladder bounds transient failures rather than measuring them: up to three attempts, each bounded
+by `timeout 30`, with waits of 10 s and 20 s between them. A bound takes no 15 per cent.
+The paginated read supplies no selected response for a rate-limit decision. An unclassified
+attempt that exits 1 still reads GitHub's rate_limit route, bounded by its own `timeout 30`.
+Separately, the failed trace's validated final response supplies permanent-answer evidence.
+A known permanent refusal stops before a budget probe, ladder pause or restart.
+The helper returns 77, which this reader converts to its existing status 1 and one contextual
+error, without an output file. A headerless secondary limit still retains the transient ladder.
+Thus 30 + 30 s per attempt and 3 x 60 + 10 + 20 = 210 s remain transient upper bounds.
+The step also runs packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists.
+Its configured budget remains four minutes, above the transient ladder bound.
+The rule's two-minute floor does not bind.
 
 A spent API budget is not in that bound: when the rate_limit route shows the core budget this
 read spends at 0, gh-read.sh's gh_wait_reset waits for its reset only when that falls at least

@@ -37,8 +37,12 @@
 # which runs on every change; a job `changes` did not select, which must succeed or be skipped;
 # and a job in none of ci-ok's four classes, which it does not know what selects. The verdict
 # does not move — a selected job that did not succeed fails ci-ok whichever of the two it is —
-# so the pull request still goes red, and what changes is who it sends the author to. A failure
-# runner-shutdown.sh cannot read that way, a read GitHub refused among them, stays a failure.
+# so the pull request still goes red, and what changes is who it sends the author to.
+# A failure runner-shutdown.sh cannot read that way stays a failure.
+# A report's child may receive _RUNNER_SHUTDOWN_REFUSED_ROUTE, the exact resource that report
+# already read as permanently refused. The shutdown reader suppresses only that request.
+# Its nonzero payload is never interpreted as killed-job names. Ordinary failures retain a
+# fresh observation, and standalone verdicts receive no report-scoped value.
 #
 # A re-run of only the failed jobs leaves no such skip: `gh run rerun <id> --failed` was
 # measured twice on pull request #2734, and each re-run kept 30 of the run's 31 jobs, ran only

@@ -8,64 +8,53 @@ The legs themselves, and the rows that run alone, are .github/ci-notes/ci.md#why
 
 ## What the unit step counts and skips
 
-“Unit test envoy Go package” runs the leg's share of the `envoy-go/legs` unit's reached targets through `.github/actions/bazel-test`.
-When `changes` did not succeed, the job instead launches all five shares and the action runs the unit whole.
-With successful `changes`, an absent unit skips the job and a selected unit keeps its reached-target matrix.
-The `ci` configuration of `.bazelrc` sets `GO_TEST_WRAP_TESTV=1`, so each Go target's `test.log` holds the events of every test it ran.
-“Count database skips of this leg” first requires the leg's `targets.txt`.
-A missing manifest is an `::error::` that names its complete path and fails the leg.
-An existing empty manifest reports `database_skips=NONE` after table metadata succeeds.
-The step reads table membership from `packages/envoy/scripts/database-skips.sh --table-packages`.
-This metadata uses the counter's default Go package expansion and `DEFAULT_EXCEPT` filtering, without running tests or requiring a database URL.
-A metadata failure fails the step. It cannot become `database_skips=NONE`, even for an existing empty manifest.
-The current table covers `./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`.
-These packages run with `BROKER_TEST_DATABASE_URL` set and skip nothing except the airlock's model comparisons named in `EXPECTED_SKIPS`.
-The workflow contains no separate table of package prefixes.
-Each such target must have left its `test.log`, and a missing one is an `::error::` that fails the leg.
-For each table package among them, `packages/envoy/scripts/database-skips-targets.py` reads each target's `test.log` with `database-skips.sh --report`, under that target's own `-test.run` and `-test.skip`.
-So a package whose targets fall in different legs is counted target by target, and an `EXPECTED_SKIPS` line holds only the target whose pattern takes its test.
-A target that shows no test run, or a report that lacks a test an `EXPECTED_SKIPS` line names, is `database_skips=UNKNOWN` and fails.
-An existing manifest holding no table target also reports `database_skips=NONE`.
-A failed test of any target fails the leg's unit step.
+Each of the five static native legs runs the packages `.github/go-legs.yaml` gives it.
+`.github/scripts/go_legs.py` checks the current package listing and gives an unlisted package to leg 5 with a warning.
+The native command pipes those packages to `packages/envoy/scripts/database-skips.sh --timeout 20m --skip ... --count-table`.
+The skip counter runs `go test -json -count=1`, keeps its events, and holds the database broker suites
+(`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`) to run with `BROKER_TEST_DATABASE_URL` set and to skip nothing,
+except the airlock's model comparisons named in `EXPECTED_SKIPS`.
+A missing run of a table package is `database_skips=UNKNOWN` and fails.
+A leg holding no table package reports `database_skips=NONE`, while a failed test of any package fails the leg.
+The other units of this workflow keep their Bazel execution.
 
-The unit's patterns leave the following rows to other units, each a target of its own, while the package's own target skips them (`-test.skip`):
+The native command's anchored `--skip` leaves the following rows to the existing modelled units:
 
 - the two tests of the web app's display-tree fixture: without `--check`
   `TestWebDisplayFixture` writes the committed fixture rather than checking it, so a run here would
   ask nothing of it, and `TestTheWebFixtureFindsItsFilesFromAnyDirectory` stats that same file;
   envoy-go-build runs both as a `go_test_part`, the first with `--check`;
+
 - the backend count's tests of `cmd/cipher` and `internal/cipher/api`, which envoy-go-skips runs as
   targets of its skips unit, in one build and environment, and whose `test.log` its count step reads
   ([What the backend count counts](#what-the-backend-count-counts));
+
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads.
 
 ## How the native package assignments are validated
 
-No job of `ci.yaml` runs `.github/scripts/go_legs.py` or reads `.github/go-legs.yaml` now: `envoy-go`'s unit legs and `envoy-go-race-docs` run the reached targets of their Bazel units.
-The rules below are those the helper holds a module's entry to when it runs.
-`.github/scripts/go_legs.py` reads the entry and validates its package placement against `go list ./...` before printing a leg's arguments.
+Both native callers request only the `packages/envoy` entry of `.github/go-legs.yaml`.
+`.github/scripts/go_legs.py` reads that entry and validates its package placement against `go list ./...` before printing a leg's arguments.
+The package and test listings use `go_build_tags.go_environment()`, which drops the caller's Go toolchain, platform and flag settings and disables the user's `go env -w` file with `GOENV=off`.
+The helper resolves the module's toolchain once with `go env GOROOT` before the offline package listing, then runs the listings with that binary and `GOTOOLCHAIN=local`.
 Every package has one place: one whole-package leg, all test groups of one job, or `elsewhere` with the job that runs it.
-The Envoy race and API entries are part of that placement validation.
-`bazel/coverage-list.py` invokes the lister when inventorying a native Go-leg command.
-`.github/scripts/ci-bazel-jobs.test.sh` reads the retained placements when checking such native declarations.
-`.github/scripts/go_legs_groups.py` still writes native group files.
-`.github/scripts/go-legs.test.sh` copies the helper into fixture repositories and exercises those fixtures, not the real retained Envoy assignments.
-The retained assignments and measurements describe the original native partition, not the Bazel legs' current placement.
+The Envoy race and API entries remain part of that placement validation even though their jobs execute through Bazel.
 
 The `twice` mapping is the exception to one place: each named package has a reason and runs once in each of exactly two jobs.
 It cannot also be in `elsewhere`, and each job either runs the whole package once or splits it into distinct groups.
 An undeclared duplicate, a malformed placement, a named package absent from the listing, or an invalid `twice` placement is an error.
 The helper also rejects a native job's empty legs and any mismatch between its manifest leg numbers and the launched matrix.
-On an error it prints no test arguments, so a caller's `pipefail` and `xargs -r` prevent a partial or empty test run from passing.
+On an error it prints no test arguments, so the caller's `pipefail` and `xargs -r` prevent a partial or empty test run from passing.
 
 The entry must name a job under `unlisted` whose last leg runs whole packages.
 A package in the current listing but in no placement runs in that job's last leg, after its listed packages, with a warning in every leg.
-Under Bazel, a new package's targets fall under a unit's patterns with no edit of a list: `envoy-go/legs` takes `//packages/envoy/...` less the trees and targets other units run.
+For Envoy this is leg 5 of `envoy-go`; a new package therefore still runs before its assignment is added.
+Add, remove, rename or move its assignment in the same change as the package so its chosen leg and timing remain explicit.
 The document-service test groups have their own [native validation rules](ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated).
 
 ## Why the unit leg samples its Postgres connections
 
-“Unit test envoy Go package” runs each leg's targets in one `bazel test`, with several test binaries using the same Postgres service at once.
+“Unit test envoy Go package” runs each leg's packages in one native `go test`, with several test binaries using the same Postgres service at once.
 Some binaries also run tests in parallel, with a database and connection pools for each test.
 “Sample the service's connections while the unit tests run” counts the Postgres service's client connections every 2 s.
 “Report the service's peak connections” prints the peak against `max_connections`, so a rise in concurrent connections can show up before Postgres refuses a connection with error `53300`.
@@ -80,7 +69,8 @@ fake, the in-process AWS store and a memory secrets file (`onEachStore`), and th
 a broker whose settings name each store, each row that runs the command reading the injection line
 that names its store's kind (`source.withSettings`), all in `./cmd/cipher/`; and
 `GET /v1/settings` answering each store's own fields beside the Google exchange audience, in
-`./internal/cipher/api/`. The two targets run only those tests, and the step counts the
+`./internal/cipher/api/`.
+The two targets run only those tests, and the step counts the
 passes of each on every store the registry's files name, so a test whose half on one store was
 skipped or removed, or that lives in neither package, reads 0 there and fails, as the
 verification's check c8 requires.

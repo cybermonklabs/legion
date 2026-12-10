@@ -296,8 +296,9 @@ connection sizing program each of those jobs' pg-connection-ceiling.sh step runs
 ubuntu-24.04-arm, the runner of all three jobs, on every push to main, as the other families are
 filled; every leg of the three jobs restores it.
 
-All three race lanes, `envoy-go-race-docs` among them, run their tests with Bazel under `--config=race`, whose objects Bazel's caches hold, so their Bazel runs read none of this entry's race objects.
-Every leg's sizing step, which runs on the host go, reads the sizing program's objects and the lane's modules.
+`envoy-go-race-docs` keeps its native `go test -race` run and reads this entry's race objects and modules.
+The other race lanes use Bazel under `--config=race`, whose objects Bazel's caches hold.
+Every leg's native sizing step also reads the sizing program's objects and modules.
 The `forced-order` unit of `envoy-go-race`
 (`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_3_test` and
 `forced_order_v2_10_29_test`) reads the race standard library, reusable objects from the fill's

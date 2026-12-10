@@ -17,7 +17,8 @@ where every one of these comments first stood.
 
 No path filter or generated filter table is consulted for selection.
 Modelled tests, checks, builds and harnesses have Bazel targets beside their code.
-Complete native fallbacks remain for `test` and the browser and pgvector-textsearch image jobs.
+Complete native fallbacks remain for `test`, `envoy-go`'s five unit legs, `envoy-go-race-docs`,
+the pull-request lane's `ask-card`, and the browser and pgvector-textsearch image jobs.
 Their prepared graph declarations do not select or execute those native units.
 Each modelled job declares its runner shape as one or
 more Bazel *units* in the `env:` of the sub-job that runs it (in the workflow its ci.yaml job
@@ -85,12 +86,10 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
   unreadable unit, or ci-ok's classes that cannot be read), `answer` fails open on selection
   (every job true, every unit whole) and sets `selector_failed=true`, which `ci-ok` fails.
 
-A sub-job whose unit may be absent while its caller runs tests the unit's presence in `bazel_units`.
-Most units of more than one leg use `bazel_units[<job>][<unit>]` as their legs matrix.
-The fail-open exceptions also admit their jobs when `changes` did not succeed and restore their full static matrices.
-These include `envoy-go/legs[5]` and `envoy-go-race-docs/legs[3]`, as well as daemon-go's legs.
-With successful `changes`, both Envoy legs jobs retain their unit-presence gates and selected matrices.
-Dispatch-browser.yaml's shard and alone legs use a fixed matrix.
+A sub-job whose unit may be absent while its caller runs tests the unit's presence in
+`bazel_units`, in its own `if:` or in its Bazel steps' (a workflow's only unit needs no such test:
+its caller's `if:` decides), and most units of more than one leg use `bazel_units[<job>][<unit>]`
+as their legs matrix (dispatch-browser.yaml's shard and alone legs use a fixed one).
 Each unit's sub-job sets up Bazel through `.github/actions/setup-bazel`, downloads `bazel-reached`,
 and runs `.github/actions/bazel-test` (`bazel test --config=ci <flags>` or `build`, expanding
 `whole` files through `bazel/bazel-select.sh leg`), uploading `bazel-bep-<job>-<unit>-<leg>` with
@@ -109,8 +108,8 @@ leg's time bound, which running the whole unit on one leg would not.
 Each bazel-test step passes the action `toJSON(needs.changes)` (`changes: ${{ inputs.ci-ok-changes }}`).
 
 `bazel_units` is `{"<job>": {"<unit>": [<leg>, ...]}}`: every unit that runs, with the legs that
-have targets. With successful `changes`, a unit with no reached target is absent, so a sub-job
-whose `if:` tests its unit's presence there is skipped and has nothing to fail.
+have targets. A unit with no reached target is absent, so a sub-job whose `if:` tests its unit's
+presence there is skipped and has nothing to fail.
 A unit's own flags (`--config=<x>`, `--test_filter`, `--test_timeout`, `--test_env`) are written
 in the `.github/actions/bazel-test` step that runs it, beside the services its sub-job starts.
 A unit that runs Go tests under a build tag's configuration in packages whose untagged tests
@@ -123,7 +122,7 @@ the source, not which files a change touched.
 A different output can still suppress a native call when a full lane replaces it.
 Graph checks retain the native callers' prepared step-input declarations, while the coverage tool inventories their actual native commands.
 Native status does not apply to modelled siblings in the same reusable workflow.
-The pull-request browser lane selects its shard, reference, embedder and ask-card units through Bazel.
+The native ask-card inventory retains its pull-request-only eligibility; it is not merge-group execution.
 
 ## Scope before checkout
 
@@ -162,11 +161,8 @@ Their display names distinguish those changing shares from the former fixed-memb
 | `envoy-go-race (packages N)` | `envoy-go-race (packages share N)` |
 | `envoy-go-race (store N)` | `envoy-go-race (store share N)` |
 | `envoy-go-race-api (leg N)` | `envoy-go-race-api (share N)` |
-| `envoy-go (leg N)` | `envoy-go (share N)` |
-| `envoy-go-race-docs (leg N)` | `envoy-go-race-docs (share N)` |
 | `shard (N)` | `shard-share (N)` |
 | `alone (PROJECT)` | `alone-share (PROJECT)` |
-| `ask-card` | `ask-card-share` |
 | `broker-client / broker-client` | `broker-client / broker-client-share` |
 | `ci-filters / ci-filters` | `ci-filters / ci-filters-share` |
 | `claude-envoy / claude-envoy` | `claude-envoy / claude-envoy-share` |
@@ -207,7 +203,7 @@ Job IDs and artifact keys do not change.
 The browser readers normalize `shard-share (1)` to `shard-1` and `alone-share (webkit-alone)` to `alone-webkit-alone`.
 They match whole caller segments, including an outer approval caller, so sibling callers remain separate.
 Standalone jobs whose membership is fixed keep their display names.
-`test / test` keeps its name as a complete native fallback.
+`envoy-go / envoy-go (leg N)` (N=1–5), `envoy-go-race-docs / envoy-go-race-docs (leg N)` (N=1–3), `test / test` and `dispatch-browser-pr / ask-card` keep their names as complete native fallbacks at the switch.
 
 
 ## The Claude Envoy job's 12-minute limit
@@ -224,7 +220,7 @@ their comment blocks stood in it.
 
 The first job, `changes`, runs `bazel/affected.sh <base> <head>` (bazel-diff, hashing both commits in the job with no stored result) and `bazel/bazel-select.sh` to select the jobs and unit targets the change reaches; a job with an output runs when that output is true, and the lines below name the jobs that run in other cases too.
 `lint` and `priority-conflicts` run on every change.
-`typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script`, `text-checks`, `envoy-go` and `envoy-go-race-docs` also run when `changes` fails.
+`typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
 A pull request runs the fast jobs Bazel reaches, and the merge queue runs each reached job against the queue's base.
 The jobs only a pull request runs (`dispatch-browser-pr`, `changelog-fragments` and `bazel-disk-superseded`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and `worker-image` runs there alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 `ci-ok` fails when `changes` failed or reported `selector_failed=true`, or when a job `changes` selected did not succeed.
@@ -242,7 +238,7 @@ ends with the ci-ok-report step (.github/actions/ci-ok-report), which posts a fa
 at once when that job's own result decides a merge-group run of the queue's front group, so
 the queue drops a doomed group at the first failure rather than at the end of the run; a group
 behind the front posts nothing early, since the queue cannot drop it before the groups in front
-of it end (.github/scripts/ci-ok-report.sh's header says what that costs), and the ci-ok job
+of it end, and the ci-ok job
 holds a failing verdict of such a group until the group is the front
 (.github/scripts/ci-ok-hold.sh), so the queue builds nothing on a failed entry; on every other
 run the ci-ok job's last step then
@@ -700,16 +696,10 @@ Strings compare without regard to case; mismatched primitive types convert to nu
 An expression compares arrays and objects only by identity, rather than comparing their contents.
 The leaf matching follows [`MatrixFilter` in the runner](https://github.com/actions/runner/blob/b5b7986cd65e33d3e15cc8c36ea1a72b0638ef0e/src/Sdk/WorkflowParser/Conversion/MatrixBuilder.cs).
 
-The resolver reads each matrix part as GitHub reads a job's strategy, from the `github`, `needs`, `vars` and `inputs` contexts alone, and refuses a read of any other context.
-A read of one of those four that the resolver does not model, such as `github.event.inputs.<name>`, is runtime-only, and so is a repository variable, which other expressions read as unset.
 A runtime-only matrix dimension remains unknown, not an empty axis.
 An exclusion that depends on it cannot prove that a potential cache user disappears.
-A row such an exclusion may remove is only possible, so an include that matches no row every run has also becomes a separate row.
 Other finite axes and known exclusions still apply, so an unrelated dynamic dimension cannot prevent checking a known cache family's paths.
 An unknown runner, cache input or build configuration that the reader needs is refused by name; a malformed relevant matrix is refused too.
-A part that reads a runtime-only value is still read whole, so a syntax error, an unknown function, a wrong number of arguments or invalid literal JSON in it is refused rather than left unknown.
-Only a part that is one whole expression can be runtime-only: a part that writes text around or between expressions is a string, so it is refused as no array or object whatever the run writes into it, and each expression in it is read for its form.
-An `||` or `&&` whose known left side decides it gives that known value, so a runtime-only side it never takes leaves the part known.
 A restore whose family is wholly runtime-selected remains unread when no literal family or known matrix value identifies it.
 The cache rules use expanded restores and saves for the family census, key comparison and path comparison alike, without evaluating event gates or changed-target selection.
 
@@ -1204,15 +1194,16 @@ writing a row whose digest the package does not hold, which the ci-images job th
 Two outputs, one for each caller of `.github/workflows/dispatch-browser.yaml` that `ci-ok` needs.
 Each modelled lane's targets declare the inputs its Playwright projects read, and its shard
 targets name the same `:e2e_data`.
-`dispatch_browser_pr` requires its own `steps.select.outputs.dispatch_browser_pr` answer.
-Its shard, reference, embedder and ask-card jobs read their own unit selection.
+`dispatch_browser_pr` admits `dispatch-browser-pr` independently of its own graph reach, because
+that call also owns the native ask-card job.
+Its modelled shard and embedder jobs still read their own unit selection.
 When the same pull-request run selects the full lane, its output is false: the full lane runs
 every one of those rows and the same embedder check, so a second invocation adds no coverage.
-The condition checks `steps.select.outputs.dispatch_browser == 'true'` as well as `lane:dispatch_browser`.
-Without full-lane selection, the pull-request lane runs only when its own targets are reached.
-The two-build-only and deep-model-only dispatches still exclude it.
-`ci-ok` requires the selected full lane to succeed and explains the subset's skip as coverage on this head, not work deferred to the merge queue.
-If the selector runs every job whole, a labelled pull request selects the full lane alone.
+The condition checks `steps.select.outputs.dispatch_browser == 'true'` as well as
+`lane:dispatch_browser`. With no full-lane selection, the pull-request lane still runs. `ci-ok`
+requires the selected full lane to succeed and explains the subset's skip as coverage on this head,
+not work deferred to the merge queue. If the selector runs every job whole, a labelled pull request
+selects the full lane alone.
 `dispatch_browser` selects `dispatch-browser`, which runs the full lane, a slow suite held back as
 the others are, with its own label `lane:dispatch_browser`. The two lanes are two jobs of ci.yaml,
 each with an output of its own, and their checks carry the caller's id: `dispatch-browser-pr / shard-share (1)`
@@ -1535,8 +1526,10 @@ Two workflows make it:
   - `lead` decides whether this approval runs the suites or follows the approval-time run
     already at this head: the earliest older run of this workflow at the same head whose ci-ok is
     still open or passed (`.github/scripts/large-pr-lanes.sh lead`). So one approval-time run at
-    a time tests a head, unless GitHub refuses `lead`'s read, and later approvals of it, a third
-    as much as a second, conclude as that run does. Two runs at once would meet in ci.yaml's
+    a time tests a head, unless transient refusals exhaust `lead`'s read ladder, and later
+    approvals of it, a third as much as a second, conclude as that run does. A known permanent
+    refusal fails `lead` without writing either decision or making a diagnostic re-read.
+    Two runs at once would meet in ci.yaml's
     concurrency group, which on this event is the merge commit (`ci-<sha>`), and in
     ci-image-build.yaml's workflow-level group for each image, keyed the same way: GitHub keeps one running
     and one pending run per group, and a third arrival cancels the pending one, whatever
@@ -1544,9 +1537,8 @@ Two workflows make it:
     that does start, after a refused read, lists no job while it waits in that group, so its own
     ci-ok fails 300 s after its `lead` ended. The group keeps that call waiting rather than
     cancelling it (`cancel-in-progress` is false; only a third call would cancel it), so it starts
-    once the first run ends and runs every suite again (#5347's run 45411425611: its `approval / changes` started 5 s after the
-    first run's `approval / ci-ok` ended). Its failed ci-ok stays until that run has ended and its
-    failed jobs are re-run (`gh run rerun <run> --failed`, which GitHub refuses with HTTP 403 while
+    once the first run ends and runs every suite again. Its failed ci-ok stays until that run
+    has ended and its failed jobs are re-run (`gh run rerun <run> --failed`, which GitHub refuses with HTTP 403 while
     the run is still running); the new attempt concludes as the suites that ran did. Its `lead`'s
     warning and its hold's error say so. Keying those two groups per run on this event instead was
     weighed and not taken: ci-image-build.yaml is part of every built image's build recipe
@@ -1559,14 +1551,16 @@ Two workflows make it:
     outputs equal to a merge group's for the same selection. This file's own ci-ok judges
     that run as `approval / ci-ok`, a name no ruleset reads.
   - `ci-ok` is the check main's ruleset reads. GitHub creates the check run of a job with no
-    needs when it creates the run, and that of a job with needs only once they have ended: on
-    run 45314504563, read at 2026-11-24T02:45:31Z, the `changes` and `pr-title` check runs were
-    there from 02:43:54Z while 23 jobs ran, and no ci-ok check run was. So `approval / ci-ok`
-    appears only at the run's end, and this job, which needs nothing, holds a pending ci-ok on
+    needs when it creates the run, and that of a job with needs only once they have ended.
+    So `approval / ci-ok` appears only at the run's end, and this job, which needs nothing, holds a pending ci-ok on
     the head from the run's first seconds, then concludes as `approval / ci-ok` concluded, or as
     the ci-ok of the run it follows (`.github/scripts/large-pr-lanes.sh hold`). A run that ends
     with no verdict fails it, and so does a caller that never starts, five minutes after `lead`
     ended, so a broken or cancelled run never holds the head pending until the job's timeout.
+    Every hold retry boundary consumes gh_read status 77 before another request or pause.
+    The initial jobs read, caller refresh, earlier-run selection and followed-job polling
+    fail with the non-reading `remedy -`. Exhausted transient reads retain their existing
+    outer observation, and successful unfinished results retain normal polling.
 
 What an approval's run runs beside a merge group's. The jobs and steps of ci.yaml's tree that
 test the event, read at this head: dispatch-two-builds-same runs on both
@@ -1829,6 +1823,9 @@ base's configuration files. A tool runs only when the change touches a file of a
 The job summary holds the table and the findings, the artifact `quality-report` holds
 report.json for 30 days, and a step posts the check run `quality-report` on the pull request's
 head.
+The report writes summary.md, the job summary, within 1,000,000 bytes, and check-summary.md within 65,000 bytes: GitHub refuses a check run's summary longer than 65,535 characters.
+Both come from `tools/quality/internal/report/report.go#Summaries`: one past its budget stops at a whole line, closes an open details block, and after a blank line, outside the table, says that it stops there and how many rows of the tool table and findings it left out; report.json keeps every row and finding.
+.github/scripts/post-check-run.sh cuts any summary it posts at 65,000 characters, a cut that changes nothing for check-summary.md, which the report keeps within 65,000 bytes.
 On a dispatch that selects as a pull request (#a-dispatch-that-selects-as-a-pull-request), whose head is no merge commit, the report reads the base the changes job found, and no check is posted, since that step reads the pull request's head.
 
 The steps run in the lint job, which every pull-request run already starts, and not in a job of
@@ -1861,13 +1858,17 @@ ended and the pooled process is no longer a child of that step's shell. With nei
 keeps the report inside the job's limit, so it sheds the whole-tree tools, as the busy limit below
 does, and says why. The token the step passes reaches the queue read alone: the report takes
 `GH_TOKEN` out of its environment before it starts a tool, git or docker. On a runner
-(`GITHUB_ACTIONS=true`) the report removes none of its worktrees or files, since GitHub throws the
-runner away, so no cleanup runs between the summary and its 15-minute bound. The report's verdict
+(`GITHUB_ACTIONS=true`) the report leaves its worktrees and files for GitHub to discard, except for
+the tsc twins described below, which the adapter removes before returning.
+No cleanup runs between the summary and its 15-minute bound. The report's verdict
 is the check run
 `quality-report`, posted complete through .github/scripts/post-check-run.sh, which no ruleset
 requires. It is failure when a tool could not read its input, ran past its deadline or was not at
-its pin (a FAILED row), or when a path has no class or one the table does not hold. A failed
-check is read by Legion's daemon, which wakes the pull request's roles on "`<head>` failed
+its pin (a FAILED row), or when a path has no class or one the table does not hold.
+The FAILED row of a side that a deadline ended names the report's deadline once the report's deadline has passed, and the side's own (`did not end within 6m0s`) otherwise.
+Where a deadline stopped a command, the row names that command and its directory (`tools/quality/internal/tools/exec.go#ended`) when the tool returns within the wait that follows the deadline: up to 75 s after a side's own deadline, and up to 10 s after the report's.
+The row retains the last 20 lines available from standard error and, when non-empty, standard output.
+A failed check is read by Legion's daemon, which wakes the pull request's roles on "`<head>` failed
 quality-report", so a role sees a tool that could not read the change as it sees any failed
 check. It is neutral when a row is PARTIAL and none is FAILED: the tool ran, and the change holds
 files it did not read (a TypeScript or JavaScript file in no tsc program, a Go file that the
@@ -1882,10 +1883,10 @@ or go.work.sum selects the whole module. A side left with no package to lint whi
 changed files is FAILED, and so is one with a package or a dependency that go list cannot load, or
 one the linter cannot type-check. GitHub and the daemon count neutral as passed. Otherwise it is
 success. A new finding never fails it. The report writes the
-conclusion into `conclusion` beside summary.md, and the post step (after the quality pool's wait)
-posts failure when the file is missing, as it is when the 15-minute bound ended the report. A
-fork's read-only token cannot post a check run, so the post step skips a fork's pull request; its
-job summary still holds the report.
+conclusion into `conclusion` beside check-summary.md, and the post step (after the quality pool's
+wait) posts failure when the file is missing, as it is when the 15-minute bound ended the report.
+Before reading the change, the report writes "The report did not finish." into both summary files, so an early failure or unfinished report still supplies the check summary.
+A fork's read-only token cannot post a check run, so the post step skips a fork's pull request; its job summary still holds the report.
 
 The quality report reads the guide checker and its tests through
 `scripts/tsconfig.guide-layout.json`.
@@ -1894,6 +1895,30 @@ The guide layout step in `tooling-checks` still runs the tests with Bun.
 The tools module's unit tests run in the text-checks job and block like any test; the ones that
 need a real linter skip there (no step sets QUALITY_REQUIRE_TOOLS), since the report's own run on
 every pull request reads the real tools.
+
+The TypeScript adapter (`tools/quality/internal/tools/tsc.go#Run`) checks each side again at a
+fresh sibling root with the same head compiler.
+The snapshot (`tools/quality/internal/tools/tsc_identity.go#tscSnapshot`) copies the prepared
+filesystem, including dirty, untracked and generated inputs and relative workspace links, but
+omits `.git` and `.jj` administration.
+It reuses the installed dependencies without another install.
+The copy is a POSIX `cp -R -P -p`, which copies each symbolic link as a link with its text and
+keeps mode and times; it makes no hard link that compiler writes
+could follow back into the original.
+Both roots run the same clean, declaration build and checks within the side's six-minute bound,
+without increasing its four-process limit.
+Their final cleans and twin removal share one independent minute
+(`tools/quality/internal/tools/tsc.go#tscCleanTimeout`).
+The declaration clean deletes files and compiles nothing, which takes seconds, so one minute is
+ample.
+The checks report their reached files with `--listFiles`, and the row compares their paths and
+SHA-256 digests before pairing diagnostics and deduplicating them.
+Only a root that changes to the corresponding twin root in that same-side output becomes
+relative; literal and property values that contain the original root stay verbatim.
+The compiler's own string escaping supplies the candidate path forms, and `--noErrorTruncation`
+prevents ordinary type-message shortening from depending on root length.
+A snapshot failure, changed input or unexplained diagnostic difference fails the row with its
+cause rather than dropping a diagnostic or guessing its identity.
 
 The report sheds the four tools that read a whole tree (golangci-lint, tsc, dependency-cruiser and
 Knip) when the lint job waited more than 5 minutes for its runner, which it reads from its own
@@ -2225,17 +2250,14 @@ scope.
 
 ## The fail-open jobs, and what they buy while changes is broken
 
-`ci-ok` condenses the results of `lint`, `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script`, `text-checks`, `envoy-go` and `envoy-go-race-docs`.
-Main's ruleset requires none of their names.
-When `changes` fails, those callers still run. `lint` runs on every change anyway.
+`ci-ok` condenses the results of `lint`, `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks`; main's ruleset requires none of their names.
+When `changes` fails, those jobs still run; `lint` runs on every change anyway.
 `ci-ok` still fails, so the extra runs tell us whether anything else is broken.
-An admitted Bazel unit runs whole then: `.github/actions/bazel-test` reads a `changes` result other than success as `whole`.
-This applies with or without a `bazel-reached` artifact (#how-the-changes-job-selects-jobs-and-targets-with-bazel).
-Daemon-go, text-checks and tooling-checks keep that fail-open condition on each of their unit gates.
-Daemon-go's legs matrices list every leg then.
-Envoy-go's plain legs and envoy-go-race-docs' legs also admit a failed `changes` and restore their full static matrices: `[1, 2, 3, 4, 5]` and `[1, 2, 3]`.
-Envoy-go's sibling units keep their existing unit-presence gates. This exception does not admit those units.
-With successful `changes`, both Envoy legs jobs use only their selected units and matrices.
+Each runs every unit whole then: `.github/actions/bazel-test` reads a `changes` result other than
+success, with or without a `bazel-reached` artifact, as `whole`
+(#how-the-changes-job-selects-jobs-and-targets-with-bazel), and the sub-jobs and steps of
+daemon-go and text-checks that test their unit in `bazel_units` carry the same term, a `changes`
+whose result is not success, with daemon-go's legs matrices listing every leg then.
 `typecheck` and `test` have always run when `changes` fails, and jobs that took work from `test` kept that behavior.
 `step-models-chain` took no suite from `test`, but uses the same condition as `plugin-pack` with its own output; both jobs call the same workflow (#two-jobs-that-call-one-file).
 If a re-run of only failed jobs leaves a newly selected job skipped, `ci-ok` fails rather than passing without testing it.
@@ -2247,7 +2269,7 @@ The complete native script harnesses and Bun suites of `scripts/` run on every a
 The caller retains the `lane:test` PR policy, but no path or graph result selects a subset.
 The two clock-sensitive harnesses and the pool's own harness run first on the step's shell.
 Every other native shell harness is queued through `harness-pool.sh`; the final wait judges all of them.
-The cancellation harnesses run as the modelled `tooling-checks/cancellation` unit with their full current commands and case tables.
+The cancellation harnesses retain their full current commands and case tables.
 The native Bun and Python commands, report uploads, toolchains and user-namespace setup remain.
 The replacement selector's own harnesses also run whole.
 Tests of the retired selector are removed only with their deleted implementation.
@@ -2648,9 +2670,9 @@ which `merge-references` does not post.
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
 envoy's Go build, vet, format, generated-code and migration checks: the Go format check, the
-generated-code checks, the pmdoc fixture check and differential, the vets of the module as linux
-and darwin compile it, the check that no migration a database may have run is edited, and the build
-and pack of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
+generated-code checks, the pmdoc fixture check and differential, the vet of the module as darwin
+compiles it, the check that no migration a database may have run is edited, and the build and pack
+of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
 internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and
 cmd/ci-report, whose one run this is (envoy-go's unit step leaves them out), the architecture-note
 check over this repository's own .dispatch/architecture through the composite action
@@ -2717,41 +2739,38 @@ so it keeps about one core busy (rows (cy) and (cz) pin their overlapping review
 
 The slow half: the unit tests of every package of the envoy module, the container-backed NATS
 matrix and the integration suite, all against this job's Postgres. Its format, generated-code,
-build and pack steps are envoy-go-build's, and its shell-script tests envoy-go-checks'.
-The unit step runs physical shares of reached Bazel targets, beside the other units
+build and pack steps are envoy-go-build's, and its shell-script tests envoy-go-checks'. The unit
+step runs in legs by area, beside a job of the other steps
 ([below](#why-envoys-go-tests-run-in-legs)).
 
 No job of envoy-go installs Bun.
 pmdoc's Go tests read the browser editor's answers from testdata/engine-answers.json, which
 envoy-go-build's `//packages/envoy/internal/dispatch/pmdoc/gen:check` holds current.
 
-## Why only the modelreplay share installs Quint
+## Why envoy-go leg 5 installs Quint
 
-The `//packages/envoy/modelreplay:modelreplay_test` target checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
-After setup-bazel, a `bazel-test` step with `list-only: 'true'` reads and retains the leg's tool-selected labels.
-Only the share whose labels include that target installs Quint. The install does not install Java.
-The unit step consumes the same retained list, so the install and execution use identical target membership.
-The `modelreplay/fixturelock` test is a target of the formal-models unit, not of envoy-go's.
-It runs in the formal-models fixture leg, which installs its own tools.
+Leg 5 runs `modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
+The install step runs only in leg 5 and does not install Java. The `modelreplay/fixturelock` test
+is a target of the formal-models unit, not of envoy-go's, and runs in the formal-models fixture
+leg, which installs its own tools.
 
 ## Why envoy's Go tests run in legs
 
-The following timings are historical native `go test` measurements, not Bazel measurements.
-A native step lasts as long as its longest package, or its packages' sum over the runner's four cores, whichever is longer.
-Envoy-go's native unit step ran the module's 211 plain packages in one `go test`:
-about 4,050 s of package time over four slots, 1,113 s at the median of ten green merge
+A go test step lasts as long as its longest package, or as its packages' sum over the runner's
+four cores when that is longer. envoy-go's unit step ran the module's 211 plain packages in one go
+test: about 4,050 s of package time over four slots, 1,113 s at the median of ten green merge
 groups on 2026-11-25 (14:00Z-17:15Z), after the job's other steps had spent about 8 minutes, so
 envoy-go took 28.4-31.6 minutes there. In the eight green merge groups of 19:36Z-21:15Z that ran
 it, envoy-go was 31.2-32.3 minutes and the slowest job of each, and those groups took 36.0-42.4
 minutes where the four without it took 7.3-14.9, set by daemon-go-race's first leg. envoy-go-race
 took 19.5-21.5 minutes, its one step ending with cmd/listener under the detector.
 
-With successful `changes`, every suite runs the reached targets of its declared Bazel units.
-The runner shapes are:
-- `envoy-go/legs[5]`, the unit legs: every plain Go test target of the module but those of the race
-  lane, the text checks, the integration suite, envoy-go-build and the units below, each leg over its
-  share of the reached targets; each leg counts the database skips of its own targets of the skip
-  counter's table ([ci-job-envoy-go.md](ci-job-envoy-go.md#what-the-unit-step-counts-and-skips));
+The modelled suites run reached targets in their declared Bazel units.
+The five `envoy-go` unit legs are native instead: each static leg reads its complete package list
+through `go_legs.py` and runs `database-skips.sh --count-table`, so skip accounting stays in the
+same native process that runs the tests.
+The document-service race job likewise retains its three static native legs.
+The remaining runner shapes are:
 - `envoy-go`'s other runner shapes beside the legs: `envoy-go-alone`, the rows that a load on the
   runner can fail; `envoy-go-race-impossible`, the plain runs the race build cannot make (the bus's
   allocation count, the API's two counts of the work of the walks of the list of terms, its
@@ -2780,22 +2799,22 @@ window rows by their prefix and the API's bound by name, the xid rig's part runs
 package, and the legs' `natscallout_test` runs the auth service's restart storm too:
 
 - the unit packages' rows whose bound, measured from the test's own clock, is under twice its
-  slowest reading (forty-five tests in twelve packages, read over paired runs);
+  slowest reading (forty-three tests in twelve packages, read over paired runs);
 - the rows of the plain run the race build cannot make that a load on the runner can fail (every
   xid window test, the xid rig's own tests, the API's 200 ms bound on the issue list, and the auth
   service's restart storm), with the documents package running under Go's cleanup detector.
 
 It pulls no test image ([below](#why-envoy-go-alone-pulls-no-test-image)).
 
-Historical native measurements with these fixed-membership legs on their own ubuntu-24.04-arm runners, each with its job's setup
+Measured with these legs on their own ubuntu-24.04-arm runners, each with its job's setup
 (throwaway run 45676312472): the unit legs took 607, 532, 398, 413 and 233 s as jobs, setup 76-90 s
 each; the race legs, with the listener whole in one, 1,057, 577, 671 and 362 s, before the
 forced-order steps' minute in the last. cmd/listener ran 902 s alone, 226 serial tests summing
 781 s and 698 parallel ones 824 s at its -parallel 8, so its tests are split in two groups,
 modelled at 442 s each.
 
-In the historical native partition, the Dispatch store and delivery shared a leg, and the store set the job's time.
-In the 12 green merge groups of 2026-11-27 10:48Z-16:49Z that leg was the longest of the five every time,
+The Dispatch store and delivery then shared a leg, and the store set the job's time: in the 12
+green merge groups of 2026-11-27 10:48Z-16:49Z that leg was the longest of the five every time,
 639-715 s as a job, the store's package 583-654 s and delivery's 511-537 s beside it. Both
 packages spend most of that in their serial tests, which wait rather than compute: in throwaway
 run 46045787549 (main 45c293ad, vmstat every 2 s and each test process's CPU time) the store's
@@ -2816,11 +2835,10 @@ envoy's own:
 
 - **The NATS auth service runs in both `envoy-go` and `envoy-go-race`.** Its hold rows read the
   broker's hold row from Postgres and skip without it, and `envoy-go` counts its database skips,
-  so its plain target is a target of `envoy-go`'s unit legs, beside its race run in `envoy-go-race`.
-- **Each unit leg counts the database skips of its own targets of the skip counter's table.**
-  A table package's targets can fall in different legs, so the leg reads each target's `test.log`
-  with that target's own `-test.run` and `-test.skip` (`packages/envoy/scripts/database-skips-targets.py`).
-  A leg with no table target prints `database_skips=NONE`.
+  so its native plain leg includes it beside its race run in `envoy-go-race`.
+- **Every package of the skip counter's table is covered by the native unit legs.**
+  Each leg counts skips through `database-skips.sh --count-table` over its complete package list.
+  A leg with no table package prints `database_skips=NONE`.
 
 What it costs: each leg repeats its setup, about 80 s for a unit leg and 65 s for a race leg, so
 the legs use more runner minutes than one runner per suite would.
@@ -2832,10 +2850,9 @@ ci-ok needs the ci.yaml job that calls a legs file (daemon-go, envoy-go, envoy-g
 envoy-go-race-api, envoy-go-race-docs), and GitHub makes that caller's result out of every job of
 the called file: a job that failed fails it, and a cancelled one fails it too. A job that its own
 `if:` skipped fails nothing.
-With successful `changes`, each legs job reads its own units' presence in `bazel_units`.
-Daemon-go's legs, envoy-go's plain legs and envoy-go-race-docs' legs also run when `changes` did not succeed.
-They then use their full static matrices, including all five plain Envoy shares and all three document-service shares.
-Envoy-go's sibling units retain their existing gates.
+Native fallback legs have no unit-presence condition and always run their static matrices.
+Modelled jobs read their own units' presence in `bazel_units`, with the existing fail-open term
+where their workflow declares it.
 ci-ok.sh fails a selected
 caller that did not succeed, and `.github/scripts/runner-shutdown.sh` reads the legs' own check
 runs, under the caller's name, for a runner the platform shut down.
@@ -2843,10 +2860,9 @@ runs, under the caller's name, for a runner the platform shut down.
 No job of those files waits for the legs only to restate their result: no ruleset requires a
 check-run name of the legs' callers (main's requires `ci-ok` and `pr-title`), and such a job
 waits for a runner of its own on the run's critical path.
-`envoy-go-race-api-database-skips` still waits for its legs and counts their database skips over
-the legs' downloaded logs.
-The `envoy-go` unit legs count theirs in a step of each leg instead, since a count of one target
-needs no other target's log.
+`envoy-go-race-api-database-skips` still waits for its modelled legs to count their combined
+database skips, because the package's tests can fall in several selected legs.
+The native `envoy-go` unit legs count their own complete packages directly.
 `.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict and permits only
 the modelled unit-presence and existing fail-open conditions inside a split workflow.
 It also hands ci-ok.sh
@@ -3148,7 +3164,7 @@ shows: envoy-go's unit-test step runs without -race (LEGION-499). The lane sits 
 envoy-go because -race runs these packages several times slower, and each job bounds its test
 binaries explicitly: `--test_timeout` for Bazel targets, `-timeout` for the native document-service legs.
 `envoy-go` runs none of these packages plain except the NATS auth service,
-whose skips its unit legs count, and the test NATS servers: its unit legs' patterns leave out
+whose skips its unit legs count, and the test NATS servers: its native package lists omit
 every other package of the race lane, and `envoy-go-race-impossible` / `envoy-go-alone` run the
 handful of `//go:build !race` and `raceEnabled` targets that the race detector makes impossible or
 shrinks, held complete by `.github/scripts/go_name_lists.py` (rule 3).
@@ -3393,7 +3409,7 @@ minute and waits out each server's restart and the JetStream catch-up after it, 
 the listener's other tests, would hold up the job that runs them - envoy-go-race, which runs
 cmd/listener under the race detector, where it would be slower still. It runs only the tests
 the serverchange tag adds, since `envoy-go-race` runs the package's untagged tests already
-(the `envoy-go` unit legs' patterns leave out `cmd/listener`, so the race lane runs it under the detector): the
+(the native `envoy-go` legs omit `cmd/listener` so the race lane runs it under the detector): the
 -run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the source at
 run time, so a second serverchange test added later runs here instead of being left out of a
 hand-written list. The assignment is a line of its own: under bash -e it carries the script's
@@ -3800,8 +3816,7 @@ branch of .github/scripts/ci-ok-report.sh, so the queue reads the verdict and re
 groups above it without waiting for the rest of that run. A group behind the front posts
 nothing early: the queue takes its pull request out only once the groups in front of it have
 ended, and a failing ci-ok makes the queue count the group as no longer building and build
-another on it, which built 41 groups in 28 minutes behind one broken entry on 2026-11-22
-(.github/scripts/ci-ok-report.sh's header). Its run's ci-ok job reaches its verdict at the end of
+another on it, which a rebuild then discards. Its run's ci-ok job reaches its verdict at the end of
 the run and holds a failing one until the group is the front, for the same reason
 (.github/scripts/ci-ok-hold.sh). The cost: when the group becomes the front before that run
 ends, the entry leaves at the run's end, or when a later job of the run fails once the group is
@@ -3830,14 +3845,58 @@ A force-cancel that fails leaves a warning rather than a red job: the run it nam
 completed between the list and the call, and an act that reclaims nothing is no failure of
 the run it runs in.
 
-The act reads its run list through .github/scripts/gh-read.sh's gh_read, three attempts, so a
-refusal GitHub lifts by itself is read again: merge-group run 45467602844 (pull request #5331's
-second group) went red whole when that list answered HTTP 500 once, in job 138706588845. A list
-still refused after the three attempts fails the job as before. That is the whole of the
-protection, on purpose: from 2026-11-24T22:00Z to 2026-11-27, 1,212 merge-group runs ran, 90
-failed, and cancel-started succeeded in all 90, so the act's refusals are not told apart by
-status. The removal act of .github/workflows/merge-group-removed.yaml reads through the same
-ladder, and a read still refused there ends its job red with nothing cancelled.
+The act reads its run list through .github/scripts/gh-read.sh's gh_read, with up to three
+attempts for transient failures. A known permanent answer stops before a rate probe or retry.
+A list still refused when the helper stops fails the job. The removal act of
+.github/workflows/merge-group-removed.yaml uses the same helper and ends UNKNOWN with no cancel
+when a read fails.
+
+The sourced helper returns 0 for success, 77 for a known permanent refusal, 75 for a terminal
+rate/deadline failure, and 1 for unknown failure or an exhausted transient ladder.
+Only a failed complete command with the final gh marker returns 77.
+A handled internal gh failure keeps the wrapped command's success 0.
+The helper classifies HTTP response evidence. Caller loops consume 77 at their retry boundary,
+not by parsing HTTP text again. Terminal-only callers keep their existing failing, warning or
+UNKNOWN outcomes.
+
+Both api and run-list commands are traced under gh_read. Single-response metadata and a
+validated final response from a failed multi-request trace can establish a permanent answer.
+The reused inline SDK parser needs Python 3.9 or later on that failed multi-request path.
+Only a validated empty intermediate redirect can lead to another frame.
+Outgoing headers and bodies are not response evidence, including under `--silent`.
+Paginated and traced run-list calls keep their original unread-budget representation
+for rate decisions. A permanent marker takes precedence before that representation can probe.
+`GH_READ_PERMANENT` is a private per-call pathname holding an empty file or the word `permanent`.
+gh_read creates it, supplies it only to its wrapped command and deletes it when that call ends.
+The marker applies throughout the wrapped command, including a nested wait if used.
+Completed gh calls, including untraced calls, clear it and can set it sequentially.
+The last completed gh decides the marker, but a successful wrapped command still returns 0.
+Run-list stderr is buffered until gh ends, then gh's own lines are forwarded without the trace.
+
+The multi-request parser, `.github/scripts/gh-read.sh#_gh_read_json_pages`, consumes prior successful
+frames line by line and replaces current
+page and header state. At the first non-2xx, nonredirect failure, `stream.read().splitlines()`
+materializes the remaining completed trace tail. An offsets list and joined evidence add linear
+storage. Memory is O(failed tail + current GraphQL page body + headers/longest line), with no
+local constant byte bound and no fixed bound on one input line. A timeout bounds time, not bytes.
+SDK per-body omission does not bound the total trace. The committed family's 16 members total
+16,391 bytes, with a maximum member of 1,952 bytes. Those static sizes do not bound production
+traces. No demonstrated exploit or measured parser-memory failure was established, and this
+description adds no byte cap, defensive gate or instrumented telemetry. It claims no SDK-wide
+cap or measured memory compliance.
+
+Under the marker, paginated API and run-list calls produce a temporary on-disk trace and an awk
+scan even when the complete command succeeds. The Python multi-request parser runs only for a
+completed failure needing classification. No latency or heap measurement of this cost is
+claimed, and no result cache skips it.
+
+ci-ok.sh is the indirect shutdown consumer. One report action resets
+`_RUNNER_SHUTDOWN_REFUSED_ROUTE`, stores only a shutdown reader's status 77 payload, and passes it only
+to that report's ci-ok.sh child. The child suppresses only that exact request.
+The report never treats a nonzero payload as killed-job names. Transient failures still get
+the child's existing second observation. Successful shutdown evidence is not cached.
+Reconciliation likewise remembers no ineligible row, successful PATCH or transient failure.
+Its process-local refusal set prevents only a repeated qualifying PATCH after status 77.
 
 ## What the cancel-started job checks out
 
@@ -3848,13 +3907,35 @@ merge-group-cancels.sh it runs, so the .github cone is the whole checkout it nee
 
 The verdict, one of the checks main's ruleset requires of this router. It needs every
 job of this file but the jobs outside its accounting
-(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting), runs under `always()` so that a failed,
-skipped or cancelled job still reaches a verdict, and fails when .github/scripts/ci-ok.sh's
-verdict over `toJSON(needs)` is failure. ci-ok is therefore this job's own check run, which
+(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting), runs under `!cancelled()` so that a
+failed or skipped job, and a job cancelled without cancelling the whole run, still reaches a
+verdict, and fails when .github/scripts/ci-ok.sh's verdict over `toJSON(needs)` is failure.
+ci-ok is therefore this job's own check run, which
 GitHub puts in this run's own check suite, where a check run created with POST
 /repos/.../check-runs under GITHUB_TOKEN joins the Actions App's first suite at that commit
 instead, which is another workflow's as often as not (.github/scripts/post-check-run.sh's header
 holds that measurement).
+
+A whole-run cancellation differs from one job reaching its own limit: `!cancelled()` is false once the
+whole run is cancelled, so the verdict does not start on a runner after it.
+A verdict job that was created before the cancel and had not finished ends `cancelled`, whether it was queued or running.
+A verdict that completed before the cancel keeps its conclusion.
+A failed or skipped job, and a job cancelled by itself, still reach the verdict.
+A job an `if:` holds back on a run that is not cancelled is `skipped`, and a skipped job's check run is a passing required check.
+
+GitHub may also create terminal job and check records after the cancel, and a record is not an execution.
+A record created that way can be `cancelled` or `skipped` with no runner and no executed step,
+and a verdict that was queued before the cancel can end with zero or empty runner fields in place of null ones.
+So a record's existence, its runner fields and its timestamps are read as separate facts, and a missing or ambiguous one proves nothing.
+A record named exactly `ci-ok` that is `success` or `skipped` counts as a pass of the required check, so an unfinished verdict must leave none.
+`always()` stays true on a cancelled run, so it can start the verdict on a runner after the cancel.
+
+The cancellation rule in .github/scripts/ci_workflow_rules.py (rule 16) refuses a call of `always()` in the job-level `if:` of any job of ci.yaml that can carry ci-ok.
+Such a job is one whose id is ci-ok and that has no `name:`, one whose plain `name:` is ci-ok,
+and one whose `name:` expression holds ci-ok among its single-quoted literal arms, which `quoted_names` in that module reads as the names the expression can evaluate to.
+It does not evaluate any other name expression.
+It leaves step conditions alone, and it ignores a call that stands inside a quoted string.
+It is a structural check of the workflow file, not a measurement of how GitHub ends a cancelled run.
 
 A job of its own waits for a runner, and that wait is the cost of this shape: it is created
 with the run but starts only once the last of its needs has ended, when the pool is busiest
@@ -3873,7 +3954,7 @@ is hold that failure until the group is the front of the queue: a failing ci-ok 
 behind the front makes the queue build on the failed entry, and decides nothing sooner (the
 "Hold a failing verdict until this group is the front of the queue" step says why).
 
-This job's `if:` is `always()` and nothing else. On a draft, `changes` and the jobs that use its
+This job's `if:` is `!cancelled()` and nothing else. On a draft, `changes` and the jobs that use its
 outputs skip, as do the jobs with their own draft condition. The advisory `changelog-fragments`
 job runs independently of the verdict.
 Every job but `pr-title` and this one is skipped on a re-run attempt of a merge-group run by
@@ -3965,8 +4046,8 @@ run is the ci-ok the queue reads, and it stays in progress while the step waits,
 still counts the group as building. A failing ci-ok on a group behind the front decides nothing
 sooner — the queue takes a failed entry out only once every group in front of it has ended —
 and makes the queue build the next entry at once, on top of the failed one, a group the rebuild
-then throws away. .github/scripts/ci-ok-hold.sh's header holds the measurement and says when the
-step stops sooner: once the queue no longer holds the group (its gh-readonly-queue branch is
+then throws away. .github/scripts/ci-ok-hold.sh stops sooner once the queue no longer holds the
+group (its gh-readonly-queue branch is
 gone or moved), on a read GitHub refuses, which prefers the failing verdict as every refusal of
 the ci-ok steps does, and when the group is CI_OK_HOLD_AGE_SECONDS, 170 minutes, old, counted
 from its run's creation, so the job concludes inside the queue's own 180-minute check timeout.
@@ -3988,10 +4069,11 @@ on, so the step skips any attempt above the first. The reconcile step after it i
 exactly the case it runs, so it is the job's last step there and the job's check run concludes
 the moment it ends; that reconcile would only set a posted ci-ok of this head to failure, which
 every ci-ok a report step posts already is. Its own timeout-minutes, 175, lets a run created
-moments before it hold for nearly the whole age, 170 minutes, and for its last pause and read, whose
-ladder is 30 s, then three attempts and their pauses, two minutes; the verdict and reconcile steps
-carry 10 each, the whole job's limit before this step, so their wait for a spent API budget is
-as long as it was.
+moments before it hold for nearly the whole age, 170 minutes.
+The final 30 s poll pause plus three 30-second transient read attempts and their 10 s and 20 s pauses
+need at most 150 s.
+The verdict and reconcile steps each keep a 10-minute limit, the whole job's limit before
+the hold was added, so their wait for a spent API budget is as long as it was.
 
 ## Why every other ci-ok on this head is set to this job's conclusion
 
