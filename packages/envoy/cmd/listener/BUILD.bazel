@@ -110,6 +110,7 @@ go_test(
     name = "listener_test",
     timeout = "eternal",  # keep
     srcs = [
+        "a000_relay_control_disposable_test.go",
         "agent_subject_forms_test.go",
         "agent_subject_wake_test.go",
         "api_pods_test.go",

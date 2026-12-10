@@ -25,12 +25,14 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -82,6 +84,7 @@ const (
 type relayLiveRig struct {
 	edgeLiveHub
 	binary   string
+	control  string
 	unsigned *http.Client
 	// broker is the real broker, nil on a rig whose replicas ask stub. access is its project
 	// check's Dispatch stand-in, and proxy the address the replicas call the broker at, which a
@@ -100,6 +103,7 @@ type relayLiveOptions struct {
 	stub bool
 	// edgeProjects is ENVOY_EDGE_PROJECTS, relayLiveProject by default, comma-separated.
 	edgeProjects string
+	control      string
 }
 
 func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
@@ -107,7 +111,7 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 	if options.edgeProjects == "" {
 		options.edgeProjects = relayLiveProject
 	}
-	rig := &relayLiveRig{binary: cmdtest.BuildCommand(t, cmdtest.Command{
+	rig := &relayLiveRig{control: options.control, binary: cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:  "envoy-listener",
 		Flags: []string{"-ldflags", "-X main.relaySocketCheckBuild=" + relayLiveCheck.String()},
 	})}
@@ -145,9 +149,13 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 	}
 
 	start := func(machineID string) *listenerProcess {
-		return startEdgeListenerProcess(t, rig.binary, rig.uri, machineID, options.edgeProjects, brokerURL, accountToken, bus.NkeySeedEnvVar+"="+rig.seeds[machineID])
+		return startEdgeListenerProcess(t, rig.binary, rig.uri, machineID, options.edgeProjects, brokerURL, accountToken, bus.NkeySeedEnvVar+"="+rig.seeds[machineID], "ENVOY_DISPOSABLE_RELAY_CONTROL="+options.control)
 	}
 	rig.a, rig.b = start(relayLiveA), start(relayLiveB)
+	fmt.Fprintf(os.Stderr, "CONTROL rig-started instance=%s mode=%s at=%s\n", t.Name(), options.control, time.Now().UTC().Format(time.RFC3339Nano))
+	t.Cleanup(func() {
+		fmt.Fprintf(os.Stderr, "CONTROL child-output instance=%s replica=A\n%s\nCONTROL child-output instance=%s replica=B\n%s\n", t.Name(), rig.a.Output.String(), t.Name(), rig.b.Output.String())
+	})
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("replica A's output:\n%s", rig.a.Output.String())
@@ -409,7 +417,7 @@ func (r *relayLiveRig) dial(t *testing.T, s *relayLiveSession, edge *listenerPro
 	if err != nil {
 		return nil, response, err
 	}
-	return startRelaySocketClient(t, conn), response, nil
+	return startRelaySocketClient(t, conn, controlLiveClient(t, r.control, s.id)), response, nil
 }
 
 // open opens s's socket on replica B with token and subscribes its relay subject, as the client
@@ -587,7 +595,12 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 // and a send reads S stopped once B's unsubscribe has reached the server.
 func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	t.Parallel()
-	rig := newRelayLiveRig(t, relayLiveOptions{})
+	controlLiveProbe(t, "closehang")
+}
+
+func controlLiveProbe(t *testing.T, mode string) {
+	t.Helper()
+	rig := newRelayLiveRig(t, relayLiveOptions{control: mode})
 	s := rig.login(t, "ses_live_probed", relayLivePerson)
 	sender := rig.login(t, "ses_live_sender", relayLivePerson)
 	token := rig.mustTrade(t, s).token
@@ -626,6 +639,7 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	if err := client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(testwait.UntilGiveUp(t))); err != nil {
 		t.Fatalf("close the socket: %v", err)
 	}
+	controlBeforeCloseReceive(t, mode, client)
 	<-client.closed
 	var state string
 	if !testwait.Holds(listenerWaitBound(t), 200*time.Millisecond, func() bool {
