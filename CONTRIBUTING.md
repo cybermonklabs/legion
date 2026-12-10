@@ -13,9 +13,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   No label runs every slow suite: before the approval of a change to `packages/envoy/internal/dispatch/store/migrations/**` or `packages/envoy/internal/pgmigrate/**`, add the `lane:<output>` label of each suite the changes job's log says the run held back, and the merge queue runs every other reached suite on the tree that lands.
 
 - A Verification check that names `ci_target` is CI-owned just as a job check is.
-  Its result comes from the target's own Bazel records, not the job's conclusion; an optional `ci_test` selects one exact reported case.
-  Target selectors are reader-only in schema 16 and creatable from schema 17.
-  When a target needs a slow lane on a pull request, use that target's existing job/lane mapping and state the reason in the pull request body.
+  Its result comes from the target's own Bazel records, not the job's conclusion; an optional `ci_test` selects one exact reported case, and an optional `ci_config` selects one exact set of declared `--config` flags.
+  The three attributes (`ci_target`, `ci_test`, `ci_config`) are readable in schema 16 and creatable from schema 17, the next release.
+  To find a target's CI lane, read the job and unit patterns that `bazel/bazel-select.sh units` extracts from the workflows, and match the target against those patterns with the unit's declared configuration flags.
+  Use the existing `lane:<output>` label for that job when the target needs a slow lane on a pull request, and state the reason in the pull request body.
+  This mapping changes neither target selection nor cache reuse.
+
+- The existing `dispatch-results` action reports Bazel targets to `POST /api/v1/projects/{key}/ci-targets` and selection snapshots to `POST /api/v1/projects/{key}/ci-selections`.
+  Dispatch derives a target check's result from the append-only `ci_target_reports`, `ci_target_rows`, `ci_selection_reports` and `ci_selection_rows` tables, not the job's conclusion.
+  Only the authenticated report POST's own router refusal, `404 NOT_FOUND` with `no route for …`, continues as `not_reported`, with a notice naming the method, actual project route and status, never the private URL.
+  No route-index probe is sent; resource, authentication, proxy and lost-answer errors still fail.
+  A binary rollback leaves the tables and rows in place.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: the `lint` job refuses a path with no class, and a ShellCheck error in a shell file the change adds or edits.
   The `quality-report` check lists each standard linter's new and fixed findings on the change and refuses nothing; the repository variable `QUALITY_REPORT=off` turns it off.

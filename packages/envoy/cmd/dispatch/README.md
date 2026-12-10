@@ -2776,7 +2776,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This build reads the typed block `plan_role` from version 13 and creates it from version 17, so it refuses a write that adds `plan_role` to a document not already holding it.
   It reads `check`'s `ci_repo` from version 14 and creates it from version 17, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
   Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
-  Version 16 reads `check`'s `ci_target` and optional exact-case `ci_test`, creates them from 17, and moves `plan_role` and `ci_repo` creation to 17 without enabling either unrelated writer.
+  Version 16 reads `check`'s `ci_target`, optional exact-case `ci_test` and optional exact-configuration `ci_config`, creates all three from 17, and moves `plan_role` and `ci_repo` creation to 17 without enabling either unrelated writer.
   A target selector is mutually exclusive with `ci_check`; it keeps the same CI-owned rules, and `ci_repo` can qualify either selector.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
@@ -6501,19 +6501,25 @@ Migration `20261201193844` requires `20261201081635` to be applied first, for th
 It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and `ask`'s `shaped` at the 15 that `20261201081635` set, so from this release a build creates them: this release writes them.
 It moves `creatable_since` from 15 to 16 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 15 creates none of them.
 Its release follows `legion-envoy-v35.69.0` for the same reason as `20261201075933`'s.
-Migration `20261209215000` moves every block type to version 16, preserves ask's `waits_on_person`, adds `check/ci_target` and `check/ci_test` as literal attribute nodes and tuples, and keeps all four staged elements uncreatable until 17.
+Migration `20261209215000` moves every block type to version 16, preserves ask's `waits_on_person`, adds `check/ci_target`, `check/ci_test` and `check/ci_config` as literal attribute nodes and tuples, and keeps those three attributes, `plan_role` and `ci_repo` uncreatable until 17.
 It uses the same bounded-write and image-only rollback rules.
 
 ### Target observations
 
-`POST /api/v1/projects/{key}/ci-targets` and `/ci-selections` are dedicated results-only routes beside the YAML-check route.
+`POST /api/v1/projects/{key}/ci-targets` and `POST /api/v1/projects/{key}/ci-selections` are dedicated results-only routes beside the YAML-check route.
 They take a GitHub Actions run's verified identity and check-run head, map its real job through its committed workflow, and preserve the tested tree.
 Target batches contain the unit, Bazel configuration and invocation, every raw `(label, configuration, run, shard, attempt)` record, its Bazel status, execution kind, tags and exact cases, and completed Bazel summaries.
 Selection batches name the tested tree, compared base, target universe with graph tags, reached targets, and their complete explicit complement.
 Overlapping, incomplete and oversized batches are refused without partial writes.
 
-Migration `20261209215100` creates the append-only report headers and rows.
-No retention deletion is installed; a rollback leaves these tables and their data intact.
+Migration `20261209215100` creates the append-only tables `ci_target_reports`, `ci_target_rows`, `ci_selection_reports` and `ci_selection_rows`.
+No retention deletion is installed; a binary rollback leaves these tables and their rows in place.
+The three target selectors remain reader-only at schema 16, so this release creates no document content that requires schema 17.
+CI jobs use the existing `dispatch-results` action and `ci-report` reporter for both report modes.
+Only an authenticated report POST's own router refusal, `404 NOT_FOUND` with `no route for …`, is a temporary compatibility skip.
+The notice names the method, full route with the actual project key and `404 NOT_FOUND`, but not the server's private URL.
+The reporter marks it `not_reported`, counts no stored report and continues; it sends no route-index probe.
+Resource 404s, authentication refusals, proxy refusals and lost answers remain errors.
 The outcome helper folds final Bazel retries separately from CI attempts, gives effective failures precedence, refuses external reuse, and follows only explicit nonselection links, bounded at 4,096.
 The results read fetches that chain in one database statement and names the immediate base and terminal source commit.
 Past-time reads remain stored-result-only and derive no target result from observations written later.

@@ -3,14 +3,22 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 func TestBazelReporterMatchesCapturedRecords(t *testing.T) {
@@ -267,5 +275,148 @@ func TestBazelSelectionRefusesIncompleteOrRepeatedSnapshots(t *testing.T) {
 				t.Fatalf("invalid selection attempted reporting: exit %d stdout=%s stderr=%s", code, &stdout, &stderr)
 			}
 		})
+	}
+}
+
+//ci:reads packages/envoy-client/test/fixtures/ci-target-report/old-main-router-not-found.json TestBazelReportHTTPOutcomes reads the captured old-main router answer through the real dispatch CLI
+//ci:reads packages/envoy-client/bin/dispatch.ts TestBazelReportHTTPOutcomes runs this checkout's real dispatch command as ci-report's child
+
+func TestBazelReportHTTPOutcomes(t *testing.T) {
+	binary := cmdtest.Build(t, "ci-report")
+	entry, err := filepath.Abs("../../../envoy-client/bin/dispatch.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatalf("bun runs the real dispatch command: %v", err)
+	}
+	captured, err := os.ReadFile("../../../envoy-client/test/fixtures/ci-target-report/old-main-router-not-found.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var capture struct {
+		Status  int
+		Headers map[string]string
+		Body    string
+	}
+	if err := json.Unmarshal(captured, &capture); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []struct {
+		kind string
+		args []string
+	}{
+		{"ci-targets", []string{"--bazel-results", "testdata/recorded-run/envoy-client", "--unit", "envoy-client"}},
+		{"ci-selections", []string{"--bazel-selection", "testdata/configured-selection.json"}},
+	} {
+		for _, answer := range []struct {
+			name, prefix, body string
+			status, exit       int
+			skip               bool
+		}{
+			{name: "captured router refusal", status: capture.Status, body: capture.Body, skip: true},
+			{name: "wrong base prefix", prefix: "/wrong-base", status: capture.Status, body: capture.Body, skip: true},
+			{name: "resource refusal", status: 404, body: `{"code":"NOT_FOUND","error":"not found"}`, exit: 1},
+			{name: "unacknowledged successful answer", status: 201, body: `{"id":"not-an-acknowledged-report"}`, exit: 1},
+		} {
+			t.Run(mode.kind+"/"+answer.name, func(t *testing.T) {
+				token := "ci-report-http-" + mode.kind
+				var mu sync.Mutex
+				var requests []string
+				server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					requests = append(requests, r.Method+" "+r.URL.EscapedPath())
+					mu.Unlock()
+					body, err := io.ReadAll(r.Body)
+					if err != nil || !json.Valid(body) {
+						t.Errorf("report POST did not carry complete JSON: %v", err)
+					}
+					if r.Header.Get("Authorization") != "DPoP "+token {
+						t.Error("report POST did not carry its job credential")
+					}
+					if answer.skip {
+						for name, value := range capture.Headers {
+							w.Header().Set(name, value)
+						}
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(answer.status)
+					_, _ = io.WriteString(w, answer.body)
+				}))
+				_ = server.Listener.Close()
+				server.Listener, err = testport.ListenLoopback()
+				if err != nil {
+					t.Fatal(err)
+				}
+				server.Start()
+				t.Cleanup(server.Close)
+				home := t.TempDir()
+				args := slices.Concat(mode.args, []string{"--commit", otherSHA, "--project", "ACME", "--dispatch-cli", bun + " " + entry})
+				cmd := reporter(binary, ".", nil, args...)
+				cmd.Env = []string{
+					"PATH=" + os.Getenv("PATH"), "HOME=" + home,
+					"TMPDIR=" + os.TempDir(), "DISPATCH_STATE_DIR=" + home,
+					"BUN_RUNTIME_TRANSPILER_CACHE_PATH=0",
+					"DISPATCH_URL=" + server.URL + answer.prefix,
+					resultsToken + "=" + token,
+				}
+				var stdout, stderr bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &stdout, &stderr
+				err := cmd.Run()
+				var exitError *exec.ExitError
+				if err != nil && !errors.As(err, &exitError) {
+					t.Fatal(err)
+				}
+				if code := cmd.ProcessState.ExitCode(); code != answer.exit {
+					t.Fatalf("exit %d, want %d; stderr:\n%s", code, answer.exit, stderr.String())
+				}
+				lines := parseLines(t, stdout.String())
+				if len(lines) == 0 {
+					t.Fatalf("reporter printed no outcome: %s", stderr.String())
+				}
+				route := "POST " + answer.prefix + "/api/v1/projects/ACME/" + mode.kind
+				for _, line := range lines {
+					if line.ResultID != "" || line.Exit == nil || *line.Exit != answer.exit {
+						t.Errorf("report was counted as stored or lost its exit: %+v", line)
+					}
+					if answer.skip {
+						if line.Outcome != "not_reported" || !strings.Contains(line.Why, route) || !strings.Contains(line.Why, "404 NOT_FOUND") {
+							t.Errorf("missing-route outcome must be not_reported and explain %q and 404 NOT_FOUND: %+v", route, line)
+						}
+						if strings.Contains(stdout.String()+stderr.String(), server.URL) {
+							t.Error("missing-route notice leaked the server URL")
+						}
+					} else if line.Outcome != "failed" {
+						t.Errorf("refused or unacknowledged report did not fail: %+v", line)
+					}
+				}
+				if answer.skip {
+					noticeFound := false
+					for _, notice := range strings.Split(stderr.String(), "\n") {
+						if strings.Contains(notice, "notice: ") && strings.Contains(notice, route) && strings.Contains(notice, "404 NOT_FOUND") {
+							noticeFound = true
+							break
+						}
+					}
+					if !noticeFound {
+						t.Errorf("missing-route notice must name %q and 404 NOT_FOUND: %s", route, stderr.String())
+					}
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if len(requests) < len(lines) {
+					t.Fatalf("%d report outcomes made only %d requests", len(lines), len(requests))
+				}
+				for _, request := range requests {
+					if request != route {
+						t.Errorf("unexpected request %q, want only %q", request, route)
+					}
+				}
+				if strings.Contains(stdout.String()+stderr.String(), token) {
+					t.Error("report outcome leaked its job credential")
+				}
+			})
+		}
 	}
 }

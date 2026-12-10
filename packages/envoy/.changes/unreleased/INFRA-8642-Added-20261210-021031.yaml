@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A Verification check can name a Bazel target, an exact test case and a declared configuration
+  set with ci_target, ci_test and ci_config. These attributes are readable now at schema 16 and
+  creatable in the next release at schema 17. CI jobs report target results and the selection
+  through the existing reporter, and Dispatch derives the check's result from those records.
+  Reports are append-only, and a binary rollback leaves their tables and rows in place.
+  When an older server's router refuses a report POST with 404 NOT_FOUND, the reporter names
+  its actual project route and status and continues as not_reported, never as stored.
+time: 2026-12-10T02:10:31Z
+custom:
+  Issue: INFRA-8642

@@ -7,7 +7,7 @@
 // job-result.ts runs a job's record.
 
 import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
-import { type DispatchClient, DispatchNoRouteError, isNoRoute } from "../dispatch-http";
+import { DispatchCIReportNoRouteError, type DispatchClient } from "../dispatch-http";
 import { printable, printableJson } from "../runner-log";
 import { printsJson } from "./as-of";
 import { type DispatchToolResult, optionalBoolean, optionalString, stringArg } from "./context";
@@ -30,16 +30,24 @@ export async function specCheckResultCommand(
   if (targets !== undefined || selection !== undefined) {
     const kind = targets === undefined ? "ci-selections" : "ci-targets";
     try {
-      const stored = await client.recordCIReport(project, kind, JSON.parse(targets ?? selection ?? ""));
+      const stored = await client.recordCIReport(
+        project,
+        kind,
+        JSON.parse(targets ?? selection ?? "")
+      );
       return { text: JSON.stringify(stored), details: { project, result: stored.id } };
     } catch (error) {
       // Release 1 only: this is the router's refusal, never a resource 404,
       // authentication refusal, proxy failure or a write whose answer was lost.
-      if (!(error instanceof DispatchNoRouteError) && !isNoRoute(error)) throw error;
-      const route = `POST /api/v1/projects/{key}/${kind}`;
+      if (!(error instanceof DispatchCIReportNoRouteError)) throw error;
+      const skipped = {
+        skipped_missing_route: error.route,
+        status: error.status,
+        code: error.code,
+      };
       return {
-        text: JSON.stringify({ skipped_missing_route: route }),
-        details: { project, skipped_missing_route: route },
+        text: JSON.stringify(skipped),
+        details: { project, ...skipped },
       };
     }
   }

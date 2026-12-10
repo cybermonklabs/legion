@@ -23,6 +23,14 @@ If the Tailscale join fails, the action prints a notice naming that failure and 
 It prints one JSON line for each check, and an error annotation for each write that Dispatch refused or that failed.
 Once it has masked and read the token, it prints one notice that names the run the token names: its `event_name`, `ref`, `base_ref`, `sha`, `workflow_ref`, `job_workflow_ref`, `job_workflow_sha` and `check_run_id`, and never the token.
 
+The same action and `ci-report` reporter take `bazel-results` for one captured Bazel invocation's target records, or `bazel-selection` for complete selection snapshots, one per declared configuration set.
+Only an admitted event and workflow send a target or selection report; an unadmitted producer prints its event and workflow and sends nothing.
+The reporter calls `POST /api/v1/projects/{key}/ci-targets` or `POST /api/v1/projects/{key}/ci-selections` through the existing authenticated result transport.
+Only that POST's own router refusal, `404 NOT_FOUND` with `no route for …`, continues as a compatibility skip.
+Its notice names the method, actual route with the real project key and status, but not the server's private URL.
+It marks the outcome `not_reported`, counts no stored report and sends no route-index probe.
+Resource 404s, authentication refusals, proxy refusals and lost answers still fail the step.
+
 It writes nothing, and succeeds, in these cases:
 
 - **The event is not `pull_request`, `merge_group`, `schedule` or `pull_request_review`.**
@@ -84,7 +92,12 @@ A missing or empty field of `config` fails the step with an error that names the
 - `outcomes`: one line for each check, `<check id>=<step outcome>`, in place of `report`.
   Success gives pass, failure gives fail, and any other outcome gives `could_not_run`.
 
-The action takes `report` or `outcomes`, exactly one.
+- `bazel-results`: one captured invocation directory with `bep.json`, `test-results.jsonl`, `configs.json` and its referenced test logs, in place of the other input modes.
+  `unit` names its existing CI unit and is required in this mode.
+
+- `bazel-selection`: a JSON array of the existing selector's complete snapshots, one per declared configuration set, in place of the other input modes.
+
+The action takes exactly one of `report`, `outcomes`, `bazel-results` and `bazel-selection`.
 
 ## How a job calls it
 

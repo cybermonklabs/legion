@@ -8,6 +8,14 @@
 //
 //	ci-report --dir <dir> --job <job> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
 //	ci-report --dir <dir> --check-run-name <name> --workflow <file> [--caller-workflow <file>] (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
+//	ci-report --bazel-results <dir> --unit <unit> --project <key> [--commit <sha>] [--dispatch-cli <argv>]
+//	ci-report --bazel-selection <file> --project <key> [--commit <sha>] [--dispatch-cli <argv>]
+//
+// With --bazel-results it sends the captured invocation's target records; --bazel-selection
+// sends the existing selector's complete snapshots, one per declared configuration set.
+// Only the report POST's router refusal, 404 NOT_FOUND, is a compatibility skip: its notice
+// names the method and project route, and its outcome is not_reported, never stored.
+// A resource, authentication or proxy refusal, or an unknown write outcome, still fails.
 //
 // The job is --job, or the job of the job's check run, named --check-run-name, which
 // checkrunjob.JobOf maps with the jobs of --workflow, the workflow file that the job ran, read from
@@ -154,7 +162,9 @@ import (
 )
 
 const usage = `usage: ci-report --dir <dir> --job <job> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
-       ci-report --dir <dir> --check-run-name <name> --workflow <file> [--caller-workflow <file>] (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]`
+       ci-report --dir <dir> --check-run-name <name> --workflow <file> [--caller-workflow <file>] (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
+       ci-report --bazel-results <dir> --unit <unit> --project <key> [--commit <sha>] [--dispatch-cli <argv>]
+       ci-report --bazel-selection <file> --project <key> [--commit <sha>] [--dispatch-cli <argv>]`
 
 // help is what -h prints after the usage, from a blank line on.
 const help = `
@@ -172,10 +182,16 @@ HEAD), through git, and never the files of the working tree. A second run writes
 again, and Dispatch keeps each result and decides the state from all of them.
 At one commit, a pass and a failure of one check make its state unknown,
 and a later pass does not end the report of the failure (R7).
+With --bazel-results, it reports one captured Bazel invocation's targets for --unit.
+With --bazel-selection, it reports the existing selector's complete snapshots, one per
+declared configuration set. These modes take neither --dir nor --job.
+Only a report POST's router refusal (404 NOT_FOUND) continues with a notice naming its
+method, project route and status: the outcome is not_reported, and no report was stored.
+Resource, authentication and proxy refusals and unknown write outcomes still fail.
 
 Exit status:
   0  each call stored its result, or no check of the job had a test that ran or a listed
-     outcome, or the check run maps to no job
+     outcome, the check run maps to no job, or a Bazel report's route is not yet served
   1  a call of the dispatch command failed, or a line could not be written on standard
      output: each result stored before it stays stored, and no later check gets a call
   2  no call was made: an argument it does not take, a workflow file it cannot read, or a
@@ -648,6 +664,8 @@ func (c caller) invoke(given []string, input string) callReply {
 		Unknown string          `json:"write_outcome_unknown"`
 		Airlock *airlockRefusal `json:"airlock_refused"`
 		Skipped string          `json:"skipped_missing_route"`
+		Status  int             `json:"status"`
+		Code    string          `json:"code"`
 	}
 	decoded := json.NewDecoder(bytes.NewReader(stdout.Bytes())).Decode(&line) == nil
 	switch {
@@ -677,7 +695,7 @@ func (c caller) invoke(given []string, input string) callReply {
 	case decoded && line.Landed != "":
 		return callReply{why: fmt.Sprintf("the result was stored, and its answer was lost on the way back (%s), so its id is unknown", line.Landed), stored: true}
 	case decoded && line.Skipped != "":
-		return callReply{why: "Dispatch does not yet serve " + line.Skipped + "; no report was written", skipped: true}
+		return callReply{why: fmt.Sprintf("Dispatch does not yet serve %s (%d %s); no report was written", line.Skipped, line.Status, line.Code), skipped: true}
 	}
 	return callReply{why: "the dispatch command exited 0 and printed no stored result with an id"}
 }

@@ -1,0 +1,25 @@
+Captured old-main router response provenance
+
+Release: legion-envoy-v35.153.0
+Commit: a26809ea85b19c291fea8caf9afa62a15c06a1a1
+Source run: https://github.com/cybermonklabs/legion/actions/runs/48377904523
+Run attempt: 1
+Artifact: envoy-image-oci-amd64 (ID 16330814440)
+GitHub-reported ZIP digest: sha256:95d63c623a014a3543230e858d36a683c02eceeabd8c6728c214fd8abeb9b5bb
+Artifact expiry recorded at capture: 2027-03-09T18:46:33Z
+OCI root/index digest: sha256:605cda9bc197bbf473229c7abd3f060b8b29bcecc6d3844aa2556e1bb12c1541
+linux/amd64 manifest digest: sha256:00e1cd8f7c7a9552062d76777b2527012f95c2e0c19883ce3407d518f8472b8d
+Config digest: sha256:aa9fb60b24c34a15b2e45f81531cf7e68059c4fb157ab7dacfb7b1c5b1380b19
+Extracted envoy-dispatch SHA-256: b440935772cbbda2ae9599f8e04e336202a38558961972de684709de14e3ea68
+Extracted envoy-broker SHA-256: be71623bce15e7dda3fd2074caa647b7e5dec1fb65c420a3ca73df101b71fc2f
+Extracted agent-secrets SHA-256: fd168aeea3e16775f32a6240854c9ca7ce2abf6aa503f8dfb58a20b6c3bff21c
+
+The capture used packages/envoy-client/test/ci-target-old-server-proof.ts through the existing real CIResultsStack: two real brokers sharing a database, agent-secrets result-grant, the real airlock proxy and the released old-main Dispatch binary. The image revision label, Go buildCommit/buildversion stamp and running server's /healthz commit all named the commit above. All OCI descriptors and layers were hash-checked during extraction; the OCI root/index digest was also downloaded independently as envoy-image-digest-amd64.
+
+Exact recorded command, run from the retained clone, with private filesystem roots replaced by <scratch> placeholders:
+
+(set -o pipefail; flock <scratch>/impl/compile.lock env GOMAXPROCS=2 GOGC=50 HOME=<scratch>/ci-target-reader/home TMPDIR=<scratch>/ci-target-reader/tmp BUN_INSTALL_CACHE_DIR=<scratch>/ci-target-reader/bun-cache DISPATCH_TEST_DATABASE_URL='postgres://legion_test@127.0.0.1:5433/ci_target_reader_qtd023?sslmode=disable' bun packages/envoy-client/test/ci-target-old-server-proof.ts <scratch>/ci-target-reader/old-main-proof/bin <scratch>/ci-target-reader/old-main-proof/evidence a26809ea85b19c291fea8caf9afa62a15c06a1a1 2>&1 | tee <scratch>/ci-target-reader/old-main-proof/real-proxy-proof.log)
+
+Recorded exit: 0. old-main-router-not-found.json retains the complete captured status, headers and body; request.json retains the request with SHA-256 3f2476635e9030e6bd51b409891314e1abb2c23d8c6facef0b27f873a315d382.
+
+The fixture's push identity proves unknown-route transport only, not an admitted target-report producer or a target-result production proof. No scope, grant, identity, secret key or producer admission was widened. The stack stopped and its owned databases were dropped in finally. This command records the original capture; it does not claim that a later compatibility implementation or a new server was exercised by that capture.
