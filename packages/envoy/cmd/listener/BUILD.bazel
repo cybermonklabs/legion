@@ -173,6 +173,7 @@ go_test(
         "dispatch_role_route_test.go",
         "dotted_machine_id_test.go",
         "drain_watchers_test.go",
+        "durable_acks_test.go",
         "durable_private_row_test.go",
         "durable_skip_test.go",
         "durable_unbound_test.go",

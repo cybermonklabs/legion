@@ -114,7 +114,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	}
 	now := cfg.now()
 	interval := now.Truncate(followedWakeInterval)
-	canRetry := message.metadata != nil && message.metadata.NumDelivered < consumerMaxDeliver
+	canRetry := message.metadata != nil && !message.lastDelivery()
 	var reports errgroup.Group
 	// Set the limit only if there is something to publish or wait for.
 	started := false

@@ -594,8 +594,10 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
 	// notStored is set by the two route errors NATS must redeliver, a head row and a merge group
 	// record that were not stored, which the deferred answer below reads: every other path
-	// acknowledges.
-	notStored := false
+	// acknowledges. givenUp is set by the same two errors once their envelope has spent the
+	// deliveries allowed: it is acknowledged, and that acknowledgement counts as a give-up too
+	// (intakeDelivery.giveUp).
+	notStored, givenUp := false, false
 	defer func() {
 		if handling.Err() != nil {
 			in.tuning.log.Warn("dispatch delivery: the intake stopped before the event's handling finished; handing it back", "subject", msg.Subject)
@@ -604,6 +606,10 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		}
 		if notStored {
 			d.handBackOwn(msg, in.tuning.headWriteRedeliverAfter)
+			return
+		}
+		if givenUp {
+			d.giveUp(msg)
 			return
 		}
 		d.acknowledge(msg)
@@ -629,12 +635,14 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, or the read-through a recorded result makes, writes one",
 			"dispatch delivery: a pull request's head row was not stored; handing the envelope back")
+		givenUp = !notStored
 		return
 	case errors.Is(err, errMergeGroupNotRecorded):
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a merge group event could not be recorded for the merge-group cancel in the deliveries allowed; acknowledging the envelope, whose group the cancel does not act on",
 			"dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back",
 			"delivery_guid", envelope.SourceEventID)
+		givenUp = !notStored
 		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
@@ -723,7 +731,8 @@ const headWriteRedeliverAfter = 10 * time.Second
 //
 // It is the default of the intake's own headWriteMaxDeliveries (intakeTuning), which a test
 // lowers on the intakes it builds: thirty deliveries of one envelope is minutes of wall clock no
-// test should spend.
+// test should spend. A test of a Dispatch process lowers it in that process's build instead
+// (headWriteMaxDeliveriesBuild).
 const headWriteMaxDeliveries uint64 = 30
 
 // headWriteDeliveriesSpent reports how many times the server has delivered msg and whether

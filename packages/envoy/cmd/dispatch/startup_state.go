@@ -81,6 +81,9 @@ type startupState struct {
 	answersLatency  *sessionanswers.Latency
 	built           routes.AppContextOptions
 	met             *metrics.Registry
+	// intakeCounts is where the delivery intakes and the Legion state intake count each
+	// acknowledgement they send their durables, registered on met (dispatchMetrics).
+	intakeCounts *delivery.IntakeCounts
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases

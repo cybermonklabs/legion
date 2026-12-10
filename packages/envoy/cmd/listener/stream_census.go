@@ -16,8 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/censusstate"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -334,20 +332,6 @@ func censusEnvelopeMarks(data []byte) (source string, roleMessage bool) {
 	return source, frame.role != ""
 }
 
-// sessionConsumerNamePrefix begins the name of every session consumer, as bus.SessionConsumerName
-// names one: s-<session id>.
-var sessionConsumerNamePrefix = func() string {
-	name, _ := bus.SessionConsumerName("0")
-	return strings.TrimSuffix(name, "0")
-}()
-
-// isServiceDurable reports whether info, a consumer of the stream's consumer list, is a service
-// durable: it has a durable name, which a passed-over counter (p-, made with Name alone) and an
-// operator's ephemeral consumer lack, and it is neither a session consumer nor the census's own.
-func isServiceDurable(info *jetstream.ConsumerInfo) bool {
-	return info.Config.Durable != "" && !strings.HasPrefix(info.Name, sessionConsumerNamePrefix) && info.Name != bus.CensusDurable
-}
-
 // serviceDurableFilters is one state of the census's service durables: each one's name and its
 // filter subjects, none for a durable that takes the whole stream. A state is never changed once
 // censusDurables publishes it.
@@ -384,7 +368,7 @@ func (d *censusDurables) read(list bus.ConsumerList, gone func(name string) bool
 	held := map[string]bool{}
 	for _, info := range list.Consumers {
 		held[info.Name] = true
-		if !isServiceDurable(info) {
+		if !bus.IsServiceDurable(info) {
 			continue
 		}
 		if info.Config.FilterSubject != "" {

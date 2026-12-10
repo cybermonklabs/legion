@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/servicedurables"
 )
 
 // intakeDelivery is one subscription of an intake's: the client it subscribed on, the
@@ -86,8 +88,55 @@ type intakeDelivery struct {
 	beforeHandBackPublish atomic.Pointer[func()]
 	afterHandBackAdmitted atomic.Pointer[func()]
 	// tuning is the intake's own (heldDurable.tuning): its stop's waits, its calls' wait and the
-	// steps a test hooks.
+	// steps a test hooks, and the counts its acknowledgements go in (intakeTuning.counts).
 	tuning *intakeTuning
+	// durable is the name of the durable this delivery's messages came from (heldDurable.name),
+	// which each acknowledgement it sends counts under (ack).
+	durable string
+}
+
+// IntakeGiveUpsMetric counts each envelope an intake acknowledges because the write it owes could
+// not be made in the deliveries the intake allows (headWriteMaxDeliveries), by the durable's value
+// (servicedurables.Label): a give-up, which is an acknowledgement too.
+const IntakeGiveUpsMetric = "envoy_dispatch_intake_give_ups_total"
+
+// IntakeCounts is what Dispatch counts of the answers its intakes send their durables
+// (docs/architecture.md, "Service durables"): each acknowledgement, where the client sent it, under
+// the durable's value (bus.DurableAcks), and each give-up among them (IntakeGiveUpsMetric).
+// Dispatch's durables set no delivery limit and are sent no term, so none of its answers is
+// terminal, and a hand-back, which asks for the message again, counts nothing. Counting changes
+// no answer an intake sends. A nil IntakeCounts counts nothing.
+type IntakeCounts struct {
+	acks    *bus.DurableAcks
+	giveUps *metrics.FixedCounter
+}
+
+// NewIntakeCounts registers bus.DurableAcksMetric and IntakeGiveUpsMetric on r, every value of
+// each served at 0 from the start, and answers the counts the intakes count in: the delivery
+// intakes (StartIntakes) and the Legion state intake (NewHeldDurable).
+func NewIntakeCounts(r *metrics.Registry) *IntakeCounts {
+	return &IntakeCounts{
+		acks: bus.NewDurableAcks(r),
+		giveUps: r.NewFixedCounter(IntakeGiveUpsMetric,
+			"Envelopes an intake of Dispatch acknowledged because the write it owed could not be made in the deliveries the intake allows (headWriteMaxDeliveries), by the durable's value; each is counted acked too",
+			metrics.Label{Name: "durable", Values: servicedurables.Values()}),
+	}
+}
+
+// acked counts an acknowledgement sent for a message of the durable named durable.
+func (c *IntakeCounts) acked(durable string) {
+	if c == nil {
+		return
+	}
+	c.acks.Ack(durable)
+}
+
+// gaveUp counts a give-up sent for a message of the durable named durable.
+func (c *IntakeCounts) gaveUp(durable string) {
+	if c == nil {
+		return
+	}
+	c.giveUps.Inc(servicedurables.Label(durable))
 }
 
 // intakeMessage is one message on its way to its key's handler, with its envelope when keying
@@ -119,7 +168,7 @@ func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, er
 	handling, abandon := context.WithCancel(context.Background())
 	delivery := &intakeDelivery{
 		nats: d.nats, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,
-		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning,
+		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning, durable: d.name,
 	}
 	delivery.keys = newKeyedRunner(func(message intakeMessage) {
 		if message.work != nil {
@@ -716,15 +765,39 @@ func (d *intakeDelivery) natsConnected() bool {
 // waits for the handler that makes it, whether that acknowledgement began before the stop or after.
 // An acknowledgement NATS has not taken by then goes on without the caller, which is sound whenever
 // it lands, since the message's handling is done; if it then fails, the message stays outstanding
-// for the ack wait. One NATS refused in time is handed back, under handBack's rule.
+// for the ack wait. One NATS refused in time is handed back, under handBack's rule. An
+// acknowledgement the client sent is counted where it is sent (ack).
 func (d *intakeDelivery) acknowledge(msg *natsgo.Msg) {
+	d.acknowledgeAs(msg, false)
+}
+
+// giveUp is acknowledge for an envelope the intake gives up, its write not made in the deliveries
+// it allows (Intake.deliver): the acknowledgement the client sent is counted a give-up too.
+func (d *intakeDelivery) giveUp(msg *natsgo.Msg) {
+	d.acknowledgeAs(msg, true)
+}
+
+func (d *intakeDelivery) acknowledgeAs(msg *natsgo.Msg, givenUp bool) {
 	failed, answered := callNATS(d.tuning, "acknowledge message", func() (bool, error) {
-		err := msg.Ack()
+		err := d.ack(msg)
+		if err == nil && givenUp {
+			d.tuning.counts.gaveUp(d.durable)
+		}
 		return err != nil, err
 	}, "subject", msg.Subject)
 	if answered && failed {
 		d.handBack(msg)
 	}
+}
+
+// ack sends msg's acknowledgement and counts it, once the client sent it, under this delivery's
+// durable (IntakeCounts): the one place an intake acknowledges a message of its durable.
+func (d *intakeDelivery) ack(msg *natsgo.Msg) error {
+	err := msg.Ack()
+	if err == nil {
+		d.tuning.counts.acked(d.durable)
+	}
+	return err
 }
 
 // receive is the subscription's callback, and only routes: a message once stopping is set, or once

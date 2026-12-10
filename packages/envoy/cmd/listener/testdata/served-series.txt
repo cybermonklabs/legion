@@ -24,6 +24,7 @@
 # TYPE envoy_role_kept_undecodable_total counter
 # TYPE envoy_role_lane_slow_consumers gauge
 # TYPE envoy_sends_unresponsive_total counter
+# TYPE envoy_service_durable_acknowledgements_total counter
 # TYPE envoy_session_consumer_missing_total counter
 # TYPE envoy_session_consumer_restarts_total counter
 # TYPE envoy_session_delivery_awaiting_receipt gauge

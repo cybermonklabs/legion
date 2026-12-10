@@ -63,6 +63,29 @@ func listenerConsumerAckWait() time.Duration {
 	return wait
 }
 
+// consumerMaxDeliverBuild is a test build's delivery limit of the listener's durable, as
+// strconv.Atoi reads it, which l-v-acks (cmd/dispatch's TestEachAcknowledgementIsCountedWhereItIsSent)
+// sets with -ldflags "-X main.consumerMaxDeliverBuild=3", so a message whose every delivery the
+// listener answers with a NAK reaches the last delivery the limit allows within seconds. It is
+// empty in every other build, whose durables take consumerMaxDeliver.
+var consumerMaxDeliverBuild string
+
+// listenerConsumerMaxDeliver is the MaxDeliver of the listener's durable: consumerMaxDeliverBuild
+// when a build set it, and consumerMaxDeliver otherwise. The create and drift-correction paths
+// stamp it (applyListenerConsumerPolicy), and a delivery's answer reads it to tell the last
+// delivery the limit allows (deliveryMessage.lastDelivery). A build that set it to anything but a
+// positive count is a broken build, and stops.
+func listenerConsumerMaxDeliver() int {
+	if consumerMaxDeliverBuild == "" {
+		return consumerMaxDeliver
+	}
+	limit, err := strconv.Atoi(consumerMaxDeliverBuild)
+	if err != nil || limit <= 0 {
+		panic("main.consumerMaxDeliverBuild is " + strconv.Quote(consumerMaxDeliverBuild) + ", which is no positive count")
+	}
+	return limit
+}
+
 // applyListenerConsumerPolicy stamps the canonical consumer policy onto
 // config. Shared by the create and drift-correction paths so the policy has
 // exactly one definition: the drift correction applies it to a copy of the
@@ -80,7 +103,7 @@ func applyListenerConsumerPolicy(config *nats.ConsumerConfig, subjects []string)
 	config.AckPolicy = nats.AckExplicitPolicy
 	config.AckWait = listenerConsumerAckWait()
 	config.MaxAckPending = consumerMaxAckPending
-	config.MaxDeliver = consumerMaxDeliver
+	config.MaxDeliver = listenerConsumerMaxDeliver()
 	config.InactiveThreshold = consumerInactiveThreshold
 }
 

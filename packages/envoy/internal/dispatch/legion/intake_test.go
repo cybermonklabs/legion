@@ -72,6 +72,10 @@ type intakeRig struct {
 	// production's intakeStopBudget, and a budget below 0 gives the handlers up the moment the
 	// stop begins.
 	stopBudget time.Duration
+	// counts is where each intake the rig starts from here on counts its acknowledgements
+	// (NewIntake's counts): nil, counting nothing, unless a test that reads them sets it before it
+	// starts one.
+	counts *delivery.IntakeCounts
 	// barred, when set, runs once quiet's barrier on settingsKey has queued a barrier on each
 	// configured project's runner, before quiet waits for them (drainedAll). The rig's own test
 	// (TestQuietWaitsForTheStartingPointQueuedBehindAHeldRead) lets work it holds on a runner go
@@ -505,7 +509,7 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
 	r.t.Cleanup(client.Close)
-	intake := NewIntake(client, r.database.Pool, r.leases, r.wake)
+	intake := NewIntake(client, r.database.Pool, r.leases, r.wake, r.counts)
 	intake.clock = source
 	// No hand-back of the test's own (intakeRun.handBackAfter) until set gives one.
 	intake.handBackAfter = nil

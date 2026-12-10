@@ -126,6 +126,11 @@ type listenerDeliveryHandlerConfig struct {
 	messagesReceived  *metrics.Counter
 	messagesDelivered *metrics.Counter
 	messagesNAKed     *metrics.Counter
+	// durableAcks counts each answer the machine durable's handler sends that settles a message
+	// there (envoy_service_durable_acknowledgements_total under listener): every acknowledgement,
+	// and a NAK of the last delivery the durable's limit allows (deliveryMessage.finalize,
+	// finalizeAfter). Nil counts nothing, as in a test config that registers none.
+	durableAcks *bus.DurableAcks
 	// fanoutUnresponsiveSkips counts the topic fan-outs this listener skipped because the session
 	// that registered the interest is past the live window (fanoutDelivery): the message is stored
 	// for that session all the same. It is not a failed delivery: the count says how much of a
@@ -392,6 +397,17 @@ const (
 // message on an agent subject never asks for it; it waits agentWait at most.
 const durableRetryDelay = 30 * time.Second
 
+// durableRetryDelayBuild is a test build's durableRetryDelay, as time.ParseDuration reads it, which
+// l-v-acks (cmd/dispatch's TestEachAcknowledgementIsCountedWhereItIsSent) sets with -ldflags
+// "-X main.durableRetryDelayBuild=1s" beside consumerMaxDeliverBuild, so the deliveries of a message
+// every one of which the listener answers with a NAK take seconds rather than minutes. It is empty
+// in every other build, and a build that set it to no positive duration stops at the start.
+var durableRetryDelayBuild string
+
+// listenerDurableRetryDelay is the delay finalize's retry asks for in this binary:
+// durableRetryDelayBuild in a test build that set it, and durableRetryDelay in every deployed build.
+var listenerDurableRetryDelay = listenerBuildDuration("durableRetryDelayBuild", durableRetryDelayBuild, durableRetryDelay)
+
 type deliveryMessage struct {
 	data []byte
 	mode deliveryMode
@@ -406,6 +422,21 @@ type deliveryMessage struct {
 	// a wait, so an agent message reports its wake at once (noRecordAgentDelivery), and it is in
 	// no consumer's window as far as this listener can tell (storedSeq 0).
 	metadata *nats.MsgMetadata
+	// acks counts each answer finalize and finalizeAfter send a durable message that settles it
+	// there, under durable, the machine durable's name (jetStreamDeliveryHandler): nil for a core
+	// message, which nothing acknowledges, and for a config that counts nothing.
+	acks    *bus.DurableAcks
+	durable string
+}
+
+// lastDelivery reports whether this is the last delivery of a durable message that the delivery
+// limit of the listener's durable allows (listenerConsumerMaxDeliver), by the message's delivery
+// count: a NAK of it asks for a delivery the server makes no more. A message whose metadata will
+// not parse has no count, and is never the last. Every reader of the limit asks it: the count of
+// an ended message (finalizeAfter), a followed-topic wake's retry (reportFollowedWakes) and the
+// agent wait's last delivery (reportNoRecordWake, unreadAgentDelivery).
+func (message deliveryMessage) lastDelivery() bool {
+	return message.metadata != nil && message.metadata.NumDelivered >= uint64(listenerConsumerMaxDeliver())
 }
 
 // storedSeq is the stream sequence of a durable message, which decides whether a session's
@@ -423,25 +454,33 @@ func (message deliveryMessage) storedSeq() uint64 {
 // durable JetStream message receives an acknowledgement or retry request. A role-lane message is
 // core NATS, sent once to whoever was subscribed, so nothing acknowledges or retries it.
 // A retry takes the standard delay; a path that needs its own asks for it through finalizeAfter.
+// An acknowledgement the client sent is counted acked (bus.DurableAcks.Ack), and a retry is
+// counted as finalizeAfter counts one.
 func (message deliveryMessage) finalize(retry bool) {
 	if message.mode != durableDelivery {
 		return
 	}
 	if retry {
-		_ = message.msg.NakWithDelay(durableRetryDelay)
+		message.finalizeAfter(listenerDurableRetryDelay)
 		return
 	}
-	_ = message.msg.Ack()
+	if message.msg.Ack() == nil {
+		message.acks.Ack(message.durable)
+	}
 }
 
 // finalizeAfter asks the stream to redeliver this message after delay, for a path whose own
 // bound sets the pace of its retries rather than finalize's standard one. Like finalize, it
-// does nothing to a core message: nothing redelivers one, so there is no request to make.
+// does nothing to a core message: nothing redelivers one, so there is no request to make. A NAK
+// the client sent for the last delivery the durable's limit allows (lastDelivery) ends the
+// message there, and is counted terminal (bus.DurableAcks.Ended); any earlier one counts nothing.
 func (message deliveryMessage) finalizeAfter(delay time.Duration) {
 	if message.mode != durableDelivery {
 		return
 	}
-	_ = message.msg.NakWithDelay(delay)
+	if message.msg.NakWithDelay(delay) == nil && message.lastDelivery() {
+		message.acks.Ended(message.durable)
+	}
 }
 
 // jetStreamDeliveryHandler is the durable's handler. It reads the message's JetStream metadata
@@ -457,16 +496,20 @@ func (message deliveryMessage) finalizeAfter(delay time.Duration) {
 // not leave its slot taken until it expires. The release is keyed on the message, so a delivery
 // this listener never held back - a first one, or a redelivery an expired AckWait produced -
 // gives nothing back.
+//
+// Every answer the handler sends the durable goes through finalize or finalizeAfter, which count
+// it under the durable's name (bus.ListenerDurable of the config's machine).
 func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
+	durable := bus.ListenerDurable(cfg.machineID)
 	return func(msg *nats.Msg) {
+		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg, acks: cfg.durableAcks, durable: durable}
 		// A hand-off (notifications.legion.<project>.agents.<session>) is the Legion daemon's to
 		// read, and holds no envelope, so every listener's durable acknowledges it unread.
 		if isLegionHandoffSubject(msg.Subject) {
-			_ = msg.Ack()
+			message.finalize(false)
 			return
 		}
-		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg}
 		if metadata, err := msg.Metadata(); err == nil {
 			message.metadata = metadata
 			cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
@@ -476,7 +519,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 			for range skipped {
 				cfg.messagesDelivered.Inc([2]string{"delivery_status", "skipped"})
 			}
-			_ = msg.Ack()
+			message.finalize(false)
 			return
 		}
 		handler(message)
