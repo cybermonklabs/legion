@@ -158,7 +158,7 @@ func TestARewriteThatShrinksGrowsOrDeletesARecordLeavesNoStaleChunk(t *testing.T
 		t.Fatal("the record past the max payload was stored with no chunk")
 	}
 
-	if err := reg.removeInterestTopics(t.Context(), "ses_shrink", base[10:]); err != nil {
+	if err := reg.removeInterestTopics(t.Context(), "ses_shrink", base[10:], nil); err != nil {
 		t.Fatalf("remove all but 10 topics: %v", err)
 	}
 	if chunks := kvchunktest.LiveChunkKeys(t, kv); len(chunks) != 0 {
@@ -187,7 +187,7 @@ func TestARewriteThatShrinksGrowsOrDeletesARecordLeavesNoStaleChunk(t *testing.T
 		t.Fatalf("the bucket holds chunks of %d records %v, want the one stored", len(generations), generations)
 	}
 
-	if err := reg.removeInterestTopics(t.Context(), "ses_shrink", nil); err != nil {
+	if err := reg.removeInterestTopics(t.Context(), "ses_shrink", nil, nil); err != nil {
 		t.Fatalf("deregister: %v", err)
 	}
 	for key, op := range kvchunktest.LiveKeys(t, kv) {
@@ -264,7 +264,7 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 			t.Fatalf("grow the record: %v", err)
 		}
 		time.Sleep(20 * time.Millisecond)
-		if err := writer.removeInterestTopics(t.Context(), "ses_rewritten", extra); err != nil {
+		if err := writer.removeInterestTopics(t.Context(), "ses_rewritten", extra, nil); err != nil {
 			t.Fatalf("shrink the record: %v", err)
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -590,7 +590,7 @@ func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 	if _, err := reg.Upsert(Interest{SessionID: "ses_unsubscribed", MachineID: "m1"}, topics); err != nil {
 		t.Fatalf("store the record: %v", err)
 	}
-	if err := reg.removeInterestTopics(t.Context(), "ses_unsubscribed", topics); err != nil {
+	if err := reg.removeInterestTopics(t.Context(), "ses_unsubscribed", topics, nil); err != nil {
 		t.Fatalf("remove every topic the record holds: %v", err)
 	}
 	requireNoKey("an unsubscribe of every topic")
@@ -778,7 +778,7 @@ func TestTheChunkCopysFenceStaysBoundedAcrossRewrites(t *testing.T) {
 		if _, err := reg.Upsert(Interest{SessionID: "ses_rewritten_often", MachineID: "m1"}, kvchunktest.Topics(label, 400)); err != nil {
 			t.Fatalf("rewrite %d: %v", rewrite, err)
 		}
-		if err := reg.removeInterestTopics(t.Context(), "ses_rewritten_often", kvchunktest.Topics(label, 400)[200:]); err != nil {
+		if err := reg.removeInterestTopics(t.Context(), "ses_rewritten_often", kvchunktest.Topics(label, 400)[200:], nil); err != nil {
 			t.Fatalf("rewrite %d, its shrink: %v", rewrite, err)
 		}
 	}

@@ -3177,7 +3177,7 @@ func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 		KeyValue: kv,
 		err:      errors.New("injected history failure"),
 	})
-	if err := reg.removeInterestTopics(context.Background(), sessionID, nil); err != nil {
+	if err := reg.removeInterestTopics(context.Background(), sessionID, nil, nil); err != nil {
 		t.Fatalf("remove all: %v", err)
 	}
 

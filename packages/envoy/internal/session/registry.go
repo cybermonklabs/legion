@@ -984,8 +984,9 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // refused with ErrEntryUnbound and nothing is written: every reader would read it as no record,
 // while this registry's own copy held it until its watcher delivered it (write).
 //
-// It answers the revision the entry landed at. sent is the series the caller counts each write
-// attempt this sends on, nil for none; this build counts none of them on it.
+// It answers the revision the entry landed at. sent is the series the caller counts this write's
+// attempts on, nil for none: each compare-and-swap it sends, a refused one and a retry after it
+// included, counted as it is sent (write, writeEntryAt).
 func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent) (uint64, error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		return stampClaim(sessionID, cur, found, entry, now)
@@ -1172,40 +1173,67 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 // of the machine, and a relay marking the session's entry beside them, each land in turn well
 // inside that bound.
 //
-// sent is the series the caller counts this attempt on, nil for none; this build counts no
-// attempt on it.
+// sent is the series the caller counts this attempt on, nil for none (updateEntry).
 func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, revision uint64, sent bus.Sent) (written uint64, lost bool, err error) {
 	buf, err := encodeSessionEntry(entry)
 	if err != nil {
 		return 0, false, err
 	}
-	written, _, err = bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.Update(sessionID, buf, revision) })
+	written, _, err = r.updateEntry(ctx, kv, epoch, sessionID, entry, buf, revision, sent)
 	if err != nil {
 		if bus.IsCASConflict(err) {
 			return 0, true, nil
 		}
 		return 0, false, err
 	}
-	r.mu.Lock()
-	r.cache.Put(r.watcher, epoch, sessionID, &cachedSession{entry: entry, expiresAt: r.expiryFor(time.Time{}, entry.UpdatedAt)}, written)
-	r.unlockAndNotify()
 	return written, false, nil
 }
 
-// errWriteNotMade is the answer of PutAt and RewriteUnchanged, which this build declares and does
-// not make: each sends nothing to the bucket.
-var errWriteNotMade = errors.New("session: this write is not made by this build, and nothing was sent")
+// updateEntry sends value, the bytes of entry as the bucket is to hold them, as sessionID's entry
+// by one compare-and-swap at revision through kv, waiting no longer than ctx (bus.BoundedOn), and
+// puts entry in the copy through epoch once it lands (kvwatch.Copy.Put). The attempt is counted on
+// sent as it is sent, before its answer and whether or not one comes, unless kv refuses the key
+// before sending anything (bus.KeyValue.RefusesWrite), as kvchunk counts a record's writes; a nil
+// sent counts nothing. answered is bus.BoundedOn's: false for a send ctx or the loss of its
+// connection ended before its answer came, which may still land.
+func (r *SessionRegistry) updateEntry(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, value []byte, revision uint64, sent bus.Sent) (written uint64, answered bool, err error) {
+	written, answered, err = bus.BoundedOn(ctx, kv, func() (uint64, error) {
+		if sent != nil && kv.RefusesWrite(sessionID) == nil {
+			sent.Inc()
+		}
+		return kv.Update(sessionID, value, revision)
+	})
+	if err != nil {
+		return 0, answered, err
+	}
+	r.mu.Lock()
+	r.cache.Put(r.watcher, epoch, sessionID, &cachedSession{entry: entry, expiresAt: r.expiryFor(time.Time{}, entry.UpdatedAt)}, written)
+	r.unlockAndNotify()
+	return written, true, nil
+}
 
 // PutAt is the one write of a registration that changed nothing since the full registration its
 // caller keeps: entry, as the caller built it with the gap mark and the unknown keys of the entry
-// it wrote carried, written as sessionID's registration by one compare-and-swap at revision, the
-// revision that write landed at, with no read of the cache or of the bucket and no merge. written
-// is the revision it lands at, and lost reports a write another writer landed first, which leaves
-// the entry as that writer wrote it and is no error; any other failure is the error.
-//
-// This build sends nothing: it answers errWriteNotMade.
+// it wrote carried, stamped with this moment and naming sessionID, written as sessionID's
+// registration by one compare-and-swap at revision, the revision that write landed at, with no
+// read of the cache or of the bucket, no merge and no second attempt (writeEntryAt). An entry
+// naming no machine is refused with ErrEntryUnbound and nothing is written, as PutWithin refuses
+// it. written is the revision it lands at, and lost reports a write another writer landed first,
+// which leaves the entry as that writer wrote it and is no error: the caller registers the session
+// in full. Any other failure is the error, a write whose answer did not come among them, which may
+// still land: it is fenced on revision, so it replaces only the entry the caller kept.
 func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry SessionEntry, revision uint64) (written uint64, lost bool, err error) {
-	return 0, false, errWriteNotMade
+	entry.SessionID = sessionID
+	if entry.MachineID == "" {
+		return 0, false, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
+	}
+	entry.UpdatedAt = r.now().UnixMilli()
+	kv, epoch := r.watcher.Handle()
+	written, lost, err = r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision, nil)
+	if err != nil {
+		return 0, false, fmt.Errorf("write session %s to the bucket at revision %d: %w", sessionID, revision, err)
+	}
+	return written, lost, nil
 }
 
 // RewriteOutcome is how one attempt of RewriteUnchanged ended.
@@ -1217,8 +1245,9 @@ const (
 	// RewriteRefused is a compare-and-swap the bucket refused: another write of the entry landed
 	// between the attempt's read and its write, and nothing was stored.
 	RewriteRefused
-	// RewriteAnswerLost is a compare-and-swap sent whose answer did not come back: it may have
-	// landed, and bytes that do not change cannot show whether it did.
+	// RewriteAnswerLost is a compare-and-swap sent whose answer did not come back, or came back
+	// as a failure other than a refusal: it may have landed, and bytes that do not change cannot
+	// show whether it did.
 	RewriteAnswerLost
 	// RewriteEntryGone is a leader read that found no writer's entry of the session - no
 	// message, a delete or purge marker, a put the server wrote, or a value that does not bind
@@ -1229,18 +1258,44 @@ const (
 )
 
 // RewriteUnchanged makes one attempt to write sessionID's entry back as the bucket holds it, so its
-// revision moves and nothing else does: a read of the entry from the bucket's stream leader
-// (readEntryFromLeader) and, for a writer's entry, one compare-and-swap of the bytes it read at the
-// revision it read them at. The listener that answers the session's heartbeats then loses its own
-// compare-and-swap at the revision it keeps and registers the session in full. Each caller drives
-// its own loop over the outcomes (RewriteOutcome). written is the revision a landed write landed
-// at, and err is the failure of a read that failed or of a write whose answer was lost, nil for
-// every other outcome. sent is the series the caller counts each compare-and-swap this sends on,
-// nil for none.
+// revision moves and nothing else does: a read of the entry from the bucket's stream leader, as
+// readEntryFromLeader reads it (readLatest, which answers a put the server wrote as no entry, and
+// DecodeEntry, which binds the value to the session), and, for a writer's entry of the session, one
+// compare-and-swap of the very bytes it read at the revision it read them at (updateEntry), so
+// UpdatedAt, the gap mark, every key this build does not know and the encoding itself are written
+// back as read. The listener that answers the session's heartbeats then loses its own
+// compare-and-swap at the revision it keeps and registers the session in full. A key with no
+// message, a delete or purge marker, a put the server wrote and a value that does not bind to the
+// session are RewriteEntryGone, and nothing is sent.
 //
-// This build sends nothing: it answers errWriteNotMade with no outcome.
+// It makes one attempt and no more: each caller drives its own loop over the outcomes
+// (RewriteOutcome), and nothing here renews the session. written is the revision a landed write
+// landed at, and err is the failure of a read that failed or of a write whose answer was lost, nil
+// for every other outcome. sent is the series the caller counts the compare-and-swap on, nil for
+// none: it is counted as it is sent, before its answer, whether the bucket takes it, refuses it or
+// its answer is lost.
 func (r *SessionRegistry) RewriteUnchanged(ctx context.Context, sessionID string, sent bus.Sent) (written uint64, outcome RewriteOutcome, err error) {
-	return 0, 0, errWriteNotMade
+	kv, epoch := r.watcher.Handle()
+	read, err := readLatest(ctx, kv, sessionID, true)
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
+		return 0, RewriteEntryGone, nil
+	case err != nil:
+		return 0, RewriteReadFailed, fmt.Errorf("read session %s from the bucket's stream leader to write it back unchanged: %w", sessionID, err)
+	}
+	value := read.Entry.Value()
+	entry, decodeErr := DecodeEntry(sessionID, value)
+	if decodeErr != nil {
+		return 0, RewriteEntryGone, nil
+	}
+	written, answered, err := r.updateEntry(ctx, kv, epoch, sessionID, entry, value, read.Revision, sent)
+	switch {
+	case err == nil:
+		return written, RewriteLanded, nil
+	case answered && bus.IsCASConflict(err):
+		return 0, RewriteRefused, nil
+	}
+	return 0, RewriteAnswerLost, fmt.Errorf("write session %s back unchanged at revision %d: %w", sessionID, read.Revision, err)
 }
 
 // rewriteStoredEntry is the change of sessionID's entry as the bucket holds it that

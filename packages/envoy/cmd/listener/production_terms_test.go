@@ -55,6 +55,7 @@ const (
 	termRecordWrites            = "record writes (envoy_listener_record_writes_total)"
 	termRoleClaim               = "role claim, with and without a takeover (the entry write alone)"
 	termSessionReap             = "session reap"
+	termReapKnownWrite          = "reap known write (envoy_known_session_reap_writes_total)"
 	termConsumerRepairRewrite   = "consumer repair rewrite (envoy_session_consumer_repair_rewrites_total)"
 	termInterestStop            = "interest stop"
 	termInterestDelete          = "interest delete"
@@ -124,6 +125,7 @@ var bucketWriterTerms = []bucketWriterTerm{
 	{member: "session.KnownSessions.RecordWithin", caller: writerOnlyMembersCall, term: termRecordWrites},
 	{member: "main.recordFollowedTopics", caller: "main.narrowFormerHolder", term: termRecordWrites, series: `RecordWrites{term="role_claim"}`},
 	{member: "session.SessionRegistry.deleteGone", caller: "session.SessionRegistry.ReapSessions", term: termSessionReap},
+	{member: "session.KnownSessions.recordLastHeartbeat", caller: "session.SessionRegistry.ReapSessions", term: termReapKnownWrite, series: "KnownSessionReapWrites"},
 	{member: "session.SessionRegistry.RewriteUnchanged", term: termConsumerRepairRewrite, series: "SessionConsumerRepairRewrites"},
 	{member: "store.Registry.stopInterest", caller: "store.Registry.Reap", term: termInterestStop},
 	{member: "store.Registry.reapInterest", caller: "store.Registry.Reap", term: termInterestDelete},

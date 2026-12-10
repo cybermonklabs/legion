@@ -45,8 +45,9 @@ type RoleRenewal struct {
 	// compare-and-swap, and one whose read or write failed, which the error RenewRoleClaims
 	// returns beside it names.
 	Renewed []string
-	// Dropped is each renewal of Set a claim landed under, which renewRoleClaim drops rather
-	// than retries. renewRoleClaim logs each such drop itself at INFO and records none here.
+	// Dropped is each renewal of Set a claim landed under between the renewal's read and its
+	// write, which renewRoleClaim drops rather than retries, in Set's order. renewRoleClaim also
+	// logs each such drop at INFO, which the registration route will write in its place.
 	Dropped []DroppedRenewal
 }
 
@@ -132,13 +133,16 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 			continue
 		}
 		renewal.Set = append(renewal.Set, role)
-		renewed, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID)
+		renewed, dropped, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID)
 		if err != nil {
 			failures = append(failures, err)
 			continue
 		}
 		if renewed {
 			renewal.Renewed = append(renewal.Renewed, role)
+		}
+		if dropped != nil {
+			renewal.Dropped = append(renewal.Dropped, *dropped)
 		}
 	}
 	return renewal, errors.Join(failures...)
@@ -173,9 +177,9 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 // another session and a role no record claims are none of its business, and neither is an error.
 // Each bucket call waits no longer than ctx (bus.BoundedOn; bus.Bounded for the fallback scan).
 //
-// Its answer is the roles it freed (RefusedRoleRelease.Released); the scan of the role bucket is
-// logged at INFO by releaseRefusedRoleClaimsByScan and recorded in no field of it
-// (RefusedRoleRelease.ScanCause).
+// Its answer is the roles it freed (RefusedRoleRelease.Released) and, where the role claim copy
+// could not be served, the refusal that sent the release to a scan of the role bucket
+// (RefusedRoleRelease.ScanCause), which releaseRefusedRoleClaimsByScan also logs at INFO.
 func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID string, holds func(role string) bool) (RefusedRoleRelease, error) {
 	if holds == nil {
 		return RefusedRoleRelease{}, nil
@@ -210,13 +214,13 @@ func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID strin
 		slices.Sort(released)
 		released = slices.Compact(released)
 	}
-	return RefusedRoleRelease{Released: released}, errors.Join(failures...)
+	return RefusedRoleRelease{Released: released, ScanCause: viewErr}, errors.Join(failures...)
 }
 
 // RefusedRoleRelease is what ReleaseRefusedRoleClaims did. Released is the roles it freed,
-// sorted. ScanCause is the role claim copy's refusal that sends the release to a scan of the role
-// bucket (releaseRefusedRoleClaimsByScan), nil where it made none; the scan logs it at INFO and
-// sets no field here.
+// sorted. ScanCause is the role claim copy's refusal that sent the release to a scan of the role
+// bucket (releaseRefusedRoleClaimsByScan), nil where it made none; the scan also logs it at INFO,
+// which the registration route will write in its place.
 type RefusedRoleRelease struct {
 	Released  []string
 	ScanCause error
@@ -384,7 +388,8 @@ func roleOfTopic(topic string) (string, bool) {
 // does not hold. The next registration renews the claim that stands, if it is still this
 // session's. That is what this write says by allowing one attempt of writeRoleClaim, the loop
 // the release's delete and the hand-back's mark send their writes through, where each of those
-// reads a lost race as a record to weigh again.
+// reads a lost race as a record to weigh again. The drop is answered too, with the role and the
+// revision of the claim it read (DroppedRenewal); every other renewal answers nil there.
 //
 // A read of the claim that did not answer or failed - ErrMalformedRoleClaim and a key the bus
 // refuses included - and a write that did not answer or failed are this renewal's failures: each
@@ -393,13 +398,13 @@ func roleOfTopic(topic string) (string, bool) {
 // of another session or process, a handed-back claim and a role with no claim record are none:
 // the record said what stands, and nothing of sessionID's went unrenewed. A write that landed
 // clears the record of role for sessionID (renewalFailures.clear).
-func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientInstanceID string) (bool, error) {
+func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientInstanceID string) (bool, *DroppedRenewal, error) {
 	key := renewalFailureKey{role: role, sessionID: sessionID}
 	claim, err := r.RoleClaim(ctx, role)
 	if err != nil {
 		err = fmt.Errorf("renew role %s's claim held by %s: %w", role, sessionID, err)
 		r.renewalFailures.record(r.now(), key, err)
-		return false, err
+		return false, nil, err
 	}
 	outcome, _, err := r.writeRoleClaim(ctx, claim, roleClaimWrite{
 		role:     role,
@@ -430,10 +435,10 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 	case err != nil:
 		err = fmt.Errorf("renew role %s's claim held by %s: %w", role, sessionID, err)
 		r.renewalFailures.record(r.now(), key, err)
-		return false, err
+		return false, nil, err
 	case outcome == roleClaimWriteLanded:
 		r.renewalFailures.clear(key)
-		return true, nil
+		return true, nil, nil
 	case outcome == roleClaimWriteRaced, outcome == roleClaimWriteMissing:
 		r.logger().Info("registry dropped a role claim renewal a claim landed under",
 			slog.String("role", role),
@@ -441,8 +446,9 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			slog.String("client_instance_id", clientInstanceID),
 			slog.Uint64("read_revision", claim.Revision),
 		)
+		return false, &DroppedRenewal{Role: role, ReadRevision: claim.Revision}, nil
 	}
-	return false, nil
+	return false, nil, nil
 }
 
 // ClaimRenewedWithin reports whether claim's holder answered for it less than liveWindow ago

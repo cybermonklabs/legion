@@ -50,8 +50,10 @@ type SessionReaper struct {
 	// took over its own subscription before it stalled and one it never saw are the same message
 	// here.
 	StoredAfterLastSeen *metrics.Counter
-	// Known is the store for a gone entry's last heartbeat, and KnownWrites is the series for
-	// its bucket writes. Both are optional; this build makes and counts no such write yet.
+	// Known is the known-session store a gone entry's last heartbeat is written to before the
+	// entry is deleted (KnownSessions.recordLastHeartbeat), and KnownWrites the series each bucket
+	// write of that record write is counted on as it is sent. A nil Known writes no heartbeat, and a
+	// nil KnownWrites counts nothing.
 	Known       *KnownSessions
 	KnownWrites bus.Sent
 	// DeleteConsumer deletes the session consumer of a record this pass deleted, so a session's
@@ -124,6 +126,14 @@ func (r *SessionRegistry) StartSessionReaper(ctx context.Context, interval time.
 // its own age. Only a delete that succeeded is logged and counted, so the line and the counter
 // name sessions whose records this listener really took away.
 //
+// Before each delete it writes the judged record's heartbeat, its UpdatedAt, into the session's
+// known-session record where that record holds an older last_seen (SessionReaper.Known,
+// KnownSessions.recordLastHeartbeat), so a send to the session and its stopped answer, which read
+// that record once the entry is gone, answer the session's last heartbeat. A write that did not
+// land keeps the entry, logged, for the next pass to write and delete again; a delete that loses
+// after the write landed keeps the entry of the session that came back, and the record keeps
+// the heartbeat written, which is no later than that registration's.
+//
 // The consumer of each record the pass deleted is deleted with it (SessionReaper.DeleteConsumer),
 // so a session's consumer lives as long as its session: a record kept, whether because the delete
 // was refused or because the session is live or unresponsive, keeps its consumer and the position
@@ -163,7 +173,9 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 	deadline := time.Now().Add(reapStoredReadBudget)
 	reaped := 0
 	for _, candidate := range candidates {
-		deleted, err := r.deleteGone(ctx, candidate)
+		deleted, err := r.deleteGone(ctx, candidate, func(judged goneCandidate) error {
+			return reaper.Known.recordLastHeartbeat(ctx, judged.sessionID, judged.lastSeen, reaper.KnownWrites)
+		})
 		if err != nil {
 			r.logger().Warn("session reaper kept a record it could not delete",
 				slog.String("session_id", candidate.sessionID),
@@ -225,20 +237,31 @@ func (r *SessionRegistry) goneCandidates(now time.Time) []goneCandidate {
 // longer holds is no delete at all. Both answer false and no error, so a pass counts and logs
 // only sessions whose records it really took away.
 //
+// beforeDelete, nil for nothing, is called with the record as the delete is fenced on - the
+// candidate's revision and heartbeat, or, for a candidate judged again, the revision and the
+// UpdatedAt of the record that judgement read, never the candidate's older time - immediately
+// before the delete is sent, and an error it answers keeps the record and is the error.
+//
 // The copy is told what the delete did either way, so the row and the key's revision fence follow
 // the bucket without waiting for the watcher's own delivery.
-func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidate) (bool, error) {
+func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidate, beforeDelete func(judged goneCandidate) error) (bool, error) {
 	r.mu.RLock()
 	kv, epoch := r.watcher.Handle()
 	r.mu.RUnlock()
-	revision := candidate.revision
-	if revision == 0 {
-		judged, err := r.judgeGone(ctx, kv, candidate.sessionID)
-		if err != nil || judged == 0 {
+	judged := candidate
+	if judged.revision == 0 {
+		revision, lastSeen, err := r.judgeGone(ctx, kv, candidate.sessionID)
+		if err != nil || revision == 0 {
 			return false, err
 		}
-		revision = judged
+		judged.revision, judged.lastSeen = revision, lastSeen
 	}
+	if beforeDelete != nil {
+		if err := beforeDelete(judged); err != nil {
+			return false, err
+		}
+	}
+	revision := judged.revision
 	_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
 		return struct{}{}, kv.Delete(candidate.sessionID, nats.LastRevision(revision))
 	})
@@ -257,37 +280,37 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 	return true, nil
 }
 
-// judgeGone reads sessionID's record from the bucket and answers the revision to delete it at
-// while that record's own last registration still puts the session past the gone horizon
-// (StateOf), and 0 when it does not. It is how a candidate the pass can name no revision for is
-// judged a second time, immediately before the delete that acts on it: the first judgement was
-// made on the copy's row, and nothing but a reading of the record the bucket holds now may take
-// that record away.
+// judgeGone reads sessionID's record from the bucket and answers the revision to delete it at,
+// with the UpdatedAt it carries, while that record's own last registration still puts the session
+// past the gone horizon (StateOf), and 0 when it does not. It is how a candidate the pass can name
+// no revision for is judged a second time, immediately before the delete that acts on it: the
+// first judgement was made on the copy's row, and nothing but a reading of the record the bucket
+// holds now may take that record away.
 //
 // A key the bucket no longer holds, and a record a registration has renewed since, are both 0:
 // the caller deletes nothing, counts nothing and logs nothing for them. A value this build cannot
 // read, and one that is not the session's registration (DecodeEntry), are dated by nothing the
 // session wrote, and a record no reader can judge is not one this pass deletes: it is the error
 // that reports the record kept.
-func (r *SessionRegistry) judgeGone(ctx context.Context, kv bus.KeyValue, sessionID string) (uint64, error) {
+func (r *SessionRegistry) judgeGone(ctx context.Context, kv bus.KeyValue, sessionID string) (revision uint64, lastSeen int64, err error) {
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
 	if !answered {
-		return 0, fmt.Errorf("read session %s's record before deleting it: %w", sessionID, err)
+		return 0, 0, fmt.Errorf("read session %s's record before deleting it: %w", sessionID, err)
 	}
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return 0, nil
+		return 0, 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	stored, err := DecodeEntry(sessionID, got.Value())
 	if err != nil {
-		return 0, fmt.Errorf("judge session %s's record before deleting it: %w", sessionID, err)
+		return 0, 0, fmt.Errorf("judge session %s's record before deleting it: %w", sessionID, err)
 	}
 	if r.stateOf(stored, r.now()) != Gone {
-		return 0, nil
+		return 0, 0, nil
 	}
-	return got.Revision(), nil
+	return got.Revision(), stored.UpdatedAt, nil
 }
 
 // deleteConsumer deletes sessionID's session consumer, sessionID being a session whose record

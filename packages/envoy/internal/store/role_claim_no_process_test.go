@@ -88,7 +88,7 @@ func claimForRelease(t *testing.T, path claimReleasePath, role, holder, instance
 	}
 	claimRoleAs(t, reg, holder, "example-host", role, instance)
 	if !path.handsBack {
-		if err := reg.removeInterestTopics(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}); err != nil {
+		if err := reg.removeInterestTopics(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, nil); err != nil {
 			t.Fatalf("take %s's lane topic off %s's record: %v", role, holder, err)
 		}
 		assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic)
@@ -207,7 +207,7 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						seeded := storedRoleClaim(t, reg, role)
 						advance(beat)
 						racing := raceFirstMarkWith(reg, func() {
-							if _, err := reg.renewRoleClaim(context.Background(), role, holder, ""); err != nil {
+							if _, _, err := reg.renewRoleClaim(context.Background(), role, holder, ""); err != nil {
 								t.Errorf("the holder's renewal that wins the race: %v", err)
 							}
 						})
@@ -227,7 +227,7 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						seeded := storedRoleClaim(t, reg, role)
 						advance(beat)
 						racing := raceFirstMarkWith(reg, func() {
-							if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
+							if _, _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
 								t.Errorf("the first heartbeat that adopts the claim: %v", err)
 							}
 						})

@@ -68,7 +68,7 @@ func TestAnInterestDeleteRemovesTheRecordACopyBehindAnswers(t *testing.T) {
 				answered != nil && (err != nil || read.Revision() != answered.Revision()):
 				t.Fatalf("a direct get of %s through the copy = %v (%v), want %v: the copy is not as the row needs it", sessionID, read, err, answered)
 			}
-			if err := r.deleteInterest(t.Context(), sessionID); err != nil {
+			if err := r.deleteInterest(t.Context(), sessionID, nil); err != nil {
 				t.Fatalf("delete %s's interest: %v", sessionID, err)
 			}
 			if _, err := bucket.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {

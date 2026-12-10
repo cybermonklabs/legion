@@ -976,12 +976,16 @@ type Sent interface {
 // earlier build stored past the write bound, and a key outside the alphabet is refused by the delete
 // too.
 //
-// sent is the series the caller counts this call's deletes on, nil for none; this build counts
-// none of them on it.
+// sent is the series the caller counts this call's deletes on, nil for none: each delete is counted
+// as it is sent, once the handle's own preflight takes its key (RefusesDelete), whether or not its
+// answer comes and whether or not the bucket takes it. A key the read finds missing or holding a
+// marker sends no delete and counts none; a key the read refuses counts the delete at no revision
+// that removes it; and DeleteAt counts its own (DeleteAt).
 func (kv KeyValue) DeleteAtRead(ctx context.Context, key string, sent Sent) (LeaderEntry, error) {
 	leader, err := kv.ReadFromLeader(ctx, key)
 	switch {
 	case errors.Is(err, ErrRefused):
+		kv.sentDelete(sent, key)
 		return LeaderEntry{}, kv.Delete(key)
 	case err != nil:
 		return LeaderEntry{}, err
@@ -1005,9 +1009,11 @@ func (kv KeyValue) DeleteAtRead(ctx context.Context, key string, sent Sent) (Lea
 // stream's sequence however its value reads, is deleted at the sequence it is stored at and that
 // sequence returned; any other compare-and-swap refusal is returned as its error with revision, a
 // write that landed between the read and the delete being kept. A delete refused for any other
-// reason is that error. sent is the series the caller counts this call's deletes on, nil for none;
-// this build counts none of them on it.
+// reason is that error. sent is the series the caller counts this call's deletes on, nil for none:
+// the fenced delete, and the fallback's delete where it makes one, each counted as it is sent, a
+// refused one included, unless the handle refuses the key before sending anything (RefusesDelete).
 func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64, sent Sent) (uint64, error) {
+	kv.sentDelete(sent, key)
 	err := kv.Delete(key, nats.LastRevision(revision))
 	if err == nil || !IsCASConflict(err) {
 		return revision, err
@@ -1017,9 +1023,19 @@ func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64, se
 	// reports it stored at, fenced there. Any other newest message - a writer's record, a marker,
 	// none - and a leader read that failed, leave the refusal standing for the caller to answer.
 	if leader, readErr := kv.ReadFromLeader(ctx, key); readErr == nil && leader.WrittenByServer() {
+		kv.sentDelete(sent, key)
 		return leader.Revision, kv.Delete(key, nats.LastRevision(leader.Revision))
 	}
 	return revision, err
+}
+
+// sentDelete counts on sent the delete of key that is about to go out through kv, unless kv
+// refuses the key before sending anything (RefusesDelete, the preflight Delete's own check and
+// nats.go's key alphabet make). A nil sent counts nothing and asks no preflight.
+func (kv KeyValue) sentDelete(sent Sent, key string) {
+	if sent != nil && kv.RefusesDelete(key) == nil {
+		sent.Inc()
+	}
 }
 
 func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {

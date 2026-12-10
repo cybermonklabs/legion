@@ -121,7 +121,7 @@ func TestAReleaseUnderARefusingViewFreesEveryClaim(t *testing.T) {
 		}
 		claimRoleAs(t, reg, holder, "m1", recorded, roleClaimInstance)
 		claimRoleAs(t, reg, holder, "m1", unrecorded, roleClaimInstance)
-		if err := reg.removeInterestTopics(ctx, holder, []string{contracts.RoleTopicPrefix + unrecorded}); err != nil {
+		if err := reg.removeInterestTopics(ctx, holder, []string{contracts.RoleTopicPrefix + unrecorded}, nil); err != nil {
 			t.Fatalf("take %s's lane topic off %s's record: %v", unrecorded, holder, err)
 		}
 		assertInterestTopicsForSession(t, reg, holder, ownTopic, contracts.RoleTopicPrefix+recorded)

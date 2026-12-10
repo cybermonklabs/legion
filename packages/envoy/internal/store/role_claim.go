@@ -67,8 +67,10 @@ type RoleClaimRequest struct {
 	// route publishes the takeover record of the holder that read names here, so a claim that
 	// lands always has its record first.
 	BeforeTry func(ctx context.Context, read RoleClaim) error
-	// Sent is the series the caller counts the claim's interest-bucket writes on, its rollback's
-	// included, nil for none; this build counts none of them on it.
+	// Sent is the series the caller counts the claim's interest-bucket writes on, nil for none:
+	// each write of its role topic onto the claimant's record (UpsertWithin), the topic's removal
+	// from the former holder's record, the rollback's removal and its restore (restoreClaimTopic),
+	// each counted as it is sent. The claim record's own writes are the role bucket's, and are not.
 	Sent bus.Sent
 }
 
@@ -365,7 +367,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	}
 	cancelEnsure()
 	if oldSessionID != "" && oldSessionID != req.SessionID {
-		err := r.removeInterestTopics(ctx, oldSessionID, []string{roleTopic})
+		err := r.removeInterestTopics(ctx, oldSessionID, []string{roleTopic}, req.Sent)
 		switch {
 		case err == nil, errors.Is(err, nats.ErrKeyNotFound):
 		case errors.Is(err, bus.ErrRefused):
@@ -462,7 +464,7 @@ func (r *Registry) rollBackUnlessHeld(cleanup context.Context, req RoleClaimRequ
 	if holderErr == nil && current.HolderSessionID == req.SessionID {
 		return current, nil, nil
 	}
-	if err := r.removeInterestTopics(cleanup, req.SessionID, []string{roleTopic}); err != nil {
+	if err := r.removeInterestTopics(cleanup, req.SessionID, []string{roleTopic}, req.Sent); err != nil {
 		return current, holderErr, err
 	}
 	r.restoreClaimTopic(cleanup, req, roleTopic)

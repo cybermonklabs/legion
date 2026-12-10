@@ -100,7 +100,7 @@ func newReapHeartbeatRig(t *testing.T, chunked bool) *reapHeartbeatRig {
 	r.counter = r.met.NewCounter("envoy_known_session_reap_writes_total", "Known-record bucket writes sent by the session reaper.")
 	r.registry = reapingRegistry(t, r.client, &clock{}, WithSessionClock(stamp.Now), WithSessionLogger(slog.New(slog.NewTextHandler(r.logs, nil))), WithSessionBucketWrap(r.deletes.wrap))
 	r.known = openKnownOn(t, r.client.Conn, stamp.Now, WithKnownSessionTimers(clocktest.New(stamp.Now())), WithKnownSessionBucketWrap(r.knownWrites.wrap),
-		WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []string { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
+		WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []ListedSession { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
 	r.knownRows = rawKnown(t, r.client.Conn)
 	var err error
 	r.entries, err = r.client.JS().KeyValue(bus.SessionBucket)

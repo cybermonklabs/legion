@@ -46,8 +46,8 @@ type listenerDeps struct {
 	client   *bus.Client
 	registry *store.Registry
 	sessions *session.SessionRegistry
-	// checkCounters holds this listener's production-check series. No write counts on the new
-	// path series yet.
+	// checkCounters holds this listener's production-check series. No route passes one of the new
+	// path series yet; the session reaper's known write counts on KnownSessionReapWrites (main).
 	checkCounters productionCheckCounters
 	// clock is what the bounds this listener holds in its own process are measured on: the
 	// budget each /v1 route gives its bus work (sendRequestBudget and the read timeouts beside
@@ -248,18 +248,21 @@ func sessionLastHeartbeat(sessions *session.SessionRegistry) func(string) int64 
 	}
 }
 
-// knownTouchSessions supplies this machine's sessions that have not gone.
+// knownTouchSessions supplies this machine's sessions that have not gone, each with the heartbeat
+// its entry carried when listed (SessionEntry.UpdatedAt), which the known store's touch writes as
+// the record's last_seen where it is later than the record's own: the listing is the snapshot, so a
+// session whose entry leaves before its touch is still touched with its own last heartbeat.
 func knownTouchSessions(sessions *session.SessionRegistry, machineID string) session.KnownSessionTouches {
 	return session.KnownSessionTouches{
-		Sessions: func() []string {
+		Sessions: func() []session.ListedSession {
 			entries, _ := sessions.List(session.IncludeUnresponsive())
-			var ids []string
+			var listed []session.ListedSession
 			for _, entry := range entries {
 				if entry.MachineID == machineID {
-					ids = append(ids, entry.SessionID)
+					listed = append(listed, session.ListedSession{SessionID: entry.SessionID, UpdatedAt: entry.UpdatedAt})
 				}
 			}
-			return ids
+			return listed
 		},
 		Ready: sessions.WaitForCompleteRead,
 	}
@@ -1841,8 +1844,10 @@ func main() {
 	// admitted with no principal recorded and a warning, and every claim's handover is refused
 	// (subscribeHandler, handoverRefusal). This line is the one failure that leaves no store at
 	// all, a connection that gives no JetStream context, which answers as an empty store does.
-	// Its sweep touches, once a day, the record of each session of this machine that is not gone
-	// (knownTouchSessions), so such a session stays known while its registration writes nothing.
+	// Its sweep touches the record of each session of this machine that is not gone once the
+	// record's last_seen is a day old (knownTouchSessions), writing as last_seen the later of the
+	// record's own and the session's last heartbeat, so such a session stays known while its
+	// registration writes nothing.
 	known, knownErr := session.OpenKnownSessions(
 		starting,
 		client.Conn,

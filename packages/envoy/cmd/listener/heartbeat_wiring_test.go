@@ -98,6 +98,7 @@ func TestTheListenersKnownStoreTouchesTheSessionsOfItsMachine(t *testing.T) {
 	start := time.Now().Truncate(time.Millisecond)
 	clk := clocktest.New(start)
 	harness := newListenerDeliveryHarnessWith(t, setupPublishTestClient(t), nil, session.WithSessionClock(clk.Now), session.WithSessionMaxAge(3*24*time.Hour), session.WithSessionLiveWindow(5*time.Minute), session.WithSessionGoneHorizon(time.Hour))
+	heartbeats := map[string]int64{}
 	for _, row := range []struct {
 		id, machine string
 		age         time.Duration
@@ -111,13 +112,20 @@ func TestTheListenersKnownStoreTouchesTheSessionsOfItsMachine(t *testing.T) {
 		if err := harness.sessions.Put(row.id, session.SessionEntry{MachineID: row.machine, SelfSubscribed: true}); err != nil {
 			t.Fatal(err)
 		}
+		heartbeats[row.id] = start.Add(-row.age).UnixMilli()
 	}
 	clk.Set(start)
 	touches := knownTouchSessions(harness.sessions, "test-machine")
 	if err := touches.Ready(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	ids := touches.Sessions()
+	var ids []string
+	for _, listed := range touches.Sessions() {
+		ids = append(ids, listed.SessionID)
+		if listed.UpdatedAt != heartbeats[listed.SessionID] {
+			t.Errorf("machine touch lists %s with heartbeat %d; want its entry's %d", listed.SessionID, listed.UpdatedAt, heartbeats[listed.SessionID])
+		}
+	}
 	slices.Sort(ids)
 	if want := []string{"ses_wiring_live", "ses_wiring_unresponsive"}; !slices.Equal(ids, want) {
 		t.Fatalf("machine touch ids = %v; want %v", ids, want)
@@ -154,8 +162,8 @@ func TestTheListenersKnownStoreTouchesTheSessionsOfItsMachine(t *testing.T) {
 			t.Fatalf("Read(%s) = %+v, %t, %v", id, record, found, err)
 		}
 		if slices.Contains(ids, id) {
-			if entry.Revision() <= revision || record.LastSeen != start.UnixMilli() || record.Principal != "bound@example.com" {
-				t.Errorf("%s was not touched with its principal kept: revision %d, record %+v", id, entry.Revision(), record)
+			if entry.Revision() <= revision || record.LastSeen != heartbeats[id] || record.Principal != "bound@example.com" {
+				t.Errorf("%s was not touched with its last heartbeat %d and its principal kept: revision %d, record %+v", id, heartbeats[id], entry.Revision(), record)
 			}
 		} else if entry.Revision() != revision {
 			t.Errorf("the sweep touched %s, outside this machine's not-gone sessions", id)

@@ -64,7 +64,7 @@ func TestADeleteThatReadNothingAndCannotReadHistoryKeepsTheRow(t *testing.T) {
 		historyFailingWatch{KeyValue: base.WatchHandle(), key: "ses_unread"}, base.Streams()), interestCache{reg})
 	reg.watcher.Start()
 	waitFor(t, 30*time.Second, reg.watcher.Ready)
-	if err := reg.deleteInterest(t.Context(), "ses_unread"); err != nil {
+	if err := reg.deleteInterest(t.Context(), "ses_unread", nil); err != nil {
 		t.Fatalf("the delete whose read found nothing: %v", err)
 	}
 	if _, ok := reg.Cached("ses_unread"); !ok {
@@ -118,7 +118,7 @@ func TestADeleteThatFindsAChunkedRecordStoredSinceLogsNoUndecodableRecord(t *tes
 		}
 	}})
 	reg.watcher.Stop()
-	if err := reg.deleteInterest(t.Context(), "ses_stored_again"); err != nil {
+	if err := reg.deleteInterest(t.Context(), "ses_stored_again", nil); err != nil {
 		t.Fatalf("delete the record: %v", err)
 	}
 	if item, ok := reg.Cached("ses_stored_again"); ok {
@@ -232,7 +232,7 @@ func TestADeleteThatReadNothingKeepsTheChunkedRowItsCacheHolds(t *testing.T) {
 	}
 	legacy := reg.watcher.KV().Legacy()
 	useKV(t, reg, missingGetKeyValue{KeyValue: legacy, key: "ses_kept", leader: reg.watcher.KV()})
-	if err := reg.deleteInterest(t.Context(), "ses_kept"); err != nil {
+	if err := reg.deleteInterest(t.Context(), "ses_kept", nil); err != nil {
 		t.Fatalf("the delete whose read found nothing: %v", err)
 	}
 	cached, ok := reg.Cached("ses_kept")
@@ -600,7 +600,7 @@ func TestADeleteThatReadNothingKeepsARowWhoseChunksHaveNotArrived(t *testing.T) 
 	if _, ok := reg.Cached("ses_early"); !ok {
 		t.Fatal("the write-through stored no row, so the case has nothing to keep")
 	}
-	if err := reg.deleteInterest(t.Context(), "ses_early"); err != nil {
+	if err := reg.deleteInterest(t.Context(), "ses_early", nil); err != nil {
 		t.Fatalf("the delete whose read found nothing: %v", err)
 	}
 	cached, ok := reg.Cached("ses_early")

@@ -102,7 +102,7 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 		if holder := holderOf(reg, role); holder != session {
 			t.Fatalf("the view names %q the holder of %s after %s's own claim write, want %s", holder, role, session, session)
 		}
-		if err := reg.removeInterestTopics(context.Background(), session, []string{contracts.RoleTopicPrefix + role}); err != nil {
+		if err := reg.removeInterestTopics(context.Background(), session, []string{contracts.RoleTopicPrefix + role}, nil); err != nil {
 			t.Fatalf("take %s's topic off %s's record: %v", role, session, err)
 		}
 	}
