@@ -326,10 +326,11 @@ func copyBase(base, fallback string) (string, error) {
 
 // privateCopy writes the four files h holds into a new directory under copyBase's answer of base
 // and fallback, and answers that directory, with the bytecode pair h holds, where it holds one,
-// under the copy's own bytecodeDir. The directory is made 0700 (os.MkdirTemp), and so is the
-// bytecodeDir, and each file is created anew (programfile.Write): the launcher, which the guard
-// runs, 0500, and every other file, which it only reads, 0400. A failure removes what it made as
-// sharedRun.remove removes the copy, following no link and waiting on no fifo (rolefile.RemoveTree).
+// under the copy's own bytecodeDir. The directory and bytecodeDir are each set to exactly 0700
+// after creation (os.Chmod). Each file is created anew (programfile.Write): the launcher, which
+// the guard runs, 0500, and every other file, which it only reads, 0400. A failure removes what
+// it made as sharedRun.remove removes the copy, following no link and waiting on no fifo
+// (rolefile.RemoveTree).
 func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 	under, err := copyBase(base, fallback)
 	if err != nil {
@@ -337,6 +338,10 @@ func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 	}
 	dir, err := os.MkdirTemp(under, "leak-check-")
 	if err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = rolefile.RemoveTree(dir)
 		return "", err
 	}
 	// The guard runs this copy's launcher, so programfile.Write writes each file, of mode exactly.
@@ -362,7 +367,12 @@ func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 		// The pair the guard read beside the four files, where the check's launcher finds it beside
 		// the module (bytecodeDir), each file read-only: the check loads its code from these bytes
 		// and compiles nothing, and writes nothing under the copy.
-		if err := os.Mkdir(filepath.Join(dir, bytecodeDir), 0o700); err != nil {
+		bytecodePath := filepath.Join(dir, bytecodeDir)
+		if err := os.Mkdir(bytecodePath, 0o700); err != nil {
+			_ = rolefile.RemoveTree(dir)
+			return "", err
+		}
+		if err := os.Chmod(bytecodePath, 0o700); err != nil {
 			_ = rolefile.RemoveTree(dir)
 			return "", err
 		}

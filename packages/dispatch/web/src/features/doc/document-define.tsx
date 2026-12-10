@@ -1,7 +1,7 @@
 // Define on a document's selected words, in the editor's bar or the app's bar for a document
 // drawn without an editor. `d` and the editor's own chord open the same definition beside those
 // words (`DefinePopover`), without changing the document.
-import { type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 import type { Artifact, Ask } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
@@ -99,7 +99,8 @@ export function useDocumentDefine(
 /** Define for a document drawn without an editor (`useDocumentDefine`), offered through the
  *  app's selected-words bar, and the definition it opens. A document with no Define (`place`
  *  undefined) records `null`, so an enclosing text cannot offer its actions on the document's
- *  words. */
+ *  words. Define leaves the words it defined selected, and while they stay the page's selection a
+ *  press inside them is a press on words not selected (`pressOnDefinedWords`). */
 export function useDisplayDocumentDefine(
   root: RefObject<HTMLElement | null>,
   place: DefinitionPlace | undefined,
@@ -107,6 +108,8 @@ export function useDisplayDocumentDefine(
   retryKey: string
 ): ReactNode {
   const { define, popover } = useDocumentDefine(root, place, asks, retryKey);
+  // The words the last Define opened on, until a press finds the page's selection elsewhere.
+  const defined = useRef<Range | null>(null);
   useQuoteTarget(
     root,
     place === undefined
@@ -116,12 +119,93 @@ export function useDisplayDocumentDefine(
             selectedWordsIn(root.current) === null
               ? undefined
               : () => {
+                  const words = selectedWordsIn(root.current);
                   stepAsideFromSelection();
                   define();
+                  defined.current = words?.range ?? null;
                 },
         }
   );
+  useEffect(() => {
+    // The pointer of the press a `mousedown` follows: a touch's is left to the browser, as the
+    // editor's bar leaves it.
+    let pointerType = "";
+    const pointed = (event: PointerEvent) => {
+      pointerType = event.pointerType;
+    };
+    const pressed = (event: MouseEvent) => {
+      const words = defined.current;
+      if (words === null || pointerType === "touch") return;
+      if (!isSelection(words)) {
+        defined.current = null;
+        return;
+      }
+      if (event.target instanceof Node && root.current?.contains(event.target) === true) {
+        pressOnDefinedWords(words, event);
+      }
+    };
+    document.addEventListener("pointerdown", pointed, true);
+    document.addEventListener("mousedown", pressed);
+    return () => {
+      document.removeEventListener("pointerdown", pointed, true);
+      document.removeEventListener("mousedown", pressed);
+    };
+  }, [root]);
   return popover;
+}
+
+/** Whether the page's selection is `range`, boundary point for boundary point. */
+function isSelection(range: Range): boolean {
+  const selection = window.getSelection();
+  if (selection === null || selection.rangeCount === 0) return false;
+  const current = selection.getRangeAt(0);
+  return (
+    current.startContainer === range.startContainer &&
+    current.startOffset === range.startOffset &&
+    current.endContainer === range.endContainer &&
+    current.endOffset === range.endOffset
+  );
+}
+
+/**
+ * Has a press on the words Define stands over (`defined`, still the page's selection) act as a
+ * press on words that are not selected: the browser places a caret at the press, and a drag from
+ * it selects. The editor does the same on a view only read (`pressOnDefinedWords` in
+ * `@legion/proof-editor`'s `src/define-press.ts`).
+ *
+ * Why. Define leaves the words it defines selected, and in text that is only read the browser
+ * does not handle a press inside a selection as it handles one on unselected words: a click
+ * clears the selection and places no caret, so a Shift-click after it has no anchor and places a
+ * caret alone, and a drag from inside the selection drags the selected text instead of selecting.
+ * So this clears the page's selection before the browser's own default action of the press runs,
+ * and that action finds no selection to clear or drag.
+ *
+ * Which press. One no handler has prevented (`defaultPrevented`), whose default action still
+ * runs; of the primary button; the first of its clicks, since a double or triple click selects a
+ * word or a paragraph and is left to do so; with no Shift, which extends the selection from its
+ * anchor, nor Alt, Control or Meta, which give a press meanings of their own; and at a caret
+ * position from the start to the end of `defined`, both ends included, as the browser places a
+ * caret at the press (`caretAt`). Clearing the selection for a press the browser would not have
+ * taken as inside it changes nothing, since such a press replaces the selection with a caret at
+ * the press anyway.
+ */
+function pressOnDefinedWords(defined: Range, event: MouseEvent): void {
+  if (event.defaultPrevented || event.button !== 0 || event.detail > 1) return;
+  if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+  const pressed = caretAt(event.clientX, event.clientY);
+  if (pressed === null || !defined.isPointInRange(pressed.node, pressed.offset)) return;
+  window.getSelection()?.removeAllRanges();
+}
+
+/** The caret position a press at (`x`, `y`) of the viewport gets: the standard
+ *  `caretPositionFromPoint`, else WebKit's `caretRangeFromPoint`; null where neither finds one. */
+function caretAt(x: number, y: number): { node: Node; offset: number } | null {
+  if (typeof document.caretPositionFromPoint === "function") {
+    const position = document.caretPositionFromPoint(x, y);
+    return position === null ? null : { node: position.offsetNode, offset: position.offset };
+  }
+  const range = document.caretRangeFromPoint?.(x, y) ?? null;
+  return range === null ? null : { node: range.startContainer, offset: range.startOffset };
 }
 
 /** `d`, on the editor host's Define path, while words of the document drawn under `root` are

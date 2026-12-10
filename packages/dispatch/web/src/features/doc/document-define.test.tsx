@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: the presses below are one mousedown (and a touch's pointerdown) with no release, read before any default action: user-event performs its own press default, which moves the selection to the press, so a row could not read what the page's handler left.
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -8,7 +9,8 @@ import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../../api/client";
 import type { Ask, DefineInput, Definition } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
-import { useDocumentDefine } from "./document-define";
+import { quotableSelection } from "../threads/quote-reply";
+import { useDisplayDocumentDefine, useDocumentDefine } from "./document-define";
 
 const restores: { mockRestore: () => void }[] = [];
 
@@ -49,25 +51,88 @@ function DocumentHost({
   );
 }
 
-/** The document `doc-1` drawn live, or at the saved version `version`. */
-function renderHost(retryKey: string, version?: number) {
+/** `children` under a router and a query client that retries nothing. */
+function renderWithClient(children: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   return render(
     <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <DocumentHost
-          asks={[
-            { block_id: "b-1", id: "ask-1" },
-            { block_id: "b-2", id: "ask-2" },
-          ]}
-          place={version === undefined ? { document: "doc-1" } : { document: "doc-1", version }}
-          retryKey={retryKey}
-        />
-      </QueryClientProvider>
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
     </MemoryRouter>
   );
+}
+
+/** The document `doc-1` drawn live, or at the saved version `version`. */
+function renderHost(retryKey: string, version?: number) {
+  return renderWithClient(
+    <DocumentHost
+      asks={[
+        { block_id: "b-1", id: "ask-1" },
+        { block_id: "b-2", id: "ask-2" },
+      ]}
+      place={version === undefined ? { document: "doc-1" } : { document: "doc-1", version }}
+      retryKey={retryKey}
+    />
+  );
+}
+
+/** The paragraph of the document drawn without an editor, and the words Define defines in it. */
+const PARAGRAPH = "The harbour crane lifts every crate before the tide turns.";
+const DEFINED = "harbour crane lifts";
+
+/** The document `doc-1` drawn without an editor (`useDisplayDocumentDefine`), whose Define the
+ *  page's `d` and the app's selected-words bar open on its selected words (`quotableSelection`). */
+function DisplayDocumentHost(): ReactNode {
+  const root = useRef<HTMLDivElement>(null);
+  const popover = useDisplayDocumentDefine(root, { document: "doc-1" }, [], "d");
+  return (
+    <div>
+      <div ref={root}>
+        <p data-testid="paragraph">{PARAGRAPH}</p>
+      </div>
+      {popover}
+    </div>
+  );
+}
+
+/** Selects `words` in the one text of `element`, and answers that text. */
+function selectWordsOf(element: Element, words: string): Node {
+  const text = element.firstChild;
+  const at = text?.textContent?.indexOf(words) ?? -1;
+  if (text === null || at < 0) throw new Error(`no ${JSON.stringify(words)} here`);
+  const range = document.createRange();
+  range.setStart(text, at);
+  range.setEnd(text, at + words.length);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  return text;
+}
+
+/** Has every press's caret land at `offset` of `node`, wherever the press is: happy-dom lays
+ *  nothing out, so it places none itself (`caretPositionFromPoint`). */
+function caretAtPresses(node: Node, offset: number): void {
+  Object.defineProperty(document, "caretPositionFromPoint", {
+    configurable: true,
+    value: () => ({ getClientRect: () => null, offset, offsetNode: node }),
+  });
+  restores.push({ mockRestore: () => Reflect.deleteProperty(document, "caretPositionFromPoint") });
+}
+
+/** Defines `DEFINED` in the document drawn without an editor, as `d` and the bar's Define do,
+ *  then closes Define with Escape, which leaves the words selected; answers the paragraph's
+ *  text. */
+async function defineThenEscape(): Promise<Node> {
+  const text = selectWordsOf(screen.getByTestId("paragraph"), DEFINED);
+  act(() => {
+    quotableSelection()?.define?.();
+  });
+  expect(await screen.findByText("Defined.")).toBeTruthy();
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(window.getSelection()?.toString()).toBe(DEFINED);
+  return text;
 }
 
 function selectBetween(startEl: Element, endEl: Element): void {
@@ -185,4 +250,85 @@ test("useDocumentDefine passes its retryKey to the popover on error", async () =
       "Dispatch could not define these words. Press Ctrl+Alt+Y to try again."
     )
   ).toBeTruthy();
+});
+
+// Define leaves the words it defined selected, and in text only read the browser takes a press
+// inside a selection as a press on the selection: a click clears it and places no caret, so a
+// Shift-click after it has no anchor, and a drag drags the words. A press at either end of the
+// words or between them clears the selection first, so the browser's own action of the press
+// places a caret or starts a selection, as on words not selected.
+test("on a document drawn without an editor, a press inside the words Define left selected clears the selection before the browser acts on it", async () => {
+  mockDefinition();
+  renderWithClient(<DisplayDocumentHost />);
+  const paragraph = screen.getByTestId("paragraph");
+  const start = PARAGRAPH.indexOf(DEFINED);
+  const cleared: number[] = [];
+  for (const offset of [start, start + "harbour ".length, start + DEFINED.length]) {
+    const text = await defineThenEscape();
+    caretAtPresses(text, offset);
+    fireEvent.mouseDown(paragraph, { button: 0, detail: 1 });
+    if (window.getSelection()?.rangeCount === 0) cleared.push(offset);
+  }
+  expect(cleared).toEqual([start, start + "harbour ".length, start + DEFINED.length]);
+});
+
+// A press the browser does not take as a plain press on the words is left to it: another
+// button, a double click's second press, a modifier, a press a handler prevented, a touch, and a
+// press past the words.
+test("on a document drawn without an editor, a press that is no plain press inside the words Define left selected keeps them selected", async () => {
+  mockDefinition();
+  renderWithClient(<DisplayDocumentHost />);
+  const paragraph = screen.getByTestId("paragraph");
+  const text = await defineThenEscape();
+  const inside = PARAGRAPH.indexOf(DEFINED) + "harbour ".length;
+  caretAtPresses(text, inside);
+  const kept: string[] = [];
+  const press = (name: string, init: MouseEventInit) => {
+    fireEvent.mouseDown(paragraph, { button: 0, detail: 1, ...init });
+    if (window.getSelection()?.toString() === DEFINED) kept.push(name);
+  };
+  press("another button", { button: 2 });
+  press("a second click", { detail: 2 });
+  press("Shift", { shiftKey: true });
+  press("Alt", { altKey: true });
+  press("Control", { ctrlKey: true });
+  press("Meta", { metaKey: true });
+  paragraph.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+  press("a prevented press", {});
+  fireEvent.pointerDown(paragraph, { pointerType: "touch" });
+  press("a touch", {});
+  fireEvent.pointerDown(paragraph, { pointerType: "mouse" });
+  caretAtPresses(text, PARAGRAPH.indexOf(DEFINED) + DEFINED.length + 1);
+  press("past the words", {});
+  expect(kept).toEqual([
+    "another button",
+    "a second click",
+    "Shift",
+    "Alt",
+    "Control",
+    "Meta",
+    "a prevented press",
+    "a touch",
+    "past the words",
+  ]);
+  // The mouse's plain press inside them still clears them.
+  caretAtPresses(text, inside);
+  fireEvent.mouseDown(paragraph, { button: 0, detail: 1 });
+  expect(window.getSelection()?.rangeCount).toBe(0);
+});
+
+// Once the reader selects other words, the words Define stood over are no longer what the page
+// selects, and the same words selected again are the reader's own selection, not Define's.
+test("on a document drawn without an editor, once other words are selected a press inside the words Define stood over leaves the selection to the browser", async () => {
+  mockDefinition();
+  renderWithClient(<DisplayDocumentHost />);
+  const paragraph = screen.getByTestId("paragraph");
+  const text = await defineThenEscape();
+  caretAtPresses(text, PARAGRAPH.indexOf("crane"));
+  selectWordsOf(paragraph, "tide turns");
+  fireEvent.mouseDown(paragraph, { button: 0, detail: 1 });
+  expect(window.getSelection()?.toString()).toBe("tide turns");
+  selectWordsOf(paragraph, DEFINED);
+  fireEvent.mouseDown(paragraph, { button: 0, detail: 1 });
+  expect(window.getSelection()?.toString()).toBe(DEFINED);
 });

@@ -1,8 +1,9 @@
 import type { MutationKey } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
-import { type RelativeTop, useCardStack } from "./card-stack";
+import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { type ReportedPlacement, reportedPlacement, useCardStack } from "./card-stack";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
 import type { CommentActionFailure } from "./useCommentActionQueue";
@@ -48,6 +49,36 @@ function isAnchoredThread(thread: Thread): boolean {
     thread.anchor !== null &&
     (!thread.anchor.orphaned || typeof thread.anchor.block_id === "string")
   );
+}
+
+function placementFor(
+  thread: Thread,
+  markPlacements: PlacementMap,
+  blockPlacements: PlacementMap
+): ReportedPlacement | undefined {
+  if (thread.anchor === null) {
+    return undefined;
+  }
+  if (thread.anchor.orphaned) {
+    return typeof thread.anchor.block_id === "string"
+      ? reportedPlacement(blockPlacements, thread.anchor.block_id)
+      : undefined;
+  }
+  return reportedPlacement(markPlacements, thread.anchor.mark_id);
+}
+
+function anchorElementFor(thread: Thread): HTMLElement | null {
+  if (thread.anchor === null) {
+    return null;
+  }
+  if (thread.anchor.orphaned) {
+    return typeof thread.anchor.block_id === "string"
+      ? document.querySelector<HTMLElement>(
+          `[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(thread.anchor.block_id)}"]`
+        )
+      : null;
+  }
+  return document.querySelector<HTMLElement>(`[data-id="${CSS.escape(thread.anchor.mark_id)}"]`);
 }
 
 /** A thread's key in the anchored region's stack (`useCardStack`). */
@@ -97,17 +128,13 @@ export function ThreadList({
   );
   // A thread wants its mark's height in the document, or its block's for one whose mark is
   // gone; one whose placement has not been measured yet stacks below the card before it.
-  const wantedTop = useCallback(
-    (thread: Thread, relative: RelativeTop) => {
-      const anchor = thread.anchor;
-      const placements = anchor?.orphaned ? blockPlacements : markPlacements;
-      const id = anchor?.orphaned ? anchor.block_id : anchor?.mark_id;
-      const placement = typeof id === "string" ? placements.get(id) : undefined;
-      return placement === undefined ? undefined : relative(placement.top, placements.root);
-    },
-    [blockPlacements, markPlacements]
+  const placementOf = (thread: Thread) => placementFor(thread, markPlacements, blockPlacements);
+  const { cardRef, height, region, topOf } = useCardStack(
+    anchored,
+    threadKey,
+    placementOf,
+    anchorElementFor
   );
-  const { cardRef, height, region, topOf } = useCardStack(anchored, threadKey, wantedTop);
   // Placement can change which item a handler should act on, not what a card draws.
   // Keep the card's callbacks stable while dispatching to the list's committed handlers.
   const actions = useRef({ onAction, onEdit, onRetryAction, onSelect, onToggle });

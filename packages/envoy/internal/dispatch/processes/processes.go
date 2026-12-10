@@ -475,8 +475,13 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	if err != nil {
 		return nil, err
 	}
-	// A no-op once the transaction has committed.
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	// A no-op once the transaction has committed. It runs on Register's context, so a deploy that
+	// stops the process while a refused admission rolls back ends Register's wait with that
+	// context's error, which cmd/dispatch reads as a clean stop, unless that try was the last, when
+	// Register returns the refusal (waitForAdmission). Either way the rollback does not wait on a
+	// database that does not answer: once that context has ended, pgx closes the connection, and
+	// Postgres rolls back the transaction of a connection that is gone.
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return nil, err
 	}
@@ -645,8 +650,11 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	if err != nil {
 		return nil, err
 	}
-	// A no-op once the transaction has committed.
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	// A no-op once the transaction has committed. It runs on the beat's context, which
+	// heartbeatTimeout bounds and Deregister's stop ends, so Deregister never waits on a rollback
+	// the database does not answer: once that context has ended, pgx closes the connection, and
+	// Postgres rolls back the transaction of a connection that is gone.
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return nil, err
 	}
