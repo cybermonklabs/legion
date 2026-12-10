@@ -688,8 +688,11 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 // row that reaches one only on a loaded machine would wait until the test binary's deadline.
 //
 // No row of these files moves the fake, and of these clocks only heldClient's is moved at all, at
-// the give-up: a row whose verdict needs a bound to end puts a clocktest.Fake of its own in the
-// configuration and moves that
+// the give-up, with one exception: a crash rig given crashDeliveryClock puts a heldBounds over the
+// row's own clocktest.New fake in its configuration, and the row moves that fake past a bound
+// while the step the bound ends is in flight
+// (TestARetryWhoseWithdrawalCannotBeReadIsAnsweredAnError). Any other row whose verdict needs a
+// bound to end puts a clocktest.Fake of its own in the configuration and moves that
 // (TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered).
 type heldBounds struct {
 	*clocktest.Fake
@@ -799,7 +802,12 @@ func heldClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption 
 // handover handed one - so it is called before each of those copies is taken, or the copy is
 // built again after it (holdHarnessDeliveryBounds).
 func holdDeliveryBounds(cfg *listenerDeliveryHandlerConfig) *heldBounds {
-	held := newHeldBounds()
+	return holdDeliveryBoundsOn(cfg, newHeldBounds())
+}
+
+// holdDeliveryBoundsOn is holdDeliveryBounds on held, a heldBounds its caller chose: a crash rig
+// given crashDeliveryClock passes one over the row's own fake, which the row moves.
+func holdDeliveryBoundsOn(cfg *listenerDeliveryHandlerConfig, held *heldBounds) *heldBounds {
 	cfg.clock = held
 	if cfg.client != nil {
 		cfg.forwardRole = startRoleForward(cfg.client, held)

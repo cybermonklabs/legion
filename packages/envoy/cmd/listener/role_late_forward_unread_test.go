@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -24,9 +25,12 @@ import (
 // 503 with code maybe_stored and Retry-After 1 under lateFrameUnsettledPrefix, recorded
 // forward_unsettled, never 200, and forwards nothing past the frame, so A receives nothing. The
 // control is the same retry once both answer: it is answered 200 naming A, and A receives the
-// message once. A route that answered 200 when either failed fails its case.
+// message once. A route that answered 200 when either failed fails its case. The clock rows
+// (runLateBoundsOnTheListenersClock) hold the same retry when the copy or the read outlives its
+// bound on the listener's own clock.
 func TestARetryWhoseWithdrawalCannotBeReadIsAnsweredAnError(t *testing.T) {
 	t.Parallel()
+	runLateBoundsOnTheListenersClock(t)
 	rig, _ := newLateForwardRig(t)
 	const a, b, role = "ses_lateretry_unreadable_a", "ses_lateretry_unreadable_b", "lateretry-unreadable"
 	const message = "a withdrawn forward whose mark cannot be read"
@@ -84,6 +88,91 @@ func TestARetryWhoseWithdrawalCannotBeReadIsAnsweredAnError(t *testing.T) {
 	heardOnce(t, back, a, message, answer.EventID)
 	if extra := framesOf(crashDrain(toB, time.Second), message); len(extra) != 0 {
 		t.Fatalf("%s, which no longer holds the role, received the message %d times", b, len(extra))
+	}
+}
+
+// runLateBoundsOnTheListenersClock holds the retry when the step that settles its frame does not
+// fail but outlives its bound. The takeover copy's send (lateCopyPublish) and the read of the
+// message its duplicate verdict names (lateMarkRead) are each bounded by roleForwardTimeout, which
+// must end on the listener's own clock (cfg.clock), as every bound of a withdrawal does
+// (withdrawLateForward), and not on the machine's. Each row's listener holds its configuration's
+// bounds on a clocktest.New fake of the row's own (crashDeliveryClock), and the row's seam moves
+// that fake past roleForwardTimeout just before the step and returns nil, so the step's real NATS
+// call still runs, past its bound: the retry is answered 503 with code maybe_stored and Retry-After
+// 1, recorded forward_unsettled, and forwards nothing past the frame, so A's subject still holds
+// the withdrawn frame alone and the kept lane its one withdrawal mark. A step bounded on the
+// machine's clock answers after that move, and the route forwards past the withdrawn frame and
+// answers 200. The rows read the stream, not a quiet window.
+func runLateBoundsOnTheListenersClock(t *testing.T) {
+	t.Helper()
+	for _, row := range []struct {
+		name string
+		read bool
+	}{
+		{name: "the copy's bound ends on the listener's clock before its send"},
+		{name: "the mark read's bound ends on the listener's clock before its read", read: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listenerClock := clocktest.New(time.Now())
+			rig, _ := newLateForwardRig(t, crashDeliveryClock(listenerClock))
+			const a, b, role = "ses_lateretry_clock_a", "ses_lateretry_clock_b", "lateretry-clock"
+			const message = "a withdrawn forward whose settling step outlives its bound"
+			rig.gone(b)
+			withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
+			comeBack(t, rig, a, role, message, withdrawn.seq, true)
+			// No handover of the role is under way when the seam moves the clock, so the move
+			// ends the bound of the retry's step alone.
+			rig.idle(rig.cfg(), role)
+			var forced atomic.Int32
+			pastTheBound := func() {
+				forced.Add(1)
+				listenerClock.Advance(roleForwardTimeout + time.Millisecond)
+			}
+			faults := takeoverFaultSet{lateCopyPublish: func(r string, seq uint64) error {
+				if r == role && seq == withdrawn.seq {
+					pastTheBound()
+				}
+				return nil
+			}}
+			if row.read {
+				faults = takeoverFaultSet{lateMarkRead: func(r string, _ uint64) error {
+					if r == role {
+						pastTheBound()
+					}
+					return nil
+				}}
+			}
+			setTakeoverFaults(t, rig.cfg(), faults)
+			unsettled := map[string]any{"outcome": string(outcomeLateFrameUnsettled), "status": float64(http.StatusServiceUnavailable)}
+			before := len(linesIn(rig.harness.logs.String(), "listener publish", unsettled))
+			refused := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body)
+			var refusal listenerwire.APIError
+			if err := json.Unmarshal(refused.Body.Bytes(), &refusal); err != nil || refused.Code != http.StatusServiceUnavailable ||
+				refusal.Code != listenerwire.CodeMaybeStored || refused.Header().Get("Retry-After") != "1" ||
+				!strings.HasPrefix(refusal.Error, lateFrameUnsettledPrefix+": ") {
+				t.Fatalf("the retry answered %d %s (Retry-After %q), want 503 code %s under %q with Retry-After 1",
+					refused.Code, refused.Body.String(), refused.Header().Get("Retry-After"), listenerwire.CodeMaybeStored, lateFrameUnsettledPrefix)
+			}
+			if forced.Load() == 0 {
+				t.Fatal("the route never reached the step whose bound the row ends: the row moves no clock")
+			}
+			if after := len(linesIn(rig.harness.logs.String(), "listener publish", unsettled)); after != before+1 {
+				t.Fatalf("the listener wrote %d request lines recorded %s, want one more than the %d before the retry", after, outcomeLateFrameUnsettled, before)
+			}
+			var frames []storedEnvelope
+			for _, held := range rig.stored(contracts.LegacyAgentSubject(a)) {
+				if held.item.PayloadSummary == message {
+					frames = append(frames, held)
+				}
+			}
+			if len(frames) != 1 || frames[0].seq != withdrawn.seq {
+				t.Fatalf("%s's subject holds %d frames of the message, want the withdrawn one alone, at %d", a, len(frames), withdrawn.seq)
+			}
+			if marks := withdrawalMarks(t, rig, role, ""); marks != 1 {
+				t.Fatalf("role %s's kept lane holds %d withdrawal marks, want the withdrawn frame's one", role, marks)
+			}
+		})
 	}
 }
 

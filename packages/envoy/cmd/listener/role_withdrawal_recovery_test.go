@@ -128,6 +128,74 @@ func runWithdrawalRecoveryCases(t *testing.T) {
 			t.Run(order, func(t *testing.T) { runEventRootRecovery(t, order) })
 		}
 	})
+	t.Run("timed_original_recovery", runTimedOriginalRecovery)
+}
+
+// runTimedOriginalRecovery recovers a withdrawn prompt original its holder's subject holds with
+// the keep headers of a send that asked for two hours (bus.KeepFor). A takeover pass meets the
+// original, its valid fact withdraws it, and recovery forwards it to the role's live holder: the
+// replacement on that holder's agent subject carries the original's keep headers (bus.KeepOf). The
+// role then moves on, and the next takeover pass copies the unread replacement to the role's
+// 2-hour lane, the lane of its keep, and to no other, and the role's last holder receives the
+// message once.
+func runTimedOriginalRecovery(t *testing.T) {
+	rig := newCrashRig(t)
+	const holder, next, last, role = "ses_timed_original", "ses_timed_replacement", "ses_timed_last", "timed-recovery"
+	timed := keptLane{role: role, keepFor: 2 * time.Hour}
+	rig.gone(holder)
+	rig.gone(next)
+	rig.gone(last)
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{skipClaimHandover: func(string) bool { return true }})
+	rig.claim(rig.away, holder, role)
+	ctx := testwait.Context(t)
+	client := rig.cfg().client
+	item, original := indexOriginalKeptFor(t, client, holder, role, timed.keepFor)
+	indexFixture(t, client, rig.cfg().takeoverFaults, original, nil)
+	pass := func(previous string) {
+		t.Helper()
+		records, err := client.TakeoverRecords(ctx, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range records {
+			if record.Record.Previous != previous {
+				continue
+			}
+			if _, err := runTakeoverPass(ctx, rig.cfg(), record); err != nil {
+				t.Fatalf("the takeover pass of %s's subject: %v", previous, err)
+			}
+			return
+		}
+		t.Fatalf("no takeover record of role %s names %s: %+v", role, previous, records)
+	}
+	rig.claim(rig.away, next, role)
+	pass(holder)
+	replacements := rig.stored(contracts.LegacyAgentSubject(next))
+	if len(replacements) != 1 || replacements[0].item.EventID != item.EventID {
+		t.Fatalf("recovery stored %d frames on %s's subject, want one replacement of event %s", len(replacements), next, item.EventID)
+	}
+	replacement, err := client.JS().GetMsg(bus.Stream, replacements[0].seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keep := bus.KeepOf(replacement.Header); keep != original.Keep {
+		t.Fatalf("the replacement on %s's subject keeps %+v, want the original's keep %+v", next, keep, original.Keep)
+	}
+	rig.claim(rig.away, last, role)
+	pass(next)
+	ofEvent := func(stored bus.StoredMessage) bool {
+		frame, err := readRoleFrame(stored.Data)
+		return err == nil && frame.envelope().EventID == item.EventID
+	}
+	onTimed, onDefault := countStoredMatching(t, client, timed.subject(), ofEvent), countStoredMatching(t, client, bus.KeptRoleSubject(role), ofEvent)
+	if onTimed != 1 || onDefault != 0 {
+		t.Fatalf("the takeover copied the replacement %d times to %s and %d times to %s, want once, to the lane of its keep", onTimed, timed.subject(), onDefault, bus.KeptRoleSubject(role))
+	}
+	runKeptRoleDrain(rig.cfg(), role)
+	stand := rig.relayed(last, answerDone)
+	if got := framesOf(rig.throughHandover(stand, last, role), item.PayloadSummary); len(got) != 1 || got[0].item.EventID != item.EventID {
+		t.Fatalf("%s, the role's last holder, received %v, want event %s once", last, frameEvents(got), item.EventID)
+	}
 }
 
 // runEventRootRecovery recovers a withdrawn prompt original that a role-lane forward stored under

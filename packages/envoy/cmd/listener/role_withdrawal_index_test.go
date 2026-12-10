@@ -51,19 +51,32 @@ func indexFixture(t *testing.T, client *bus.Client, hooks *takeoverFaultHooks, o
 	return ack
 }
 
+// indexOriginal is indexOriginalKeptFor with the default keep, which writes no keep headers.
 func indexOriginal(t *testing.T, client *bus.Client, holder, role string) (contracts.Envelope, bus.StoredMessage) {
+	t.Helper()
+	return indexOriginalKeptFor(t, client, holder, role, 0)
+}
+
+// indexOriginalKeptFor stores a new role frame on holder's agent subject as the role lane forwards
+// it (roleForward.forwarded and msgID), with the keep headers of a send that asked for keepFor
+// (bus.KeepFor, none for zero), and returns the forwarded envelope and the record the stream holds.
+func indexOriginalKeptFor(t *testing.T, client *bus.Client, holder, role string, keepFor time.Duration) (contracts.Envelope, bus.StoredMessage) {
 	t.Helper()
 	item := newEnvelope("agent", contracts.RoleTopicPrefix+role, "an indexed role frame")
 	item.DedupeKey = bus.PublishDedupePrefix + id.New()
+	keep := bus.KeepFor(keepFor, item.DedupeKey)
 	forward := roleForward{item: item, sessionID: holder}
 	subject := contracts.LegacyAgentSubject(holder)
-	ack, err := client.PublishStoredAck(testwait.Context(t), subject, forward.forwarded(), forward.msgID(subject))
+	ack, err := client.PublishStoredAckKeptFor(testwait.Context(t), subject, forward.forwarded(), forward.msgID(subject), keep)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stored, err := readStoredAt(testwait.Context(t), client, subject, ack.Sequence)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if stored.Keep != keep {
+		t.Fatalf("the original on %s keeps %+v, want %+v", subject, stored.Keep, keep)
 	}
 	return forward.forwarded(), stored
 }

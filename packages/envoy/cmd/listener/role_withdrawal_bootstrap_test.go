@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -19,15 +20,25 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// legacyIndexFixture is legacyIndexFixtureOn on role's default lane.
 func legacyIndexFixture(t *testing.T, client *bus.Client, holder, role string) (bus.StoredMessage, bus.StoredMessage) {
 	t.Helper()
-	item, original := indexOriginal(t, client, holder, role)
+	return legacyIndexFixtureOn(t, client, holder, keptLane{role: role})
+}
+
+// legacyIndexFixtureOn stores an original for holder with the keep of lane (indexOriginalKeptFor)
+// and its old-form withdrawal mark on lane, under the takeover copy's message id and with the
+// original's keep headers, as withdrawLateForward stores a mark: the legacy prompt withdrawal the
+// audit lists and the bootstrap materializes. It returns the original and the mark.
+func legacyIndexFixtureOn(t *testing.T, client *bus.Client, holder string, lane keptLane) (bus.StoredMessage, bus.StoredMessage) {
+	t.Helper()
+	item, original := indexOriginalKeptFor(t, client, holder, lane.role, lane.keepFor)
 	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
-	ack, err := client.PublishStoredAck(testwait.Context(t), bus.KeptRoleSubject(role), withdrawnFrame(item, key, original.Sequence), takenFrameMsgID(key, role, original.Sequence))
+	ack, err := client.PublishStoredAckKeptFor(testwait.Context(t), lane.subject(), withdrawnFrame(item, key, original.Sequence), takenFrameMsgID(key, lane.role, original.Sequence), original.Keep)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mark, err := readStoredAt(testwait.Context(t), client, bus.KeptRoleSubject(role), ack.Sequence)
+	mark, err := readStoredAt(testwait.Context(t), client, lane.subject(), ack.Sequence)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,6 +263,42 @@ func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
 		got := testwait.Receive(t, "the unanswered original-frame read to end", done)
 		if got.err == nil || got.evidence.State == "obsolete" || got.evidence.FrameSequence != original.Sequence || countStoredMatching(t, client, withdrawalIndexPrefix+">", anyStored) != 0 {
 			t.Fatalf("unanswered original became obsolete or invented metadata: %+v %v", got.evidence, got.err)
+		}
+	})
+	t.Run("a prompt withdrawal on a timed lane is in the write set and its fact is materialized", func(t *testing.T) {
+		client := setupPublishTestClient(t)
+		lane := keptLane{role: "bootstrap-timed", keepFor: 2 * time.Hour}
+		original, mark := legacyIndexFixtureOn(t, client, "ses_bootstrap_timed", lane)
+		selected := withdrawalSelection{Role: lane.role, FrameSequence: original.Sequence}
+		audit, err := auditWithdrawalIndex(testwait.Context(t), client)
+		if err != nil || !audit.Complete || !reflect.DeepEqual(audit.Missing, withdrawalWriteSet{Frames: []withdrawalSelection{selected}, Count: 1}) {
+			t.Fatalf("the audit's write set does not list the withdrawal on %s alone: %+v %v", lane.subject(), audit, err)
+		}
+		result, output, err := runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap", "--write-set", indexWriteSetFile(t, selected))
+		subject, _ := withdrawalIndexSubject(selected.Role, selected.FrameSequence)
+		stored, found, readErr := client.ExactStoredMessage(testwait.Context(t), subject)
+		var fact withdrawalFact
+		if err != nil || readErr != nil || !found || json.Unmarshal(stored.Data, &fact) != nil || fact.LegacyMark != mark.Sequence || !reflect.DeepEqual(result.Written, []withdrawalSelection{selected}) {
+			t.Fatalf("the bootstrap did not materialize the fact of the withdrawal on %s: found=%t fact=%+v written=%+v read=%v bootstrap=%v %s",
+				lane.subject(), found, fact, result.Written, readErr, err, output)
+		}
+		if !result.Complete {
+			t.Fatalf("the bootstrap's final audit is incomplete: %+v", result)
+		}
+	})
+	t.Run("an audit that meets a timed lane's stored fact is complete", func(t *testing.T) {
+		client := setupPublishTestClient(t)
+		lane := keptLane{role: "bootstrap-timed-stored", keepFor: 2 * time.Hour}
+		original, mark := legacyIndexFixtureOn(t, client, "ses_bootstrap_timed_stored", lane)
+		// The fact a bootstrap of the mark stores, under the bootstrap's own metadata id, already
+		// stored: a resumed bootstrap's audit and its final audit meet it beside the mark.
+		if stored := indexFixture(t, client, nil, original, func(f *withdrawalFact) { f.LegacyMark = mark.Sequence }); stored.Duplicate {
+			t.Fatal("the stored fact fixture stored nothing")
+		}
+		selected := withdrawalSelection{Role: lane.role, FrameSequence: original.Sequence}
+		resumed, output, err := runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap", "--write-set", indexWriteSetFile(t, selected))
+		if err != nil || !resumed.Complete {
+			t.Fatalf("a resumed bootstrap over the stored fact of the withdrawal on %s did not complete its audits: %+v %v %s", lane.subject(), resumed, err, output)
 		}
 	})
 }

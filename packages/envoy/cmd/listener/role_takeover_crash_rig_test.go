@@ -38,9 +38,10 @@ const crashTakeoverLane = "notifications.envoy.takeover."
 // listener's clock (cfg.now) is a stateClock the row moves: a kept copy's age and a takeover
 // record's life are measured by it. The configuration's own bounds (cfg.clock) hold on a clock
 // nothing moves (holdDeliveryBounds; heldBounds' doc names the one kept-lane window that stays on
-// the machine's clock), so no pass, handover resolution or keep of the row ends on a bound a loaded
-// machine outlasted, while its pauses run on the real clock. Both are set before the relays, the
-// role forwarder and the role lane take their copies of the configuration. The routes' bounds
+// the machine's clock), or on the row's own fake where the row gives one (crashDeliveryClock), so
+// no pass, handover resolution or keep of the row ends on a bound a loaded machine outlasted,
+// while its pauses run on the real clock. Both are set before the relays, the role forwarder and
+// the role lane take their copies of the configuration. The routes' bounds
 // (deps.clock) hold the same way, or run on the clock the row gave (crashRouteClock). The session
 // relays' clock (sessionRelays.clock) is no part of the configuration: the rig sets it to a clock
 // whose Now stands still (newRelayBounds) before the binding starts the first relay (setOwned), so
@@ -89,9 +90,10 @@ type crashRig struct {
 
 // crashRigSettings is what a row sets of the listener its crash rig builds (crashRigOption).
 type crashRigSettings struct {
-	keptScanMax int
-	routeClock  clock.Clock
-	edge        *edgeGrant
+	keptScanMax   int
+	routeClock    clock.Clock
+	edge          *edgeGrant
+	deliveryClock *clocktest.Fake
 }
 
 // crashRigOption is one setting of the listener a crash rig builds, applied to its configuration
@@ -116,6 +118,18 @@ func crashKeptScanMax(n int) crashRigOption {
 // c does not move.
 func crashRouteClock(c clock.Clock) crashRigOption {
 	return func(s *crashRigSettings) { s.routeClock = c }
+}
+
+// crashDeliveryClock puts the listener's configuration's own bounds (cfg.clock) on a heldBounds
+// over fake, a clocktest.New fake of the row's own, in place of one nothing moves
+// (holdDeliveryBounds), and builds the role forward on it too: a row whose verdict needs one of
+// those bounds to end moves fake past it while the step it bounds is in flight. It is the one rig
+// whose configuration clock a row moves (heldBounds). Its Now stands where the row started fake but
+// for the row's moves, and a handover schedules a lane's pause on that Now (handOverKeptLanes), so
+// a pause would never end there: a row given it reaches none, since each of its handovers walks a
+// lane no other walk holds and meets no failure.
+func crashDeliveryClock(fake *clocktest.Fake) crashRigOption {
+	return func(s *crashRigSettings) { s.deliveryClock = fake }
 }
 
 func newCrashRig(t *testing.T, options ...crashRigOption) *crashRig {
@@ -152,7 +166,11 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	cfg.keptScanMax = settings.keptScanMax
 	// Set before the forward is wrapped, since it builds the forward again on the held clock, and
 	// before the forwarder, the relays and the role lane below copy the configuration.
-	holdDeliveryBounds(cfg)
+	held := newHeldBounds()
+	if settings.deliveryClock != nil {
+		held = &heldBounds{Fake: settings.deliveryClock}
+	}
+	holdDeliveryBoundsOn(cfg, held)
 	forward := cfg.forwardRole
 	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {

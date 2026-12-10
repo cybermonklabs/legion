@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -127,6 +129,61 @@ func TestWithdrawalIndexAndTakeoverCopyArbitrateOneStoredOutcome(t *testing.T) {
 			}
 		})
 	}
+	// A 2-hour original's copy goes to its role's 2-hour lane (keepTakenRoleFrame, by the frame's
+	// keep). In both write orders one stored outcome stands: the fact, which withdraws the
+	// original, or the copy on the 2-hour lane, which is the copy of this original that settles
+	// it. A copy of it on the default lane, as a listener that copied every frame there stored
+	// one, contradicts the original's keep and settles nothing, not even as an expired copy.
+	t.Run("2-hour original", func(t *testing.T) {
+		rig := newCrashRig(t)
+		const role, holder = "index-arbitration-timed", "ses_index_arbitration_timed"
+		timed := keptLane{role: role, keepFor: 2 * time.Hour}
+		cfg := rig.cfg()
+		for _, first := range []string{"mark first", "copy first", "copy on the default lane"} {
+			t.Run(first, func(t *testing.T) {
+				ctx := testwait.Context(t)
+				item, original := indexOriginalKeptFor(t, rig.harness.client, holder, role, timed.keepFor)
+				mark := func() bus.StoredAck { return indexFixture(t, rig.harness.client, cfg.takeoverFaults, original, nil) }
+				copyFor := func(keep bus.Keep) bus.StoredAck {
+					ack, err := keepTakenRoleFrame(ctx, cfg, role, item, original.Sequence, keep)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return ack
+				}
+				var winner, loser bus.StoredAck
+				switch first {
+				case "mark first":
+					winner, loser = mark(), copyFor(original.Keep)
+				case "copy first":
+					winner, loser = copyFor(original.Keep), mark()
+				default:
+					winner, loser = copyFor(bus.Keep{}), mark()
+				}
+				if winner.Duplicate || !loser.Duplicate || loser.Sequence != winner.Sequence {
+					t.Fatalf("arbitration stored two outcomes: winner=%+v loser=%+v", winner, loser)
+				}
+				outcome := takenRoleFrameOutcome(ctx, cfg, role, roleStoredFrame{frame: item, stored: original}, loser)
+				switch first {
+				case "mark first":
+					if outcome == nil {
+						t.Fatal("index-winning acknowledgement was accepted as replacement delivery")
+					}
+				case "copy first":
+					if _, err := readStoredAt(ctx, cfg.client, timed.subject(), winner.Sequence); err != nil {
+						t.Fatalf("the copy of the 2-hour original is not on %s: %v", timed.subject(), err)
+					}
+					if outcome != nil {
+						t.Fatalf("the copy on %s is not the one consistent winner: %v", timed.subject(), outcome)
+					}
+				default:
+					if !errors.Is(outcome, errLateFrameUnsettled) {
+						t.Fatalf("a copy of the 2-hour original on %s did not stay unsettled: %v", bus.KeptRoleSubject(role), outcome)
+					}
+				}
+			})
+		}
+	})
 	t.Run("storage pressure preserves an existing fact", func(t *testing.T) {
 		client := setupPublishTestClient(t, bus.WithStreamMaxBytes(32<<10))
 		_, original := indexOriginal(t, client, "ses_index_pressure", "index-pressure")

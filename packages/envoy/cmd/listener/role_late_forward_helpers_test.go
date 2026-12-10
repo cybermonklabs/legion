@@ -45,12 +45,13 @@ func lateForwardHub(t *testing.T, machine string) (listenerURL, sessionsURL stri
 	return asUser(t, uri, "listener"), asUser(t, uri, "sessions")
 }
 
-// newLateForwardRig is a crash rig whose listener connects as lateForwardHub's listener user, and
-// the URL of that user, on which a row starts the listener again or another one (routesOf).
-func newLateForwardRig(t *testing.T) (*crashRig, string) {
+// newLateForwardRig is a crash rig whose listener connects as lateForwardHub's listener user, built
+// with options (crashRigOption), and the URL of that user, on which a row starts the listener again
+// or another one (routesOf).
+func newLateForwardRig(t *testing.T, options ...crashRigOption) (*crashRig, string) {
 	t.Helper()
 	listenerURL, sessionsURL := lateForwardHub(t, lateForwardMachine)
-	rig := newCrashRigAs(t, listenerURL, sessionsURL)
+	rig := newCrashRigAs(t, listenerURL, sessionsURL, options...)
 	if machine := rig.cfg().machineID; machine != lateForwardMachine {
 		t.Fatalf("the rig's listener runs as machine %q, and its grant is rendered for %q", machine, lateForwardMachine)
 	}
