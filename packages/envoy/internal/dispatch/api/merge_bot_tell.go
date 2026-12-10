@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf16"
 
@@ -86,7 +87,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftOwnFailure:
 		reason = "the failed test reads a file that this pull request changes"
 	case mergebot.LeftCancelledThrice:
-		reason = "the work named under Failed test was cancelled 3 times"
+		reason = "the staging work was cancelled 3 times"
 	case mergebot.LeftConflict:
 		reason = "it conflicts with main and the pull requests before it in the staging"
 	case mergebot.LeftUnknown:
@@ -108,17 +109,22 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		} else {
 			body += "Run: none (no staging run was selected)\n"
 		}
-		if left.UnknownCount >= 3 {
-			subject := "This unit"
-			if left.Reason == mergebot.LeftStalled {
-				subject = "This group"
-			}
-			body += subject + " is held until a new head.\n"
+		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {
+			body += "This unit is held until a new head.\n"
+		}
+		if left.Reason == mergebot.LeftStalled && !left.RetryAfter.IsZero() {
+			body += fmt.Sprintf("The merge bot may test these exact heads again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
 		}
 		body += "Cause details:\n"
 		evidence = left.Detail
 	} else if left.Reason == mergebot.LeftStaleStack {
 		body += "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n"
+	} else if left.Reason == mergebot.LeftCancelledThrice {
+		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
+		if !left.RetryAfter.IsZero() {
+			body += fmt.Sprintf("The merge bot may test these exact heads again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
+		}
+		body += "Cancelled work:\n"
 	} else {
 		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
 	}

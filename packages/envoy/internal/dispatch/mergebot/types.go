@@ -284,6 +284,12 @@ func (h StagingHold) Holds(base string) bool {
 	return h.Count >= 3 || (h.Count > 0 && h.BaseSHA == base)
 }
 
+// StagingCooldown is a retry deadline and its database-time eligibility result.
+type StagingCooldown struct {
+	Until  time.Time
+	Active bool
+}
+
 // StagingPush is a persisted intent, written before the worker pushes its ref.
 type StagingPush struct {
 	N           int
@@ -316,6 +322,7 @@ type StagingLeft struct {
 	Test         string // failed target, cancelled works or conflicting files
 	Detail       string
 	UnknownCount int
+	RetryAfter   time.Time // database-derived retry time for infrastructure endings
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have
