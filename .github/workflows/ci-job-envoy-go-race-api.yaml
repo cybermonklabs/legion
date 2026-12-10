@@ -18,14 +18,6 @@ name: CI job envoy-go-race-api
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_READER_ROLE:
-        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -139,7 +131,7 @@ jobs:
           job: envoy-go-race-api
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       - name: List the leg's targets
         id: leg
@@ -239,11 +231,6 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
-
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-      - name: Stop the owned cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

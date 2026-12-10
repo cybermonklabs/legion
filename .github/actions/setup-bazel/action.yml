@@ -23,18 +23,19 @@ description: >-
   builds and sandboxed test results have matching inputs; external tests always execute.
 
   In a job that builds or tests (neither `restore-cache` nor `restore-disk-cache` is 'false'), it
-  reads the remote cache in S3 when its three cache inputs (`cache-bucket`, `cache-region` and
-  `cache-reader-role`) are set, the run is not from a fork and the cache reader role's trust
-  admits the run's event and ref: it signs in with the job's OIDC token, exports neither the
-  region nor the session's credentials to the job's environment, and starts bazel-remote, which
-  reads the bucket straight over HTTPS and which Bazel reads on 127.0.0.1:9092, read only, with
-  outage settings that make every later action run once the bucket stops answering. A sign-in
-  failure fails the job unless this caller explicitly declares its new reader trust pending.
-  A pending refusal warns and reads no remote cache. An unadmitted ref, missing input or fork
-  starts no reader; the job still runs its requested targets.
-  The session's three credentials reach only the start step. The calling job stops the reader
-  after its last Bazel command with this action's remote-cache.sh stop
-  (.github/ci-notes/ci-caches.md#the-remote-cache-reader).
+  reads and writes the remote cache in S3 when its three cache inputs (`cache-bucket`,
+  `cache-region` and `cache-role`) are set and the run is not from a fork: it signs in with the
+  job's OIDC token, exports neither the region nor the session's credentials to the job's
+  environment, and starts bazel-remote, which Bazel reads and writes on 127.0.0.1:9092 and which
+  reads and writes the bucket straight over HTTPS. Bazel uploads what each action it runs makes;
+  bazel-remote queues it and sends it to the bucket in the background, and
+  .github/actions/bazel-test waits a bounded time for that queue after each leg
+  (remote-cache.sh drain). A fork or a missing input starts no cache and fails nothing: the job
+  runs its requested targets uncached. A sign-in that fails fails setup. The session's three
+  credentials reach only the start step. A cache lookup that misses or fails runs the action on
+  the runner; an output of a cache hit that a later action needs and cannot download makes Bazel
+  run the command again, up to 5 times by its default, and then fail it
+  (.github/ci-notes/ci-caches.md#the-remote-cache).
 inputs:
   job:
     description: >-
@@ -45,27 +46,21 @@ inputs:
     default: ""
   cache-bucket:
     description: >-
-      The cache bucket's name, the secret LEGION_CACHE_BUCKET. With cache-region and
-      cache-reader-role set, a job that builds or tests reads the remote cache; empty, it reads
-      none. Only the reader decision and the reader's start receive it.
+      The cache bucket's name, the secret LEGION_CACHE_BUCKET. With cache-region and cache-role
+      set, a job that builds or tests reads and writes the remote cache; empty, it uses none.
+      Only the cache decision and the cache's start receive it.
     required: false
     default: ""
   cache-region:
     description: >-
-      The bucket's AWS region, the secret LEGION_CACHE_REGION. Only the reader decision, the role
-      sign-in and the reader's start receive it.
+      The bucket's AWS region, the secret LEGION_CACHE_REGION. Only the cache decision, the role
+      sign-in and the cache's start receive it.
     required: false
     default: ""
-  cache-reader-role:
+  cache-role:
     description: >-
-      The role the reader assumes, the secret LEGION_CACHE_READER_ROLE. Only the reader decision
-      and the role sign-in receive it.
-    required: false
-    default: ""
-  reader-trust:
-    description: >-
-      'pending' only for a caller whose new reader workflow trust has not been applied: a refused
-      sign-in warns and reads no remote cache. Empty makes every refused sign-in fail setup.
+      The role the job assumes to read and write the bucket, the secret LEGION_CACHE_WRITER_ROLE.
+      Only the cache decision and the role sign-in receive it.
     required: false
     default: ""
   bazel-diff:
@@ -92,9 +87,9 @@ inputs:
     required: false
     default: "true"
 outputs:
-  remote-cache-read:
-    description: Whether the job actually started the remote cache reader.
-    value: ${{ steps.reader.outputs.read == 'true' }}
+  remote-cache:
+    description: Whether the job actually started the remote cache, which it reads and writes.
+    value: ${{ steps.cache.outputs.use == 'true' }}
 runs:
   using: composite
   steps:
@@ -221,14 +216,13 @@ runs:
         key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
         restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
 
-    # The reader needs all three cache inputs, and a run the reader role's trust admits. A fork, an
-    # empty input or a ref the trust does not admit starts no reader and fails no step for that
-    # absence, and the last prints a warning that names the event and the ref. This step and the
-    # start step below are the only ones that receive the bucket; the region reaches the sign-in
-    # between them as well.
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+    # The cache needs all three cache inputs and a run that is not from a fork. A fork or an empty
+    # input starts no cache and fails no step for that absence. This step and the start step below
+    # are the only ones that receive the bucket; the region reaches the sign-in between them as
+    # well.
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
     - id: remote-cache
-      name: Decide whether this job reads the remote cache
+      name: Decide whether this job uses the remote cache
       shell: bash
       env:
         BUILDS: ${{ inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' }}
@@ -236,38 +230,35 @@ runs:
         REPOSITORY: ${{ github.repository }}
         LEGION_CACHE_BUCKET: ${{ inputs.cache-bucket }}
         LEGION_CACHE_REGION: ${{ inputs.cache-region }}
-        LEGION_CACHE_READER_ROLE: ${{ inputs.cache-reader-role }}
+        LEGION_CACHE_ROLE: ${{ inputs.cache-role }}
       run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" decide
 
     # The pinned action exports neither the region nor the session's credentials to the job's
     # environment, where every later step, each Bazel command among them, would read them: the
     # start step below takes the credentials from its outputs, and no other step reads them.
-    # A sign-in that fails fails setup, except for the three callers whose new workflow trust is
-    # explicitly pending application. They warn and read no remote cache until sign-in succeeds.
-    - if: steps.remote-cache.outputs.read == 'true'
+    # A sign-in that fails fails setup.
+    - if: steps.remote-cache.outputs.use == 'true'
       id: aws
-      name: Assume the cache reader role with the job's OIDC token
+      name: Assume the cache role with the job's OIDC token
       uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
-      continue-on-error: ${{ inputs.reader-trust == 'pending' }}
       with:
-        role-to-assume: ${{ inputs.cache-reader-role }}
+        role-to-assume: ${{ inputs.cache-role }}
         aws-region: ${{ inputs.cache-region }}
         role-duration-seconds: 3600
         mask-aws-account-id: true
         output-env-credentials: false
         output-credentials: true
 
-    - if: always() && steps.remote-cache.outputs.read == 'true'
+    - if: always() && steps.remote-cache.outputs.use == 'true'
       id: signed-in
-      name: Record the actual cache reader sign-in outcome
+      name: Record the actual cache sign-in outcome
       shell: bash
       env:
         SIGN_IN_OUTCOME: ${{ steps.aws.outcome }}
-        READER_TRUST: ${{ inputs.reader-trust }}
       run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" signed-in
 
-    - if: steps.signed-in.outputs.read == 'true'
-      id: reader
+    - if: steps.signed-in.outputs.use == 'true'
+      id: cache
       name: Start bazel-remote for the bucket
       shell: bash
       env:
@@ -298,11 +289,11 @@ runs:
         ci_tools_fetch "$bazel_remote_row" "$binary"
         chmod +x "$binary"
         bash "$GITHUB_ACTION_PATH/remote-cache.sh" start "$binary" "$(ci_tools_field "$bazel_remote_row" version)"
-        echo "read=true" >> "$GITHUB_OUTPUT"
+        echo "use=true" >> "$GITHUB_OUTPUT"
 
-    - name: Report whether the job actually reads the remote cache
+    - name: Report whether the job actually uses the remote cache
       if: always()
       shell: bash
       env:
-        READ: ${{ steps.reader.outputs.read == 'true' }}
-      run: printf 'setup-bazel remote-cache-read=%s\n' "$READ"
+        USE: ${{ steps.cache.outputs.use == 'true' }}
+      run: printf 'setup-bazel remote-cache=%s\n' "$USE"

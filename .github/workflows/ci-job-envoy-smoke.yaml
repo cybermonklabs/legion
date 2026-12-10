@@ -16,14 +16,6 @@ name: CI job envoy-smoke
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_READER_ROLE:
-        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -119,7 +111,7 @@ jobs:
           job: envoy-smoke
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # Build the smoke image first: both the smoke test and the held-port image read
       # ENVOY_SMOKE_IMAGE from Docker. When smoke-image itself was reached, run it through
@@ -231,10 +223,6 @@ jobs:
           # shellcheck disable=SC2016 # ${VERSION} is Pulumi's placeholder, not a shell expansion
           pulumi package get-schema "$RUNNER_TEMP/pr" | jq -e '.version == "1.2.3" and .pluginDownloadURL == "https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}"'
         working-directory: packages/envoy/infra
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-      - name: Stop the owned cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

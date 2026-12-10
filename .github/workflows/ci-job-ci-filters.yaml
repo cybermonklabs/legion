@@ -16,14 +16,6 @@ name: CI job ci-filters
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_READER_ROLE:
-        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -70,7 +62,7 @@ jobs:
           job: ci-filters
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # The job's three checks, each a target: every workflow file GitHub can read and its size
       # (check-workflow-files.sh); actionlint 1.7.12, the copy .github/ci-images.yaml's actionlint
@@ -88,10 +80,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: ci-filters
           flags: --test_env=ACTIONLINT_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-      - name: Stop the owned cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

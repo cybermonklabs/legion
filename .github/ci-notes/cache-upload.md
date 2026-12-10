@@ -80,7 +80,7 @@ A large blob's try takes much of the deadline, about 7.7 minutes for 1 GiB and 1
 
 The job's write credential comes from its GitHub ID token: `aws-actions/configure-aws-credentials` trades it, for the audience `sts.amazonaws.com`, for a session of the writer role.
 The session lasts 3600 seconds (`role-duration-seconds`), the role's maximum, so the credential expires at most one hour after the job got it, and the job's 20 minutes end well within that hour, which matters because the program does not renew its credential.
-The writer role's trust admits this workflow on main alone, for both events, which is why the job holds `id-token: write` beside the `actions: read` that reads the run and its artifacts.
+The writer role's trust admits this workflow at main, for both events, beside the CI workflows that read and write the cache with it (.github/ci-notes/ci-caches.md#the-remote-cache), which is why the job holds `id-token: write` beside the `actions: read` that reads the run and its artifacts.
 
 The program signs its requests with the three values the action exports, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, and reads no other part of the AWS SDK's chain of credentials, so the writer role is the only identity it can write as.
 It prints the ID token's issuer, audience and expiry and the session's expiry, never a token's or a key's value.
@@ -89,7 +89,7 @@ The session's expiry comes from the action's `aws-expiration` output, which only
 
 The bucket, its region and the writer role's ARN are the Actions secrets `LEGION_CACHE_BUCKET`, `LEGION_CACHE_REGION` and `LEGION_CACHE_WRITER_ROLE`, so no file of this public repository and no line of its public logs names them: GitHub masks a secret's value wherever a log would print it.
 None of them is a credential.
-Each is a name, and a sign-in with the role's ARN still needs the job's own GitHub ID token, which only a job with `id-token: write` gets, and the role's trust condition, which admits this workflow on main alone; a step that read them could sign in as nothing.
+Each is a name, and a sign-in with the role's ARN still needs the job's own GitHub ID token, which only a job with `id-token: write` gets, and the role's trust condition, which admits only this repository's runs of the workflows `deploy/aws/ci-cache/Pulumi.yaml` names; a step that read the names alone could sign in as nothing.
 So no step echoes or masks them.
 Where one is empty, the first step finds it, one line says that no writer signs in and nothing is written, no later step runs, and the job succeeds.
 

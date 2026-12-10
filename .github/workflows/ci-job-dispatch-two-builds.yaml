@@ -32,14 +32,6 @@ name: CI job dispatch-two-builds
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_READER_ROLE:
-        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -234,7 +226,7 @@ jobs:
           job: dispatch-two-builds
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # The first-rollout build: the newest release before the first that registers its schema
       # numbers (FIRST_ROLLOUT_COMMIT above, and firstRolloutRelease in
@@ -374,12 +366,6 @@ jobs:
         with:
           name: dispatch-two-builds-browser-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
-
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-      - &stop_reader
-        name: Stop the owned cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -532,7 +518,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: same
           flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD
-      - *stop_reader
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

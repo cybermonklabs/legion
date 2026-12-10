@@ -29,14 +29,6 @@ name: CI job envoy-go-race
 # `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_READER_ROLE:
-        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -130,7 +122,7 @@ jobs:
           job: envoy-go-race
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       - name: Race-test cmd/listener
         uses: ./.github/actions/bazel-test
@@ -155,11 +147,6 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-      - &stop_reader
-        name: Stop the owned cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -274,7 +261,6 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
-      - *stop_reader
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -358,7 +344,7 @@ jobs:
           job: envoy-go-race
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       - name: Race-test internal/dispatch/store
         uses: ./.github/actions/bazel-test
         with:
@@ -382,7 +368,6 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
-      - *stop_reader
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -469,7 +454,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order
           flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m
-      - *stop_reader
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

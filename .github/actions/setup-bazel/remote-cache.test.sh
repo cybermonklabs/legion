@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Exercise the reader (remote-cache.sh) with owned native fixture processes: the decision for a
-# fork, a missing name and a run the reader role's trust does not admit, the real start of a
-# stand-in that reads its S3 settings and credentials as bazel-remote does, the failures that must
-# leave Bazel unconfigured, and the stop of only the process the start owns.
+# Exercise setup-bazel's remote cache (remote-cache.sh) with owned native fixture processes: the
+# decision for every run of this repository, a fork, a job that builds nothing and a missing name;
+# the sign-in's outcome; the real start of a stand-in that reads its S3 settings and credentials as
+# bazel-remote does, and the failures that must leave Bazel unconfigured; the drain's wait for the
+# uploads bazel-remote's log shows queued, its bound and its warning; and the stop of only the
+# process the start owns.
 # The file-only test imports the standard library alone, so it builds outside every module
 # (GOWORK=off). Under Bazel it keeps a build cache in its own TEST_TMPDIR, since the sandbox mounts
 # the job's GOCACHE read-only.

@@ -57,14 +57,6 @@ name: CI job plugin-pack
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_READER_ROLE:
-        required: false
     inputs:
       job:
         description: >-
@@ -149,7 +141,7 @@ jobs:
           job: plugin-pack
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
 
       # The three tests, by name, in //packages/daemon/internal/daemon:daemon_plugin_pack_test
@@ -163,11 +155,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: plugin-pack
           flags: --test_timeout=900 --test_env=HOME
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-      - &stop_reader
-        name: Stop the owned cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -321,7 +308,7 @@ jobs:
           job: step-models-chain
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
 
       # The e2e-tagged tests of internal/daemon in
@@ -352,8 +339,6 @@ jobs:
           name: step-models-evidence-${{ github.run_attempt }}
           path: ${{ runner.temp }}/step-models-evidence
           if-no-files-found: warn
-
-      - *stop_reader
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

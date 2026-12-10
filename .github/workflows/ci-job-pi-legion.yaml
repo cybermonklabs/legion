@@ -28,14 +28,6 @@ name: CI job pi-legion
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_READER_ROLE:
-        required: false
     inputs:
       job:
         description: >-
@@ -161,7 +153,7 @@ jobs:
           job: pi-legion
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           # The suite's `go run` is the host go outside the sandbox: it reads the caches restored above.
           export-go-env: 'true'
       # The contracts build and the plugin's test suite, on Bazel's own Bun and install: the two
@@ -175,11 +167,6 @@ jobs:
           job: pi-legion
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-      - &stop_reader
-        name: Stop the owned cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -222,7 +209,7 @@ jobs:
           job: pi-legion-build
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The contracts build, the typecheck, the skills' guard (every skill within its budget, every
       # link resolving, and the Legion guides' sentences on what counts a review round; a text
       # check a pull request runs here rather than leave it to pi-legion's suite in the merge
@@ -246,7 +233,6 @@ jobs:
           name: pi-legion-pr
           path: ${{ runner.temp }}/bazel-test/pi-legion-build-pi-legion-build-1/testlogs/packages/pi-legion/pack/test.outputs/*.tgz
           if-no-files-found: ignore
-      - *stop_reader
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

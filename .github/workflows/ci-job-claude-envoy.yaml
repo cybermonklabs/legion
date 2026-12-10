@@ -16,14 +16,6 @@ name: CI job claude-envoy
 # `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_READER_ROLE:
-        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -73,7 +65,7 @@ jobs:
           job: claude-envoy
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The lint, the typecheck, the release's build and check (scripts/verify-build.sh: nothing
       # commits dist/ or legion/, and release.yaml's claude_envoy_build builds them), and the tests
       # (LEGION_E2E, the target's own env) and the release's two packs (tests/pack-check.sh: the
@@ -129,11 +121,6 @@ jobs:
           name: claude-envoy-pr
           path: ${{ steps.packed.outputs.directory }}/*.tgz
           overwrite: true
-
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-      - name: Stop the owned cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

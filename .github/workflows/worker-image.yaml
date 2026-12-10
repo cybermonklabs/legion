@@ -3,14 +3,6 @@ name: Worker Image
 on:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_READER_ROLE:
-        required: false
     inputs:
       legion_version:
         description: The legion version this run's release decided (legion_build's version), which becomes the image's org.opencontainers.image.version label on main; empty when legion releases nothing
@@ -77,7 +69,7 @@ permissions:
   packages: write # ghcr.io push
   actions: read
   checks: write
-  id-token: write # the build's read-only Bazel cache reader
+  id-token: write # the build's Bazel cache
 
 jobs:
   build:
@@ -249,8 +241,7 @@ jobs:
           job: worker-image
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          reader-trust: pending
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       - name: Build the image target with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
         uses: ./.github/actions/bazel-test
@@ -267,11 +258,6 @@ jobs:
           flags: >-
             --test_env=HOME --test_env=LEGION_REVISION --test_env=LEGION_CONTRACT_ORDER
             --test_env=PI_LEGION_VERSION --test_env=PI_ENVOY_VERSION
-
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-      - name: Stop the owned cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
 
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-ends-with-a-ci-ok-report
       - name: Report ci-ok when this job decides a merge-group run

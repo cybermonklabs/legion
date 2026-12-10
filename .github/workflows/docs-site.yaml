@@ -6,11 +6,11 @@ name: Docs site
 # held the two copies equal: a step changed in one copy alone made main build what no pull request
 # built.
 #
-# Three inputs and the cache secrets carry the only difference between the callers. Two booleans
+# Three inputs and the secrets carry the only difference between the callers. Two booleans
 # add trailing steps that only docs-pages.yaml needs, upload-pages-artifact the two uploads of the
 # site and save-cache the cache save, and `.github/workflows/ci.yaml#ci-ok-changes` adds the ci-ok
-# report its own jobs end with. Only ci.yaml's call passes the three cache secrets, so
-# docs-pages.yaml's build reads no remote cache. Every other step is the same for both.
+# report its own jobs end with. Only ci.yaml's call passes secrets (`secrets: inherit`), so
+# docs-pages.yaml's build uses no remote cache. Every other step is the same for both.
 #
 # A reusable workflow, not a composite action, for two reasons. A composite action's step keys do
 # not include timeout-minutes, which the screenshots step sets. `services:` is a job-level key,
@@ -27,23 +27,15 @@ name: Docs site
 # reference, "Supported keywords for jobs that call a reusable workflow"). So what this job gets is
 # the calling job's to declare: ci.yaml's docs job declares `contents: read` for the checkout, the
 # `actions: read` and `checks: write` its ci-ok report needs, and `id-token: write` for the
-# read-only cache reader's sign-in (.github/ci-notes/ci-caches.md#the-remote-cache-reader).
+# remote cache's sign-in (.github/ci-notes/ci-caches.md#the-remote-cache).
 # docs-pages.yaml's build job declares `contents: read` alone; that call passes no
-# `ci-ok-changes` and no cache secret, so the report step skips, no reader signs in, and the
+# `ci-ok-changes` and no secret, so the report step skips, no cache sign-in runs, and the
 # checkout is the whole of what it asks the token for.
 #
 # On a pull request a change here runs the docs job whole (bazel/bazel-select.sh's plan runs whole
 # each job whose own workflow changed); a merge group that changes it runs every job whole.
 on:
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_READER_ROLE:
-        required: false
     inputs:
       upload-pages-artifact:
         description: >-
@@ -189,8 +181,7 @@ jobs:
           job: docs
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          reader-trust: pending
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           # The generator's builds of six Go commands are the host go's, outside the sandbox: they
           # read the go-docs entry restored above (only needed when the site unit runs).
           export-go-env: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == '' }}
@@ -293,10 +284,6 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-      - name: Stop the owned cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
       # ci.yaml's call only: on a merge-group run whose group this job's own result decides it
       # posts the failing ci-ok at once, and on every other run it posts nothing, the verdict
       # being `.github/workflows/ci.yaml#ci-ok` job's own check run (.github/actions/ci-ok-report says how).

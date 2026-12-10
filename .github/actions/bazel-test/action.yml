@@ -30,6 +30,9 @@ description: >-
   and the leg's `go-test-events/bazel/<job>-<unit>-<leg>/executed.jsonl` names each one's file by
   its BEP result id. Replayed test logs remain in the BEP artifact, not in the current run's events
   or CPU evidence. .github/actions/go-test-events-upload uploads the execution events.
+  Last, pass or fail, it waits a bounded time (60 s) for the uploads the job's bazel-remote has
+  queued for the remote cache's bucket, and warns with their counts at the bound
+  (.github/actions/setup-bazel/remote-cache.sh drain; a job with no remote cache waits for none).
 
   With `list-only`, the action reads the leg's targets as above, writes them to the output
   `labels` and keeps them in the leg's directory, and stops: it runs and uploads nothing, so a
@@ -355,3 +358,11 @@ runs:
         include-hidden-files: true
         if-no-files-found: ignore
         overwrite: true
+
+    # Last, after the artifact upload, so a job that times out while it waits still has the leg's
+    # evidence. The runner ends bazel-remote with the job, and an upload still queued then is lost.
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    - name: Wait for queued remote cache uploads to finish
+      if: always() && inputs.list-only != 'true'
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../setup-bazel/remote-cache.sh" drain

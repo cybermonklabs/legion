@@ -22,14 +22,6 @@ name: CI job dispatch-memory
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_READER_ROLE:
-        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -114,7 +106,7 @@ jobs:
           job: dispatch-memory
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # Only what the memory tag adds: envoy-go runs untagged tests of cmd/dispatch, so the filter
       # comes from go-tagged-tests.sh at run time.
@@ -134,12 +126,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-memory
           flags: --config=memory --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=3600 --local_test_jobs=1 --test_env=DISPATCH_TEST_DATABASE_URL
-
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-      - &stop_reader
-        name: Stop the owned cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -178,7 +164,7 @@ jobs:
           job: dispatch-memory
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # Only what the memory tag adds: envoy-go runs untagged tests of internal/cistore, so the
       # filter comes from go-tagged-tests.sh at run time.
       - name: List the memory-tagged tests to run
@@ -195,8 +181,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: cistore
           flags: --config=memory --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=2400
-
-      - *stop_reader
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

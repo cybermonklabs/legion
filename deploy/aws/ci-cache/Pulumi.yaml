@@ -274,8 +274,13 @@ resources:
     options:
       provider: ${aws}
 
-  # Only the upload workflow at main can write. AWS cannot test event_name, so cache-upload.yaml
-  # keeps only the workflow_run and workflow_dispatch triggers.
+  # The one role of this repository's CI cache. The jobs of ci.yaml, and of the workflows it calls
+  # (the ci-job-*.yaml files, docs-site.yaml, dispatch-browser.yaml and worker-image.yaml), read
+  # and write the bucket with it on every event and ref of this repository: the bazel-remote that
+  # .github/actions/setup-bazel starts sends the bucket what each job's Bazel builds. A job inside a
+  # called workflow carries the called file's job_workflow_ref, and ci.yaml keeps its shards in
+  # called files to stay under GitHub's size limit for a workflow file. A fork's run gets no secret
+  # and no OIDC token. cache-upload.yaml at main keeps its place until that uploader is removed.
   writer:
     type: aws:iam:Role
     properties:
@@ -292,11 +297,17 @@ resources:
               Condition:
                 StringEquals:
                   "token.actions.githubusercontent.com:aud": sts.amazonaws.com
-                  "token.actions.githubusercontent.com:sub": ${subjectPrefix}:ref:refs/heads/main
                   "token.actions.githubusercontent.com:repository_id": ${repositoryId}
                   "token.actions.githubusercontent.com:repository_owner_id": ${ownerId}
-                  "token.actions.githubusercontent.com:ref": refs/heads/main
-                  "token.actions.githubusercontent.com:job_workflow_ref": cybermonklabs/legion/.github/workflows/cache-upload.yaml@refs/heads/main
+                StringLike:
+                  "token.actions.githubusercontent.com:sub": "${subjectPrefix}:*"
+                  "token.actions.githubusercontent.com:job_workflow_ref":
+                    - cybermonklabs/legion/.github/workflows/ci.yaml@*
+                    - cybermonklabs/legion/.github/workflows/ci-job-*.yaml@*
+                    - cybermonklabs/legion/.github/workflows/docs-site.yaml@*
+                    - cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@*
+                    - cybermonklabs/legion/.github/workflows/worker-image.yaml@*
+                    - cybermonklabs/legion/.github/workflows/cache-upload.yaml@refs/heads/main
     options:
       provider: ${aws}
 
@@ -323,12 +334,10 @@ resources:
     options:
       provider: ${aws}
 
-  # The jobs of ci.yaml, and of the workflows it calls (the ci-job-*.yaml files, docs-site.yaml,
-  # dispatch-browser.yaml and worker-image.yaml), read on this repository's pull requests, merge
+  # A read-only role. No workflow reads its secret, LEGION_CACHE_READER_ROLE, so no job assumes it;
+  # it stays, with that secret, until a later change removes both. Its trust admits the same CI
+  # workflows as the writer's, without cache-upload.yaml, on this repository's pull requests, merge
   # groups, main, scratch/ branches and the merge bot's automation/merge-bot/ staging branches.
-  # A job inside a called workflow carries the called file's job_workflow_ref, and ci.yaml keeps
-  # its shards in called files to stay under GitHub's size limit for a workflow file.
-  # A fork's run gets no OIDC token.
   reader:
     type: aws:iam:Role
     properties:
@@ -476,7 +485,8 @@ resources:
     options:
       provider: ${aws}
 
-  # The Actions secrets that ci.yaml and cache-upload.yaml read. They are secrets, not variables:
+  # The Actions secrets that ci.yaml's jobs and cache-upload.yaml read, all but
+  # LEGION_CACHE_READER_ROLE (the reader role above). They are secrets, not variables:
   # GitHub masks a secret's value in this public repository's run logs and prints a variable's in
   # plain text, and these values name the account, the bucket and the roles.
   secret-bucket:

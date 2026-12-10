@@ -16,14 +16,6 @@ name: CI job pi-envoy
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_READER_ROLE:
-        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -91,7 +83,7 @@ jobs:
           job: pi-envoy
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The contracts build, the typecheck, the tests (LEGION_E2E, the target's own env, runs the
       # docker-backed reply-grant row of extensions/envoy.test.ts, which starts a NATS server from
       # NATS_IMAGE of packages/envoy-client/test/nats-server.ts, the copy of nats:2.10) and the
@@ -113,11 +105,6 @@ jobs:
           name: pi-envoy-pr
           path: ${{ runner.temp }}/bazel-test/pi-envoy-pi-envoy-1/testlogs/packages/pi-envoy/pack/test.outputs/*.tgz
           if-no-files-found: ignore
-
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
-      - name: Stop the owned cache reader
-        if: always()
-        run: bash .github/actions/setup-bazel/remote-cache.sh stop
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
