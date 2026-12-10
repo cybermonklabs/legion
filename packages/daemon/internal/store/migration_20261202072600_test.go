@@ -177,13 +177,14 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 // database at this version that holds a queued task_branch row and an issue_branch row, a task
 // with its branch and the needs whose join conflicted, and the names its generation gave, the way
 // back deletes the task_branch row and keeps the other, writes the kind check again so that it
-// refuses task_branch and admits every other kind of laneKindsThroughOutboxKinds, including
-// close_read and merge_read on record.LaneDocuments and close_wait_publish on record.LaneBoard,
-// drops plan_tasks.branch, plan_tasks.join_conflicts and plan_branches and keeps the task, and
-// deletes the version row. The roll forward's Migrate then
-// applies the file again over the rows queued meanwhile: the task reads no branch and no
-// conflicted join, the generation that holds it has given the issue's branch alone, as to the one
-// task of a plan of one, and the outbox queues a task_branch row again.
+// refuses task_branch and admits every other kind of laneKindsThroughOutboxKinds, excluding the
+// later agent_message and cap_prompt (kindsAboveOutboxKinds) and including close_read and
+// merge_read on record.LaneDocuments and close_wait_publish on record.LaneBoard, drops
+// plan_tasks.branch, plan_tasks.join_conflicts and plan_branches and keeps the task, and deletes
+// the version row. The roll forward's Migrate then applies the file again over the rows queued
+// meanwhile: the task reads no branch and no conflicted join, the generation that holds it has
+// given the issue's branch alone, as to the one task of a plan of one, and the outbox queues a
+// task_branch row again.
 //
 // The control: a way back that writes the kind check again with task_branch still in it, where a
 // task_branch row is queued after the way back.

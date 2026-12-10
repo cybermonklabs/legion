@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "store",
     srcs = [
+        "agent_conversations.go",
+        "answer_questions.go",
+        "answer_tool_calls.go",
         "capabilities.go",
         "claim_agent.go",
         "claim_sessions.go",
@@ -69,6 +72,9 @@ go_test(
     name = "store_test",
     timeout = "long",  # keep
     srcs = [
+        "agent_conversations_test.go",
+        "answer_questions_test.go",
+        "answer_tool_calls_test.go",
         "bound_after_acquire_test.go",
         "bound_outage_test.go",
         "capabilities_test.go",
@@ -234,10 +240,15 @@ go_test(
         "migration_20261201223438_test.go",
         "migration_20261202072600_test.go",
         "migration_20261202072700_test.go",
+        "migration_20261202073003_test.go",
+        "migration_20261202073004_test.go",
+        "migration_20261202073005_test.go",
+        "migration_20261202073007_test.go",
         "migration_20261202160500_test.go",
         "migration_20261203030000_test.go",
         "migration_20261203030347_test.go",
         "migration_20261203085337_test.go",
+        "migration_20261203093000_test.go",
         "migration_20261203110224_keys_test.go",
         "migration_20261203110224_test.go",
         "migration_20261203131223_test.go",

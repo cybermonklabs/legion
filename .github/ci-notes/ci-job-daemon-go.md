@@ -92,9 +92,13 @@ measurements:
   cores nor Postgres, it took 194.5 s, but the other leg then held every Postgres package, and
   internal/store took 407.4 s there and the leg 611 s of job.
 - **The race step takes four legs.** internal/daemon takes three, a group of its tests each
-  ([below](#why-internaldaemons-tests-run-in-three-legs)), and the other race packages one, whose
-  time is internal/launcher's: 292 s, where internal/intake took 134 s with its tests beside each
-  other.
+  ([below](#why-internaldaemons-tests-run-in-three-legs)), and the other race packages one. When
+  that leg held four packages (internal/intake, internal/launcher, internal/sessionproxy and
+  internal/shimwire), its time was internal/launcher's: 292 s, where internal/intake took 134 s
+  with its tests beside each other. That measurement holds none of the three targets added to the
+  leg later (answer_test, answerloop_test and ghtool_test,
+  [below](#why-the-question-pipelines-packages-run-under-the-race-detector)), so it is not the
+  time of the leg's seven targets.
 
 The rules the legs keep under Bazel:
 
@@ -173,3 +177,26 @@ later without a hand edit:
 To rebalance, move test names between groups in `packages/daemon/internal/daemon/test_groups.bzl`
 based on each target's test times in the `bazel-bep-daemon-go-*` artifacts' `test.xml` and
 `test.log` files (each Go test runs with `-test.v=test2json` under `--config=ci`).
+
+## Why the question pipeline's packages run under the race detector
+
+internal/answer, internal/answerloop and internal/ghtool share state across goroutines, so each
+one's test target runs once, under `--config=race`, in daemon-go-race-rest's `daemon-go/race`
+unit beside internal/intake's, and daemon-go-legs' `daemon-go/legs` unit subtracts each package
+(`:all`) as it subtracts internal/intake:
+
+- **internal/answer:** End and Close reach the engine's map of the answer running on each session
+  and its closed flag (Engine.mu) from the daemon's other goroutines; its configuration writes take
+  Engine.configMu one at a time; and an answer's tool calls run on goroutines of their own and hand
+  their outputs back on the run's done channel.
+- **internal/answerloop:** the loop's workers, one goroutine per conversation being answered, up to
+  answers.bounds.concurrent, share its running, waiting and kept state under Loop.mu.
+- **internal/ghtool:** the calls of one model turn run at once and share the gh help they have read
+  (Answer.helpsMu), and the daemon installs the leak check while those calls read it
+  (LeakCheck.mu).
+
+None of the three has a test that only a plain build runs (a `//go:build !race` file, or a test
+whose body reads raceEnabled), so no target of theirs stays in the plain unit, as one of
+internal/launcher's does. They add no runner: in run 46432973142 their plain go test runs took
+122, 27 and 13 s (daemon-go jobs 141914505749 and 141914505687), against internal/launcher's 154 s
+under the detector in the same run (job 141914505767).

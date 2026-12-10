@@ -189,11 +189,13 @@ entry every job that restores go-daemon downloads, and the step builds them in a
 (run 43990864191).
 
 The fill's x86_64 leg builds the test binary of every package (`go test -c -o /dev/null ./...`)
-and the race build of five packages, whose objects are cache entries of their own. Those five are
-the packages of the `daemon-go/race` unit (internal/intake, internal/launcher,
-internal/sessionproxy and internal/shimwire) and of the
-`daemon-go/race-daemon` unit (internal/daemon). Those units are Bazel runs under `--config=race`,
-whose objects Bazel's own caches hold, so the race build's one host-go reader is daemon-go's
+and the race build of internal/daemon, internal/sessionproxy, internal/launcher, internal/intake
+and internal/shimwire, whose objects are cache entries of their own.
+The `daemon-go/race` unit runs internal/answer, internal/answerloop, internal/ghtool,
+internal/intake, internal/launcher, internal/sessionproxy and internal/shimwire, and the
+`daemon-go/race-daemon` unit runs internal/daemon. Those units are Bazel runs under `--config=race`,
+whose objects Bazel's own caches hold, so adding race targets does not extend the host-go fill.
+The race build's one host-go reader is daemon-go's
 forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in its
 `legs` unit): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the
 daemon module, in a copy of go.work with absolute `use` paths and nats-server replaced by a hooked
@@ -205,7 +207,7 @@ odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages o
 standard library that `go list -race -tags odatrace -deps -test ./internal/testnats/` names, test
 variant and test main included, 37 neither belong to nats-server nor import it: they and the race
 standard library, with their vet facts, are what the reader takes from this fill, and all of them
-are in the five packages' race build (`go list -race -deps -test` of both). That
+are in the fill's race build (`go list -race -deps -test` of both). That
 race build compiles 1,474 packages outside the standard library, so most of it is read by no host
 go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
 writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
@@ -227,7 +229,7 @@ of command CPU. Not measured: the same run on a cache the fill left, whose vet f
 reads from go's build and from one run (after a `go test -c` in the checkout that compiled these
 dependencies and failed at internal/testnats itself, 259 of the next run's 278 vet actions were
 cached), and the download the smaller entry would save on a runner. A change to what an entry
-holds waits for a measurement on a runner, so the fill stays the five packages' race build. For
+holds waits for a measurement on a runner, so the fill keeps its current race build. For
 the `v2.15.3` target, which raises four modules to the releases nats-server v2.15.3's go.mod
 requires, 11 of the 37 packages (those in or importing the raised modules) compile again in that
 run whichever fill.
