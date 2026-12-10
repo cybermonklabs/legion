@@ -34,7 +34,7 @@ const leaderReadLostBound = 8 * time.Second
 func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry) (*testnats.UnansweredRelay, *natsgo.Conn, *SessionRegistry) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
-	client, err := bus.Connect([]string{relay.URL()}, bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithRequestWait(untilGiveUp(t)))
+	client, err := bus.Connect([]string{relay.URL()}, bus.WithBucketReadTimeout(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
