@@ -2055,7 +2055,7 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 // body is read under a deadline past the run, its drain's clock (Deps.BodyDrainClock) a fake that
 // stands pastTheRun ahead of the wall clock, so a body sent late is read and judged rather than
 // cut off (body_drain_test.go's rows hold the drain to production's bound). The server runs on
-// clock, a fake that only the row which moves a run to its bound (keyedHandlerLimit) moves: no
+// clock, a fake that only the row which moves a run to IdempotencyRunLimit moves: no
 // other row waits on a timer of the server's clock. sweeps records each ask sweep of a closed
 // issue.
 type repeatRig struct {
@@ -2502,7 +2502,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				}
 			})
 		})
-		// The run arms its bound, keyedHandlerLimit, on the server's clock as it starts, and the row
+		// The run arms its bound, IdempotencyRunLimit, on the server's clock as it starts, and the row
 		// moves the clock there once the run has committed its first step and holds at it: the bound
 		// is the one thing within the row that ends the run, and it ends it with its key's row
 		// written.
@@ -2510,7 +2510,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		cutOff := make(chan *httptest.ResponseRecorder, 1)
 		go func() { cutOff <- rig.keyedStatusChange(t, write, key) }()
 		testwait.Receive(t, "the run to commit its first step", reached)
-		bound := start.Add(keyedHandlerLimit)
+		bound := start.Add(contracts.IdempotencyRunLimit)
 		rig.clock.AwaitArmedAt(t, "the run's bound", bound)
 		rig.clock.Set(bound)
 		if cut := testwait.Receive(t, "the cut-off run's answer", cutOff); cut.Code < http.StatusInternalServerError {
