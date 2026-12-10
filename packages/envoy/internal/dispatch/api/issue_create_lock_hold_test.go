@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -67,7 +68,7 @@ func TestACreateRefusesAnInvalidSpecWhileItsProjectsLocksAreHeld(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the project's lock holder: %v", err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	if err := lockProjectIssueDependencies(ctx, holder, project); err != nil {
 		t.Fatalf("hold the project's dependency lock: %v", err)
 	}
@@ -111,7 +112,7 @@ func TestACreateThatWaitsForItsProjectsOwnerLockStoresItsSpecsTaskCount(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	if err := store.LockOwner(ctx, holder, store.ProjectOwner(project)); err != nil {
 		t.Fatal(err)
 	}
