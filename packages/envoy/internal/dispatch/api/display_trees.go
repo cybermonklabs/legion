@@ -357,8 +357,8 @@ type replyBlockRead struct {
 // names none. The block is one of a comment, a message or an ask (replyBlockOwner), and its
 // excerpt is read in the mode of that item (texttrees.ModeOfKind). The excerpt of a block of a
 // comment's or a message's body is a piece of that body, so a U+FEFF it starts with is read as
-// the character it is there (pmdoc.PieceMarkdown); that of a part of an ask is read as the whole
-// text it is (itemBodyBlock).
+// text (pmdoc.PieceMarkdown); that of a part of an ask is read as the whole text it is
+// (itemBodyBlock).
 func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *replyBlockRead {
 	if block == nil {
 		return nil

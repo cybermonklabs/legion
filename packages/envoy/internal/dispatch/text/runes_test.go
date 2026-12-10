@@ -109,6 +109,64 @@ func TestLinkRangesDropOneLeadingByteOrderMark(t *testing.T) {
 	}
 }
 
+// HeadRefsOfPiece reads a U+FEFF a piece starts with as the piece's first character: each row's
+// head is the cut of a reader that reads the mark as text, where HeadRefs, reading a whole text,
+// drops it. An address behind the mark is a reference that starts past the piece's first
+// character, so a cut inside it moves back to the mark, where HeadRefs would cut it by length
+// behind the mark it drops; so does a link behind it; the line behind it, four spaces in, is a
+// paragraph holding a code span the cut moves back past, where HeadRefs reads indented code; a key
+// right after the mark stands after a character and is no bare reference; a second mark is text
+// to both. A limit below the ellipsis's runes keeps no rune, and a negative one cuts nothing, as
+// HeadRefs answers whatever the text starts with. A piece that does not start with the mark,
+// every text of the shared head table that does not, is cut as HeadRefs cuts it.
+func TestHeadRefsOfPieceReadsTheLeadingMarkAsText(t *testing.T) {
+	address := "dispatch://CORE-1/artifact/" + strings.Repeat("a", 600)
+	for _, row := range []struct {
+		piece    string
+		limit    int
+		ellipsis string
+		head     string
+		// whole is whether HeadRefs, which drops the mark, cuts the piece otherwise.
+		whole bool
+	}{
+		{"\ufeff" + address, 480, "", "\ufeff", true},
+		{"\ufeff" + address, 40, "…", "\ufeff…", true},
+		{"\ufeff\ufeff" + address, 480, "", "\ufeff\ufeff", false},
+		{"\ufeff[w](dispatch://CORE-1) " + strings.Repeat("x", 600), 10, "…", "\ufeff…", true},
+		{"\ufeff    ab `" + strings.Repeat("c", 100) + "` tail", 20, "…", "\ufeff    ab…", true},
+		{"\ufeffCORE-1234 " + strings.Repeat("y", 30), 8, "", "\ufeffCORE-12", false},
+		{"\ufeffabc", 0, "…", "…", false},
+		{"\ufeffabc", -1, "", "\ufeffabc", false},
+	} {
+		if got := HeadRefsOfPiece(row.piece, row.limit, row.ellipsis, Origins{}); got != row.head {
+			t.Errorf("HeadRefsOfPiece(%.80q, %d, %q) = %.200q, want %.200q", row.piece, row.limit, row.ellipsis, got, row.head)
+		}
+		if whole := HeadRefs(row.piece, row.limit, row.ellipsis, Origins{}); (whole != row.head) != row.whole {
+			t.Errorf("HeadRefs(%.80q, %d, %q) = %.200q: the row no longer tells the piece's cut from the whole text's as it says",
+				row.piece, row.limit, row.ellipsis, whole)
+		}
+	}
+
+	raw, err := os.ReadFile("testdata/head-refs.json")
+	if err != nil {
+		t.Fatalf("read table: %v", err)
+	}
+	var rows []headRefsRow
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatalf("parse table: %v", err)
+	}
+	for _, row := range rows {
+		if strings.HasPrefix(row.Text, ByteOrderMark) {
+			continue
+		}
+		origins := NewOrigins(row.Origin)
+		if got, want := HeadRefsOfPiece(row.Text, row.Limit, row.Ellipsis, origins), HeadRefs(row.Text, row.Limit, row.Ellipsis, origins); got != want {
+			t.Errorf("%s: HeadRefsOfPiece(%.80q, %d, %q, %q) = %.200q, want HeadRefs' %.200q",
+				row.Name, row.Text, row.Limit, row.Ellipsis, row.Origin, got, want)
+		}
+	}
+}
+
 // TestHeadRefsCostsTheSameOnABodyOfAnyLength holds a cut to the window it reads: each of 50 cuts
 // of a single line of 1 MiB - one of inline links side by side, each opening with a `[`, one of
 // link tails and one of keys - reads as many bytes (headWork) as the same cut of the line's first

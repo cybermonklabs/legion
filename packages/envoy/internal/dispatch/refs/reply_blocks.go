@@ -61,32 +61,11 @@ type ItemRepair struct {
 // its stored text as IndexItemIfOwed indexes it, its short ids resolved for the author its row
 // records (NewReader); an item that owes none plans nothing.
 func PlanItemIfOwed(ctx context.Context, q store.Queryer, kind ItemKind, itemID string, origins text.Origins) (ItemRepair, error) {
-	if kind == ItemAsk {
-		// An ask has no body of its own: its blocks are its parts, read from its row.
-		return planAskIfOwed(ctx, q, itemID, origins)
-	}
-	return planItemBody(ctx, q, kind, itemID, origins, false)
-}
-
-// PlanItemReindex plans the index of comment or message itemID from its stored body as
-// PlanItemIfOwed plans it, but for an item that owes none as well: the drain of the leading
-// mark's queue plans it (ReindexItemBlockMark). An item whose body starts with U+FEFF that a
-// build before this one indexed holds rows that build's split cut, which gave the mark to the
-// first block, while its body and the sum its state row records are unchanged, so PlanItemIfOwed
-// reads it as owing nothing and every read of its blocks reads it as not indexed (api's
-// indexedBlocks). Where that sum is the stored body's, the rows were cut from this very body, so
-// each block keeps the id of the row at its position (planItemIndexInPlace); an item owed an
-// index for a body written since is planned as PlanItemIfOwed plans it. An item whose rows already
-// stand as this build's split cuts its body, owed nothing besides, plans nothing.
-func PlanItemReindex(ctx context.Context, q store.Queryer, kind ItemKind, itemID string, origins text.Origins) (ItemRepair, error) {
-	return planItemBody(ctx, q, kind, itemID, origins, true)
-}
-
-// planItemBody plans the index of comment or message itemID from its stored body: where the item
-// owes one (PlanItemIfOwed), or, with forced, whether or not it does (PlanItemReindex).
-func planItemBody(ctx context.Context, q store.Queryer, kind ItemKind, itemID string, origins text.Origins, forced bool) (ItemRepair, error) {
 	var query string
 	switch kind {
+	case ItemAsk:
+		// An ask has no body of its own: its blocks are its parts, read from its row.
+		return planAskIfOwed(ctx, q, itemID, origins)
 	case ItemComment:
 		query = `
 			select c.body, coalesce(c.edited_at, c.created_at), true,
@@ -100,7 +79,7 @@ func planItemBody(ctx context.Context, q store.Queryer, kind ItemKind, itemID st
 			from messages m left join message_block_state s on s.message_id = m.id
 			where m.id = $1::uuid`
 	default:
-		return ItemRepair{}, fmt.Errorf("index the blocks of %s %s: not a comment or a message", kind, itemID)
+		return ItemRepair{}, fmt.Errorf("index the blocks of %s %s: not an item kind", kind, itemID)
 	}
 	var body string
 	var writtenAt time.Time
@@ -110,9 +89,7 @@ func planItemBody(ctx context.Context, q store.Queryer, kind ItemKind, itemID st
 	if err := q.QueryRow(ctx, query, itemID).Scan(&body, &writtenAt, &mentions, &stated, &owed, &sum, &author); err != nil {
 		return ItemRepair{}, fmt.Errorf("read the block state of %s %s: %w", kind, itemID, err)
 	}
-	// unchanged: the item's current rows were cut from the body it stores.
-	unchanged := stated && sum != nil && *sum == itemblocks.BodySHA256(body)
-	if unchanged && !owed && !forced {
+	if stated && !owed && sum != nil && *sum == itemblocks.BodySHA256(body) {
 		return ItemRepair{kind: kind, itemID: itemID}, nil
 	}
 	repair := ItemRepair{kind: kind, itemID: itemID, owed: true, mentions: mentions}
@@ -128,17 +105,8 @@ func planItemBody(ctx context.Context, q store.Queryer, kind ItemKind, itemID st
 	if err != nil {
 		return ItemRepair{}, fmt.Errorf("index the blocks of %s %s: %w", kind, itemID, err)
 	}
-	if forced && unchanged {
-		repair.indexing, err = planItemIndexInPlace(index, kind, itemID, body, origins, writtenAt, located)
-	} else {
-		repair.indexing, err = PlanItemIndex(index, kind, itemID, body, origins, writtenAt, located, nil)
-	}
-	if err != nil {
+	if repair.indexing, err = PlanItemIndex(index, kind, itemID, body, origins, writtenAt, located, nil); err != nil {
 		return ItemRepair{}, fmt.Errorf("index the blocks of %s %s: %w", kind, itemID, err)
-	}
-	if forced && unchanged && !owed && !repair.indexing.changed {
-		// The rows stand as this build's split cuts the body, each at its position and type.
-		return ItemRepair{kind: kind, itemID: itemID}, nil
 	}
 	if !mentions {
 		return repair, nil

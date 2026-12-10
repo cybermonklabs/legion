@@ -28,12 +28,14 @@ import (
 // Each caller sets piece itself: the reads of footnotes answer labels alone.
 type blockTreeSource struct {
 	labels []string
-	// piece is whether markdown is a piece cut from inside a text, whose leading U+FEFF is
-	// content where it stands: the text of a document's block or of a block of a comment's or a
-	// message's body, a typed block's content, or a cut of one. Unset, markdown is a whole text
-	// read from its start, whose leading U+FEFF is the byte order mark a read drops: a part of an
-	// ask, a finding of a lens, a run's words, the head of an item's text, a name, or a decision
-	// entry's text.
+	// piece is whether markdown is a piece cut from inside a text, whose leading U+FEFF is read
+	// as text: the text of a document's block or of a block of a comment's or a message's body, a
+	// typed block's content, or a cut of one. Such a U+FEFF is content where it stands, or the mark
+	// a comment's or a message's body starts with, which the block index keeps as the first
+	// character of its first block (itemblocks.Split). Unset, markdown is a whole text read from
+	// its start, whose leading U+FEFF is the byte order mark a read drops: a part of an ask, a
+	// finding of a lens, a run's words, the head of an item's text, a name, or a decision entry's
+	// text.
 	piece bool
 }
 
@@ -51,12 +53,14 @@ type blockTreeSource struct {
 // does not, are taken out of the tree before it is set (withoutStandInDefinitions); a block with
 // none registers its markdown as it stands.
 //
-// A U+FEFF that starts a piece (blockTreeSource.piece) does not stand at the start of the text
-// the piece is cut from, so it is content there, where the display read drops a U+FEFF its text
-// starts with as a byte order mark. So a piece's markdown is written so that the read keeps that
-// character as the first of its first line (pmdoc.PieceMarkdown) before anything reads it: the
-// tree with the stand-ins, the tree of the markdown alone and the key the display cache and the
-// stored trees hold it under all read the same markdown. A whole text is read as it stands.
+// A U+FEFF that starts a piece (blockTreeSource.piece) is read as the piece's first character,
+// where the display read drops a U+FEFF its text starts with as a byte order mark: it is content
+// where the piece stands in its text, or the mark a comment's or a message's body starts with,
+// which the block index keeps in the body's first block. So a piece's markdown is written so that
+// the read keeps that character as the first of its first line (pmdoc.PieceMarkdown) before
+// anything reads it: the tree with the stand-ins, the tree of the markdown alone and the key the
+// display cache and the stored trees hold it under all read the same markdown. A whole text is
+// read as it stands.
 //
 // mode is the reading of the text the markdown is cut from (texttrees.ModeOfKind): the latest one
 // for a document's block, and the body mode for a block of a comment's or a message's body or a

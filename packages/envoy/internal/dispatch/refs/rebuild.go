@@ -394,10 +394,10 @@ func sourceText(ctx context.Context, q store.Queryer, kind, id string) (string, 
 // readSourceUnderOwner takes the owner lock of reference source kind id (sourceOwner) and runs
 // read, the statement that lock guards, in the statement after it, scanning its one row into dest.
 // It is how a background pass reads a source it is about to re-index (replaceInTx, ReindexOwed,
-// IndexOwedItemBlocks, ReindexItemBlockMark): the lock excludes every writer of that source, and
-// the read sees what the lock's previous holder committed. A source whose owner is nil - a direct
-// message, whose conversation is no owner - is read with no lock, since nothing rewrites a direct
-// message's body: only an issue message is edited or deleted.
+// IndexOwedItemBlocks): the lock excludes every writer of that source, and the read sees what the
+// lock's previous holder committed. A source whose owner is nil - a direct message, whose
+// conversation is no owner - is read with no lock, since nothing rewrites a direct message's
+// body: only an issue message is edited or deleted.
 // found is false when the source is gone, before the lock or while the pass waited for it: no row
 // is a source that does not exist rather than a failure.
 func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string, dest ...any) (bool, error) {
@@ -456,10 +456,9 @@ func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.
 
 // OwedQueue is one queue of text owed a re-index: a table of (kind, id, enqueued_at) a trigger
 // upserts a row into for every source a write left indexed with a grammar older than the one
-// this build reads it with, or split otherwise (ItemBlockMarkOwed), which a drain lists oldest
-// first (ListOwed), settles (SettleOwed) and re-indexes (ReindexOwed, ReindexItemBlockMark).
-// Dispatch holds the seven below, and the table each names is the whole of the difference
-// between them: one listing, one order, one settle for all seven.
+// this build reads it with, which a drain lists oldest first (ListOwed), settles (SettleOwed)
+// and re-indexes (ReindexOwed). Dispatch holds the six below, and the table each names is the
+// whole of the difference between them: one drain, one order, for all six.
 type OwedQueue struct {
 	// table is the queue's table, which every statement of the drain names.
 	table string
@@ -544,16 +543,6 @@ var RefsDecisionsFormsOwed = OwedQueue{table: "refs_decisions_forms_owed"}
 // drained by the same duty, one pass, and a drain that finds it empty never reads it again.
 // kept for one release: decisions-ref-repair
 var RefsDecisionsFormsSeedOwed = OwedQueue{table: "refs_decisions_forms_seed_owed"}
-
-// ItemBlockMarkOwed is the queue of comments and messages whose body starts with U+FEFF
-// (migration 20261210200400, item_block_mark_owed), owed a block index by this build's split,
-// which gives that byte order mark to no block where a build before it gave the mark to the first
-// block (itemblocks.Split). Such an item's body and the sum its state row records are unchanged,
-// so no other queue owes it anything (PlanItemIfOwed) while every read of its blocks reads it as
-// not indexed. A queue of its own, which no earlier build reads or settles: that migration says
-// why. The block-index tick drains it (ReindexItemBlockMark) only while no process of another
-// build serves (docs.Service.ReconcileBlockIndex), so two builds never index one item by turns.
-var ItemBlockMarkOwed = OwedQueue{table: "item_block_mark_owed"}
 
 // settleRelayedFormsStatement is the delete that clears one source's row of each queue a delete
 // from RefsFormsOwed relays into, RefsStoreFormsOwed and the live half of the Decisions page's

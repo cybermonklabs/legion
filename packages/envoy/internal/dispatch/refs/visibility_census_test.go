@@ -240,8 +240,6 @@ var readsWithoutAViewer = map[string]string{
 	"PlanBlocks":        serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
 	"PlanDecisionNodes": serverWork + " - a deferred version write's read phase plans its typed-node pass against what the store holds of the document",
 	"PlanItemIfOwed":    serverWork + " - a write's read phase plans the index an item it writes beside is owed",
-	"PlanItemReindex": serverWork + " - the block-index tick plans the index of an item a build before indexed with its leading " +
-		"byte order mark in its first block, against what the store holds of the item",
 	"PlanOpenedAskTies": serverWork + " - a settlement's read phase plans the ties of the ask blocks it opened against the document's block index",
 	"PlanReplace":       serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
 	"PreventionRetractions": serverWork + " - the index pass, a retirement and the backfill read the prevented_by tuples at the checks " +

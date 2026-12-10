@@ -6,10 +6,11 @@ import (
 )
 
 // The heads of stored text that Dispatch sends a reader to draw with its references: a first
-// line, an item's excerpt and a block's excerpt. Each is cut where no reference crosses the cut
-// (text.HeadRefs), so a mention, an address, a key or a `#id` is never half of itself where it is
-// drawn: `CORE-12` of `CORE-1234` would be a working link to another issue. heads_test.go holds
-// every other cut of Dispatch text to the reason it is none of these.
+// line, an item's excerpt, a block's excerpt and a finding's. Each is cut where no reference
+// crosses the cut (text.HeadRefs, text.HeadRefsOfPiece), so a mention, an address, a key or a
+// `#id` is never half of itself where it is drawn: `CORE-12` of `CORE-1234` would be a working
+// link to another issue. heads_test.go holds every other cut of Dispatch text to the reason it is
+// none of these.
 
 // firstLineRunes bounds a first line, its ellipsis included: the bound contracts.OneLineSummary
 // cuts a line to.
@@ -43,7 +44,20 @@ func itemExcerpt(body string, origins text.Origins) string {
 }
 
 // BlockExcerpt is a block's markdown as a mention it holds shows it and as the block's row stores
-// it: its first BlockExcerptRunes runes, cut where no reference crosses the cut.
+// it: its first BlockExcerptRunes runes, cut where no reference crosses the cut. The markdown is a
+// piece of its owner's text, so a U+FEFF it starts with is its first character and is read as text
+// (text.HeadRefsOfPiece): the mark a comment's or a message's body starts with, which its first
+// block holds (itemblocks.Split), and the character a later block starts with alike. Every build
+// serving the database reads a block's markdown so, so each cuts one block's stored excerpt alike.
 func BlockExcerpt(markdown string, origins text.Origins) string {
-	return text.HeadRefs(markdown, BlockExcerptRunes, "", origins)
+	return text.HeadRefsOfPiece(markdown, BlockExcerptRunes, "", origins)
+}
+
+// findingExcerpt is the head of a finding's text shown in its place (resolvedNode.name): its first
+// BlockExcerptRunes runes, cut where no reference crosses the cut, as BlockExcerpt cuts a block's.
+// A finding's text is a whole text, read from the store, so a U+FEFF it starts with is a byte
+// order mark, dropped before its references are read (text.HeadRefs), where a block's markdown is a
+// piece whose leading U+FEFF is text.
+func findingExcerpt(body string, origins text.Origins) string {
+	return text.HeadRefs(body, BlockExcerptRunes, "", origins)
 }

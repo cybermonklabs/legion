@@ -18,7 +18,7 @@ import (
 //     or by the deletion of a suggestion;
 //   - an outbox attempt that records a session's published destination (outbox.recordBatch);
 //   - the pin of an anchor's block id (docs' Service.BackfillAnchorBlocks);
-//   - an item's block re-plan (refs.IndexOwedItemBlocks, refs.ReindexItemBlockMark);
+//   - an item's block re-plan (refs.IndexOwedItemBlocks);
 //   - the boot fill of a review's content hash and its source (docs.FillReviewContentHashes).
 // The tests here hold the shadow statements' rules for undated writes. The HTTP regressions
 // check what each route names absent and gives at the cut.

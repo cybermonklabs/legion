@@ -6,11 +6,11 @@ body: |-
   matter. A second mark, a mark written as a character reference and a mark after the first
   character stay text, and so does a U+FEFF that starts a piece of a text read alone, such as a
   later block of a comment or a message: its block tree and a reply's quote of it read the
-  character, as the whole text does there. The mark a body starts with belongs to none of its
-  blocks, so its first block starts past it. A comment or a message whose body starts with the
-  mark and that an earlier release indexed with the mark in its first block is indexed again once
-  no server of that release still serves, from its stored body, which is not rewritten, and each
-  block keeps its id.
+  character, as the whole text does there. A document's first block starts past the mark the
+  document starts with. The block index of a comment or a message cuts a body that starts with the
+  mark as the release before cuts it, with the mark as the first character of its first block,
+  which a reference to that block, its card and its excerpt read as text, so servers of both
+  releases write the same blocks for one body.
   Every byte position the server answers, a block's start, a typed block's range, a search
   snippet's cut and a code range, still points into the text as it is stored. A document whose
   rendering would start with a U+FEFF that is content is written with `&#xFEFF;` in its place, so

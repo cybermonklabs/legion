@@ -126,10 +126,37 @@ func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, err
 // holds. A child converted from no goldmark block (the empty paragraph of a document with no
 // blocks), or from one that records no position, answers -1. Each offset counts markdown's own
 // bytes, that mark and the U+0000 the parse reads as U+FFFD included (startsInMarkdown), so a
-// caller cutting markdown at them cuts it where its blocks begin (itemblocks.Split).
+// caller cutting markdown at them cuts it where its blocks begin. The block index of a comment or
+// a message cuts its body at the starts of a parse that keeps the mark
+// (ParseWithSourceStartsKeepingMark).
 func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
+	return parseWithSourceStarts(markdown, dropLeadingMark)
+}
+
+// ParseWithSourceStartsKeepingMark is ParseWithSourceStarts of markdown read with the U+FEFF it may
+// start with kept as its first character (keepLeadingMark), from before its front matter on: the
+// mark is read as any other character is, so `\ufeff---` opens no front matter and the line
+// behind the mark opens the block that line opens behind any other character - `\ufeff# H\ntext`
+// is one paragraph whose text starts with the mark. Each start counts markdown's own bytes, the
+// U+0000 the parse reads as U+FFFD included (startsInMarkdown), and no mark is dropped ahead of
+// them, so the first block of such markdown starts at its first byte, on the mark.
+//
+// It is the parse of the block index of a comment or a message (itemblocks.Split), whose rows
+// (comment_blocks, message_blocks) every build serving the database writes for the bodies it is
+// handed. A build whose parse reads the mark as text cuts such a body at these starts, and this
+// parse reads it so too: two builds serving one database write the same rows for one body, the
+// same count of blocks and, for each, the same position, type and text hash, and neither reads the
+// other's rows as misaligned with the body or needs them cut again. A read of the whole body still
+// drops the mark (Parse, ReadForDisplay).
+func ParseWithSourceStartsKeepingMark(markdown string) (*Node, []int, error) {
+	return parseWithSourceStarts(markdown, keepLeadingMark)
+}
+
+// parseWithSourceStarts is ParseWithSourceStarts of markdown that leading says to read with or
+// without the U+FEFF it may start with (leadingMark).
+func parseWithSourceStarts(markdown string, leading leadingMark) (*Node, []int, error) {
 	var starts []int
-	doc, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+	doc, err := parseMarkdown(blockReader, markdown, fromStart, leading, true, "", NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 	})
 	if err != nil {
@@ -404,7 +431,9 @@ func parseUnstamped(markdown string, budget *WriteBudget) (*Node, error) {
 // start of its input; a second U+FEFF after it, and one a character reference writes, is text. A
 // piece of a text read alone (keepLeadingMark) - a fragment a caller writes into a document, a
 // find's quote, the inline body of an exchange, the rows a table insert writes - does not stand at
-// that text's start, so a U+FEFF it starts with is its first character.
+// that text's start, so a U+FEFF it starts with is its first character. The block index of a
+// comment or a message reads its whole body so too (ParseWithSourceStartsKeepingMark), so that it
+// cuts the body as every build serving the database cuts it.
 type leadingMark int
 
 const (
@@ -440,17 +469,18 @@ func PieceMarkdown(piece string) string {
 // offsets count, rest, how many bytes of front matter the parse read ahead of that source, 0
 // where it read none (a closed front-matter block is never empty), and offsets, which maps an
 // offset into the text the parse read, front matter included, to the byte of markdown it stands
-// at (markdownOffsets). ParseWithSourceStarts reads its starts there (sourceStarts),
-// RenderingOutline its outline (outlineOf) and VersionSource its listing (sourceBlocks). reader is
-// the goldmark configuration the parse reads with: blockReader, but for VersionSource's
-// storedVersionReader.
+// at (markdownOffsets). ParseWithSourceStarts and ParseWithSourceStartsKeepingMark read their
+// starts there (sourceStarts), RenderingOutline its outline (outlineOf) and VersionSource its
+// listing (sourceBlocks). reader is the goldmark configuration the parse reads with: blockReader,
+// but for VersionSource's storedVersionReader.
 //
 // The byte order mark of a whole text is dropped before anything else is read, front matter and
 // U+0000 included, so the text reads exactly as it would without it: front matter behind it is
 // front matter, and its first line opens the block it would open at the text's start. The mark
 // belongs to no block and holds no line feed, so it moves no refusal's line number, and every
 // offset taken after it is three bytes short of markdown's until offsets adds them back. A piece
-// has no mark to drop, so keepLeadingMark leaves markdown as it is.
+// has no mark to drop, and the block index of a comment or a message keeps the one its body starts
+// with, so keepLeadingMark leaves markdown as it is.
 //
 // Every U+0000 in markdown is read as U+FFFD (nulAsReplacement) before any parser sees a byte of
 // it, as CommonMark requires of a reader (§2.3 Insecure characters) and the browser editor's parser
@@ -630,14 +660,15 @@ func opensATXHeading(text []byte) bool {
 }
 
 // startsInMarkdown is starts, offsets into the text the parse read (sourceStarts), as offsets into
-// markdown itself, the bytes the caller wrote (markdownOffsets). ParseWithSourceStarts promises the
-// caller's own offsets, and itemblocks.Split cuts the caller's body at them, so a start left
-// unmapped would cut a body holding a U+0000 inside a block instead of between two, and would
-// cut a body that starts with a byte order mark three bytes before each block's start.
+// markdown itself, the bytes the caller wrote (markdownOffsets). ParseWithSourceStarts and
+// ParseWithSourceStartsKeepingMark promise the caller's own offsets, and itemblocks.Split cuts the
+// caller's body at the latter's, so a start left unmapped would cut a body holding a U+0000 inside
+// a block instead of between two; one of ParseWithSourceStarts would also stand three bytes before
+// its block's start in markdown that starts with the byte order mark that parse drops.
 //
-// Markdown that starts with no byte order mark and holds no U+0000 is answered as it is, which is
-// nearly every document a route carries (decodeJSON refuses U+0000), so the mapping costs nothing
-// there.
+// Markdown whose parse dropped no byte order mark and read no U+0000 is answered as it is, which
+// is nearly every document a route carries (decodeJSON refuses U+0000), so the mapping costs
+// nothing there.
 func startsInMarkdown(starts []int, offsets markdownOffsets) []int {
 	if offsets.moves() {
 		for index := range starts {

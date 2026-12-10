@@ -69,31 +69,56 @@ func TestSplitOfAnEmptyBodyIsNoBlocks(t *testing.T) {
 	}
 }
 
-// A U+FEFF the body starts with is the byte order mark the parser drops, which belongs to no
-// block: the first block starts past it, at byte 3, by the parser's starts and at blank lines
-// alike, and a body of the mark and whitespace has no block. Every other U+FEFF is the body's
-// content, and a block whose text starts with one keeps it, whatever its index: a later block, and
-// the first block of a body whose first lines are blank.
-func TestSplitLeavesTheBodysByteOrderMarkOutOfEveryBlock(t *testing.T) {
-	const marked = "\ufeff# Heading\n\nWords.\n"
-	if blocks := Split(marked); len(blocks) == 0 || blocks[0].From != 3 {
-		t.Errorf("Split(%q) = %+v, want block 0 to start at byte 3, past the mark", marked, blocks)
-	}
-	assertSplit(t, marked, []typed{{"heading", "# Heading"}, {"paragraph", "Words."}})
-	assertSplit(t, "Intro\n\n\ufeff# x\n", []typed{{"paragraph", "Intro"}, {"paragraph", "\ufeff# x"}})
-	const blankFirst = "\n\n\ufeffx"
-	if blocks := Split(blankFirst); len(blocks) == 0 || blocks[0].From != 2 {
-		t.Errorf("Split(%q) = %+v, want block 0 to start at byte 2, on the mark", blankFirst, blocks)
-	}
-	assertSplit(t, blankFirst, []typed{{"paragraph", "\ufeffx"}})
-
+// A U+FEFF the body starts with is the first character of its first block, which starts at byte 0
+// on the mark, though a read of the whole body drops the mark: the parse reads the line behind it
+// as that line reads behind any other character, so `\ufeff# Heading` is a paragraph, `\ufeff- a`
+// a paragraph that the list after it interrupts, `\ufeff---` opens no front matter, a second mark
+// is text too, and the mark before a space is a paragraph of the mark. A body the parse refuses is
+// cut at blank lines from byte 0 as well. Every other U+FEFF is the body's content and stays in the
+// block it opens: a later block, and the first block of a body whose first lines are blank. Each
+// row is the cut a parse that reads the mark as text makes, so two builds serving one database
+// write the same blocks for the body: the same count and, for each, the same position, type, text
+// and so text hash.
+func TestSplitCutsTheBodysByteOrderMarkIntoItsFirstBlock(t *testing.T) {
 	refused := "\ufeff<div>\nx\n</div>\n\nNext."
-	if _, err := pmdoc.Parse(refused); err == nil {
-		t.Fatalf("pmdoc.Parse(%q) accepted the body this test needs refused", refused)
+	if _, _, err := pmdoc.ParseWithSourceStartsKeepingMark(refused); err == nil {
+		t.Fatalf("pmdoc.ParseWithSourceStartsKeepingMark(%q) accepted the body this test needs refused", refused)
 	}
-	assertSplit(t, refused, []typed{{"text", "<div>\nx\n</div>"}, {"text", "Next."}})
-	if blocks := Split("\ufeff \n\n"); len(blocks) != 0 {
-		t.Errorf("Split(%q) = %+v, want no blocks", "\ufeff \n\n", blocks)
+	for _, test := range []struct {
+		body string
+		want []Block
+	}{
+		{"\ufeff# Heading\ntext", []Block{{Type: "paragraph", Text: "\ufeff# Heading\ntext", From: 0, To: 17}}},
+		{"\ufeff# Heading\n\nWords.\n", []Block{
+			{Type: "paragraph", Text: "\ufeff# Heading", From: 0, To: 12},
+			{Type: "paragraph", Text: "Words.", From: 14, To: 20},
+		}},
+		{"\ufeff- a\n- b", []Block{
+			{Type: "paragraph", Text: "\ufeff- a", From: 0, To: 6},
+			{Type: "bullet_list", Text: "- b", From: 7, To: 10},
+		}},
+		{"\ufeff---\ntitle: x\n---\nBody.", []Block{
+			{Type: "heading", Text: "\ufeff---\ntitle: x\n---", From: 0, To: 19},
+			{Type: "paragraph", Text: "Body.", From: 20, To: 25},
+		}},
+		{"\ufeff\ufeff# H", []Block{{Type: "paragraph", Text: "\ufeff\ufeff# H", From: 0, To: 9}}},
+		{"\ufeff \n\n", []Block{{Type: "paragraph", Text: "\ufeff", From: 0, To: 3}}},
+		{refused, []Block{
+			{Type: "text", Text: "\ufeff<div>\nx\n</div>", From: 0, To: 17},
+			{Type: "text", Text: "Next.", From: 19, To: 24},
+		}},
+		{"Intro\n\n\ufeff# x\n", []Block{
+			{Type: "paragraph", Text: "Intro", From: 0, To: 5},
+			{Type: "paragraph", Text: "\ufeff# x", From: 7, To: 13},
+		}},
+		{"\n\n\ufeffx", []Block{{Type: "paragraph", Text: "\ufeffx", From: 2, To: 6}}},
+	} {
+		for index := range test.want {
+			test.want[index].Hash = Hash(test.want[index].Text)
+		}
+		if got := Split(test.body); !reflect.DeepEqual(got, test.want) {
+			t.Errorf("Split(%q)\n got: %+v\nwant: %+v", test.body, got, test.want)
+		}
 	}
 }
 

@@ -384,8 +384,7 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 // anotherCommitServes reports whether the registry lists a live server process of another build
 // (processes.Live): one whose Commit is not this build's own (Deps.BuildCommit), an empty commit
 // being one build with every other empty one. Every block-index tick reads it with its events
-// (readEventsAfterCursor, BlockIndexTick.AnotherBuild), and the leading mark's arm reads it again
-// before it writes anything (reindexLeadingMarks).
+// (readEventsAfterCursor, BlockIndexTick.AnotherBuild).
 func (s *Service) anotherCommitServes(ctx context.Context) (bool, error) {
 	live, err := processes.Live(ctx, s.store.Pool)
 	if err != nil {

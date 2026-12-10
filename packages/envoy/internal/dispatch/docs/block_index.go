@@ -18,8 +18,7 @@ import (
 
 // blockIndexDocumentBatch is how many owed documents one block-index tick reads,
 // blockIndexItemBatch how many items owed an index with the block grammar and, separately, how
-// many comments, messages and asks owed a block index of their own blocks and how many rows of
-// the leading mark's queue;
+// many comments, messages and asks owed a block index of their own blocks;
 // blockIndexWindowBatch how many owners with blocks and no embedding window it gives windows
 // to and blockIndexRetireBatch the most window owners one kind's pass of the whole-text
 // retirement reads, and the most rows the retirement deletes in one tick across the kinds;
@@ -27,8 +26,7 @@ import (
 // BlockIndexReconcileInterval the wait
 // once none is. The owed reads go through partial indexes (document_block_versions_owed,
 // document_block_versions_store_owed, block_grammar_owed_enqueued, comment_block_state_owed,
-// message_block_state_owed, ask_block_state_owed) and the leading mark's queue's own
-// (item_block_mark_owed_enqueued), and the window arm's reads through the
+// message_block_state_owed, ask_block_state_owed), and the window arm's reads through the
 // markers' own (document_block_versions_windows_owed, comment_block_state_windows_owed,
 // message_block_state_windows_owed, ask_block_state_windows_owed), so a tick that finds
 // nothing owed reads nothing else.
@@ -77,11 +75,6 @@ type BlockIndexTick struct {
 	// index for the documents batch to write, or one document's whole scope re-indexed, which is
 	// the one row a `scope` row is counted as.
 	Texts int
-	// LeadingMarks is how many rows of the leading mark's queue (item_block_mark_owed) it drained
-	// with a write of the item's index: a comment or a message whose body starts with U+FEFF,
-	// indexed with this build's split, which gives that byte order mark to no block
-	// (reindexLeadingMarks). A row it settled with nothing to write is not counted.
-	LeadingMarks int
 	// Windows is how many owners with blocks and no embedding window it gave windows to, and
 	// Retired how many whole-text embeddings rows it deleted behind a current window.
 	Windows int
@@ -109,13 +102,11 @@ type BlockIndexTick struct {
 	ObjectNodes     int
 	OrphansGone     int
 	StaleLensesGone int
-	// OwedDocuments, OwedTexts, OwedItems, OwedItemBlocks and OwedLeadingMarks are what is still
-	// owed after the tick.
-	OwedDocuments    int
-	OwedTexts        int
-	OwedItems        int
-	OwedItemBlocks   int
-	OwedLeadingMarks int
+	// OwedDocuments, OwedTexts, OwedItems and OwedItemBlocks are what is still owed after the tick.
+	OwedDocuments  int
+	OwedTexts      int
+	OwedItems      int
+	OwedItemBlocks int
 	// OldestOwedDocumentAt dates the oldest of the documents still owed a block index: the
 	// created_at of the latest markdown version it holds, which is the write that owed it one
 	// (migration 0122's trigger) and the version this tick would have indexed, or its own
@@ -140,13 +131,14 @@ type BlockIndexTick struct {
 	// Cursor is where the next tick's batches start: the last owner each batch listed while that
 	// batch was full, and the start again once a batch lists fewer.
 	Cursor BlockIndexCursors
-	// Full reports a batch of documents, of texts, of items, of item blocks, of leading marks or of
-	// owners with no window that was full, a page of events after this build's cursor that was
-	// full, or a retirement pass that deleted a row, so more may be waiting. The retirement term
-	// counts rows deleted rather than a full batch because that arm reads window owners and
-	// retires only the few that still hold a whole-text row: a pass that read its whole slice and
-	// deleted twenty rows is not full by any count of its own, and the walk would then advance one
-	// slice every BlockIndexReconcileInterval instead of every blockIndexStep.
+	// Full reports a batch of documents, of texts, of items, of item blocks or of owners with
+	// no window that was full, a page of events after this build's cursor that was full, or a
+	// retirement pass that deleted a row, so more may be waiting. The retirement term counts
+	// rows deleted rather than a full batch because that
+	// arm reads window owners and retires only the few that still hold a whole-text row: a
+	// pass that read its whole slice and deleted twenty rows is not full by any count of its
+	// own, and the walk would then advance one slice every BlockIndexReconcileInterval instead
+	// of every blockIndexStep.
 	Full bool
 }
 
@@ -172,14 +164,11 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // index with the block grammar (block_grammar_owed, migrations 0123-0126), which a build older
 // than the block grammar indexes without, every source owed an index with this build's whole
 // grammar (refs_grammar_owed, migrations 20261103205037-20261103205042), which a build older than
-// the bare issue keys, `#id`s and short ids indexes without, every comment, message and ask
+// the bare issue keys, `#id`s and short ids indexes without, and every comment, message and ask
 // owed a block index
 // of its own blocks (comment_block_state, message_block_state and ask_block_state owed_at, set by
 // migrations 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which
-// a build older than item blocks leaves owed, and every comment and message whose body starts
-// with U+FEFF (item_block_mark_owed, migrations 20261210200400-20261210200403), which a build that
-// gives that byte order mark to the first block indexes with it, drained only while no process of
-// another build serves (reindexLeadingMarks).
+// a build older than item blocks leaves owed.
 // One tick per lease, at start, then every blockIndexStep while a batch is full and every
 // BlockIndexReconcileInterval once none is, until ctx ends.
 //
@@ -213,13 +202,12 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	if err != nil {
 		s.log().Error("dispatch: block index reconciliation", "error", err)
 	}
-	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 || tick.LeadingMarks > 0 ||
+	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
 		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
 		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.StaleLensesGone > 0 ||
 		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
 		tick.OwedItemBlocks != logged.OwedItemBlocks || tick.OwedTexts != logged.OwedTexts ||
-		tick.OwedLeadingMarks != logged.OwedLeadingMarks ||
 		!tick.OldestOwedDocumentAt.Equal(logged.OldestOwedDocumentAt) {
 		// The backlog goes in the line that says what the tick did, so an operator reading the
 		// log sees a growing one: the count, the oldest debt's own timestamp and its age now.
@@ -232,19 +220,15 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		// their nodes, the orphaned document nodes it stated gone and the nodes of stale lenses it
 		// stated gone, and another_build= whether a live server process
 		// of another build served, which decides nothing of which events the tick reads and makes
-		// it owe the object pass (readEventsAfterCursor). leading_marks= and owed_leading_marks=
-		// are the items whose body starts with U+FEFF it indexed and those still owed, which stay
-		// owed while another build serves (reindexLeadingMarks).
+		// it owe the object pass (readEventsAfterCursor).
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
-			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "leading_marks", tick.LeadingMarks,
-			"windows", tick.Windows,
+			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
 			"comments", tick.Comments, "object_nodes", tick.ObjectNodes, "orphans_gone", tick.OrphansGone,
 			"stale_lenses_gone", tick.StaleLensesGone,
 			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
 			"owed_items", tick.OwedItems, "owed_item_blocks", tick.OwedItemBlocks,
-			"owed_texts", tick.OwedTexts, "owed_leading_marks", tick.OwedLeadingMarks,
-			"live_ahead", tick.LiveAhead,
+			"owed_texts", tick.OwedTexts, "live_ahead", tick.LiveAhead,
 			"oldest_owed_at", refs.OwedTimeText(tick.OldestOwedDocumentAt),
 			"oldest_owed_age_seconds", tick.OldestOwedDocumentAge(time.Now()).Seconds())
 		*logged = tick
@@ -286,9 +270,7 @@ type liveAheadDocuments map[string]owedDocument
 // cursors.Documents (a document id; empty is the start), one batch of the items owed an index
 // with the block grammar, oldest first (refs.ReindexOwed), one batch of the comments, messages
 // and asks owed a block index of their own blocks, oldest owed_at first
-// (refs.IndexOwedItemBlocks), while no process of another build serves one batch of the comments
-// and messages whose body starts with U+FEFF, oldest first (reindexLeadingMarks), one batch of the
-// sources owed an index with the whole grammar,
+// (refs.IndexOwedItemBlocks), one batch of the sources owed an index with the whole grammar,
 // oldest first (reindexOwedText), each in its own transaction and each under the item's owner
 // lock, taken before it reads the item, so it waits for a write of that item rather than
 // writing over the one that write planned - a direct message has no owner and needs none - and
@@ -297,12 +279,7 @@ type liveAheadDocuments map[string]owedDocument
 // have replaced (retireWholeText). The item blocks run after the block grammar's items, so an
 // item that batch indexed, blocks included, is no longer owed, and before the windows, so an
 // item either batch indexed - which leaves its windows to this arm (refs.ItemIndexing.Queue) -
-// is windowed by this tick rather than the next; the leading marks run after the item blocks, so
-// an item owed an index of a body written since its rows were cut is indexed by its own queue
-// first, and before the whole grammar's sources and the windows, so the blocks of an item whose
-// body did not change keep their ids before an index of its text or the window arm, which reads
-// its old rows as misaligned with its body and owes it an index, reaches it; the whole grammar's
-// sources run after them, so
+// is windowed by this tick rather than the next; the whole grammar's sources run after them, so
 // an item it would index the blocks of again is indexed once by each queue that holds it rather
 // than twice by one. A document that batch owes an index is indexed by the documents batch,
 // which owns that index, in this tick when it was already owed and in the next otherwise. The
@@ -423,11 +400,6 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		}
 	}
 
-	leadingMarksFull, err := s.reindexLeadingMarks(ctx, &tick)
-	if err != nil {
-		return tick, err
-	}
-
 	texts, err := refs.ListOwed(ctx, s.store.Pool, refs.RefsGrammarOwed, blockIndexItemBatch)
 	if err != nil {
 		return tick, err
@@ -455,7 +427,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		return tick, err
 	}
 	tick.Full = documentsFull || len(items) == blockIndexItemBatch ||
-		len(itemBlocks) == blockIndexItemBatch || leadingMarksFull || len(texts) == blockIndexItemBatch ||
+		len(itemBlocks) == blockIndexItemBatch || len(texts) == blockIndexItemBatch ||
 		windowsFull || tick.Retired > 0 || eventsFull
 
 	// What is owed after the tick, and how old the oldest document's debt is, in the one
@@ -481,56 +453,14 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		       (select count(*) from refs_grammar_owed),
 		       (select count(*) from comment_block_state where owed_at is not null) +
 		       (select count(*) from message_block_state where owed_at is not null) +
-		       (select count(*) from ask_block_state where owed_at is not null),
-		       (select count(*) from item_block_mark_owed)
-	`, s.markingRule).Scan(&tick.OwedDocuments, &oldestOwed, &tick.OwedItems, &tick.OwedTexts, &tick.OwedItemBlocks,
-		&tick.OwedLeadingMarks); err != nil {
+		       (select count(*) from ask_block_state where owed_at is not null)
+	`, s.markingRule).Scan(&tick.OwedDocuments, &oldestOwed, &tick.OwedItems, &tick.OwedTexts, &tick.OwedItemBlocks); err != nil {
 		return tick, fmt.Errorf("count what is owed a block index: %w", err)
 	}
 	if oldestOwed != nil {
 		tick.OldestOwedDocumentAt = *oldestOwed
 	}
 	return tick, nil
-}
-
-// reindexLeadingMarks is the block-index tick's arm of the leading mark's queue
-// (refs.ItemBlockMarkOwed): it lists at most blockIndexItemBatch of its rows, oldest first, and
-// indexes each comment or message with this build's split in a transaction of its own, settling
-// its row (refs.ReindexItemBlockMark). It counts in tick each item whose index it wrote and
-// reports whether its batch was full. An item it cannot index for a reason of its own is logged and
-// left owed.
-//
-// It writes nothing while a live process of another build serves (anotherCommitServes), read once
-// the batch holds a row and before the first write, and so leaves every row as it stood and makes
-// the tick no fuller. The two builds share the block-index lease, and a build that gives the
-// mark to the first block reads the rows this arm writes as misaligned with the body, marks the
-// item owed through its window arm and indexes it with its own split, which this build would
-// then read as misaligned in turn: while both serve, the two would index such an item by turns.
-// So the queue waits out the roll, and a write either build makes meanwhile owes the item again
-// through its trigger (migrations 20261210200401-20261210200402).
-func (s *Service) reindexLeadingMarks(ctx context.Context, tick *BlockIndexTick) (bool, error) {
-	owed, err := refs.ListOwed(ctx, s.store.Pool, refs.ItemBlockMarkOwed, blockIndexItemBatch)
-	if err != nil || len(owed) == 0 {
-		return false, err
-	}
-	if another, err := s.anotherCommitServes(ctx); err != nil || another {
-		return false, err
-	}
-	for _, item := range owed {
-		indexed, err := refs.ReindexItemBlockMark(ctx, s.store.Pool, item, s.origins)
-		if err != nil {
-			if ctx.Err() != nil {
-				return false, ctx.Err()
-			}
-			s.log().Error("dispatch: block index skipped the blocks of an item whose body starts with U+FEFF",
-				"kind", item.Kind, "id", item.ID, "error", LoggedError(err))
-			continue
-		}
-		if indexed {
-			tick.LeadingMarks++
-		}
-	}
-	return len(owed) == blockIndexItemBatch, nil
 }
 
 // windowOwner is one kind of owner the window arm walks: name keys its cursor and names it in a

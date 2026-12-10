@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // CapExceeded is one block of a body over contracts.DispatchBlockUnits. Field is the field the
@@ -85,17 +86,19 @@ func (e *DecisionBlock) Error() string {
 // from.
 //
 // A body the browser's own reader reads differently from this parser is read for an ask block
-// a second time, over the copy that reader reads: every lone carriage return written as a line
-// feed. That reader ends a line at a lone carriage return, where this parser ends none; so a body
-// written that way reaches the parse here as text holding no block while the reader reads the ask
-// block standing in it and draws its card. A leading byte-order mark needs no copy: the parser
-// drops one U+FEFF before it reads the first line and reads a second as text, as that reader does
-// (pmdoc.ParseWithSourceStarts, pmdoc.FindDecisionCard), so an ask block behind one mark is read
-// by the first parse, and a body that differs from the reader's reading by its mark alone is not
-// read again. The copy is this rule's own reading and reaches nothing else: the bounds above are
-// measured on the body as written, Split's blocks are the body as written, and the body a caller
-// goes on to store is the one it passed in, byte for byte. The position named from that reading
-// is the reader's own top-level index, which is the one the card stands at.
+// a second time, as that reader reads it: one leading byte-order mark dropped and every lone
+// carriage return read as a line ending. That reader drops one U+FEFF before it reads a line,
+// where split's parse reads the mark as the first character of a paragraph (Split), and it ends a
+// line at a lone carriage return, where this parser ends none; so a body written either way can
+// reach the parse here as text holding no block while the reader reads the ask block standing in
+// it and draws its card. The second reading is pmdoc.Parse's, which drops one leading mark as
+// that reader does, of the body with every mark it was written with (readerCopy): a copy that
+// dropped the mark itself would have the parse drop a second one, and a body behind two marks,
+// which the reader reads as a paragraph, would be refused. The copy is this rule's own reading
+// and reaches nothing else: the bounds above are measured on the body as written, Split's blocks
+// are the body as written, and the body a caller goes on to store is the one it passed in, byte
+// for byte. The position named from that reading is the reader's own top-level index, which is
+// the one the card stands at.
 func Check(field, body string) error {
 	blocks, doc := split(body)
 	if len(blocks) > contracts.DispatchItemBlocks {
@@ -147,19 +150,21 @@ func decisionCard(body string, doc *pmdoc.Node) (pmdoc.DecisionCard, bool) {
 	return pmdoc.DecisionCard{}, false
 }
 
-// readerCopy is body as the browser's own reader reads it where that reading differs from this
-// parser's, and whether it differs at all: every line ending written as a line feed
+// readerCopy is the body pmdoc.Parse reads as the browser's own reader reads it, and whether that
+// reading can differ from split's parse at all: every line ending written as a line feed
 // (pmdoc.LineFeeds), since that reader ends a line at a lone carriage return where this parser
-// ends none. The byte-order mark the body may start with is left in the copy, since the parser
-// drops it as that reader does. A body the reader reads as it stands is answered as it came,
-// unread and uncopied, so an ordinary body pays one scan for its carriage returns and nothing
-// more.
+// ends none, and every byte-order mark kept, since pmdoc.Parse drops one U+FEFF the body starts
+// with, as that reader does, and reads a second as text. A body that starts with the mark differs,
+// since split's parse reads the mark as text (Split). A body that starts with no mark and holds no
+// lone carriage return is read alike by both, and is answered as it came, unread and uncopied, so
+// an ordinary body pays one scan for its carriage returns and nothing more.
 func readerCopy(body string) (string, bool) {
+	marked := strings.HasPrefix(body, text.ByteOrderMark)
 	// pmdoc.LineFeeds writes a CR LF pair as one line feed, as both parsers end one line there,
-	// so a body whose every carriage return is half of a pair is read alike by both and is left
-	// uncopied rather than parsed a second time for a reading that cannot differ.
+	// so a body whose every carriage return is half of a pair is left uncopied, and is parsed a
+	// second time only for the mark it may start with.
 	if firstLoneCarriageReturn(body) < 0 {
-		return body, false
+		return body, marked
 	}
 	return pmdoc.LineFeeds(body), true
 }

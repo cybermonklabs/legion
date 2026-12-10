@@ -31,9 +31,10 @@ func replyBlockOwner(nodeID string) refs.ItemKind {
 
 // itemBodyBlock reports whether a block of an item of kind is cut from inside the item's body
 // (itemblocks.Split), a comment's or a message's, so that its text read alone is a piece whose
-// leading U+FEFF is content there and is read so (pmdoc.PieceMarkdown). A part of an ask is its
-// question, an option or its answer whole, a whole text whose leading U+FEFF a read drops as a
-// byte order mark, as the reads of the ask's own texts drop it.
+// leading U+FEFF is read as text (pmdoc.PieceMarkdown): content where a later block stands, and in
+// the first block the mark the body starts with, which the block index keeps there. A part of an
+// ask is its question, an option or its answer whole, a whole text whose leading U+FEFF a read
+// drops as a byte order mark, as the reads of the ask's own texts drop it.
 func itemBodyBlock(kind refs.ItemKind) bool {
 	return kind == refs.ItemComment || kind == refs.ItemMessage
 }
@@ -225,8 +226,8 @@ func replyQuoteRefusal(code apicode.Code, field string, block, quote *string, oc
 // setQuote checks quote against text, the block's whole markdown read as its plain text
 // (pmdoc.QuoteFinder.FindPlain), and keeps on the block the quote with the occurrence the reply
 // stores with it: the one sent, or 0 for a quote the text holds once. A block of a comment's or a
-// message's body is a piece of that body, so a U+FEFF its text starts with is read as the
-// character it is there (itemBodyBlock); a part of an ask is read as the whole text it is. A quote
+// message's body is a piece of that body, so a U+FEFF its text starts with is read as text
+// (itemBodyBlock); a part of an ask is read as the whole text it is. A quote
 // the text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a
 // quote it holds more than once with no occurrence 409 TARGET_AMBIGUOUS, as a document anchor's
 // quote is answered (handler_errors.go), but with no candidates: a position inside the tree of one

@@ -109,7 +109,7 @@ const longestWholeReferenceRunes = 1024
 // mentionStart), as the browser's reader drops it, so the cut keeps whole what that reader draws.
 // The head is still a cut of value, the mark's bytes included, and a head of the mark alone is a
 // head of nothing, which the cut by length stands in for as it does at the start of a text without
-// the mark.
+// the mark. A piece of a text read alone, whose leading U+FEFF is text, is cut by HeadRefsOfPiece.
 //
 // The dashboard's headRefs (`packages/dispatch/web/src/features/refs/head-refs.ts`) cuts the
 // same way, and `testdata/head-refs.json` is the table both copies are held to.
@@ -137,6 +137,30 @@ func HeadRefs(value string, limit int, ellipsis string, origins Origins) string 
 	}
 	_, mark := WithoutLeadingMark(value)
 	return headOf(value[:window], window < len(value), cut, mark, ellipsis, origins) + ellipsis
+}
+
+// HeadRefsOfPiece is HeadRefs of piece, a text cut from inside another and read alone - a block's
+// text - which reads a U+FEFF the piece starts with as its first character rather than as a byte
+// order mark: the head counts it, holds it, and keeps whole the references the piece holds read
+// with it there, as it does every other character. HeadRefs reads value as a whole text, dropping
+// one mark it starts with before its readers (linkRanges, codeRanges, mentionStart) read the rest.
+//
+// A piece that does not start with the mark is read alike by both, and is HeadRefs' own cut. One
+// that does is cut as HeadRefs cuts it behind one more mark, which HeadRefs drops in place of the
+// piece's own, with limit one rune more for that mark, which is then taken off the head. Each
+// reader under HeadRefs reads a value behind one mark as the value itself, each offset three bytes
+// on; the walk counts the mark as one rune ahead of the piece's, so the cut, the window and
+// whether the piece runs past limit are the piece's, three bytes on; and no head ends before the
+// mark (headOf's floor), where the walk back over the piece alone stops at its start. So each cut
+// HeadRefs moves and each head it keeps is the piece's, three bytes on, behind the mark taken off.
+// That holds wherever limit is no less than the ellipsis's runes. Below that HeadRefs keeps no
+// rune of any text, and answers the piece where it fits and the ellipsis alone where it does not,
+// whatever the piece starts with, so the cut is HeadRefs' own there too.
+func HeadRefsOfPiece(piece string, limit int, ellipsis string, origins Origins) string {
+	if !strings.HasPrefix(piece, ByteOrderMark) || limit < utf8.RuneCountInString(ellipsis) {
+		return HeadRefs(piece, limit, ellipsis, origins)
+	}
+	return HeadRefs(ByteOrderMark+piece, limit+1, ellipsis, origins)[len(ByteOrderMark):]
 }
 
 // headBytes counts what headWork answers.

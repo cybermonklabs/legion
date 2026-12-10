@@ -187,7 +187,7 @@ func BenchmarkCheck(b *testing.B) {
 	} {
 		b.Run(body.name+"/one parse", func(b *testing.B) {
 			for b.Loop() {
-				if _, _, err := pmdoc.ParseWithSourceStarts(body.text); err != nil {
+				if _, _, err := pmdoc.ParseWithSourceStartsKeepingMark(body.text); err != nil {
 					b.Fatal(err)
 				}
 			}

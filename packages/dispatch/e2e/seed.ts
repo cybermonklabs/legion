@@ -165,8 +165,6 @@ const tables = [
   "refs_store_forms_owed",
   "refs_grammar_owed",
   "block_grammar_owed",
-  // The leading mark's queue of comments and messages carries no foreign key either.
-  "item_block_mark_owed",
   "doc_compaction_owed",
   // The kept answers of keyed writes under the logins every scenario reuses, with their steps
   // (`on delete cascade`), which name event ids and last_seq values the reset restarts.

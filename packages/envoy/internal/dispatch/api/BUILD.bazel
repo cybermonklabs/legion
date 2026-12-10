@@ -1243,7 +1243,6 @@ go_test(
         "issue_summary_test.go",
         "issue_title_test.go",
         "issues_test.go",
-        "item_block_mark_repair_test.go",
         "item_blocks_test.go",
         "item_row_owner_lock_test.go",
         "item_writer_census_test.go",

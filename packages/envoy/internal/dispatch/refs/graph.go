@@ -966,11 +966,12 @@ type resolvedNode struct {
 // runes, cut where no reference crosses the cut (itemExcerpt; origins are the server's, whose
 // dashboard URLs are references). A block's text is its stored excerpt, already cut by
 // BlockExcerpt. A finding's is its whole text, read from the store, which holds no excerpt of it,
-// so it is cut here, at the read, as BlockExcerpt cuts a block's stored excerpt.
+// so it is cut here, at the read, to a block excerpt's length, as the whole text it is
+// (findingExcerpt).
 func (n resolvedNode) name(origins text.Origins) string {
 	switch {
 	case n.Kind == graphstore.KindLensBlock:
-		return BlockExcerpt(n.text, origins)
+		return findingExcerpt(n.text, origins)
 	case n.BlockID != "":
 		return n.text
 	}
