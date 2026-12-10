@@ -8,7 +8,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -65,7 +64,7 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	// loaded runner can pass: each request on the registry's handle (WithSessionRequestWait), and
 	// the delete-marker read a registration makes through the client where the key holds no value
 	// (bus.WithRequestWait).
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+	client := setupNATS(t)
 	// No expiry: a write that landed over the delete must still be in the bucket when this test
 	// reads it, however late.
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
