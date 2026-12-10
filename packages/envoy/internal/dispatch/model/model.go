@@ -133,10 +133,10 @@ type Credential struct {
 	// minted from a read entry or narrowed to reading because its trade asked for read; and a
 	// read-only personal token, a row of agent_read_tokens, which a person made holding read
 	// alone or beside person (personalTokenActor in internal/dispatch/api). Dispatch answers it
-	// 403 READ_ONLY_TOKEN on every route it does not serve such a token on (refuseLimitedToken),
-	// before anything else the route does. The scope itself is not among Scopes: those are what a
-	// route can require of a credential, and read meets no route's requirement; it narrows what
-	// this credential may call rather than widening it. whoami lists it as ScopeRead after
+	// 403 READ_ONLY_TOKEN outside the read class and caller-introspection routes
+	// (refuseLimitedToken), before anything else the route does. The scope itself is not among
+	// Scopes: those are what a route can require of a credential, and read meets no route's
+	// requirement; it narrows what this credential may call. Whoami lists it as ScopeRead after
 	// Scopes. False for every other credential: a cookie, the deployment's shared token, a
 	// service-account token, and a broker-issued or personal token that may write.
 	ReadOnly bool
@@ -145,9 +145,9 @@ type Credential struct {
 	// mints for a person's approve grant, binds to its own pod's key and spends through its proxy,
 	// never released. It acts as its person with ScopePerson and ScopeApprove, never ScopeP0
 	// (brokerApproveOnlyScopes), and Dispatch serves it on the routes whose declaration states
-	// ApproveOnly (api's routeDecl.ApproveOnly) alone, answering it 403 APPROVE_ONLY_TOKEN on every
-	// other (refuseLimitedToken), before anything else the route does. False for every other
-	// credential.
+	// ApproveOnly (api's routeDecl.ApproveOnly), their /api/v2 successors and caller-introspection
+	// routes, answering it 403 APPROVE_ONLY_TOKEN on every other route (refuseLimitedToken),
+	// before anything else the route does. False for every other credential.
 	ApproveOnly bool
 	// SignInApprove marks a box sign-in's broker token that holds approve, not the broker's
 	// approve-only proxy token. It cannot create or approve credentials.
@@ -183,9 +183,9 @@ type Credential struct {
 	// checks (ciphertoken.ScopeResults): one the secrets broker minted from a result entry for one
 	// CI run, naming a person, one project and the run. The person stays inside the server: a
 	// result, an answer and the access log name the run (SpecCheckRecorder). Dispatch serves it on
-	// the routes whose declaration states ResultsScope (api's routeDecl.ResultsScope) alone and
-	// answers it 403 RESULTS_ONLY_TOKEN on every other (refuseLimitedToken), before anything else
-	// the route does. False for every other credential.
+	// the routes whose declaration states ResultsScope (api's routeDecl.ResultsScope) and on
+	// caller-introspection routes. Every other route answers it 403 RESULTS_ONLY_TOKEN
+	// (refuseLimitedToken) before anything else the route does. False for every other credential.
 	ResultsOnly bool
 	// CI is the run a ResultsOnly credential was minted for, read whole by the verifier
 	// (ciphertoken.Caller.CI, oauthwire.ParseCIRun): what that credential writes is held to the

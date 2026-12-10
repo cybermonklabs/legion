@@ -59,6 +59,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-served-addresses.sh](docs/dispatch-served-addresses.md)
 
+## [dispatch-openapi-document.sh](docs/dispatch-openapi-document.md)
+
 ## [dispatch-transaction-observer.sh](docs/dispatch-transaction-observer.md)
 
 ## [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
@@ -204,6 +206,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/run-verdict.sh](docs/lib/run-verdict.md)
 
 ## [lib/go-tests-passed.sh](docs/lib/go-tests-passed.md)
+
+## [lib/merge-base.sh](docs/lib/merge-base.md)
 
 ## [lib/rig.sh](docs/lib/rig.md)
 
