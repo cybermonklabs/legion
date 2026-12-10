@@ -695,12 +695,22 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 					}
 				}
 			case unnamedCarrierFirst:
+				seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 41, Branch: base, Base: "main", HeadSHA: "head",
+					State: record.PullRequestMerged, MergeSHA: "merge-41", MergedAt: childAt.Add(-time.Minute)})
 				mergeChild()
 				apply("base-merged", carrier)
 				if got := storedPullRequest(t, pool, repo, carrier.Number); got == nil || got.Issue != root || got.Branch != base ||
 					got.State != record.PullRequestMerged || got.MergeSHA != carrier.MergeSHA || !got.MergedAt.Equal(carrier.MergedAt) {
 					t.Fatalf("premise: %s#%d after its merge = %+v, want %s's pull request on %s merged at %s on %s", repo, carrier.Number, got,
 						root, base, carrier.MergeSHA, carrier.MergedAt)
+				}
+				seedPull(root, base, "main", 45)
+				if got := storedPullRequest(t, pool, repo, 41); got == nil || got.Issue != root || got.Branch != base ||
+					got.State != record.PullRequestMerged || !got.MergedAt.Before(childMerge.MergedAt) {
+					t.Fatalf("premise: %s#41 = %+v, want %s's pull request on %s merged before %s's merge at %s", repo, got, root, base, child, childMerge.MergedAt)
+				}
+				if got := storedPullRequest(t, pool, repo, 45); got == nil || got.Issue != root || got.Branch != base || got.State != record.PullRequestOpen {
+					t.Fatalf("premise: %s#45 = %+v, want %s's pull request open on %s", repo, got, root, base)
 				}
 				noCheck("after the base merged, before the child closed")
 				closeChild()
