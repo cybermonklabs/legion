@@ -6613,6 +6613,8 @@ Each process registers its embedder's identity in `server_processes` (`embedder_
 When no live process carries it, the identity of the earliest-started live process that carries one becomes active (a compare-and-set, logged at INFO with both identities);
 with none, the identity of the process that looks, and with no row yet, the first process to look records its own.
 A process's embedding queue, and so its coverage pass, starts only once the process has registered, so two processes that start at once with different embedders agree on one identity.
+When an embedder is configured, the boot goroutine logs `dispatch: starting embedding queue` immediately before launching the queue.
+Its order against `dispatch: registered this server process` is therefore observable even if the queue goroutine runs later.
 A process that looked before it registered would be in no live row, so two of them starting at once with different embedders, while no live process carried an identity, would each find its own active and drop the other's vectors.
 Only a process whose identity is active drops other identities' vectors, re-admits rows dead under another identity, embeds queue rows and reserves tokens;
 any other process leaves every row as it is, and its coverage pass logs `identityStepsSkipped=true` with the `activeIdentity`.
