@@ -211,7 +211,19 @@ func projectionOutputIdentity(inventory ArtifactRevision, slug, sum string) Arti
 	return ArtifactRevision{Reference: "dispatch://" + m[1] + "/artifact/" + slug + "-" + sum, Version: 1, FileSHA256: sum}
 }
 
-func projectionListFiles(root string, inventory ArtifactRevision) ([]ProjectionLocalFile, error) {
+// projectionEvidenceIndexCopy is the output's copy of the input evidence index.
+const projectionEvidenceIndexCopy = "input-evidence-index.json"
+
+// projectionInputCopies binds the output's copies of the inputs that the projection
+// already names by artifact identity. They are checked against those identities rather
+// than listed again: a second, content-addressed artifact for them is redundant, and
+// impossible for an inventory above MaxPartBytes.
+func projectionInputCopies(p *Projection) [3]ProjectionBinding {
+	return [3]ProjectionBinding{{Path: InventoryFile, Identity: p.Inventory}, {Path: PrivateInventoryFile, Identity: p.Private}, {Path: projectionEvidenceIndexCopy, Identity: p.EvidenceInput}}
+}
+
+func projectionListFiles(root string, p *Projection) ([]ProjectionLocalFile, error) {
+	copies := projectionInputCopies(p)
 	out := []ProjectionLocalFile{}
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -227,7 +239,7 @@ func projectionListFiles(root string, inventory ArtifactRevision) ([]ProjectionL
 		if err != nil {
 			return err
 		}
-		if rel == ProjectionFile || rel == ProjectionDocument {
+		if rel == ProjectionFile || rel == ProjectionDocument || slices.ContainsFunc(copies[:], func(c ProjectionBinding) bool { return c.Path == rel }) {
 			return nil
 		}
 		// The gate retains its own work tree for inspection. Publish the exact
@@ -242,7 +254,7 @@ func projectionListFiles(root string, inventory ArtifactRevision) ([]ProjectionL
 		if n > MaxPartBytes {
 			return fmt.Errorf("projection evidence %s exceeds the 25 MiB artifact limit", rel)
 		}
-		out = append(out, ProjectionLocalFile{Path: filepath.ToSlash(rel), Bytes: n, SHA256: sum, Identity: projectionOutputIdentity(inventory, "ci-projection-evidence", sum)})
+		out = append(out, ProjectionLocalFile{Path: filepath.ToSlash(rel), Bytes: n, SHA256: sum, Identity: projectionOutputIdentity(p.Inventory, "ci-projection-evidence", sum)})
 		return nil
 	})
 	slices.SortFunc(out, func(a, b ProjectionLocalFile) int { return strings.Compare(a.Path, b.Path) })
@@ -296,7 +308,7 @@ func WriteProjection(ctx context.Context, o ProjectionOptions) (Projection, erro
 		p.Command = slices.Clone(o.Command)
 	}
 	base := filepath.Dir(o.CompactInputs)
-	for _, f := range []struct{ src, name string }{{o.Inventory, InventoryFile}, {o.Private, PrivateInventoryFile}, {o.CompactInputs, "compact-inputs.json"}, {filepath.Join(base, filepath.FromSlash(in.Evidence.Path)), "input-evidence-index.json"}} {
+	for _, f := range []struct{ src, name string }{{o.Inventory, InventoryFile}, {o.Private, PrivateInventoryFile}, {o.CompactInputs, "compact-inputs.json"}, {filepath.Join(base, filepath.FromSlash(in.Evidence.Path)), projectionEvidenceIndexCopy}} {
 		if err = copyProjectionFile(f.src, filepath.Join(o.Out, f.name)); err != nil {
 			return p, err
 		}
@@ -382,7 +394,7 @@ func WriteProjection(ctx context.Context, o ProjectionOptions) (Projection, erro
 	if err = selectProjectionSources(ctx, &p, inv, in, streamDir, *stream, o.Out, execute); err != nil {
 		return p, err
 	}
-	p.Files, err = projectionListFiles(o.Out, in.Inventory)
+	p.Files, err = projectionListFiles(o.Out, &p)
 	if err != nil {
 		return p, err
 	}

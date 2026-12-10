@@ -537,7 +537,8 @@ func ValidateProjection(raw []byte) error {
 	return nil
 }
 
-// ReadProjection validates the manifest and every private evidence file it names.
+// ReadProjection validates the manifest, every private evidence file it lists and its
+// copies of the inventory, private map and evidence index it names by identity.
 func ReadProjection(path string) (Projection, []byte, error) {
 	var p Projection
 	raw, err := os.ReadFile(path)
@@ -557,6 +558,11 @@ func ReadProjection(path string) (Projection, []byte, error) {
 		n, sum, err := partDigest(filepath.Join(filepath.Dir(path), filepath.FromSlash(f.Path)))
 		if err != nil || n != f.Bytes || sum != f.SHA256 || sum != f.Identity.FileSHA256 {
 			return p, raw, fmt.Errorf("projection evidence %s differs from its pinned bytes: %v", f.Path, err)
+		}
+	}
+	for _, c := range projectionInputCopies(&p) {
+		if _, err = projectionBoundPath(filepath.Dir(path), c); err != nil {
+			return p, raw, fmt.Errorf("projection %w", err)
 		}
 	}
 	for _, k := range p.Kinds {

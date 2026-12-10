@@ -578,14 +578,17 @@ A stream directory or manifest of the earlier plain format is refused, never res
 The gate decompresses each part into its execution directory, passes that plain file to `TestEncodeInputs` as `CI_ENCODER_INPUT` and removes it once the driver's output is checked.
 
 Both the writer and `ReadProjection` validate `testdata/ci-projection-v1.schema.json`.
-`ReadProjection` also hashes every referenced private evidence file.
+`ReadProjection` also hashes every private evidence file the projection lists and each copy of its pinned inputs.
 For a controlled comparison, `-check <projection-json>` runs the same fresh source workflow, then checks counts, raw/known compact arithmetic, source eligibility, provenance, coverage and replacement identity.
 This is not the fresh agent's independent recomputation.
 Semantic controls keep a valid wire shape so a parser refusal cannot stand in for the intended numeric/provenance failure.
 Wrong artifact and inner-format hashes stop at their respective comparison with no encoder start, including with prior numeric cache evidence.
 
 The short Markdown contains summaries and immutable input/evidence/predecessor links, never full bins.
-Output evidence identities use content-addressed artifact slugs and version 1.
+`files` lists the files the projection publishes, each under a content-addressed artifact slug and version 1.
+The output's copies of the pinned inventory (`ci-inventory.json`), private map (`ci-inventory-private.json`) and evidence index (`input-evidence-index.json`) are not listed again.
+Each is already published under the identity the projection names in `inventory`, `private` or `evidence_index`, and `ReadProjection` checks the copy against that identity's `file_sha256`.
+So an inventory above 25 MiB, which Dispatch keeps gzipped under its own identity, needs no second artifact.
 Before posting, upload every file to the exact immutable identity that `ci-projection.json` lists, and upload the JSON under the identity linked by the post.
 Those links are publication destinations until the upload succeeds, not a claim that the command uploaded them.
 Use the final uploaded inventory after collection terminates, preserving INCOMPLETE status where appropriate.
