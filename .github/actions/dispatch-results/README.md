@@ -96,6 +96,8 @@ A missing or empty field of `config` fails the step with an error that names the
   `unit` names its existing CI unit and is required in this mode.
 
 - `bazel-selection`: a JSON array of the existing selector's complete snapshots, one per declared configuration set, in place of the other input modes.
+  Each snapshot names its `universe`, `reached` and `not_selected` targets as arrays, and an empty set is an empty array (`[]`).
+  The reporter and Dispatch refuse a snapshot that leaves one of the three out or sends it as `null`, and Dispatch stores nothing of it: a missing complement is no evidence that a target went unselected.
 
 The action takes exactly one of `report`, `outcomes`, `bazel-results` and `bazel-selection`.
 

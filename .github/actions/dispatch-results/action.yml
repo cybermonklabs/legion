@@ -38,7 +38,11 @@ description: >-
   packages/envoy's spec-check, given that entry file as its --caller-workflow on
   pull_request_review. Where no
   check names the job, it prints why as a notice and stops before it installs Bun or joins the
-  tailnet. Each of these stops writes nothing and succeeds. Otherwise it installs Bun and the
+  tailnet. With `bazel-results` or `bazel-selection` it reads no spec file and lists no check:
+  it takes only a run of ci.yaml on pull_request, merge_group or schedule, or of
+  large-pr-lanes.yaml on pull_request_review, prints the event and workflow of any other run as
+  a notice and stops, and otherwise installs Go and builds ci-report. Each of these stops writes
+  nothing and succeeds. Otherwise it installs Bun and the
   workspace and tries to join the tailnet as tag:dispatch-results, with the federated identity of
   the run's event. A failed join prints a notice and still runs ci-report against config's url,
   with the same --caller-workflow, whose dispatch command presents the token as its bearer. It writes one
@@ -70,7 +74,8 @@ inputs:
     description: >-
       The job's `go test -json` files: one or more paths or glob patterns, one a line, each read
       from the checkout when relative, and each file that a pattern matches passed to ci-report as
-      its own report. The action takes `report` or `outcomes`, exactly one. A check of
+      its own report. The action takes exactly one of `report`, `outcomes`, `bazel-results` and
+      `bazel-selection`. A check of
       .dispatch/spec names only a job whose go test lines pass no -v and no -test.v but the
       -test.v=test2json that -json passes itself: under -v, Go's converter turns a line a test
       prints, such as `--- PASS: <name>`, into a pass event of that test, and no reporter can tell
@@ -99,8 +104,9 @@ runs:
     # Everything before Bun's install and the tailnet join, which need none of it: the event, the
     # job's token, the config, the report's files, its check run, the two commits, the workflow
     # file, on pull_request_review the file the run entered through, and the checks of the job. A
-    # run Dispatch takes no result of, a job that wrote no report and a job no check names stop
-    # here and succeed, so such a job pays neither. The inputs reach the script as environment
+    # run Dispatch takes no result of, a job that wrote no report, a job no check names and a
+    # Bazel report of a run outside ci.yaml and large-pr-lanes.yaml stop here and succeed, so such
+    # a job pays neither. The inputs reach the script as environment
     # variables and never as text of `run:`, so no input can become shell code; their names leave
     # out the INPUT prefix, which this repository's Bun pin check reserves for an action's own
     # inputs. The config's every string value, and then the token, is masked before anything can
@@ -294,7 +300,8 @@ runs:
       shell: bash
       run: go build -o "$RUNNER_TEMP/dispatch-results/bin/ci-report" ./packages/envoy/cmd/ci-report
 
-    # Only a job some check names gets here, and only such a job pays for Bun: the step report
+    # Only a job some check names, or a Bazel report of an admitted run, gets here, and only such
+    # a job pays for Bun: the step report
     # runs the dispatch command under Bun, which imports the workspace's packages. A second
     # install in a job that installed Bun already is the existing one (setup-bun's action.yml).
     - id: bun
