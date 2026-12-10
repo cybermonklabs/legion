@@ -473,6 +473,19 @@ type canonicalBuild struct {
 
 type canonicalClaim struct{ Session, Claim, Issue string }
 
+// named answers whether claim names a claim: false where it names none of its session, its claim
+// and its claim issue, true where it names all three, and workgraph.ErrInvalidInput where it names
+// some but not all of them.
+func (claim canonicalClaim) named() (bool, error) {
+	if claim.Session == "" && claim.Claim == "" && claim.Issue == "" {
+		return false, nil
+	}
+	if claim.Session == "" || claim.Claim == "" || claim.Issue == "" {
+		return false, fmt.Errorf("%w: a claim names its session, its claim and its claim issue, or none of them", workgraph.ErrInvalidInput)
+	}
+	return true, nil
+}
+
 type canonicalDependency struct {
 	workgraph.Dependency
 	Writer string `json:"writer"`
@@ -640,6 +653,14 @@ func (s *server) canonicalCaller(r *http.Request) (model.Actor, workgraph.Actor,
 
 func (s *server) canonicalResolution(ctx context.Context, r *http.Request, q queryer, built canonicalBuild, caller model.Actor, actor workgraph.Actor) (canonicalResolution, error) {
 	resolved := canonicalResolution{Built: built, Actor: actor}
+	// A claim the build returned that names some but not all of its parts is refused before any
+	// record is read: the 400 then depends on the request alone, so it never shows whether a work
+	// the caller cannot see exists.
+	for _, claim := range built.Claims {
+		if _, err := claim.named(); err != nil {
+			return resolved, err
+		}
+	}
 	viewer, err := access.Resolve(ctx, q, caller)
 	if err != nil {
 		return resolved, err
@@ -715,13 +736,13 @@ func (s *server) canonicalResolution(ctx context.Context, r *http.Request, q que
 		resolved.Owners = append(resolved.Owners, owners...)
 	}
 	for _, claim := range built.Claims {
-		if claim.Claim == "" && claim.Session == "" && claim.Issue == "" {
-			continue
+		named, err := claim.named()
+		if err != nil {
+			return resolved, err
 		}
-		if claim.Claim == "" || claim.Session == "" || claim.Issue == "" {
-			return resolved, workgraph.ErrInvalidInput
+		if named {
+			issues = append(issues, claim.Issue)
 		}
-		issues = append(issues, claim.Issue)
 	}
 	slices.Sort(issues)
 	issues = slices.Compact(issues)

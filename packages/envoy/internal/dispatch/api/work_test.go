@@ -1072,6 +1072,84 @@ func TestABindingIntoAnotherSourcesIssueIsRefused(t *testing.T) {
 	}
 }
 
+// TestAnIncompleteClaimIsRefusedAlikeWhetherOrNotAHiddenWorkExists: a write whose own claim names
+// some but not all of its session, its claim and its claim issue is refused 400 WORK_INPUT before
+// any record is read, so the refusal never shows whether a work its caller cannot see exists.
+// OTHER's own source writer binds OTHER's original workflow into its own issue
+// (TestABindingIntoAnotherSourcesIssueIsRefused), a second issue of OTHER registers its original
+// workflow unbound (commitOriginalWorkflow), and OTHER becomes private. A session whose token names
+// no project, and who sees neither work, sends a handover that names manager_claim alone to the
+// bound work, to the unbound work and to an ID that names no work, and a management acquire that
+// names holder_claim alone to the bound work and to that ID. Each is refused 400 WORK_INPUT,
+// nothing changes and no operation is stored.
+func TestAnIncompleteClaimIsRefusedAlikeWhetherOrNotAHiddenWorkExists(t *testing.T) {
+	t.Parallel()
+	rig := newCanonicalRig(t, true)
+	writer := liveNamedToken(rig.caller.jkt)
+	writer.Session, writer.Projects, writer.Scope = "legion-daemon:OTHER", []string{"OTHER"}, ciphertoken.ScopeLegionStatus
+	rig.broker.Says("other-writer", writer)
+	boundIssue := createTestIssue(t, rig.handler, "OTHER", "A hidden bound work's origin and view")
+	bound := canonicalWorkSource{Kind: workgraph.KindWorkflow, Issue: boundIssue}
+	binding := canonicalSelectionInput{OperationID: "bind-a-hidden-work", PreparedState: json.RawMessage(`{"reference":"other-source-prepare-1"}`),
+		Composition: bound, CompositionIssue: boundIssue, SelectedVersions: []workgraph.CanonicalSourceVersion{},
+		ExpectedManagementRevisions: map[string]int64{bound.workID(): 0},
+		Bindings:                    []canonicalBindingInput{{Source: bound, ViewIssue: boundIssue, SourceWriter: writer.Session}}}
+	committed := rig.send(t, "other-writer", http.MethodPost, "/api/v2/work-selections", binding, "bind-a-hidden-work")
+	canonicalStatus(t, committed, http.StatusOK)
+	if receipt := decodeBody[workgraph.WorkOperationReceipt](t, committed); receipt.Status != workgraph.StatusCommitted {
+		t.Fatalf("OTHER's binding into its own issue is %s, want %s: %+v", receipt.Status, workgraph.StatusCommitted, receipt)
+	}
+	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "OTHER", "title": "A hidden unbound work's origin"}, "alice")
+	canonicalStatus(t, created, http.StatusCreated)
+	unboundIssue := decodeBody[model.Issue](t, created).Key
+	unbound := canonicalWorkSource{Kind: workgraph.KindWorkflow, Issue: unboundIssue}
+	commitOriginalWorkflow(t, rig.database, unboundIssue, unbound.Generation, brokerTestPerson)
+	rig.makePrivate(t, "OTHER")
+	// A dev box session's token names no project, so the project check lets each write reach the
+	// handler: it would refuse a token that names ACME an ID of private OTHER and an ID that names no
+	// work alike, before the handler runs.
+	prober := personScopedTokenAnswer(rig.caller.jkt)
+	prober.Session = "unscoped-manager"
+	rig.broker.Says("unscoped-manager", prober)
+	for _, issue := range []string{boundIssue, unboundIssue} {
+		read := rig.send(t, "unscoped-manager", http.MethodGet, "/api/v2/issues/"+issue+"/work", nil, "")
+		if read.Code != http.StatusNotFound {
+			t.Fatalf("the caller read the work of %s, an issue of private OTHER, %d %s, want 404 WORK_NOT_FOUND: it sees the work it must not see",
+				issue, read.Code, read.Body.String())
+		}
+		canonicalCode(t, read, http.StatusNotFound, "WORK_NOT_FOUND")
+	}
+	absent := canonicalWorkSource{Kind: workgraph.KindWorkflow, Issue: rig.source, Generation: 2}.workID()
+	handover := canonicalTransitionInput{OperationID: "incomplete-manager-claim", PreparedState: json.RawMessage(`{"reference":"handover-source-state-1"}`),
+		ExpectedManagementRevision: 1, ManagerClaim: rig.destinationClaim}
+	acquire := canonicalReservationInput{OperationID: "incomplete-holder-claim", PreparedState: json.RawMessage(`{"reference":"management-source-state"}`),
+		Kind: "management", Action: "acquire", HolderClaim: rig.managerClaim}
+	before := rig.structuralState(t)
+	for index, refused := range []struct {
+		target, path string
+		body         any
+	}{
+		{"a handover of a bound work of private OTHER", "/api/v2/work/" + bound.workID() + "/transitions", handover},
+		{"a handover of an unbound work of private OTHER", "/api/v2/work/" + unbound.workID() + "/transitions", handover},
+		{"a handover of an ID that names no work", "/api/v2/work/" + absent + "/transitions", handover},
+		{"a management acquire of a bound work of private OTHER", "/api/v2/work/" + bound.workID() + "/reservations", acquire},
+		{"a management acquire of an ID that names no work", "/api/v2/work/" + absent + "/reservations", acquire},
+	} {
+		response := rig.send(t, "unscoped-manager", http.MethodPost, refused.path, refused.body, fmt.Sprintf("incomplete-claim-%d", index))
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("an incomplete claim on %s answered %d %s, want 400 WORK_INPUT whether or not a hidden work exists",
+				refused.target, response.Code, response.Body.String())
+		}
+		canonicalCode(t, response, http.StatusBadRequest, "WORK_INPUT")
+		rig.unchanged(t, before)
+	}
+	var stored int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from canonical_work_operations where operation_id = any($1::text[])`,
+		[]string{handover.OperationID, acquire.OperationID}).Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("the refused incomplete claims stored %d operations (%v), want none", stored, err)
+	}
+}
+
 // TestAViewIsAnIssueWhoseOwnWriterTheCallerIs: a binding's view is an issue whose own recorded
 // source writer the caller is, the writer of that issue's newest plan. ACME's source writer wrote
 // the first plan of an issue of OTHER and registered that plan's workflow, so it is the recorded
