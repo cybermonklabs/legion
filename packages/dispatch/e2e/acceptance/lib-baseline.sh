@@ -13,8 +13,8 @@
 #
 #   baseline_start
 #       Inputs. BASELINE_SHA or BASELINE_BINARY must be set; LEGION_WORKSPACE,
-#       BASELINE_EXTRA_ENV and BASELINE_LISTEN_LIMIT are optional. The database and the bearer
-#       follow them.
+#       BASELINE_EXTRA_ENV, BASELINE_LISTEN_LIMIT, BASELINE_ENVOY_URL and BASELINE_NATS_URL are optional. The
+#       database and the bearer follow them.
 #
 #       BASELINE_SHA, the commit the baseline server is built from (any revision this repository
 #       resolves to a commit): the release this branch lands after. It has no default. Unset or
@@ -48,7 +48,7 @@
 #       but never its value, which may be a secret. A NAME the harness sets itself is refused by
 #       name: DATABASE_URL, DISPATCH_AGENT_TOKEN, DISPATCH_DEV_SIGNIN,
 #       DISPATCH_DEV_SIGNIN_SHARED_KEY, DISPATCH_IDENTITY, DISPATCH_INSECURE_COOKIE,
-#       DISPATCH_LISTEN_HOST, DISPATCH_NATS_DISABLED, DISPATCH_WEB_DIST, ENVOY_URL, HOME, PATH,
+#       DISPATCH_LISTEN_HOST, DISPATCH_NATS_DISABLED, NATS_URLS, DISPATCH_WEB_DIST, ENVOY_URL, HOME, PATH,
 #       TMPDIR, XDG_CACHE_HOME, XDG_CONFIG_HOME and XDG_DATA_HOME, which baseline_boot exports, and
 #       DISPATCH_LISTEN_FD, DISPATCH_PORT and DISPATCH_SERVER_URL, which held-port.py sets. The
 #       harness sets each one on purpose, and a pair that silently replaced one would change what
@@ -66,6 +66,17 @@
 #       ready, and a server that exits or stays silent past the limit still fails the run. Any
 #       other value is refused before anything is read out of the checkout or made, and the
 #       refusal does not print the value.
+#
+#       BASELINE_ENVOY_URL, the Envoy listener a server delivers through, read by each
+#       baseline_boot when it starts a server: http://127.0.0.1:<port>, a listener on this machine's
+#       loopback, as Dispatch's dev sign-in demands of ENVOY_URL. Unset or empty, every server gets
+#       port 1 (the paragraph on baseline_boot says why), so a check that sets nothing reaches no
+#       listener. A caller that boots one server of a run against a listener of its own sets it
+#       for that boot alone. Any other value is refused by name, before the server starts.
+#
+#       BASELINE_NATS_URL, unset or empty to keep NATS disabled as before. A caller that needs the
+#       real agent stream supplies nats://127.0.0.1:<port> for that boot. The server then receives
+#       NATS_URLS and DISPATCH_NATS_DISABLED=0; another host or a port outside 1..65535 is refused.
 #
 #       The database is the run's when the run gives one. `c-decisions-converted` and `c-derived`
 #       each drop and create an empty database of their own and hand it to their driver as
@@ -227,7 +238,7 @@ baseline_listen_limit=180
 readonly -a baseline_harness_names=(
   DATABASE_URL DISPATCH_AGENT_TOKEN DISPATCH_DEV_SIGNIN DISPATCH_DEV_SIGNIN_SHARED_KEY
   DISPATCH_IDENTITY DISPATCH_INSECURE_COOKIE DISPATCH_LISTEN_FD DISPATCH_LISTEN_HOST
-  DISPATCH_NATS_DISABLED DISPATCH_PORT DISPATCH_SERVER_URL DISPATCH_WEB_DIST ENVOY_URL HOME PATH
+  DISPATCH_NATS_DISABLED NATS_URLS DISPATCH_PORT DISPATCH_SERVER_URL DISPATCH_WEB_DIST ENVOY_URL HOME PATH
   TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME
 )
 
@@ -403,7 +414,8 @@ baseline_read_extra_env() {
 # the caller's BASELINE_EXTRA_ENV pairs, which baseline_start read and checked before this could
 # clear that variable too. ENVOY_URL names port 1, which nothing in a container can listen on, so
 # every delivery this server attempts is refused at once and none reaches a real listener; this
-# harness proves a migration, not a delivery.
+# harness proves a migration, not a delivery. A caller that runs a listener of its own names it
+# for one boot through BASELINE_ENVOY_URL, read here before the environment is cleared.
 #
 # Identity is the production cookie, minted at the dev sign-in route. Dev sign-in signs it with a
 # key held for this run alone, so nothing reaches a persistent data directory — without it the
@@ -412,8 +424,15 @@ baseline_read_extra_env() {
 # refused registration by the one already live.
 baseline_boot() {
   local name="$1" binary="$2" database_url="$3"
-  local held="$baseline_workspace/scripts/e2e/lib/held-port.py"
-  [[ -r "$held" ]] || baseline_fail "$held is missing: it holds the port each server here serves on"
+  local envoy_url="${BASELINE_ENVOY_URL:-http://127.0.0.1:1}"
+  local nats_url="${BASELINE_NATS_URL:-}"
+  [[ -z "$nats_url" || "$nats_url" =~ ^nats://127\.0\.0\.1:[1-9][0-9]{0,4}$ ]] &&
+    [[ -z "$nats_url" || "${nats_url##*:}" -le 65535 ]] ||
+    baseline_refuse "BASELINE_NATS_URL must be nats://127.0.0.1:<port>"
+  [[ "$envoy_url" =~ ^http://127\.0\.0\.1:[1-9][0-9]{0,4}$ && "${envoy_url##*:}" -le 65535 ]] ||
+    baseline_refuse "BASELINE_ENVOY_URL must be http://127.0.0.1:<port>, a listener on this machine's loopback"
+  local held_port_program="$baseline_workspace/scripts/e2e/lib/held-port.py"
+  [[ -r "$held_port_program" ]] || baseline_fail "$held_port_program is missing: it holds the port each server here serves on"
   baseline_log="$baseline_work/logs/$name.log"
   : >"$baseline_log" || baseline_fail "could not write $baseline_log"
   (
@@ -446,14 +465,18 @@ baseline_boot() {
     export DISPATCH_INSECURE_COOKIE=1
     export DISPATCH_LISTEN_HOST=127.0.0.1
     export DISPATCH_NATS_DISABLED=1
+    if [[ -n "$nats_url" ]]; then
+      export DISPATCH_NATS_DISABLED=0
+      export NATS_URLS="$nats_url"
+    fi
     export DISPATCH_WEB_DIST="$baseline_work/web-dist"
-    export ENVOY_URL=http://127.0.0.1:1
+    export ENVOY_URL="$envoy_url"
     # held-port.py writes the port it holds in for {port}, and hands the socket over as
     # DISPATCH_LISTEN_FD. The caller's pairs go into the environment through env and never through
     # a variable of this shell, so that a NAME this shell uses too (binary, held, an array) reaches
     # the server as the caller wrote it and changes nothing here. None can replace one of the
     # harness's own names, which baseline_read_extra_env refused.
-    exec env "${baseline_extra_env[@]}" python3 "$held" exec --fd-env DISPATCH_LISTEN_FD \
+    exec env "${baseline_extra_env[@]}" python3 "$held_port_program" exec --fd-env DISPATCH_LISTEN_FD \
       --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
       -- "$binary"
   ) >>"$baseline_log" 2>&1 &

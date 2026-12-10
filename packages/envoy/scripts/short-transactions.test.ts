@@ -7,26 +7,42 @@
 // process. A long transaction of an R1 group or of a moved lock wait fails the head, and one of
 // any other path goes into the census and fails nothing; incomplete observation, a run R3's span
 // does not hold, and a target the run did not drive fail whatever else the run shows.
+// R1, R2 and R3 are the requirements of dispatch://LINUX-2878/spec, as short-transactions.ts
+// names them: R1's groups, R2's 5 s bound and R3's long-transaction log.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
+import {
+  browserParagraphUpdate,
+  changedWindowMarkdown,
+  fillsSettled,
+  SampleOutput,
+} from "./short-transactions";
 
 const SCRIPT = join(import.meta.dir, "short-transactions.ts");
 
 let work: string;
 let runs = 0;
+/** The file --production-io names and the base run --compared-run names, under work. */
+let PRODUCTION_IO: string;
+let BASE_RUN: string;
 /** A site of the lock-wait plan, as inputs.json names it. */
 interface PlannedSite {
   id: string;
   lock: string;
+  expected_answer?: { status: number; wait_ms: number; reason: string };
 }
 /** The inputs `short-transactions.ts inputs` writes, the lock-wait plan among them. */
-let inputs: Record<string, unknown> & { lock_waits: { sites: PlannedSite[] } };
+let inputs: Record<string, unknown> & {
+  lock_waits: { sites: PlannedSite[]; not_driven: { id: string; reason: string }[] };
+};
 
 beforeAll(() => {
   work = mkdtempSync(join(tmpdir(), "short-transactions-"));
+  PRODUCTION_IO = join(work, "production-io.json");
+  BASE_RUN = join(work, "base-run");
   const zero = "0".repeat(64);
   const made = Bun.spawnSync([
     process.execPath,
@@ -48,8 +64,14 @@ beforeAll(() => {
     zero,
   ]);
   expect(made.exitCode).toBe(0);
-  // The cases' load runs a second, which the analysis holds it to; the inputs refuse under 600.
-  inputs = { ...JSON.parse(made.stdout.toString()), duration_s: 1 };
+  // The cases' loads run ten seconds cold and one measured, which the analysis holds them to; the
+  // inputs refuse under 60 and 600.
+  inputs = { ...JSON.parse(made.stdout.toString()), cold_s: 10, duration_s: 1 };
+  // Production's pair of reads of the embedding commit, as the parent recorded them from INFRA's
+  // reads 2 and 3 (dispatch://LINUX-2878/comment/80a49377-ff14-4b03-b970-108b1cc8fd38), and the
+  // base run a head run is compared with.
+  writeFileSync(PRODUCTION_IO, JSON.stringify(PRODUCTION_READS));
+  writeBaseRun(BASE_RUN, inputs, RESOURCES);
 });
 
 afterAll(() => {
@@ -59,9 +81,13 @@ afterAll(() => {
 /** Microseconds since the epoch of the case's first sample; every time is an offset from it. */
 const T0 = 1_800_000_000_000_000;
 const S = 1_000_000;
-const LOAD_START = T0 + 0.3 * S;
-const LOAD_END = T0 + 1.3 * S;
-const LOCK_END = T0 + 30 * S;
+/** The measured boot, the cold phase's load, then the measured window's load. */
+const WINDOW_START = T0 + 0.2 * S;
+const COLD_LOAD_START = T0 + 0.3 * S;
+const COLD_LOAD_END = COLD_LOAD_START + 10 * S;
+const LOAD_START = COLD_LOAD_END + 0.1 * S;
+const LOAD_END = LOAD_START + 1 * S;
+const LOCK_END = LOAD_END + 28.7 * S;
 const WINDOW_END = LOCK_END + 1 * S;
 const BACKEND_START = T0 - 60 * S;
 
@@ -110,20 +136,159 @@ function r3Of(tx: Tx, ageMs = 5100): R3Record {
   };
 }
 
-const LOCK_HOLD = { holder: 900, watch: 901 };
+const LOCK_HOLD = { holder: 900, watch: 901, stage: 902 };
+/** The first of the three sessions the drive reads shared_buffers' state with (st_cache_state). */
+const CACHE_STATE_PID = 903;
+
+/** One row of a pg_stat_statements snapshot, as the drive writes it. */
+interface StatementRow {
+  queryid?: string;
+  userid?: string;
+  dbid?: string;
+  toplevel?: boolean;
+  stats_since?: string;
+  calls: number;
+  rows?: number;
+  total_exec_time?: number;
+  max_exec_time: number;
+  shared_blks_hit?: number;
+  shared_blks_read?: number;
+  shared_blk_read_time?: number;
+  query: string;
+}
+
+/** The embedding commit's statement, whose reads give a window's time per block read. */
+const COMMIT = "update embeddings e set embedding = v.embedding::vector from unnest($1) as v(embedding)";
+
+/** commitRow is the embedding commit's entry with these counters. */
+function commitRow(calls: number, rows: number, read: number, readMs: number): StatementRow {
+  return {
+    queryid: "2",
+    calls,
+    rows,
+    total_exec_time: readMs * 2,
+    max_exec_time: 40,
+    shared_blks_hit: read * 3,
+    shared_blks_read: read,
+    shared_blk_read_time: readMs,
+    query: COMMIT,
+  };
+}
+
+/**
+ * The embedding commit's entry at the measured window's start and at its end by default: 30
+ * blocks read in 25 ms between them, 0.833 ms a block, slower than production's 0.687.
+ */
+const COMMIT_START = commitRow(1, 2, 10, 5);
+const COMMIT_END = commitRow(3, 6, 40, 30);
+
+/** Production's reads 2 and 3 of the embedding commit, as the parent's file holds them. */
+const PRODUCTION_READS = {
+  read2: {
+    at: "2026-12-09T22:11:22.286632Z",
+    queryid: "1076902919272012289",
+    userid: 16566,
+    dbid: 16565,
+    toplevel: true,
+    stats_since: "2026-10-28T11:18:30.024579Z",
+    calls: 423579,
+    rows: 12942320,
+    total_exec_time_ms: "730704461.2684022",
+    shared_blks_hit: 21824729977,
+    shared_blks_read: 1241834962,
+    shared_blk_read_time_ms: "619005162.1640648",
+  },
+  read3: {
+    at: "2026-12-09T22:21:24.963513Z",
+    queryid: "1076902919272012289",
+    userid: 16566,
+    dbid: 16565,
+    toplevel: true,
+    stats_since: "2026-10-28T11:18:30.024579Z",
+    calls: 423617,
+    rows: 12945431,
+    total_exec_time_ms: "731653775.2959871",
+    shared_blks_hit: 21830392265,
+    shared_blks_read: 1243038089,
+    shared_blk_read_time_ms: "619831680.0116868",
+  },
+  sources: ["dispatch://LINUX-2878/comment/80a49377-ff14-4b03-b970-108b1cc8fd38"],
+};
+/** Production's time per block read over that pair: 826,517.85 ms over 1,203,127 blocks. */
+const PRODUCTION_MS_PER_READ = (619831680.0116868 - 619005162.1640648) / (1243038089 - 1241834962);
+
+/** What the drive ran on, which a compared base run must share. */
+const RESOURCES = {
+  processors_online: "16",
+  cgroup: { cpu_max: "400000 100000", memory_max: "25769803776" },
+  downward_api: { limits_cpu: "", limits_memory: "" },
+  gomaxprocs_environment: "",
+};
+const SETTINGS = { shared_buffers: "8000kB", shared_buffers_bytes: 8192 * 1000, track_io_timing: "on" };
+
+/** writeShared writes the files a compared run must share with the run it is compared with. */
+function writeShared(dir: string, runInputs: unknown, resources: unknown): void {
+  writeFileSync(join(dir, "inputs.json"), JSON.stringify(runInputs));
+  writeFileSync(join(dir, "resources.json"), JSON.stringify(resources));
+  writeFileSync(join(dir, "postgres-settings.json"), JSON.stringify(SETTINGS));
+}
+
+/**
+ * writeBaseRun writes a base run's shared files and its analysis' cache pressure into dir: by
+ * default a share of 0.6 and a valid pair of reads of the embedding commit.
+ */
+function writeBaseRun(
+  dir: string,
+  runInputs: unknown,
+  resources: unknown,
+  pressure: { share?: number | null; validPair?: boolean } = {}
+): void {
+  mkdirSync(dir, { recursive: true });
+  writeShared(dir, runInputs, resources);
+  writeFileSync(
+    join(dir, "analysis.json"),
+    JSON.stringify({
+      pressure: {
+        measured_window: { read_share: { read_share: pressure.share === undefined ? 0.6 : pressure.share, accesses: 1000 } },
+        time_per_block_read: { measured_window: { valid: pressure.validPair ?? true } },
+      },
+    })
+  );
+}
+
+/** R3's verdict over one span, as the reader writes it; a case gives what it changes. */
+type R3Case = Partial<{
+  From: string;
+  To: string;
+  Transactions: R3Record[];
+  Coverage: Record<string, unknown>[];
+  Gaps: Record<string, unknown>[];
+}>;
 
 /** What a case changes of the run that passes the head's expectation. */
 interface Case {
   transactions?: Tx[];
-  r3?: Partial<{
-    From: string;
-    To: string;
-    Transactions: R3Record[];
-    Coverage: Record<string, unknown>[];
-    Gaps: Record<string, unknown>[];
-  }>;
-  /** pg_stat_statements' rows; by default a call of each R1 group's statement. */
-  statements?: { calls: number; max_exec_time: number; query: string }[];
+  /** R3's reading of the measured window (r3.json). */
+  r3?: R3Case;
+  /** R3's reading of the cold phase (r3-cold.json). */
+  r3Cold?: R3Case;
+  /**
+   * pg_stat_statements' rows over the whole window (statements.json); by default a call of each
+   * R1 group's statement, all in the measured window, and the embedding commit's COMMIT_END. The
+   * read at the measured window's start defaults to COMMIT_START, and the one at the measured
+   * load's end to the whole window's rows.
+   */
+  statements?: StatementRow[];
+  measuredStartStatements?: StatementRow[];
+  measuredEndStatements?: StatementRow[];
+  /**
+   * embeddings_cosine's blocks read and found in the buffer cache over the measured window (600
+   * and 400 by default, a share of 0.6), and its size (three times shared_buffers by default).
+   */
+  indexAccesses?: { read: number; hit: number };
+  indexBytes?: number;
+  /** PostgreSQL's settings as the drive read them; by default SETTINGS. */
+  settings?: Record<string, unknown>;
   /** The lock-wait phase's waits by id; by default each driven, at the head's form. */
   waits?: Record<string, unknown>[];
   /** The run's inputs; by default the ones `inputs` wrote. */
@@ -140,6 +305,7 @@ const R1_STATEMENTS = [
 
 /** A wait as the phase records it: reached, held 8 s, answered 200 and completed. */
 function wait(site: PlannedSite, waiters: Tx[], reached = "blocked waiter") {
+  const sent = site.expected_answer === undefined ? LOAD_END + S : waiters[0]?.from ?? LOAD_END + S;
   return {
     id: site.id,
     site: site.id,
@@ -157,12 +323,17 @@ function wait(site: PlannedSite, waiters: Tx[], reached = "blocked waiter") {
       application_name: "",
       wait_event: "Lock:advisory",
       query: tx.query,
+      query_start_us: tx.from,
       first_us: tx.from,
       last_us: tx.to,
       sightings: 10,
     })),
     polls: 100,
-    answer: { status: 200, sent_us: LOAD_END + S, end_us: LOAD_END + 12 * S },
+    answer: {
+      status: site.expected_answer?.status ?? 200,
+      sent_us: sent,
+      end_us: site.expected_answer === undefined ? LOAD_END + 12 * S : sent + 6 * S,
+    },
     completion: { ok: true, detail: "found an event written after the hold", t_us: 0 },
     failures: [],
   };
@@ -278,8 +449,11 @@ function writeRun(c: Case): string {
     join(dir, "run.json"),
     JSON.stringify({
       server_commit: "f".repeat(40),
+      database: "st_run",
       boot1_start_us: T0,
-      window_start_us: T0 + 0.2 * S,
+      window_start_us: WINDOW_START,
+      cold_load_start_us: COLD_LOAD_START,
+      cold_load_end_us: COLD_LOAD_END,
       load_start_us: LOAD_START,
       load_end_us: LOAD_END,
       lock_waits_start_us: LOAD_END,
@@ -289,34 +463,101 @@ function writeRun(c: Case): string {
       inputs: c.inputs ?? inputs,
     })
   );
-  writeFileSync(
-    join(dir, "load", "summary.json"),
-    JSON.stringify({
-      load_start_us: LOAD_START,
-      load_end_us: LOAD_END,
-      kinds: { edit: { sent: 1, ok: 1, transport_errors: 0, statuses: { "200": 1 } } },
-    })
-  );
-  writeFileSync(
-    join(dir, "statements.json"),
-    JSON.stringify(
-      c.statements ?? R1_STATEMENTS.map((query) => ({ calls: 3, max_exec_time: 40, query }))
-    )
-  );
-  const r3 = {
-    From: new Date((T0 + 0.25 * S) / 1000).toISOString(),
-    To: new Date((WINDOW_END + S) / 1000).toISOString(),
-    Records: [],
-    Transactions: [],
-    Coverage: [],
-    Gaps: [],
-    Processes: [],
-    Acknowledgements: 8,
-    ...c.r3,
-  };
-  const pass = r3.Transactions.length === 0 && r3.Coverage.length === 0 && r3.Gaps.length === 0;
-  writeFileSync(join(dir, "r3.json"), JSON.stringify({ ...r3, Pass: pass }));
-  writeFileSync(join(dir, "r3.status"), pass ? "0\n" : "1\n");
+  for (const [phase, from, to] of [
+    ["cold", COLD_LOAD_START, COLD_LOAD_END],
+    ["measured", LOAD_START, LOAD_END],
+  ] as const) {
+    mkdirSync(join(dir, "load", phase), { recursive: true });
+    writeFileSync(
+      join(dir, "load", phase, "summary.json"),
+      JSON.stringify({
+        load_start_us: from,
+        load_end_us: to,
+        kinds: { edit: { sent: 1, ok: 1, transport_errors: 0, statuses: { "200": 1 } } },
+      })
+    );
+  }
+  const indexBytes = c.indexBytes ?? 8192 * 3000;
+  const accesses = c.indexAccesses ?? { read: 600, hit: 400 };
+  for (const [n, [label, at, read, hit]] of (
+    [
+      ["cold-start", WINDOW_START - 0.1 * S, 500, 700],
+      ["measured-start", LOAD_START - 0.05 * S, 1000, 1000],
+      ["measured-end", LOAD_END + 0.05 * S, 1000 + accesses.read, 1000 + accesses.hit],
+    ] as const
+  ).entries()) {
+    writeFileSync(
+      join(dir, `cache-state-${label}.json`),
+      JSON.stringify({
+        label,
+        pid: CACHE_STATE_PID + n,
+        backend_start_us: BACKEND_START,
+        application_name: "short-transactions-cache-state",
+        taken_us: at,
+        postmaster_start_us: T0 - 3600 * S,
+        shared_buffers_bytes: 8192 * 1000,
+        block_size: 8192,
+        buffers: { buffers_used: 900, buffers_unused: 100 },
+        database_buffers: 800,
+        relations: [{ relation: "embeddings", buffers: 500 }],
+        hnsw_indexes: [{ index: "embeddings_cosine", bytes: indexBytes, buffers: label === "cold-start" ? 3 : 100 }],
+        database_stats_reset: null,
+        index_statio: [
+          { indexrelid: "16400", index: "embeddings_cosine", bytes: indexBytes, idx_blks_read: read, idx_blks_hit: hit },
+        ],
+      })
+    );
+  }
+  writeShared(dir, c.inputs ?? inputs, RESOURCES);
+  if (c.settings !== undefined) {
+    writeFileSync(join(dir, "postgres-settings.json"), JSON.stringify(c.settings));
+  }
+  const whole =
+    c.statements ??
+    R1_STATEMENTS.map((query) => (query === COMMIT ? COMMIT_END : { calls: 3, max_exec_time: 40, query }));
+  // Each entry as pg_stat_statements gives it: its identity, when its counters started, and every
+  // counter, 0 where the case names none.
+  const snapshot = (rows: StatementRow[]) =>
+    rows.map((row, n) => ({
+      queryid: String(n),
+      userid: "10",
+      dbid: "5",
+      toplevel: true,
+      stats_since: "2026-12-09 20:00:00.000001+00",
+      rows: 0,
+      total_exec_time: 0,
+      shared_blks_hit: 0,
+      shared_blks_read: 0,
+      shared_blk_read_time: 0,
+      ...row,
+    }));
+  for (const [name, rows] of [
+    ["statements.json", whole],
+    ["statements-measured-start.json", c.measuredStartStatements ?? [COMMIT_START]],
+    ["statements-measured-end.json", c.measuredEndStatements ?? whole],
+  ] as const) {
+    writeFileSync(join(dir, name), JSON.stringify(snapshot(rows)));
+  }
+  for (const [name, from, to, given] of [
+    ["r3-cold", WINDOW_START + 0.05 * S, LOAD_START + S, c.r3Cold],
+    ["r3", LOAD_START - 0.5 * S, WINDOW_END + S, c.r3],
+  ] as const) {
+    const verdict = {
+      From: new Date(from / 1000).toISOString(),
+      To: new Date(to / 1000).toISOString(),
+      Records: [],
+      Transactions: [],
+      Coverage: [],
+      Gaps: [],
+      Processes: [],
+      Acknowledgements: 8,
+      ...given,
+    };
+    const pass =
+      verdict.Transactions.length === 0 && verdict.Coverage.length === 0 && verdict.Gaps.length === 0;
+    writeFileSync(join(dir, `${name}.json`), JSON.stringify({ ...verdict, Pass: pass }));
+    writeFileSync(join(dir, `${name}.status`), pass ? "0\n" : "1\n");
+  }
   writeFileSync(
     join(dir, "lock-waits.json"),
     JSON.stringify({
@@ -338,6 +579,10 @@ function writeRun(c: Case): string {
           backend_start_us: BACKEND_START,
           application_name: "short-transactions-watch",
         },
+        {
+          role: "stage", pid: LOCK_HOLD.stage, backend_start_us: BACKEND_START,
+          application_name: "short-transactions-staging",
+        },
       ],
       waits: c.waits ?? headWaits(),
       failures: [],
@@ -346,29 +591,75 @@ function writeRun(c: Case): string {
   return dir;
 }
 
-/** analyze runs the analysis of dir as the drive runs it, and answers its exit and its record. */
-function analyze(
-  dir: string,
-  expectation: "head" | "baseline",
-  ...flags: string[]
-): {
+/** A pair of reads of the embedding commit as analysis.json reports it (statementPair). */
+type Pair = Record<string, unknown> & {
+  valid: boolean;
+  problems: string[];
+  ms_per_block_read: number | null;
+};
+
+/** What the cases read of analysis.json. */
+interface Analysis {
   exit: number | null;
+  verdict: string;
+  protected_path_verdict: string;
+  lock_waits_not_driven: { id: string; reason: string }[];
   failures: string[];
   census: { transactions: Record<string, unknown>[] };
   notes: string[];
-} {
-  const run = Bun.spawnSync([
-    process.execPath,
-    SCRIPT,
-    "analyze",
-    "--run",
-    dir,
-    "--expect",
-    expectation,
-    ...flags,
-  ]);
+  cold_phase: {
+    transactions: Record<string, unknown>[];
+    unknown: Record<string, unknown> & { r3_coverage: unknown[]; r3_gaps: unknown[] };
+  };
+  phases: { cold: Record<string, unknown> & { definition: Record<string, unknown> } };
+  resources: Record<string, unknown>;
+  transactions: Record<string, unknown>;
+  pressure: {
+    index_to_shared_buffers: number | null;
+    measured_window: {
+      read_share: { valid: boolean; read_share: number | null; accesses: number | null; problems: string[] };
+    };
+    time_per_block_read: {
+      measured_window: Pair;
+      production: { pair: Pair; sha256: string; reads_at: string[] } | null;
+      storage: string;
+    };
+    hnsw_insert_cost: Record<string, unknown>;
+    compared_run: { dir: string; same: Record<string, boolean>; pressure: unknown } | null;
+  };
+  io_wait_alone_on_slower_storage: string[];
+}
+
+/**
+ * analyzeRaw runs the analysis of dir with exactly these flags, as a process, and answers its exit
+ * and its record.
+ */
+function analyzeRaw(dir: string, expectation: "head" | "baseline", flags: string[]): Analysis {
+  const run = Bun.spawnSync([process.execPath, SCRIPT, "analyze", "--run", dir, "--expect", expectation, ...flags]);
   const analysis = JSON.parse(readFileSync(join(dir, "analysis.json"), "utf8"));
   return { exit: run.exitCode, ...analysis };
+}
+
+/**
+ * analyze runs the analysis of dir as the drive runs it: beside production's pair of reads and,
+ * for the head, beside the base run it is compared with.
+ */
+function analyze(dir: string, expectation: "head" | "baseline", ...flags: string[]): Analysis {
+  return analyzeRaw(dir, expectation, [
+    "--production-io",
+    PRODUCTION_IO,
+    ...(expectation === "head" ? ["--compared-run", BASE_RUN] : []),
+    ...flags,
+  ]);
+}
+
+/** A run passes only once every moved wait has a real-process drive and every path passes. */
+function expectProtectedPathsPass(result: Analysis): void {
+  expect(result.protected_path_verdict).toBe("pass");
+  expect(inputs.lock_waits.not_driven).toEqual([]);
+  expect(result.lock_waits_not_driven).toEqual([]);
+  expect(result.verdict).toBe("pass");
+  expect(result.exit).toBe(0);
 }
 
 const MEANING: Tx = {
@@ -379,10 +670,32 @@ const MEANING: Tx = {
   query: "with q as (select 1) select id from embeddings order by embedding <=> $1 limit 20",
 };
 
-test("a run of the head's expectation with every target within 5 s and full coverage passes", () => {
+test("head paths within 5 s and every driven moved wait pass", () => {
   const result = analyze(writeRun({}), "head");
   expect(result.failures).toEqual([]);
-  expect(result.exit).toBe(0);
+  expectProtectedPathsPass(result);
+});
+
+test("the moved-wait inventory includes the new loop and document-owner entry points", () => {
+  const driven = new Set(sites().map((site) => site.id));
+  for (const id of [
+    "pointer", "existing-external-issue", "settlement", "settlement-owner", "closed-issue-asks",
+    "closed-issue-asks-room", "issue-ask-repair", "issue-ask-repair-room", "block-index",
+    "undeliverable-mention", "deployed-event", "pr-close-record", "outbox-settle-abandoned",
+    "room-forget-compaction",
+    "source-reindex", "scope-reindex", "item-block-index", "edit-notice",
+    "reference-excerpt", "decision-step-catch-up", "document-window",
+  ]) expect(driven.has(id)).toBe(true);
+  expect(inputs.lock_waits.not_driven).toEqual([]);
+});
+
+test("the administrative staging connection is the recipe's, not a server transaction", () => {
+  const staging: Tx = { pid: LOCK_HOLD.stage, vxid: "9/90", from: LOAD_END + S, to: LOAD_END + 9 * S,
+    application: "short-transactions-staging", query: "delete from comment_mentions where comment_id = $1" };
+  const result = analyze(writeRun({ transactions: [...headTries(), staging] }), "head");
+  expect(result.failures).toEqual([]);
+  expectProtectedPathsPass(result);
+  expect(result.transactions.excluded).toMatchObject({ recipe_sessions: 1 });
 });
 
 test("an unrelated path's confirmed long transaction goes into the census and fails nothing", () => {
@@ -394,7 +707,7 @@ test("an unrelated path's confirmed long transaction goes into the census and fa
     "head"
   );
   expect(result.failures).toEqual([]);
-  expect(result.exit).toBe(0);
+  expectProtectedPathsPass(result);
   expect(result.census.transactions).toEqual([
     expect.objectContaining({
       path: "meaning-search",
@@ -426,6 +739,25 @@ test("a long transaction of an R1 group fails the head, in the samples and in R3
     `R3 confirmed a version-insert transaction long: 601@${BACKEND_START}#7/1, 7000 ms`,
   ]);
   expect(result.census.transactions).toEqual([]);
+});
+
+test("the atomic owed-issue text and vector commit remains a protected embedding commit", () => {
+  const atomic: Tx = {
+    ...MEANING,
+    query: "update embeddings e set text_snapshot = v.text, content_hash = v.hash, embedding = v.embedding::vector from unnest($1) as v(text, hash, embedding)",
+  };
+  const result = analyze(writeRun({
+    transactions: [...headTries(), atomic],
+    r3: { Transactions: [r3Of(atomic, 7000)] },
+  }), "head");
+  expect(result.exit).toBe(1);
+  expect(result.failures).toEqual([
+    expect.stringMatching(/^an? embedding-commit transaction .*was open at least/),
+    `R3 confirmed a embedding-commit transaction long: 601@${BACKEND_START}#7/1, 7000 ms`,
+  ]);
+  expect(result.census.transactions).toEqual([]);
+  // The production-pair comparison still uses the regular commit's snapshots.
+  expect(result.pressure.time_per_block_read.measured_window.valid).toBe(true);
 });
 
 test("a waiter the holder kept past 5 s inside its transaction fails the head's moved wait", () => {
@@ -508,14 +840,16 @@ test("a target the run did not drive fails the head", () => {
   expect(noCursor.failures).toEqual([
     "moved wait suggestion-cursor was not driven: the lock-wait phase holds no record of it",
   ]);
-  // A run whose plan leaves a site out is no run of the recipe, whatever it drove.
+  // A run whose plan leaves a site out is no run of the recipe, whatever it drove; its base run
+  // was driven on the same inputs, so the plan is all that fails it.
   const planned = sites().filter((candidate) => candidate.id !== "inbox-read");
-  const noInboxRead = analyze(
-    writeRun({
-      inputs: { ...inputs, lock_waits: { ...inputs.lock_waits, sites: planned } },
-      waits: headWaits().filter((record) => record.id !== "inbox-read"),
-    }),
-    "head"
+  const shortPlan = { ...inputs, lock_waits: { ...inputs.lock_waits, sites: planned } };
+  const shortBase = join(work, `base-short-plan-${runs++}`);
+  writeBaseRun(shortBase, shortPlan, RESOURCES);
+  const noInboxRead = analyzeRaw(
+    writeRun({ inputs: shortPlan, waits: headWaits().filter((record) => record.id !== "inbox-read") }),
+    "head",
+    ["--production-io", PRODUCTION_IO, "--compared-run", shortBase]
   );
   expect(noInboxRead.exit).toBe(1);
   expect(noInboxRead.failures).toEqual([
@@ -540,20 +874,22 @@ test("a target the run did not drive fails the head", () => {
   expect(refused.failures).toEqual([
     "moved wait ask-create was not driven: its request answered 403 FORBIDDEN, not 2xx; its work did not complete: the request was not answered 2xx",
   ]);
-  // The recount's statement never ran: the edit's 2xx alone is no evidence of its work.
+  // The recount's statement never ran in the measured window: the edit's 2xx alone is no evidence
+  // of its work, and a call of it in the cold phase drives nothing the head is decided on.
+  const recount = R1_STATEMENTS[0] ?? "";
   const noRecount = analyze(
     writeRun({
-      statements: R1_STATEMENTS.slice(1).map((query) => ({ calls: 3, max_exec_time: 40, query })),
+      measuredStartStatements: [{ queryid: "0", calls: 3, max_exec_time: 40, query: recount }, COMMIT_START],
     }),
     "head"
   );
   expect(noRecount.exit).toBe(1);
   expect(noRecount.failures).toEqual([
-    "R1 group recount shows no evidence that the run drove its work: no sampled transaction, no call of its statements and no log line of it",
+    "R1 group recount shows no evidence that the measured window drove its work: no sampled transaction, no call of its statements and no log line of it there",
   ]);
 });
 
-/** Each lock's statement at 605c67fb, inside the transaction that waits on it. */
+/** Each lock's statement in the baseline build, 605c67fb, inside the transaction that waits on it. */
 const BASE_STATEMENTS: Record<string, string> = {
   owner: "select locked_key, legacy_fleet from public.owner_lock('exclusive', $1::text[], $2, $3)",
   room: "select pg_advisory_xact_lock(hashtext($1))",
@@ -588,13 +924,14 @@ function baselineTransactions(): Tx[] {
   return [...groups, ...waiters];
 }
 
-function baselineRun(confirmed: (tx: Tx) => boolean): string {
+function baselineRun(confirmed: (tx: Tx) => boolean, extra: Case = {}): string {
   const transactions = baselineTransactions();
   const waiters = transactions.slice(R1_STATEMENTS.length);
   return writeRun({
     transactions,
     r3: { Transactions: transactions.filter(confirmed).map((tx) => r3Of(tx, 7000)) },
     waits: sites().map((planned, n) => wait(planned, waiters.slice(n, n + 1))),
+    ...extra,
   });
 }
 
@@ -604,7 +941,7 @@ test("the base reproduces each R1 group and moved wait, seen past 5 s and confir
     "baseline"
   );
   expect(result.failures).toEqual([]);
-  expect(result.exit).toBe(0);
+  expectProtectedPathsPass(result);
   // A long transaction the samples see but R3 does not confirm is no reproduction.
   const unconfirmed = analyze(
     baselineRun((tx) => tx.pid !== 703 && tx.pid !== 711),
@@ -629,4 +966,736 @@ test("a group the base accepts through the commit that removed its cause must no
   expect(reproduces.failures).toEqual([
     `R1 group recount has 1 transactions open past 5 s here, so ${commit}, which --historical-fixes names, did not remove its cause before this build`,
   ]);
+});
+
+/** A search's answer the preflight's stub server gives, one per try. */
+interface StubSearch {
+  status: number;
+  code?: string;
+}
+
+/**
+ * preflight runs `short-transactions.ts preflight` against a stub of the server whose searches
+ * answer `searches` in turn (the last again once they run out), and answers its exit status, the
+ * search check of preflight.json, and preflight.json's path. The run is a process of its own, as
+ * the drive runs it, so the stub serves it from this one.
+ */
+async function preflight(searches: StubSearch[]): Promise<{
+  exit: number;
+  search: Record<string, unknown>;
+  path: string;
+}> {
+  const commit = "c".repeat(40);
+  let tried = 0;
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === "/healthz") return Response.json({ commit });
+      if (path === "/auth/_dev/signin") {
+        return new Response(null, {
+          status: 302,
+          headers: { "Set-Cookie": "dsession=stub; Path=/", Location: "/" },
+        });
+      }
+      if (path === "/api/v1/search") {
+        const answer = searches[Math.min(tried++, searches.length - 1)] ?? { status: 200 };
+        return answer.status === 200
+          ? Response.json({ results: [], total: 0 })
+          : Response.json({ code: answer.code, error: "stub refusal" }, { status: answer.status });
+      }
+      if (path === "/api/v1/search/coverage") return Response.json({ total: 0 });
+      if (path === "/api/v1/inbox") return Response.json([]);
+      if (path === "/api/v1/artifacts/a1/text") {
+        return Response.json({ markdown: "# Stub\n\nRevision token r0.\n" });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+  try {
+    const dir = join(work, `preflight-${runs++}`);
+    mkdirSync(dir, { recursive: true });
+    const fixture = join(dir, "fixture.json");
+    writeFileSync(
+      fixture,
+      JSON.stringify({
+        person: "person@example.com",
+        search_queries: ["dispatch"],
+        docs: [{ key: "P-1", artifact_id: "a1", revision: 0 }],
+      })
+    );
+    const log = join(dir, "server.log");
+    writeFileSync(
+      log,
+      [
+        'time=2026-12-09T17:06:05.643Z level=WARN msg="dispatch search: meaning statement ended" error="ERROR: canceling statement due to statement timeout (SQLSTATE 57014)"',
+        'time=2026-12-09T17:06:06.644Z level=INFO msg="dispatch: request" method=GET route=/api/v1/search path=/api/v1/search status=503 elapsed_ms=16072',
+        'time=2026-12-09T17:06:06.781Z level=INFO msg="dispatch: request" method=GET route=/api/v1/search/coverage status=200',
+      ].join("\n")
+    );
+    const out = join(dir, "preflight.json");
+    const run = Bun.spawn(
+      [
+        process.execPath,
+        SCRIPT,
+        "preflight",
+        "--url",
+        `http://127.0.0.1:${server.port}`,
+        "--token-env",
+        "ST_TEST_BEARER",
+        "--fixture",
+        fixture,
+        "--commit",
+        commit,
+        "--out",
+        out,
+        "--server-log",
+        log,
+      ],
+      { env: { ...process.env, ST_TEST_BEARER: "stub" }, stdout: "pipe", stderr: "pipe" }
+    );
+    const exit = await run.exited;
+    const written = JSON.parse(readFileSync(out, "utf8"));
+    const search = written.checks.find((check: { name: string }) => check.name === "search");
+    return { exit, search, path: out };
+  } finally {
+    server.stop(true);
+  }
+}
+
+test("the preflight notes a search that runs out its bound at every try, and fails any other refusal", async () => {
+  const timeout = { status: 503, code: "SEARCH_TIMEOUT" };
+  // Out of its bound at each of its three tries: the cold cache of a freshly booted fixture, noted
+  // with the server's log lines of it, and no failure.
+  const slow = await preflight([timeout]);
+  expect(slow.exit).toBe(0);
+  expect(slow.search.ok).toBe(true);
+  expect((slow.search.tries as unknown[]).length).toBe(3);
+  expect(String(slow.search.note)).toContain("503 SEARCH_TIMEOUT at each of its 3 tries");
+  expect(slow.search.log_lines).toEqual([
+    'time=2026-12-09T17:06:05.643Z level=WARN msg="dispatch search: meaning statement ended" error="ERROR: canceling statement due to statement timeout (SQLSTATE 57014)"',
+    'time=2026-12-09T17:06:06.644Z level=INFO msg="dispatch: request" method=GET route=/api/v1/search path=/api/v1/search status=503 elapsed_ms=16072',
+  ]);
+  // A try after the first answered: the first warmed the cache, and nothing is noted.
+  const warmed = await preflight([timeout, { status: 200 }]);
+  expect(warmed.exit).toBe(0);
+  expect(warmed.search.ok).toBe(true);
+  expect((warmed.search.tries as unknown[]).length).toBe(2);
+  expect(warmed.search.note).toBeUndefined();
+  // Any other refusal is a server that does not serve the search, at once and on any try.
+  for (const refused of [
+    [{ status: 500, code: "INTERNAL" }],
+    [{ status: 503, code: "DATABASE_UNAVAILABLE" }],
+    [timeout, { status: 400, code: "INVALID_QUERY" }],
+  ]) {
+    const failed = await preflight(refused);
+    expect(failed.exit).toBe(1);
+    expect(failed.search.ok).toBe(false);
+    expect((failed.search.tries as unknown[]).length).toBe(refused.length);
+    expect(failed.search.note).toBeUndefined();
+  }
+  // The analysis carries the note, with the log lines, and fails nothing on it.
+  const dir = writeRun({});
+  writeFileSync(join(dir, "preflight.json"), readFileSync(slow.path));
+  const analysis = analyze(dir, "head");
+  expect(analysis.failures).toEqual([]);
+  expectProtectedPathsPass(analysis);
+  const note = analysis.notes.find((line) => line.startsWith("preflight search: "));
+  expect(note).toContain("503 SEARCH_TIMEOUT at each of its 3 tries");
+  expect(note).toContain("meaning statement ended");
+});
+
+test("get --keys prints each member on a line of its own, and refuses one it does not hold", () => {
+  const file = join(work, "keys.json");
+  writeFileSync(file, JSON.stringify({ database: "st_fixture", stub_port: 18443, docs: [] }));
+  const read = (...flags: string[]) => {
+    const run = Bun.spawnSync([process.execPath, SCRIPT, "get", "--file", file, ...flags]);
+    return { exit: run.exitCode, out: run.stdout.toString() };
+  };
+  expect(read("--keys", "database,stub_port")).toEqual({ exit: 0, out: "st_fixture\n18443\n" });
+  // A list is no value one line holds, and a member the file lacks is refused.
+  expect(read("--keys", "database,docs").exit).toBe(1);
+  expect(read("--keys", "database,fingerprint").exit).toBe(1);
+  // --keys reads alone.
+  expect(read("--keys", "database", "--key", "database").exit).toBe(2);
+});
+
+test("the browser's block-id-less paragraph matches an update encoded by ygo", () => {
+  // crdt.New; fragment.InsertElement(NewXmlElement("paragraph")); XmlText.Insert; then
+  // EncodeStateAsUpdateV1. This fixture's client id is 556406918.
+  const encoded = browserParagraphUpdate("A browser update without a block id.", 556406918);
+  expect(Buffer.from(encoded).toString("base64")).toBe(
+    "AQOGsaiJAgAHAQtwcm9zZW1pcnJvcgMJcGFyYWdyYXBoBwCGsaiJAgAGBACGsaiJAgEkQSBicm93c2VyIHVwZGF0ZSB3aXRob3V0IGEgYmxvY2sgaWQuAA=="
+  );
+});
+
+test("uploads change every heading context without moving paragraph windows", () => {
+  const original = "# Stable heading\n\nRevision token r12.\n\n" +
+    "document paragraph one.\n\n" +
+    "| Item | State |\n| --- | --- |\n| original | stable |\n\n" +
+    "window paragraph two.\n\n## Another stable heading\n\n" +
+    "embedding paragraph three.\n";
+  const once = changedWindowMarkdown(original);
+  const twice = changedWindowMarkdown(once);
+  expect(once).toContain("# Stabl0 heading");
+  expect(once).toContain("## Anothe0 stable heading");
+  expect(twice).toContain("# Stabl1 heading");
+  expect(twice).toContain("## Anothe1 stable heading");
+  const body = (text: string) => text.split("\n").filter((line) => !line.startsWith("#"));
+  for (const text of [once, twice]) {
+    expect(Buffer.byteLength(text)).toBe(Buffer.byteLength(original));
+    expect(body(text)).toEqual(body(original));
+    expect(text).toContain("Revision token r12.");
+  }
+});
+
+test("the sampler's off-thread gzip writer preserves every record in order", async () => {
+  const path = join(work, "sample-writer.ndjson.gz");
+  const output = new SampleOutput(path);
+  const records = [
+    { type: "header", version: 3, columns: ["pid"] },
+    { type: "text", key: "1:2:3", query: "select pg_advisory_lock(1)" },
+    { type: "sample", t_us: 123, rows: [[1]] },
+    { type: "end", t_us: 124, samples: 1, errors: 0 },
+  ];
+  for (const record of records) await output.write(record);
+  await output.close();
+  const read = gunzipSync(readFileSync(path)).toString().trim().split("\n").map((line) => JSON.parse(line));
+  expect(read).toEqual(records);
+  expect(output.peakPendingBytes).toBeGreaterThan(0);
+});
+
+test("the sampler refuses output backlog instead of dropping a record", async () => {
+  const path = join(work, "sample-writer-bounded.ndjson.gz");
+  const output = new SampleOutput(path, 1024);
+  await expect(output.write({ type: "sample", t_us: 123, rows: [[1]] })).rejects.toThrow("queue");
+  await output.close();
+  expect(gunzipSync(readFileSync(path)).length).toBe(0);
+});
+
+test("the sampler reports an off-thread output error", async () => {
+  const output = new SampleOutput(join(work, "missing-directory", "samples.gz"));
+  await output.write({ type: "sample", t_us: 123, rows: [] });
+  await expect(output.close()).rejects.toThrow();
+});
+
+test("document removal is driven by its own 5 s refusal, not an early success", () => {
+  const removal = site("document-removal");
+  expect(removal.expected_answer).toEqual({
+    status: 500, wait_ms: 5000,
+    reason: expect.stringContaining("artifact_removal.go:304-337"),
+  });
+  const positive = analyze(writeRun({}), "head");
+  expectProtectedPathsPass(positive);
+  const n = sites().findIndex((planned) => planned.id === removal.id);
+  const short = headTry(n);
+  if (short === null) throw new Error("the removal has no room waiter");
+  for (const status of [200, 500]) {
+    const early = wait(removal, [short]);
+    early.answer.status = status;
+    early.answer.end_us = short.from + 4 * S;
+    const result = analyze(writeRun({
+      waits: headWaits().map((record) => record.id === removal.id ? early : record),
+    }), "head");
+    expect(result.exit).toBe(1);
+    expect(result.failures.join("\n")).toContain("before the 5000 ms wait bound");
+    if (status === 200) expect(result.failures.join("\n")).toContain("not the expected 500");
+  }
+});
+
+test("a bounded removal still fails when its head transaction stays open past 5 s", () => {
+  const removal = site("document-removal");
+  const n = sites().findIndex((planned) => planned.id === removal.id);
+  const short = headTry(n);
+  if (short === null) throw new Error("the removal has no room waiter");
+  const long = { ...short, to: short.from + 6.5 * S };
+  const refused = wait(removal, [long]);
+  refused.answer.end_us = long.to;
+  const result = analyze(writeRun({
+    transactions: headTries().map((tx) => tx.pid === long.pid ? long : tx),
+    waits: headWaits().map((record) => record.id === removal.id ? refused : record),
+  }), "head");
+  expect(result.exit).toBe(1);
+  expect(result.failures.join("\n")).toContain("room-lock transaction");
+  expect(result.failures.join("\n")).toContain(`pid ${long.pid}`);
+});
+
+/** postgresLine is a line of PostgreSQL's own log, as postgres-start's line prefix writes it. */
+function postgresLine(atUs: number, pid: number, text: string): string {
+  const iso = new Date(atUs / 1000).toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 23)} UTC [${pid}] dispatch@st_run [unknown] xid=0 ${text}`;
+}
+
+test("a long transaction of the head's cold phase fails nothing and is listed; the same in the measured window fails", () => {
+  const insert = "insert into artifact_versions (artifact_id) values ($1)";
+  const cold: Tx = {
+    pid: 610,
+    vxid: "7/2",
+    from: COLD_LOAD_START + 1 * S,
+    to: COLD_LOAD_START + 8 * S,
+    query: insert,
+    waitType: "IO",
+  };
+  const coldSearch: Tx = { ...MEANING, pid: 611, vxid: "7/3", from: cold.from, to: cold.to };
+  const run = writeRun({
+    transactions: [...headTries(), cold, coldSearch],
+    r3Cold: { Transactions: [{ ...r3Of(cold, 6800), Path: "dispatch/docs.(*Service).writeVersion" }] },
+  });
+  // auto_explain's plan of the insert, the one statement of it past 5 s.
+  mkdirSync(join(run, "logs"), { recursive: true });
+  writeFileSync(
+    join(run, "logs", "postgresql.log"),
+    [
+      postgresLine(cold.to - 0.5 * S, cold.pid, "LOG:  duration: 6000.000 ms  plan:"),
+      `\tQuery Text: ${insert}`,
+      "\tInsert on artifact_versions  (cost=0.00..0.01 rows=1 width=0) (actual rows=0.00 loops=1)",
+      "\t  Buffers: shared hit=10 read=250",
+      "\t  I/O Timings: shared read=3000.500",
+      postgresLine(cold.to, 999, "LOG:  duration: 7000.000 ms  plan:"),
+      "\tQuery Text: select 1",
+      "\tResult  (cost=0.00..0.01 rows=1 width=4) (actual rows=1.00 loops=1)",
+      "\t  Buffers: shared hit=1 read=9",
+    ].join("\n")
+  );
+  const result = analyze(run, "head");
+  expect(result.failures).toEqual([]);
+  expectProtectedPathsPass(result);
+  expect(result.census.transactions).toEqual([]);
+  const listed = result.cold_phase.transactions;
+  expect(listed).toEqual([
+    expect.objectContaining({
+      path: "version-insert",
+      role: "r1",
+      pid: 610,
+      vxid: "7/2",
+      sampled: "over 5 s",
+      code_path: "dispatch/docs.(*Service).writeVersion",
+      wait_events: ["IO:advisory"],
+      r3: expect.objectContaining({ age_ms: 6800 }),
+      pages_read: expect.objectContaining({
+        plans: [expect.objectContaining({ pid: 610, shared_hit: 10, shared_read: 250, shared_read_ms: 3000.5 })],
+      }),
+    }),
+    // A census path's long transaction of the cold phase is listed as well: nothing is left out.
+    expect.objectContaining({ path: "meaning-search", pid: 611, sampled: "over 5 s", r3: null }),
+  ]);
+  expect(result.notes.join("\n")).toContain("the cold phase holds 2 transactions open past 5 s");
+  // The same transaction in the measured window fails the head. It waits on a lock, not on I/O
+  // alone, so the slower storage of this run does not hold its failure back for a rerun.
+  const measured: Tx = { ...cold, from: LOAD_END + 3 * S, to: LOAD_END + 10 * S, waitType: "Lock" };
+  const failed = analyze(
+    writeRun({ transactions: [...headTries(), measured], r3: { Transactions: [r3Of(measured, 6800)] } }),
+    "head"
+  );
+  expect(failed.exit).toBe(1);
+  expect(failed.failures).toEqual([
+    expect.stringMatching(/^a version-insert transaction \(pid 610, vxid 7\/2, .*was open at least/),
+    `R3 confirmed a version-insert transaction long: 610@${BACKEND_START}#7/2, 6800 ms`,
+  ]);
+  expect(failed.cold_phase.transactions).toEqual([]);
+});
+
+test("an R3 coverage record of the cold phase fails nothing at the head, stays in the cold inventory, and fails the base", () => {
+  const record = { Kind: "coverage", Reason: "unresolved", Tx: "601@1#7/1" };
+  const gap = { Process: "p1", From: "a", To: "b", Reason: "incomplete observation" };
+  const coverage = { r3Cold: { Coverage: [record], Gaps: [gap] } };
+  const head = analyze(writeRun(coverage), "head");
+  expect(head.failures).toEqual([]);
+  expectProtectedPathsPass(head);
+  // The measured window's verdict does not read them, and the cold phase keeps every one.
+  expect(head.cold_phase.unknown.r3_coverage).toEqual([record]);
+  expect(head.cold_phase.unknown.r3_gaps).toEqual([gap]);
+  expect(head.notes.join("\n")).toContain(
+    "the cold phase's observation is incomplete: 1 R3 coverage records, 1 R3 gaps"
+  );
+  const base = analyze(writeRun(coverage), "baseline");
+  expect(base.failures).toContain(
+    "in the cold phase, R3 reports 1 coverage records, observation it left incomplete: unresolved (601@1#7/1)"
+  );
+});
+
+test("the run records what its cold phase started from and what it ran on, unknowns as unknown", () => {
+  // A transaction of the drive's own read of shared_buffers is the recipe's, never the server's.
+  const reading: Tx = {
+    pid: CACHE_STATE_PID + 2,
+    vxid: "9/8",
+    from: LOAD_END + 1 * S,
+    to: LOAD_END + 9 * S,
+    query: "select json_build_object('label', $1) from pg_buffercache",
+  };
+  const result = analyze(writeRun({ transactions: [...headTries(), reading] }), "head");
+  expect(result.failures).toEqual([]);
+  expectProtectedPathsPass(result);
+  expect(result.phases.cold.definition).toMatchObject({
+    cache_preparation: expect.objectContaining({ prewarms: [], page_cache: expect.stringContaining("not controlled") }),
+    postgres_restarted_since_the_first_boot: false,
+    page_cache: expect.stringContaining("not controlled"),
+    shared_buffers: expect.objectContaining({
+      "cold-start": expect.objectContaining({ hnsw_indexes: [expect.objectContaining({ buffers: 3 })] }),
+      "measured-start": expect.objectContaining({ hnsw_indexes: [expect.objectContaining({ buffers: 100 })] }),
+    }),
+  });
+  expect(result.resources).toMatchObject({
+    processors_online: "16",
+    cgroup: { cpu_max: "400000 100000" },
+    downward_api: { limits_cpu: null, limits_memory: null },
+    gomaxprocs_environment: null,
+    server_gomaxprocs: null,
+    shared_buffers_bytes: 8192 * 1000,
+  });
+  // A run that read no state of shared_buffers cannot say what its cold phase started from.
+  const dir = writeRun({});
+  rmSync(join(dir, "cache-state-cold-start.json"));
+  const missing = analyze(dir, "head");
+  expect(missing.exit).toBe(1);
+  expect(missing.failures).toContain(
+    "cache-state-cold-start.json is missing: the run records no state of shared_buffers there"
+  );
+});
+
+test("the base reproduces an R1 group in the cold phase alone, and the analysis names the phase", () => {
+  const cold = (tx: Tx): Tx => ({ ...tx, from: COLD_LOAD_START + 1 * S, to: COLD_LOAD_START + 8 * S });
+  const transactions = baselineTransactions();
+  const groups = transactions.slice(0, R1_STATEMENTS.length).map(cold);
+  const waiters = transactions.slice(R1_STATEMENTS.length);
+  const run = (confirmCold: boolean) =>
+    writeRun({
+      transactions: [...groups, ...waiters],
+      r3Cold: { Transactions: confirmCold ? groups.map((tx) => r3Of(tx, 7000)) : [] },
+      r3: { Transactions: waiters.map((tx) => r3Of(tx, 7000)) },
+      waits: sites().map((planned, n) => wait(planned, waiters.slice(n, n + 1))),
+    });
+  const reproduced = analyze(run(true), "baseline");
+  expect(reproduced.failures).toEqual([]);
+  expectProtectedPathsPass(reproduced);
+  expect(reproduced.notes).toContainEqual(
+    expect.stringMatching(/^R1 group version-insert reproduces in the cold phase \(1 confirmed by R3; longest open at least/)
+  );
+  // The base's cold data stays the cold phase's: its long transactions are the cold inventory.
+  expect(reproduced.cold_phase.transactions.length).toBe(R1_STATEMENTS.length);
+  // Seen past 5 s in the cold phase but confirmed by no reading of R3: no reproduction.
+  const unconfirmed = analyze(run(false), "baseline");
+  expect(unconfirmed.exit).toBe(1);
+  expect(unconfirmed.failures).toContain(
+    "R1 group version-insert: 1 transactions held one vxid across more than 5 s of samples, and R3 confirmed none of them long"
+  );
+});
+
+/** wholeWith is the default whole window's statements with the embedding commit's entry row. */
+function wholeWith(row: StatementRow): StatementRow[] {
+  return R1_STATEMENTS.map((query, n) =>
+    query === COMMIT ? row : { queryid: `o${n}`, calls: 3, max_exec_time: 40, query }
+  );
+}
+
+test("the window's time per block read is a valid pair's, beside production's own pair, with the HNSW cost per row apart", () => {
+  const result = analyze(
+    writeRun({
+      measuredStartStatements: [commitRow(2, 20, 1000, 2000)],
+      measuredEndStatements: wholeWith(commitRow(6, 60, 1800, 2800)),
+      statements: wholeWith(commitRow(7, 70, 1900, 2900)),
+    }),
+    "head"
+  );
+  expect(result.failures).toEqual([]);
+  expectProtectedPathsPass(result);
+  const time = result.pressure.time_per_block_read;
+  // 800 blocks read in 800 ms over the measured load: 1 ms a block, slower than production's.
+  expect(time.measured_window).toMatchObject({
+    valid: true,
+    problems: [],
+    calls: 4,
+    rows: 40,
+    shared_blks_read: 800,
+    shared_blk_read_ms: 800,
+    ms_per_block_read: 1,
+    elapsed_ms_per_row: 40,
+    shared_blk_read_ms_per_row: 20,
+    shared_blks_read_per_row: 20,
+    shared_blks_hit_per_row: 60,
+    rows_per_call: 10,
+  });
+  // Production's pair, by the same rule and calculation: 826,517.85 ms over 1,203,127 blocks.
+  expect(time.production?.pair.valid).toBe(true);
+  expect(time.production?.pair.ms_per_block_read).toBeCloseTo(PRODUCTION_MS_PER_READ, 12);
+  expect(time.production?.pair.ms_per_block_read).toBeCloseTo(0.68697, 5);
+  expect(time.production?.reads_at).toEqual([PRODUCTION_READS.read2.at, PRODUCTION_READS.read3.at]);
+  expect(time.storage).toBe("slower");
+  expect(result.pressure.hnsw_insert_cost).toMatchObject({
+    production_reported: { shared_blk_read_ms: 88_100, rows: 194, shared_blk_read_ms_per_row: 88_100 / 194 },
+    measured_window: { shared_blk_read_ms_per_row: 20, elapsed_ms_per_row: 40, shared_blks_read_per_row: 20 },
+    cold_phase_since_the_reset: [expect.objectContaining({ calls: 2, rows: 20 })],
+    lock_wait_phase_and_tail: expect.objectContaining({ valid: true, calls: 1, rows: 10 }),
+  });
+});
+
+test.each<[string, Case]>([
+    ["stats_since changed", { measuredEndStatements: wholeWith({ ...COMMIT_END, stats_since: "2026-12-09 21:00:00+00" }) }],
+    ["is not in the read at the measured window's start", { measuredStartStatements: [] }],
+    ["is not in the read at the measured window's start", { measuredEndStatements: wholeWith({ ...COMMIT_END, toplevel: false }) }],
+    ["'s rows fell from 8 to 6", { measuredStartStatements: [commitRow(1, 8, 10, 5)] }],
+    ["shared_blks_read did not rise", { measuredStartStatements: [commitRow(1, 2, 40, 5)] }],
+    ["lacks stats_since", { measuredStartStatements: [{ ...COMMIT_START, stats_since: undefined }] }],
+    ["lacks userid", { measuredStartStatements: [{ ...COMMIT_START, userid: "" }] }],
+    ["appears twice", { measuredStartStatements: [COMMIT_START, COMMIT_START] }],
+    ["lacks shared_blks_read", { measuredStartStatements: [{ ...COMMIT_START, shared_blks_read: -1 }] }],
+    ["is not in the read at the measured window's start", { measuredEndStatements: wholeWith({ ...COMMIT_END, userid: "11" }) }],
+    ["is not in the read at the measured window's start", { measuredEndStatements: wholeWith({ ...COMMIT_END, dbid: "6" }) }],
+    ["is not in the read at the measured window's start", { measuredEndStatements: wholeWith({ ...COMMIT_END, queryid: "other" }) }],
+])("a pair of reads rejects %s", (problem, given) => {
+  const noPair = "the measured window has no valid pair of reads of the embedding commit's statement";
+  for (const expectation of ["head", "baseline"] as const) {
+    const result = analyze(writeRun(given), expectation);
+    expect(result.exit).toBe(1);
+    expect(result.failures).toContainEqual(expect.stringContaining(noPair));
+    expect(result.failures).toContainEqual(expect.stringContaining(problem));
+    expect(result.pressure.time_per_block_read.measured_window.ms_per_block_read).toBeNull();
+  }
+});
+
+test("production's pair counts by the same rule, and a head without it or without its base run does not pass", () => {
+  const productionFile = (read3: Record<string, unknown>) => {
+    const path = join(work, `production-${runs++}.json`);
+    writeFileSync(path, JSON.stringify({ ...PRODUCTION_READS, read3 }));
+    return path;
+  };
+  const { toplevel: _, ...withoutToplevel } = PRODUCTION_READS.read3;
+  for (const [read3, problem] of [
+    [{ ...PRODUCTION_READS.read3, stats_since: "2026-12-01T00:00:00Z" }, "stats_since changed"],
+    [withoutToplevel, "lacks toplevel"],
+    [{ ...PRODUCTION_READS.read3, calls: 1 }, "'s calls fell"],
+  ] as const) {
+    const result = analyzeRaw(writeRun({}), "head", [
+      "--production-io",
+      productionFile(read3),
+      "--compared-run",
+      BASE_RUN,
+    ]);
+    expect(result.exit).toBe(1);
+    expect(result.failures).toEqual([expect.stringMatching(new RegExp(`^production's two reads are no valid pair: .*${problem}`))]);
+  }
+  const noProduction = analyzeRaw(writeRun({}), "head", ["--compared-run", BASE_RUN]);
+  expect(noProduction.exit).toBe(1);
+  expect(noProduction.failures).toEqual([expect.stringMatching(/^no --production-io: /)]);
+  const noBase = analyzeRaw(writeRun({}), "head", ["--production-io", PRODUCTION_IO]);
+  expect(noBase.exit).toBe(1);
+  expect(noBase.failures).toEqual([expect.stringMatching(/^no --compared-run: /)]);
+  // A base run on other processors is no base run of this head.
+  const otherBase = join(work, `base-other-${runs++}`);
+  writeBaseRun(otherBase, inputs, { ...RESOURCES, processors_online: "4" });
+  const other = analyzeRaw(writeRun({}), "head", ["--production-io", PRODUCTION_IO, "--compared-run", otherBase]);
+  expect(other.exit).toBe(1);
+  expect(other.failures).toEqual([`resources.json is not the compared base run's (${otherBase})`]);
+  // The head's record stands beside the base's share.
+  const beside = analyze(writeRun({}), "head");
+  expectProtectedPathsPass(beside);
+  expect(beside.pressure.compared_run).toMatchObject({
+    same: { "inputs.json": true, "resources.json": true, "postgres-settings.json": true },
+    pressure: { measured_window: { read_share: { read_share: 0.6 } } },
+  });
+  // A base run that is no run under production's cache pressure, or whose time per block read
+  // has no valid pair, is no base run of this head.
+  for (const [given, failure] of [
+    [{ share: 0.4 }, /^the compared base run \(.*\) read 0\.400 of embeddings_cosine's block accesses from outside the buffer cache, not at least 0\.521/],
+    [{ share: null }, /^the compared base run \(.*\) read no share of embeddings_cosine's block accesses/],
+    [{ validPair: false }, /^the compared base run \(.*\) has no valid pair of reads of the embedding commit/],
+  ] as const) {
+    const weakBase = join(work, `base-weak-${runs++}`);
+    writeBaseRun(weakBase, inputs, RESOURCES, given);
+    const weak = analyzeRaw(writeRun({}), "head", ["--production-io", PRODUCTION_IO, "--compared-run", weakBase]);
+    expect(weak.exit).toBe(1);
+    expect(weak.failures).toEqual([expect.stringMatching(failure)]);
+  }
+});
+
+test("a transaction open across the measured window's start is in the cold inventory and judged in the measured window", () => {
+  const spanning: Tx = { pid: 640, vxid: "7/40", from: LOAD_START - 30 * S, to: LOAD_START + 0.04 * S, query: "select 1" };
+  const result = analyze(writeRun({ transactions: [...headTries(), spanning] }), "head");
+  expect(result.failures).toEqual([]);
+  expectProtectedPathsPass(result);
+  expect(result.cold_phase.transactions).toContainEqual(
+    expect.objectContaining({ path: "other", pid: 640, vxid: "7/40", sampled: "over 5 s" })
+  );
+  expect(result.census.transactions).toContainEqual(expect.objectContaining({ path: "other", pid: 640, vxid: "7/40" }));
+});
+
+test("the head's note of an incomplete cold observation names the problems of R3's cold reading", () => {
+  const late = new Date((COLD_LOAD_START + 5 * S) / 1000).toISOString();
+  const result = analyze(writeRun({ r3Cold: { From: late } }), "head");
+  expect(result.failures).toEqual([]);
+  expectProtectedPathsPass(result);
+  expect(result.notes).toContainEqual(
+    expect.stringMatching(/^the cold phase's observation is incomplete: 0 R3 coverage records, 0 R3 gaps, [1-9][0-9]* problems of R3's cold reading \(in the cold phase, /)
+  );
+});
+
+test("a pass counts only on storage no faster than production's, and an I/O-wait failure on slower storage waits for a rerun", () => {
+  // 30 blocks read in 10 ms: 0.333 ms a block, faster than production's 0.687.
+  const faster: Case = { measuredEndStatements: wholeWith(commitRow(3, 6, 40, 15)) };
+  const fast = analyze(writeRun(faster), "head");
+  expect(fast.exit).toBe(1);
+  expect(fast.pressure.time_per_block_read.storage).toBe("faster");
+  expect(fast.failures).toEqual([
+    expect.stringMatching(/^the drive's storage is faster per block read than production's \(0\.333.* ms against 0\.6869.* ms\), so its pass does not count/),
+  ]);
+  const insert: Tx = {
+    pid: 620,
+    vxid: "7/9",
+    from: LOAD_END + 3 * S,
+    to: LOAD_END + 10 * S,
+    query: "insert into artifact_versions (artifact_id) values ($1)",
+    waitType: "IO",
+  };
+  const withInsert = (tx: Tx, given: Case = {}) =>
+    writeRun({ transactions: [...headTries(), tx], r3: { Transactions: [r3Of(tx, 7000)] }, ...given });
+  // On the default run's slower storage, waiting on I/O at every sample: neither a pass nor a
+  // failure until a run on storage no slower than production's.
+  const slow = analyze(withInsert(insert), "head");
+  expect(slow.exit).toBe(1);
+  expect(slow.verdict).toBe("rerun on storage no slower than production's");
+  expect(slow.failures).toEqual([
+    expect.stringMatching(/^on storage slower per block read than production's \(0\.8333.* ms against 0\.6869.* ms\), the long transactions of an R1 group or a moved wait below waited on I\/O at every sample/),
+    expect.stringMatching(/^a version-insert transaction \(pid 620, vxid 7\/9, .*was open at least .* ms, waiting on I\/O at each of its \d+ samples$/),
+    `R3 confirmed a version-insert transaction long: 620@${BACKEND_START}#7/9, 7000 ms`,
+  ]);
+  // The same transaction with another wait among its samples fails.
+  const locked = analyze(withInsert({ ...insert, waitType: "Lock" }), "head");
+  expect(locked.verdict).toBe("fail");
+  expect(locked.io_wait_alone_on_slower_storage).toEqual([]);
+  // On faster storage the I/O-wait transaction fails: a rerun is only for slower storage.
+  const fastIO = analyze(withInsert(insert, faster), "head");
+  expect(fastIO.verdict).toBe("fail");
+  expect(fastIO.failures).toContainEqual(expect.stringMatching(/^a version-insert transaction \(pid 620, .*was open at least/));
+  // Another failure beside it fails the run, and the I/O-wait lines stay in the notes.
+  const missingWait = analyze(
+    withInsert(insert, { waits: headWaits().filter((record) => record.id !== "ask-create") }),
+    "head"
+  );
+  expect(missingWait.verdict).toBe("fail");
+  expect(missingWait.notes).toContainEqual(expect.stringMatching(/^on storage slower per block read than production's/));
+});
+
+test("the base needs 0.521 of embeddings_cosine's accesses read from outside the buffer cache; the head records its share", () => {
+  const floor = "below the base's floor of 0.521, so it is no run under production's cache pressure";
+  const base = analyze(baselineRun(() => true), "baseline");
+  expect(base.failures).toEqual([]);
+  expect(base.pressure.measured_window.read_share).toMatchObject({ valid: true, read_share: 0.6, accesses: 1000 });
+  const atFloor = analyze(baselineRun(() => true, { indexAccesses: { read: 521, hit: 479 } }), "baseline");
+  expect(atFloor.failures).toEqual([]);
+  const under = analyze(baselineRun(() => true, { indexAccesses: { read: 400, hit: 600 } }), "baseline");
+  expect(under.exit).toBe(1);
+  expect(under.failures).toEqual([
+    `the measured window read 0.400 of embeddings_cosine's 1000 block accesses from outside the buffer cache, ${floor}`,
+  ]);
+  // The head, whose own fix may remove index accesses, records its share and is not held to it.
+  const head = analyze(writeRun({ indexAccesses: { read: 400, hit: 600 } }), "head");
+  expect(head.failures).toEqual([]);
+  expect(head.pressure.measured_window.read_share).toMatchObject({ read_share: 0.4, accesses: 1000 });
+  // A window with no access of the index, or with no read at its end, gives no share at all.
+  const none = analyze(writeRun({ indexAccesses: { read: 0, hit: 0 } }), "head");
+  expect(none.exit).toBe(1);
+  expect(none.failures).toContainEqual(expect.stringContaining("no block of embeddings_cosine was accessed between the two reads"));
+  const dir = writeRun({});
+  rmSync(join(dir, "cache-state-measured-end.json"));
+  const unread = analyze(dir, "baseline");
+  expect(unread.exit).toBe(1);
+  expect(unread.failures).toContainEqual(expect.stringContaining("cache-state-measured-end.json is missing"));
+  // Reset, identity, decreasing or missing counters never manufacture a valid share.
+  for (const [change, problem] of [
+    [{ database_stats_reset: "2026-12-09T20:00:00Z" }, "statistics were reset"],
+    [{ index_statio: [{ index: "embeddings_cosine", indexrelid: "other", idx_blks_read: 1600, idx_blks_hit: 1400 }] }, "another index at the end"],
+    [{ index_statio: [{ index: "embeddings_cosine", indexrelid: "16400", idx_blks_read: 1, idx_blks_hit: 1400 }] }, "block counts fell"],
+    [{ index_statio: [{ index: "embeddings_cosine", indexrelid: "16400", idx_blks_hit: 1400 }] }, "invalid block counts or identity"],
+  ] as const) {
+    const run = writeRun({});
+    const path = join(run, "cache-state-measured-end.json");
+    const before = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...before, ...change }));
+    const invalid = analyze(run, "head");
+    expect(invalid.exit).toBe(1);
+    expect(invalid.pressure.measured_window.read_share.valid).toBe(false);
+    expect(invalid.failures).toContainEqual(expect.stringContaining(problem));
+  }
+});
+
+test("a fixture's embeddings_cosine under 2.58 times shared_buffers, or a run without track_io_timing, is no run", () => {
+  const exact = analyze(writeRun({ indexBytes: (8192 * 1000 * 258) / 100 }), "head");
+  expect(exact.failures).toEqual([]);
+  const small = analyze(writeRun({ indexBytes: 8192 * 2500 }), "head");
+  expect(small.exit).toBe(1);
+  expect(small.failures).toEqual([
+    "embeddings_cosine is 20480000 bytes, 2.500 times shared_buffers (8192000 bytes), below the 2.58 production's index puts on its buffer cache",
+  ]);
+  const untimed = analyze(baselineRun(() => true, { settings: { ...SETTINGS, track_io_timing: "off" } }), "baseline");
+  expect(untimed.exit).toBe(1);
+  expect(untimed.failures).toEqual([`track_io_timing was "off" for the run, not on, so no read's time is measured`]);
+});
+
+/** fillLine is duty's line of one leased pass, as the server's log writes it. */
+function fillLine(outcome: string, lease: string, extra = ""): string {
+  return `time=2026-12-09T20:10:23.611Z level=INFO msg="dispatch duty: leased pass ${outcome}" lease=${lease}${extra}`;
+}
+
+test("the first boot's fills settle on a pass that ran or a period served, never on a held lease", () => {
+  const served = ' due=2026-12-09T20:10:23.5Z period=2026-12-09T20:00:00Z';
+  const log = [
+    fillLine("ran", "search-items-fill"),
+    fillLine("skipped", "embeddings-project-key-fill"),
+    fillLine("skipped", "embeddings-project-key-fill", served),
+    fillLine("ran", "block-index", served),
+    fillLine("cut short by shutdown; its period is left unserved", "text-tree-fill"),
+  ].join("\n");
+  const { settled, cut } = fillsSettled(log);
+  expect(settled.map((entry) => [entry.lease, entry.outcome])).toEqual([
+    ["search-items-fill", "ran"],
+    ["embeddings-project-key-fill", "period served"],
+  ]);
+  expect(cut).toEqual(["text-tree-fill"]);
+});
+
+test("fills waits for every fill pass, and fails on a pass cut short, a server gone or its bound", async () => {
+  const fills = async (lines: string[], pid: number, limit: number) => {
+    const dir = join(work, `fills-${runs++}`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "boot1.log"), lines.join("\n"));
+    const run = Bun.spawn(
+      [
+        process.execPath,
+        SCRIPT,
+        "fills",
+        "--log",
+        join(dir, "boot1.log"),
+        "--pid",
+        String(pid),
+        "--limit-s",
+        String(limit),
+        "--out",
+        join(dir, "fills.json"),
+      ],
+      { stdout: "pipe", stderr: "pipe" }
+    );
+    const exit = await run.exited;
+    return { exit, record: JSON.parse(readFileSync(join(dir, "fills.json"), "utf8")) };
+  };
+  const ran = ["embeddings-project-key-fill", "search-items-fill", "text-tree-fill"].map((lease) =>
+    fillLine("ran", lease)
+  );
+  const whole = await fills(ran, process.pid, 5);
+  expect(whole.exit).toBe(0);
+  expect(whole.record.verdict).toBe("every fill pass ran");
+  const cutShort = await fills(
+    [...ran.slice(0, 2), fillLine("cut short by shutdown; its period is left unserved", "text-tree-fill")],
+    process.pid,
+    5
+  );
+  expect(cutShort.exit).toBe(1);
+  expect(cutShort.record.verdict).toBe("the first boot cut short the pass of text-tree-fill");
+  // A pid no process holds: the server that owed the pass is gone.
+  const gone = await fills(ran.slice(0, 2), 2 ** 31 - 2, 5);
+  expect(gone.exit).toBe(1);
+  expect(gone.record.verdict).toBe("the server exited before the pass of text-tree-fill ran");
+  const bound = await fills(ran.slice(0, 2), process.pid, 1);
+  expect(bound.exit).toBe(1);
+  expect(bound.record.verdict).toBe("the pass of text-tree-fill had not run within the 1 s bound");
 });

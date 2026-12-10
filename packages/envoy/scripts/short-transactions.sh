@@ -36,9 +36,16 @@
 # database. No row of the recipe or of Dispatch goes into the database a DSN names. The JSON work
 # and the load are short-transactions.ts, beside this file, run with bun.
 #
+# R1, R2 and R3 here are the requirements of dispatch://LINUX-2878/spec: R1's groups of long
+# transactions, R2's 5 s bound and R3's long-transaction log, which the R3 reader
+# (`envoy-dispatch long-transactions`, --r3-reader) reads.
+#
 # Exit status: 0 done (drive and analyze: the expectation holds, or none was asked), 1 a step failed
 # or the expectation does not hold, 2 a bad or missing input.
 
+# lib-baseline.sh clears PATH and TMPDIR only inside each server's subshell; this caller keeps
+# its own values. ShellCheck follows that sourced function's assignments into the caller.
+# shellcheck disable=SC2031
 set -euo pipefail
 
 st_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -60,14 +67,17 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
        short-transactions.sh restore --archive FILE --sha256 HEX --dir DIR --port N
        short-transactions.sh drive --admin-dsn-env NAME --app-dsn-env NAME --fixture-dir DIR
                                    --database NAME --server-commit SHA [--server-binary PATH]
-                                   --loadgen-binary PATH --out DIR
-                                   [--rate kind=r,...] [--concurrency N] [--duration-s N]
-                                   [--sample-interval-ms N] [--match-run DIR] [--r3-reader PATH]
-                                   [--expect baseline|head|none]
+                                   --loadgen-binary PATH --natsd-binary PATH
+                                   --listener-binary PATH --oidc-issuer-binary PATH --out DIR
+                                   [--rate kind=r,...] [--concurrency N] [--cold-s N]
+                                   [--duration-s N] [--sample-interval-ms N] [--match-run DIR]
+                                   [--r3-reader PATH] [--expect baseline|head|none]
+                                   [--production-io FILE]
                                    [--historical-fixes GROUP=COMMIT,...] [--listen-limit S]
-                                   [--keep-database]
+                                   [--fill-limit S] [--keep-database]
        short-transactions.sh analyze --run DIR [--expect baseline|head|none]
                                      [--historical-fixes GROUP=COMMIT,...]
+                                     [--production-io FILE] [--compared-run DIR]
 
 --admin-dsn-env and --app-dsn-env name environment variables holding loopback PostgreSQL DSNs:
 the administrative role creates and drops the recipe's databases, and the application role, the
@@ -105,6 +115,14 @@ st_work=""
 st_out=""
 st_stub_pid=""
 st_sampler_pid=""
+# The lock-wait phase's NATS server and Envoy listener (st_start_listener), and the listener's URL.
+st_natsd_pid=""
+st_listener_pid=""
+st_oidc_pid=""
+st_listener_url=""
+st_nats_url=""
+st_listener_identity=""
+st_conninfo=""
 st_created_databases=()
 # The statement statistics' database, which every drive drops, kept or not.
 st_stats_database=""
@@ -226,29 +244,27 @@ st_check_postgres() {
     [[ ",$preload," == *,pg_stat_statements,* && ",$preload," == *,auto_explain,* ]] ||
       st_die "shared_preload_libraries is '$preload'; a drive needs pg_stat_statements and auto_explain (postgres-start sets both)"
   fi
-  st_admin_psql -tAc "select json_object_agg(name, setting || coalesce(unit, '')) from pg_settings where name in ('server_version', 'fsync', 'synchronous_commit', 'full_page_writes', 'track_activity_query_size', 'shared_preload_libraries', 'shared_buffers', 'work_mem', 'maintenance_work_mem', 'max_connections', 'max_wal_size', 'effective_cache_size', 'max_parallel_workers_per_gather', 'dynamic_shared_memory_type', 'auto_explain.log_min_duration', 'auto_explain.log_analyze', 'log_min_duration_statement', 'pg_stat_statements.track')" \
+  st_admin_psql -tAc "select json_object_agg(name, current_setting(name))::jsonb || jsonb_build_object('shared_buffers_bytes', pg_size_bytes(current_setting('shared_buffers'))) from pg_settings where name in ('server_version', 'fsync', 'synchronous_commit', 'full_page_writes', 'track_activity_query_size', 'track_io_timing', 'shared_preload_libraries', 'shared_buffers', 'work_mem', 'maintenance_work_mem', 'max_connections', 'max_wal_size', 'effective_cache_size', 'max_parallel_workers_per_gather', 'max_worker_processes', 'dynamic_shared_memory_type', 'auto_explain.log_min_duration', 'auto_explain.log_analyze', 'log_min_duration_statement', 'pg_stat_statements.track')" \
     >"$st_out/postgres-settings.json" || st_die "could not record the server's settings"
-}
-
-st_database_exists() {
-  local found
-  found="$(st_admin_psql -tA -v name="$1" <<<"select count(*) from pg_database where datname = :'name'")" ||
-    st_die "could not read pg_database"
-  [[ "$found" == 1 ]]
 }
 
 # st_create_database NAME [TEMPLATE]: creates a database the application role owns, from TEMPLATE
 # when given (copied file by file: a production-sized template copied through the WAL takes far
-# longer), and remembers it for st_cleanup.
+# longer), and remembers it for st_cleanup. A database of that name that exists already is
+# refused, as PostgreSQL refuses its creation, and is never one st_cleanup drops.
 st_create_database() {
-  local name=$1 template=${2:-}
+  local name=$1 template=${2:-} said
   [[ "$name" != "$st_admin_database" ]] || st_refuse "$name is the administrative DSN's own database"
-  ! st_database_exists "$name" || st_die "the database $name exists already; drop it or name another"
   if [[ -n "$template" ]]; then
-    st_admin_psql -c "create database \"$name\" template \"$template\" owner \"$st_app_role\" strategy file_copy" ||
-      st_die "could not copy $template into $name"
+    said="$(st_admin_psql -c "create database \"$name\" template \"$template\" owner \"$st_app_role\" strategy file_copy" 2>&1)" || {
+      [[ "$said" != *"already exists"* ]] || st_die "the database $name exists already; drop it or name another"
+      st_die "could not copy $template into $name: $said"
+    }
   else
-    st_admin_psql -c "create database \"$name\" owner \"$st_app_role\"" || st_die "could not create $name"
+    said="$(st_admin_psql -c "create database \"$name\" owner \"$st_app_role\"" 2>&1)" || {
+      [[ "$said" != *"already exists"* ]] || st_die "the database $name exists already; drop it or name another"
+      st_die "could not create $name: $said"
+    }
   fi
   st_created_databases+=("$name")
 }
@@ -271,17 +287,138 @@ st_stop_pid() {
 }
 
 # st_copy_server_logs: copies each server log the harness wrote into $st_out/logs, under the name
-# the run gives it (st_log_names), before baseline_stop removes the harness's directory.
+# the run gives it (st_log_names), and each second boot's log (boot-<site>.log, which the lock-wait
+# phase's boots write through st_write_boot_script's program) under its own name, before
+# baseline_stop removes the harness's directory.
 declare -A st_log_names=()
 st_copy_server_logs() {
-  local name
+  local name log
   [[ -n "$baseline_work" && -n "$st_out" ]] || return 0
   for name in "${!st_log_names[@]}"; do
     if [[ -f "$baseline_work/logs/$name.log" ]]; then
       cp "$baseline_work/logs/$name.log" "$st_out/logs/${st_log_names[$name]}"
     fi
   done
+  for log in "$baseline_work"/logs/boot-*.log; do
+    [[ -f "$log" ]] || continue
+    cp "$log" "$st_out/logs/" || return 0
+  done
   return 0
+}
+
+# st_write_boot_script FILE: writes the program the lock-wait phase boots a second server under
+# test with (short-transactions.ts bootServer): `bash FILE NAME [NAME=VALUE...]` boots the drive's
+# binary on the run's database through lib-baseline.sh's own baseline_boot, with the harness's
+# settings, bearer and sign-in key, BASELINE_EXTRA_ENV's pairs and each NAME=VALUE pair added,
+# which baseline_read_extra_env checks as it checks the caller's; a BASELINE_ENVOY_URL pair is
+# the harness's own input instead, the listener that server delivers through (lib-baseline.sh);
+# logs it as NAME.log among the harness's logs; prints `listening <address> <pid>` once it
+# listens; and on SIGTERM stops it and exits. It reads what it boots from the ST_BOOT_* variables
+# the lock-wait phase's command sets, so no bearer or key is written into the file.
+st_write_boot_script() {
+  cat >"$1" <<'BOOT' || st_die "could not write $1"
+set -euo pipefail
+# shellcheck source=/dev/null
+. "$ST_BOOT_LIB"
+baseline_workspace=$ST_BOOT_WORKSPACE
+baseline_work=$ST_BOOT_WORK
+baseline_token=$ST_BOOT_TOKEN
+baseline_signin_key=$ST_BOOT_SIGNIN_KEY
+BASELINE_LISTEN_LIMIT=$ST_BOOT_LISTEN_LIMIT
+BASELINE_EXTRA_ENV=$ST_BOOT_EXTRA_ENV
+BASELINE_ENVOY_URL=""
+BASELINE_NATS_URL=""
+name=$1
+shift
+if [[ "${1:-}" == --command ]]; then
+  shift
+  [[ "$#" == 1 && "$1" == backfill-block-ids ]] || exit 2
+  exec env -i PATH="$PATH" HOME=/nonexistent TMPDIR="$baseline_work" \
+    DATABASE_URL="$ST_BOOT_DATABASE_URL" PGAPPNAME=short-transactions-backfill \
+    "$ST_BOOT_BINARY" "$1" >"$baseline_work/logs/$name.log" 2>&1
+fi
+for pair in "$@"; do
+  case "$pair" in
+    BASELINE_ENVOY_URL=*) BASELINE_ENVOY_URL=${pair#BASELINE_ENVOY_URL=} ;;
+    BASELINE_NATS_URL=*) BASELINE_NATS_URL=${pair#BASELINE_NATS_URL=} ;;
+    *) BASELINE_EXTRA_ENV+=$'\n'"$pair" ;;
+  esac
+done
+baseline_read_listen_limit
+baseline_read_extra_env
+baseline_boot_pid=""
+# The server goes whenever this program ends: on SIGTERM, and on a boot baseline_boot failed.
+trap 'baseline_stop_pid "$baseline_boot_pid"' EXIT
+trap 'exit 0' TERM
+baseline_boot "$name" "$ST_BOOT_BINARY" "$ST_BOOT_DATABASE_URL"
+printf 'listening %s %s\n' "$baseline_boot_url" "$baseline_boot_pid"
+wait "$baseline_boot_pid" || true
+BOOT
+}
+
+# st_start_listener NATSD LISTENER ISSUER: starts, for the lock-wait phase alone, a NATS server with
+# JetStream on a store of this run's own and an Envoy listener on it, as scripts/e2e's own runs
+# start them (envoy-session-delivery.sh): natsd binds the ports the kernel chooses and reports
+# them in its log; the listener adopts a loopback socket held-port.py passes to it, with no
+# gap in which another process can take its port. Each inherits no caller's credentials.
+# It sets st_listener_url once the listener reports itself healthy. Only the auxiliary server
+# boots against it; the measured server keeps the refused port 1 throughout the load.
+st_start_listener() {
+  local natsd=$1 listener=$2 oidc_issuer=$3 waited=0 line nats_port port issuer_url=""
+  # The same local issuer, audience and principal as scripts/e2e/lib/dispatch-identity.sh.
+  # It rotates the token file for the whole phase, including an hourly sweep's wait.
+  local audience=envoy-listener-e2e principal=system:serviceaccount:e2e:dispatch
+  st_listener_identity="$st_work/dispatch-listener-token"
+  env -i PATH="$PATH" HOME=/nonexistent "$oidc_issuer" \
+    --token "$audience=$principal=$st_listener_identity" >"$st_out/logs/dev-oidc-issuer.log" 2>&1 &
+  st_oidc_pid=$!
+  until [[ -n "$issuer_url" && -s "$st_listener_identity" ]]; do
+    line="$(grep -m 1 'issuer listening url=' "$st_out/logs/dev-oidc-issuer.log" 2>/dev/null)" || line=""
+    [[ "$line" =~ url=([^[:space:]]+) ]] && issuer_url=${BASH_REMATCH[1]}
+    kill -0 "$st_oidc_pid" 2>/dev/null || st_die "the local identity issuer exited; see logs/dev-oidc-issuer.log"
+    [[ "$waited" -lt 300 ]] || st_die "the local identity issuer gave no URL and token within 60 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  waited=0
+  mkdir -p "$st_work/nats-store" "$st_work/nats-home" "$st_work/listener-home" ||
+    st_die "could not make the listener's directories"
+  env -i PATH="$PATH" HOME="$st_work/nats-home" "$natsd" -p -1 -m -1 -js -store_dir "$st_work/nats-store" \
+    >"$st_out/logs/natsd.log" 2>&1 &
+  st_natsd_pid=$!
+  nats_port=""
+  until [[ -n "$nats_port" ]]; do
+    line="$(grep -m 1 'Listening for client connections on' "$st_out/logs/natsd.log" 2>/dev/null)" || line=""
+    [[ "$line" =~ :([0-9]+)[[:space:]]*$ ]] && nats_port=${BASH_REMATCH[1]} && break
+    kill -0 "$st_natsd_pid" 2>/dev/null || st_die "natsd exited: $(tail -n 5 "$st_out/logs/natsd.log")"
+    [[ "$waited" -lt 150 ]] || st_die "natsd reported no client port within 30 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  env -i PATH="$PATH" HOME="$st_work/listener-home" ENVOY_LISTEN_HOST=127.0.0.1 \
+    ENVOY_OIDC_ISSUER="$issuer_url" ENVOY_OIDC_AUDIENCE="$audience" ENVOY_DISPATCH_PRINCIPAL="$principal" \
+    ENVOY_MACHINE_ID=short-transactions NATS_URLS="nats://127.0.0.1:$nats_port" \
+    python3 "$st_root/scripts/e2e/lib/held-port.py" exec --fd-env ENVOY_LISTEN_FD \
+    --port-file "$st_work/listener.port" --env 'PORT={port}' -- "$listener" \
+    >"$st_out/logs/listener.log" 2>&1 &
+  st_listener_pid=$!
+  waited=0
+  until [[ -s "$st_work/listener.port" ]]; do
+    kill -0 "$st_listener_pid" 2>/dev/null || st_die "the listener exited before adopting its socket"
+    [[ "$waited" -lt 150 ]] || st_die "the listener adopted no socket within 30 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  port="$(<"$st_work/listener.port")"
+  waited=0
+  until curl -fsS --max-time 2 "http://127.0.0.1:$port/healthz" 2>/dev/null | grep -q '"healthy"'; do
+    kill -0 "$st_listener_pid" 2>/dev/null || st_die "the listener exited: $(tail -n 5 "$st_out/logs/listener.log")"
+    [[ "$waited" -lt 450 ]] || st_die "the listener was not healthy within 90 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  st_listener_url="http://127.0.0.1:$port"
+  st_nats_url="nats://127.0.0.1:$nats_port"
 }
 
 st_cleanup() {
@@ -289,6 +426,9 @@ st_cleanup() {
   trap - EXIT INT TERM
   set +e
   st_stop_pid "$st_sampler_pid"
+  st_stop_pid "$st_listener_pid"
+  st_stop_pid "$st_oidc_pid"
+  st_stop_pid "$st_natsd_pid"
   baseline_stop_server
   st_copy_server_logs
   baseline_stop
@@ -336,12 +476,13 @@ st_start_stub() {
   done
 }
 
-# st_server_inputs COMMIT BINARY TOKEN PORT LISTEN_LIMIT: sets what baseline_start reads: the
-# server by commit or binary, the run's database (st_conninfo), its bearer, the stub embedder's
-# settings as BASELINE_EXTRA_ENV pairs, and the listening limit. None is exported: baseline_start
+# st_server_inputs COMMIT BINARY PORT LISTEN_LIMIT: sets what baseline_start reads: the server by
+# commit or binary, the run's database (st_conninfo), the stub embedder's settings as
+# BASELINE_EXTRA_ENV pairs, and the listening limit. DISPATCH_TOKEN is empty, so lib-baseline.sh
+# makes a random bearer, which every server of the run accepts. None is exported: baseline_start
 # reads the shell's own variables, and its boot clears the environment of every server.
 st_server_inputs() {
-  local commit=$1 binary=$2 port=$4
+  local commit=$1 binary=$2 port=$3
   BASELINE_SHA=""
   BASELINE_BINARY=""
   if [[ -n "$binary" ]]; then
@@ -350,8 +491,8 @@ st_server_inputs() {
     BASELINE_SHA="$commit"
   fi
   DATABASE_URL="$st_conninfo"
-  DISPATCH_TOKEN="$3"
-  BASELINE_LISTEN_LIMIT="$5"
+  DISPATCH_TOKEN=""
+  BASELINE_LISTEN_LIMIT="$4"
   BASELINE_EXTRA_ENV="DISPATCH_EMBEDDER=azure
 DISPATCH_AZURE_EMBED_ENDPOINT=https://127.0.0.1:$port
 DISPATCH_AZURE_EMBED_KEY_FILE=$st_work/stub-key
@@ -410,10 +551,140 @@ st_recipe_sha256() {
     "$(st_sha256 "$st_root/packages/dispatch/e2e/acceptance/lib-baseline.sh")" | sha256sum | cut -d' ' -f1
 }
 
+# st_statements CONNINFO DATABASE FILE: writes pg_stat_statements of DATABASE, as the statistics
+# database CONNINFO reads them, to FILE: each statement's identity (queryid, userid, dbid,
+# toplevel) and the time its counters started (stats_since), its calls, rows, times and shared
+# buffers, with the time its shared-block reads took (shared_blk_read_time, PostgreSQL 17's name
+# for it; track_io_timing is on). A drive reads them at each boundary of its window, and the
+# analysis takes a span's statements as the difference of two readings of the same entry.
+st_statements() {
+  st_psql "$1" -tA -v name="$2" >"$3" <<'SQL' || st_die "could not read pg_stat_statements into $3"
+select coalesce(json_agg(json_build_object('queryid', queryid::text, 'userid', userid::text,
+  'dbid', dbid::text, 'toplevel', toplevel, 'stats_since', stats_since::text, 'calls', calls,
+  'total_exec_time', total_exec_time, 'max_exec_time', max_exec_time,
+  'mean_exec_time', mean_exec_time, 'rows', rows, 'shared_blks_hit', shared_blks_hit,
+  'shared_blks_read', shared_blks_read, 'shared_blk_read_time', shared_blk_read_time,
+  'query', query) order by total_exec_time desc), '[]')
+from pg_stat_statements
+where dbid = (select oid from pg_database where datname = :'name');
+SQL
+}
+
+# st_index_ratio CONNINFO: as the administrative role, on the run's copy CONNINFO names, refuses
+# the run unless the fixture's embeddings_cosine is at least 2.58 times shared_buffers, the
+# pressure production's index puts on its buffer cache, so that the measured window reads that
+# index from outside the buffer cache as production does rather than from a cache that holds it.
+st_index_ratio() {
+  local sizes
+  sizes="$(st_psql "$1" -tA -F' ' -c "select pg_relation_size('embeddings_cosine'::regclass),
+    pg_size_bytes(current_setting('shared_buffers'))")" || st_die "could not read embeddings_cosine's size"
+  local index_bytes=${sizes% *} buffers_bytes=${sizes#* }
+  [[ "$index_bytes" =~ ^[0-9]+$ && "$buffers_bytes" =~ ^[0-9]+$ ]] ||
+    st_die "could not read embeddings_cosine's size and shared_buffers ('$sizes')"
+  ((index_bytes * 100 >= buffers_bytes * 258)) ||
+    st_refuse "embeddings_cosine is $index_bytes bytes, less than 2.58 times shared_buffers ($buffers_bytes bytes): start PostgreSQL with shared_buffers of at most $((index_bytes * 100 / 258)) bytes"
+  st_log "embeddings_cosine is $index_bytes bytes, $((index_bytes * 100 / buffers_bytes)) hundredths of shared_buffers ($buffers_bytes bytes)"
+}
+
+# st_cache_state CONNINFO LABEL: as the administrative role, on the run's copy CONNINFO names,
+# writes cache-state-LABEL.json: what shared_buffers held at that moment, read through
+# pg_buffercache (created where the copy lacks it), which reads the buffers' headers and moves no
+# page: PostgreSQL's start time, shared_buffers in bytes, the buffers in use, the run database's
+# buffers, its twenty relations holding most of them, and each HNSW index of embeddings with its
+# size and its buffers; and every index of embeddings with its block reads and hits so far
+# (pg_statio_user_indexes) and the database's statistics reset, from which the analysis takes a
+# window's share of block accesses that were reads from outside the buffer cache. The session
+# that read it is the recipe's own, named in the file. The operating system's page cache is not
+# read, and nothing here changes it.
+st_cache_state() {
+  PGAPPNAME=short-transactions-cache-state st_psql "$1" -tA -v label="$2" \
+    >"$st_out/cache-state-$2.json" <<'SQL' || st_die "could not read shared_buffers' state ($2)"
+select pg_backend_pid() as pid, (extract(epoch from backend_start) * 1000000)::bigint as backend_start_us
+  from pg_stat_activity where pid = pg_backend_pid() \gset
+create extension if not exists pg_buffercache;
+with here as materialized (
+  select b.relfilenode from pg_buffercache b
+   where b.reldatabase = (select oid from pg_database where datname = current_database())
+), counted as (
+  select c.oid, c.relname, count(*) as buffers
+    from here h join pg_class c on h.relfilenode = pg_relation_filenode(c.oid)
+   group by c.oid, c.relname
+)
+select json_build_object(
+  'label', :'label', 'pid', :pid, 'backend_start_us', :backend_start_us,
+  'application_name', current_setting('application_name'),
+  'taken_us', (extract(epoch from clock_timestamp()) * 1000000)::bigint,
+  'postmaster_start_us', (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint,
+  'shared_buffers_bytes', pg_size_bytes(current_setting('shared_buffers')),
+  'block_size', current_setting('block_size')::int,
+  'buffers', (select row_to_json(s) from pg_buffercache_summary() s),
+  'database_buffers', (select count(*) from here),
+  'relations', (select coalesce(json_agg(json_build_object('relation', relname, 'buffers', buffers)
+                                         order by buffers desc), '[]')
+                  from (select relname, buffers from counted order by buffers desc limit 20) top),
+  'hnsw_indexes', (select json_agg(json_build_object('index', c.relname, 'bytes', pg_relation_size(c.oid),
+                                                     'buffers', coalesce(n.buffers, 0)) order by c.relname)
+                     from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam
+                     left join counted n on n.oid = c.oid
+                    where i.indrelid = 'embeddings'::regclass and a.amname = 'hnsw'),
+  'database_stats_reset', (select stats_reset::text from pg_stat_database where datname = current_database()),
+  'index_statio', (select json_agg(json_build_object('indexrelid', s.indexrelid::text, 'index', s.indexrelname,
+                                                     'bytes', pg_relation_size(s.indexrelid),
+                                                     'idx_blks_read', s.idx_blks_read, 'idx_blks_hit', s.idx_blks_hit)
+                                   order by s.indexrelname)
+                     from pg_statio_user_indexes s where s.relid = 'embeddings'::regclass));
+SQL
+}
+
+# st_resources FILE: writes what the drive ran on to FILE: the processors this machine reports
+# (which a container sees whatever its CPU quota), the cgroup's CPU and memory limits where its
+# files say them (v2 cpu.max and memory.max, else v1's quota, period and limit), the limits a
+# Job hands in through its Downward API (ST_LIMITS_CPU, ST_LIMITS_MEMORY), unset where none, and
+# GOMAXPROCS as this shell has it: lib-baseline.sh clears every variable before it starts a
+# server, so a server runs with Go's own default, which it reports nowhere. A value no file
+# holds is written null, never guessed.
+st_resources() {
+  local file=$1 cpu_max="" memory_max="" quota="" period="" limit=""
+  [[ ! -r /sys/fs/cgroup/cpu.max ]] || cpu_max="$(</sys/fs/cgroup/cpu.max)"
+  [[ ! -r /sys/fs/cgroup/memory.max ]] || memory_max="$(</sys/fs/cgroup/memory.max)"
+  [[ ! -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ]] || quota="$(</sys/fs/cgroup/cpu/cpu.cfs_quota_us)"
+  [[ ! -r /sys/fs/cgroup/cpu/cpu.cfs_period_us ]] || period="$(</sys/fs/cgroup/cpu/cpu.cfs_period_us)"
+  [[ ! -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]] || limit="$(</sys/fs/cgroup/memory/memory.limit_in_bytes)"
+  bun "$st_ts" manifest --out "$file" -- \
+    "processors_online:s=$(getconf _NPROCESSORS_ONLN 2>/dev/null || printf '')" \
+    "cgroup.cpu_max:s=$cpu_max" \
+    "cgroup.memory_max:s=$memory_max" \
+    "cgroup.cpu_cfs_quota_us:s=$quota" \
+    "cgroup.cpu_cfs_period_us:s=$period" \
+    "cgroup.memory_limit_in_bytes:s=$limit" \
+    "downward_api.limits_cpu:s=${ST_LIMITS_CPU:-}" \
+    "downward_api.limits_memory:s=${ST_LIMITS_MEMORY:-}" \
+    "gomaxprocs_environment:s=${GOMAXPROCS:-}" ||
+    st_die "could not record the drive's resources"
+}
+
+# st_r3_reading READER NAME FROM TO LOG...: R3's reading program over LOG... from FROM to TO, with
+# the measured boot's log as the process that serves the span: NAME.json (its verdict), NAME.txt
+# (its text report) and NAME.status (its exit status: 0 pass, 1 nonpassing evidence, 2 unreadable).
+st_r3_reading() {
+  local reader=$1 name=$2 from=$3 to=$4 status=0
+  shift 4
+  local args=(long-transactions --from "$from" --to "$to" --process "$st_out/logs/measured.log")
+  env -i PATH="$PATH" HOME=/nonexistent "$reader" "${args[@]}" --format json "$@" \
+    >"$st_out/$name.json" 2>"$st_out/$name.txt" || status=$?
+  env -i PATH="$PATH" HOME=/nonexistent "$reader" "${args[@]}" "$@" >>"$st_out/$name.txt" 2>&1 || true
+  printf '%s\n' "$status" >"$st_out/$name.status"
+  st_log "R3's reading program over $from to $to exited $status ($name.json, $name.txt)"
+}
+
 # --- postgres-start, postgres-stop -----------------------------------------------------------------
 
+# st_postgres_start: initdb where --dir holds no cluster yet, writing the recipe's settings, and
+# start it. A --shared-buffers given is passed to the server at every start (-c), so it holds on a
+# cluster made earlier or restored from an archive, whose postgresql.conf names the size it was
+# made with; with none given, a new cluster gets 2GB and an existing one keeps its own.
 st_postgres_start() {
-  local pgbin="" dir="" port="" shared_buffers=2GB max_connections=400
+  local pgbin="" dir="" port="" shared_buffers="" max_connections=400
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --pgbin) pgbin=${2:-}; st_value "$1" "$pgbin"; shift 2 ;;
@@ -429,8 +700,10 @@ st_postgres_start() {
   st_executable --pgbin "$pgbin/pg_ctl"
   st_positive --port "$port"
   st_positive --max-connections "$max_connections"
-  [[ "$shared_buffers" =~ ^[0-9]+(kB|MB|GB)$ ]] || st_refuse "--shared-buffers takes a size such as 2GB"
+  [[ -z "$shared_buffers" || "$shared_buffers" =~ ^[0-9]+(kB|MB|GB)$ ]] ||
+    st_refuse "--shared-buffers takes a size such as 2GB"
   [[ "$dir" == /* ]] || st_refuse "--dir must be an absolute path"
+  [[ "$dir" != *"'"* ]] || st_refuse "--dir must not hold a ' (postgresql.conf quotes it)"
   if [[ ! -f "$dir/data/PG_VERSION" ]]; then
     mkdir -p "$dir/log" || st_die "could not make $dir"
     "$pgbin/initdb" -D "$dir/data" -U postgres --auth=trust --encoding=UTF8 --locale=C.UTF-8 \
@@ -450,7 +723,7 @@ listen_addresses = '127.0.0.1'
 port = $port
 unix_socket_directories = '$dir'
 max_connections = $max_connections
-shared_buffers = '$shared_buffers'
+shared_buffers = '${shared_buffers:-2GB}'
 maintenance_work_mem = '2GB'
 max_wal_size = '16GB'
 checkpoint_timeout = '15min'
@@ -481,7 +754,9 @@ log_checkpoints = on
 log_autovacuum_min_duration = 1000
 CONF
   fi
-  "$pgbin/pg_ctl" -D "$dir/data" -l "$dir/postmaster.log" -w -t 300 start >/dev/null ||
+  local options=()
+  [[ -z "$shared_buffers" ]] || options=(-o "-c shared_buffers=$shared_buffers")
+  "$pgbin/pg_ctl" -D "$dir/data" -l "$dir/postmaster.log" -w -t 300 "${options[@]}" start >/dev/null ||
     st_die "the server did not start: $(tail -n 20 "$dir/postmaster.log")"
   local admin="postgres://postgres@127.0.0.1:$port/postgres?sslmode=disable"
   local app="postgres://dispatch@127.0.0.1:$port/postgres?sslmode=disable"
@@ -554,9 +829,10 @@ st_fixture() {
   fi
   st_positive --editable-docs "$docs"
   st_positive --large-every "$large_every"
-  st_positive --stub-port "$stub_port"
+  [[ "$stub_port" =~ ^[1-9][0-9]{3,4}$ && "$stub_port" -ge 1024 && "$stub_port" -le 65535 ]] ||
+    st_refuse "--stub-port must be a port from 1024 to 65535, as every drive's inputs take it"
   st_positive --settle-timeout "$settle"
-  st_positive --listen-limit "$listen_limit"
+  BASELINE_LISTEN_LIMIT="$listen_limit" baseline_read_listen_limit
   [[ ! -e "$out" ]] || st_refuse "--out $out exists already: a fixture's record is written once"
   st_guard_dsns "$admin_env" "$app_env"
   mkdir -p "$out/logs" || st_die "could not make $out"
@@ -578,10 +854,10 @@ st_fixture() {
     st_die "could not install vector and btree_gin in $database"
   st_start_stub "$loadgen" "$stub_port"
   local identity="azure:127.0.0.1:$stub_port/$st_deployment"
-  st_server_inputs "$commit" "$binary" "" "$stub_port" "$listen_limit"
+  st_server_inputs "$commit" "$binary" "$stub_port" "$listen_limit"
 
   st_log "the server migrates the empty database (log fixture-schema.log)"
-  st_log_names["baseline-server"]=fixture-schema.log
+  st_log_names["baseline-server"]="fixture-schema.log"
   baseline_start
   st_check_commit "$commit"
   local served_identity="" waited=0
@@ -639,7 +915,7 @@ SQL
   [[ -n "$seeded_at" ]] || st_die "the seeded vectors share no one embedding time"
 
   st_log "the server fills its counts and the editable documents are written (log fixture-settle.log)"
-  st_log_names["fixture-settle"]=fixture-settle.log
+  st_log_names["fixture-settle"]="fixture-settle.log"
   st_reboot fixture-settle
   local project person
   project="$(st_psql "$st_conninfo" -tAc 'select project_key from issues group by project_key order by count(*) desc, project_key limit 1')" ||
@@ -924,15 +1200,15 @@ st_checkpoint() {
     st_refuse "--out $out, $out.partial or $out.sha256 exists already: an archive is written once"
   st_work="$(mktemp -d "${TMPDIR:-/tmp}/short-transactions.XXXXXXXX")"
   st_arm_cleanup
-  # The record and the loadgen go in under fixed names through links tar follows (-h); the
-  # cluster is appended without -h, so its own files are archived as they are.
+  # Copy the record and loadgen under their archive names, following every symbolic link (cp -L),
+  # so the archive holds their contents however the fixture directory reaches them, and no tar call
+  # needs to follow a link. The cluster is appended directly.
   mkdir -p "$st_work/stage/bin" || st_die "could not make $st_work/stage"
-  ln -s "$(cd "$fixture_dir" && pwd)" "$st_work/stage/fixture" || st_die "could not link $fixture_dir"
-  ln -s "$(cd "$(dirname -- "$loadgen")" && pwd)/$(basename -- "$loadgen")" "$st_work/stage/bin/loadgen" ||
-    st_die "could not link $loadgen"
+  cp -RL "$fixture_dir" "$st_work/stage/fixture" || st_die "could not copy $fixture_dir"
+  cp -L "$loadgen" "$st_work/stage/bin/loadgen" || st_die "could not copy $loadgen"
   st_partial="$out.partial"
   st_log "packing the fixture's record, its loadgen and the cluster of $dir into $out"
-  tar -chf "$st_partial" -C "$st_work/stage" fixture bin || st_die "could not write $st_partial"
+  tar -cf "$st_partial" -C "$st_work/stage" fixture bin || st_die "could not write $st_partial"
   tar -rf "$st_partial" -C "$dir" data || st_die "could not add the cluster of $dir to $st_partial"
   mv "$st_partial" "$out" || st_die "could not move $st_partial to $out"
   st_partial=""
@@ -997,8 +1273,9 @@ CONF
 
 st_drive() {
   local admin_env="" app_env="" fixture_dir="" database="" commit="" binary="" loadgen="" out=""
-  local rates="" concurrency="" duration="" interval="" match="" r3="" expect=none fixes=""
-  local listen_limit=3600 keep=""
+  local rates="" concurrency="" cold="" duration="" interval="" match="" r3="" expect=none fixes=""
+  local production_io=""
+  local listen_limit=3600 fill_limit=3600 keep="" natsd="" listener="" oidc_issuer=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
@@ -1008,54 +1285,63 @@ st_drive() {
       --server-commit) commit=${2:-}; st_value "$1" "$commit"; shift 2 ;;
       --server-binary) binary=${2:-}; st_value "$1" "$binary"; shift 2 ;;
       --loadgen-binary) loadgen=${2:-}; st_value "$1" "$loadgen"; shift 2 ;;
+      --natsd-binary) natsd=${2:-}; st_value "$1" "$natsd"; shift 2 ;;
+      --listener-binary) listener=${2:-}; st_value "$1" "$listener"; shift 2 ;;
+      --oidc-issuer-binary) oidc_issuer=${2:-}; st_value "$1" "$oidc_issuer"; shift 2 ;;
       --out) out=${2:-}; st_value "$1" "$out"; shift 2 ;;
       --historical-fixes) fixes=${2:-}; st_value "$1" "$fixes"; shift 2 ;;
+      --production-io) production_io=${2:-}; st_value "$1" "$production_io"; shift 2 ;;
       --rate) rates=${2:-}; st_value "$1" "$rates"; shift 2 ;;
       --concurrency) concurrency=${2:-}; st_value "$1" "$concurrency"; shift 2 ;;
+      --cold-s) cold=${2:-}; st_value "$1" "$cold"; shift 2 ;;
       --duration-s) duration=${2:-}; st_value "$1" "$duration"; shift 2 ;;
       --sample-interval-ms) interval=${2:-}; st_value "$1" "$interval"; shift 2 ;;
       --match-run) match=${2:-}; st_value "$1" "$match"; shift 2 ;;
       --r3-reader) r3=${2:-}; st_value "$1" "$r3"; shift 2 ;;
       --expect) expect=${2:-}; st_value "$1" "$expect"; shift 2 ;;
       --listen-limit) listen_limit=${2:-}; st_value "$1" "$listen_limit"; shift 2 ;;
+      --fill-limit) fill_limit=${2:-}; st_value "$1" "$fill_limit"; shift 2 ;;
       --keep-database) keep=1; shift ;;
       *) st_refuse "drive does not take $1" ;;
     esac
   done
-  [[ -n "$admin_env" && -n "$app_env" && -n "$fixture_dir" && -n "$database" && -n "$commit" && -n "$loadgen" && -n "$out" ]] ||
-    st_refuse "drive needs --admin-dsn-env, --app-dsn-env, --fixture-dir, --database, --server-commit, --loadgen-binary and --out"
-  require_commands bun cmp curl diff openssl psql python3 sha256sum
+  [[ -n "$admin_env" && -n "$app_env" && -n "$fixture_dir" && -n "$database" && -n "$commit" && -n "$loadgen" && -n "$natsd" && -n "$listener" && -n "$oidc_issuer" && -n "$out" ]] ||
+    st_refuse "drive needs --admin-dsn-env, --app-dsn-env, --fixture-dir, --database, --server-commit, --loadgen-binary, --natsd-binary, --listener-binary, --oidc-issuer-binary and --out"
+  require_commands bun cmp curl diff grep openssl psql python3 sha256sum
   st_database_name --database "$database"
   st_commit --server-commit "$commit"
   [[ -z "$binary" ]] || st_executable --server-binary "$binary"
   st_executable --loadgen-binary "$loadgen"
+  st_executable --natsd-binary "$natsd"
+  st_executable --listener-binary "$listener"
+  st_executable --oidc-issuer-binary "$oidc_issuer"
   [[ -z "$r3" ]] || st_executable --r3-reader "$r3"
   [[ "$expect" == baseline || "$expect" == head || "$expect" == none ]] ||
     st_refuse "--expect must be baseline, head or none"
-  st_positive --listen-limit "$listen_limit"
+  BASELINE_LISTEN_LIMIT="$listen_limit" baseline_read_listen_limit
+  st_positive --fill-limit "$fill_limit"
   [[ -f "$fixture_dir/fixture.json" ]] || st_refuse "--fixture-dir holds no fixture.json"
-  [[ -f "$fixture_dir/query-vectors.json" ]] || st_refuse "--fixture-dir holds no query-vectors.json"
   [[ -z "$match" || -f "$match/inputs.json" ]] || st_refuse "--match-run holds no inputs.json"
+  [[ -z "$production_io" || -f "$production_io" ]] || st_refuse "--production-io names no file"
   [[ ! -e "$out" ]] || st_refuse "--out $out exists already: a run's record is written once"
   local fixture_json fixture fingerprint stub_port fixture_loadgen identity stats_database query_vectors_sha
+  local fixture_keys
   fixture_json="$(cd "$fixture_dir" && pwd)/fixture.json"
-  fixture="$(bun "$st_ts" get --file "$fixture_json" --key database)" || st_die "could not read $fixture_json"
-  fingerprint="$(bun "$st_ts" get --file "$fixture_json" --key fingerprint)" || st_die "could not read $fixture_json"
-  stub_port="$(bun "$st_ts" get --file "$fixture_json" --key stub_port)" || st_die "could not read $fixture_json"
-  fixture_loadgen="$(bun "$st_ts" get --file "$fixture_json" --key loadgen_sha256)" || st_die "could not read $fixture_json"
-  identity="$(bun "$st_ts" get --file "$fixture_json" --key embedder_identity)" || st_die "could not read $fixture_json"
+  fixture_keys="$(bun "$st_ts" get --file "$fixture_json" --keys database,fingerprint,stub_port,loadgen_sha256,embedder_identity)" ||
+    st_die "could not read $fixture_json"
+  { read -r fixture; read -r fingerprint; read -r stub_port; read -r fixture_loadgen; read -r identity; } <<<"$fixture_keys"
   query_vectors_sha="$(bun "$st_ts" get --file "$fixture_json" --key query_vectors_sha256)" ||
     st_refuse "$fixture_json records no query_vectors_sha256: make the fixture again with this recipe"
   [[ "$database" != "$fixture" ]] || st_refuse "--database must name the run's own copy, not the fixture $fixture"
-  [[ "$(st_sha256 "$loadgen")" == "$fixture_loadgen" ]] ||
-    st_refuse "--loadgen-binary is not the loadgen the fixture was made with (its sha256 is in fixture.json)"
+  st_fixture_files "$fixture_dir" "$loadgen"
   stats_database="${database}_stats"
   [[ "${#stats_database}" -le 63 ]] || st_refuse "--database is too long to name its statistics database"
 
   st_guard_dsns "$admin_env" "$app_env"
-  mkdir -p "$out/logs" "$out/load" || st_die "could not make $out"
+  mkdir -p "$out/logs" "$out/load/cold" "$out/load/measured" || st_die "could not make $out"
   st_out="$(cd "$out" && pwd)"
   st_check_postgres drive
+  st_resources "$st_out/resources.json"
   st_work="$(mktemp -d "${TMPDIR:-/tmp}/short-transactions.XXXXXXXX")"
   st_keep_databases="$keep"
   st_arm_cleanup
@@ -1074,8 +1360,11 @@ st_drive() {
   local inputs_args=(--fixture-fingerprint "$fingerprint" --loadgen-sha256 "$fixture_loadgen"
     --stub-port "$stub_port" --query-vectors-sha256 "$query_vectors_sha" --recipe-sha256 "$(st_recipe_sha256)")
   [[ -z "$r3" ]] || inputs_args+=(--r3-reader-sha256 "$(st_sha256 "$r3")")
+  inputs_args+=(--natsd-sha256 "$(st_sha256 "$natsd")" --listener-sha256 "$(st_sha256 "$listener")")
+  inputs_args+=(--oidc-issuer-sha256 "$(st_sha256 "$oidc_issuer")")
   [[ -z "$rates" ]] || inputs_args+=(--rate "$rates")
   [[ -z "$concurrency" ]] || inputs_args+=(--concurrency "$concurrency")
+  [[ -z "$cold" ]] || inputs_args+=(--cold-s "$cold")
   [[ -z "$duration" ]] || inputs_args+=(--duration-s "$duration")
   [[ -z "$interval" ]] || inputs_args+=(--sample-interval-ms "$interval")
   local inputs_status=0
@@ -1084,18 +1373,30 @@ st_drive() {
   if [[ -n "$match" ]]; then
     cmp -s "$st_out/inputs.json" "$match/inputs.json" ||
       st_refuse "the inputs differ from --match-run's: $(diff "$match/inputs.json" "$st_out/inputs.json" | tr '\n' ' ')"
+    # A compared run runs on the same processors, memory and PostgreSQL settings (shared_buffers
+    # and track_io_timing among them) as the run it is compared with.
+    local same
+    for same in resources.json postgres-settings.json; do
+      [[ -f "$match/$same" ]] || st_refuse "--match-run holds no $same"
+      cmp -s "$st_out/$same" "$match/$same" ||
+        st_refuse "$same differs from --match-run's: $(diff "$match/$same" "$st_out/$same" | tr '\n' ' ')"
+    done
   fi
-  local interval_ms duration_s
-  interval_ms="$(bun "$st_ts" get --file "$st_out/inputs.json" --key sample_interval_ms)" || st_die "could not read the inputs"
-  duration_s="$(bun "$st_ts" get --file "$st_out/inputs.json" --key duration_s)" || st_die "could not read the inputs"
+  local interval_ms duration_s cold_s input_keys
+  input_keys="$(bun "$st_ts" get --file "$st_out/inputs.json" --keys sample_interval_ms,duration_s,cold_s)" ||
+    st_die "could not read the inputs"
+  { read -r interval_ms; read -r duration_s; read -r cold_s; } <<<"$input_keys"
 
   run_database_url_env st_conninfo "$st_app_env" "$database" "this recipe writes the run's copy of the fixture there" ||
     st_refuse "$st_conninfo"
-  local stats_conninfo
+  local stats_conninfo admin_conninfo
   run_database_url_env stats_conninfo "$st_admin_env" "$stats_database" "this recipe reads the statement statistics there" ||
     st_refuse "$stats_conninfo"
+  run_database_url_env admin_conninfo "$st_admin_env" "$database" "this recipe reads the buffer cache's state and the index statistics of the run's copy there" ||
+    st_refuse "$admin_conninfo"
   st_log "copying the fixture $fixture into $database"
   st_create_database "$database" "$fixture"
+  st_index_ratio "$admin_conninfo"
   # pg_stat_statements is read from a database of its own, so the run's copy holds nothing the
   # fixture does not.
   st_admin_psql -c "create database \"$stats_database\"" || st_die "could not create $stats_database"
@@ -1108,16 +1409,27 @@ st_drive() {
   [[ "$foreign" == 0 ]] || st_die "$foreign vectors of the copy carry another identity than the stub's"
 
   st_start_stub "$loadgen" "$stub_port" "$st_work/query-vectors.json"
-  st_server_inputs "$commit" "$binary" "" "$stub_port" "$listen_limit"
+  st_server_inputs "$commit" "$binary" "$stub_port" "$listen_limit"
   local boot1_start
   boot1_start="$(st_now_us)"
   st_log "first boot: the server migrates and fills what it owes (log boot1.log)"
   st_log_names["baseline-server"]=boot1.log
   baseline_start
   st_check_commit "$commit"
+  # A search the server answers 503 SEARCH_TIMEOUT at each of the preflight's tries is a slow
+  # fixture cache, not a broken server: preflight.json and the analysis note it, with this boot's
+  # log lines of it ($baseline_log, the harness's log of the server it booted last), and the drive
+  # goes on. Every other failure stops it.
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" preflight --url "$baseline_url" --token-env ST_AGENT_TOKEN \
-    --fixture "$fixture_json" --commit "$commit" --out "$st_out/preflight.json" ||
+    --fixture "$fixture_json" --commit "$commit" --out "$st_out/preflight.json" --server-log "$baseline_log" ||
     st_die "the preflight failed (preflight.json): no route may fail before the window starts"
+  # The first boot serves until every leased fill pass it started has run (short-transactions.ts
+  # FILL_LEASES), for at most --fill-limit seconds, so the measured boot owes none of them: a fill
+  # this boot's stop cut short would leave its period unserved and run whole inside the window.
+  st_log "the first boot runs its fills to their end, within ${fill_limit} s (fills.json)"
+  bun "$st_ts" fills --log "$baseline_log" --pid "$baseline_pid" --limit-s "$fill_limit" \
+    --out "$st_out/fills.json" ||
+    st_die "the first boot's fills did not all run (fills.json): $(bun "$st_ts" get --file "$st_out/fills.json" --key verdict 2>/dev/null || printf 'no record')"
   baseline_stop_server
 
   st_log "sampling pg_stat_activity of $database every ${interval_ms} ms"
@@ -1135,45 +1447,80 @@ st_drive() {
   st_psql "$stats_conninfo" -tAc 'select pg_stat_statements_reset()' >/dev/null ||
     st_die "could not reset pg_stat_statements"
 
+  # The window: the cold phase from the measured boot, then the measured window of the same load,
+  # with no prewarm and no other cache preparation between them (inputs.json, cache_preparation).
+  # pg_stat_statements is read at the measured window's start and its end, so the window's
+  # statements are the difference of two readings of the same entries (short-transactions.ts
+  # statementPair), and the cold phase's are the first reading, since the reset at the measured
+  # boot; shared_buffers' state and the block reads and hits of every index of embeddings are
+  # read before the measured boot and at the measured window's start and end (cache-state-*.json).
+  # No step restarts PostgreSQL or drops a cache: the cold phase runs on what the copy and the
+  # first boot left in shared_buffers and in the page cache.
+  st_cache_state "$admin_conninfo" cold-start
   local window_start
   window_start="$(st_now_us)"
   st_log "the window starts: the server boots again, starting its recount and object pass (log measured.log)"
   st_log_names["measured"]=measured.log
   st_reboot measured
-  st_log "the load runs for ${duration_s} s once the server listens"
+  st_log "the cold phase: the load runs for ${cold_s} s once the server listens"
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
-    --inputs "$st_out/inputs.json" --fixture "$fixture_json" --out "$st_out/load" ||
-    st_die "the load failed"
-  local load_start_us load_end_us
-  load_start_us="$(bun "$st_ts" get --file "$st_out/load/summary.json" --key load_start_us)" || st_die "could not read the load's summary"
-  load_end_us="$(bun "$st_ts" get --file "$st_out/load/summary.json" --key load_end_us)" || st_die "could not read the load's summary"
+    --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase cold --out "$st_out/load/cold" ||
+    st_die "the cold phase's load failed"
+  st_statements "$stats_conninfo" "$database" "$st_out/statements-measured-start.json"
+  st_cache_state "$admin_conninfo" measured-start
+  st_log "the measured window: the load runs for ${duration_s} s"
+  ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+    --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase measured \
+    --revisions "$st_out/load/cold/summary.json" --out "$st_out/load/measured" ||
+    st_die "the measured window's load failed"
+  st_statements "$stats_conninfo" "$database" "$st_out/statements-measured-end.json"
+  st_cache_state "$admin_conninfo" measured-end
+  local cold_load_start_us cold_load_end_us load_start_us load_end_us load_keys
+  load_keys="$(bun "$st_ts" get --file "$st_out/load/cold/summary.json" --keys load_start_us,load_end_us)" ||
+    st_die "could not read the cold phase's load summary"
+  { read -r cold_load_start_us; read -r cold_load_end_us; } <<<"$load_keys"
+  load_keys="$(bun "$st_ts" get --file "$st_out/load/measured/summary.json" --keys load_start_us,load_end_us)" ||
+    st_die "could not read the measured window's load summary"
+  { read -r load_start_us; read -r load_end_us; } <<<"$load_keys"
   # The lock-wait phase, after the load and inside the window: each lock wait the head moves out of
   # its transaction that a request reaches (short-transactions.ts SITES) is held by a session of
-  # the recipe's own while the real request, or the sweep pass for the suggestion cursor, that takes
-  # it waits (short-transactions.ts lock-waits). It writes lock-waits.json whatever it finds; a
-  # wait it could not drive whole fails the analysis rather than the drive, so the run's evidence
-  # is kept whole. The window and R3's span run to the tail after it.
+  # the recipe's own while the real request, the pass it arms or a second boot of the server, that
+  # takes it waits (short-transactions.ts lock-waits). A second boot runs the program
+  # st_write_boot_script writes, which boots this drive's binary through the harness with the
+  # ST_BOOT_* settings below and stops it once its site has ended; its log is kept as
+  # logs/boot-<site>.log. It writes lock-waits.json whatever it finds; a wait it could not drive
+  # whole fails the analysis rather than the drive, so the run's evidence is kept whole. The window
+  # and R3's span run to the tail after it.
   local lock_start_us lock_end_us lock_status=0
+  st_write_boot_script "$st_work/second-boot.sh"
   lock_start_us="$(st_now_us)"
+  st_log "the lock-wait phase's NATS server and Envoy listener start (logs/natsd.log, logs/listener.log)"
+  st_start_listener "$natsd" "$listener" "$oidc_issuer"
   st_log "the lock-wait phase: each moved lock held while the request or pass that takes it waits (logs/lock-waits.log)"
   ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$st_conninfo" ST_LOCK_STATS="$stats_conninfo" \
+    ST_BOOT_LIB="$st_root/packages/dispatch/e2e/acceptance/lib-baseline.sh" \
+    ST_BOOT_WORKSPACE="$baseline_workspace" ST_BOOT_WORK="$baseline_work" \
+    ST_BOOT_TOKEN="$baseline_token" ST_BOOT_SIGNIN_KEY="$baseline_signin_key" \
+    ST_BOOT_LISTEN_LIMIT="$baseline_listen_limit" ST_BOOT_EXTRA_ENV="$BASELINE_EXTRA_ENV" \
+    ST_BOOT_BINARY="$baseline_binary" ST_BOOT_DATABASE_URL="$baseline_database_url" \
     bun "$st_ts" lock-waits --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --database-env ST_LOCK_DATABASE --stats-env ST_LOCK_STATS --inputs "$st_out/inputs.json" \
-    --fixture "$fixture_json" --out "$st_out/lock-waits.json" >"$st_out/logs/lock-waits.log" 2>&1 ||
-    lock_status=$?
+    --fixture "$fixture_json" --out "$st_out/lock-waits.json" \
+    --boot-script "$st_work/second-boot.sh" --listener-url "$st_listener_url" --nats-url "$st_nats_url" \
+    --listener-token-file "$st_listener_identity" \
+    >"$st_out/logs/lock-waits.log" 2>&1 || lock_status=$?
+  st_stop_pid "$st_listener_pid"
+  st_listener_pid=""
+  st_stop_pid "$st_natsd_pid"
+  st_natsd_pid=""
+  st_stop_pid "$st_oidc_pid"
+  st_oidc_pid=""
   lock_end_us="$(st_now_us)"
   [[ "$lock_status" -ne 2 ]] ||
     st_die "the lock-wait phase refused its inputs: $(tail -n 5 "$st_out/logs/lock-waits.log")"
   st_log "the lock-wait phase exited $lock_status (logs/lock-waits.log, lock-waits.json)"
   sleep "$st_tail_s"
-  st_psql "$stats_conninfo" -tA -v name="$database" >"$st_out/statements.json" <<'SQL' ||
-select coalesce(json_agg(json_build_object('queryid', queryid::text, 'calls', calls,
-  'total_exec_time', total_exec_time, 'max_exec_time', max_exec_time,
-  'mean_exec_time', mean_exec_time, 'rows', rows, 'query', query) order by total_exec_time desc), '[]')
-from pg_stat_statements
-where dbid = (select oid from pg_database where datname = :'name');
-SQL
-    st_die "could not read pg_stat_statements"
+  st_statements "$stats_conninfo" "$database" "$st_out/statements.json"
   sleep "$st_settle_s"
   local sampler_status=0
   kill -TERM "$st_sampler_pid" 2>/dev/null || true
@@ -1193,26 +1540,29 @@ SQL
     st_log "the server's own log is not readable here ('$pg_log'): its statement log and plans are not kept"
   fi
 
-  # R3's reading program over both boots' logs, judging the measured boot from its observer's
-  # start record (the window's start where it wrote none) to the end of the tail after the
-  # lock-wait phase: the restart between the two boots is a stretch no process covers, which the
-  # reader never passes. It writes its verdict as JSON (r3.json) and as text (r3.txt), and exits 0
-  # only on a pass.
-  local r3_status=""
+  # R3's reading program over both boots' logs, twice: r3-cold.json judges the measured boot from
+  # its observer's start record (the window's start where it wrote none) to the measured window's
+  # start, the cold phase; r3.json judges the measured window, from its load's start to the end of
+  # the tail after the lock-wait phase. The restart between the two boots is a stretch no process
+  # covers, which the reader never passes. Each writes its verdict as JSON and as text, and exits
+  # 0 only on a pass.
   if [[ -n "$r3" ]]; then
-    local from to observed
+    local observed cold_from cold_to measured_from to
     observed="$(sed -n '/msg="dispatch: transaction observer started"/{s/^time=\([^ ]*\) .*/\1/p;q;}' "$st_out/logs/measured.log")"
-    from="${observed:-$(date -u -d "@$((window_start / 1000000))" +%Y-%m-%dT%H:%M:%SZ)}"
+    cold_from="${observed:-$(date -u -d "@$((window_start / 1000000))" +%Y-%m-%dT%H:%M:%SZ)}"
+    cold_to="$(date -u -d "@$(((load_start_us / 1000000) + 1))" +%Y-%m-%dT%H:%M:%SZ)"
+    measured_from="$(date -u -d "@$((load_start_us / 1000000))" +%Y-%m-%dT%H:%M:%SZ)"
     to="$(date -u -d "@$(((lock_end_us / 1000000) + st_tail_s + 1))" +%Y-%m-%dT%H:%M:%SZ)"
-    r3_status=0
-    env -i PATH="$PATH" HOME=/nonexistent "$r3" long-transactions --from "$from" --to "$to" --format json \
-      --process "$st_out/logs/measured.log" \
-      "$st_out/logs/boot1.log" "$st_out/logs/measured.log" >"$st_out/r3.json" 2>"$st_out/r3.txt" || r3_status=$?
-    env -i PATH="$PATH" HOME=/nonexistent "$r3" long-transactions --from "$from" --to "$to" \
-      --process "$st_out/logs/measured.log" \
-      "$st_out/logs/boot1.log" "$st_out/logs/measured.log" >>"$st_out/r3.txt" 2>&1 || true
-    printf '%s\n' "$r3_status" >"$st_out/r3.status"
-    st_log "R3's reading program exited $r3_status (r3.json, r3.txt)"
+    local r3_logs=("$st_out/logs/boot1.log" "$st_out/logs/measured.log")
+    # The auxiliary server and each boot site's server have observers of their own. Include their
+    # lifecycle and transaction records, too; only measured.log's process served the whole span.
+    local boot_log
+    for boot_log in "$st_out"/logs/boot-*.log; do
+      [[ -f "$boot_log" ]] || continue
+      r3_logs+=("$boot_log")
+    done
+    st_r3_reading "$r3" r3-cold "$cold_from" "$cold_to" "${r3_logs[@]}"
+    st_r3_reading "$r3" r3 "$measured_from" "$to" "${r3_logs[@]}"
   fi
 
   bun "$st_ts" manifest --out "$st_out/run.json" -- \
@@ -1226,12 +1576,16 @@ SQL
     "app_role_superuser:s=$st_app_super" \
     "boot1_start_us:n=$boot1_start" \
     "window_start_us:n=$window_start" \
+    "cold_load_start_us:n=$cold_load_start_us" \
+    "cold_load_end_us:n=$cold_load_end_us" \
     "load_start_us:n=$load_start_us" \
     "load_end_us:n=$load_end_us" \
     "lock_waits_start_us:n=$lock_start_us" \
     "lock_waits_end_us:n=$lock_end_us" \
     "lock_waits_status:n=$lock_status" \
     "tail_s:n=$st_tail_s" \
+    "fill_limit_s:n=$fill_limit" \
+    "fills:json=$st_out/fills.json" \
     "logs.boot1:s=logs/boot1.log" \
     "logs.measured:s=logs/measured.log" \
     "logs.stub:s=logs/stub-embed.log" \
@@ -1243,6 +1597,8 @@ SQL
   st_log "analysing the run against the $expect expectation"
   local analysis_status=0 analyze_args=(--run "$st_out" --expect "$expect")
   [[ -z "$fixes" ]] || analyze_args+=(--historical-fixes "$fixes")
+  [[ -z "$production_io" ]] || analyze_args+=(--production-io "$production_io")
+  [[ -z "$match" ]] || analyze_args+=(--compared-run "$match")
   bun "$st_ts" analyze "${analyze_args[@]}" || analysis_status=$?
   st_log "run $st_out: analysis exited $analysis_status (analysis.md, analysis.json)"
   return "$analysis_status"
@@ -1251,12 +1607,14 @@ SQL
 # --- analyze ---------------------------------------------------------------------------------------
 
 st_analyze() {
-  local run="" expect=none fixes=""
+  local run="" expect=none fixes="" production_io="" compared=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --run) run=${2:-}; st_value "$1" "$run"; shift 2 ;;
       --expect) expect=${2:-}; st_value "$1" "$expect"; shift 2 ;;
       --historical-fixes) fixes=${2:-}; st_value "$1" "$fixes"; shift 2 ;;
+      --production-io) production_io=${2:-}; st_value "$1" "$production_io"; shift 2 ;;
+      --compared-run) compared=${2:-}; st_value "$1" "$compared"; shift 2 ;;
       *) st_refuse "analyze does not take $1" ;;
     esac
   done
@@ -1264,6 +1622,8 @@ st_analyze() {
   require_commands bun
   local analyze_args=(--run "$run" --expect "$expect")
   [[ -z "$fixes" ]] || analyze_args+=(--historical-fixes "$fixes")
+  [[ -z "$production_io" ]] || analyze_args+=(--production-io "$production_io")
+  [[ -z "$compared" ]] || analyze_args+=(--compared-run "$compared")
   exec bun "$st_ts" analyze "${analyze_args[@]}"
 }
 
