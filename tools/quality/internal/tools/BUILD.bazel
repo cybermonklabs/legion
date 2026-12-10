@@ -14,6 +14,7 @@ go_library(
         "shellcheck.go",
         "sqruff.go",
         "tsc.go",
+        "tsc_identity.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/quality/internal/tools",
     visibility = ["//tools/quality:__subpackages__"],
@@ -32,7 +33,6 @@ go_test(
         "depcruise_test.go",
         "env_test.go",
         "exec_test.go",
-        "golangci_test.go",
         "jsenv_test.go",
         "knip_test.go",
         "markdownlint_test.go",
@@ -40,12 +40,12 @@ go_test(
         "shellcheck_test.go",
         "sqruff_test.go",
         "tsc_composite_test.go",
+        "tsc_identity_test.go",
         "tsc_test.go",
         "unread_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//:.dependency-cruiser.json",  # keep
-        "//:.golangci.yml",  # keep
         "//:.markdownlint.jsonc",  # keep
         "//:.ryl.toml",  # keep
         "//:.sqruff",  # keep

@@ -14,8 +14,8 @@ import (
 
 // nextChangeAt is where a task of a next change of the implementer's issue, written before the
 // generation's start at the branch ran, starts the working copy: the issue's branch, which the
-// daemon moved to the head of main, and the final head its last pull request merged, which the
-// shim's frame requires (shimwire.StartAtBranch).
+// daemon moved to the head of main, and the final head of the merge the change starts from, which
+// the shim's frame requires (shimwire.StartAtBranch).
 var nextChangeAt = runtime.StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHead: strings.Repeat("0", 39) + "3"}
 
 // movedTo is what the shim answers a start that moved the working copy from the merged head O to
@@ -287,15 +287,15 @@ func TestStartAtBranchIsMadeOnceForATaskSentAgain(t *testing.T) {
 }
 
 // Roles that share a working copy cannot start its branch while another claim has a turn in it.
-// The architect's turn holds the implementer's next-change task until that turn ends.
+// The tester's turn holds the implementer's next-change task until that turn ends.
 func TestStartAtBranchWaitsForAnotherClaimsTurn(t *testing.T) {
-	architectInTurn := true
+	testerInTurn := true
 	h := identityHarness(t, func(deps *Deps) {
 		deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
-			if adoption.Claim != testToken || !architectInTurn {
+			if adoption.Claim != testToken || !testerInTurn {
 				return "", false
 			}
-			return rootToken, true
+			return testerToken, true
 		}
 	})
 	h.rt.ScriptStartAtBranch(movedTo)
@@ -304,7 +304,7 @@ func TestStartAtBranchWaitsForAnotherClaimsTurn(t *testing.T) {
 	h.wantCalls("StartAtBranch", 0)
 	h.wantPrompts(0)
 
-	architectInTurn = false
+	testerInTurn = false
 	h.must(IssueTurnEnded{Claim: testToken})
 	h.wantCalls("StartAtBranch", 1)
 	h.wantPrompts(1)

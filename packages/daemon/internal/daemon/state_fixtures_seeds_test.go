@@ -335,7 +335,7 @@ func seedTaskState(s *seeding) composition {
 		if err := s.records.StopTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "a"), "its owner stopped it"); err != nil {
 			return err
 		}
-		if _, _, err := s.records.EndRun(ctx, tx, stopped); err != nil {
+		if _, _, err := s.records.EndRun(ctx, tx, stopped, ""); err != nil {
 			return err
 		}
 		if err := s.records.HoldTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "e"), record.HoldEscalated); err != nil {

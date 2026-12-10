@@ -30,7 +30,7 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 	records := record.NewStore()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx := t.Context()
-		if err := records.MarkRunStarted(ctx, tx, root.Key, 1, root.Key, stepClock); err != nil {
+		if err := records.MarkRunStarted(ctx, tx, root.Key, 1, root.Key, stepClock, true); err != nil {
 			return err
 		}
 		for _, id := range []string{"a", "b", "c"} {
@@ -52,6 +52,10 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 		return records.SetStepWait(ctx, tx, root.Key, 1, "c", record.StepWaitNone, nil)
 	})
 	assertAttestationRun(t, pool, root.Key, root.Generation)
+	// The issue branch must hold only the task's pull request, not the generic root #42.
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().DeletePullRequest(t.Context(), tx, "sjawhar/legion", 42)
+	})
 	seedTaskPRs(t, pool, root.Key, "a", "b", "c")
 	pulls := pullRequestsOf(t, pool, root.Key)
 	cPull := pulls[46]
@@ -362,6 +366,10 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 	f := &attestationFixture{t: t, pool: attestationPool(t), engine: returnEngine(), pulls: map[string]record.PullRequest{}, heads: map[string]string{}}
 	f.issue = stepRoot(t, f.pool, phase.Testing)
 	seedTasks(t, f.pool, f.issue.Key, 1, tasks...)
+	// The issue branch must hold only the task's pull request, not the generic root #42.
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		return record.NewStore().DeletePullRequest(t.Context(), tx, "sjawhar/legion", 42)
+	})
 	ids := make([]string, len(tasks))
 	for i, task := range tasks {
 		ids[i] = task.id
@@ -379,7 +387,7 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 	}
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
-		if err := records.MarkRunStarted(ctx, tx, f.issue.Key, 1, f.issue.Key, stepClock); err != nil {
+		if err := records.MarkRunStarted(ctx, tx, f.issue.Key, 1, f.issue.Key, stepClock, true); err != nil {
 			return err
 		}
 		stored, err := records.Plan(ctx, tx, f.issue.Key, 1)
@@ -916,7 +924,7 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testi
 	seedTreeLifecycle(t, pool, root.Key)
 	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"coder": string(plan.TypeImplementation)}, "coder", "implementer")
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock)
+		return record.NewStore().MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock, true)
 	})
 	assertAttestationRun(t, pool, root.Key, root.Generation)
 

@@ -52,11 +52,11 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1",
 					HandoffVersion: 1, Summary: "reviewed", Decision: &record.ReviewDecision{State: "approved", Head: "head"}})
 				engine := mergingEngine()
-				var reads []string
-				engine.cfg.ReadMergeState = func(issue string) { reads = append(reads, issue) }
+				var reads []PullRequestKey
+				engine.cfg.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }
 				applyRefusingNothing(t, pool, engine, tc.facts...)
-				if !slices.Contains(reads, "LEGION-208") {
-					t.Fatalf("after the rebase the daemon asked a merge-state read of %v, want LEGION-208's", reads)
+				if !slices.Contains(reads, PullRequestKey{Repo: "sjawhar/legion", Number: 42}) {
+					t.Fatalf("after the rebase the daemon asked a merge-state read of %v, want sjawhar/legion#42", reads)
 				}
 				applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main",
 					HeadSHA: "rebased", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})

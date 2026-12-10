@@ -30,7 +30,7 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issue))
 		putPlan(t, tx, v, tasks, steps)
-		must(t, records.MarkRunStarted(ctx, tx, planIssue, gen, planIssue, planGivenAt))
+		must(t, records.MarkRunStarted(ctx, tx, planIssue, gen, planIssue, planGivenAt, true))
 		must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", a.SourceHead))
 		must(t, records.SetJoinedHeads(ctx, tx, planIssue, gen, "c", a.ReadHead, map[string]string{"a": a.SourceHead}))
 		must(t, records.PutAttestation(ctx, tx, a))
@@ -89,12 +89,13 @@ func TestAttestationModeIsChosenOncePerRun(t *testing.T) {
 		if readPlan(t, tx, planIssue, 1).TaskAttestations {
 			t.Fatal("a missing run row enabled attestation")
 		}
-		must(t, records.MarkRetroStarted(ctx, tx, planIssue, 1, planIssue, planGivenAt))
-		must(t, records.MarkRunStarted(ctx, tx, planIssue, 1, planIssue, planGivenAt.Add(-time.Hour)))
+		must(t, records.MarkRunStarted(ctx, tx, planIssue, 1, planIssue, planGivenAt, false))
+		must(t, records.MarkRetroStarted(ctx, tx, planIssue, 1, planGivenAt))
+		must(t, records.MarkRunStarted(ctx, tx, planIssue, 1, planIssue, planGivenAt.Add(-time.Hour), true))
 		if readPlan(t, tx, planIssue, 1).TaskAttestations {
 			t.Fatal("marking an old run started changed its mode")
 		}
-		must(t, records.MarkRunStarted(ctx, tx, planIssue, 2, planIssue, planGivenAt))
+		must(t, records.MarkRunStarted(ctx, tx, planIssue, 2, planIssue, planGivenAt, true))
 		run, err := records.RunRetro(ctx, tx, planIssue, 2)
 		must(t, err)
 		if run == nil || !run.TaskAttestations {
@@ -450,11 +451,11 @@ func TestATasksAttestsPersistThroughEachReadAndBothCarries(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issue))
 		putPlan(t, tx, version(1), tasksOf(1, []string{"b"}), steps)
-		must(t, records.MarkRunStarted(ctx, tx, planIssue, gen, planIssue, planGivenAt))
+		must(t, records.MarkRunStarted(ctx, tx, planIssue, gen, planIssue, planGivenAt, true))
 		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+1, true))
 		must(t, records.CarryRunRetro(ctx, tx, planIssue, gen, gen+1, planIssue))
 		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+2, false))
-		must(t, records.MarkRunStarted(ctx, tx, planIssue, gen+2, planIssue, planGivenAt))
+		must(t, records.MarkRunStarted(ctx, tx, planIssue, gen+2, planIssue, planGivenAt, true))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		requireAttests(t, readPlan(t, tx, planIssue, gen), "the plan as written", []string{"b"})

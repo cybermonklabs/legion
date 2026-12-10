@@ -70,7 +70,7 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 		return current, nil
 	}
 	pr = current
-	pushes, err := w.headPushes(ctx, github, pr, head)
+	pushes, err := w.headPushes(ctx, github, pr, head, pull.baseRepository())
 	if err != nil {
 		return pr, err
 	}
@@ -89,21 +89,21 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 	return w.openRecord(ctx, pr)
 }
 
-// openRecord is the record of pr's own row, the row of the branch it is on
-// (record.Store.PullRequestRowOnBranch), which is its task's (record.PullRequest.Task), as it
-// stands now, which must still be pr's and open. It is the row alone: the per-issue read builds
-// facts from it and writes nothing of it.
+// openRecord is pr's record as it stands now, read by its repository and number
+// (record.Store.PullRequestRowByNumber, dispatch://INFRA-5910 decision 20), which must still be
+// pr's issue's and open: the row of pr itself, whichever task's it is and whatever other open pull
+// request shares its branch. The per-issue read builds facts from it and writes nothing of it.
 func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest) (record.PullRequest, error) {
 	var current *record.PullRequest
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		current, err = w.records.PullRequestRowOnBranch(ctx, tx, pr.Issue, pr.Branch)
+		current, err = w.records.PullRequestRowByNumber(ctx, tx, pr.Repo, pr.Number)
 		return err
 	}); err != nil {
-		return pr, fmt.Errorf("read the pull request record of %s: %w", pr.Issue, err)
+		return pr, fmt.Errorf("read the pull request record of %s#%d: %w", pr.Repo, pr.Number, err)
 	}
-	if current == nil || current.State != record.PullRequestOpen || current.Number != pr.Number {
-		return pr, fmt.Errorf("%s records pull request #%d open no longer", pr.Issue, pr.Number)
+	if current == nil || current.State != record.PullRequestOpen || current.Issue != pr.Issue {
+		return pr, fmt.Errorf("%s records pull request %s#%d open no longer", pr.Issue, pr.Repo, pr.Number)
 	}
 	return *current, nil
 }
@@ -317,14 +317,14 @@ type readPush struct {
 // from its recorded head to head. When a recorded push already ends at head
 // (classify.HeadPushKnown) there are none: the record knows the move. When none does, its webhook
 // lost or waiting behind the GitHub consumer's backlog, they are the pushes GitHub's activity of
-// the branch shows took it there (lostPushes); when that activity cannot be followed, which it
-// logs, there are none either, and the pushes are left to their webhooks. A rate-limit answer, or
-// ctx ending, is an error.
-func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, head string) ([]readPush, error) {
+// the branch shows took it there (lostPushes), with answered the repository GitHub answered the
+// pull request in; when that activity cannot be followed, which it logs, there are none either,
+// and the pushes are left to their webhooks. A rate-limit answer, or ctx ending, is an error.
+func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, head, answered string) ([]readPush, error) {
 	if classify.HeadPushKnown(pr, head) {
 		return nil, nil
 	}
-	pushes, unfollowed, err := w.lostPushes(ctx, github, pr, head)
+	pushes, unfollowed, err := w.lostPushes(ctx, github, pr, head, answered)
 	if err != nil || unfollowed == "" {
 		return pushes, err
 	}
@@ -340,7 +340,13 @@ func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Clie
 // push, force push or branch creation, with Before and After its two commits and Pusher its
 // actor's login - an App's <slug>[bot], the form of the push webhook's pusher.name, by which the
 // workflow tells the review App's pushes. Repo and Branch are the record's, the names the webhook's
-// push carries. The workflow judges a move by the chain of its pushes, so one push from the
+// push carries. BaseRepo is answered, the repository GitHub answered the pull request in
+// (githubPullRequest.baseRepository), where that is another repository than the record's
+// (repositories.same): the record keeps a linked pull request under the name its link carries,
+// which for a repository GitHub renamed with no configured rename is the name it had, and the
+// other pull requests on its head branch are recorded under the name GitHub holds now, which the
+// workflow runs the push's base push under (intake.Push.BaseRepo, as decodePush sets it for the
+// webhook's push). The workflow judges a move by the chain of its pushes, so one push from the
 // recorded head to head would judge it wrong. Each push's event id names the project, the pull
 // request and the push's two commits (pushReadEventID), so a later read skips it before any
 // transaction, and the push webhook arriving later is the same push recorded again, which the
@@ -353,7 +359,7 @@ func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Clie
 //
 // The activity's commits are compared with the record's as the store would keep them
 // (storetext.Strings), as followHead compares the head.
-func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, head string) ([]readPush, string, error) {
+func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, head, answered string) ([]readPush, string, error) {
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	activity, err := github.BranchActivity(read, pr.Branch)
 	cancel()
@@ -374,6 +380,10 @@ func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Clie
 	for _, m := range pr.Moves {
 		recorded[[2]string{m.Before, m.SHA}] = true
 	}
+	baseRepo := ""
+	if answered != "" && !w.repositories.same(answered, pr.Repo) {
+		baseRepo = answered
+	}
 	var pushes []readPush
 	for _, entry := range chain {
 		if recorded[[2]string{entry.Before, entry.After}] {
@@ -381,7 +391,7 @@ func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Clie
 		}
 		pushes = append(pushes, readPush{
 			eventID: w.pushReadEventID(pr, entry.Before, entry.After),
-			fact:    intake.Push{Repo: pr.Repo, Branch: pr.Branch, Before: entry.Before, After: entry.After, Pusher: entry.Actor.Login},
+			fact:    intake.Push{Repo: pr.Repo, Branch: pr.Branch, BaseRepo: baseRepo, Before: entry.Before, After: entry.After, Pusher: entry.Actor.Login},
 		})
 	}
 	return pushes, "", nil
@@ -450,24 +460,24 @@ func (w *workflowRuntime) heardSpelling(repo string) string {
 	return repo
 }
 
-// openPullRequestOn is the open pull request of repo on branch, and whether there is one, as
-// githubrest.Client.OpenPullRequestOn reads it: a listed pull request counts only when its head is
-// the issue's branch in the pull request's own base repository.
+// openPullRequestsOn is each open pull request of repo on branch, in GitHub's order, newest first,
+// as githubrest.Client.OpenPullRequestsOn reads them (dispatch://INFRA-5910 decision 20): a listed
+// pull request counts only when its head is the issue's branch in the pull request's own base
+// repository.
 //
 // The repository GitHub serves the recorded one under is what this reads, addresses and filters
 // on (repositories.serving): after a transfer the record keeps the old name, and the head filter
 // names an owner, so a listing made under the recorded name would ask the wrong installation for
 // heads of an owner that holds none and find no pull request at all — which the caller reports as
 // a pull request that has gone missing.
-func (w *workflowRuntime) openPullRequestOn(ctx context.Context, repo, branch string) (githubrest.PullRequest, bool, error) {
+func (w *workflowRuntime) openPullRequestsOn(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error) {
 	recorded, err := ghrepo.Parse("the issue's repository", repo)
 	if err != nil {
-		return githubrest.PullRequest{}, false, err
+		return nil, err
 	}
-	repository := w.repositories.serving(recorded)
-	github, err := implementClient(ctx, w.tokens, w.githubAPI, repository)
+	github, repository, err := w.servedClient(ctx, recorded)
 	if err != nil {
-		return githubrest.PullRequest{}, false, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+		return nil, err
 	}
-	return github.OpenPullRequestOn(ctx, repository.Owner(), branch)
+	return github.OpenPullRequestsOn(ctx, repository.Owner(), branch)
 }

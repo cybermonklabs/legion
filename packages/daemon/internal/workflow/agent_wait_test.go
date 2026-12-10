@@ -564,9 +564,8 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 // free: task w, `implementer:k <second>`, is moved back from its second step to its first, whose
 // agent k does task m's step, so it waits for k; m passes, and w's step starts for k. That start is
 // told word for word what the start of the same move back is told where k was free: the report of
-// the step that sent the work back (under the labels the prompts read: Handoff:, Handoff commit:,
-// Tester's verdict:), the pull request, then the move's own reason, a person's or a review's text,
-// last, and that report once. Each start's entry counts as raised by a move back
+// the step that sent the work back, once, with the head it names, the pull request, and the move's
+// own reason, a person's or a review's text. Each start's entry counts as raised by a move back
 // (record.RunEntry.MovedBack), from the phase the move left (record.RunEntry.From). Three
 // move backs: a tester's fail, which gives a report and no reason; a review's request for changes,
 // which gives both; and the owner's send-back, which gives a reason alone.
@@ -578,9 +577,11 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		back     moveBack
-		told     string
+		name string
+		back moveBack
+		// names is each name the start of the move back holds: the head of the report, the pull
+		// request and the move's reason.
+		names    []string
 		handoffs int
 	}{
 		{
@@ -590,7 +591,7 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 				move: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 					taskMoves(t, pool, engine, key, "w", TriggerTesterFailed, "")
 				}},
-			told:     " Handoff commit: head-w. Where a later version names another head, the head this task names is still head-w. Tester's verdict: fail. Pull request: #42.",
+			names:    []string{"head-w", "sjawhar/legion#42"},
 			handoffs: 1,
 		},
 		{
@@ -600,7 +601,7 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 				move: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 					taskMoves(t, pool, engine, key, "w", TriggerReviewRejected, changesBody)
 				}},
-			told:     " Handoff commit: head-w. Where a later version names another head, the head this task names is still head-w. Pull request: #42. Reason: " + changesBody,
+			names:    []string{"head-w", "sjawhar/legion#42", changesBody},
 			handoffs: 1,
 		},
 		{
@@ -609,7 +610,7 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 				move: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 					ownersMoveBack(t, pool, engine, key, "w", "the owner sends the work back")
 				}},
-			told: " Pull request: #42. Reason: the owner sends the work back.",
+			names: []string{"sjawhar/legion#42", "the owner sends the work back"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -622,8 +623,9 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 				t.Fatalf("the implementer's entry is counted as raised by a move back %t from %q where k was free and %t from %q after the wait for k, want both, from one phase",
 					atRun.Entry.MovedBack, atRun.Entry.From, waitedRun.Entry.MovedBack, waitedRun.Entry.From)
 			}
-			if !strings.Contains(at.Task, tc.told) || strings.Count(at.Task, "Handoff:") != tc.handoffs {
-				t.Fatalf("the start of the move back is told %q,\nwant the report %d times, the pull request, then the move's reason last: %q", at.Task, tc.handoffs, tc.told)
+			if slices.ContainsFunc(tc.names, func(name string) bool { return !strings.Contains(at.Task, name) }) ||
+				strings.Count(at.Task, "Handoff:") != tc.handoffs {
+				t.Fatalf("the start of the move back is told %q,\nwant the report %d times and the names %q", at.Task, tc.handoffs, tc.names)
 			}
 		})
 	}

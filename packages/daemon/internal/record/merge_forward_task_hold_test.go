@@ -22,11 +22,53 @@ func twoTasksAtStep() Issue {
 	}}
 }
 
-// askOfB is task b's pull request #45, open at head-b, holding the implementer's ask of the merge
-// forward of that head, made at step and not landed; merges says whether b is the task that merges.
-func askOfB(merges bool) PullRequest {
-	return PullRequest{Task: "b", merges: merges, State: PullRequestOpen, Number: 45, HeadSHA: "head-b",
-		MergeForward: &MergeForward{Head: "head-b", Base: "main", Phase: phase.Step, Role: claim.RoleImplementer, Why: ConflictCheckNotGreen}}
+// askedTaskPullRequests reads a's #42 and b's #45 through their stored task identities and assigned
+// branches. Each holds the implementer's ask at step; the plan's needs make b merge iff bMerges.
+func askedTaskPullRequests(t *testing.T, tx pgx.Tx, bMerges bool) (PullRequest, PullRequest) {
+	t.Helper()
+	ctx, records := t.Context(), NewStore()
+	issue := issueFixture("LEGION-208")
+	issue.Generation = 1
+	must(t, records.PutIssue(ctx, tx, issue))
+	version := 1
+	if stored := readPlan(t, tx, issue.Key, issue.Generation); stored != nil {
+		version = stored.Version.Version + 1
+	}
+	v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: version, ArtifactID: planAuthor,
+		Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+	tasks := []PlanTask{
+		{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: version, State: TaskWaiting},
+		{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: version, State: TaskWaiting},
+	}
+	merging := 0
+	if bMerges {
+		merging = 1
+	}
+	tasks[merging].Needs = []string{tasks[1-merging].Task}
+	putPlan(t, tx, v, tasks, nil)
+	var pulls [2]PullRequest
+	for i, task := range tasks {
+		id := taskOf(t, tx, issue.Key, issue.Generation, task.Task).ID
+		branch, err := records.AssignTaskBranch(ctx, tx, id)
+		must(t, err)
+		pr := PullRequest{Issue: issue.Key, Repo: issue.Repo, Branch: branch, Base: issue.DefaultBranch,
+			State: PullRequestOpen, Number: 42 + 3*i, HeadSHA: "head-" + task.Task,
+			MergeForward: &MergeForward{Head: "head-" + task.Task, Base: "main", Phase: phase.Step,
+				Role: claim.RoleImplementer, Why: ConflictCheckNotGreen}}
+		must(t, records.PutPullRequest(ctx, tx, pr))
+		read, err := records.PullRequestOfTask(ctx, tx, id)
+		must(t, err)
+		if read == nil || read.Task != task.Task || read.Branch != branch {
+			t.Fatalf("task %s's pull request = %+v, want its row on %s", task.Task, read, branch)
+		}
+		pulls[i] = *read
+	}
+	merge, err := records.MergePullRequestRow(ctx, tx, issue.Key)
+	must(t, err)
+	if merge == nil || merge.Number != pulls[merging].Number {
+		t.Fatalf("the plan's merge pull request = %+v, want task %s's #%d", merge, tasks[merging].Task, pulls[merging].Number)
+	}
+	return pulls[0], pulls[1]
 }
 
 func TestAMergeForwardHoldOfOneTaskAtStepReachesThatTasksRoleAlone(t *testing.T) {
@@ -37,10 +79,8 @@ func TestAMergeForwardHoldOfOneTaskAtStepReachesThatTasksRoleAlone(t *testing.T)
 		storedReaderRun(t, tx, issue.Key, StepPlace{Task: "a", Kind: PlaceStep, Place: 2}, "checker", "legion-legion-legion-208-check-a", 1),
 		storedReaderRun(t, tx, issue.Key, StepPlace{Task: "b", Kind: PlaceStep, Place: 2}, "critic", "legion-legion-legion-208-crit-b", 2),
 	}
-	b := askOfB(false)
-	a := askOfB(false)
-	a.Task, a.Number, a.HeadSHA, a.MergeForward.Head = "a", 42, "head-a", "head-a"
-	aggregate := askOfB(false)
+	a, b := askedTaskPullRequests(t, tx, false)
+	aggregate := b
 	aggregate.Task = ""
 	for _, tc := range []struct {
 		name  string
@@ -106,9 +146,8 @@ func TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, merges := range []bool{false, true} {
-		a := PullRequest{Task: "a", Branch: "legion/LEGION-208.a", State: PullRequestOpen, Number: 42, HeadSHA: "head-a"}
-		b := askOfB(merges)
-		b.Branch = "legion/LEGION-208.b"
+		a, b := askedTaskPullRequests(t, tx, merges)
+		a.MergeForward = nil
 		first := storedReaderRun(t, tx, "LEGION-208", StepPlace{Task: "a", Kind: PlaceStep, Place: 2}, "checker", checkA, 1)
 		second := storedReaderRun(t, tx, "LEGION-208", StepPlace{Task: "b", Kind: PlaceStep, Place: 2}, "critic", critB, 2)
 		first.Branch, second.Branch = a.Branch, b.Branch
@@ -122,9 +161,10 @@ func TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask(t *testing.T) {
 				merges, claims[0].MergeForwardHeld, claims[1].MergeForwardHeld)
 		}
 
-		landed := askOfB(merges)
+		landed := b
+		landedAsk := *b.MergeForward
+		landed.MergeForward = &landedAsk
 		landed.HeadSHA, landed.MergeForward.Landed = "head-b2", "head-b2"
-		landed.Branch = b.Branch
 		claims = []pods.IdleClaim{{Token: checkA, Role: "checker"}, {Token: critB, Role: "critic"}}
 		if err := FillIdleClaimsAt(context.Background(), taskRowsStore{phaseRowsStore: records.phaseRowsStore, prs: []PullRequest{a, landed}}, nil, twoTasksAtStep(), phase.Step, claims); err != nil {
 			t.Fatalf("FillIdleClaims after the landing (b merges %t): %v", merges, err)

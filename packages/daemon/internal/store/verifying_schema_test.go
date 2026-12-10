@@ -23,9 +23,11 @@ import (
 // including merged new work, task copies, pull requests by task, branch refusals, merged bases,
 // outbox kinds, phase step keys, claim session agents, step suspension, claim-keyed pod resumes,
 // release claims, held tasks, step waits, waited starts, delivery branches, tree runs, stacked
-// snapshots, join waits, cap prompts, task pull request kinds, claim-start tasks, added plan tasks,
-// claim role entries, starting times, released holds, launch failures, release indexes, sign-off
-// wakes, production checks, step runs, task attestations and declared waits. The upgrade applies
+// snapshots, join waits, cap prompts, task pull request kinds, claim-start tasks, pull requests by
+// repository and number, added plan tasks, claims reads, starting times, claim role entries,
+// released holds, launch failures, release indexes, next-change repositories, sign-off wakes, task
+// attestations, production checks, status write ids, step runs, step commits, declared waits,
+// children-wait owners, production close notices and legacy reviewer runs. The upgrade applies
 // the missing migrations in version order, as a fresh database does.
 // The task copies' 20261202072600 is the last migration that writes outbox_kind_check: of the
 // migrations above it, the outbox kinds' 20261203030347 replaces it and every other writes none.

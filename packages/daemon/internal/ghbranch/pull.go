@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -18,8 +19,9 @@ import (
 // GitHub refuses an open with 422 for two reasons, which the message of the answer's error tells
 // apart (errors[].message, as the captures pull-create-exists-422 and pull-create-nocommits-422
 // hold it). A head that has an open pull request already, "A pull request already exists for
-// <owner>:<head>.", answers the number of the open one (githubrest.Client.OpenPullRequestOn), so
-// an open made again opens none. A head that holds no commit base lacks, "No commits between <base>
+// <owner>:<head>.", answers the number of the open one onto base (githubrest.Client.OpenPullRequestsOn,
+// which lists every open pull request of the branch, each onto a base of its own), so an open made
+// again opens none. A head that holds no commit base lacks, "No commits between <base>
 // and <head>", is an error that says so; every other answer is an error too, each naming the
 // repository and both branches and wrapping GitHub's *githubrest.Answer.
 //
@@ -51,14 +53,15 @@ func OpenPullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.
 	}
 	switch refusal := pullRefusal(answer.Body); {
 	case strings.HasPrefix(refusal, "A pull request already exists for "):
-		open, ok, err := github.OpenPullRequestOn(ctx, repo.Owner(), head)
+		open, err := github.OpenPullRequestsOn(ctx, repo.Owner(), head)
 		if err != nil {
 			return 0, failed(err)
 		}
-		if !ok {
-			return 0, failed(fmt.Errorf("GitHub answered that a pull request of %s exists and lists none open: %w", head, answer))
+		at := slices.IndexFunc(open, func(pull githubrest.PullRequest) bool { return pull.Base.Ref == base })
+		if at < 0 {
+			return 0, failed(fmt.Errorf("GitHub answered that a pull request of %s exists and lists none open onto %s: %w", head, base, answer))
 		}
-		return open.Number, nil
+		return open[at].Number, nil
 	case strings.HasPrefix(refusal, "No commits between "):
 		return 0, failed(fmt.Errorf("GitHub holds no commit of %s that %s lacks: %w", head, base, answer))
 	default:

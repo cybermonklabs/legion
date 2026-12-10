@@ -38,6 +38,10 @@
 -- change of the merge holds document made before it, and each reads the document again only at its
 -- next sign-off or merge. The outbox holds the rows of every project that shares the database, so
 -- every daemon of one database moves back, and forward, together.
+-- First follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
+-- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, then the newer main
+-- releases' ways back as docs/rollbacks/20261129041016_drop_merge_holds.md orders them.
+-- Run each only where recorded and absent from the destination release.
 --
 -- begin;
 -- alter table outbox drop constraint if exists outbox_kind_check;

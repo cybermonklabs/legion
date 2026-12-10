@@ -224,7 +224,7 @@ func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
 		if !found {
 			return errors.New("the tester has no open run to move")
 		}
-		if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+		if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 			return err
 		}
 		at := run.StartedAt.Add(time.Microsecond)

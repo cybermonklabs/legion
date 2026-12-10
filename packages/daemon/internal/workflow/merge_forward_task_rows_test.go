@@ -147,7 +147,7 @@ func TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames(t *testing.T) {
 			var pr *record.PullRequest
 			var left string
 			seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-				_, pr, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, plan.Deployment{}, "LEGION-209", row.number, claim.RoleImplementer, record.MergeForwardAsk, row.head)
+				_, pr, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, plan.Deployment{}, "LEGION-209", record.MergeForwardMessage{PullRequest: row.number, Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: row.head})
 				return err
 			})
 			if pr == nil || pr.Number != row.want {
@@ -179,7 +179,7 @@ func TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: taskRowsHead, Base: "main",
-		Phase: phase.Merging, PullRequest: 42, Why: record.ConflictCheckNotGreen}
+		Phase: phase.Merging, Repo: "acme/widgets", PullRequest: 42, Why: record.ConflictCheckNotGreen}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return recordAskEnd(t.Context(), engine.store, tx, "LEGION-209", ask, true, 3)
 	})
@@ -191,7 +191,7 @@ func TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow(t *testing.T) {
 	}
 
 	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := engine.conflictConfirmDone(ctx, tx, intake.ConflictConfirmDone{Issue: "LEGION-209", Number: 42, Head: taskRowsHead, FirstReadAt: taskRowsFirstRead})
+		_, err := engine.conflictConfirmDone(ctx, tx, intake.ConflictConfirmDone{Issue: "LEGION-209", Repo: "acme/widgets", Number: 42, Head: taskRowsHead, FirstReadAt: taskRowsFirstRead})
 		return err
 	})
 	if got := taskPullRequestOf(t, pool, "b").ConflictRead; got != nil {

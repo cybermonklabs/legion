@@ -135,8 +135,9 @@ func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing
 			seedStandingEntry(t, pool, "LEGION-208", tc.role, record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
 			return pool
 		}
-		// Every push of an issue in the workflow asks the read (mergeStateOwed), at either place.
-		reads := []string{"LEGION-208"}
+		// Every push of an issue in the workflow asks the read of its pull request (mergeStateOwed),
+		// named by its repository and number, at either place.
+		reads := []string{"sjawhar/legion#42"}
 
 		t.Run(tc.name+", a confirmed conflict", func(t *testing.T) {
 			pool := seed(t)

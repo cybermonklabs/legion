@@ -57,7 +57,7 @@ func seedTwoTasks(t *testing.T, h *harness, key string) {
 			return err
 		}
 		for _, run := range open {
-			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 				return err
 			}
 		}
@@ -130,7 +130,7 @@ func seedReviewedTasks(t *testing.T, h *harness, key string, mReviews bool) {
 			return err
 		}
 		for _, run := range open {
-			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 				return err
 			}
 		}
@@ -336,7 +336,7 @@ func ranStep(t *testing.T, h *harness, key, task string, place int, token claim.
 		if err != nil || open {
 			return err
 		}
-		_, _, err = records.EndRun(ctx, tx, run.Ref)
+		_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 		return err
 	}); err != nil {
 		t.Fatalf("record the run of %s's task %s at step %d under %s: %v", key, task, place, token, err)
@@ -379,7 +379,7 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 		if err != nil || !found {
 			return fmt.Errorf("read the run of a's tester's step: %v (found %t)", err, found)
 		}
-		_, _, err = records.EndRun(ctx, tx, tested.Ref)
+		_, _, err = records.EndRun(ctx, tx, tested.Ref, "")
 		return err
 	}); err != nil {
 		t.Fatalf("move task a of %s back to its implementer's step: %v", several, err)
@@ -587,7 +587,7 @@ func TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands(t *testing.T) {
 	seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 2})
 	seedIssueAt(t, h, key, phase.Testing)
 	// The start of a's tester's step opened its run under the tester's claim, which the move into
-	// awaiting_children below ends: the run the tester's completion is of (record.Store.RunPhase).
+	// awaiting_children below ends: the run the tester's completion is of (record.Run.Phase).
 	// The task stood at that step before the seed, so the seed opened no run of its own there.
 	ranStep(t, h, key, "a", 2, freshSessionToken(t, key, claim.RoleTester), true)
 	// The move into awaiting_children writes a plan of one task's wait on the issue alone, holding

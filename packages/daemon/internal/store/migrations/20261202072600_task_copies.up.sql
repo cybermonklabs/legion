@@ -63,6 +63,9 @@
 -- several tasks, so a task that starts after the roll forward can take the name of a task a later
 -- version removed before the rollback. While every plan holds one task, no task takes a branch of
 -- its own and the issue's branch is every task's, so the way back costs nothing then.
+-- First follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
+-- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, then the newer main
+-- releases' ways back. Run each only where recorded and absent from the destination release.
 --
 -- begin;
 -- delete from outbox where kind = 'task_branch';

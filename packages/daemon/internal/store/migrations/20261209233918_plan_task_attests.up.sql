@@ -22,8 +22,12 @@
 -- stands.
 --
 -- The way back is the transaction that ends this header (migrations.WayBack), run with every daemon
--- on the database stopped, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1, before the way back
--- of 20261117034837_issue_plans and of every migration below this one. It drops the column and
+-- on the database stopped, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1, in a rollback to a
+-- release that does not hold this migration, where the store recorded it. The ways back of each
+-- release after this one that the target release does not hold run first, newest release first, as
+-- each one's own rollback section orders them, then that of 20261210084029_plan_task_reruns; this
+-- one runs next, before every remaining way back the target release needs, whatever its migration
+-- stamp, 20261117034837_issue_plans's among them. It drops the column and
 -- deletes this migration's version row, so the roll forward adds the column again. A task whose
 -- block named attests then reads none after the roll forward and attests every input its needs
 -- resolve to, and a later version that names the same attests changes that task, as a change of

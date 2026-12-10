@@ -29,10 +29,13 @@ type AdoptionBackgroundStall struct {
 	DeliveryID string
 	Phase      phase.Phase
 	Age        time.Duration
+	// Turn distinguishes a live turn or send from reported background work. Since is then the
+	// delivery's first turn hold in this daemon, not a stored activity report's time.
+	Turn bool
 }
 
 // adoptionBackgroundHold deduplicates logs, notices and grace timers while the same holder and
-// cause stand. It carries no clock: a restored machine reads the same age from the store.
+// cause stand. A restored machine reads the same background age from the store.
 // retryAt is the grace deadline TimerAdoptionRetry was last armed for (armAdoptionRetry).
 type adoptionBackgroundHold struct {
 	delivery         string
@@ -41,6 +44,15 @@ type adoptionBackgroundHold struct {
 	awaitingReport   bool
 	warnedSince      time.Time
 	retryAt          time.Time
+}
+
+// adoptionTurnHold counts from a delivery's first turn hold, across turns and holders. No stored
+// fact dates that first hold, so a daemon restart starts its clock again. An in-process rebuild
+// keeps it. A new delivery starts a new wait, and a notice never releases the hold.
+type adoptionTurnHold struct {
+	delivery string
+	since    time.Time
+	warned   bool
 }
 
 const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task"
@@ -79,12 +91,15 @@ func (v ClaimView) MayWorkIn(branch string) bool {
 // turn there (SendCopy), while the agent, which the send found in no turn, is in none where it
 // worked before. A send of any other prompt asks for a turn where the agent works, and a turn is
 // where the agent works (MayWorkIn). A turn that starts while a phase task's send is still in
-// flight may be that task's or one of the agent's own, so it is taken as in either.
+// flight may be that task's or one of the agent's own, so it is taken as in either. An architect's
+// live turn holds no adoption: it can supervise the phase while its worker runs. Its send in flight
+// still holds one, as every role's does.
 func (v ClaimView) TurnIn(branch string) bool {
+	working := v.State == StateWorking && v.Role != claim.RoleArchitect
 	if v.SendInFlight && v.SendCopy != "" {
-		return v.SendCopy == branch || v.State == StateWorking && v.MayWorkIn(branch)
+		return v.SendCopy == branch || working && v.MayWorkIn(branch)
 	}
-	return (v.State == StateWorking || v.SendInFlight) && v.MayWorkIn(branch)
+	return (working || v.SendInFlight) && v.MayWorkIn(branch)
 }
 
 // AdoptionTurn reads this machine's published turn/send hold without copying its claim or
@@ -112,8 +127,8 @@ func (m *Machine) AdoptionClaim(adoption AdoptionCopy) (Claim, bool) {
 // check and the send.
 func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery Delivery, asked bool) (bool, error) {
 	adoption := AdoptionCopy{Issue: m.claim.Issue, Branch: delivery.BranchOf(m.claim.Issue), Claim: m.claim.Token}
-	if m.adoptionHeldByTurn(delivery.ID, adoption) {
-		return true, nil
+	if held, err := m.adoptionHeldByTurn(ctx, delivery, adoption); held || err != nil {
+		return held, err
 	}
 	hold, err := m.issueBackgroundWork(ctx, adoption)
 	if err != nil {
@@ -133,18 +148,40 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 			return true, m.recordAgentTurn(ctx, line)
 		}
 	}
-	return m.adoptionHeldByTurn(delivery.ID, adoption), nil
+	return m.adoptionHeldByTurn(ctx, delivery, adoption)
 }
 
 // adoptionHeldByTurn names the other claim whose turn or send in the adopted working copy
-// prevents adoption, if any.
-func (m *Machine) adoptionHeldByTurn(deliveryID string, adoption AdoptionCopy) bool {
+// prevents adoption, if any. A hold that outlasts worker_background_hours, counted from the
+// delivery's first turn hold (adoptionTurnHold), is reported once (reportAdoptionStall), and the
+// task still waits.
+func (m *Machine) adoptionHeldByTurn(ctx context.Context, delivery Delivery, adoption AdoptionCopy) (bool, error) {
 	other, inTurn := m.issueInTurn(adoption)
-	if inTurn {
-		m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
-			"delivery", deliveryID, "issue", adoption.Issue, "branch", adoption.Branch, "inTurn", other)
+	if !inTurn {
+		return false, nil
 	}
-	return inTurn
+	m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
+		"delivery", delivery.ID, "issue", adoption.Issue, "branch", adoption.Branch, "inTurn", other)
+	now := m.deps.Clock.Now()
+	hold := &m.adoptionTurnHold
+	if hold.delivery != delivery.ID || hold.since.IsZero() {
+		*hold = adoptionTurnHold{delivery: delivery.ID, since: now}
+	}
+	limit, age := m.deps.AdoptionBackgroundLimit, now.Sub(hold.since)
+	if hold.warned || limit <= 0 || age < limit {
+		return true, nil
+	}
+	outcome, err := m.reportAdoptionStall(ctx, AdoptionBackgroundStall{
+		AdoptionBackgroundHold: AdoptionBackgroundHold{Holder: other, Since: hold.since},
+		DeliveryID:             delivery.ID, Phase: delivery.Phase, Age: age, Turn: true,
+	})
+	if err != nil {
+		return true, err
+	}
+	hold.warned = true
+	m.log.Warn("supervise: a claim's turn or send still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy",
+		"delivery", delivery.ID, "issue", adoption.Issue, "branch", adoption.Branch, "inTurn", other, "age", age, "notice", outcome)
+	return true, nil
 }
 
 // issueBackgroundWork bounds the whole report scan. A read error prevents adoption.
@@ -179,24 +216,34 @@ func (m *Machine) noteAdoptionBackgroundHold(ctx context.Context, p Delivery, ac
 	if activity.AwaitingReport || hold.warnedSince.Equal(activity.Since) || activity.Since.IsZero() || limit <= 0 || age < limit {
 		return nil
 	}
-	outcome := "not written"
-	if tell := m.deps.AdoptionBackgroundStalled; tell != nil {
-		writing, cancel := m.bounded(ctx)
-		defer cancel()
-		written, err := tell(writing, m.claim, AdoptionBackgroundStall{
-			AdoptionBackgroundHold: activity, DeliveryID: p.ID, Phase: p.Phase, Age: age,
-		})
-		if err != nil {
-			return fmt.Errorf("report the adoption hold for %s: %w", p.ID, err)
-		}
-		if written {
-			outcome = "queued for architect"
-		}
+	outcome, err := m.reportAdoptionStall(ctx, AdoptionBackgroundStall{
+		AdoptionBackgroundHold: activity, DeliveryID: p.ID, Phase: p.Phase, Age: age,
+	})
+	if err != nil {
+		return err
 	}
 	hold.warnedSince = activity.Since
 	m.log.Warn("supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy",
 		"delivery", p.ID, "issue", m.claim.Issue, "background", activity.Holder, "reason", reason, "age", age, "notice", outcome)
 	return nil
+}
+
+// reportAdoptionStall uses the same bounded notice path for turn and background holds. Its caller
+// marks a successful decision, including an already queued notice, but keeps a failed write retryable.
+func (m *Machine) reportAdoptionStall(ctx context.Context, stall AdoptionBackgroundStall) (string, error) {
+	outcome := "not written"
+	if tell := m.deps.AdoptionBackgroundStalled; tell != nil {
+		writing, cancel := m.bounded(ctx)
+		defer cancel()
+		written, err := tell(writing, m.claim, stall)
+		if err != nil {
+			return "", fmt.Errorf("report the adoption hold for %s: %w", stall.DeliveryID, err)
+		}
+		if written {
+			outcome = "queued for architect"
+		}
+	}
+	return outcome, nil
 }
 
 // armAdoptionRetry arms TimerAdoptionRetry, on the held task's delivery, at the grace deadline of

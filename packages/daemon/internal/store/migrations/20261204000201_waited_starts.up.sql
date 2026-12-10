@@ -52,6 +52,9 @@
 -- again, with no wait and nothing kept on any task. What the two ways back cost: a step that waits
 -- for its agent at the rollback reads under the release before as a running step whose start is
 -- due, and it starts with no phase its move left, no report and no move back.
+-- First follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
+-- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, then the newer main
+-- releases' ways back. Run each only where recorded and absent from the destination release.
 --
 -- begin;
 -- alter table if exists plan_tasks drop column if exists step_wait_from, drop column if exists start_report,

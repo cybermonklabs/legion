@@ -50,7 +50,7 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
-		if err := records.MarkRunStarted(ctx, tx, key, 1, key, time.Now()); err != nil {
+		if err := records.MarkRunStarted(ctx, tx, key, 1, key, time.Now(), true); err != nil {
 			return err
 		}
 		for _, id := range []string{"a", "b"} {

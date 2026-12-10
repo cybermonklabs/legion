@@ -18,7 +18,7 @@ import (
 // plan of an older generation and no phases row, so it has no entry in either answer; LEGION-211
 // holds a plan at its generation whose one task was deleted, which both reads answer as a plan of
 // no task; LEGION-212 holds a plan at its generation whose run's row of run_retros marks the line
-// of the retro beside the merge (MarkRunStarted writes the column's default), which both reads
+// of the retro beside the merge (MarkRunStarted with besideMerge true), which both reads
 // answer as StoredPlan.RetroBesideMerge, while the other runs have no such row and walk the line
 // whose retro comes before the merge. No issues reads nothing, in no statement.
 //
@@ -62,7 +62,7 @@ func TestPhasesOfAndPlansOfAnswerEachIssueAsItsOwnReadInOneStatement(t *testing.
 		must(t, records.DeleteTasks(ctx, tx, issues[3].Key, issues[3].Generation, []string{"a"}))
 		beside, tasks, steps := ownersPlan(issues[4].Key, issues[4].Generation, 1, planOwner, planGivenAt)
 		putPlan(t, tx, beside, tasks, steps)
-		must(t, records.MarkRunStarted(ctx, tx, issues[4].Key, issues[4].Generation, issues[4].Tree, planGivenAt))
+		must(t, records.MarkRunStarted(ctx, tx, issues[4].Key, issues[4].Generation, issues[4].Tree, planGivenAt, true))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		keys := []string{issues[0].Key, issues[1].Key, issues[2].Key, issues[3].Key, issues[4].Key}

@@ -397,7 +397,7 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 				claim claim.Token
 			}{{"b", 1, token}, {"a", 2, token + "-2"}} {
 				run := startEntryRun(t, tx, seeded, stepOf(started.task, 1), started.claim, started.entry, planGivenAt.Add(time.Duration(started.entry)*time.Minute))
-				_, _, err := records.EndRun(ctx, tx, run.Ref)
+				_, _, err := records.EndRun(ctx, tx, run.Ref, "")
 				must(t, err)
 			}
 		}
@@ -518,7 +518,7 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				listed("legacy completion with unknown zero time", &run, "own-head")
 				own.CompletedAt = at.Add(time.Minute)
 				must(t, records.PutPhase(ctx, tx, own))
-				_, _, err = records.EndRun(ctx, tx, run.Ref)
+				_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 				must(t, err)
 				listed("ended run while the task still waits in implementing", &run, "own-head")
 				must(t, records.HoldTask(ctx, tx, task.ID, HoldEscalated))
@@ -543,7 +543,7 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				listed("authoritative task stop", nil, "")
 				must(t, records.MoveTask(ctx, tx, task.ID, task.Place, TaskDone))
 				listed("authoritative task completion", nil, "")
-				_, _, err = records.EndRun(ctx, tx, run.Ref)
+				_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 				must(t, err)
 				otherPR.State = PullRequestClosed
 				must(t, records.PutPullRequest(ctx, tx, otherPR))

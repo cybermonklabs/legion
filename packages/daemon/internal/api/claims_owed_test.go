@@ -1189,7 +1189,7 @@ func TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone(t *testing.T) {
 					return err
 				}
 				if run, found := record.RunOfRole(runs, key, claim.RoleTester); found {
-					if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 						return err
 					}
 				}

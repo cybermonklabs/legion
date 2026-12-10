@@ -348,7 +348,7 @@ func TestAPauseStopOfANonWorkerClaimOfTheRoleArmsNoBackstop(t *testing.T) {
 		if !works {
 			return errors.New("the implementer works no open run")
 		}
-		if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+		if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 			return err
 		}
 		at, place := time.Now().UTC(), run.Ref.Place()

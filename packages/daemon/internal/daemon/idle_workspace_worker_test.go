@@ -131,7 +131,7 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 			{Token: rig.token, Role: claim.RoleImplementer},
 			{Token: worker, Role: claim.RoleImplementer},
 		}}, time.Now().UTC())
-	})
+	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("mark the two-claim release = %t, %v", marked, err)
 	}

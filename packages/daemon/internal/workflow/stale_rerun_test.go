@@ -71,7 +71,11 @@ func approveTaskReview(t *testing.T, f *attestationFixture, task, approved strin
 		if err != nil {
 			return err
 		}
-		moved, err := f.engine.settleRound(ctx, tx, s, row, pr, round{}, "the reviewer")
+		pulls, err := f.engine.roundPullsOn(ctx, tx, s, pr)
+		if err != nil {
+			return err
+		}
+		moved, err := f.engine.settleRound(ctx, tx, s, row, pulls, round{}, "the reviewer")
 		if err != nil {
 			return err
 		}
@@ -487,7 +491,7 @@ func TestAForwardMergeThatLandsWhileARerunHoldsAFailureReturnsTheTaskWithIt(t *t
 // asked of a's implementer in phase at: the pull request moves to landed, and the merge forward is
 // recorded as landed there (mergeForwardLanded) in a fact of its own, which the settle follows as it
 // follows a synchronize. The pull request is read as the synchronize reads it
-// (pullRequestSynchronized's pullRequestByBranch), with what it remembers of its settled heads,
+// (pullRequestSynchronized's pullRequest), with what it remembers of its settled heads,
 // since the landing writes it back.
 func landMergeForward(t *testing.T, f *attestationFixture, from, landed string, at phase.Phase) {
 	t.Helper()
@@ -496,7 +500,7 @@ func landMergeForward(t *testing.T, f *attestationFixture, from, landed string, 
 	pr.MergeForward = &record.MergeForward{Head: from, Base: "main", Phase: at, Why: record.ConflictRequiresCurrent, AskedAt: stepClock}
 	seedPR(t, f.pool, pr)
 	onTask(t, f.pool, f.engine, f.issue.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		moved, err := f.engine.pullRequestByBranch(ctx, tx, pr.Repo, pr.Branch)
+		moved, err := f.engine.pullRequest(ctx, tx, pr.Repo, pr.Number)
 		if err != nil {
 			return err
 		}

@@ -266,14 +266,24 @@ func BuiltinRoles() map[string]RoleDef {
 	return roles
 }
 
-// builtinRoles is BuiltinRoles, listed in the order of today's line. No check reads the order: a
-// task names its steps in any order (Supported).
+// BuiltinRoleNames is the names of BuiltinRoles in byte order, the order builtinRoles lists them
+// in. The answer is the caller's own.
+func BuiltinRoleNames() []string {
+	names := make([]string, 0, len(builtinRoles))
+	for _, role := range builtinRoles {
+		names = append(names, role.Name)
+	}
+	return names
+}
+
+// builtinRoles is BuiltinRoles, listed by name in byte order (BuiltinRoleNames). No other reader
+// reads the order: a task names its steps in any order (Supported).
 var builtinRoles = []RoleDef{
-	{Name: "planner", Type: TypePlanning, Phase: phase.Planning},
-	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing},
-	{Name: "tester", Type: TypeTesting, Phase: phase.Testing},
-	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing},
 	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting},
+	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing},
+	{Name: "planner", Type: TypePlanning, Phase: phase.Planning},
+	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing},
+	{Name: "tester", Type: TypeTesting, Phase: phase.Testing},
 }
 
 // RunsAs is the phase a step of role runs as: each of Legion's five roles of a step the phase

@@ -211,7 +211,7 @@ func SeedEntry(ctx context.Context, tx pgx.Tx, records record.Store, key string,
 		if run.Role != role || run.Ref.Generation() != issue.Generation {
 			continue
 		}
-		if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+		if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 			return record.Run{}, fmt.Errorf("%s: %w", describe, err)
 		}
 		place := run.Ref.Place().TaskPlace()
@@ -256,7 +256,7 @@ func SeedEntry(ctx context.Context, tx pgx.Tx, records record.Store, key string,
 	if err != nil {
 		return record.Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
-	ended, _, err := records.EndRun(ctx, tx, started.Ref)
+	ended, _, err := records.EndRun(ctx, tx, started.Ref, "")
 	if err != nil {
 		return record.Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -535,7 +535,7 @@ func endOpenRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue rec
 			kept = true
 			continue
 		}
-		if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+		if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 			return false, err
 		}
 	}
@@ -556,7 +556,7 @@ func endIfOpen(ctx context.Context, tx pgx.Tx, records record.Store, run record.
 	if run.Mark != record.RunOpen {
 		return nil
 	}
-	_, _, err := records.EndRun(ctx, tx, run.Ref)
+	_, _, err := records.EndRun(ctx, tx, run.Ref, "")
 	return err
 }
 
@@ -573,7 +573,7 @@ func endedRunAt(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 	if err != nil {
 		return err
 	}
-	_, _, err = records.EndRun(ctx, tx, run.Ref)
+	_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 	return err
 }
 

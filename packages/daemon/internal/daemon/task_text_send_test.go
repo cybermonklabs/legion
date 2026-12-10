@@ -80,7 +80,7 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 			return err
 		}
 		for _, run := range open {
-			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 				return err
 			}
 		}

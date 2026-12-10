@@ -199,8 +199,9 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 // start gives it legion/LEGION-208 (AssignTaskBranch), and #41 is a's from then on, read by task,
 // by number and among the issue's; b's merge still has none, since b holds no branch. #42,
 // recorded on legion/LEGION-208.b while b waits with no branch, is no task's, and b's once b's
-// start gives it that branch, and it is then the merge's. A pull request opened again on
-// legion/LEGION-208 takes #41's row, one row for each branch.
+// start gives it that branch, and it is then the merge's. A second pull request, #44, opened on
+// legion/LEGION-208 stands beside #41 and replaces none (dispatch://INFRA-5910 D1), and #41 stays
+// a's own.
 //
 // The fault it catches is a task the row stored when it was written (its control: the reads on
 // the task the write named, so #41 reads "" after a takes its branch).
@@ -292,8 +293,8 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutPullRequest(ctx, tx, again))
 	})
-	read("a pull request opened again on a's branch", "a", &again)
-	every("a pull request opened again on a's branch", []string{"a#LEGION-208", "b#LEGION-208.b"})
+	read("a second pull request opened on a's branch", "a", &first)
+	every("a second pull request opened on a's branch", []string{"a#LEGION-208", "a#LEGION-208", "b#LEGION-208.b"})
 }
 
 // The idle view of an issue in merging reads the pull request of the task that merges
@@ -373,15 +374,15 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 // A conflict notice is written on the one pull request its caller read, the one its repository and
 // number name (PutConflictNotice), not on every row of the issue at the notice's head. LEGION-208's
 // plan holds task a, on legion/LEGION-208, task c, on legion/LEGION-208.c, and task b, which needs
-// both, on legion/LEGION-208.b (AssignTaskBranch). Their pull requests are a's #7 and b's #8 in
-// acme/widgets and c's #8 in acme/gadgets, all at head-shared: b's and c's are pull requests of two
-// repositories with one number at one head, b's the first of them in task order and c's the
-// second. The notice of head-shared written on b's #8 is b's alone: b's row holds it, and neither
-// a's row nor c's holds a notice. A delivered notice of another owner, written next on c's #8, is
-// c's alone: c's row holds it, b's row still holds the notice written on it, and a's row holds
-// none. A notice on #8 of head-other, a head #8 does not stand at, is refused. Controls: the update
-// on the issue and the head alone, which writes the notice on a's row with b's; and the update on
-// the issue, the number and the head, which writes each notice on both b's row and c's.
+// both, on legion/LEGION-208.b (AssignTaskBranch). The rows are a's #7 and b's #8 in
+// acme/widgets and a linked #8 in acme/gadgets on c's branch name, all at head-shared.
+// The foreign row is no task's own pull request. The notice of head-shared written on b's #8
+// is b's alone: b's row holds it, and neither a's row nor the linked row holds a notice.
+// A delivered notice of another owner, written next on the linked #8, is that row's alone:
+// b's row still holds the notice written on it, and a's row holds none. A notice on #8 of
+// head-other, a head #8 does not stand at, is refused. Controls: the update on the issue and
+// the head alone, which writes the notice on a's row with b's; and the update on the issue,
+// the number and the head, which writes each notice on both b's row and the linked row.
 func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -414,14 +415,15 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 		must(t, records.PutPullRequest(ctx, tx, a))
 		must(t, records.PutPullRequest(ctx, tx, b))
 		must(t, records.PutPullRequest(ctx, tx, c))
+		must(t, records.ReplacePullRequestLinks(ctx, tx, planIssue, []PullRequestLink{{Repo: c.Repo, Number: c.Number}}))
 	})
-	// noticeOf is the conflict notice of want's row, read by its task.
+	// noticeOf reads want's exact row by repository and number, not task ownership.
 	noticeOf := func(tx pgx.Tx, want PullRequest) *ConflictNoticeState {
 		t.Helper()
-		got, err := records.PullRequestOfTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, want.Task).ID)
+		got, err := records.PullRequestRowByNumber(ctx, tx, want.Repo, want.Number)
 		must(t, err)
 		if got == nil || got.Repo != want.Repo || got.Number != want.Number {
-			t.Fatalf("the pull request of task %s = %+v, want #%d in %s", want.Task, got, want.Number, want.Repo)
+			t.Fatalf("the pull request %s#%d = %+v, want its own row", want.Repo, want.Number, got)
 		}
 		return got.ConflictNotice
 	}
@@ -535,16 +537,20 @@ func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.
 	}
 }
 
-// A write of one task's pull request reads the row it replaces by its branch, and the merge history
-// reads the issue once, by the row on the issue's own branch. LEGION-208's plan holds task a, on
-// legion/LEGION-208, whose pull request #7 is open, and task b, on legion/LEGION-208.b
-// (AssignTaskBranch), whose pull request #8 merged. A later pull request #10 opened on b's branch
-// replaces b's row and first saves #8's merge as the issue's snapshot (PutPullRequest); a's row
-// stays as it was. The issue's merge history is one row, ANSWERED by that snapshot, and its pull
-// request is a's #7, the row on the issue's branch (mergeHistory), for the issue alone and among
-// its project's. Control: the read of the replaced row by the issue alone, which reads a's open row
-// and saves no snapshot.
-func TestAPullRequestWriteSavesTheMergeOfTheRowOfItsOwnBranch(t *testing.T) {
+// A later pull request opened on a task's branch stands beside the row there and replaces none
+// (dispatch://INFRA-5910 D1), so the merge that row holds stays in it and the write saves no
+// snapshot, and the merge history reads the issue once, by the row on the issue's own branch.
+// LEGION-208's plan holds task a, on legion/LEGION-208, whose pull request #7 is open, and task b,
+// on legion/LEGION-208.b (AssignTaskBranch), whose pull request #8 merged. A later pull request #10
+// opened on b's branch leaves #8 merged as it was, b's own pull request and so the issue's merge
+// (MergePullRequest), with #10 beside it, and a's row as it was; the issue's snapshot stays empty.
+// The issue's merge history is one row, whose pull request is a's #7, the row on the issue's
+// branch (mergeHistory), for the issue alone and among its project's, and it is the history the
+// issue had before #10 opened.
+//
+// The fault it catches is a write keyed by the issue and the branch, under which #10 takes #8's
+// row and the merge leaves the record of b's branch.
+func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -571,24 +577,38 @@ func TestAPullRequestWriteSavesTheMergeOfTheRowOfItsOwnBranch(t *testing.T) {
 		must(t, records.PutPullRequest(ctx, tx, a))
 		must(t, records.PutPullRequest(ctx, tx, b))
 	})
+	history := func() MergeHistoryRow {
+		t.Helper()
+		var row MergeHistoryRow
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			row, err = records.MergeHistoryOf(ctx, tx, planIssue)
+			must(t, err)
+		})
+		return row
+	}
+	before := history()
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutPullRequest(ctx, tx, later))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		got, err := records.Issue(ctx, tx, planIssue)
 		must(t, err)
-		if want := (Merge{Number: b.Number, Head: b.HeadSHA, SHA: b.MergeSHA, Base: b.Base, Repo: b.Repo, MergedAt: mergedAt}); got.Merge != want {
-			t.Fatalf("the snapshot of %s after #%d replaced b's row = %+v, want the merge of b's #%d, %+v", planIssue, later.Number, got.Merge, b.Number, want)
+		if got.Merge.Merged() {
+			t.Fatalf("the snapshot of %s after #%d opened on b's branch = %+v, want none: the write replaces no row", planIssue, later.Number, got.Merge)
 		}
 		every, err := records.TaskPullRequestRows(ctx, tx, planIssue)
 		must(t, err)
-		if len(every) != 2 || every[0].Number != a.Number || every[0].HeadSHA != a.HeadSHA || every[1].Number != later.Number {
-			t.Fatalf("the pull requests of %s = %+v, want a's #%d as it was and b's #%d", planIssue, every, a.Number, later.Number)
+		if len(every) != 3 || every[0].Number != a.Number || every[0].HeadSHA != a.HeadSHA ||
+			every[1].Number != b.Number || every[1].State != PullRequestMerged || every[1].MergeSHA != b.MergeSHA || !every[1].MergedAt.Equal(mergedAt) ||
+			every[2].Number != later.Number {
+			t.Fatalf("the pull requests of %s = %+v, want a's #%d as it was, then b's merged #%d as it was and b's #%d beside it",
+				planIssue, every, a.Number, b.Number, later.Number)
 		}
-		history, err := records.MergeHistoryOf(ctx, tx, planIssue)
+		merge, err := records.MergePullRequest(ctx, tx, planIssue)
 		must(t, err)
-		if pr := history.Evidence.PullRequest; history.Class != MergeHistoryAnswered || pr == nil || pr.Number != a.Number {
-			t.Fatalf("the merge history of %s = %+v, want ANSWERED with a's #%d, the row on the issue's branch", planIssue, history, a.Number)
+		if merge == nil || merge.Number != b.Number || merge.State != PullRequestMerged {
+			t.Fatalf("the merge pull request of %s = %+v, want b's merged #%d", planIssue, merge, b.Number)
 		}
 		histories, err := records.MergeHistoryRows(ctx, tx, issue.Project, nil)
 		must(t, err)
@@ -597,6 +617,10 @@ func TestAPullRequestWriteSavesTheMergeOfTheRowOfItsOwnBranch(t *testing.T) {
 			t.Fatalf("the merge histories of %s = %+v, want %s once, with a's #%d", issue.Project, histories, planIssue, a.Number)
 		}
 	})
+	if after := history(); after.Evidence.PullRequest == nil || after.Evidence.PullRequest.Number != a.Number || !reflect.DeepEqual(after, before) {
+		t.Fatalf("the merge history of %s = %+v, want a's #%d, the row on the issue's branch, as before #%d opened: %+v",
+			planIssue, after, a.Number, later.Number, before)
+	}
 }
 
 // A clear saves one merge of an issue whose merged rows it deletes together, the same whatever

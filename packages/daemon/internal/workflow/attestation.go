@@ -1507,8 +1507,14 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 			if err != nil {
 				return err
 			}
-			if at := s.walk.placePhase(); at == phase.Reviewing && !passedOnDone && e.reviewRound(at, row, pr).outcome != roundApproved {
-				continue
+			if at := s.walk.placePhase(); at == phase.Reviewing && !passedOnDone {
+				pulls, err := e.roundPullsOn(ctx, tx, s, pr)
+				if err != nil {
+					return err
+				}
+				if e.reviewRound(at, row, pulls).outcome != roundApproved {
+					continue
+				}
 			}
 			if err := e.transition(ctx, tx, s, passTrigger(s.walk), record.TaskPlace{}, row, pr, ""); err != nil {
 				return err

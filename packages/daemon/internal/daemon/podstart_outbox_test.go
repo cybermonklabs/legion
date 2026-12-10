@@ -232,7 +232,7 @@ func testerReleaseRow(t *testing.T, r *podStopRig) record.OutboxRow {
 		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
 			{Token: mustClaimToken(t, pauseIssue, claim.RoleTester), Role: claim.RoleTester},
 		}}, time.Now())
-	})
+	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("mark the release of %s = %t, %v", pauseIssue, marked, err)
 	}

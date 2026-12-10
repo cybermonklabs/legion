@@ -258,10 +258,11 @@ var stepRecordsSeven = []stepWant{
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
 // count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
 // newest release first, following the guide's dependency order rather than their stamps.
-// Declared waits go first, then stored step runs, then task attestations. The run rollback folds
-// step_starts to each place's latest run and preserves its entry for the earlier release.
-// Concurrent-task and claim-keyed wake additions precede claim-token, production-check and older
-// releases. The cap-prompt rollback runs too, so the roll forward must restore its outbox kind.
+// Declared waits go first, then the step commits (rollBackStepCommits), then stored step runs, then
+// task attestations. The run rollback folds step_starts to each place's latest run and preserves its
+// entry for the earlier release. Concurrent-task and claim-keyed wake additions precede claim-token,
+// production-check and older releases. The cap-prompt rollback runs too, so the roll forward must
+// restore its outbox kind.
 //
 // Every outbox row and folded start count stands after the phase-key and step-record rollbacks.
 // Then the owner-plan rollback drops plan rows before the earlier daemon moves the issue. The
@@ -299,14 +300,16 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The newest way backs run first: 20261210084029_plan_task_reruns drops plan_tasks.reruns_stale,
-	// and 20261209233918_plan_task_attests drops plan_tasks.attests, each with its version row, so
-	// the roll forward adds each column again to the plan_tasks the owner's plan way back drops and
-	// the roll forward makes again.
+	// The newest release's way backs run first: 20261210084029_plan_task_reruns drops
+	// plan_tasks.reruns_stale, and 20261209233918_plan_task_attests drops plan_tasks.attests, each
+	// with its version row, so the roll forward adds each column again to the plan_tasks the owner's
+	// plan way back drops and the roll forward makes again.
 	r.exec(r.wayBackEnding("_plan_task_reruns.up.sql"))
 	r.exec(r.wayBackEnding("_plan_task_attests.up.sql"))
-	// Remove the newer declared waits before folding runs, then undo the older attestations.
+	// Remove the newer declared waits and then the step commits before folding runs, then undo the
+	// older attestations.
 	r.exec(r.wayBackEnding("_step_run_waits.up.sql"))
+	r.rollBackStepCommits()
 	r.rollBackStepRuns()
 	r.exec(r.wayBackEnding("_task_attestations.up.sql"))
 	folded := r.storeRows(stepRecordsStartRows)
@@ -486,30 +489,45 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 }
 
 // rollBackStepRuns runs the way back of the release that stores one row for each run of a step,
-// after newer dependent migrations and before the older ways back this rig exercises
-// (docs/rollbacks/20261207052831_step_runs.md). It folds step_starts to each place's latest run,
-// names its claim agent again, restores the key (issue, task, kind, place), and drops the columns
-// that migration added. It restores claim_agent_from_steps from 20261203110224_claim_session_agent
-// and deletes its version row, so the step-record way back reads the table it was written for.
+// after newer dependent migrations, the step commits' last of them (rollBackStepCommits), and
+// before the older ways back this rig exercises (docs/rollbacks/20261207052831_step_runs.md). It
+// folds step_starts to each place's latest run, names its claim agent again, restores the key
+// (issue, task, kind, place), and drops the columns that migration added. It restores
+// claim_agent_from_steps from 20261203110224_claim_session_agent and deletes its version row, so
+// the step-record way back reads the table it was written for.
 func (r *stepRecordsRig) rollBackStepRuns() {
 	r.t.Helper()
 	r.exec(r.wayBackEnding("_step_runs.up.sql"))
 }
 
+// rollBackStepCommits runs the way back of the step commits, in the header of the migration whose
+// name ends _step_commits.up.sql, as an operator runs it with the daemon stopped, after the declared
+// waits' way back, whose migration stands above it, and before the step runs' and every other
+// (docs/kubernetes.md, docs/rollbacks/20261208143936_step_commits.md): it takes the keys
+// startCommit and endCommit off each queued step record and off each kept start
+// (step_starts.record), drops step_starts.start_commit and step_starts.end_commit and deletes its
+// version row, so the roll forward adds the columns again. It touches nothing any way back after
+// it reads.
+func (r *stepRecordsRig) rollBackStepCommits() {
+	r.t.Helper()
+	r.exec(r.wayBackEnding("_step_commits.up.sql"))
+}
+
 // rollBackClaimTokens runs the ways back of the three migrations that mark a release's claims by
 // their tokens, key a pod resume by its claim and mark a claim's step suspension, as an operator
-// runs them with the daemon stopped, in that order, after the step runs' (rollBackStepRuns) and
-// before every other way back of the rollback, since their releases reached main after every other
-// release it undoes but the step runs', whatever their stamps (docs/kubernetes.md, and each one's
-// rollback file under docs/rollbacks/): the release suspends claims', in the header of the
-// migration whose name ends _release_suspends_claims.up.sql, which writes each mark in flight back
-// as the role each of its tokens names and drops pod_releases.claims; the pod resume claim's, in
-// the header of the one whose name ends _pod_resume_claim.up.sql, which keys an open resume by its
-// role again and drops pod_resumes.claim; and the step suspension's, in the header of the one
-// whose name ends _step_suspension_and_delivery_agent.up.sql, which takes releaseResume off each
-// queued supervise row and drops claims.step_suspended and pending_task_deliveries.agent. Each
-// deletes its version row, so the roll forward runs it again. None touches a phases row, a count
-// of starts or a step record, which the ways back after them read.
+// runs them with the daemon stopped, in that order, after the step commits' and the step runs'
+// (rollBackStepCommits, rollBackStepRuns) and before every other way back of the rollback, since
+// their releases reached main after every other release it undoes but those two, whatever their
+// stamps (docs/kubernetes.md, and each one's rollback file under docs/rollbacks/): the release
+// suspends claims', in the header of the migration whose name ends
+// _release_suspends_claims.up.sql, which writes each mark in flight back as the role each of its
+// tokens names and drops pod_releases.claims; the pod resume claim's, in the header of the one
+// whose name ends _pod_resume_claim.up.sql, which keys an open resume by its role again and drops
+// pod_resumes.claim; and the step suspension's, in the header of the one whose name ends
+// _step_suspension_and_delivery_agent.up.sql, which takes releaseResume off each queued supervise
+// row and drops claims.step_suspended and pending_task_deliveries.agent. Each deletes its version
+// row, so the roll forward runs it again. None touches a phases row, a count of starts or a step
+// record, which the ways back after them read.
 func (r *stepRecordsRig) rollBackClaimTokens() {
 	r.t.Helper()
 	for _, suffix := range []string{"_release_suspends_claims.up.sql", "_pod_resume_claim.up.sql", "_step_suspension_and_delivery_agent.up.sql"} {

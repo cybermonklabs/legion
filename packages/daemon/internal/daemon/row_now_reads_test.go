@@ -61,32 +61,34 @@ func TestAMissingPullRequestOfTheDefaultTaskIgnoresOtherImplementerRows(t *testi
 // b's implementer completed at handoff-b with no pull request recorded on b's branch
 // legion/CAPTURE-1.b, where GitHub lists none either, and a's implementer started since, raising
 // its entry on the run of a's step, so a's row, which holds no commit, is the implementer's row now
-// (record.RoleRowNow). The read of b's pull request after b's completion, and the daemon's start
-// read, each list b's branch alone and tell the architect pull-request-missing naming
-// legion/CAPTURE-1.b and handoff-b.
+// (record.RoleRowNow). The read of b's pull request after b's completion lists b's branch alone;
+// the daemon's start read lists it too, after a's, since the start reads the branch of each task
+// that has begun with no pull request recorded on it (taskBranchesUnrecorded,
+// dispatch://INFRA-5910 D3), where a's read tells nothing, a's row holding no commit. Each read
+// tells the architect pull-request-missing naming legion/CAPTURE-1.b and handoff-b once.
 //
 // The faults it catches are the read telling the commit of the implementer's row now, a's, which
 // holds none, so no fact is applied and nobody is told that b's pull request is missing (its
 // control: pass an empty task and place to StepRowOf in tellMissing, under which neither read
-// tells anything); and the start reading the task of the
-// implementer's row now, a's, in b's place (its control: the read the start makes of each task
-// that handed off with no task named, `taskRead{issue: handedOff.Issue.Key}` in issuesInWorkflow
-// in internal/daemon/issue_reads.go, under which the start lists a's branch legion/CAPTURE-1 and
-// tells nothing).
+// tells anything); and the start reading the task of the implementer's row now, a's, in b's place
+// (its control: the read the start makes of each task that handed off with no task named,
+// `startRead{issue: handedOff.Issue.Key}` in issuesInWorkflow in internal/daemon/issue_reads.go,
+// under which the start lists a's branch legion/CAPTURE-1 and tells nothing).
 func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIsNewer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		read func(w *workflowRuntime) error
+		name   string
+		read   func(w *workflowRuntime) error
+		listed []string
 	}{
 		{"the read after b's completion", func(w *workflowRuntime) error {
 			_, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", "b")
 			return err
-		}},
+		}, []string{"acme:legion/CAPTURE-1.b"}},
 		{"the start read", func(w *workflowRuntime) error {
 			w.readIssuesAtStart(context.Background())
 			return nil
-		}},
+		}, []string{"acme:legion/CAPTURE-1", "acme:legion/CAPTURE-1.b"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -105,8 +107,8 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 			w := readRuntime(pool, server.URL, quietLogger())
 
 			err := tc.read(w)
-			if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1.b" {
-				t.Fatalf("the read listed the open pull requests on %v, %v; want b's branch alone, no error", got, err)
+			if got := listed(); err != nil || strings.Join(got, " ") != strings.Join(tc.listed, " ") {
+				t.Fatalf("the read listed the open pull requests on %v, %v; want %v, no error", got, err, tc.listed)
 			}
 			reasons := noticeReasons(t, pool, "pull-request-missing")
 			if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {

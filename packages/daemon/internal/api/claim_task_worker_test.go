@@ -224,7 +224,7 @@ func TestAWorkerLookupReadsTheSelectedStepsOwnRow(t *testing.T) {
 								return err
 							}
 							if !seed.open {
-								if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+								if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 									return err
 								}
 							}

@@ -25,6 +25,11 @@
 -- plan of several tasks, which register_plan takes only from the release of
 -- 20261204223521_plan_added on, queues either row. Each statement runs again with no error, where
 -- the table outbox_kinds is gone, as the way back of 20261203030347 leaves it.
+-- Follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
+-- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, before older main
+-- releases including 20261208143936_step_commits. Run each way back only where recorded and
+-- absent from the destination release. This block follows 20261204140411_claim_start_plan_task
+-- and precedes 20261204062900_join_wait and the older outbox-kinds way back.
 --
 -- begin;
 -- delete from outbox where kind in ('task_pull_requests_close', 'task_copy_remove');

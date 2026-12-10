@@ -179,8 +179,10 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 // storeBeforeTheStepRuns is a pool on a database of its own carrying every embedded migration below
 // the step runs (stepRunsMigration), as the release before them leaves the database, each applied
 // with its version row as store.apply applies it, the version column widened at the first
-// timestamped one (storeBeforeTheReviewedHead), and the store that migrates it on.
-func storeBeforeTheStepRuns(t *testing.T) (*store.Store, *pgxpool.Pool) {
+// timestamped one (storeBeforeTheReviewedHead), and the store that migrates it on. It answers too
+// how many migrations the deploy's Migrate then applies: every embedded migration from the step
+// runs on, the step runs first, none of which the release before holds.
+func storeBeforeTheStepRuns(t *testing.T) (*store.Store, *pgxpool.Pool, int) {
 	t.Helper()
 	ctx := context.Background()
 	dsn := testdb.Database(t, "legion_workflow_step_runs_upgrade")
@@ -193,11 +195,12 @@ func storeBeforeTheStepRuns(t *testing.T) (*store.Store, *pgxpool.Pool) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	from := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version >= stepRunsMigration })
+	if from < 0 || all[from].Version != stepRunsMigration {
+		t.Fatalf("the embedded migrations hold no %d", stepRunsMigration)
+	}
 	widened := false
-	for _, migration := range all {
-		if migration.Version >= stepRunsMigration {
-			break
-		}
+	for _, migration := range all[:from] {
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 				return err
@@ -219,7 +222,7 @@ func storeBeforeTheStepRuns(t *testing.T) (*store.Store, *pgxpool.Pool) {
 		t.Fatalf("open a pool on the database of the release before: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	return st, pool
+	return st, pool, len(all) - from
 }
 
 // runningAtRelease is one issue the release before left running, as these tests seed it: where its
@@ -264,7 +267,7 @@ type runningAtRelease struct {
 func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, pool := storeBeforeTheStepRuns(t)
+	st, pool, pending := storeBeforeTheStepRuns(t)
 	step := func(position int) record.TaskPlace {
 		return record.TaskPlace{Kind: record.PlaceStep, Position: position}
 	}
@@ -385,19 +388,8 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 	mirrorChild(t, pool, waitingChild, waitingKey, "todo", 1)
 	// The deploy's Migrate applies the step runs and every migration after them, the owner of a
 	// wait on open children (20261209072212_children_wait_owner) among them, and nothing else.
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	pending := 0
-	for _, migration := range all {
-		if migration.Version >= stepRunsMigration {
-			pending++
-		}
-	}
 	if applied, err := st.Migrate(ctx); err != nil || applied != pending {
-		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the step runs and every one after them, %d",
-			applied, err, pending)
+		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the %d from the step runs on", applied, err, pending)
 	}
 
 	engine := stepEngine(nil)

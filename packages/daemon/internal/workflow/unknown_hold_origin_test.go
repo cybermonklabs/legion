@@ -123,15 +123,14 @@ func legacyTaskAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint6
 // where held keeps one).
 func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *testing.T) {
 	t.Parallel()
-	st, pool := storeBeforeTheStepRuns(t)
+	st, pool, pending := storeBeforeTheStepRuns(t)
 	const unknown, admitted, stopped = "LEGION-321", "LEGION-322", "LEGION-323"
 	keys := []string{unknown, admitted, stopped}
 	legacyHeldRoot(t, pool, unknown, nil)
 	legacyHeldRoot(t, pool, admitted, string(phase.Admitted))
 	legacyHeldRoot(t, pool, stopped, nil)
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != stepRunsAndAfter(t) {
-		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the step runs and every one after them, %d",
-			applied, err, stepRunsAndAfter(t))
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != pending {
+		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the %d from the step runs on", applied, err, pending)
 	}
 
 	engine := stepEngine(nil)
@@ -159,27 +158,17 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 
-	// An operator runs each way back newest first: the migrations after the step runs (the waits on
-	// step runs and the owner of a wait on open children) go back before the step runs do.
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	for i := len(all) - 1; i >= 0; i-- {
-		if all[i].Version <= stepRunsMigration {
-			continue
-		}
-		later, err := migrations.WayBack(all[i].Version)
+	// A rollback runs the ways back newest first: the legacy reviewer runs', which deletes its
+	// version row alone, then those of the owner of a wait on open children and of the waits on step
+	// runs, which go back before the step runs do, then the step runs'.
+	wayBacks := []int{legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	for _, version := range wayBacks {
+		wayBack, err := migrations.WayBack(version)
 		if err != nil {
-			t.Fatalf("read the way back of %s: %v", all[i].Name, err)
+			t.Fatalf("read the way back of migration %d: %v", version, err)
 		}
-		execSQL(t, pool, later)
+		execSQL(t, pool, wayBack)
 	}
-	wayBack, err := migrations.WayBack(stepRunsMigration)
-	if err != nil {
-		t.Fatalf("read the way back of the step runs: %v", err)
-	}
-	execSQL(t, pool, wayBack)
 	if got, want := textRows(t, pool, `select concat_ws(' ', key, phase, coalesce(held_from, '-'), coalesce(hold_reason, '-'))
 		from issues where key = any($1) order by key`, keys), []string{"LEGION-321 held - -", "LEGION-322 held admitted -",
 		"LEGION-323 held - task-stopped"}; !reflect.DeepEqual(got, want) {
@@ -194,8 +183,9 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 		t.Fatalf("the columns hold_origin_unknown after the way back = %q, want none: the release before names none", got)
 	}
 
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != stepRunsAndAfter(t) {
-		t.Fatalf("the roll forward = %d migrations, %v; want the step runs and every one after them again, %d", applied, err, stepRunsAndAfter(t))
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != len(wayBacks) {
+		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children and the legacy reviewer runs again",
+			applied, err, len(wayBacks))
 	}
 	for _, key := range keys {
 		writtenOver(t, pool, engine, key)
@@ -226,7 +216,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 //	case when running_kind = '' then 'waiting' else 'running' end
 func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 	t.Parallel()
-	st, pool := storeBeforeTheStepRuns(t)
+	st, pool, pending := storeBeforeTheStepRuns(t)
 	const released, moved = "LEGION-331", "LEGION-332"
 	const todoUnknown, todoAdmitted, retryUnknown, retryAdmitted = "LEGION-333", "LEGION-334", "LEGION-335", "LEGION-336"
 	legacyHeldRoot(t, pool, released, nil)
@@ -235,9 +225,8 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 	legacyHeldRoot(t, pool, todoAdmitted, string(phase.Admitted))
 	legacyHeldRoot(t, pool, retryUnknown, nil)
 	legacyHeldRoot(t, pool, retryAdmitted, string(phase.Admitted))
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != stepRunsAndAfter(t) {
-		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the step runs and every one after them, %d",
-			applied, err, stepRunsAndAfter(t))
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != pending {
+		t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the %d from the step runs on", applied, err, pending)
 	}
 	records := record.NewStore()
 	engine := stepEngine(nil)
@@ -309,20 +298,11 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 	}
 }
 
-// stepRunsAndAfter is how many embedded migrations the deploy's migrate applies over the release
-// before the step runs: the step runs (stepRunsMigration) and every migration after them, the
-// waits on step runs and the owner of a wait on open children among them.
-func stepRunsAndAfter(t *testing.T) int {
-	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	pending := 0
-	for _, migration := range all {
-		if migration.Version >= stepRunsMigration {
-			pending++
-		}
-	}
-	return pending
-}
+// stepRunWaitsMigration and childrenWaitOwnerMigration are the versions of the migrations above the
+// step runs that a declared wait and an issue's wait on its open children stand on
+// (20261208231848_step_run_waits.up.sql, 20261209072212_children_wait_owner.up.sql): a rollback runs
+// their ways back, newest first, before the step runs'.
+const (
+	stepRunWaitsMigration      = 20261208231848
+	childrenWaitOwnerMigration = 20261209072212
+)

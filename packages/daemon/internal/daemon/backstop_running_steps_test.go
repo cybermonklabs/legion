@@ -59,7 +59,7 @@ func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 			return err
 		}
 		for _, run := range open {
-			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 				return err
 			}
 		}
@@ -230,7 +230,7 @@ func TestABackstopOfAOneTaskPlanReadsItsOwnStepsRow(t *testing.T) {
 			return err
 		}
 		for _, run := range open {
-			if _, _, err := r.pauses.records.EndRun(ctx, tx, run.Ref); err != nil {
+			if _, _, err := r.pauses.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 				return err
 			}
 		}
@@ -269,7 +269,7 @@ func TestABackstopOfAOneTaskPlanReadsItsOwnStepsRow(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, _, err := r.pauses.records.EndRun(ctx, tx, later.Ref); err != nil {
+		if _, _, err := r.pauses.records.EndRun(ctx, tx, later.Ref, ""); err != nil {
 			return err
 		}
 		started := now.Add(time.Second)

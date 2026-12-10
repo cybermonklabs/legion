@@ -26,12 +26,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -148,12 +148,14 @@ type Options struct {
 	// no Oh My Pi session to compact (compact). Nil answers Oh My Pi for every role, which is
 	// what a deployment that configures no `worker_backends` runs.
 	Backend func(role claim.Role) runtime.Backend
-	// CallerPod is the runtime's pod at a request's address: the uid of the project's pod that
-	// holds addr, and false for an address no pod of the project holds (the Sandbox runtime's
-	// PodAt). GET /legion/v1/state authenticates nobody, so this is how it knows which claims'
-	// plugin asked (contractsFor). Nil is a runtime that runs no pods, whose every caller is served
-	// the state as this contract writes it.
-	CallerPod func(addr netip.Addr) (string, bool)
+	// CallerPod is the runtime's pod at a request's address: the project's pod that holds addr,
+	// with its uid and the issue or the controller whose claims can name it, and false for an
+	// address no pod of the project holds (the Sandbox runtime's PodAt). GET /legion/v1/state
+	// authenticates nobody, so this is how it knows which claims' plugin asked (contractsFor), and
+	// the issue is what a writer with no snapshot of its own reads those claims by
+	// (placingClaims). Nil is a runtime that runs no pods, whose every caller is served the state
+	// as this contract writes it.
+	CallerPod func(addr netip.Addr) (runtime.CallerPod, bool)
 	// Ready reads the daemon's readiness latch, which GET /readyz answers from: false until the
 	// daemon has built its runtime, installed its launcher acceptor and begun serving this API,
 	// true from that moment on, and never again false of itself (the daemon's servingLatch). It
@@ -400,7 +402,7 @@ type server struct {
 	stateBound  time.Duration
 	consumerLag func(ctx context.Context) []intake.ConsumerLag
 	giveUps     GiveUps
-	callerPod   func(addr netip.Addr) (string, bool)
+	callerPod   func(addr netip.Addr) (runtime.CallerPod, bool)
 	supervisor  Supervisor
 	// awaitStream is Options.AwaitStream (apply).
 	awaitStream func(ctx context.Context, token claim.Token)
@@ -419,7 +421,6 @@ type server struct {
 	steps []record.DesignStep
 	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
 	deployment plan.Deployment
-	claimRoles []claim.Role
 	// watchedWorkflows is Options.WatchedWorkflows as the controller's answers carry it
 	// (WatchedWorkflowsOf), nil never.
 	watchedWorkflows []WatchedWorkflow
@@ -530,6 +531,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if opts.Deployment.Roles == nil {
 		opts.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
 	}
+	roles := pods.ClaimRolesOf(opts.Deployment)
 	served := opts.Served
 	if served == nil {
 		served = func(ghrepo.Repository) bool { return false }
@@ -555,7 +557,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		controller:          opts.Controller,
 		steps:               opts.Steps,
 		deployment:          opts.Deployment,
-		claimRoles:          pods.ClaimRolesOf(opts.Deployment),
 		watchedWorkflows:    WatchedWorkflowsOf(opts.WatchedWorkflows),
 		controllerLaunched:  opts.ControllerLaunched,
 		pluginRelaunchable:  opts.PluginRelaunchable,
@@ -625,11 +626,11 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if s.stopping == nil {
 		s.stopping = context.Background()
 	}
-	s.stopping = pods.WithClaimRoles(s.stopping, s.claimRoles)
+	s.stopping = pods.WithClaimRoles(s.stopping, roles)
 	if s.drained == nil {
 		s.drained = context.Background()
 	}
-	s.drained = pods.WithClaimRoles(s.drained, s.claimRoles)
+	s.drained = pods.WithClaimRoles(s.drained, roles)
 	if s.decisions == nil {
 		s.decisions = NewRouteDecisions()
 	}
@@ -641,12 +642,12 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	handler := trackTransactions(noteRequesters(mux))
 	// Served requests derive from base, so the handler finds the catalogue already there and keeps
 	// the request as it is; a caller of Handler.ServeHTTP with a context of its own still gets it.
-	base := pods.WithClaimRoles(context.Background(), s.claimRoles)
+	base := pods.WithClaimRoles(context.Background(), roles)
 	return &http.Server{
 		Addr:        net.JoinHostPort(bind, strconv.Itoa(port)),
 		BaseContext: func(net.Listener) context.Context { return base },
 		Handler: statingContract{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if ctx := pods.WithClaimRoles(r.Context(), s.claimRoles); ctx != r.Context() {
+			if ctx := pods.WithClaimRoles(r.Context(), roles); ctx != r.Context() {
 				r = r.WithContext(ctx)
 			}
 			handler.ServeHTTP(w, r)
@@ -986,59 +987,91 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // `issues.<key>`, for any issue the caller names and not the caller's own alone. It
 // authenticates nobody and places its caller by its address, as the state route does.
 //
-// It builds the project's state exactly as the state route does (projectState) and answers
-// `state.Issues[key]` out of it, rather than asking the store a cheaper question of one issue,
-// because the record must equal the record of that issue inside the whole-project body field for
-// field: `waitingLine` and `slot` come from the project's admission, `check` from its open
-// production checks, `gatedSteps` from the tree's steps (record.TreeSteps: the deployment's, and a
-// criteria row its root registered beside them) and the three memory fields from the tree's draw.
-// None of the six is a fact of the issue's own row. Building the answer from the same value the
-// whole-project body is built from makes that equality hold by construction, and a test holds a
-// later change to it.
+// It builds the record through the state's own projection (StateSource.Record) and answers
+// `state.Issues[key]` out of it, because an unclaimed record must equal the record of that issue
+// inside the whole-project body field for field: `waitingLine` and `slot` come from the project's
+// admission, `check` from its open production checks, `gatedSteps` from the tree's steps
+// (record.TreeSteps: the deployment's, and a criteria row its root registered beside them) and the
+// three memory fields from the tree's draw. None of the six is a fact of the issue's own row.
+// Building the answer through the projection the whole-project body is built through makes that
+// equality hold by construction, and a test holds a later change to it. What it reads of the
+// claims is only what that entry needs: the project's live claims, the issue's own and its live
+// tree's members'.
 //
-// A caller that names a claim (`?claim=<token>`) is answered one key more, the one key of the
-// record the whole-project body never holds, since it names no claim: `completionPhase`, the
-// phase of the run that claim runs, or last ran, at the issue's generation (record.Store.RunPhase,
-// Issue.CompletionPhase), read in the snapshot the state is read in, and absent where that claim
-// runs no run there. The `legion` tool reads it before a handoff_complete, the claim its own. The
-// claim is named by its token in the query rather than by a grant: the route authenticates
-// nobody, a grant is minted by a write and a pane reads the record before it mints the grant of
-// its completion, and a claim's token is no secret, which the whole-project body names for every
-// claim; what the key tells of a claim, the phase of its run, the record's own runs and phases
-// tell anyone who reads the state.
+// A caller that states no contract is placed by its pod, from the claims that can name the pod
+// (placingClaims), read in the record's own snapshot; one that states its contract is placed by
+// its header and reads none.
+//
+// A request naming a stored claim of this issue in the daemon's project (`?claim=<token>`) receives
+// completion metadata (selectCompletion). completionPhase is the phase of the stored run that
+// claim runs, or last ran, at the issue's generation, else for an architect claim the phase its
+// task stands in, the phase the completion route reads that claim's completion against; it is
+// absent for any other claim with no such run and for a claim of no task of the plan, since no
+// phase is guessed. completionRetroReport says whether
+// servedRetroRun identifies a no-phase retro, including a rated replay after its report while the
+// claim keeps its ServingRetro marker. False is explicit for a valid claim serving none. Neither
+// field authorizes completion. The claim (StateSource.Claim), issue, phase rows, plan, the claim's
+// run and newest after-close retro (completionStanding) share the record's snapshot (recordState).
+// Unknown, foreign and no-issue claims add neither field. The named claim places no caller. An
+// unclaimed record still equals the issue in the whole-project body. The `legion` tool reads both
+// before a handoff_complete, the claim its own. The claim is named by its token in the query
+// rather than by a grant: the route authenticates nobody, a grant is minted by a write and a pane
+// reads the record before it mints the grant of its completion, and a claim's token is no secret,
+// which the whole-project body names for every claim.
 //
 // An issue the daemon holds no record for is a 404 carrying recordNotFound and the sentence the
 // plugin's own `read_record` answers for an unknown issue today
 // (`packages/pi-shared/src/legion-phase-ops.ts`), so a role reads the same words whichever side
-// found the record missing.
+// found the record missing. A key the store's text rule would change (a percent-encoded NUL, or
+// bytes UTF-8 cannot read) names no issue the store can hold, and is answered that 404 with no
+// read: the store's codec would send it as another key.
 func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	var completion phase.Phase
-	var completes func(ctx context.Context, tx pgx.Tx, state State) error
-	if asking := claim.Token(r.URL.Query().Get("claim")); asking != "" {
-		completes = func(ctx context.Context, tx pgx.Tx, state State) error {
-			issue, recorded := state.Issues[key]
-			if !recorded {
-				return nil
-			}
-			at, ran, err := s.records.RunPhase(ctx, tx, key, issue.Generation, asking)
-			if ran {
-				completion = at
-			}
-			return err
-		}
+	if storetext.Changes(key) {
+		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)
+		return
 	}
-	state, claims, ok := s.projectState(w, r, completes)
+	var caller *runtime.CallerPod
+	if pod, inPod := s.podOfUnstatedCaller(r); inPod {
+		caller = &pod
+	}
+	issue, recorded, claims, ok := s.recordState(w, r, key, caller, claim.Token(r.URL.Query().Get("claim")))
 	if !ok {
 		return
 	}
-	issue, recorded := state.Issues[key]
 	if !recorded {
 		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)
 		return
 	}
-	issue.CompletionPhase = completion
 	s.writeAnswerFrom(w, r, AnswerIssueRecord, http.StatusOK, issue, claims)
+}
+
+// describeCompletion sets issue's completion metadata (issueRecordRoute) for the claim named,
+// read through tx, the record's own snapshot: the stored claim of named in this daemon's project
+// (StateSource.Claim), and, only where that claim is of key in this project on an issue's role,
+// key's issue record and its completion standing (completionStanding). A token the project holds
+// no claim for, a claim of another issue or project, and a claim on no issue's role set nothing
+// and are no failure. issue is the route's own copy of key's record, never the source's state.
+func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue, key string, named claim.Token) error {
+	c, found, err := s.state.Claim(ctx, tx, named)
+	if err != nil || !found || c.Project != s.project || c.Issue != key || !claim.IsRole(c.Role) {
+		return err
+	}
+	stored, err := s.records.Issue(ctx, tx, key)
+	if err != nil || stored == nil {
+		return err
+	}
+	position, err := s.completionStanding(ctx, tx, stored, c.Token)
+	if err != nil {
+		return err
+	}
+	// of is "" where selectCompletion names no phase, which the key's omitempty leaves off; the
+	// descriptor is served either way.
+	of, run := selectCompletion(position, &c, c.Token)
+	retroReport := run > 0
+	issue.CompletionRetroReport = &retroReport
+	issue.CompletionPhase = of
+	return nil
 }
 
 // Health is the body of `GET /healthz`: that the daemon answered, and the project it serves, so

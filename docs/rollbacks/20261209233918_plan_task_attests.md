@@ -1,9 +1,11 @@
-20261209233918_plan_task_attests, of dispatch://INFRA-6539, adds `plan_tasks.attests`, the tasks that each task's block names in `attests`, empty on every task it finds, and it touches none of the six, so the block holds over it, and it writes no outbox kind check; a rollback to a release before it runs the way back in its own header first, before the way back of every migration below it.
+20261209233918_plan_task_attests, of dispatch://INFRA-6539, adds `plan_tasks.attests`, the tasks that each task's block names in `attests`, empty on every task it finds, and it touches none of the six, so the block holds over it, and it writes no outbox kind check; a rollback to a release that does not hold it runs the way back in its own header after the ways back of every later release and of `20261210084029_plan_task_reruns`, and before every remaining way back, whatever its migration stamp.
 
 ## Rolling back the tasks a task attests
 
 Stop every daemon that uses the database.
-Run this way back first, before the way back of every migration below it, the owner's plan (20261117034837_issue_plans) among them.
+Run this way back only where the store recorded this migration and the destination release does not hold it.
+The ways back of each release after this one that the destination release does not hold run first, newest release first, as each one's own rollback section orders them, and then the way back of `20261210084029_plan_task_reruns`.
+Then run this one, before every remaining way back the destination release needs, whatever its migration stamp, the owner's plan (20261117034837_issue_plans) among them.
 
 The block drops `plan_tasks.attests` and deletes this migration's version row.
 The release before names each column of `plan_tasks` in every statement it runs, so it reads no row of this column and writes none.

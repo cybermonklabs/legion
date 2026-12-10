@@ -23,8 +23,12 @@
 -- walks on from that step as a first walk does: the steps after it run again.
 --
 -- The way back is the transaction that ends this header (migrations.WayBack), run with every daemon
--- on the database stopped, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1, before the way back
--- of 20261117034837_issue_plans and of every migration below this one. It drops the column and
+-- on the database stopped, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1, in a rollback to a
+-- release that does not hold this migration, where the store recorded it. The ways back of each
+-- release after this one that the target release does not hold run first, newest release first, as
+-- each one's own rollback section orders them; this one runs next, before every remaining way back
+-- the target release needs, whatever its migration stamp, those of 20261209233918_plan_task_attests
+-- and 20261117034837_issue_plans among them. It drops the column and
 -- deletes this migration's version row, so the roll forward adds the column again, false on every
 -- task: a task that stood at a step running again for a stale pass walks on from that step as a
 -- first walk does. Each statement runs again with no error, also once the way back of 20261117034837

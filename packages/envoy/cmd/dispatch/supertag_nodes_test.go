@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -121,6 +121,21 @@ func openAtTheBackfill(t *testing.T) *store.Store {
 // storeMigrationsDir holds the migrations this binary embeds (store's migrationFiles), read from
 // disk as typeMigrations are; pgmigratetest.CheckEmbedsEveryFile holds the two to one set.
 const storeMigrationsDir = "../../internal/dispatch/store"
+
+// storeMigrations reads and validates the disk migration set once per test binary.
+// Callers must treat each Migration and its Replaces slice as read-only.
+var storeMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
+	return pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
+})
+
+func loadStoreMigrations(t *testing.T) []pgmigrate.Migration {
+	t.Helper()
+	migrations, err := storeMigrations()
+	if err != nil {
+		t.Fatalf("load the store's migrations: %v", err)
+	}
+	return migrations
+}
 
 // blockSchemaFile is the seed of the typed block types. It is read from disk rather than from
 // pmdoc, so what the store holds is compared with the file itself.
@@ -265,10 +280,7 @@ func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *tes
 	if err := database.MigrateThrough(ctx, releaseBeforePlanRole); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanRole, err)
 	}
-	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
-	if err != nil {
-		t.Fatalf("load the store's migrations: %v", err)
-	}
+	migrations := loadStoreMigrations(t)
 	over := fmt.Sprintf("the store of the release before, migrated through %d", releaseBeforePlanRole)
 	if judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, versionFifteenTypeMigration); judged != 3 {
 		t.Fatalf("the census judged %d type migrations numbered through %d over %s; want 3, %d, %d and %d, the three type migrations the release before does not hold",
@@ -303,10 +315,7 @@ func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	if err := database.MigrateThrough(ctx, releaseBeforeAskWaitsOnPerson); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeAskWaitsOnPerson, err)
 	}
-	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
-	if err != nil {
-		t.Fatalf("load the store's migrations: %v", err)
-	}
+	migrations := loadStoreMigrations(t)
 	judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, askWaitsOnPersonMigration)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply %d and the migrations after it over the release before: %v", askWaitsOnPersonMigration, err)
@@ -473,10 +482,7 @@ func requireTheBackfilledRowsStand(t *testing.T, before, after map[string][]stri
 // census never reads it as pending over the backfilled store.
 func requireTheUnreleasedBelowTheBackfillAreTheFiles(t *testing.T) {
 	t.Helper()
-	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
-	if err != nil {
-		t.Fatalf("load the store's migrations: %v", err)
-	}
+	migrations := loadStoreMigrations(t)
 	names := map[int]string{}
 	for _, migration := range migrations {
 		names[migration.Version] = migration.Name
@@ -549,10 +555,7 @@ func putVersionsBack(t *testing.T, ctx context.Context, pool *store.Pool, held s
 // judged a type migration, since a run that judged none proved nothing.
 func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store, held string) {
 	t.Helper()
-	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
-	if err != nil {
-		t.Fatalf("load the store's migrations: %v", err)
-	}
+	migrations := loadStoreMigrations(t)
 	steps := deploySteps(t, ctx, database.Pool, migrations)
 	t.Logf("a deployment meets the migrations pending over the backfilled store in %d step(s), through each of %v", len(steps), steps)
 	judged := 0
@@ -738,7 +741,7 @@ func requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t *testing.T, ctx cont
 // as tuples.
 func requireClosedSupertagList(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	nodes, err := graphstore.NodesOfKind(ctx, pool, schemanodes.KindSupertag)
+	nodes, err := graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, pool, schemanodes.KindSupertag)
 	if err != nil {
 		t.Fatalf("read the supertag nodes: %v", err)
 	}
@@ -876,19 +879,20 @@ func requireTypeNodeValuesAreTheirTuples(t *testing.T, ctx context.Context, pool
 // fails, since then nothing was compared.
 func requireEveryBlockTypeCarriesTheFilesVersion(t *testing.T, ctx context.Context, pool *store.Pool, file pmdoc.BlockSchema) {
 	t.Helper()
-	nodes, err := graphstore.NodesOfKind(ctx, pool, schemanodes.KindSupertag)
+	nodes, err := graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, pool, schemanodes.KindSupertag)
 	if err != nil {
 		t.Fatalf("read the supertag nodes: %v", err)
 	}
-	want := strconv.Itoa(file.Version)
+	want := file.Version
 	compared := 0
 	for _, node := range nodes {
-		if blockType, _ := node.Attributes["block_type"].(bool); !blockType || node.State != graphstore.StateLive {
+		carried := node.Attributes.(schemanodes.SupertagAttributes)
+		if !carried.BlockType || node.State != graphstore.StateLive {
 			continue
 		}
 		compared++
-		if got, carried := node.Attributes["version"]; !carried || fmt.Sprint(got) != want {
-			t.Errorf("block type %s carries version %v, and %s declares version %s: a type migration moves every block type's supertag node to the file's version, and writes %s",
+		if got := carried.Version; got != want {
+			t.Errorf("block type %s carries version %d, and %s declares version %d: a type migration moves every block type's supertag node to the file's version, and writes %s",
 				node.ID, got, blockSchemaFile, want, typeMigrationShape)
 		}
 	}
@@ -910,7 +914,7 @@ func requireEveryBlockTypeCarriesTheFilesVersion(t *testing.T, ctx context.Conte
 // migration that declares it (requireStoreOnlyAttributesMatchTheirMigrations).
 func requireAttributeNodesMatchTheFile(t *testing.T, ctx context.Context, pool *store.Pool, file pmdoc.BlockSchema, drift *schemaDrift) {
 	t.Helper()
-	nodes, err := graphstore.NodesOfKind(ctx, pool, schemanodes.KindAttribute)
+	nodes, err := graphstore.NodesOfKind[schemanodes.AttributeAttributes](ctx, pool, schemanodes.KindAttribute)
 	if err != nil {
 		t.Fatalf("read the attribute nodes: %v", err)
 	}
@@ -945,7 +949,7 @@ func requireAttributeNodesMatchTheFile(t *testing.T, ctx context.Context, pool *
 				drift.add(id)
 				continue
 			}
-			requireAttributeNodeCarries(t, node, typ.Name, position, declared, drift)
+			requireAttributeNodeCarries(t, ctx, pool, node, typ.Name, position, declared, drift)
 		}
 		if len(tied) != len(typ.Attributes) {
 			t.Errorf("supertag %q is tied to %d attribute nodes, want the %d its type declares", typ.Name, len(tied), len(typ.Attributes))
@@ -968,7 +972,7 @@ func requireAttributeNodesMatchTheFile(t *testing.T, ctx context.Context, pool *
 		t.Errorf("the store holds attribute node %q, which %s declares nowhere", id, blockSchemaFile)
 		drift.add(id)
 	}
-	requireStoreOnlyAttributesMatchTheirMigrations(t, file, storeOnly)
+	requireStoreOnlyAttributesMatchTheirMigrations(t, ctx, pool, file, storeOnly)
 }
 
 // storeOnlyNode is one attribute node of a type that declares no block type, with the one
@@ -997,17 +1001,14 @@ var storeOnlyAttribute = regexp.MustCompile(`\('attribute', '([a-z_ ]+)/([a-z_]+
 // A row the scan matches whose supertag is a block type of file is passed over: that attribute is
 // the file's to declare (requireAttributeNodesMatchTheFile), so the scan does not depend on how a
 // migration writes the rows of a block type's attributes.
-func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, file pmdoc.BlockSchema, nodes []storeOnlyNode) {
+func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, ctx context.Context, pool *store.Pool, file pmdoc.BlockSchema, nodes []storeOnlyNode) {
 	t.Helper()
 	type declaration struct {
 		supertag, name, kind, migration string
 		position                        int
 	}
 	declared := map[string]declaration{}
-	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
-	if err != nil {
-		t.Fatalf("load the store's migrations: %v", err)
-	}
+	migrations := loadStoreMigrations(t)
 	for _, migration := range migrations {
 		for _, match := range storeOnlyAttribute.FindAllStringSubmatch(migration.SQL, -1) {
 			if servedType(file, match[1]) {
@@ -1047,12 +1048,19 @@ func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, file pmdoc.Blo
 			t.Errorf("attribute node %q is tied to %s:%s, want one %s tuple to supertag %q as %s declares it",
 				node.ID, tie.ToKind, tie.ToID, schemanodes.TupleAttributeOf, want.supertag, want.migration)
 		}
-		carried := node.Attributes
-		position, _ := carried["position"].(float64)
-		if carried["name"] != want.name || carried["store_name"] != want.name || carried["kind"] != want.kind ||
-			int(position) != want.position || len(carried) != 4 {
-			t.Errorf("attribute node %q carries %v, want name and store name %q, kind %q and position %d as %s declares it",
-				node.ID, carried, want.name, want.kind, want.position, want.migration)
+		carried := node.Attributes.(schemanodes.AttributeAttributes)
+		// Typed fields lose the difference between a missing key and an explicit zero, so the keys
+		// the row holds are read from the row.
+		var keys []string
+		if err := pool.QueryRow(ctx, `
+			select array(select jsonb_object_keys(attributes) order by 1) from graph_nodes where kind = $1 and id = $2
+		`, node.Kind, node.ID).Scan(&keys); err != nil {
+			t.Fatalf("read the stored keys of %s: %v", node.ID, err)
+		}
+		if carried.Name != want.name || carried.StoreName != want.name || string(carried.Kind) != want.kind ||
+			carried.Position != want.position || !slices.Equal(keys, []string{"kind", "name", "position", "store_name"}) {
+			t.Errorf("attribute node %q carries %+v (keys %v), want name and store name %q, kind %q and position %d as %s declares it",
+				node.ID, carried, keys, want.name, want.kind, want.position, want.migration)
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(declared)) {
@@ -1066,37 +1074,35 @@ func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, file pmdoc.Blo
 // requireAttributeNodeCarries holds one attribute node of type typeName to what the file says
 // about that attribute: its name and place, the store name schemanodes.StoreName gives it, and
 // each field a BlockAttributeSchema carries. A node that differs is recorded in drift.
-func requireAttributeNodeCarries(t *testing.T, node graphstore.Node, typeName string, position int, declared pmdoc.BlockAttribute, drift *schemaDrift) {
+func requireAttributeNodeCarries(t *testing.T, ctx context.Context, pool *store.Pool, node graphstore.Node, typeName string, position int, declared pmdoc.BlockAttribute, drift *schemaDrift) {
 	t.Helper()
-	carried := node.Attributes
-	if name, _ := carried["name"].(string); name != declared.Name {
+	carried := node.Attributes.(schemanodes.AttributeAttributes)
+	if name := carried.Name; name != declared.Name {
 		t.Errorf("attribute node %q carries name %q, want %q", node.ID, name, declared.Name)
 		drift.add(node.ID)
 	}
-	if held, want := carried["store_name"], schemanodes.StoreName(typeName, declared.Name); held != want {
+	if held, want := carried.StoreName, schemanodes.StoreName(typeName, declared.Name); held != want {
 		t.Errorf("attribute node %q carries store name %v, want %q", node.ID, held, want)
 		drift.add(node.ID)
 	}
-	if at, ok := carried["position"].(float64); !ok || int(at) != position {
-		t.Errorf("attribute node %q carries position %v, want %d", node.ID, carried["position"], position)
+	// Typed fields lose the difference between a missing key and an explicit zero.
+	wanted := mustMarshal(t, declared.BlockAttributeSchema)
+	var hasPosition, matchesSchema bool
+	var stored string
+	if err := pool.QueryRow(ctx, `
+		select attributes ? 'position', schema = $3::jsonb, schema::text
+		from graph_nodes
+		cross join lateral (select attributes - array['name', 'store_name', 'position'] as schema) as shape
+		where kind = $1 and id = $2
+	`, node.Kind, node.ID, wanted).Scan(&hasPosition, &matchesSchema, &stored); err != nil {
+		t.Fatalf("read the stored keys of %s: %v", node.ID, err)
+	}
+	if !hasPosition || carried.Position != position {
+		t.Errorf("attribute node %q carries position %d (present: %t), want %d", node.ID, carried.Position, hasPosition, position)
 		drift.add(node.ID)
 	}
-	// The fields of BlockAttributeSchema, compared as the file writes them: the node's
-	// attributes are the attribute's own JSON with the name, the store name and the position
-	// beside it, so one encoding of each side names every difference at once.
-	stored := map[string]any{}
-	for key, value := range carried {
-		if key == "name" || key == "store_name" || key == "position" {
-			continue
-		}
-		stored[key] = value
-	}
-	wanted := map[string]any{}
-	if err := json.Unmarshal(mustMarshal(t, declared.BlockAttributeSchema), &wanted); err != nil {
-		t.Fatalf("read the file's attribute %q: %v", node.ID, err)
-	}
-	if string(mustMarshal(t, stored)) != string(mustMarshal(t, wanted)) {
-		t.Errorf("attribute node %q carries %s, want the file's %s", node.ID, mustMarshal(t, stored), mustMarshal(t, wanted))
+	if !matchesSchema {
+		t.Errorf("attribute node %q carries %s, want the file's %s", node.ID, stored, wanted)
 		drift.add(node.ID)
 	}
 }

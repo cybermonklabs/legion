@@ -104,7 +104,7 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 			})
 			mustTaskWrite(t, err)
 			if task == "m" {
-				_, _, err = records.EndRun(ctx, tx, run.Ref)
+				_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 				mustTaskWrite(t, err)
 			}
 		}

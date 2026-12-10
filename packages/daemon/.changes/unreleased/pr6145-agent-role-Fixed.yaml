@@ -8,6 +8,7 @@ body: |-
   Under the interim cross-role rule, a key whose first task is a review belongs to the reviewer.
   Its implementation step uses the canonical implementer and can wait for another implementation task.
   An explicit task selector on an issue without a registered plan now reports that no plan is registered.
+  `register_plan` validates a plan against the configured deployment's roles, so a step may name a role the deployment defines.
 time: 2026-12-10T06:24:06Z
 custom:
   Issue: pr6145
