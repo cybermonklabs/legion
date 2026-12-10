@@ -2137,7 +2137,7 @@ func (b *traceBuilder) reachVisit(iss *issueTrace) int {
 // reachSlot is the slot read.iss holds from the reach in its visit at first, read afresh with read
 // (slotEnd), and whether it holds one: none where a rule gives it back at the reach.
 func (b *traceBuilder) reachSlot(read *slotReading, first int) (window.SlotSpan, bool) {
-	end, _ := b.slotEnd(read, b.t.start, first)
+	end, _ := b.slotEnd(read, b.t.start, first, false)
 	span := window.SlotSpan{Start: b.t.start, Before: true, Inferred: true, End: end}
 	if !end.IsZero() && !end.After(span.Start) {
 		return span, false
@@ -2187,8 +2187,19 @@ func (b *traceBuilder) endReachSlotsAtWaits() {
 // the wait ends; and failing those, the end of that run of moves. So it reads no answer the slot
 // would need only after it went back. The run of moves is the visit at from and each the issue
 // moves into after it, up to the first it reaches by no move, and its marks and waits count from
-// start on; only a wait some frozen rule gives a slot back for (everyGiveBack) is asked.
-func (b *traceBuilder) slotEnd(read *slotReading, start time.Time, from int) (end, resume time.Time) {
+// start on: a ready mark its visit to merging still holds at start, and a wait that stands there,
+// each from before start, are asked at start, of the builds in force there, since the slot that
+// start opens meets them there. A slot read again from the end of an earlier one (inferStartSlot),
+// such as the issue's own native release, so meets the mark that release gave it back at under
+// the build that wrote the release. Only a wait some frozen rule gives a slot back for
+// (everyGiveBack) is asked. Where taken, the slot is taken at start, so whether it stays in the
+// phase of the visit at from is asked at start too, where start is after that visit's entry. A slot
+// held from before start, as one inferred at the reach is, was taken by that entry at the latest and
+// held to start, so it stands only under every build in force between: a build that keeps no slot
+// in the phase gives it back at its first pass, which before the reach no line of the window shows.
+// The question is asked at the entry and again at each instant up to start where the build in force
+// may change (reentryHistory.inForceChanges), and the slot goes back at the first that keeps none.
+func (b *traceBuilder) slotEnd(read *slotReading, start time.Time, from int, taken bool) (end, resume time.Time) {
 	const (
 		moveIn = iota
 		readyMark
@@ -2204,16 +2215,38 @@ func (b *traceBuilder) slotEnd(read *slotReading, start time.Time, from int) (en
 	var steps []giveBack
 	last := from
 	for {
-		steps = append(steps, giveBack{at: iss.visits[last].enter, kind: moveIn, visit: &iss.visits[last]})
+		v := &iss.visits[last]
+		at := v.enter
+		switch {
+		case last == from && taken:
+			at = maxTime(at, start)
+		case last == from:
+			for _, change := range b.history.inForceChanges(v.enter, start) {
+				steps = append(steps, giveBack{at: change, kind: moveIn, visit: v})
+			}
+		}
+		steps = append(steps, giveBack{at: at, kind: moveIn, visit: v})
 		if iss.visits[last].exit.IsZero() || last+1 == len(iss.visits) || iss.visits[last+1].in == nil {
 			break
 		}
 		last++
 	}
 	runEnd := iss.visits[last].exit
+	standing := false
 	for _, mark := range iss.ready {
-		if v := iss.visitAt(mark); v != nil && v.phase == PhaseMerging && standsAt(start, runEnd, mark) {
-			steps = append(steps, giveBack{at: mark, kind: readyMark, visit: v})
+		v := iss.visitAt(mark)
+		if v == nil || v.phase != PhaseMerging {
+			continue
+		}
+		at := mark
+		if mark.Before(start) {
+			if standing || !standsAt(v.enter, v.exit, start) {
+				continue
+			}
+			at, standing = start, true
+		}
+		if standsAt(start, runEnd, at) {
+			steps = append(steps, giveBack{at: at, kind: readyMark, visit: v})
 		}
 	}
 	for i := range iss.waits {
@@ -2257,7 +2290,8 @@ func (b *traceBuilder) inferStartSlots() {
 
 // startReading is the readings of one issue's slot at the window's start (inferStartSlot): pre for
 // the checks before its start is known, final for the slot from that start, and discarded the
-// reasons whose input each earlier reading from a start a give-back replaced recorded first.
+// reasons whose input each earlier reading from a start a give-back replaced, or the walk back to
+// that start, recorded first.
 type startReading struct {
 	pre, final slotReading
 	discarded  []string
@@ -2270,32 +2304,51 @@ type startReading struct {
 // where it gives the slot, or a slot line inside the slot's read end leaves it without one. The
 // issue holds no slot span that stands at the start; no wait of it stands there that the slot goes
 // back for (slotReading.givesBack), asked only of a wait some frozen rule gives a slot back for
-// (everyGiveBack); its visit to merging, where it stands in one, holds no merger's ready mark
-// before the start that the slot went back at (readyMarkAt), since from that mark on the issue
-// keeps no slot in the visit; and a worker of the run started in it after its last slot went back
-// and before the start, which is the record's sight of the slot, since the daemon starts the worker
-// of a phase that keeps a slot only once its issue holds one. An architect's turn starts on no
-// slot, so it gives none. The slot runs from the later of the run's
-// entry and the end of the issue's last slot until a rule gives it back (slotEnd). Where a rule
-// gives it back before the window's start, at a ready mark or a wait, the issue holds a slot again
-// only from the end of that visit to merging or of that wait, so the slot is read again from there,
-// and a worker's turn must start after it; one given back by the window's start with no such end
-// before it, or with no turn after that end, is no slot at it. Where an answer it needs cannot be
-// read, it reads anySlot's there, and the slot some rule would infer is kept unknown (unknownSlot),
-// with an unreadable input (slotReading): an answer the checks before its start read (r.pre) as
-// well as one its final reading reads, since each decides whether the slot stands at the window's
-// start or where it starts, but not one read only by a reading a give-back before the slot's final
-// start replaced. A slot line after the start that gives the issue a slot before the slot's end,
-// the end the reading gives it, shows it held none, and leaves it without, known or unknown. An
-// issue whose flight the slot changes has its link waits read again, since they are read in flight
-// alone, and one of them that stands at the start takes the slot away again where the slot goes
-// back for that wait, and makes it unknown where that answer cannot be read; a wait whose start
-// rests on the unknown slot itself is no input to that answer (slotReading.givesBack), so it leaves
-// the slot unknown.
+// (everyGiveBack); and a worker of the run started in it after its last slot went back and before
+// the start, which is the record's sight of the slot, since the daemon starts the worker of a phase
+// that keeps a slot only once its issue holds one. An architect's turn starts on no slot, so it
+// gives none. The slot runs from the later of the run's entry and the end of the issue's last slot
+// until a rule gives it back (slotEnd), a merger's ready mark among those give-backs: a mark gives
+// the slot back only under a build that reads marks, asked where the slot meets it, at the mark or
+// at a take after it, so a mark under such a build stops no slot a later build takes again. A slot
+// that starts after a visit's entry, from the end of the issue's last slot, is a take at that
+// instant: whether it stays in that visit's phase is asked there, of the builds in force there, the
+// check that the issue stands in a phase its rule keeps a slot in among them, and the walk back to
+// the run's entry stops at that visit, so no question is asked at an entry before the take. The walk
+// back's readings decide only where the slot starts, which the final reading reads again from there,
+// so an input only they recorded first is one a reading from a start a give-back replaced recorded
+// (r.discarded). Where a rule gives it back before the window's start, at a ready mark or a wait,
+// the issue holds a slot again only from the end of that visit to merging or of that wait, so the
+// slot is read again from there, and a worker's turn must start after it; one given back by the
+// window's start with no such end before it, or with no turn after that end, is no slot at it.
+// Where an answer it needs cannot be read, it reads anySlot's there, and the slot some rule would
+// infer is kept unknown (unknownSlot), with an unreadable input (slotReading): an answer the checks
+// before its start read (r.pre) as well as one its final reading reads, since each decides whether
+// the slot stands at the window's start or where it starts, but not one read only by a reading a
+// give-back before the slot's final start replaced. A slot line after the start that gives the
+// issue a slot before the slot's end, the end the reading gives it, shows it held none, and leaves
+// it without, known or unknown. An issue whose flight the slot changes has its link waits read
+// again, since they are read in flight alone, and one of them that stands at the start takes the
+// slot away again where the slot goes back for that wait, and makes it unknown where that answer
+// cannot be read; a wait whose start rests on the unknown slot itself is no input to that answer
+// (slotReading.givesBack), so it leaves the slot unknown.
 func (b *traceBuilder) inferStartSlot(iss *issueTrace, r *startReading) bool {
 	from := b.t.from
 	at := slices.IndexFunc(iss.visits, func(v visit) bool { return standsAt(v.enter, v.exit, from) })
-	if at < 0 || slotStandsAt(iss, from) || !r.pre.keeps(iss.visits[at].enter, iss.visits[at].phase) {
+	if at < 0 || slotStandsAt(iss, from) {
+		return false
+	}
+	// lastEnd is the end of the issue's last slot before the window's start, zero where none ended
+	// before it: a slot taken again is taken no earlier, so each visit's question is asked at the
+	// later of its entry and lastEnd (takenIn).
+	var lastEnd time.Time
+	for _, span := range iss.slots {
+		if !span.End.IsZero() && span.End.Before(from) && span.End.After(lastEnd) {
+			lastEnd = span.End
+		}
+	}
+	takenIn := func(v visit) time.Time { return maxTime(v.enter, lastEnd) }
+	if !r.pre.keeps(takenIn(iss.visits[at]), iss.visits[at].phase) {
 		return false
 	}
 	waitGivesBack := func() bool {
@@ -2306,24 +2359,18 @@ func (b *traceBuilder) inferStartSlot(iss *issueTrace, r *startReading) bool {
 	if waitGivesBack() {
 		return false
 	}
-	if mark, ready := readyMarkAt(iss, from); ready && r.pre.readsMark(mark) {
-		return false
-	}
 	first := at
-	for first > 0 {
+	walk := slotReading{b: b, iss: iss}
+	for first > 0 && lastEnd.Before(iss.visits[first].enter) {
 		v, before := iss.visits[first], iss.visits[first-1]
 		if v.in == nil || !before.exit.Equal(v.enter) || before.phase == PhaseAdmitted ||
-			!r.pre.keeps(before.enter, before.phase) {
+			!walk.keeps(takenIn(before), before.phase) {
 			break
 		}
 		first--
 	}
-	start := iss.visits[first].enter
-	for _, span := range iss.slots {
-		if !span.End.IsZero() && span.End.Before(from) && span.End.After(start) {
-			start = span.End
-		}
-	}
+	r.discarded = append(r.discarded, walk.added...)
+	start := takenIn(iss.visits[first])
 	started := func(start time.Time) bool {
 		return slices.ContainsFunc(iss.turns, func(t window.Turn) bool {
 			if t.Start.Before(start) || !t.Start.Before(from) {
@@ -2342,7 +2389,7 @@ func (b *traceBuilder) inferStartSlot(iss *issueTrace, r *startReading) bool {
 		r.discarded = append(r.discarded, r.final.added...)
 		r.final = slotReading{b: b, iss: iss}
 		var resume time.Time
-		if end, resume = b.slotEnd(&r.final, start, s); end.IsZero() || end.After(from) {
+		if end, resume = b.slotEnd(&r.final, start, s, true); end.IsZero() || end.After(from) {
 			break
 		}
 		if resume.IsZero() || !resume.Before(from) {
@@ -2383,23 +2430,6 @@ func (b *traceBuilder) inferStartSlot(iss *issueTrace, r *startReading) bool {
 		iss.slots[place] = unknownSlot(iss, span, r.pre.reasons[0])
 	}
 	return true
-}
-
-// readyMarkAt is the merger's ready mark (issueTrace.ready) that stands at at in iss's visit to
-// merging, and whether there is one. Under a rule that gives the slot back at that mark
-// (ruleSpec.readsReadyMark) the issue keeps no slot in the visit from the mark on.
-func readyMarkAt(iss *issueTrace, at time.Time) (time.Time, bool) {
-	for _, v := range iss.visits {
-		if v.phase != PhaseMerging || !standsAt(v.enter, v.exit, at) {
-			continue
-		}
-		for _, mark := range iss.ready {
-			if !mark.Before(v.enter) && mark.Before(at) {
-				return mark, true
-			}
-		}
-	}
-	return time.Time{}, false
 }
 
 // slotStandsAt says whether a slot span of iss stands at at: begun at or before it and not ended

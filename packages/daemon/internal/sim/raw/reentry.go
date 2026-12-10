@@ -1517,6 +1517,30 @@ func (h *reentryHistory) inForceAt(at time.Time, native bool) ([]buildInForce, *
 		at.Format(time.RFC3339Nano)
 }
 
+// inForceChanges is each instant after after and at or before through where the build in force
+// (inForceAt) may change: before the window's first part, the start of each record span the daemon
+// is not stopped in, and the end of a span no other span starts at, from where the record covers
+// nothing; and the start of each part. A stopped daemon gives no slot back, so its span's start is
+// no such instant: the build that takes over after it is asked at its own span's start.
+func (h *reentryHistory) inForceChanges(after, through time.Time) []time.Time {
+	var changes []time.Time
+	within := func(at time.Time) bool { return at.After(after) && !at.After(through) }
+	for i, span := range h.spans {
+		if span.Daemon != "stopped" && within(span.From) && span.From.Before(h.parts[0].From) {
+			changes = append(changes, span.From)
+		}
+		if within(span.To) && span.To.Before(h.parts[0].From) && (i+1 == len(h.spans) || !h.spans[i+1].From.Equal(span.To)) {
+			changes = append(changes, span.To)
+		}
+	}
+	for _, part := range h.parts {
+		if within(part.From) {
+			changes = append(changes, part.From)
+		}
+	}
+	return changes
+}
+
 func inForceNames(builds []buildInForce) string {
 	names := make([]string, len(builds))
 	for i, build := range builds {

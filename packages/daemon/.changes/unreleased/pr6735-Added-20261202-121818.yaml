@@ -245,7 +245,19 @@ body: |-
     whether and from when the slot stands cannot read makes it unknown, and a rule read only before
     an earlier give-back, before a give-back at the reach, or to find where a slot that does not
     stand would start, is no unreadable input. A slot inferred after a release for a wait was taken
-    again before that turn, so before the window's start, and the line wait stays measured.
+    again before that turn, so before the window's start, and the line wait stays measured. A slot
+    read again from an earlier slot's end, the issue's own native release among them, asks a ready
+    mark or wait still standing there at that end, of the builds in force there, so no slot is
+    inferred from a release a build wrote at a mark it gives the slot back at; a mark gives the
+    slot back only under a build that reads marks, asked where the slot meets it, so a later build
+    that reads none may take the slot again after a release. Such a slot is a take at that end:
+    whether it stays in its visit's phase is asked there too, never at that visit's entry or an
+    earlier one, so none is inferred from a release a later build wrote in a phase it keeps no slot
+    in. A slot inferred at the reach was taken by its visit's entry and held to the reach, so it
+    stands only where every build in force between keeps it in that phase, asked at the entry and
+    wherever the build in force may change up to the reach, since a build that keeps none gives it
+    back at its first pass, which no line before the reach shows; it is unknown where one cannot be
+    read.
     Observed turns belong only to the run containing their original start, even across a reopen.
     Reading git wants still validates each gathered daemon source and its manifest digest.
     Before the log reach, `build` reads Dispatch leaves and re-entries under the source commits

@@ -2311,6 +2311,50 @@ func TestANativeLineInsideAStoppedSpanIsReadByTheProcessesThatMayHaveWrittenIt(t
 	}
 }
 
+// A slot the daemon gives back at a native release is not inferred again from that release while
+// the merger's ready mark that gave it back still stands. ACME-1 carries a slot and a move into
+// awaiting_merge from before the reach, where 9689e2c5 runs, which gives nothing back at the mark.
+// The process that starts under e9be5bb3 releases the slot at 09:30, inside the stopped span of its
+// start-up, then writes its started line and the merged close's wait, and a merger's turn follows.
+// The mark stands at the release, so whether a slot starts there is asked there, of the process
+// that may have written the release, and e9be5bb3 gives the slot back at the mark: ACME-1 holds no
+// slot after 09:30, and the release instant is a stopped-span line a new process's reading
+// answered (window.Window.StoppedSpanLines).
+func TestNoSlotIsInferredFromAReleaseWhileTheReadyMarkStands(t *testing.T) {
+	t.Parallel()
+	e9be := reentryCommits["legion-v19.49.1"]
+	m, boot := lateFirstPart(t, "legion-v19.57.3", reentryCommits["legion-v19.57.3"], "10:30:00")
+	record := reentryOptions(t, `[`+
+		`{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T09:20:00Z","daemon":"running","builds":[{"commit":"`+untagged9689+`"}],"evidence":["synthetic deployment record"]},`+
+		`{"from":"2001-03-05T09:20:00Z","to":"2001-03-05T09:35:00Z","daemon":"stopped","catchUp":"unknown","builds":[],"evidence":["synthetic stop"]},`+
+		`{"from":"2001-03-05T09:35:00Z","to":"2001-03-05T10:30:00Z","daemon":"running","builds":[{"commit":"`+e9be+`"}],"evidence":["synthetic deployment record"]}]`)
+	w := lateBuild(t, m, record, map[string]string{
+		RawLogFile: jsonLines(
+			`{"time":"2001-03-05T09:20:00Z","level":"INFO","msg":"legion daemon stopping","project":"ACME"}`,
+			`{"time":"2001-03-05T09:20:01Z","level":"INFO","msg":"legion daemon stopped","project":"ACME"}`,
+			`{"time":"2001-03-05T09:25:00Z","msg":"daemon: opening the store; a connection error that the next attempt can clear is tried again"}`,
+			`{"time":"2001-03-05T09:30:00Z","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`,
+			`{"time":"2001-03-05T09:35:00Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`,
+			`{"time":"2001-03-05T09:36:00Z","msg":"workflow: a merged issue's close waits for the issues beneath it","issue":"ACME-1","tree":"ACME-1","pullRequest":7,"waitingFor":"ACME-2"}`,
+			`{"time":"2001-03-05T09:45:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-merger","generation":1}`,
+			boot),
+		RawEventsDir + "/ACME-1.jsonl": stateEvent("ACME-1", 1, "07:00:00", "todo", "", nil),
+		slotCarryTestFile:              jsonLines(slotCarryRecord(t, []string{"ACME-1"}, `{"time":"2001-03-05T08:20:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`)),
+		phaseCarryTestFile:             jsonLines(phaseCarryRecord(`{"time":"2001-03-05T08:40:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"merging","to":"awaiting_merge","trigger":"ready","status":"retro"}`)),
+	})
+	slots := w.Issues["ACME-1"].Timeline.Slots
+	release := mustAt(t, "2001-03-05T09:30:00Z")
+	if len(slots) != 1 || slots[0].Inferred || !slots[0].Start.Equal(mustAt(t, "2001-03-05T09:00:00Z")) || !slots[0].End.Equal(release) {
+		t.Errorf("slots = %+v; want only the carried slot, from the reach to its release at 09:30", slots)
+	}
+	if want := (window.StoppedSpanLines{New: 1}); w.StoppedSpanLines != want {
+		t.Errorf("stopped span lines = %+v; want %+v, the release read under the new process", w.StoppedSpanLines, want)
+	}
+	if slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool { return u.Kind == window.UnplacedSlotInput }) {
+		t.Errorf("unreadable = %+v; want no slot reading left unread", w.Unreadable)
+	}
+}
+
 // A reparent after the child's record asks every candidate whether readmit records no former tree
 // (noFormerTreeAt), since only a build that records one can adopt. ACME-1, recorded under ACME-9 at
 // 09:40, moves under ACME-8 at 09:41. Where ACME-8 is a child of ACME-9:
@@ -2532,7 +2576,13 @@ func TestAnInferredSlotEndsAtAGiveBackBeforeTheWindowsStart(t *testing.T) {
 // only where a wait some rule gives the slot back for stands there; where a wait the start slot's
 // own flight brings there meets builds that disagree, the slot is unknown. A move into
 // awaiting_children where no release is recorded, or under a build with no frozen slot rule, stays
-// unread.
+// unread. A slot inferred to start after its visit's entry is a take at that start, so the visit's
+// question, the walk back's among them, is asked there: one a later build gives back at a release
+// is not inferred again from it, and a rule the reader cannot read at an earlier entry is no input.
+// A slot inferred at the reach was taken by its visit's entry and held to the reach, so it stands
+// only where every build in force from that entry to the reach keeps it, and is unknown where one
+// cannot be read. A ready mark gives the slot back only under a build that reads marks, so a later
+// build that reads none takes the slot again after a release.
 func TestTheGiveBacksOfAnInferredSlotBeforeTheWindowsStart(t *testing.T) {
 	t.Parallel()
 	v20, v19, e9be := reentryCommits["legion-v20.42.5"], reentryCommits["legion-v19.57.3"], reentryCommits["legion-v19.49.1"]
@@ -2696,6 +2746,67 @@ func TestTheGiveBacksOfAnInferredSlotBeforeTheWindowsStart(t *testing.T) {
 			files:  blockedSince0800,
 			want: []window.SlotSpan{{Start: at("09:20:00"), Inferred: true,
 				Reason: "slot rule unread: candidate builds in force at 2001-03-05T10:00:00Z disagree on whether the slot goes back for a link wait: " + v19 + ", " + v20, Unknown: true}}},
+		// A slot inferred to start after its visit's entry is a take at that start, so its move-in
+		// question is asked there, of the builds in force there: 958173da, in force from 09:20, keeps
+		// no slot in retro, where 9689e2c5, in force at the entry, keeps one, so the slot 958173da
+		// gives back at 09:30 is not inferred again from that release, though a worker's turn follows.
+		{name: "a slot a later build gives back at a release is not inferred again from it", rule: "legion-v20.42.5", commit: v20,
+			record: recordOf(t, []string{"06:00:00", "09:20:00", untagged9689}, []string{"09:20:00", "10:30:00", v20}),
+			lines:  []string{`{"time":"2001-03-05T09:30:00Z","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`, turn("09:45:00")},
+			files: map[string]string{
+				slotCarryTestFile:  jsonLines(slotCarryRecord(t, []string{"ACME-1"}, `{"time":"2001-03-05T08:20:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`)),
+				phaseCarryTestFile: jsonLines(phaseCarryRecord(`{"time":"2001-03-05T08:40:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"accepting","to":"retro","trigger":"sign_off","status":"retro"}`)),
+			},
+			want: []window.SlotSpan{{Start: at("09:00:00"), End: at("09:30:00"), Before: true}}},
+		// The same take reads no rule at an entry before it: no question of the visit the slot is
+		// taken in, nor of a visit before it, is asked at the entry of either at 09:00, where no frozen
+		// slot rule reads 8298fc71, so the slot taken again after the wait at 09:40 is known.
+		{name: "a slot taken after its visit's entry reads no rule at that entry", rule: "legion-v20.42.5", commit: v20,
+			record: recordOf(t, []string{"06:00:00", "09:02:00", noFrozenSlotRule}, []string{"09:02:00", "10:30:00", v20}),
+			lines: []string{moved("09:00:00", "planning", "implementing", "planner_completed"),
+				`{"time":"2001-03-05T09:05:00Z","msg":"admission: a pass moved slots","slots":0,"cap":4,"given":null,"taken":[{"issue":"ACME-1","reason":"link_wait"}],"passed":null}`,
+				turn("09:50:00")},
+			files: map[string]string{
+				slotCarryTestFile:              jsonLines(slotCarryRecord(t, []string{"ACME-1"}, `{"time":"2001-03-05T08:40:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`)),
+				RawEventsDir + "/ACME-1.jsonl": stateEvent("ACME-1", 1, "08:00:00", "todo", "", nil) + stateEvent("ACME-1", 2, "09:05:00", "in_progress", "", []string{"ACME-2"}),
+				RawEventsDir + "/ACME-2.jsonl": stateEvent("ACME-2", 1, "07:00:00", "todo", "", nil) + stateEvent("ACME-2", 2, "09:40:00", "done", "", nil),
+			},
+			want: []window.SlotSpan{{Start: at("09:00:00"), End: at("09:05:00"), Before: true, Reason: "link_wait", ForWait: true},
+				{Start: at("09:40:00"), Inferred: true}},
+			unneeded: "in force at 2001-03-05T09:00:00Z"},
+		// A slot inferred at the reach was taken by its visit's entry and held to the reach, so it
+		// stands only under every build in force from that entry to the reach: a build that keeps
+		// no slot in the phase gives it back at its first pass, which before the reach no line of the
+		// window shows. The phase is asked at the entry and at the start of each record span after it.
+		// 958173da, in force from 08:45, keeps no slot in retro, so no slot stands at the reach,
+		// though 9689e2c5 kept one at the move into retro at 08:30; e9be5bb3 keeps one there, so the
+		// slot stands; and a build no frozen slot rule reads, in force from 08:40, leaves it unknown.
+		{name: "a slot from the reach a later build before the reach keeps none of is given back", rule: "legion-v20.42.5", commit: v20,
+			record: recordOf(t, []string{"06:00:00", "08:45:00", untagged9689}, []string{"08:45:00", "10:30:00", v20}),
+			lines:  []string{moved("08:30:00", "accepting", "retro", "sign_off"), moved("10:45:00", "retro", "merging", "retro_completed")}},
+		{name: "a slot from the reach every build before the reach keeps stands", rule: "legion-v20.42.5", commit: v20,
+			record: recordOf(t, []string{"06:00:00", "08:45:00", untagged9689}, []string{"08:45:00", "10:30:00", e9be}),
+			lines:  []string{moved("08:30:00", "accepting", "retro", "sign_off"), moved("10:45:00", "retro", "merging", "retro_completed")},
+			want:   []window.SlotSpan{{Start: at("09:00:00"), End: at("10:45:00"), Before: true, Inferred: true}}},
+		{name: "a slot from the reach a build before the reach cannot read is unknown", rule: "legion-v20.42.5", commit: v20,
+			record: recordOf(t, []string{"06:00:00", "08:40:00", untagged9689}, []string{"08:40:00", "08:50:00", noFrozenSlotRule},
+				[]string{"08:50:00", "10:30:00", untagged9689}),
+			lines: []string{moved("08:30:00", "accepting", "retro", "sign_off"), moved("10:45:00", "retro", "merging", "retro_completed")},
+			want: []window.SlotSpan{{Start: at("09:00:00"), End: at("10:45:00"), Before: true, Inferred: true, Unknown: true,
+				Reason: "slot rule unread: no frozen slot rule reads build " + noFrozenSlotRule + " in force at 2001-03-05T08:40:00Z"}}},
+		// A ready mark gives the slot back only under a build that reads marks: 9542c6fb, in force at
+		// the mark at 09:05, does, but untagged 9689e2c5, in force from 09:20, keeps a slot in merging
+		// and reads no mark, so after the release at 09:30 a merger's turn shows the slot taken again.
+		{name: "a slot a later build that reads no mark takes again after a release", rule: "legion-v19.57.3", commit: v19,
+			record: recordOf(t, []string{"06:00:00", "09:20:00", v19}, []string{"09:20:00", "10:30:00", untagged9689}),
+			lines: []string{moved("09:05:00", "merging", "awaiting_merge", "ready"),
+				`{"time":"2001-03-05T09:30:00Z","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`,
+				`{"time":"2001-03-05T09:45:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-merger","generation":1}`},
+			files: map[string]string{
+				slotCarryTestFile:  jsonLines(slotCarryRecord(t, []string{"ACME-1"}, `{"time":"2001-03-05T08:20:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`)),
+				phaseCarryTestFile: jsonLines(phaseCarryRecord(`{"time":"2001-03-05T08:40:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"retro","to":"merging","trigger":"retro_completed","status":"retro"}`)),
+			},
+			want: []window.SlotSpan{{Start: at("09:00:00"), End: at("09:30:00"), Before: true}, {Start: at("09:30:00"), Inferred: true}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
