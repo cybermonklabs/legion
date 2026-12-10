@@ -80,10 +80,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 90 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      # The pg_dump and pg_restore wrappers the step "Wrap the service's Postgres clients for restore
-      # tests" writes, which storetest.Restore takes before PATH's older clients
-      # (storetest.PGBinEnv). Beside the checkout: a job's env cannot read runner.temp.
-      DISPATCH_TEST_PG_BIN: ${{ github.workspace }}/../pg-bin
+      DISPATCH_TEST_PG_BIN: ${{ github.workspace }}/../pg-bin # beside the checkout: a job's env cannot read runner.temp
       # The broker's store, which the package's contract tests open (brokerstoretest.Open in
       # internal/dispatch/api/contract_test.go) and skip without; a skip is a pass, so without this
       # variable they never run under the race detector.

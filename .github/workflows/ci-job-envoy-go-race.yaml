@@ -185,6 +185,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      DISPATCH_TEST_PG_BIN: ${{ github.workspace }}/../pg-bin # beside the checkout: a job's env cannot read runner.temp
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: envoy-go-race/packages[2]
       BAZEL_TARGETS: >-
@@ -229,6 +230,10 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # storetest's restore test streams a dump into pg_restore (storetest.Restore), which runs
+      # the service container's own clients through these wrappers, whose major is the server's.
+      - name: Wrap the service's Postgres clients for restore tests
+        run: .github/scripts/pg-client-from-service.sh "${{ job.services.postgres.id }}" "$DISPATCH_TEST_PG_BIN"
       - name: Sample the service's connections while the race tests run
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
@@ -238,6 +243,8 @@ jobs:
         with:
           job: envoy-go-race
           export-go-env: 'true'
+      # --test_env=DISPATCH_TEST_PG_BIN passes the wrappers' directory to storetest's restore test:
+      # this unit's own flag, since a line of .bazelrc reaches every test target (//:bazel_pins).
       - name: Race-test delivery, bus, store helpers, session, kvwatch, natscred, testnats, natscallout and oidc
         uses: ./.github/actions/bazel-test
         with:
@@ -247,7 +254,7 @@ jobs:
           unit: packages
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=1800
+          flags: --config=race --test_timeout=1800 --test_env=DISPATCH_TEST_PG_BIN
       - name: Report the service's peak connections
         if: always()
         timeout-minutes: 1

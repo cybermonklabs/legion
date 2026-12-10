@@ -862,6 +862,7 @@ job_steps_test(
         ":install_pg18_client",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go-race.yaml",
+        "//.github/scripts:pg-client-from-service.sh",
         "//packages/envoy:go.mod",
     ],
 )
