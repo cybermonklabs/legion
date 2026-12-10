@@ -1844,7 +1844,7 @@ func daemonPlan() dispatch.PlanWrite {
 // writes close-wait.md (outbox_close_wait.go). The step record PutStep writes is a fresh one at
 // each run of the script, the first write of its run (daemonStep); PutStepRating rates that same
 // record, a retro's, PutStepExperiment writes its issue's experiment and variant onto it,
-// PutStepCommits writes the run's start and end commits onto it, both rigCommit, and
+// PutStepCommits writes onto it the commits its run started and ended at, rigCommit both, and
 // PutPlan writes a fresh default plan of the run. PutProjectController publishes P's controller
 // as the daemon's boot with none registered publishes it, no session at revision 0
 // (TestBrokerDaemonPublishesProjectController); a credential that is no daemon's sends the same
@@ -2020,11 +2020,11 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 // session other-project-worker. A token that names one project writes another project's objects
 // (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
 // only a Legion daemon's session writes: the daemon's script's step record, its rating, its
-// experiment, its commits and its plan are refused 403 STEP_WRITER, and its role holders 403 ROLE_HOLDER_FORBIDDEN, because
-// other-project-worker is no daemon's session. The table names each request that names no issue,
-// which this control cannot tell apart: the conversation file's upload to the caller's own session
-// among them. Its upload to the role of P's session, another session's conversation, is refused
-// 403 SESSION_SCOPE, which the control shows too.
+// experiment, its commits and its plan are refused 403 STEP_WRITER, and its role holders 403
+// ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session. The table names
+// each request that names no issue, which this control cannot tell apart: the conversation file's
+// upload to the caller's own session among them. Its upload to the role of P's session, another
+// session's conversation, is refused 403 SESSION_SCOPE, which the control shows too.
 func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
