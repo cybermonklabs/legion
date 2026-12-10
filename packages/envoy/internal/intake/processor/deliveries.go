@@ -187,6 +187,15 @@ func keepInProgress(msg *nats.Msg, ackWait time.Duration) (stop func()) {
 func (h *handling) try(ctx context.Context) error {
 	p := h.p
 	d, err := delivery.Read(ctx, h.msg, p.bodies.Objects())
+	if errors.Is(err, nats.ErrObjectNotFound) {
+		if err := h.acknowledge(ctx, d); err != nil {
+			return err
+		}
+		p.processed.Inc([2]string{"route", string(d.Route)}, [2]string{"outcome", BodyAbsent})
+		p.config.Logger.Error("intake delivery body absent", slog.String("delivery", d.SenderID),
+			slog.String("route", string(d.Route)), slog.String("object", d.Object))
+		return nil
+	}
 	if errors.Is(err, delivery.ErrUnreadable) {
 		return h.malformed(ctx, d, err)
 	}

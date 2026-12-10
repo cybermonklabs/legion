@@ -45,9 +45,14 @@ type Rig struct {
 // bucket made from the declaration changed by options.
 func NewRig(t *testing.T, options ...intaketest.Option) *Rig {
 	t.Helper()
-	r := &Rig{Rig: intaketest.NewRig(t, options...), CI: &CIRecords{}}
+	return completeRig(t, intaketest.NewRig(t, options...), 1, options...)
+}
+
+func completeRig(t *testing.T, base *intaketest.Rig, copies int, options ...intaketest.Option) *Rig {
+	t.Helper()
+	r := &Rig{Rig: base, CI: &CIRecords{}}
 	var err error
-	r.Notifications, err = bus.ConnectOwningStream([]string{r.URL}, bus.WithReplicas(1), bus.WithLogger(r.Logger()))
+	r.Notifications, err = bus.ConnectOwningStream([]string{r.URL}, bus.WithReplicas(copies), bus.WithLogger(r.Logger()))
 	if err != nil {
 		t.Fatalf("make the notification stream: %v", err)
 	}
@@ -97,6 +102,8 @@ type ProcessorSetup struct {
 	// Fold has the processor record its CI observations into the fold it hosts on envoy_ci_state,
 	// as in production, rather than into the rig's CI.
 	Fold bool
+	// URL routes this processor through a wire proxy; the rig's URL where empty.
+	URL string
 	// Clock is the processor's clock; the wall clock where nil.
 	Clock clock.Clock
 }
@@ -120,7 +127,11 @@ func (r *Rig) NewProcessor(t *testing.T, setup ProcessorSetup) *Processor {
 	if holder == "" {
 		holder = t.Name()
 	}
-	client, err := bus.Connect([]string{r.URL}, bus.WithStreamMessageReads(), bus.WithLogger(r.Logger().With("holder", holder)))
+	uri := setup.URL
+	if uri == "" {
+		uri = r.URL
+	}
+	client, err := bus.Connect([]string{uri}, bus.WithStreamMessageReads(), bus.WithLogger(r.Logger().With("holder", holder)))
 	if err != nil {
 		t.Fatalf("connect the processor %s: %v", holder, err)
 	}

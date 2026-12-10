@@ -5,9 +5,9 @@
 // and the topic, records each CI observation, and acknowledges the delivery only after. A body that
 // does not decode is acknowledged and counted malformed; a delivery an envelope of which NATS
 // refuses for good is written to the held bucket first (internal/intake/held). It deletes a
-// delivery's object once the delivery is processed, and once an hour each object that no stored
-// delivery and no held record names an hour after its put. It hosts the CI fold on envoy_ci_state
-// and its summary loop (internal/cistore), which publishes the settlements.
+// delivery's object once the delivery is processed. At startup and once a minute,
+// its reclaim lists the objects and fences each unreferenced object an hour after
+// this process first listed it. It hosts the CI fold and its summary loop.
 package processor
 
 import (
@@ -51,7 +51,8 @@ type CIRecorder interface {
 // The processor's metrics (the spec's "Names a reader needs").
 const (
 	// ProcessedMetric counts each delivery the processor acknowledges, by route and outcome:
-	// processed, malformed, or held once its held record is written.
+	// processed, malformed, held once its held record is written, or body_absent
+	// when a late delivery or held record names an object already reclaimed.
 	ProcessedMetric = "envoy_intake_processed_total"
 	// LateCopiesMetric counts by hook each copy taken more than LateCopyAge after the receiver
 	// stored it.
@@ -67,22 +68,27 @@ const (
 
 // The outcomes ProcessedMetric counts.
 const (
-	Processed = "processed"
-	Malformed = "malformed"
-	Held      = "held"
+	Processed  = "processed"
+	Malformed  = "malformed"
+	Held       = "held"
+	BodyAbsent = "body_absent"
 )
 
 // LateCopyAge is the age past which a copy's envelopes can publish again:
 // ENVOY_NOTIFICATIONS' duplicate window (contracts.DeliveryDuplicateWindow).
 const LateCopyAge = contracts.DeliveryDuplicateWindow
 
-// ReclaimAge is the age past which an object that no stored delivery and no held record names is
-// deleted.
+// ReclaimAge is the minimum time since this process first listed an object
+// before its reclaim can fence and delete it.
 const ReclaimAge = time.Hour
 
 // MaxRetryBackoff is the longest a delivery waits between two tries of a step that failed: the
 // processor tries it again with a backoff that doubles from a second up to this, with no age limit.
 const MaxRetryBackoff = time.Minute
+
+// ReclaimInterval bounds the delay to an object's first listing and to each
+// later pass. A restart starts a new first-listing hour.
+const ReclaimInterval = time.Minute
 
 // The summary loop's debounce and tick, the listener's defaults (ENVOY_CI_DEBOUNCE, ciSummaryTick):
 // a record is settled once it has been quiet for SummaryDebounce, at the next instant of a grid of
@@ -147,6 +153,9 @@ type Processor struct {
 	heldTimer   *held.Timer
 	routeBounds map[delivery.Route]int
 	heldFull    map[delivery.Route]int
+
+	reclaimMu   sync.Mutex
+	firstListed map[string]time.Time
 }
 
 // buckets are the key-value buckets the processor opens on its one client.
@@ -219,6 +228,7 @@ func New(config Config) (*Processor, error) {
 		fullStores:  map[string]bool{},
 		routeBounds: map[delivery.Route]int{},
 		heldFull:    map[delivery.Route]int{},
+		firstListed: map[string]time.Time{},
 	}
 	if err := p.openHeld(); err != nil {
 		return nil, err
@@ -248,6 +258,11 @@ func (p *Processor) Run(ctx context.Context) error {
 		defer pulls.Done()
 		_ = p.heldTimer.Run(ctx)
 	}()
+	pulls.Add(1)
+	go func() {
+		defer pulls.Done()
+		p.runReclaim(ctx)
+	}()
 	for _, route := range delivery.Routes() {
 		pulls.Add(1)
 		go func() {
@@ -273,11 +288,6 @@ type settlements struct {
 func (s settlements) Publish(item contracts.Envelope) error {
 	return s.publisher.PublishEachWithin(s.ctx, item, nil)
 }
-
-// Reclaim is one pass of the object reclaim, which Run makes once an hour and once at its start:
-// it deletes each object of the body store that no stored delivery and no held record names and
-// that is ReclaimAge old, and answers how many it deleted.
-func (p *Processor) Reclaim(ctx context.Context) (int, error) { return 0, errNotBuilt }
 
 // TryHeld is one pass of the held records' timer (held.Timer.Pass), which Run makes each time a
 // record's next try comes due: under the timer's lease, it publishes each due record's delivery as

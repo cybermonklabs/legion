@@ -4,6 +4,7 @@ go_library(
     name = "held",
     srcs = [
         "held.go",
+        "reference.go",
         "timer.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/intake/held",

@@ -52,7 +52,7 @@ func (p *Processor) publishHeld(ctx context.Context, d delivery.Delivery) error 
 	if d.Object != "" {
 		body, err := p.bodies.Objects().GetBytes(d.Object, nats.Context(ctx))
 		if errors.Is(err, nats.ErrObjectNotFound) {
-			p.processed.Inc([2]string{"route", string(d.Route)}, [2]string{"outcome", "body_absent"})
+			p.processed.Inc([2]string{"route", string(d.Route)}, [2]string{"outcome", BodyAbsent})
 			p.config.Logger.Error("intake held body absent", slog.String("delivery", d.SenderID), slog.String("route", string(d.Route)), slog.String("object", d.Object))
 			return held.ErrBodyAbsent
 		}

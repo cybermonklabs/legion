@@ -268,8 +268,6 @@ func (refusedPublisher) PublishEachWithin(context.Context, contracts.Envelope, f
 // duplicate window and after 72 hours, a body that does not decode, an envelope refused for good,
 // and the objects the reclaim keeps. Each row runs a receiver through httptest and processors on a
 // real NATS server, on the stores of the declaration on an account of its own (proctest.Rig).
-// The row of an object no stored delivery and no held record names is held until the plan gives
-// its reclaim's schedule.
 func TestTheDeliveryStateTable(t *testing.T) {
 	t.Parallel()
 
@@ -523,10 +521,12 @@ func TestTheDeliveryStateTable(t *testing.T) {
 	t.Run("an object whose delivery waits in a backlog: not reclaimed", func(t *testing.T) {
 		t.Parallel()
 		rig := stateRig(t)
-		stored := time.Now()
+		clk := clocktest.New(time.Now())
 		d := large(t, twoEnvelopes(t, "a1d2c3e4-0000-4000-8000-000000000017"))
 		requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the delivery, which waits in a backlog")
-		backlog := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clocktest.New(stored.Add(2 * processor.ReclaimAge))})
+		backlog := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clk})
+		reclaimPass(t, backlog, 0)
+		clk.Advance(2 * processor.ReclaimAge)
 		deleted, err := backlog.Reclaim(t.Context())
 		require.NoError(t, err)
 		require.Zero(t, deleted, "the reclaim deleted the object of a delivery that waits in a backlog")
@@ -536,14 +536,16 @@ func TestTheDeliveryStateTable(t *testing.T) {
 	t.Run("an object a held record names: not reclaimed", func(t *testing.T) {
 		t.Parallel()
 		rig := stateRig(t)
-		stored := time.Now()
+		clk := clocktest.New(time.Now())
 		d := large(t, twoEnvelopes(t, "a1d2c3e4-0000-4000-8000-000000000018"))
 		requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the delivery")
 		holding := rig.StartProcessor(t, proctest.ProcessorSetup{Publisher: refusedForGood})
 		awaitAcknowledged(t, rig)
 		holding.Kill(t)
 		require.Len(t, rig.HeldKeys(t), 1)
-		later := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clocktest.New(stored.Add(2 * processor.ReclaimAge))})
+		later := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clk})
+		reclaimPass(t, later, 0)
+		clk.Advance(2 * processor.ReclaimAge)
 		deleted, err := later.Reclaim(t.Context())
 		require.NoError(t, err)
 		require.Zero(t, deleted, "the reclaim deleted the object a held record names")

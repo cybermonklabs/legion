@@ -12,14 +12,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/intake/bodies"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/intake/processor"
 	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -39,6 +42,7 @@ type objectCalls struct {
 func recordObjectCalls(t testing.TB, rig *proctest.Rig, bucket string) *objectCalls {
 	t.Helper()
 	conn := testnats.Connect(t, rig.URL)
+	t.Cleanup(conn.Close)
 	calls := &objectCalls{}
 	_, err := conn.Subscribe("$JS.API.STREAM.PURGE.OBJ_"+bucket, func(msg *natsgo.Msg) {
 		var request natsgo.StreamPurgeRequest
@@ -76,6 +80,7 @@ func (c *objectCalls) awaitTwoPurges(t testing.TB, bucket, name string) {
 	testwait.Until(t, "the delete's two purges of "+name, func() (string, bool) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		require.Empty(t, c.markers, "a delete wrote a delete marker, as nats.go's Delete does")
 		for i, purge := range c.purges {
 			if strings.HasPrefix(purge.Subject, "$O."+bucket+".C.") {
 				for _, after := range c.purges[i+1:] {
@@ -164,6 +169,40 @@ func TestADeleteIsTwoPurgesAndLeavesNothing(t *testing.T) {
 		require.Empty(t, objectSubjects(t, rig, bus.IntakeBodiesBucket))
 	})
 
+	t.Run("the reclaim", func(t *testing.T) {
+		t.Parallel()
+		rig := stateRig(t)
+		calls := recordObjectCalls(t, rig, bus.IntakeBodiesBucket)
+		d := putOrphan(t, rig, "reclaim delete", "first")
+		clk := clocktest.New(time.Now())
+		p := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clk})
+		reclaimPass(t, p, 0)
+		clk.Advance(processor.ReclaimAge)
+		reclaimPass(t, p, 1)
+		calls.awaitTwoPurges(t, bus.IntakeBodiesBucket, d.Object)
+		require.Empty(t, objectSubjects(t, rig, bus.IntakeBodiesBucket))
+	})
+
+	t.Run("the reclaim removes a delete marker and its remaining chunks", func(t *testing.T) {
+		t.Parallel()
+		rig := stateRig(t)
+		d := putOrphan(t, rig, "old delete marker", "first")
+		meta, err := rig.JS.GetLastMsg("OBJ_"+bus.IntakeBodiesBucket, metaSubject(bus.IntakeBodiesBucket, d.Object))
+		require.NoError(t, err)
+		var info natsgo.ObjectInfo
+		require.NoError(t, json.Unmarshal(meta.Data, &info))
+		info.Deleted = true
+		data, err := json.Marshal(info)
+		require.NoError(t, err)
+		_, err = rig.JS.Publish(meta.Subject, data)
+		require.NoError(t, err)
+		calls := recordObjectCalls(t, rig, bus.IntakeBodiesBucket)
+		p := rig.NewProcessor(t, proctest.ProcessorSetup{})
+		reclaimPass(t, p, 1)
+		calls.awaitTwoPurges(t, bus.IntakeBodiesBucket, d.Object)
+		require.Empty(t, objectSubjects(t, rig, bus.IntakeBodiesBucket))
+	})
+
 	t.Run("a delete stopped between its two purges, then made again", func(t *testing.T) {
 		t.Parallel()
 		rig := stateRig(t)
@@ -181,9 +220,11 @@ func TestADeleteIsTwoPurgesAndLeavesNothing(t *testing.T) {
 		require.ErrorIs(t, hooked.Delete(t.Context(), name), stopped)
 		left := objectSubjects(t, rig, bus.IntakeBodiesBucket)
 		require.Equal(t, map[string]uint64{metaSubject(bus.IntakeBodiesBucket, name): 1}, left, "a delete stopped after its first purge leaves its meta record alone")
-		store, err := bodies.Open(rig.JS, bus.IntakeBodiesBucket)
-		require.NoError(t, err)
-		require.NoError(t, store.Delete(t.Context(), name), "the delete made again")
+		clk := clocktest.New(time.Now())
+		p := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clk})
+		reclaimPass(t, p, 0)
+		clk.Advance(processor.ReclaimAge)
+		reclaimPass(t, p, 1)
 		calls.awaitTwoPurges(t, bus.IntakeBodiesBucket, name)
 		require.Empty(t, objectSubjects(t, rig, bus.IntakeBodiesBucket))
 	})
