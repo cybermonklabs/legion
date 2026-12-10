@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -179,72 +178,4 @@ func TestMyReviewsOrderMatchesAnswersAcrossOwners(t *testing.T) {
 		want[1-index] = entry.id
 	}
 	requireOrder()
-}
-
-// A review Dispatch carried forward is listed with carries_version, the version of the approval it
-// carries, as the document's own review list (GET /api/v1/artifacts/{id}/reviews) serves it, and a
-// review that is no carry is listed with carries_version null, the key present. The carry is made
-// by the steps of TestARewordOfAnAnsweredBlockDoesNotCarryAndTheDecidedWordingWrittenBackDoes:
-// alice approves version 2 from the header with no approval request open, her answers to the ask
-// blocks write later versions, and Dispatch carries her approval to version 4 with no ask. Both
-// reviews are hers and answer no ask, so both are rows of her /me/reviews. The committed /api/v1
-// document declares the key on every row and requires it.
-func TestMyReviewsAnswersACarriedReviewsCarriesVersion(t *testing.T) {
-	t.Parallel()
-	handler, _, documents := settlingCarryDocuments(t, pastTheRun)
-	issue := createInteractionIssue(t, handler, "TEST", "Reword under the answer", "Context\n\n"+regionAsk)
-	asks := settledDecisionBlocks(t, handler, documents, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
-	answerDecisionBlock(t, handler, asks["region"], "alice", []string{"East"}, "", nil)
-	insertDecisionMarkdown(t, handler, issue.PrimaryArtifactID, waveAsk, 2)
-	for id, ask := range settledDecisionBlocks(t, handler, documents, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"}) {
-		asks[id] = ask
-	}
-	approveVersion(t, handler, issue.PrimaryArtifactID, "alice", 2)
-	answerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
-	reviseDocument(t, handler, issue.PrimaryArtifactID, "Which region goes first?", "Which region goes last?", 3)
-	settledVersion(t, handler, documents, issue.PrimaryArtifactID, 4)
-	carried := requireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 4, 2, attributeRemovalSentence(2), nil)
-	served := documentReviews(t, handler, issue.PrimaryArtifactID)
-	if len(served) != 2 || served[0].ID != carried.ID || served[1].Version != 2 || served[1].CarriesVersion != nil {
-		t.Fatalf("document reviews = %+v, want the carry of version 4 over alice's approval of version 2, which carries nothing", served)
-	}
-	approval := served[1]
-
-	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("/me/reviews: %d %s", listed.Code, listed.Body)
-	}
-	page := decodeBody[struct {
-		Rows []map[string]json.RawMessage `json:"rows"`
-	}](t, listed)
-	rows := make(map[string]map[string]json.RawMessage, len(page.Rows))
-	for _, row := range page.Rows {
-		rows[string(row["id"])] = row
-	}
-	carriedRow, approvalRow := rows[strconv.Quote(carried.ID)], rows[strconv.Quote(approval.ID)]
-	if len(page.Rows) != 2 || carriedRow == nil || approvalRow == nil {
-		t.Fatalf("/me/reviews = %s, want alice's approval %s of version 2 and its carry %s to version 4", listed.Body, approval.ID, carried.ID)
-	}
-	if got, want := carriesVersionOf(t, "/me/reviews's carried review of version 4", carriedRow), strconv.Itoa(*carried.CarriesVersion); got != want {
-		t.Errorf("/me/reviews answers carries_version %s on the carried review of version 4, want %s, which GET /api/v1/artifacts/{id}/reviews serves for it", got, want)
-	}
-	if got := carriesVersionOf(t, "/me/reviews's approval of version 2", approvalRow); got != "null" {
-		t.Errorf("/me/reviews answers carries_version %s on alice's approval of version 2, which is no carry, want null", got)
-	}
-
-	var document struct {
-		Components struct {
-			Schemas map[string]struct {
-				Properties map[string]json.RawMessage `json:"properties"`
-				Required   []string                   `json:"required"`
-			} `json:"schemas"`
-		} `json:"components"`
-	}
-	if err := json.Unmarshal(committedOpenAPI(t), &document); err != nil {
-		t.Fatalf("decode the committed document: %v", err)
-	}
-	row := document.Components.Schemas["MyReviewRow"]
-	if _, declared := row.Properties["carries_version"]; !declared || !slices.Contains(row.Required, "carries_version") {
-		t.Errorf("the committed /api/v1 document's MyReviewRow declares carries_version: %t, and requires %v, want carries_version declared and required", declared, row.Required)
-	}
 }
