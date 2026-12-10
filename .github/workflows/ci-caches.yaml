@@ -336,15 +336,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-agent-secrets
       - name: Build agent-secrets as cmd/cipher's tests build it
         if: runner.arch == 'ARM64'
-        run: |
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -o /dev/null ./cmd/cipher
-          stores=$(sed -n 's|^//go:build !cipher_no_\(.*\)$|\1|p' internal/cipher/secretstore/backends/*.go)
-          for store in $stores; do
-            CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -tags="cipher_no_$store" -o /dev/null ./cmd/cipher
-          done
+        run: ../../.github/scripts/go-envoy-test-fill-agent-secrets.sh
         working-directory: packages/envoy
 
       - name: Delete the build cache's entries neither envoy build used, and the module zips
@@ -479,9 +471,7 @@ jobs:
       # packages the trial compiled, 39.1 s of command CPU, in the pod), and the download it saves
       # is not measured, so the fill stays the lane's race build.
       - name: Build what the envoy race lane builds
-        run: |
-          go test -count=1 -race -run '^$' ./internal/dispatch/delivery/... ./internal/dispatch/store/... ./internal/bus/ ./cmd/listener/ ./internal/store/ ./internal/session/ ./internal/kvwatch/... ./natscred/ ./internal/cipher/natscallout/ ./internal/oidc/ ./internal/testnats/ ./internal/dispatch/api/ ./internal/dispatch/docs/
-          go run ./internal/dispatch/store/cmd/connections
+        run: ../../.github/scripts/go-envoy-race-fill-build.sh
         working-directory: packages/envoy
 
       - name: Delete the build cache's entries the builds did not use, and the module zips
@@ -787,15 +777,7 @@ jobs:
       # envoy-infra-go's natslive tests are Bazel runs, whose objects Bazel's caches hold.
       - name: Build what envoy-infra-build and envoy-infra-go build
         if: steps.go-envoy-infra.outputs.cache-hit != 'true'
-        run: |
-          flags=$(python3 ../../../.github/scripts/go_build_tags.py . darwin arm64)
-          go vet -tags pulumilive,natslive ./...
-          while IFS= read -r flag; do
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
-          done <<< "$flags"
-          if [ "$RUNNER_ARCH" = X64 ]; then
-            go test -c -o /dev/null ./...
-          fi
+        run: ../../../.github/scripts/go-envoy-infra-fill-build.sh
         working-directory: packages/envoy/infra
 
       # This fill builds from nothing, so it runs no `begin`/`end` pair, only the zips half of `end`.
@@ -911,13 +893,7 @@ jobs:
       # that the release's tag names it.
       - name: Read the first-rollout build's commit from dispatch-two-builds' pin
         id: first-rollout
-        run: |
-          commit=$(yq -r '.jobs["dispatch-two-builds"].env.FIRST_ROLLOUT_COMMIT' .github/workflows/ci-job-dispatch-two-builds.yaml)
-          if ! [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::.github/workflows/ci-job-dispatch-two-builds.yaml's dispatch-two-builds job sets FIRST_ROLLOUT_COMMIT to '$commit', not a full commit sha"
-            exit 1
-          fi
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+        run: .github/scripts/dispatch-build-pin.sh FIRST_ROLLOUT_COMMIT commit >> "$GITHUB_OUTPUT"
 
       - id: dispatch-first-rollout
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -941,15 +917,8 @@ jobs:
             ${{ runner.temp }}/dispatch-first-rollout
           key: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
 
-      # The basebuild unit's pin, read out of dispatch-two-builds' env as the first-rollout pin is.
       - name: Read the base release's commit from dispatch-two-builds' pin
-        run: |
-          commit=$(yq -r '.jobs["dispatch-two-builds"].env.BASE_COMMIT' .github/workflows/ci-job-dispatch-two-builds.yaml)
-          if ! [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::.github/workflows/ci-job-dispatch-two-builds.yaml's dispatch-two-builds job sets BASE_COMMIT to '$commit', not a full commit sha"
-            exit 1
-          fi
-          echo "BASE_COMMIT=$commit" >> "$GITHUB_ENV"
+        run: .github/scripts/dispatch-build-pin.sh BASE_COMMIT >> "$GITHUB_ENV"
 
       - id: dispatch-base
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -961,9 +930,7 @@ jobs:
 
       - name: Build the base release
         if: steps.dispatch-base.outputs.cache-hit != 'true'
-        env:
-          BASE_BUILD: ${{ runner.temp }}/dispatch-base
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$BASE_COMMIT" --out "$BASE_BUILD"
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$BASE_COMMIT" --out "$RUNNER_TEMP/dispatch-base"
 
       - if: steps.dispatch-base.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
