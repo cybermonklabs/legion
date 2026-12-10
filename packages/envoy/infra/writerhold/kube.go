@@ -2,6 +2,7 @@ package writerhold
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +42,16 @@ const (
 	ClientPort  = 4222
 )
 
+// The start gate as the hub's pods run it (gcp's clusteredHubStartGate, startgate.Script): the init
+// container start-gate, which holds a server whose store holds no data until a release names a
+// recovery id; the pod's annotation that releases it, which the gate reads through a downward API
+// file; and the key of the chart's ConfigMap that holds the hub's bootstrap release.
+const (
+	startGateContainer  = "start-gate"
+	startGateRelease    = "envoy-start-gate-release"
+	bootstrapReleaseKey = "bootstrap-release"
+)
+
 // Forwarder opens a local address that reaches a port of a pod, as kubectl port-forward does
 // through the API server's pods/portforward subresource. The hold reaches each hub pod's monitoring
 // and client ports this way alone: the hub's NetworkPolicy admits no pod to 8222, and the operator's
@@ -55,7 +66,8 @@ type Forwarder interface {
 // StatefulSet's pods are the declared servers, each reached through Forward; its ConfigMap and
 // StatefulSet are their Source; each pod's claim, its volume and that volume's persistent disk,
 // read through Disks, are its store; and each restart is an eviction under the hub's disruption
-// budget.
+// budget. For the recovery mode it also reads each pod's start gate, restarts a pod by a delete
+// and releases a pod's gate by its annotation (RecoveryHost).
 type KubeHub struct {
 	Client      kubernetes.Interface
 	Namespace   string
@@ -69,11 +81,13 @@ type KubeHub struct {
 	Retry time.Duration
 }
 
-// KubeHub is a Host whose stores are persistent disks: were it no DiskHost, every hub-restore step
-// of a real run would be UNKNOWN.
+// KubeHub is a Host whose stores are persistent disks and that runs the recovery mode's
+// operations: were it no DiskHost, every hub-restore step of a real run would be UNKNOWN, and were
+// it no RecoveryHost, every `hold set --recovery`.
 var (
-	_ Host     = KubeHub{}
-	_ DiskHost = KubeHub{}
+	_ Host         = KubeHub{}
+	_ DiskHost     = KubeHub{}
+	_ RecoveryHost = KubeHub{}
 )
 
 // Servers are the declared servers: the StatefulSet's pods by its own spec (statefulSetPods). A
@@ -466,7 +480,7 @@ func (h KubeHub) Restart(ctx context.Context, pod string, limit time.Duration) (
 	if err != nil {
 		return Exit{}, err
 	}
-	if err := awaitReady(ctx, pods, pod, old.UID, limit); err != nil {
+	if err := awaitReplacement(ctx, pods, pod, old.UID, limit, true); err != nil {
 		return Exit{}, err
 	}
 	return exit, nil
@@ -588,8 +602,11 @@ func exitOf(old, last *corev1.Pod) Exit {
 	return Exit{}
 }
 
-// awaitReady waits for pod to be back as a new pod, another UID than old, Ready.
-func awaitReady(ctx context.Context, pods podReader, pod string, old types.UID, limit time.Duration) error {
+// awaitReplacement waits for pod to be back as a new pod, another UID than old, and, with ready,
+// Ready (the eviction's wait). The recovery mode's delete waits for the new pod alone (ready
+// false): a server restarted while the hub has no meta leader fails the chart's /healthz startup
+// probe, so its pod is not Ready until the gated servers are released.
+func awaitReplacement(ctx context.Context, pods podReader, pod string, old types.UID, limit time.Duration, ready bool) error {
 	var last error
 	for {
 		current, err := pods.Get(ctx, pod, metav1.GetOptions{})
@@ -598,13 +615,16 @@ func awaitReady(ctx context.Context, pods podReader, pod string, old types.UID, 
 			last = err
 		case current.UID == old:
 			last = fmt.Errorf("pod %s is still its old UID %s", pod, old)
-		case !podReady(current):
+		case ready && !podReady(current):
 			last = fmt.Errorf("pod %s (UID %s) is not Ready", pod, current.UID)
 		default:
 			return nil
 		}
 		select {
 		case <-ctx.Done():
+			if !ready {
+				return unknownf(StepRestart, last, "pod %s was not made again within its limit, %s; the row stays held", pod, limit)
+			}
 			return unknownf(StepRestart, last, "pod %s did not come back Ready within its limit, %s; the row stays held", pod, limit)
 		case <-time.After(restartPoll):
 		}
@@ -618,6 +638,95 @@ func podReady(pod *corev1.Pod) bool {
 		}
 	}
 	return false
+}
+
+// GateState reads pod's start gate from the pod's own record, with the get on the hub's pods the
+// deployment grants the operator: whether its init container start-gate runs now, and the release
+// its envoy-start-gate-release annotation holds; and, from the hub's ConfigMap, the bootstrap
+// release its bootstrap-release key holds, which passes every server's gate. A pod or a ConfigMap
+// it cannot read is its error.
+func (h KubeHub) GateState(ctx context.Context, pod string) (GateState, error) {
+	p, err := h.Client.CoreV1().Pods(h.Namespace).Get(ctx, pod, metav1.GetOptions{})
+	if err != nil {
+		return GateState{}, fmt.Errorf("read pod %s/%s: %w", h.Namespace, pod, err)
+	}
+	cm, err := h.Client.CoreV1().ConfigMaps(h.Namespace).Get(ctx, h.ConfigMap, metav1.GetOptions{})
+	if err != nil {
+		return GateState{}, fmt.Errorf("read ConfigMap %s/%s: %w", h.Namespace, h.ConfigMap, err)
+	}
+	state := GateState{
+		Release:   p.Annotations[startGateRelease],
+		Bootstrap: cm.Data[bootstrapReleaseKey],
+		Found:     fmt.Sprintf("pod %s (UID %s, phase %s) reports no init container %s", pod, p.UID, p.Status.Phase, startGateContainer),
+	}
+	for _, status := range p.Status.InitContainerStatuses {
+		if status.Name != startGateContainer {
+			continue
+		}
+		what := "has not started"
+		switch {
+		case status.State.Running != nil:
+			state.Running = true
+			what = "has run since " + status.State.Running.StartedAt.UTC().Format(time.RFC3339)
+		case status.State.Terminated != nil:
+			what = fmt.Sprintf("ended with exit %d", status.State.Terminated.ExitCode)
+		case status.State.Waiting != nil && status.State.Waiting.Reason != "":
+			what = "has not started (" + status.State.Waiting.Reason + ")"
+		}
+		state.Found = fmt.Sprintf("pod %s (UID %s, phase %s): its init container %s %s", pod, p.UID, p.Status.Phase, startGateContainer, what)
+	}
+	return state, nil
+}
+
+// DeletePod is the recovery mode's restart of one pod: a delete, with its UID as the precondition,
+// never an eviction, since the disruption budget of a hub that lost its quorum admits none. The
+// old pod's exit is recorded as it goes, and the new pod, another UID, is awaited as an object the
+// StatefulSet made again, all within ctx, the pod's limit. It does not wait for the new pod to be
+// Ready: a server restarted while the hub has no meta leader fails the chart's /healthz startup
+// probe until the gated servers are released, so the hold reads the new nats-server's /varz
+// instead. A pod past its limit is UNKNOWN, with the row still held.
+func (h KubeHub) DeletePod(ctx context.Context, pod string, limit time.Duration) (Exit, error) {
+	pods := h.Client.CoreV1().Pods(h.Namespace)
+	old, err := pods.Get(ctx, pod, metav1.GetOptions{})
+	if err != nil {
+		return Exit{}, unknownf(StepRestart, err, "read pod %s before its delete", pod)
+	}
+	// The watch starts before the delete, so the old pod's last status is seen as it goes.
+	watcher, err := pods.Watch(ctx, metav1.ListOptions{
+		FieldSelector:   fields.OneTermEqualSelector("metadata.name", pod).String(),
+		ResourceVersion: old.ResourceVersion,
+	})
+	if err != nil {
+		return Exit{}, unknownf(StepRestart, err, "watch pod %s", pod)
+	}
+	defer watcher.Stop()
+	if err := pods.Delete(ctx, pod, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &old.UID}}); err != nil {
+		return Exit{}, unknownf(StepRestart, err, "delete pod %s (UID %s); the row stays held", pod, old.UID)
+	}
+	exit, err := awaitGone(ctx, watcher, pods, old, limit)
+	if err != nil {
+		return Exit{}, err
+	}
+	if err := awaitReplacement(ctx, pods, pod, old.UID, limit, false); err != nil {
+		return Exit{}, err
+	}
+	return exit, nil
+}
+
+// ReleaseGate releases pod's start gate with recoveryID: a merge patch that sets the pod's
+// envoy-start-gate-release annotation, as `kubectl annotate pod <pod>
+// envoy-start-gate-release=<recovery id> --overwrite` does. The kubelet writes the annotation into
+// the gate's downward API file at its next sync, and the gate passes then; ReleaseGate does not
+// wait for it.
+func (h KubeHub) ReleaseGate(ctx context.Context, pod, recoveryID string) error {
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{startGateRelease: recoveryID}}})
+	if err != nil {
+		return err
+	}
+	if _, err := h.Client.CoreV1().Pods(h.Namespace).Patch(ctx, pod, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
+		return fmt.Errorf("annotate pod %s/%s with %s: %w", h.Namespace, pod, startGateRelease, err)
+	}
+	return nil
 }
 
 // APIForwarder is the Forwarder of the API server config names: kubectl port-forward's own path,

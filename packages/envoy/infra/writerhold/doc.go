@@ -33,6 +33,18 @@
 //  5. the meta barrier, a stream created and listed through the meta leader;
 //  6. the report: every connection of every server is the caller's own or the auth service's.
 //
+// A hub that lost its quorum, its store or its region runs none of steps 3 to 5, which need every
+// server's /varz, a meta leader and led groups, and its servers that lost their stores wait at the
+// start gate (the init container start-gate). Its hold is set by the recovery mode, `hold set
+// --recovery <recovery id>`, the mode's one way in, in a store-recovery hold: it refuses a hub with
+// a meta leader whose every protected stream exists and has a leader, which takes the steps above;
+// it moves the row to held; it restarts each server whose nats-server answers /varz by a pod
+// delete, never an eviction, and records each server its start gate holds as gated, proved by the
+// gate's state, in place of steps 3 and 4; it skips the probe, the led groups, the census and the
+// meta barrier; and only once every running server's connection list holds no connection but the
+// auth service's does it release the gated servers with the recovery id. A server that neither
+// runs nor is gated stops the mode UNKNOWN. Its Host must be a RecoveryHost (KubeHub is).
+//
 // The hold reaches the hub's servers through a Host (Hub.Host), which reads and acts and decides
 // nothing: every decision above is this package's own. A real run's Host is KubeHub (RealDeps),
 // which reaches each server's monitoring port and client port through the Kubernetes API server's

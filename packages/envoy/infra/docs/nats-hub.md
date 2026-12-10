@@ -2171,6 +2171,7 @@ kubectl -n envoy annotate pod envoy-nats-<n> envoy-start-gate-release=<recovery 
 ```
 
 The kubelet writes the annotation into the pod's downward API file within a minute, and nats-server starts.
+Under the writer hold's recovery mode, `envoy-infra hold set --recovery <recovery id>` sets the same annotation on each server it recorded `gated`, and only once the connection list of every running server holds no connection but the auth service's; the runbooks for a lost quorum, a lost store and a region release no server by hand.
 
 **The stack config's holds.**
 Each is false by default and unset outside a recovery, which `storage-v-production` reads.
@@ -2311,8 +2312,10 @@ New writes after a lossy recovery take the lost sequence numbers again, so a res
    envoy-infra hold set --recovery <recovery id> --reason "two servers lost their stores" <the hold's flags>
    ```
 
-   It refuses every client but the operator, restarts each running server by a pod delete, records each server that waits at the start gate as `gated`, and reads the connection list until no connection but the operator's and the auth service's remains.
-4. Release each gated server with the recovery id (`kubectl -n envoy annotate pod envoy-nats-<n> envoy-start-gate-release=<recovery id> --overwrite`), and wait for three current copies.
+   It prepares a `store-recovery` hold and prints `prepared hold <hold id> (store-recovery)`, refuses every client but the operator, restarts each running server by a pod delete, records each server that waits at the start gate as `gated`, and reads the connection list of each running server until no connection but the auth service's remains (the mode holds none of its own).
+   Only then does it release each gated server itself, with the recovery id: it sets the pod's `envoy-start-gate-release` annotation, as `kubectl annotate` does, and its done entry in the hold's journal names each restarted server's new id and each gated server's gate and release.
+   It refuses a hub that has a meta leader and a leader for every protected stream, which takes `hold set` without `--recovery`; and while another client stays connected it refuses, naming the connection, and releases no server: stop that client, then run the same command again with `--hold <hold id>`.
+4. Wait for three current copies: each released server starts once the kubelet writes the annotation into its gate's file, within a minute.
 5. Through the port-forward, stamp the new stream id in the recovery mode's hold:
 
    ```sh

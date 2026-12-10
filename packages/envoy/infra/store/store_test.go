@@ -591,6 +591,7 @@ func TestABackupTakesEveryRowMarkedForBackupAndNoOther(t *testing.T) {
 	}
 	require.Contains(t, unmarked, topology.CIRevisionsStream, "the control needs a row the table does not mark")
 	require.Contains(t, marked, topology.Stream)
+	require.Contains(t, marked, topology.CIEventsStream, "the table does not mark the CI events stream for backup")
 	fake := newFakeStorage(t)
 	receipts, err := Backup(testwait.Context(t), conn, fake.storage(),
 		BackupOptions{Destinations: []string{inRegionBucket}, Prefix: "envoy-store", Started: time.Now(), RunID: nuid.Next()}, io.Discard)
@@ -902,8 +903,7 @@ no_auth_user: "admin"
 // stream's delete, the restore request and its chunks, and brings each back with the archive's
 // messages under a new stream id. The control is the same grant less the chunk subject of one
 // backed-up row ($JS.SNAPSHOT.RESTORE.<stream>.*), whose restore the server refuses on that
-// subject. It fails when a row marked for backup is one the held grant does not cover, as a row
-// added to the table without its restore entries would be.
+// subject. It fails when the held grant does not cover a row marked for backup.
 func TestTheOperatorRestoreGrantCoversEveryRowMarkedForBackup(t *testing.T) {
 	t.Parallel()
 	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
@@ -969,6 +969,130 @@ func TestTheOperatorRestoreGrantCoversEveryRowMarkedForBackup(t *testing.T) {
 		require.Error(t, err, "the restore of %s without its chunk subject", first)
 		require.NotEmpty(t, refused, "the server refused no subject of the restore of %s: %v", first, err)
 		require.Contains(t, strings.Join(refused, "\n"), "$JS.SNAPSHOT.RESTORE."+first+".", "the refused subjects")
+	})
+}
+
+// The held operator restores the CI events stream (topology.CIEventsStream) with no stream update.
+// On a server whose operator user is held to exactly the held grant's lists
+// (natsgrant.Operator(natsgrant.OperatorPhaseHeld)), under the operator's inbox prefix and client
+// name, a restore with --replace-empty of the stream from its archive, the stream left empty as a
+// server that restarted with no store leaves it, sends the stream's info, the empty stream's
+// delete and one restore request, as a subscriber of every stream request reads them off the
+// server. The restore request's configuration carries a new stream id, the one the restored stream
+// holds with the archive's messages; no create or update of the stream is sent; and the server
+// refuses no subject. The control is a new epoch on the restored stream over the same operator
+// connection: the held grant holds the stream's update by its exact name, and the same subscriber
+// reads that update, so it would have read one the restore sent.
+func TestTheHeldOperatorRestoresTheCIStreamWithNoUpdate(t *testing.T) {
+	t.Parallel()
+	row := rowNamed(t, topology.CIEventsStream)
+	stream := row.Name()
+	require.True(t, row.BackedUp, "the table does not mark %s for backup", stream)
+	operatorSeed, operatorKey := testnats.User(t)
+	_, adminKey := testnats.User(t)
+	_, uri := testnats.StartConfig(t, grantedAuthorization(adminKey, grantedUser(operatorKey, natsgrant.Operator(natsgrant.OperatorPhaseHeld))), []string{"-js"}, true)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	config := row.Config()
+	config.Replicas, config.MaxBytes = 1, -1
+	previous := nuid.Next()
+	config.Metadata[bus.StreamIDMetadataKey] = previous
+	_, err = js.AddStream(&config)
+	require.NoError(t, err, "make %s", stream)
+	writeMessages(t, js, row, 2)
+	fake := newFakeStorage(t)
+	ref := archiveOf(t, admin, fake.storage(), outRegionBucket, stream)
+	require.NoError(t, js.DeleteStream(stream))
+	makeStores(t, js, []topology.Store{row}, 1)
+
+	watch := testnats.Connect(t, uri)
+	t.Cleanup(watch.Close)
+	requests, err := watch.SubscribeSync("$JS.API.STREAM.>")
+	require.NoError(t, err)
+	require.NoError(t, watch.Flush())
+	// sent are the stream requests the server delivered to the watcher since the last call: the
+	// watcher's own round trip comes back after every message the server queued for it before.
+	sent := func(t *testing.T) []*natsgo.Msg {
+		t.Helper()
+		require.NoError(t, watch.Flush())
+		pending, _, err := requests.Pending()
+		require.NoError(t, err)
+		msgs := make([]*natsgo.Msg, 0, pending)
+		for range pending {
+			msg, err := requests.NextMsg(10 * time.Second)
+			require.NoError(t, err)
+			msgs = append(msgs, msg)
+		}
+		return msgs
+	}
+	subjectsOf := func(msgs []*natsgo.Msg) []string {
+		subjects := make([]string, len(msgs))
+		for i, msg := range msgs {
+			subjects[i] = msg.Subject
+		}
+		return subjects
+	}
+
+	var mu sync.Mutex
+	var refused []string
+	refusals := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(refused)
+	}
+	operator, err := testnats.ConnectSeed(t, uri, operatorSeed, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox), natsgo.Name(operatorname.Name()),
+		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+			if errors.Is(err, natsgo.ErrPermissionViolation) {
+				mu.Lock()
+				refused = append(refused, err.Error())
+				mu.Unlock()
+			}
+		}))
+	require.NoError(t, err)
+	t.Cleanup(operator.Close)
+	restored, err := Restore(testwait.Context(t), operator, fake.storage(), RestoreOptions{Archive: ref, ReplaceEmpty: true}, io.Discard)
+	require.NoError(t, err, "the held operator's restore of %s", stream)
+	msgs := sent(t)
+	subjects := subjectsOf(msgs)
+	require.Contains(t, subjects, "$JS.API.STREAM.INFO."+stream, "the restore read no info of %s", stream)
+	require.Contains(t, subjects, "$JS.API.STREAM.DELETE."+stream, "the restore deleted no empty %s", stream)
+	require.NotContains(t, subjects, "$JS.API.STREAM.CREATE."+stream, "the restore sent a stream create")
+	require.NotContains(t, subjects, "$JS.API.STREAM.UPDATE."+stream, "the restore sent a stream update")
+	var restores [][]byte
+	for _, msg := range msgs {
+		if msg.Subject == "$JS.API.STREAM.RESTORE."+stream {
+			restores = append(restores, msg.Data)
+		}
+	}
+	require.Len(t, restores, 1, "the restore requests of %s among %v", stream, subjects)
+	var request struct {
+		Config struct {
+			Name     string            `json:"name"`
+			Metadata map[string]string `json:"metadata"`
+		} `json:"config"`
+	}
+	require.NoError(t, json.Unmarshal(restores[0], &request), "the restore request %s", restores[0])
+	id := request.Config.Metadata[bus.StreamIDMetadataKey]
+	require.Equal(t, stream, request.Config.Name)
+	require.NotEmpty(t, id, "the restore request's configuration carries no stream id")
+	require.NotEqual(t, previous, id, "the restore request's configuration carries the archive's stream id")
+	require.Equal(t, previous, restored.PreviousStreamID)
+	require.Equal(t, id, restored.StreamID)
+	require.Equal(t, uint64(2), restored.Messages)
+	require.Equal(t, id, streamID(t, js, stream), "%s's stream id after its restore", stream)
+	require.Empty(t, refusals(), "the server refused the held operator's restore of %s", stream)
+
+	t.Run("control: a new epoch on the restored stream", func(t *testing.T) {
+		sent(t)
+		operatorJS, err := operator.JetStream(testnats.MaxWait(t))
+		require.NoError(t, err)
+		epoch, err := NewEpoch(testwait.Context(t), operatorJS, stream)
+		require.NoError(t, err, "the held operator's new epoch on %s", stream)
+		require.Equal(t, id, epoch.PreviousStreamID)
+		require.Contains(t, subjectsOf(sent(t)), "$JS.API.STREAM.UPDATE."+stream, "the subscriber read no update of the new epoch")
+		require.Empty(t, refusals(), "the server refused the held operator's update of %s", stream)
 	})
 }
 

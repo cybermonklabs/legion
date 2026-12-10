@@ -63,10 +63,21 @@ func atTenTimes(rate *big.Rat, basis topology.Basis) (*big.Rat, bool) {
 	return nil, false
 }
 
-// sizingBytes is the bytes sizing holds at ten times today's load, the sum over its terms of each
-// size times its count (its rate at ten times times its hold time, or its count) times its history
-// depth where it states one, or nil with each number it cannot read named.
+// sizingBytes is the bytes sizing holds at ten times today's load: for a stated population, its
+// bytes at ten times; for terms, the sum over them of each size times its count (its rate at ten
+// times times its hold time, or its count) times its history depth where it states one; or nil
+// with each number it cannot read named.
 func sizingBytes(sizing *topology.Sizing) (*big.Rat, []string) {
+	if population := sizing.Population; population != nil {
+		if len(sizing.Terms) > 0 {
+			return nil, []string{"the input states both terms and a population"}
+		}
+		bytes, why := valueOf(population.TenTimes.Bytes)
+		if why != "" {
+			return nil, []string{"the ten-times bytes of the population " + why}
+		}
+		return bytes, nil
+	}
 	if len(sizing.Terms) == 0 {
 		return nil, []string{"the input has no term"}
 	}
@@ -175,8 +186,8 @@ func keyed(store topology.Store) bool {
 
 // sizingFaults names each number of store's stated input that is not known or names no source,
 // each rate that names no basis, a count limit that the input does not state with INFRA-8421's
-// spec at version as its source, and, for a keyed bucket (keyed), each term that states no history
-// depth or another than the bucket's History.
+// spec at version as its source, for a keyed bucket (keyed) each term that states no history depth
+// or another than the bucket's History, and for a stated population (populationFaults) its own.
 func sizingFaults(store topology.Store, version string) []string {
 	name, sizing := store.Name(), store.Sizing
 	if sizing == nil {
@@ -199,7 +210,12 @@ func sizingFaults(store topology.Store, version string) []string {
 	if sizing.Source == "" {
 		add("the input names no source of its rule")
 	}
-	if len(sizing.Terms) == 0 {
+	switch {
+	case sizing.Population != nil && len(sizing.Terms) > 0:
+		add("the input states both terms and a population")
+	case sizing.Population != nil:
+		populationFaults(store, *sizing.Population, named, add)
+	case len(sizing.Terms) == 0:
 		add("the input has no term")
 	}
 	for _, term := range sizing.Terms {
@@ -246,6 +262,43 @@ func sizingFaults(store topology.Store, version string) []string {
 	return faults
 }
 
+// populationFaults names, through named and add, each fault of population, store's stated
+// population: its window, and its messages and bytes today and at ten times, each not known or
+// naming no source (named); a population of a store that is no stream; a window other than the
+// stream's age, or a stream whose duplicate window is not that age, so that the ten-times messages
+// are not the ids its duplicate window holds; and messages or bytes fewer at ten times than today.
+func populationFaults(store topology.Store, population topology.Population, named func(string, topology.Number), add func(string, ...any)) {
+	named("the window of the population", population.Window)
+	loads := []struct {
+		label string
+		today topology.Number
+		ten   topology.Number
+	}{
+		{"messages", population.Today.Messages, population.TenTimes.Messages},
+		{"bytes", population.Today.Bytes, population.TenTimes.Bytes},
+	}
+	for _, load := range loads {
+		named("today's "+load.label+" of the population", load.today)
+		named("the ten-times "+load.label+" of the population", load.ten)
+		today, whyToday := valueOf(load.today)
+		ten, whyTen := valueOf(load.ten)
+		if whyToday == "" && whyTen == "" && ten.Cmp(today) < 0 {
+			add("the population holds %s %s at ten times, fewer than today's %s", load.ten.Value, load.label, load.today.Value)
+		}
+	}
+	if store.Stream == nil {
+		add("states a population, which only a stream states")
+		return
+	}
+	age := strconv.FormatInt(int64(store.Stream.MaxAge/time.Second), 10)
+	if population.Window.Value != "" && population.Window.Value != age {
+		add("the window of the population is %s s, not the stream's age, %s s", population.Window.Value, age)
+	}
+	if store.Stream.Duplicates != store.Stream.MaxAge {
+		add("its duplicate window %s is not its age %s, so the population's ten-times messages are not the ids that window holds", store.Stream.Duplicates, store.Stream.MaxAge)
+	}
+}
+
 // heldFor7Days are the stores the fixture's readings hold for the whole 7 days: each with a sample
 // in the hour that began them (windowStartBytes).
 func heldFor7Days(readings map[string]map[string]string) map[string]bool {
@@ -276,14 +329,18 @@ func newStoreFaults(stores []topology.Store, held map[string]bool, version strin
 // production has not held for 7 days (the windowStartBytes reading of
 // testdata/measured-2026-12-10.json), every row that states an input, and the CI revisions
 // stream's and the spent proofs' rows in either class. A part its owner bounds by a count names
-// the count in place of the rate and the hold time. Each stream with a count limit, intake's two
-// queues, states it with INFRA-8421's spec as its source. Each keyed bucket of decision 48
-// (keyedBuckets) names, for each part, its keys' largest record, the bucket's history depth, and
-// its keys' rate and retention or the code's cap on them, each with its source. A number not known
-// yet fails, naming who owes it, and so does a row that states no input. The controls drop the
-// source of the revisions row's rate, as storage-v-bytes' negative control does, the basis of that
-// rate, and the source of the cap on the listener state bucket's hold barrier, the code's cap that
-// row states while its keys' count is owed, and the check names each.
+// the count in place of the rate and the hold time. A stream that states its population whole,
+// the CI events stream, names its window, and its messages and bytes today and at ten times, each
+// with its source, over a window that is the stream's age and its duplicate window
+// (populationFaults). Each stream with a count limit, intake's two queues, states it with
+// INFRA-8421's spec as its source. Each keyed bucket of decision 48 (keyedBuckets) names, for each
+// part, its keys' largest record, the bucket's history depth, and its keys' rate and retention or
+// the code's cap on them, each with its source. A number not known yet fails, naming who owes it,
+// and so does a row that states no input. The controls drop the source of the revisions row's
+// rate, as storage-v-bytes' negative control does, the basis of that rate, the source of the cap
+// on the listener state bucket's hold barrier, the code's cap that row states while its keys'
+// count is owed, and the source of the CI events stream's bytes at ten times, and the check names
+// each.
 func TestEveryNewStoreRowNamesTheSourceOfEachNumber(t *testing.T) {
 	t.Parallel()
 	readings, _ := measured(t)
@@ -302,6 +359,7 @@ func TestEveryNewStoreRowNamesTheSourceOfEachNumber(t *testing.T) {
 		{"its rate's source dropped", topology.CIRevisionsStream, func(sizing *topology.Sizing) { sizing.Terms[0].Rate.Source = "" }, topology.CIRevisionsStream + ": the rate of revisions names no source"},
 		{"its rate's basis dropped", topology.CIRevisionsStream, func(sizing *topology.Sizing) { sizing.Terms[0].Rate.Basis = "" }, topology.CIRevisionsStream + ": the rate of revisions names no basis, today or ten times"},
 		{"its hold barrier's cap's source dropped", listener, func(sizing *topology.Sizing) { sizing.Terms[len(sizing.Terms)-1].Count.Source = "" }, listener + ": the count of the hold barrier names no source"},
+		{"ten-times bytes' source dropped", topology.CIEventsStream, func(sizing *topology.Sizing) { sizing.Population.TenTimes.Bytes.Source = "" }, topology.CIEventsStream + ": the ten-times bytes of the population names no source"},
 	} {
 		changed := topology.Declared()
 		control.change(changed[rowIndex(t, changed, control.row)].Sizing)
@@ -379,8 +437,9 @@ func limitFaults(stores []topology.Store, bytes map[string]*big.Rat, held map[st
 // decision 48 ⌈its input at ten times ÷ 0.7⌉ or the 64 MiB floor where that is smaller; every
 // other row with a stated input at least ⌈its input at ten times ÷ 0.7⌉. A number of an input not
 // known yet fails, naming who owes it. The controls lower the notification stream's limit by a
-// MiB, put the delivery stream's a MiB below its input ÷ 0.7, and halve the Legion agent
-// registry's floor and the last-seen bucket's, and the check names each row.
+// MiB, put the delivery stream's and the CI events stream's a MiB below their inputs ÷ 0.7, and
+// halve the Legion agent registry's floor and the last-seen bucket's, and the check names each
+// row.
 func TestEachLimitHoldsTenTimesItsMeasuredBytesWithThirtyPercentFree(t *testing.T) {
 	t.Parallel()
 	readings, _ := measured(t)
@@ -397,12 +456,17 @@ func TestEachLimitHoldsTenTimesItsMeasuredBytesWithThirtyPercentFree(t *testing.
 	if missing != nil {
 		t.Fatalf("the delivery stream's input cannot be read: %v", missing)
 	}
+	ciEvents, missing := sizingBytes(rowNamed(t, topology.CIEventsStream).Sizing)
+	if missing != nil {
+		t.Fatalf("the CI events stream's population cannot be read: %v", missing)
+	}
 	for _, control := range []struct {
 		name, row string
 		limit     func(limit int64) int64
 	}{
 		{"a MiB lower", topology.Stream, func(limit int64) int64 { return limit - mib }},
 		{"a MiB below its input ÷ 0.7", topology.IntakeDeliveriesStream, func(int64) int64 { return limitOver(deliveries) - mib }},
+		{"a MiB below its population ÷ 0.7", topology.CIEventsStream, func(int64) int64 { return limitOver(ciEvents) - mib }},
 		{"halved", "KV_" + topology.LegionAgentBucket, func(limit int64) int64 { return limit / 2 }},
 		{"halved", "KV_" + topology.LastSeenBucket, func(limit int64) int64 { return limit / 2 }},
 	} {

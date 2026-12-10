@@ -410,10 +410,11 @@ func notificationStreamFaults(stores []topology.Store) []string {
 }
 
 // The table holds one notification stream: only ENVOY_NOTIFICATIONS holds subjects under
-// notifications., with the exceptions ENVOY_CI_EVENTS on exactly notifications.ci.> and
-// ENVOY_MAILBOXES on exactly notifications.envoy.mailbox.>. ENVOY_NOTIFICATIONS carries exactly the
-// subjects internal/bus's stream carries. The controls add the two exceptions, which pass, then a
-// second subject on ENVOY_CI_EVENTS and a third stream under notifications., each of which fails.
+// notifications., with the exceptions ENVOY_CI_EVENTS on exactly notifications.ci.>, a row of the
+// table, and ENVOY_MAILBOXES on exactly notifications.envoy.mailbox.>. ENVOY_NOTIFICATIONS carries
+// exactly the subjects internal/bus's stream carries. The controls add the mailbox exception, which
+// passes, then give the table's ENVOY_CI_EVENTS a second subject and add a third stream under
+// notifications., each of which fails.
 func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
@@ -426,11 +427,16 @@ func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 	stream := func(name string, subjects ...string) topology.Store {
 		return topology.Store{Stream: &nats.StreamConfig{Name: name, Subjects: subjects}}
 	}
-	excepted := append(slices.Clone(stores), stream("ENVOY_CI_EVENTS", "notifications.ci.>"), stream("ENVOY_MAILBOXES", "notifications.envoy.mailbox.>"))
+	excepted := append(slices.Clone(stores), stream("ENVOY_MAILBOXES", "notifications.envoy.mailbox.>"))
 	if found := notificationStreamFaults(excepted); len(found) > 0 {
-		t.Fatalf("control: the two exceptions are named %v", found)
+		t.Fatalf("control: the mailbox exception is named %v", found)
 	}
-	if got := notificationStreamFaults(append(slices.Clone(stores), stream("ENVOY_CI_EVENTS", "notifications.ci.>", "notifications.ci2.>"))); !slices.Equal(got, []string{"ENVOY_CI_EVENTS"}) {
+	widened := topology.Declared()
+	ci := rowIndex(t, widened, topology.CIEventsStream)
+	config := *widened[ci].Stream
+	config.Subjects = append(slices.Clone(config.Subjects), "notifications.ci2.>")
+	widened[ci].Stream = &config
+	if got := notificationStreamFaults(widened); !slices.Equal(got, []string{topology.CIEventsStream}) {
 		t.Fatalf("control: a second subject on ENVOY_CI_EVENTS is named %v", got)
 	}
 	if got := notificationStreamFaults(append(slices.Clone(stores), stream("ENVOY_THIRD", "notifications.third.>"))); !slices.Equal(got, []string{"ENVOY_THIRD"}) {
@@ -456,8 +462,10 @@ func overlaps(stores []topology.Store) []string {
 }
 
 // No two declared stores' subjects overlap, a bucket's and an object store's rendered subjects
-// among them. The control adds a stream on one revision subject, which overlaps the revisions
-// stream's; and SubjectsOverlap reads NATS's wildcards.
+// among them, and ENVOY_CI_EVENTS' notifications.ci.> is no other stream's. The controls add a
+// stream on one revision subject, which overlaps the revisions stream's, and give
+// ENVOY_NOTIFICATIONS notifications.ci.>, which overlaps the CI events stream's, each named; and
+// SubjectsOverlap reads NATS's wildcards.
 func TestTheDeclaredStreamsOverlapNoSubject(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
@@ -467,6 +475,15 @@ func TestTheDeclaredStreamsOverlapNoSubject(t *testing.T) {
 	extra := topology.Store{Stream: &nats.StreamConfig{Name: "ENVOY_EXTRA", Subjects: []string{"envoy.ci.revisions.x"}}}
 	if found := overlaps(append(stores, extra)); len(found) != 1 {
 		t.Fatalf("control: a stream on envoy.ci.revisions.x is found overlapping %v", found)
+	}
+	ci := topology.CIEventsSubjectPrefix + ">"
+	widened := topology.Declared()
+	i := rowIndex(t, widened, topology.Stream)
+	config := *widened[i].Stream
+	config.Subjects = append(slices.Clone(config.Subjects), ci)
+	widened[i].Stream = &config
+	if found, want := overlaps(widened), []string{topology.Stream + " " + ci + " overlaps " + topology.CIEventsStream + " " + ci}; !slices.Equal(found, want) {
+		t.Fatalf("control: ENVOY_NOTIFICATIONS on %s is found overlapping %v, want %v", ci, found, want)
 	}
 	for _, row := range []struct {
 		a, b string
@@ -490,6 +507,67 @@ func TestTheNotificationStreamKeepsItsDuplicateWindowEqualToItsAge(t *testing.T)
 	config := row.Config()
 	if config.Duplicates != config.MaxAge || config.MaxAge != 72*time.Hour {
 		t.Fatalf("ENVOY_NOTIFICATIONS keeps a duplicate window of %s and an age of %s, want both 72h", config.Duplicates, config.MaxAge)
+	}
+}
+
+// ciEventsFaults names each setting of row, the CI events stream's, that is not R11's: exactly
+// the one subject notifications.ci.>, limits retention, an age of 72 hours equal to its duplicate
+// window, discard new, a byte limit of its own, three copies on file storage, the backup's mark,
+// and a stated population (topology.Population), whose ten-times messages are the ids its
+// duplicate window holds.
+func ciEventsFaults(row topology.Store) []string {
+	if row.Stream == nil {
+		return []string{"the row is no stream"}
+	}
+	config := row.Config()
+	var found []string
+	fault := func(format string, args ...any) { found = append(found, fmt.Sprintf(format, args...)) }
+	if want := []string{topology.CIEventsSubjectPrefix + ">"}; !slices.Equal(config.Subjects, want) {
+		fault("subjects %v, want %v", config.Subjects, want)
+	}
+	if config.Retention != nats.LimitsPolicy {
+		fault("%s retention, want limits", config.Retention)
+	}
+	if config.MaxAge != 72*time.Hour {
+		fault("an age of %s, want 72h", config.MaxAge)
+	}
+	if config.Duplicates != config.MaxAge {
+		fault("a duplicate window of %s, want its age, %s", config.Duplicates, config.MaxAge)
+	}
+	if config.Discard != nats.DiscardNew {
+		fault("discard %s, want new", config.Discard)
+	}
+	if config.MaxBytes <= 0 {
+		fault("no byte limit of its own (%d)", config.MaxBytes)
+	}
+	if config.Replicas != 3 || config.Storage != nats.FileStorage {
+		fault("%d copies on %s storage, want 3 on file", config.Replicas, config.Storage)
+	}
+	if !row.BackedUp {
+		fault("not marked for backup")
+	}
+	if row.Sizing == nil || row.Sizing.Population == nil {
+		fault("states no population")
+	}
+	return found
+}
+
+// The CI events stream's row holds R11's settings (ciEventsFaults): exactly the one subject
+// notifications.ci.>, limits retention, a 72-hour age equal to its duplicate window, discard new,
+// a byte limit of its own, three copies on file storage and the backup's mark, so the backup takes
+// it. The control is a copy of the row whose duplicate window is 2 minutes, nats-server's default,
+// which the check names alone.
+func TestTheCIEventsRowHoldsItsSettings(t *testing.T) {
+	t.Parallel()
+	row := rowNamed(t, topology.CIEventsStream)
+	if found := ciEventsFaults(row); len(found) > 0 {
+		t.Fatalf("ENVOY_CI_EVENTS' row breaks R11: %v", found)
+	}
+	short := *row.Stream
+	short.Duplicates = 2 * time.Minute
+	row.Stream = &short
+	if got := ciEventsFaults(row); len(got) != 1 || !strings.Contains(got[0], "a duplicate window of 2m0s") {
+		t.Fatalf("control: a duplicate window of 2 minutes is named %v, want that fault alone", got)
 	}
 }
 

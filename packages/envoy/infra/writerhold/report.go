@@ -113,8 +113,19 @@ func (r Report) Run(ctx context.Context, caller *nats.Conn) (*ReportReading, err
 	if wait == nil {
 		wait = pause
 	}
-	again := r.Declared.AuthTimeout() + time.Second
-	reading, unresolved, err := r.read(ctx, caller)
+	return settle(ctx, wait, r.Declared.AuthTimeout()+time.Second, "the caller's and the auth service's",
+		func(ctx context.Context) (*ReportReading, []listedConn, error) { return r.read(ctx, caller) })
+}
+
+// settle reads the connections with read until no connection is unresolved, as Report says: a
+// connection that read lists as unresolved (neither of allowed, which names who may remain) is
+// unresolved at first, the whole census is read again after waiting again, and one listed again,
+// by its server id and cid, at the next reading blocks, a refusal naming it. New unresolved
+// connections take another round, and after reportRounds rounds the step is UNKNOWN. Report.Run
+// and the recovery mode's connection reading (recoveryConnections) settle through it.
+func settle(ctx context.Context, wait func(context.Context, time.Duration) error, again time.Duration, allowed string,
+	read func(context.Context) (*ReportReading, []listedConn, error)) (*ReportReading, error) {
+	reading, unresolved, err := read(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +142,7 @@ func (r Report) Run(ctx context.Context, caller *nats.Conn) (*ReportReading, err
 		if err := wait(ctx, again); err != nil {
 			return nil, unknownf(StepReport, err, "the wait before reading the census again")
 		}
-		reading, unresolved, err = r.read(ctx, caller)
+		reading, unresolved, err = read(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -143,7 +154,7 @@ func (r Report) Run(ctx context.Context, caller *nats.Conn) (*ReportReading, err
 			}
 		}
 		if len(blocked) > 0 {
-			return nil, refusef(StepReport, "a connection other than the caller's and the auth service's stayed listed across two readings: %s", names(blocked))
+			return nil, refusef(StepReport, "a connection other than %s stayed listed across two readings: %s", allowed, names(blocked))
 		}
 	}
 	return reading, nil

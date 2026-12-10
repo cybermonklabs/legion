@@ -90,6 +90,7 @@ The process name is a logical identity, while PID plus starttime identifies one 
   Open directory descriptors pin observed inodes until cleanup, so removing/recreating a directory cannot recycle a recorded identity.
   `Claim` is the render's logical `store-<server>` name.
   `Disk` and `DiskID` remain empty; this host does not implement `DiskHost`, so the core's existing hub-restore refusal remains in force.
+  Nor does it implement `RecoveryHost`: its processes run no start gate, so `hold set --recovery` is UNKNOWN on it before it writes an entry.
 - `Restart` uses the supplied duration and context deadline together, including time waiting for the run's lifecycle lock.
   While holding that lock it checks every declared process's own monitor and client listeners before signalling the selected child.
   Another lifecycle operation in this run cannot stop a peer during that check-and-restart sequence.

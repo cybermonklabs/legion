@@ -418,20 +418,25 @@ func set(ctx context.Context, records *holdrecord.Client, op *Operator, o option
 	} else if err := settable(ctx, records, id); err != nil {
 		return err
 	}
-	broker := func(ctx context.Context) error {
-		reading, err := servingBroker(ctx, o.broker)
+	reading, err := Set(ctx, records, op, id, o.reason, nil, restoreInputs(o), brokerRead(servingBroker, o.broker, stdout))
+	if err != nil {
+		return err
+	}
+	printReport(stdout, id, reading)
+	return nil
+}
+
+// brokerRead is `hold set`'s read of the serving broker sel selects, through servingBroker, which
+// prints what it read: the last read of its preflight, before its intent, in either mode.
+func brokerRead(servingBroker func(context.Context, BrokerSelection) (BrokerReading, error), sel BrokerSelection, stdout io.Writer) func(context.Context) error {
+	return func(ctx context.Context) error {
+		reading, err := servingBroker(ctx, sel)
 		if err != nil {
 			return err
 		}
 		printBrokerReading(stdout, reading)
 		return nil
 	}
-	reading, err := Set(ctx, records, op, id, o.reason, nil, restoreInputs(o), broker)
-	if err != nil {
-		return err
-	}
-	printReport(stdout, id, reading)
-	return nil
 }
 
 // restoreInputs are hub-restore's inputs, which hold set's intent carries: disk.<target> and

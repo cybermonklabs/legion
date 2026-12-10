@@ -8,12 +8,13 @@
 // Each byte limit keeps 30% of itself free at ten times today's load. A row production has held
 // for 7 days takes ⌈10 × its 7-day maximum ÷ 0.7⌉ bytes, rounded up to a whole MiB (Measured), or
 // 64 MiB where that maximum is 0. Every other row takes at least ⌈its stated input at ten times ÷
-// 0.7⌉, rounded up to a MiB (Sizing), each number of the input with its source. The two rows sized
-// by a rate, CIRevisionsStream and DPoPProofBucket, keep their stated input once measured too and
-// take the larger of the two limits. A key-value bucket production does not hold states its input
-// as a bound on every key it keeps, its system keys and the inactive records and markers it keeps
-// among them, each key's largest record and the records it keeps of each key (Term.History), and
-// keeps 64 MiB where that input ÷ 0.7 is smaller.
+// 0.7⌉, rounded up to a MiB (Sizing), each number of the input with its source: the bytes of its
+// terms, or of the population a stream states whole (Population), CIEventsStream's. The two rows
+// sized by a rate, CIRevisionsStream and DPoPProofBucket, keep their stated input once measured too
+// and take the larger of the two limits. A key-value bucket production does not hold states its
+// input as a bound on every key it keeps, its system keys and the inactive records and markers it
+// keeps among them, each key's largest record and the records it keeps of each key (Term.History),
+// and keeps 64 MiB where that input ÷ 0.7 is smaller.
 //
 // The package imports the standard library, nats.go and legiontasks, for the task bucket's name,
 // and nothing else of the Envoy module (TestTopologyImportsNoServingPackage). natsgrant builds the
@@ -90,11 +91,10 @@ const (
 	DispatchCIRevisionsDurable = "dispatch-ci-revisions"
 	// CIEventsStream is the CI events stream: each CI event of a pull request's checks and
 	// workflows, on its subject under CIEventsSubjectPrefix
-	// (notifications.ci.<owner>.<repository>.<kind>), none of which Stream carries. The table holds
-	// no row of it yet: its row, with the byte limit its measured population sets, is the CI events
-	// stream's own plan step (s-ci-stream, step 1). natsgrant's inventory of the grants that reach
-	// the stream (TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream) reads its name and
-	// subjects from here.
+	// (notifications.ci.<owner>.<repository>.<kind>), none of which Stream carries. Its row sizes
+	// it from the CI lane's 72-hour population (Population). natsgrant's inventory of the grants
+	// that reach the stream (TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream) reads
+	// its name and subjects from here.
 	CIEventsStream = "ENVOY_CI_EVENTS"
 	// CIEventsSubjectPrefix begins the subject of every event CIEventsStream stores.
 	CIEventsSubjectPrefix = "notifications.ci."
@@ -280,17 +280,44 @@ type MeasuredStore struct {
 // 2026-12-10T01:36:35Z.
 var measuredAt = time.Unix(1796866529, 0).UTC()
 
-// Sizing is a row's stated input: the bytes its Terms hold at ten times today's load, each number
-// with its source. The row's byte limit is at least ⌈those bytes ÷ 0.7⌉, rounded up to a whole MiB,
-// so that 30% of it stays free.
+// Sizing is a row's stated input: the bytes its Terms hold at ten times today's load, or the bytes
+// its Population holds at ten times, each number with its source. The row's byte limit is at least
+// ⌈those bytes ÷ 0.7⌉, rounded up to a whole MiB, so that 30% of it stays free. Exactly one of
+// Terms and Population is set.
 type Sizing struct {
-	// Terms are the parts of the input, whose bytes add up.
+	// Terms are the parts of the input, whose bytes add up; nil where Population is set.
 	Terms []Term
+	// Population is a stream's whole population over its window, in place of Terms, for a stream
+	// whose writers' messages and bytes were counted or modelled as one population rather than as a
+	// size, a rate and a hold time; nil for a row sized by its Terms.
+	Population *Population
 	// MaxMsgs is the message-count limit of a stream that sets one, its Stream.MaxMsgs, with its
 	// source, and nil for every other row.
 	MaxMsgs *Number
 	// Source is where the input's rule comes from.
 	Source string
+}
+
+// Population is the messages a stream holds over one window and their stored bytes, at today's
+// load and at ten times it, each number with its source. The row's byte limit is at least
+// ⌈TenTimes.Bytes ÷ 0.7⌉, rounded up to a whole MiB. Window is the stream's age, which its
+// duplicate window equals, so TenTimes.Messages is also the message ids that duplicate window holds
+// at ten times: the count the hub's memory formula takes for the stream's duplicate map.
+type Population struct {
+	// Window is the seconds one window lasts: the stream's age.
+	Window Number
+	// Today is one window's messages and bytes at today's load.
+	Today Load
+	// TenTimes is one window's messages and bytes at ten times today's load.
+	TenTimes Load
+}
+
+// Load is a population's messages over one window and their bytes as the stream stores them.
+type Load struct {
+	// Messages is how many messages the window holds.
+	Messages Number
+	// Bytes is their bytes.
+	Bytes Number
 }
 
 // Term is one part of a Sizing: messages of Size bytes, as many as Rate writes in Hold or, for a
