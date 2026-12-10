@@ -267,7 +267,8 @@ var treeSources = withTreeStatements([]treeSource{
 })
 
 // textSource is the source of a kind whose rows each hold one text, in column, keyed by a uuid id,
-// and timed by created_at. A null text is left out with an empty one: null <> '' is not true.
+// and timed by created_at. The filter's test against the empty string leaves out a null text
+// with an empty one, because a comparison with null is never true.
 func textSource(kind, table, column string) treeSource {
 	return treeSource{kind: kind, columns: `'', stored.id::text, stored.` + column, from: table + ` stored`,
 		filter: `stored.` + column + ` <> '' and stored.created_at < $1`,
