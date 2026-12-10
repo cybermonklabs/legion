@@ -9,11 +9,8 @@
 #                        whitespace (bazel-test's startup-flags).
 #
 # The command runs without the runner's two OIDC request variables: Bazel writes its client's
-# whole environment into the build events, which the job uploads. In the daily run
-# (LEGION_BAZEL_AUDIT, which .github/actions/setup-bazel sets) it first cleans the output base,
-# synchronously, so that no action an earlier command of the job ran stays up to date. The build
-# events name each file by its local path (--nobuild_event_json_file_path_conversion), the copy
-# the collector makes.
+# whole environment into the build events, which the job uploads. The build events name each file
+# by its local path (--nobuild_event_json_file_path_conversion), the copy the collector makes.
 set -euo pipefail
 if [ "$#" -lt 2 ]; then
   echo "::error::usage: run.sh <dir> <command> [<option or target>...]" >&2
@@ -25,9 +22,6 @@ read -r -a startup <<<"${BAZEL_STARTUP_FLAGS:-}"
 unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 mkdir -p "$dir"
 rm -f "$dir/bep.json" "$dir/execution-log.binpb.zst"
-if [ "${LEGION_BAZEL_AUDIT:-}" = true ]; then
-  bazel "${startup[@]}" clean
-fi
 exec bazel "${startup[@]}" "$command" \
   --build_event_json_file="$dir/bep.json" \
   --execution_log_compact_file="$dir/execution-log.binpb.zst" \

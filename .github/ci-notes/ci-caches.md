@@ -949,13 +949,12 @@ Changing that source does not apply the IAM policy; the owner applies it separat
 
 Only the setup calls of docs-site.yaml, dispatch-browser.yaml and worker-image.yaml pass `reader-trust: pending`, while the reader role's trust of those three workflows awaits application.
 A refused sign-in for those calls produces one pending-trust warning and reads no remote cache.
-In the daily run such a job also reports, on an ordinary setup line and not as a second warning, that its daily comparison was not run ([The daily audit run](#the-daily-audit-run)).
 All other refused sign-ins fail setup.
 The input does not bypass authorization, and is removed once a run demonstrates that the workflow trust is applied.
 Setup reports `remote-cache-read=true` only after the reader actually starts; admission or a tolerated sign-in failure is not a cache read.
 
 The credential action sets `output-env-credentials: false`.
-Its session credentials reach only the step that starts the reader and the explicit daily-comparison action, never `$GITHUB_ENV` or a Bazel command.
+Its session credentials reach only the step that starts the reader, never `$GITHUB_ENV` or a Bazel command.
 The invocation runner removes `ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_URL` before Bazel starts, since its build events record the client environment.
 The reader's private process log is not printed or uploaded.
 
@@ -964,14 +963,19 @@ It listens on loopback, reads S3 over HTTPS and has no uploader.
 Bazel gets `--remote_upload_local_results=false`, a 10-second timeout, one retry with at most a one-second delay, and the failure circuit breaker with a 10-percent threshold over 60 seconds.
 Bazel keeps its default downloads of top-level outputs, since steps execute binaries that a preceding `bazel build` produced.
 Testlogs are downloaded for the report readers and the collector.
-The job's final comparison/cleanup action stops only the recorded PID with the recorded Linux process start time, even after a failed invocation.
+Each job stops the reader after its last Bazel command with `.github/actions/setup-bazel/remote-cache.sh stop`, which stops only the recorded PID with the recorded Linux process start time, even after a failed invocation.
 
-The reader does not replace the per-job disk cache: a job restores and saves it as `.github/actions/setup-bazel` describes, and the daily run restores none ([The daily audit run](#the-daily-audit-run)).
+The reader does not replace the per-job disk cache: a job restores and saves it as `.github/actions/setup-bazel` describes.
 A disk-cache hit is not evidence that S3 served an action: the BEP's `cachedRemotely` also covers disk-cache hits.
 For hit comparisons, use the compact log's `Runner` (`remote cache hit` versus `disk cache hit`) and split test spawns (`TestRunner`) from build spawns.
 The `test-results.jsonl` execution classes distinguish execution from reuse; they do not measure S3 hits.
 
 ### The invocation artifacts
+
+Only a merge group, a push to `main` and a `workflow_dispatch` of a `refs/heads/scratch/` branch keep the invocation artifacts.
+`.github/actions/bazel-test/invocation` collects and uploads on those runs alone, and setup builds the collector on them alone, so a pull request, a schedule, a dispatch of another branch and every other event upload no pair and build no collector.
+The cache upload on `main` therefore receives nothing from a pull request's run.
+On the runs that keep them, every collection step runs with `always()`, so a failed command is collected too.
 
 `.github/actions/bazel-test/invocation/run.sh` runs each collected build, test or run command with a native JSON BEP and compact execution log in that invocation's directory.
 Its callers keep their target lists, startup options, configurations, test flags and external tags.
@@ -982,7 +986,7 @@ An invocation whose files are incomplete or whose UUIDs differ fails collection 
 
 Setup builds `//tools/bazelci/cmd/bazel-cache` once per runner job and installs it outside the output base.
 The job's first collected invocation also takes that helper build's native evidence into its pair, as `helpers-0000`.
-A job none of whose steps collected an invocation, such as one whose leg took no target, collects the helper build at its end instead: its final `.github/actions/bazel-test/daily` step collects it as a pair of its own, and collects nothing where an earlier step took it.
+A job none of whose steps collected an invocation, such as one whose leg took no target, collects the helper build at its end instead: its step after its last Bazel command runs `.github/actions/bazel-test/invocation` on the helper's directory, which collects it as a pair of its own, and collects nothing where an earlier step took it.
 The helper build is marked collected only once its bundle succeeds.
 The build happens before test invocations, so building the collector cannot replace their reports.
 Jobs that collect invocations pass their real `job.check_run_id` to setup; cache fills and query-only jobs do not build the collector.
@@ -1001,38 +1005,6 @@ It copies from the configured disk cache only AC entries for spawns the invocati
 Restored entries that the invocation only read are not a new execution and are not copied into its payload.
 Copying the entire restored cache into every invocation would duplicate the working sets and can exceed the uploader's 20-GiB run bound; an mtime filter would still include entries touched by cache reads.
 The uploader's origin checks, archive bounds, hash checks, failure-first writes and PR test-only publication scope decide what reaches the bucket; the collector decides none of it.
-
-### The daily audit run
-
-CI's schedule runs the audit at main's tip.
-A manual CI run with the boolean input `audit: true` requests the same audit over every job; it implies `every-job`, so it selects every job as that input does.
-For a full ordinary hit comparison, request `every-job: true` without `audit`.
-A pull request's or a merge group's run is no audit: its invocations read the caches and select as the sections above say.
-CI's worker-image job runs on the schedule and on these explicit full manual runs too, and on no pull request (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
-Every CI call of worker-image.yaml only builds: it pushes, records and attests nothing, while a dispatch of worker-image.yaml and release.yaml's calls publish.
-A CI call's build runs in a concurrency group of its own run and attempt, so it never replaces a publishing build that waits in its commit's group (.github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled).
-
-Audit setup decides the audit before its restores: it restores and reads no disk cache, disables cached test results and starts no remote reader.
-Before each collected build, test or run command, the runner executes a synchronous `bazel clean`: cache flags alone would leave actions from an earlier invocation up to date.
-The installed collector is outside that output base.
-The native files and reports are collected before the next clean.
-The audit still signs in to the reader role, but passes the session only to the final in-job `bazel-cache daily` comparison.
-Each runner job whose setup gives `audit` as `true` compares all its collected results before stopping its owned reader; a difference or missing comparison fails that scheduled or manual audit job.
-Pass or fail, the job then uploads the comparison's record of its bucket requests, `$RUNNER_TEMP/bazel-daily-requests`, as the artifact `bazel-daily-requests-<job>-<check-run-id>-<attempt>`: one directory for each pair it compared, `<NNNN>/bazel-cache-daily.jsonl`.
-The cache upload reads only the `bazel-results-*` and `bazel-cache-*` names, so it never reads this record, and a job that compared no pair keeps no record and uploads no artifact.
-
-Setup gives `audit` as `false` in one kind of daily job: a call that passes `reader-trust: pending` and whose credential action actually failed.
-That job still sets `LEGION_BAZEL_AUDIT`, reads no disk cache or cached test result and cleans the output base before each collected command, but it holds no session to compare its results with.
-Its setup reports on an ordinary line, beside the one pending-trust warning, that this job's daily comparison was not run because its reader trust was refused, and its daily step runs no comparison.
-Its comparisons are not yet run; the job is listed by that report, never as a comparison pass.
-A pending call whose sign-in succeeds compares as every other job does.
-Every other daily job without a session keeps `audit` `true`, and its daily step fails for the missing session: a missing cache input, a ref the reader role's trust does not admit, or a refused sign-in of a call without pending trust, which has already failed setup.
-
-`bazel-cache daily` lists native external test executions separately from cache-entry comparisons; listing an execution is not a cache-comparison pass.
-An external result served from any cache fails the audit, even when no executed group exists.
-Every announced configuration, run, shard and attempt needs matching native evidence and a real uncached executed try: a missing sibling execution, incomplete counts, ambiguous matches or malformed evidence fails the audit.
-A failed execution remains a failure even when its verdict matches a cached failure.
-Cache-eligible tests keep the comparison's missing-result, missing-index, missing-entry and status-difference verdicts.
 
 ### Why the caches are at /tmp/legion-bazel
 

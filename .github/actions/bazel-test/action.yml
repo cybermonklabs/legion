@@ -32,7 +32,8 @@ description: >-
   The leg's Bazel command runs through .github/actions/bazel-test/invocation/run.sh, which also
   writes its compact execution log beside the BEP file (the bazel-bep artifact leaves it out),
   and .github/actions/bazel-test/invocation then collects that invocation, pass or fail, and
-  uploads it as its own bazel-results-*/bazel-cache-* pair for the cache upload
+  uploads it as its own bazel-results-*/bazel-cache-* pair for the cache upload, on a merge
+  group, a push to main and a dispatch of a scratch/ branch alone
   (.github/ci-notes/ci-caches.md#the-invocation-artifacts).
 
   With `list-only`, the action reads the leg's targets as above, writes them to the output

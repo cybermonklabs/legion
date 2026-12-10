@@ -116,7 +116,6 @@ jobs:
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testpg/testpg.go Image
       - name: Set up Bazel
-        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-infra-go
@@ -143,18 +142,19 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1500 --test_env=TESTCONTAINERS_RYUK_DISABLED
-      # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
-      - &daily_comparison
-        name: Compare the daily test results with the cache
+      # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
+      - &collect_helper
+        name: Collect the collector's build where no earlier step of the job collected it
         if: always()
-        uses: ./.github/actions/bazel-test/daily
+        uses: ./.github/actions/bazel-test/invocation
         with:
-          audit: ${{ steps.bazel.outputs.audit }}
-          bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          region: ${{ secrets.LEGION_CACHE_REGION }}
-          aws-access-key-id: ${{ steps.bazel.outputs.aws-access-key-id }}
-          aws-secret-access-key: ${{ steps.bazel.outputs.aws-secret-access-key }}
-          aws-session-token: ${{ steps.bazel.outputs.aws-session-token }}
+          dir: ${{ runner.temp }}/bazel-invocations/helper
+          command: build
+      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+      - &stop_reader
+        name: Stop the owned cache reader
+        if: always()
+        run: bash .github/actions/setup-bazel/remote-cache.sh stop
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -205,7 +205,6 @@ jobs:
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
       - name: Set up Bazel
-        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-infra-build
@@ -250,7 +249,8 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
-      - *daily_comparison
+      - *collect_helper
+      - *stop_reader
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

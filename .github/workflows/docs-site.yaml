@@ -185,7 +185,6 @@ jobs:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Set up Bazel
-        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: docs
@@ -299,17 +298,17 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
-      # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
-      - name: Compare the daily test results with the cache
+      # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
+      - name: Collect the collector's build where no earlier step of the job collected it
         if: always()
-        uses: ./.github/actions/bazel-test/daily
+        uses: ./.github/actions/bazel-test/invocation
         with:
-          audit: ${{ steps.bazel.outputs.audit }}
-          bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          region: ${{ secrets.LEGION_CACHE_REGION }}
-          aws-access-key-id: ${{ steps.bazel.outputs.aws-access-key-id }}
-          aws-secret-access-key: ${{ steps.bazel.outputs.aws-secret-access-key }}
-          aws-session-token: ${{ steps.bazel.outputs.aws-session-token }}
+          dir: ${{ runner.temp }}/bazel-invocations/helper
+          command: build
+      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+      - name: Stop the owned cache reader
+        if: always()
+        run: bash .github/actions/setup-bazel/remote-cache.sh stop
       # ci.yaml's call only: on a merge-group run whose group this job's own result decides it
       # posts the failing ci-ok at once, and on every other run it posts nothing, the verdict
       # being `.github/workflows/ci.yaml#ci-ok` job's own check run (.github/actions/ci-ok-report says how).

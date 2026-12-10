@@ -125,7 +125,6 @@ jobs:
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
       - &setup_bazel
         name: Set up Bazel
-        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-race
@@ -157,18 +156,19 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
-      # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
-      - &daily_comparison
-        name: Compare the daily test results with the cache
+      # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
+      - &collect_helper
+        name: Collect the collector's build where no earlier step of the job collected it
         if: always()
-        uses: ./.github/actions/bazel-test/daily
+        uses: ./.github/actions/bazel-test/invocation
         with:
-          audit: ${{ steps.bazel.outputs.audit }}
-          bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          region: ${{ secrets.LEGION_CACHE_REGION }}
-          aws-access-key-id: ${{ steps.bazel.outputs.aws-access-key-id }}
-          aws-secret-access-key: ${{ steps.bazel.outputs.aws-secret-access-key }}
-          aws-session-token: ${{ steps.bazel.outputs.aws-session-token }}
+          dir: ${{ runner.temp }}/bazel-invocations/helper
+          command: build
+      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+      - &stop_reader
+        name: Stop the owned cache reader
+        if: always()
+        run: bash .github/actions/setup-bazel/remote-cache.sh stop
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -283,7 +283,8 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
-      - *daily_comparison
+      - *collect_helper
+      - *stop_reader
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -362,7 +363,6 @@ jobs:
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
       - name: Set up Bazel
-        id: bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-race
@@ -393,7 +393,8 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
-      - *daily_comparison
+      - *collect_helper
+      - *stop_reader
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -480,7 +481,8 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order
           flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m
-      - *daily_comparison
+      - *collect_helper
+      - *stop_reader
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

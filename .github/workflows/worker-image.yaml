@@ -87,7 +87,7 @@ jobs:
     timeout-minutes: 30
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
     concurrency:
-      group: worker-image-${{ inputs.ci-ok-changes == '' && github.sha || format('ci-{0}-{1}', github.run_id, github.run_attempt) }}
+      group: worker-image-${{ github.sha }}
       cancel-in-progress: false
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -199,7 +199,7 @@ jobs:
           platforms: linux/amd64
           provenance: false
           # why: .github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing
-          push: ${{ github.event_name != 'merge_group' && inputs.ci-ok-changes == '' }}
+          push: ${{ github.event_name != 'merge_group' }}
           # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
           cache-from: type=gha,scope=worker-image
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
@@ -219,7 +219,7 @@ jobs:
       # why: .github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing
       - name: Record digest
         id: record
-        if: github.event_name != 'merge_group' && inputs.ci-ok-changes == ''
+        if: github.event_name != 'merge_group'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           TAG: ${{ steps.meta.outputs.tags }}
@@ -243,7 +243,6 @@ jobs:
 
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-job-builds-its-image-target-with-bazel-after-the-build
       - name: Set up Bazel
-        id: bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
         uses: ./.github/actions/setup-bazel
         with:
@@ -270,17 +269,17 @@ jobs:
             --test_env=HOME --test_env=LEGION_REVISION --test_env=LEGION_CONTRACT_ORDER
             --test_env=PI_LEGION_VERSION --test_env=PI_ENVOY_VERSION
 
-      # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
-      - name: Compare the daily test results with the cache
+      # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
+      - name: Collect the collector's build where no earlier step of the job collected it
         if: always()
-        uses: ./.github/actions/bazel-test/daily
+        uses: ./.github/actions/bazel-test/invocation
         with:
-          audit: ${{ steps.bazel.outputs.audit }}
-          bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          region: ${{ secrets.LEGION_CACHE_REGION }}
-          aws-access-key-id: ${{ steps.bazel.outputs.aws-access-key-id }}
-          aws-secret-access-key: ${{ steps.bazel.outputs.aws-secret-access-key }}
-          aws-session-token: ${{ steps.bazel.outputs.aws-session-token }}
+          dir: ${{ runner.temp }}/bazel-invocations/helper
+          command: build
+      # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+      - name: Stop the owned cache reader
+        if: always()
+        run: bash .github/actions/setup-bazel/remote-cache.sh stop
 
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-ends-with-a-ci-ok-report
       - name: Report ci-ok when this job decides a merge-group run
@@ -294,7 +293,7 @@ jobs:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-has-a-github-attestation
   attest:
     needs: build
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && inputs.ci-ok-changes == '' && !inputs.skip_attest && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && !inputs.skip_attest && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:

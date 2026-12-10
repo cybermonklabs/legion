@@ -10,9 +10,12 @@ description: >-
   invocations of a run share a name. A step that runs an invocation with run.sh is followed by
   this action with `if: always()`, before any later Bazel command of the job can clean or replace
   what the invocation left; a directory with no bep.json collects and uploads nothing.
-  .github/actions/bazel-test/daily runs it once more at the job's end on the collector's own build,
-  $RUNNER_TEMP/bazel-invocations/helper, which uploads that build as a pair of its own where no
-  earlier step of the job collected it (.github/ci-notes/ci-caches.md#the-invocation-artifacts).
+  Each job that sets Bazel up runs it once more after its last Bazel command on the collector's
+  own build, $RUNNER_TEMP/bazel-invocations/helper, which uploads that build as a pair of its own
+  where no earlier step of the job collected it. It collects and uploads only on a run whose pairs
+  the cache upload may take: a merge group, a push to main and a dispatch of a scratch/ branch.
+  On every other run, a pull request's among them, it does nothing
+  (.github/ci-notes/ci-caches.md#the-invocation-artifacts).
 inputs:
   dir:
     description: >-
@@ -24,8 +27,10 @@ inputs:
 runs:
   using: composite
   steps:
+    # The same three runs setup-bazel builds the collector on; the uploads below follow this step.
+    # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
     - id: collect
-      if: always()
+      if: always() && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/scratch/'))
       name: Collect the invocation's results and its executed cache entries
       shell: bash
       env:

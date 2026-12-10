@@ -23,11 +23,6 @@ on:
         description: Run every job on a branch too, as a run on main does.
         type: boolean
         default: false
-      # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
-      audit:
-        description: Run every job uncached and compare its test results with the cache, as the daily run does.
-        type: boolean
-        default: false
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       two-builds-previous:
         description: >-
@@ -73,7 +68,7 @@ on:
         required: false
       LEGION_CACHE_READER_ROLE:
         required: false
-  # why: .github/ci-notes/ci-caches.md#the-daily-audit-run
+  # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
     - cron: "37 16 * * *"
 
@@ -127,8 +122,7 @@ jobs:
       sessions_script: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.sessions_script }}
       # why: .github/ci-notes/ci.md#why-the-docs-output-is-selected-like-any-other
       docs: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.docs }}
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only
-      worker_image: ${{ steps.scope.outputs.every_job && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && (inputs.every-job || inputs.audit)) && 'true' || github.event_name == 'merge_group' && steps.select.outputs.worker_image || 'false' }}
+      worker_image: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.worker_image }}
       # Native image admission excludes specialized alone dispatches, not unreached targets.
       browser_image: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       pgvector_textsearch_image: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
@@ -205,7 +199,7 @@ jobs:
         timeout-minutes: 1
         env:
           IS_MAIN: ${{ steps.ref.outputs.is_main }}
-          EVERY_JOB: ${{ inputs.every-job || inputs.audit }}
+          EVERY_JOB: ${{ inputs.every-job }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
           FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
         run: |
@@ -509,7 +503,7 @@ jobs:
   docs:
     needs: changes
     if: needs.changes.outputs.docs == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+    # why: .github/ci-notes/ci.md#why-the-docs-job-declares-the-scopes-the-called-workflow-needs
     permissions: *bazel-reader
     secrets: *cache-reader
     uses: ./.github/workflows/docs-site.yaml
@@ -629,7 +623,7 @@ jobs:
   dispatch-browser:
     needs: changes
     if: needs.changes.outputs.dispatch_browser == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+    # why: .github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
     permissions: *bazel-reader
     secrets: *cache-reader
     uses: ./.github/workflows/dispatch-browser.yaml
@@ -644,7 +638,7 @@ jobs:
   dispatch-browser-pr:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
+    # why: .github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
     permissions: *bazel-reader
     secrets: *cache-reader
     uses: ./.github/workflows/dispatch-browser.yaml
@@ -908,7 +902,7 @@ jobs:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only
   worker-image:
     needs: changes
-    if: needs.changes.outputs.worker_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: github.event_name == 'merge_group' && github.run_attempt == '1' && needs.changes.outputs.worker_image == 'true'
     uses: ./.github/workflows/worker-image.yaml
     # why: .github/ci-notes/ci.md#why-the-worker-image-job-grants-every-scope-the-called-workflow-declares
     permissions:

@@ -296,9 +296,7 @@ func extractFile(f *zip.File, dst string) error {
 // requestRecord names the job's record of its bucket requests. A results artifact may hold it at
 // its root, where the reading of the cache's cost reads it; a results artifact without it is read
 // the same way. The upload reads none of it, and it is the one file at that root that the upload
-// does not report as a problem (readResults). A daily comparison's request record is uploaded
-// separately, in an artifact that is no results artifact, so it changes neither what the upload
-// reads nor what it admits.
+// does not report as a problem (readResults).
 const requestRecord = "s3-requests.jsonl"
 
 // invocationMember splits a cleaned member name of a job's artifact into its invocation's

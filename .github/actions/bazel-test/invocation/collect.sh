@@ -9,17 +9,17 @@
 # manifest's job, and the two artifacts the action uploads, bazel-results-<token>-<attempt> and
 # bazel-cache-<token>-<attempt>, are the names .github/workflows/cache-upload.yaml pairs.
 #
-# .github/actions/bazel-test/daily runs this on the helper's directory itself at the job's end, so
-# a job none of whose steps collected an invocation still collects the collector's build: there it
-# makes a pair of its own that holds helpers-0000 alone, and where an earlier step has collected
-# it, the script collects nothing and makes no pair.
+# Each job that sets Bazel up runs this on the helper's directory itself after its last Bazel
+# command, so a job none of whose steps collected an invocation still collects the collector's
+# build: there it makes a pair of its own that holds helpers-0000 alone, and where an earlier step
+# has collected it, the script collects nothing and makes no pair.
 #
 # usage: collect.sh <dir> <command>
 #   <dir> holds the invocation's bep.json and execution-log.binpb.zst, as run.sh left them, or is
 #   the helper's directory;
 #   <command> is the Bazel command it ran (build, test or run).
 #
-# Env: LEGION_BAZEL_DISK_CACHE is the disk cache setup-bazel configured (empty in audit mode).
+# Env: LEGION_BAZEL_DISK_CACHE is the disk cache setup-bazel configured.
 # Of it, bundle copies only the entries of the spawns the compact log shows executed and the blobs
 # they name: the disk cache setup-bazel restored also holds entries of
 # earlier runs. A directory with no bep.json holds no invocation (the step that runs it was
