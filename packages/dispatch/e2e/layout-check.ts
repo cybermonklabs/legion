@@ -133,7 +133,9 @@ function addLayoutSheet({ id, sheet }: { id: string; sheet: string }): void {
 /** Fails unless every pinned face loaded in the page's current document. A route that stopped
  *  answering, or a sheet that never reached the page, would leave the text in the host's own
  *  faces, which only a host with other fonts than CI's would show; `document.fonts.ready`
- *  resolves either way, so each face is asked for by its family and weight. */
+ *  resolves either way, so each face is asked for by its family and weight. That downloads every
+ *  face, drawn or not, so it is `pinFontFaces`' check, made once per page, and not a layout
+ *  reading's (`expectDrawnInPinnedFaces`). */
 async function expectPinnedFacesLoaded(page: Page): Promise<void> {
   const wanted = PINNED_FACES.map(({ family, weight }) => ({ family, weight }));
   const unloaded = await page.evaluate(async (faces) => {
@@ -155,11 +157,79 @@ async function expectPinnedFacesLoaded(page: Page): Promise<void> {
   );
 }
 
+/** The face the root's stack opens with, which every app page but the new issue page draws its
+ *  text in: `Inter` at 400, DejaVu Sans Book. */
+const ROOT_FACE = { family: "Inter", weight: 400 } as const;
+
+/** Fails unless the page's current document draws its text in the pinned faces: a layout
+ *  reading's check (`measureSettledPage`), made once the page has settled, when the text it
+ *  measures has drawn. Once `document.fonts.ready` has resolved, it requires the layout sheet in
+ *  the document and a `FontFace` there for each pinned face, no pinned face that ended `error`
+ *  or is still `loading`, and `Inter` 400 loaded where the root's stack opens with `Inter`.
+ *  Unlike `pinFontFaces`, it asks the browser to load no face: a face no text draws changes no
+ *  reading, and asking for every face downloaded, on each reading, the files of the faces the
+ *  page never draws. Each failure it catches would leave the text in the host's own faces, which
+ *  only a host with other fonts than CI's would show, and `document.fonts.ready` resolves either
+ *  way: a face the page drew whose request failed (`error`), a sheet that never reached the page
+ *  (no pinned `FontFace`), and text under the root's `Inter` not drawn in DejaVu Sans 400
+ *  (`unloaded`), which a check that loads each face by name cannot see, since that load marks
+ *  the face loaded. The new issue page sets its own face on `html:has([data-issue-page])`, so
+ *  its root opens with another family, and there no pinned face has to load unless the page
+ *  draws one. */
+export async function expectDrawnInPinnedFaces(page: Page): Promise<void> {
+  const problems = await page.evaluate(
+    async ({ faces, root, sheetId }) => {
+      await document.fonts.ready;
+      // The browser may write a family name in quotes.
+      const unquoted = (family: string): string => family.trim().replace(/^(["'])(.*)\1$/s, "$2");
+      const found: string[] = [];
+      if (document.getElementById(sheetId) === null) found.push("no layout sheet");
+      const rootFamily = unquoted(
+        getComputedStyle(document.documentElement).fontFamily.split(",")[0]
+      );
+      const fontFaces = [...document.fonts];
+      for (const { family, weight } of faces) {
+        const name = `${family} ${weight}`;
+        const statuses = fontFaces
+          .filter((face) => unquoted(face.family) === family && Number(face.weight) === weight)
+          .map((face) => face.status);
+        if (statuses.length === 0) found.push(`${name} (no FontFace)`);
+        for (const status of statuses) {
+          if (status !== "unloaded" && status !== "loaded") found.push(`${name} (${status})`);
+        }
+        // A face that is `error` or `loading` is named above already.
+        if (
+          rootFamily === root.family &&
+          family === root.family &&
+          weight === root.weight &&
+          statuses.length > 0 &&
+          statuses.every((status) => status === "unloaded")
+        ) {
+          found.push(`${name} (unloaded)`);
+        }
+      }
+      return found;
+    },
+    {
+      faces: PINNED_FACES.map(({ family, weight }) => ({ family, weight })),
+      root: ROOT_FACE,
+      sheetId: LAYOUT_SHEET_ID,
+    }
+  );
+  expect(
+    problems,
+    "pinned faces the page does not draw in: the font route or the sheet is broken"
+  ).toEqual([]);
+}
+
 /** Draws the page's text in the pinned faces, and waits until each has loaded in the current
  *  document. From the first call on, every document the page loads gets the sheet before it
  *  draws; the current one gets it now if it has not. Call it before reading anything whose size
- *  follows its text: the layout rows do, and so may any row that measures text, such as a
- *  header's height. */
+ *  follows its text, as a row that measures text does, such as a header's height. It asks for
+ *  every face by name (`expectPinnedFacesLoaded`), not only those the page draws now: such a row
+ *  calls it once, after it loads its page and before the text it measures has drawn, so each
+ *  face must have loaded before that text draws. A layout reading pins its faces itself
+ *  (`checkLayout`) and checks only the faces its page draws (`expectDrawnInPinnedFaces`). */
 export async function pinFontFaces(page: Page): Promise<void> {
   await installLayoutSheet(page);
   await page.evaluate(addLayoutSheet, { id: LAYOUT_SHEET_ID, sheet: LAYOUT_SHEET });
@@ -323,12 +393,12 @@ async function loadSettled(
   await waitForRouteSettled(page, route, requests);
 }
 
-/** Reads the settled page: the pinned faces loaded in the document that is current now, then
- *  `measureLayout`. */
+/** Reads the settled page: the pinned faces it draws loaded in the document that is current now
+ *  (`expectDrawnInPinnedFaces`), then `measureLayout`. */
 async function measureSettledPage(page: Page): Promise<LayoutReading> {
   // A web font that lands after the wait widens every line it sets.
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  await expectPinnedFacesLoaded(page);
+  await expectDrawnInPinnedFaces(page);
   return await page.evaluate(measureLayout);
 }
 
