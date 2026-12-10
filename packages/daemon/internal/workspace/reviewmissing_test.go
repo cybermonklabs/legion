@@ -20,14 +20,14 @@ type gitAnswer struct {
 	err    error
 }
 
-// scriptedGit is a Runner that answers missingAncestors' three reads of the review clone at dir by
-// their argv: the walk of every ref, `git --git-dir=<dir>/.git rev-list --missing=print --all`
-// (all); the ref listing, `git --git-dir=<dir>/.git for-each-ref --format=%(refname)` (refs, nil
-// where the row must list no ref); and each listed ref's own walk, `git --git-dir=<dir>/.git
-// rev-list --missing=print <ref>` (walks). Each read must run as a git that fetches nothing the
-// clone lacks (GIT_NO_LAZY_FETCH=1, reviewInspectEnv), with a bound and an absolute directory,
-// which execRunner refuses a command without. Any other command fails the test and answers an
-// error.
+// scriptedGit is a Runner that answers walkRefs' three reads of the review clone at dir by their
+// argv: the walk of every ref, `git --git-dir=<dir>/.git rev-list --missing=print --all` (all);
+// the ref listing, `git --git-dir=<dir>/.git for-each-ref --format=%(refname)` (refs, nil where
+// the row must list no ref); and each listed ref's own walk, `git --git-dir=<dir>/.git rev-list
+// --missing=print <ref> --` (walks), whose `--` keeps a file of the working copy named as the ref
+// from making it ambiguous. Each read must run as a git that fetches nothing the clone lacks
+// (GIT_NO_LAZY_FETCH=1, reviewInspectEnv), with a bound and an absolute directory, which
+// execRunner refuses a command without. Any other command fails the test and answers an error.
 type scriptedGit struct {
 	t     *testing.T
 	dir   string
@@ -55,14 +55,14 @@ func (g scriptedGit) Run(_ context.Context, command Command) (Result, error) {
 		if g.refs != nil {
 			return g.refs.result, g.refs.err
 		}
-		g.t.Errorf("missingAncestors listed the refs (%s), though its walk of every ref named no missing commit", argv)
-	case len(command.Argv) == len(walk)+1 && slices.Equal(command.Argv[:len(walk)], walk):
+		g.t.Errorf("walkRefs listed the refs (%s), though its walk of every ref named no missing commit", argv)
+	case len(command.Argv) == len(walk)+2 && slices.Equal(command.Argv[:len(walk)], walk) && command.Argv[len(walk)+1] == "--":
 		if answer, listed := g.walks[command.Argv[len(walk)]]; listed {
 			return answer.result, answer.err
 		}
-		g.t.Errorf("missingAncestors walked %s, which for-each-ref did not list", command.Argv[len(walk)])
+		g.t.Errorf("walkRefs walked %s, which for-each-ref did not list", command.Argv[len(walk)])
 	default:
-		g.t.Errorf("missingAncestors ran %s, which is none of its three reads of %s", argv, g.dir)
+		g.t.Errorf("walkRefs ran %s, which is none of its three reads of %s", argv, g.dir)
 	}
 	return Result{}, fmt.Errorf("unscripted command: %s", argv)
 }
@@ -101,10 +101,10 @@ func capturedRefWalks(t *testing.T, name string) (gitAnswer, map[string]gitAnswe
 	return gitAnswer{result: Result{Stdout: refs.String()}}, walks
 }
 
-// missingAncestors reads which commits the review clone lacks, and which refs reach each, from
-// git's own output. Where `rev-list --missing=print --all` prints no `?` line, nothing is missing
-// and no ref is listed. Where it prints one or more, each ref that `for-each-ref` lists is walked
-// alone, and missingAncestors answers each missing commit, in order of id, with every listed ref
+// walkRefs reads which commits the review clone lacks, and which refs reach each, from git's own
+// output. Where `rev-list --missing=print --all` prints no `?` line, nothing is missing and no ref
+// is listed. Where it prints one or more, each ref that `for-each-ref` lists is walked alone, and
+// walkRefs answers each missing commit, in order of id, with every listed ref
 // whose own walk prints it, in order of name, or with no ref where no listed ref's walk prints it:
 // a broken ref, which for-each-ref skips with a warning and `--all` still walks, prints
 // `?0000000000000000000000000000000000000000`. A line that is not a full lower-case commit id,
@@ -156,8 +156,8 @@ func TestMissingAncestorsReadsGitsMissingLines(t *testing.T) {
 		refs  *gitAnswer
 		walks map[string]gitAnswer
 		want  []missingCommit
-		// failure, where set, is the text missingAncestors' error must hold: the read it could
-		// not read, or the line.
+		// failure, where set, is the text walkRefs' error must hold: the read it could not read,
+		// or the line.
 		failure string
 	}
 	rows := []row{
@@ -285,7 +285,7 @@ func TestMissingAncestorsReadsGitsMissingLines(t *testing.T) {
 				all:     first,
 				refs:    &firstRefs,
 				walks:   firstWalksWith(branch, failed.answer("")),
-				failure: "rev-list --missing=print " + branch,
+				failure: "rev-list --missing=print " + branch + " --",
 			},
 		)
 	}
@@ -294,10 +294,10 @@ func TestMissingAncestorsReadsGitsMissingLines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			got, err := missingAncestors(t.Context(), scriptedGit{t: t, dir: dir, all: tc.all, refs: tc.refs, walks: tc.walks}, dir)
+			_, got, err := walkRefs(t.Context(), scriptedGit{t: t, dir: dir, all: tc.all, refs: tc.refs, walks: tc.walks}, dir)
 			if tc.failure != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.failure) {
-					t.Errorf("missingAncestors = %+v, %v; want an error naming %q", got, err, tc.failure)
+					t.Errorf("walkRefs = %+v, %v; want an error naming %q", got, err, tc.failure)
 				}
 				return
 			}
@@ -305,7 +305,7 @@ func TestMissingAncestorsReadsGitsMissingLines(t *testing.T) {
 				return got.Commit == want.Commit && slices.Equal(got.Refs, want.Refs)
 			})
 			if err != nil || !sameMissing {
-				t.Errorf("missingAncestors = %+v, %v; want %+v", got, err, tc.want)
+				t.Errorf("walkRefs = %+v, %v; want %+v", got, err, tc.want)
 			}
 		})
 	}

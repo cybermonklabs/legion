@@ -2763,7 +2763,7 @@ func TestEachFailingCommandOfARefreshHasTheActionOfItsRow(t *testing.T) {
 	// actions is what the provision does for each row of the table this test runs.
 	actions := map[string]string{
 		"3": endsTheLaunch, "4": endsTheLaunch, "5": endsTheLaunch, "6b": endsTheLaunch, "13": endsTheLaunch,
-		"15": endsTheLaunch, "18": endsTheLaunch, "19": endsTheLaunch, "20": endsTheLaunch, "21": endsTheLaunch,
+		"18": endsTheLaunch, "19": endsTheLaunch, "20": endsTheLaunch, "21": endsTheLaunch,
 		"22": endsTheLaunch, "23": endsTheLaunch, "24": endsTheLaunch, "25": madeAgain, "26": endsTheLaunch,
 		"27": endsTheLaunch,
 	}
@@ -2779,8 +2779,9 @@ func TestEachFailingCommandOfARefreshHasTheActionOfItsRow(t *testing.T) {
 		branches = git + "fetch --quiet --no-tags --recurse-submodules=no --filter=tree:0 --upload-pack=<upload-pack> --depth=1 --prune origin +refs/remotes/origin/*:refs/remotes/origin/*"
 	)
 	// inventory is each command a refresh of a clone on its head runs, and its row. `rev-list
-	// --missing=print --all` is the first read of the refresh's check for a commit that a ref of
-	// the clone reaches and the clone lacks (row 13), which runs before the commit count.
+	// --missing=print --all` is the one walk of every ref after a fetch (settle): the refresh's
+	// check for a commit that a ref of the clone reaches and the clone lacks, and the count of the
+	// clone's commits that the bound reads (rows 13 and 15, one command).
 	inventory := map[refreshStep]entry{
 		{git + "config --replace-all remote.origin.url file://<shared>", 0}:                                      {row: "3"},
 		{git + "config --replace-all remote.origin.uploadpack <upload-pack>", 0}:                                 {row: "3"},
@@ -2791,7 +2792,6 @@ func TestEachFailingCommandOfARefreshHasTheActionOfItsRow(t *testing.T) {
 		{inspect + "cat-file --batch", 0}:                                                               {row: "6b"},
 		{inspect + "cat-file --batch-check", 0}:                                                         {row: "6b"},
 		{inspect + "rev-list --missing=print --all", 0}:                                                 {row: "13"},
-		{inspect + "rev-list --count --all", 0}:                                                         {row: "15"},
 		{inspect + "cat-file -e --end-of-options <id>^{commit}", 0}:                                     {row: "18", answers: true},
 		{git + "update-ref " + reviewHeadRef + " <id>", 0}:                                              {row: "18"},
 		{inspect + "rev-parse --verify --quiet refs/remotes/origin/main^{commit}", 0}:                   {row: "19", answers: true},

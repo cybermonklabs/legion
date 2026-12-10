@@ -122,9 +122,10 @@ func ReviewRootOf(dir string) (string, error) {
 // that another role's git writes at that moment as git reads any repository it shares. Log, when
 // set, is told each stale lock a refresh removes, each review clone made again because it named
 // another object store, because its head is only at origin, because it holds more commits than
-// its bound, because jj could not update its stale working copy or because its exclude file could
-// not be written, and each bound past which a provision fetches no tree that jj's reads of the
-// review would read (reviewTreeCommits).
+// its bound, because a ref of it reaches a commit it lacks, naming each such commit and ref,
+// because jj could not update its stale working copy or because its exclude file could not be
+// written, and each bound past which a provision fetches no tree that jj's reads of the review
+// would read (reviewTreeCommits).
 type ReviewRequest struct {
 	Clone, Dir           string
 	Repo                 ghrepo.Repository
@@ -289,7 +290,7 @@ const oldReviewStagingPrefix = ".review-"
 // jj finds stale is updated (`jj workspace update-stale`), since a provision cut off after its jj
 // recorded an operation and before it updated the working copy leaves one, which `jj new` refuses;
 // and `jj new <head>` puts the working copy on the head, leaving what the reviewer wrote there
-// before in a change of its own. Five such clones are made again instead, each with a line to
+// before in a change of its own. Six such clones are made again instead, each with a line to
 // request.Log. One whose object store names another (objects/info/alternates, which on the tmux
 // runtime any pane can write, every pane running as one user; remakeNamingAnotherStore) is removed
 // first, so it neither reaches the reviewer nor stops every start of it after. One whose head the
@@ -300,13 +301,22 @@ const oldReviewStagingPrefix = ".review-"
 // (reviewCommitBound), as a clone of an earlier release's does (errOverReviewBound), is made again
 // beside it and replaces it once whole, its history bounded from its first fetch, and where the new
 // clone is over the bound too the provision is refused, leaving the clone there as it was.
+// One a ref of which reaches a commit the clone lacks (errMissingAncestor), on which git's walk of
+// that ref and jj's import both fail, as where the clone holds a branch's tip and its parent
+// without the commit below them and no shallow root stops the walk there, is made again beside it
+// and replaces it once whole, the new clone holding every ref the shared clone records, each
+// fetched again from the shared clone; where the new clone lacks such a commit too the provision is
+// refused, naming each such commit and the refs that reach it, leaving the clone there as it was.
 // One whose stale working copy jj cannot update (errStaleWorkingCopy), as where @ was moved to a
 // commit whose files the clone lacks, which jj reads and never fetches, is made again beside it
 // and replaces it once whole. One whose .git/info/exclude the refresh cannot write `.codegraph/`
 // into, whatever the error (errExcludeUnwritable), such as a symlink or a fifo the reviewer left
 // there, is made again beside it the same way rather than refused at every start of the reviewer
 // after, since a new clone's exclude file is git's own; what the reviewer wrote in the old clone
-// goes with it.
+// goes with it. A provision whose context has ended makes no clone again, whatever the refresh's
+// error wraps: it answers that error, and the clone there stays as it was. A provision makes a
+// clone again at most once, and where that clone cannot be made the provision is refused with its
+// error, leaving the clone there as it was.
 // Whichever way a clone comes to the head, the HEAD of the clone at Dir, the clone the reviewer
 // starts in, is then read once that clone is in place, and a clone that stands anywhere but the
 // head is refused, naming both commits (requireReviewHead): a clone a provision of the same
@@ -391,6 +401,10 @@ func provisionReviewClone(ctx context.Context, run Runner, request ReviewRequest
 		head, err = refreshReviewClone(ctx, run, request, commitBound)
 		switch {
 		case err == nil:
+		case ctx.Err() != nil:
+			// The provision's context has ended, and a clone made again would fail on it too, so the
+			// refresh's error ends the launch whatever it wraps, and the clone there stays as it was.
+			return "", err
 		case errors.Is(err, errHeadOnlyAtOrigin):
 			if request.Log != nil {
 				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, whose fetch from %s reads only a configuration made now, and replaces it once whole", request.Dir, err, request.Origin.URL))
@@ -400,6 +414,10 @@ func provisionReviewClone(ctx context.Context, run Runner, request ReviewRequest
 				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, its history bounded from its first fetch, and replaces it once whole", request.Dir, err))
 			}
 		case errors.Is(err, errStaleWorkingCopy):
+			if request.Log != nil {
+				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, and replaces it once whole", request.Dir, err))
+			}
+		case errors.Is(err, errMissingAncestor):
 			if request.Log != nil {
 				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, and replaces it once whole", request.Dir, err))
 			}
@@ -568,8 +586,10 @@ var errStaleWorkingCopy = errors.New("jj could not update the review clone's sta
 // update-stale`), and `jj new <head>` in the clone. It answers the head it read, which
 // ProvisionReviewClone checks the clone stands on. A clone that holds more than commitBound
 // commits, as a clone of an earlier release's does, which holds every commit of the shared clone,
-// answers errOverReviewBound, one whose stale working copy jj cannot update answers
-// errStaleWorkingCopy, and one whose exclude file cannot be written answers errExcludeUnwritable.
+// answers errOverReviewBound; one a ref of which reaches a commit it lacks, which every fetch's
+// walk of every ref finds before any jj runs (settle), answers errMissingAncestor, naming each such
+// commit and ref; one whose stale working copy jj cannot update answers errStaleWorkingCopy; and
+// one whose exclude file cannot be written answers errExcludeUnwritable.
 func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, commitBound int) (string, error) {
 	log := request.Log
 	if log == nil {
@@ -1203,7 +1223,8 @@ type reviewHistory struct {
 // passes through no commit the clone holds above its shallow roots sends that tip's whole history;
 // the branches' fetch, where the shared clone records no branch, names none and brings nothing
 // (fetchBranches). Each fetch that brings a commit is followed by settle, which keeps
-// .git/shallow true and refuses a clone over its bound.
+// .git/shallow true and refuses a clone a ref of which reaches a commit it lacks, and a clone over
+// its bound.
 func boundReviewHistory(ctx context.Context, run Runner, request ReviewRequest, dir string, fresh bool, bound int) (string, error) {
 	h := &reviewHistory{ctx: ctx, run: run, request: request, dir: dir, fresh: fresh, bound: bound, head: request.Head}
 	if err := h.fetchBranches(); err != nil {
@@ -1618,23 +1639,31 @@ func (h *reviewHistory) newestSide(sides [2][]string) ([]string, error) {
 }
 
 // settle keeps the clone's .git/shallow true after a fetch (reconcileShallow), keeping each commit
-// left there with the parents it lacks, and refuses the clone where it then holds more commits
-// than its bound (`git rev-list --count --all`): a new clone with an error that names the count,
-// the bound, the head and the repository, a clone already there with errOverReviewBound, so it is
-// made again. Nothing is cut to fit the bound.
+// left there with the parents it lacks, then walks every ref of the clone once (walkRefs), which
+// answers how many commits the clone holds and each commit a ref reaches that the clone lacks. A
+// clone that lacks such a commit is refused, naming each such commit and the refs that reach it:
+// git's walk of such a ref fails, and jj's import refuses it, so the reviewer could not start in
+// it. A clone already there is refused with errMissingAncestor, so it is made again with every ref
+// the shared clone records, and a new clone with an error that also names the head and the
+// repository. A clone that holds more commits than its bound is refused too: a new clone with an
+// error that names the count, the bound, the head and the repository, a clone already there with
+// errOverReviewBound, so it is made again. Nothing is cut to fit the bound, and no ref is dropped.
 func (h *reviewHistory) settle() error {
 	shallow, err := reconcileShallow(h.ctx, h.run, h.dir)
 	if err != nil {
 		return err
 	}
 	h.shallow = shallow
-	counted, err := inspectLines(h.ctx, h.run, h.dir, "", h.run.Timeout(), "git", "--git-dir="+filepath.Join(h.dir, ".git"), "rev-list", "--count", "--all")
+	count, missing, err := walkRefs(h.ctx, h.run, h.dir)
 	if err != nil {
 		return err
 	}
-	count, err := strconv.Atoi(strings.Join(counted, ""))
-	if err != nil {
-		return fmt.Errorf("count the commits of review clone %s: %w", h.dir, err)
+	if len(missing) > 0 {
+		if !h.fresh {
+			return fmt.Errorf("%w: %s", errMissingAncestor, describeMissing(missing))
+		}
+		return fmt.Errorf("review clone of %s at the head %s: it lacks a commit that a ref of it reaches: %s; the clone is refused",
+			h.request.Repo, h.headNamed(), describeMissing(missing))
 	}
 	if count <= h.bound {
 		return nil
@@ -1642,15 +1671,139 @@ func (h *reviewHistory) settle() error {
 	if !h.fresh {
 		return fmt.Errorf("%w: it holds %d commits, more than the bound of %d", errOverReviewBound, count, h.bound)
 	}
-	head := h.head
-	if head == "" {
-		head = "that the shared clone records for " + Bookmark(h.request.Issue)
-		if h.request.DefaultBranch != "" {
-			head += ", or else for " + h.request.DefaultBranch
+	return fmt.Errorf("review clone of %s at the head %s: its history holds %d commits, more than the bound of %d commits a review clone may hold, and the clone is refused rather than cut to the bound",
+		h.request.Repo, h.headNamed(), count, h.bound)
+}
+
+// headNamed is the head under review as a refusal of the clone names it: the head, or, before
+// reviewHead has read it where the daemon gives none, the branch it is read from.
+func (h *reviewHistory) headNamed() string {
+	if h.head != "" {
+		return h.head
+	}
+	head := "that the shared clone records for " + Bookmark(h.request.Issue)
+	if h.request.DefaultBranch != "" {
+		head += ", or else for " + h.request.DefaultBranch
+	}
+	return head
+}
+
+// errMissingAncestor is a refresh's answer where a ref of the review clone already there reaches
+// a commit the clone lacks (settle), wrapped with each such commit and the refs that reach it: the
+// clone is made again (ProvisionReviewClone), and the new one holds every ref the shared clone
+// records, each fetched again from the shared clone.
+var errMissingAncestor = errors.New("the review clone lacks a commit that a ref of it reaches")
+
+// missingCommit is a commit the review clone lacks that a ref of it reaches (walkRefs): Commit its
+// full id, and Refs each ref `git for-each-ref` lists whose own walk reaches it, in order of name;
+// none where only a ref for-each-ref does not list reaches it, as a broken ref file, which
+// for-each-ref skips with a warning and `git rev-list --all` still walks.
+type missingCommit struct {
+	Commit string
+	Refs   []string
+}
+
+// walkRefs walks every ref of the review clone at dir once, reading commits alone and fetching
+// nothing (`git rev-list --missing=print --all`, reviewInspectEnv): the walk keeps to
+// .git/shallow, and prints each commit it reaches that the clone lacks as `?` and its id, where
+// `git rev-list --count --all` fails on it. It answers how many commits the walk reached that the
+// clone holds, which settle holds to the bound, and each commit it reached that the clone lacks,
+// in order of id. Only where there is one does it list the clone's refs (`git for-each-ref`) and
+// walk each alone (`git rev-list --missing=print <ref> --`, whose `--` keeps a file of the working
+// copy named as the ref from making it ambiguous), so each such commit is answered with
+// every listed ref whose walk reaches it. A read that fails, a line of a walk that is no full
+// commit id alone or after `?` (readMissingWalk), and a listed ref that is no ref's full name fail
+// the walk, naming the read and the line: a walk that cannot be read never reads as one that found
+// nothing missing.
+func walkRefs(ctx context.Context, run Runner, dir string) (int, []missingCommit, error) {
+	read := func(args ...string) ([]string, string, error) {
+		argv := slices.Concat([]string{"git", "--git-dir=" + filepath.Join(dir, ".git")}, args)
+		result, err := run.Run(ctx, Command{Argv: argv, Env: reviewInspectEnv, Dir: dir, Timeout: run.Timeout()})
+		result, err = checkedResult(argv, result, err)
+		return argv, result.Stdout, err
+	}
+	argv, walked, err := read("rev-list", "--missing=print", "--all")
+	if err != nil {
+		return 0, nil, err
+	}
+	held, lacked, err := readMissingWalk(argv, walked)
+	if err != nil || len(lacked) == 0 {
+		return held, nil, err
+	}
+	reaching := make(map[string][]string, len(lacked))
+	for _, commit := range lacked {
+		reaching[commit] = nil
+	}
+	argv, listed, err := read("for-each-ref", "--format=%(refname)")
+	if err != nil {
+		return 0, nil, err
+	}
+	for line := range strings.Lines(listed) {
+		// A full ref name starts with refs/, so no listed ref reads as an option of the walk below.
+		ref := strings.TrimSuffix(line, "\n")
+		if !strings.HasPrefix(ref, "refs/") {
+			return 0, nil, fmt.Errorf("%s listed %q, which is no ref's full name", strings.Join(argv, " "), ref)
+		}
+		walkArgv, walked, err := read("rev-list", "--missing=print", ref, "--")
+		if err != nil {
+			return 0, nil, err
+		}
+		_, reached, err := readMissingWalk(walkArgv, walked)
+		if err != nil {
+			return 0, nil, err
+		}
+		for _, commit := range reached {
+			// Each ref is walked once, so a ref already named for commit is the last one named.
+			if refs, lacks := reaching[commit]; lacks && (len(refs) == 0 || refs[len(refs)-1] != ref) {
+				reaching[commit] = append(refs, ref)
+			}
 		}
 	}
-	return fmt.Errorf("review clone of %s at the head %s: its history holds %d commits, more than the bound of %d commits a review clone may hold, and the clone is refused rather than cut to the bound",
-		h.request.Repo, head, count, h.bound)
+	missing := make([]missingCommit, 0, len(reaching))
+	for commit, refs := range reaching {
+		slices.Sort(refs)
+		missing = append(missing, missingCommit{Commit: commit, Refs: refs})
+	}
+	slices.SortFunc(missing, func(a, b missingCommit) int { return strings.Compare(a.Commit, b.Commit) })
+	return held, missing, nil
+}
+
+// readMissingWalk reads what argv, a `git rev-list --missing=print` of commits alone, printed:
+// each line a full commit id the walk reached, or `?` and the full id of a commit it reached that
+// the repository lacks. It answers how many commits the walk reached that the repository holds,
+// and the commit of each `?` line. Any other line is refused, naming argv and the line, one with
+// a space at its end among them, which git never prints: a line that cannot be read is no answer
+// that nothing is missing.
+func readMissingWalk(argv []string, stdout string) (int, []string, error) {
+	held := 0
+	var lacked []string
+	for line := range strings.Lines(stdout) {
+		line = strings.TrimSuffix(line, "\n")
+		commit, missing := strings.CutPrefix(line, "?")
+		switch {
+		case !fullCommitID(commit):
+			return 0, nil, fmt.Errorf("%s printed %q, which is no full commit id, alone or after ?", strings.Join(argv, " "), line)
+		case missing:
+			lacked = append(lacked, commit)
+		default:
+			held++
+		}
+	}
+	return held, lacked, nil
+}
+
+// describeMissing names each of missing as the refusals of a clone that lacks them write it: its
+// id, and each ref that reaches it.
+func describeMissing(missing []missingCommit) string {
+	named := make([]string, 0, len(missing))
+	for _, commit := range missing {
+		refs := "reached by a ref git for-each-ref does not list, as a broken ref"
+		if len(commit.Refs) > 0 {
+			refs = "reached by " + strings.Join(commit.Refs, ", ")
+		}
+		named = append(named, commit.Commit+" ("+refs+")")
+	}
+	return strings.Join(named, ", ")
 }
 
 // reconcileShallow drops from the .git/shallow of the review clone at dir, whose commits git and
