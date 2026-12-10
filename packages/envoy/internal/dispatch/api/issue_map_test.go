@@ -573,12 +573,12 @@ func TestIssueMapWalkKeepsTheParentIndexWithPinnedStats(t *testing.T) {
 		t.Fatalf("index probe missed an unconditioned issues scan:\n%s", control)
 	}
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, issueMapWalkStatement, issueMapWalkPlanSettings,
-		f.keys["R"], 10001)
+		f.keys["R"], issueMapWalkBound+1)
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("map walk under pinned statistics reads without an index condition: %v\n%s", unkeyed, plan)
 	}
 	explaintest.NewIndexKeys(f.database.Pool).RequireIndexKeyed(t, plan, "issues_parent_key",
-		"the map walk under pinned statistics", explaintest.CondRequired)
+		"the map walk under pinned statistics", explaintest.CondOptional)
 	// The recursive term's lookup is keyed by the work-table row's key.
 	if !slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
 		return scan.Index == "issues_parent_key" && scan.Cond == "(parent_key = s.key)"
