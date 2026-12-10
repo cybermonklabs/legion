@@ -9,11 +9,11 @@
 # no name (a non-ASCII one among them). It lints no `.down.sql`, a rollback script an operator runs
 # by hand and no runner applies (internal/pgmigrate/set.go), and nothing under a `testdata`
 # directory, which holds fixtures the go tool ignores and no runner applies. It prints each name
-# it lints shell-quoted (printf %q) on the line that announces the call: a name read so can hold a
-# newline, and a log line that starts with `::` is a GitHub workflow command. Squawk's own report
-# prints each name raw, so when an added migration's name holds a control character, which no
-# migration name needs, it calls Squawk on no file of the change and prints that name shell-quoted
-# on a line that refuses it.
+# it lints shell-quoted (printf %q) on the line that announces the call; a name read NUL-delimited
+# can hold a newline, Squawk's own report prints each name raw, and a log line that starts with `::`
+# is a GitHub workflow command, so when an added migration's name holds a control character, which
+# no migration name needs, it calls Squawk on no file of the change and prints that name
+# shell-quoted on a line that refuses it.
 #
 # It runs from the repository root that git names, whatever directory it is called from, since a
 # pathspec is read from the working directory and .squawk.toml is the root's.
@@ -71,9 +71,7 @@ while IFS= read -r -d '' file; do
 done <"$added"
 
 if ((${#refused[@]} > 0)); then
-  for file in "${refused[@]}"; do
-    echo "squawk-migrations: refusing an added migration whose name holds a control character, which no migration name needs and which Squawk's report would print raw: $(printf '%q' "$file")"
-  done
+  printf "squawk-migrations: refusing an added migration whose name holds a control character, which no migration name needs and which Squawk's report would print raw: %q\n" "${refused[@]}"
   exit 1
 fi
 
