@@ -39,7 +39,7 @@ Run the pass at most once a turn, after the wake's work, as the last step before
    Set any other priority a line states, and leave it where it states none.
    Change the P0 bound (`set_p0_bound`, `clear_p0_bound`) only on a person's word, cited in its reason.
 
-4. Reconcile the one-owner map. An owner that reads `live` or `unresponsive` in `envoy_sessions` keeps its work: change nothing. Only one that reads `gone`, or that the registry does not know, has no session. Route its work to a session whose `dir` is a checkout of the issue's repository (`dispatch issue-update --issue <KEY> --route session:<session id>`) and `envoy_send` it `You own <KEY>: <title>.`. Never route an issue labelled `legion`, and never change its `Assignee:`, which decides who receives asks.
+4. Reconcile the one-owner map. An owner that reads `live` or `unresponsive` in `envoy_sessions` keeps its work: change nothing. Only one that reads `gone`, or that the registry does not know, has no session. Route its work to a session whose `dir` is a checkout of the issue's repository (`dispatch issue-update --issue <KEY> --route session:<session id>`) and `envoy_send` it `You own <KEY>: <title>.`. Never route an issue labelled `legion`, and never change its `Assignee:`. Questions without an explicit recipient follow the assignee, else the project's default.
 5. Edit that line's owner in the artifact with `dispatch doc-edit`, guarded by the current `dispatch doc-read`'s token, replacing superseded text rather than logging changes.
 
 A directive is a direct Dispatch message to you: answer it, carry it out, and record the rule it sets in its weekly-plan row (or the directives section) with the message's link.
