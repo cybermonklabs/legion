@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -332,63 +332,28 @@ func TestEndIsBoundedByItsContext(t *testing.T) {
 	}
 }
 
-// heldStreamRead is a JetStream that holds the one read of the bucket's stream (Stream, the
-// STREAM.INFO a watcher reads) that comes first after hold: reached closes as that read begins,
-// the read goes on to the server only once the test lets it go (let, which the test's cleanup
-// calls too), whatever its context, and returned closes as it returns. Every other read goes
-// straight through.
-type heldStreamRead struct {
-	jetstream.JetStream
-	armed                      atomic.Bool
-	reached, release, returned chan struct{}
-	once                       sync.Once
-}
-
-func newHeldStreamRead(t *testing.T, streams jetstream.JetStream) *heldStreamRead {
-	h := &heldStreamRead{JetStream: streams,
-		reached: make(chan struct{}), release: make(chan struct{}), returned: make(chan struct{})}
-	t.Cleanup(h.let)
-	return h
-}
-
-// hold makes the next read of the stream the one held.
-func (h *heldStreamRead) hold() { h.armed.Store(true) }
-
-// let lets the held read go.
-func (h *heldStreamRead) let() { h.once.Do(func() { close(h.release) }) }
-
-func (h *heldStreamRead) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	if !h.armed.CompareAndSwap(true, false) {
-		return h.JetStream.Stream(ctx, name)
-	}
-	defer close(h.returned)
-	close(h.reached)
-	<-h.release
-	return h.JetStream.Stream(ctx, name)
-}
-
 // probeHeldInFlight starts a watcher of the test bucket on the NATS server at uri whose reads of
-// the stream go through a heldStreamRead, waits for its first read to complete, then fires its
-// stream probe, whose read is the one held. It returns once that read has begun, with the
-// watcher's log and a channel that closes once the probe ends.
-func probeHeldInFlight(t *testing.T, uri string) (*kvwatch.Watcher, *heldStreamRead, func() []map[string]any, <-chan struct{}) {
+// the stream go through a kvwatchtest.HeldStreamRead, waits for its first read to complete, then
+// fires its stream probe, whose read is the one held. It returns once that read has begun, with
+// the watcher's log and a channel that closes once the probe ends.
+func probeHeldInFlight(t *testing.T, uri string) (*kvwatch.Watcher, *kvwatchtest.HeldStreamRead, func() []map[string]any, <-chan struct{}) {
 	t.Helper()
 	_, kv := bucket(t, uri)
-	held := newHeldStreamRead(t, kv.Streams())
+	held := kvwatchtest.NewHeldStreamRead(t, kv.Streams())
 	logger, records := jsonLogger(t)
 	timers := &pending{}
 	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), held), newSeen(),
 		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(timers.afterFunc()))
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
-	held.hold()
+	held.Hold()
 	probe := timers.last(t, probeEvery)
 	probed := make(chan struct{})
 	go func() {
 		defer close(probed)
 		probe.fire()
 	}()
-	wait(t, held.reached, "the probe's read of the stream to begin")
+	wait(t, held.Reached(), "the probe's read of the stream to begin")
 	return w, held, records, probed
 }
 
@@ -421,7 +386,7 @@ func TestEndWaitsForAReadOfTheStreamAlreadySent(t *testing.T) {
 		// waits for, and only the wait below ends that wait.
 		w.End(t.Context())
 		select {
-		case <-held.returned:
+		case <-held.Returned():
 			readReturnedFirst.Store(true)
 		default:
 		}
@@ -440,7 +405,7 @@ func TestEndWaitsForAReadOfTheStreamAlreadySent(t *testing.T) {
 		"End's wait for the read and its wait for each stop are the same select in end, so the trace of its goroutine "+
 			"shows that End waits but not on what; the read is a real NATS request, which synctest cannot hold, and the "+
 			"one later action, letting the read go, is what ends the wait")
-	held.let()
+	held.Let()
 	wait(t, ended, "End to return once the probe's read of the stream returned")
 	if !readReturnedFirst.Load() {
 		t.Fatal("End returned before the probe's read of the bucket's stream it was to wait for")

@@ -257,6 +257,7 @@ go_test(
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/shapetest",
