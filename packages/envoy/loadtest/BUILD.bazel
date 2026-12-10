@@ -165,6 +165,7 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/oidc",
