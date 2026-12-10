@@ -97,9 +97,13 @@ jobs:
     # Every figure here is a cold-Bun one: off main the setup-bun wrapper passes no-cache, so a
     # pull request's run and a merge group's both download the 34 MB release asset rather than
     # restore it, and that download is the 2 s above.
-    timeout-minutes: 40
+    # The row 1453 control of INFRA-8094 (never merged) sets this limit: three times T36's guard
+    # (1 800 000 ms, 30 min) and T37's (900 000 ms, 15 min) of controller-p0-run.test.ts is 135
+    # minutes, and 25 more cover the set-up, Set up Bazel's restores, setup-bun and the install,
+    # each run's start outside its guard, and the post steps: 160.
+    timeout-minutes: 160
     env:
-      JOB_TIMEOUT_MINUTES: 40 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 160 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The nats service below; .bazelrc's ci configuration passes it to the tests.
       LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
       BAZEL_UNIT: pi-legion/pi-legion
@@ -153,6 +157,40 @@ jobs:
           job: pi-legion
           # The suite's `go run` is the host go outside the sandbox: it reads the caches restored above.
           export-go-env: 'true'
+      # The row 1453 control of INFRA-8094, never merged: T36 and T37 of
+      # scripts/skill-scenarios/controller-p0-run.test.ts, three times each, on this runner's Bun,
+      # with a docker whose `info` answers 12 s late and that runs the runner's docker for every
+      # command, `info` included.
+      - uses: ./.github/actions/setup-bun
+      - name: Run the row 1453 control of INFRA-8094 (T36 and T37, three times each)
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          # The runner's docker, resolved once, before the stand-in's directory is on PATH.
+          real=$(command -v docker) || real=
+          if [[ $real != /* ]]; then
+            echo "::error::the runner has no docker on PATH (command -v docker gave '$real')" >&2
+            exit 1
+          fi
+          standin="$RUNNER_TEMP/control-1453-docker"
+          mkdir -p "$standin"
+          printf '#!/usr/bin/env bash\nif [ "${1:-}" = info ]; then sleep 12; fi\nexec %q "$@"\n' "$real" > "$standin/docker"
+          chmod +x "$standin/docker"
+          cat "$standin/docker"
+          unset LEGION_TEST_PG_DSN
+          export PATH="$standin:$PATH"
+          cd packages/pi-legion
+          failed=0
+          for i in 1 2 3; do
+            for row in T36 T37; do
+              echo "CONTROL-REPETITION $i $row start"
+              status=0
+              bun test scripts/skill-scenarios/controller-p0-run.test.ts -t "controller-p0 $row:" 2>&1 || status=$?
+              echo "CONTROL-REPETITION $i $row exit=$status"
+              [ "$status" = 0 ] || failed=1
+            done
+          done
+          exit "$failed"
       # The contracts build and the plugin's test suite, on Bazel's own Bun and install: the two
       # commands of the package's `test` script are a lane each, and each holds the script to the
       # two first: `test:main` (its four workers, the target's cpu:4) and `test:score`
@@ -163,6 +201,8 @@ jobs:
           job: pi-legion
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion
+        # The row 1453 control of INFRA-8094 runs only its six runs above, so this step does not run.
+        if: false
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
