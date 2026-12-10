@@ -167,8 +167,8 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // hold, the stop of a task, a parent's hold before its retro and the move of a task that leaves the
 // issue held for another task's hold); scanIssue keeps it for a held issue alone, so the lookup
 // runs for a held issue alone too. Its last two columns are no columns of issues: the tasks of the
-// plan rows of its generation whose review round stays open at a join after the review step
-// reported (pods.ReportedReviewColumn), which scanIssue reads as Issue.ReportedReviewTasks, and the
+// plan rows of its generation that stand at a join holding the reviewer's step
+// (pods.JoinedReviewColumn), which scanIssue reads as Issue.JoinedReviewTasks, and the
 // read of the issue's running steps from those plan rows (pods.RunningColumn), one row for each
 // task whose step runs, which scanIssue reads as Issue.Running. So issueColumns is no constant, and
 // each statement that selects it is a package variable built once (issueByKeySQL and those beside
@@ -179,7 +179,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, generatio
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
-	pods.ReportedReviewColumn("issues.key", "issues.generation") + `, ` +
+	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation"))
 
 var issueByKeySQL builtSQL = "select " + issueColumns + " from issues where key = $1"
@@ -983,7 +983,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.NextChangeStart.Number, &issue.NextChangeStart.Base, &issue.NextChangeStart.Head, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &claimLeft,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.ReportedReviewTasks, &running); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)

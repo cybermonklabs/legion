@@ -653,7 +653,10 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 // join has not taken starts here, together, on the head begun names (stepsToStart): role is the
 // role of the join's first step, and each later step starts on its own view of s (stepView), as
 // its own role, with its role's handoff cleared as the transition clears the first's
-// (clearHandoff), so no report of an earlier round stands for it. Each of them names the
+// (clearHandoff), so no report of an earlier round stands for it. That clear is the move's: where
+// the join waits for its agents, it is made before the wait, and the start after the wait (the walk
+// waited for its agent, Walk.Wait) clears nothing, so a person's decision given during the wait
+// stands in the round that start raises, as it does for a step of its own. Each of them names the
 // re-admission begun keeps, so each claim the join reaches resets once, and carries marks.
 // They wait for their agents as one: where the agent of any of them is busy, the join waits, and
 // the hand-on starts it whole.
@@ -673,11 +676,24 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if begun.Readmission == nil {
 		begun.Readmission = readmissionIn(ctx, s.issue.Key)
 	}
+	waited := s.walk.Wait == record.StepWaitAgent
+	clearLater := func(step TaskScope) error {
+		if waited || step.join == "" {
+			return nil
+		}
+		_, err := e.clearHandoff(ctx, tx, step.issue, step.walk, step.walk.endingRole(step.issue.Phase))
+		return err
+	}
 	waits, err := e.waitForAgent(ctx, tx, &s, role)
 	if err != nil {
 		return err
 	}
 	if waits {
+		for _, step := range s.stepsToStart() {
+			if err := clearLater(step); err != nil {
+				return err
+			}
+		}
 		return e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, begun)
 	}
 	for _, step := range s.stepsToStart() {
@@ -687,7 +703,7 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 			// reason at its own standing, never the task begun holds as written, which is the
 			// first step's (ReturnFromChildren).
 			stepRole, told.StartTask = step.walk.endingRole(step.issue.Phase), ""
-			if _, err := e.clearHandoff(ctx, tx, step.issue, step.walk, stepRole); err != nil {
+			if err := clearLater(step); err != nil {
 				return err
 			}
 		}

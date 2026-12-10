@@ -565,9 +565,9 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 // reaskRound re-asks the review round of s's task (settleRound) after a fact that changed one of
 // its pull requests - a push, the head it left arriving, GitHub's merge state, the merge - with by
 // the fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
-// the fact found it. An issue whose round is not open, in reviewing, at a join whose review step
-// runs or at a join that holds its reported review (record.Issue.ReviewRoundOpen), has no round to
-// re-ask, and nothing is read for it.
+// the fact found it. An issue whose round is not open, in reviewing or at a join that holds the
+// reviewer's step (record.Issue.ReviewRoundOpen), has no round to re-ask, and nothing is read for
+// it.
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
 	issue := s.issue
 	if !issue.ReviewRoundOpen() {

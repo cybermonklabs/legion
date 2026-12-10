@@ -1272,10 +1272,10 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 // a read of the head again (the opened handler, then Apply's askMergeState). Projection's
 // mergeWaitView makes no state test of its own and relies on this one.
 //
-// It holds only where the round is open (record.Issue.ReviewRoundOpen): in reviewing, at a join
-// whose review step runs, as tester+reviewer runs at testing, and at a join that holds its
-// reported review while it waits, where the approval waits on GitHub's answer for the head as it
-// waits in reviewing.
+// It holds only where the round is open (record.Issue.ReviewRoundOpen): in reviewing, and at a
+// join that holds the reviewer's step, as tester+reviewer runs at testing, whether that step runs,
+// waits for its agent or has reported, where the approval waits on GitHub's answer for the head as
+// it waits in reviewing.
 func RoundWaitsOnMergeState(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) bool {
 	if !issue.ReviewRoundOpen() || pr == nil || reviewer.Decision == nil {
 		return false

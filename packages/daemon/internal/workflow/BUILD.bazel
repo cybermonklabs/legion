@@ -224,6 +224,7 @@ go_test(
         "idle_test.go",
         "issue_phase_test.go",
         "issue_phase_writes_test.go",
+        "join_review_wait_test.go",
         "join_test.go",
         "kept_approval_cleared_test.go",
         "late_pull_request_test.go",

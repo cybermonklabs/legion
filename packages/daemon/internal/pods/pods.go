@@ -320,22 +320,30 @@ func RunningColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task`)
 }
 
-// ReportedReviewColumn is the read of the tasks of an issue's run whose review round stays open at
-// a join after its review step reported: an SQL expression over key and generation, as
-// RunningColumn is, which record's issueColumns reads with every issue
-// (record.Issue.ReportedReviewTasks). It is the id of each task in the state running or held that
-// stands at a step whose join holds a step of the role reviewer whose report the join has taken
-// (plan_tasks.join_reported), in task id order, and NULL where there is none. Such a step is in no
-// row of RunningColumn: its worker has reported and owes nothing, while the join still waits for
-// its other steps or for GitHub before it moves.
-func ReportedReviewColumn(key, generation string) string {
+// JoinedReviewColumn is the read of the tasks of an issue's run that stand at a join holding a
+// step of the role reviewer: an SQL expression over key and generation, as RunningColumn is, which
+// record's issueColumns reads with every issue (record.Issue.JoinedReviewTasks). It is the id of
+// each task in the state running or held that stands at a step the plan joins a later step to
+// (plan_steps.together), where that step or one joined to it is the reviewer's, in task id order,
+// and NULL where there is none. It says the task's review round is open there, whether the
+// reviewer's step runs, waits for its agent (plan_tasks.step_wait) or has reported
+// (plan_tasks.join_reported): RunningColumn holds the step in the first case alone.
+func JoinedReviewColumn(key, generation string) string {
 	return `(select array_agg(t.task order by t.task) from plan_tasks t ` +
 		`where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.state in ('running', 'held') and t.running_kind = 'step' ` +
+		`and exists (select 1 from plan_steps j where j.issue = t.issue and j.generation = t.generation and j.task = t.task ` +
+		`and j.position = t.position + 1 and j.together) ` +
 		`and exists (select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
-		`and s.role = 'reviewer' and s.position >= t.position and s.position = any(t.join_reported) ` +
-		`and not exists (select 1 from plan_steps g where g.issue = t.issue and g.generation = t.generation and g.task = t.task ` +
-		`and g.position > t.position and g.position <= s.position and not g.together)))`
+		`and s.role = 'reviewer' and ` + joinedToPlaceSQL + `))`
 }
+
+// joinedToPlaceSQL holds for s, a step of the task of t, that stands at the task's place or is
+// joined to the step there: every step after that place up to s runs together with the step before
+// it (plan_steps.together). stepsColumn reads each step of a join by it and JoinedReviewColumn
+// finds the reviewer's step among the same steps, so the two reads cannot disagree on which steps
+// a join holds. Each read keeps its own filter of whether such a step runs, waits or has reported.
+const joinedToPlaceSQL = `(s.position >= t.position and not exists (select 1 from plan_steps g where g.issue = t.issue ` +
+	`and g.generation = t.generation and g.task = t.task and g.position > t.position and g.position <= s.position and not g.together))`
 
 // StoppedColumn is RunningColumn's read of the tasks of the run in the state stopped instead:
 // the step each stands at, which its stop ended (record.StoppedStep).
@@ -365,9 +373,7 @@ func stepsColumn(key, generation, which, order string) string {
 		`order by ` + order + `, a.position) ` +
 		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +
 		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
-		`and (t.running_kind = 'step' and s.position >= t.position and not s.position = any(t.join_reported) ` +
-		`and not exists (select 1 from plan_steps g where g.issue = t.issue and g.generation = t.generation and g.task = t.task ` +
-		`and g.position > t.position and g.position <= s.position and not g.together) ` +
+		`and (t.running_kind = 'step' and ` + joinedToPlaceSQL + ` and not s.position = any(t.join_reported) ` +
 		`or t.running_kind in ('retro', 'merge') and s.type = 'implementation' ` +
 		`and not exists (select 1 from plan_steps r where r.issue = t.issue and r.generation = t.generation and r.task = t.task ` +
 		`and r.type = 'implementation' and r.position > s.position))) a on true ` +

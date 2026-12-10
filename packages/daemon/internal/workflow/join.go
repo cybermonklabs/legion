@@ -192,8 +192,8 @@ func (s TaskScope) stepsToStart() []TaskScope {
 // and told, the commit the task of its run named as the head it reads (workFrom). For the reviewer,
 // review and reason are its whole round's outcome and rejection body, including linked pull
 // requests, invalidated says a head or decision needs another review, waiting says only GitHub's
-// merge state holds the round, onItsWay says a push is on its way from a head the review approved,
-// and told is the task's current head.
+// merge state holds the round, onItsWay says the review holds an approval while a push is on its
+// way, and told is the task's current head.
 type joinedStep struct {
 	place       int
 	role        claim.Role
@@ -279,8 +279,8 @@ func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place
 //   - Each step passed on one head, the pull request's: the task moves on to the step after the
 //     join, the owner's acceptance on the default steps, whose task names that head with every
 //     report of the join.
-//   - A push is on its way from a head a review of the join approved: every report stays, and the
-//     join waits for the head the push brings, where it judges each other case here as if that
+//   - A push is on its way while a review of the join holds an approval: every report stays, and
+//     the join waits for the head the push brings, where it judges each other case here as if that
 //     head's synchronize had come first. Nothing restarts or returns on the head the push leaves.
 //   - A report is of another head: each stale step starts again on the pull request's head,
 //     and the join waits for its report before returning or advancing.
@@ -326,15 +326,11 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 		steps[i] = joinedStep{place: at, role: role, row: row, told: told}
 		if role == claim.RoleReviewer {
 			review = i
-			// The reviewer's report can precede the tester's, so its running-step mark may
-			// already be gone. Judge its round on its own step's view, including every linked
-			// pull request the task works, rather than its own pull request's decision alone.
-			view := s.of(role)
-			pulls, err := e.roundPullsOn(ctx, tx, view, pr)
+			pulls, err := e.roundPullsOn(ctx, tx, s, pr)
 			if err != nil {
 				return err
 			}
-			r := e.reviewRound(view.issue, row, pulls)
+			r := e.reviewRound(issue, row, pulls)
 			steps[i].review, steps[i].reason = r.outcome, r.body
 			steps[i].invalidated = r.invalidated
 			steps[i].waiting = r.waitsOnMergeState && !r.invalidated

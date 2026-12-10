@@ -1401,9 +1401,9 @@ const (
 // the issue's view carries a mergeWait exactly for the rounds the daemon reads GitHub for.
 // invalidated says at least one pull request needs another code review rather than only a later
 // GitHub merge-state answer or the head of a push on its way. A wait on one pull request cannot
-// hide a changed head on another. codeOnItsWay says a push is on its way from the head an approval
-// of the round stands on (classify.CodeOnItsWay): the head it brings decides that approval, so the
-// round holds as it is, neither invalidated nor waiting on GitHub, until that head arrives.
+// hide a changed head on another. codeOnItsWay says the round holds an approval while a push is on
+// its way (classify.CodeOnItsWay): the head the push brings decides that approval, so the round
+// holds as it is, neither invalidated nor waiting on GitHub, until that head arrives.
 type round struct {
 	outcome           roundOutcome
 	cause             stuckCause
@@ -1486,8 +1486,8 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 // (record.PullRequest.ReviewDecision). A request for changes on any of them rejects the round. Else
 // a round stuck on any of them is stuck, the issue's own first, then the others in their order.
 // Else a round still open on any of them is open. Only where each of them is approved is the round
-// approved. The round is open in reviewing, at a join whose review step runs, and at a join that
-// holds its reported review (Issue.ReviewRoundOpen).
+// approved. The round is open in reviewing and at every join that holds the reviewer's step
+// (Issue.ReviewRoundOpen).
 func (e *Engine) reviewRound(issue record.Issue, row record.PhaseRow, pulls roundPulls) round {
 	if !issue.ReviewRoundOpen() {
 		return round{}
