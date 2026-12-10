@@ -178,10 +178,11 @@ linked package whose transitive reach, read and listed, holds no connection call
 no pool or connection constructor; and neither a package-level variable initializer nor an init
 function of any package it links, with their transitive work, opens a connection or sends a
 statement (initialization whose reach is unresolved keeps the entry a gap). The entry binds each
-of its test files by SHA-256 (they must be the package's every _test.go file), and for a widened
-entry every non-test .go file of each linked repository package and each reached function body,
-and gives the reason in words. Such a binary still needs its wrapper observation and must have
-recorded no span; it then adds 0 to other binaries' requests on every server, which name it:
+of its test files by SHA-256 (they must be the package's every _test.go file), every non-test .go
+file of each linked repository package and each reached function body, and gives the reason in
+words. No entry is admitted without these linked source bindings. Such a binary still needs its
+wrapper observation and must have recorded no span; it then adds 0 to other binaries' requests on
+every server, which name it:
 `<requests>, with row
 <id> at 0 (exact: database_cost_no_server.json <entry>, no server)`. Second, a drop span reads as
 work on no server, with no request and no failed outcome, when its entry shows two things. The
@@ -2905,21 +2906,21 @@ def bound_bodies(repo: Repo, head: str, group: dict[str, dict[str, str]]) -> dic
 def binary_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
     """Whether a `binaries` entry holds at the pin by what it binds for this pin: the test files are the
     package's every _test.go file at the pin, each of its SHA-256 there, so an added, removed or changed test
-    file gives nothing; and, where the binding names what the binary links (`linked`), links_hold."""
+    file gives nothing; and links_hold checks the required linked source and reach bindings."""
     files = pin_test_files(repo, head, entry["package"])
     return files == sorted(binding["test_files"]) and all(
         (data := pin_source(repo, head, rel)) is not None and hashlib.sha256(data).hexdigest() == digest
         for rel, digest in binding["test_files"].items()) and links_hold(repo, head, binding, entry)
 
 
-# The pgx functions that only parse a connection string and open nothing, which the widened first reading lets
+# The pgx functions that only parse a connection string and open nothing, which the first reading lets
 # a test file or a function it reaches call where the entry binds each by its module's go.sum line at the pin
 # (`parsers`): by its import path and name, its module.
 PARSE_ONLY = {"github.com/jackc/pgx/v5.ParseConfig": "github.com/jackc/pgx/v5",
               "github.com/jackc/pgx/v5/pgxpool.ParseConfig": "github.com/jackc/pgx/v5",
               "github.com/jackc/pgx/v5/pgconn.ParseConfig": "github.com/jackc/pgx/v5"}
 # The database and network packages whose connect, open, dial and new functions open a connection or build a
-# pool or a connection, by import path or its prefix. A test file of the widened first reading calls no pgx
+# pool or a connection, by import path or its prefix. A test file of the first reading calls no pgx
 # function but PARSE_ONLY's.
 CONNECTING_PACKAGES = ("database/sql", "net", "github.com/jackc/")
 CONNECTING_FUNCTION = re.compile(r"(?:Connect|Open|New|Dial)")
@@ -2980,9 +2981,9 @@ def repository_package(repo: Repo, path: str) -> str | None:
 
 
 def links_hold(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
-    """The widened first reading's checks, at the pin, of what a `binaries` entry's test binary links and
-    calls, where its binding names them (`linked`; an entry that names none reads as its words say). Each
-    repository package the binary links, its own among them (`linked`), is bound by each of its non-test .go
+    """The first reading's required checks, at the pin, of what a `binaries` entry's test binary links and
+    calls. Every entry must bind its linked source; prose alone gives nothing. Each repository package the
+    binary links, its own among them (`linked`), is bound by each of its non-test .go
     files' SHA-256, and they are its every such file; every repository package a bound file imports is one of
     them, and none is testdbcost. The work that may run is read through the calls of Go code that go_code
     blanked: the whole of each test file, each package-level var declaration and init function of each linked
@@ -2995,9 +2996,7 @@ def links_hold(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
     blank or dot import in any test file or linked file, refused before any work is read: the reading follows
     neither the imported package's initialization nor its unqualified names."""
     linked = binding.get("linked")
-    if linked is None:
-        return True
-    if entry["package"] not in linked:
+    if not linked or entry["package"] not in linked:
         return False
     texts = {}
     for directory, files in linked.items():
@@ -3015,7 +3014,9 @@ def links_hold(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
     reach = bound_bodies(repo, head, binding.get("reach", {}))
     if reach is None or any(rel not in texts for rel in reach):
         return False
-    bound = {(posixpath.dirname(rel), name) for rel, (_, spans, _) in reach.items() for *_, name in spans}
+    bound = {(posixpath.dirname(rel), name): (rel, start, end)
+             for rel, (_, spans, _) in reach.items() for start, end, name in spans}
+    initialization: set[tuple[str, str]] = set()
     functions: dict[str, set[str]] = defaultdict(set)
     methods: dict[str, set[tuple[str, str]]] = defaultdict(set)
     for rel, text in texts.items():
@@ -3038,16 +3039,22 @@ def links_hold(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
         directory, imported = posixpath.dirname(rel), imports[rel]
         if GO_CONNECTING_METHOD.search(code, start, end):
             return False
+        package_calls = set()
         for found in GO_QUALIFIED_CALL.finditer(code, start, end):
             path = imported.get(found[1])
             if path is None:
                 if init_work:
                     return False
                 continue
+            package_calls.add(found.start(2))
             package, name = repository_package(repo, path), f"{path}.{found[2]}"
             if package is not None:
                 if package not in linked or (found[2] in functions[package] and (package, found[2]) not in bound):
                     return False
+                if init_work:
+                    if found[2] not in functions[package]:
+                        return False
+                    initialization.add((package, found[2]))
             elif name in PARSE_ONLY:
                 if name not in parsers:
                     return False
@@ -3063,15 +3070,25 @@ def links_hold(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
             if found[1] in functions[directory]:
                 if (directory, found[1]) not in bound:
                     return False
+                if init_work:
+                    initialization.add((directory, found[1]))
             elif init_work and found[1] not in GO_BUILTINS:
                 return False
-        return all(owner in bound for found in GO_METHOD_CALL.finditer(code, start, end) for owner in methods[found[1]])
+        for found in GO_METHOD_CALL.finditer(code, start, end):
+            owners = methods[found[1]]
+            if any(owner not in bound for owner in owners):
+                return False
+            if init_work and found.start(1) not in package_calls:
+                if not owners:
+                    return False
+                initialization.update(owners)
+        return True
 
     for rel, text in tests.items():
         code = go_code(text)
         if not work_holds(rel, code, 0, len(code), True):
             return False
-    for rel, text in texts.items():
+    for rel, text in (*texts.items(), *tests.items()):
         code = go_code(text)
         for names, start, end in go_declared(code):
             if code.startswith("var", start):
@@ -3083,6 +3100,13 @@ def links_hold(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
                     return False
     for rel, (code, spans, _) in reach.items():
         if not all(work_holds(rel, code, start, end, False) for start, end, _ in spans):
+            return False
+    checked_init = set()
+    while pending := initialization - checked_init:
+        owner = next(iter(pending))
+        checked_init.add(owner)
+        rel, start, end = bound[owner]
+        if not work_holds(rel, reach[rel][0], start, end, False, init_work=True):
             return False
     return all(repository_package(repo, path) in (None, *linked) for imported in imports.values()
                for path in imported.values())
@@ -3161,13 +3185,13 @@ def bound(repo: Repo, head: object, entry: dict, holds) -> bool:
 def no_server_binary(execution: Execution) -> str | None:
     """K3's first reading: the id of the `binaries` entry that reads this binary, which has no request
     evidence, as 0 requests on every server, or None. The entry holds at the run's pin (its jobs'
-    head_sha) as binary_holds reads it: it binds each of its test files, and where it binds what the
-    binary links (`linked`, with `reach` and `parsers`), links_hold reads there that the binary links no
-    testdbcost, that its test files and the functions they reach hold no connection call, that no test or
-    linked file holds a blank or dot import, and that no package-level var initializer or init function of a
-    package it links, with what it reaches, opens a connection or leaves its reach unresolved; an entry that
-    binds no `linked` reads as its words say. The binary still needs its wrapper observation (a row with its
-    postgres list), and one that recorded any span is no binary with no request evidence."""
+    head_sha) as binary_holds reads it: it binds each of its test files and what the binary links
+    (`linked`, with `reach` and `parsers`). links_hold reads there that the binary links no testdbcost,
+    that its test files and the functions they reach hold no connection call, that no test or linked file
+    holds a blank or dot import, and that no package-level var initializer or init function of a package
+    it links, with what it reaches, opens a connection or leaves its reach unresolved. Missing linked
+    source bindings give nothing. The binary still needs its wrapper observation (a row with its postgres
+    list), and one that recorded any span is no binary with no request evidence."""
     row = execution.row
     if execution.spans or not row or not isinstance(row.get("postgres"), list):
         return None
@@ -5226,7 +5250,9 @@ class Document:
             "transitive reach, read and listed, holds no connection call, no statement and no pool or connection "
             "constructor; and neither a package-level variable initializer nor an init function of any package it "
             "links, with their transitive work, opens a connection or sends a statement (initialization whose reach "
-            "is unresolved keeps the entry a gap). Other binaries' requests name that entry beside its 0. A drop span reads as work on "
+            "is unresolved keeps the entry a gap). Every entry must bind all test files, linked repository source "
+            "and reached function bodies; prose alone gives nothing. Other binaries' requests name that entry "
+            "beside its 0. A drop span reads as work on "
             "no server, with no request and no failed outcome, when its entry shows two things: the span is tied to a "
             "named fake, by its own `writes` diagnostic naming a fake Execer type at a pin whose recorder writes it, "
             "or by a real (not a synctest bubble's virtual) time inside a named test's run window in the binary's go "

@@ -12,53 +12,17 @@
     "recorder": "For tie writes: the code at the pin that writes the span's writes diagnostic.",
     "variable_bodies": "For server by variable, exactly these bodies: each function whose body starts a span of a key the entry names, the key a string literal of that body; the function that reads the variable; the constant that names it; and each function on the path from that read to the connection the spans' statements run on, as the entry's path says. None of them may read any other environment variable: a Getenv or LookupEnv of anything but the variable's literal or, in the constant's package, the constant, or any Environ.",
     "ruled_out": "For server by variable: every hit at the pin of the search the reader runs over every .go file of the repository (git grep at the pin's commit, or of the plain tree where the bound files are read from one): a Setenv( or Unsetenv( on a line that names the variable or its constant, any Clearenv(, and a line that names either with the word Env, a child's environment. Each is its file, its line's text trimmed of surrounding whitespace, and the reason the entry's test binaries do not link it; no line number, so a hit an edit moves stays the same hit, and a file that holds the same line twice lists it twice. A hit the entry does not list, a listed one the search does not find, or a hit found a different number of times than it is listed, gives nothing.",
-    "blobs": "For server by variable, a widened binaries entry and build owner: the Git blob id at the pin of each file whose bodies the entry binds (variable_bodies, reach, or build_owners' bodies), for a reviewer to find that source. The reader checks the bodies' SHA-256, not the blob ids.",
+    "blobs": "For server by variable, a binaries entry and build owner: the Git blob id at the pin of each file whose bodies the entry binds (variable_bodies, reach, or build_owners' bodies), for a reviewer to find that source. The reader checks the bodies' SHA-256, not the blob ids.",
     "files": "For unset jobs: SHA-256 of each whole file's bytes at the pin: the job's workflow file, which every entry binds, and each test file a reading cites.",
     "unset_bodies": "For unset jobs: each helper body a reading cites, under the key bodies, hashed as bodies says.",
     "unset_entry": "For unset jobs, each entry's fields beside its id and pins: job, the job as the jobs API names it; target, the Bazel Go target; package, the target's package directory; and its three readings in words, workflow_sets_none, helpers_skip and starts_no_postgres.",
-    "linked": "For a widened binaries entry: every repository package the test binary links, its own among them, keyed by package directory, each mapped to the SHA-256 of every non-test .go file in that directory at the pin.",
-    "reach": "For a widened binaries entry: every function body of a linked package reachable from the test files, package-level var initializers or init functions, hashed as bodies says. None may hold a connection call, a statement or a pool or connection constructor, and initialization reach must be resolved.",
-    "parsers": "For a widened binaries entry: each parse-only pgx function from the closed list pgx.ParseConfig, pgxpool.ParseConfig and pgconn.ParseConfig called by the test files or their reach, bound to its module's content line in go.sum at the pin.",
+    "linked": "Required for every binaries entry: every repository package the test binary links, its own among them, keyed by package directory, each mapped to the SHA-256 of every non-test .go file in that directory at the pin. A missing binding gives nothing; prose is no substitute.",
+    "reach": "For every binaries entry: every function body of a linked package reachable from the test files, package-level var initializers or init functions, hashed as bodies says. None may hold a connection call, a statement or a pool or connection constructor. The reader follows initialization transitively under the same initialization rules, including initializers and init functions in test files; unresolved reach gives nothing.",
+    "parsers": "For every binaries entry: each parse-only pgx function from the closed list pgx.ParseConfig, pgxpool.ParseConfig and pgconn.ParseConfig called by the test files or their reach, bound to its module's content line in go.sum at the pin.",
     "build_owners": "For build owner: each helper body that creates the build and renames it to its final name on the same connection, under bodies (hashed as bodies says), with create_key and rename_key string literals of those bodies, and test_binaries naming the test binaries the entry reads.",
     "derivation": "Every hash and every search hit was derived with git cat-file, git ls-tree and git grep from each pin's own Git objects, pin by pin, by a script kept outside the repository; none was written by hand."
   },
   "binaries": [
-    {
-      "id": "fixtureenv-t1",
-      "package": "packages/daemon/internal/fixtureenv",
-      "observed": [
-        "run 48337879530 attempt 1 (before side of cut T1-WAL_LOG, pin b78cebbc), job 148426377907: fixtureenv.test row 1796830982483691190-8608, no span file; the other binaries' requests of rows ompsessions 1796830976242413072-8263 and store 1796830940624508985-4975 on its service read that it has no request evidence",
-        "run 48337879530 attempt 2 (before side of cut T1-WAL_LOG, pin b78cebbc), job 148541824212: fixtureenv.test row 1796841653662311922-8824, no span file; the other binaries' requests of rows ompsessions 1796841652894440579-8735 and store 1796841620847160630-4938 on its service read that it has no request evidence",
-        "run 48337880218 attempt 1 (after side of cut T1-WAL_LOG, pin 181946b2), job 148426435970: fixtureenv.test row 1796831249457218832-8716, no span file; the other binaries' requests of rows ompsessions 1796831240779918055-8229 and store 1796831202965388153-4856 on its service read that it has no request evidence, with --full-users given at this pin",
-        "run 48337880218 attempt 2 (after side of cut T1-WAL_LOG, pin 181946b2), job 148640923543: fixtureenv.test row 1796849615810578870-8316, no span file; the other binaries' requests of rows ompsessions 1796849615651274382-8294 and store 1796849579903988347-4901 on its service read that it has no request evidence, with --full-users given at this pin"
-      ],
-      "pins": {
-        "b78cebbcb298c58f59f312090032aefbf1ed6fc1": {
-          "test_files": {
-            "packages/daemon/internal/fixtureenv/fixtureenv_internal_test.go": "601f9c112f4d3b2b1bee73e182d61edeea365d3370ae19eaa8e4277ba2b47919",
-            "packages/daemon/internal/fixtureenv/fixtureenv_test.go": "fa8faf57e604c3e0ad680a8cd423d6786a027c329d0aa3a05394621b3eebec20",
-            "packages/daemon/internal/fixtureenv/guardingpackages_test.go": "104479d4228006ace899f03873e0c66a1b5dd93f00651a17bdc9f5ea66a24a21",
-            "packages/daemon/internal/fixtureenv/imagewrappers_internal_test.go": "373c603650df0c699349f0770fe2a83b5a634fe8bc70abf4ad7ab49132b55936",
-            "packages/daemon/internal/fixtureenv/live_internal_test.go": "96471adaa85ae956af668d44c0cef7127d9ff49402c9863fb9d465d395aa3094",
-            "packages/daemon/internal/fixtureenv/mustguard_internal_test.go": "1bf0ab19e035124e3715a308299930ab869134e655fdb2ff1d8cc39068d9cdb4"
-          }
-        },
-        "181946b206d5d1a7d4be53ddc86d0b152ea31437": {
-          "test_files": {
-            "packages/daemon/internal/fixtureenv/fixtureenv_internal_test.go": "601f9c112f4d3b2b1bee73e182d61edeea365d3370ae19eaa8e4277ba2b47919",
-            "packages/daemon/internal/fixtureenv/fixtureenv_test.go": "fa8faf57e604c3e0ad680a8cd423d6786a027c329d0aa3a05394621b3eebec20",
-            "packages/daemon/internal/fixtureenv/guardingpackages_test.go": "104479d4228006ace899f03873e0c66a1b5dd93f00651a17bdc9f5ea66a24a21",
-            "packages/daemon/internal/fixtureenv/imagewrappers_internal_test.go": "373c603650df0c699349f0770fe2a83b5a634fe8bc70abf4ad7ab49132b55936",
-            "packages/daemon/internal/fixtureenv/live_internal_test.go": "96471adaa85ae956af668d44c0cef7127d9ff49402c9863fb9d465d395aa3094",
-            "packages/daemon/internal/fixtureenv/mustguard_internal_test.go": "1bf0ab19e035124e3715a308299930ab869134e655fdb2ff1d8cc39068d9cdb4"
-          }
-        }
-      },
-      "links_no_testdbcost": "At each pin, go list -deps -test ./internal/fixtureenv in packages/daemon (go1.27.3, GOFLAGS=-mod=readonly) lists the same 278 packages, and github.com/sjawhar/envoy/testdbcost is not one of them. Its module packages are fixtureenv, fixturegit, lookpath, runtime/shellprefix, runtime/workerbin, testwait and ompsessions of the daemon module, and programfile, testexec, fileerr and pgdsn of the envoy module.",
-      "no_connection_call": "The package's test files call no Connect, sql.Open, pgx or pool function. Of the linked module packages only ompsessions links pgx, and pgdsn, which parses a DSN with pgconn, is linked through ompsessions alone. The test files use ompsessions only for its three constants StorageVariable, DSNFileVariable and DSNFileName, and call nothing in ompsessions, pgdsn or pgx. Their other calls into linked packages go to fixtureenv, fixturegit, testexec and testwait, which link no PostgreSQL client. Their postgres:// URLs are environment values a test sets and compares as text, and their one listener is an httptest server on loopback that a jj push must not reach.",
-      "no_connecting_init": "No module package the test binary links declares a func init. Their package-level variables are literals, regexp.MustCompile, errors.New, time.Now, strings.NewReplacer and method or function values; none opens a connection.",
-      "reason": "fixtureenv is in the population by the name rule only: a test file sets LEGION_TEST_PG_DSN in an environment map. Its test binary links no recorder and opens no connection, so it requests nothing on any server; the wrapper's counter readings around it are the shared server's."
-    },
     {
       "id": "explaintest-t1",
       "package": "packages/envoy/internal/explaintest",
