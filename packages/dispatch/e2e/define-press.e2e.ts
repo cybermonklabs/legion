@@ -137,6 +137,15 @@ const READ_PLACES: readonly Place[] = [
         .getByRole("textbox", { name: "Document editor" });
       await expect(editor).toContainText(FIRST);
       await expect(editor).toHaveAttribute("contenteditable", "false");
+      // The pane draws the selected thread inside the document's own DOM, below its block
+      // (`anchoredThread` in web/src/features/doc/ProofDocument.tsx), and marks it read once its
+      // newest reply has been on the screen for a second (`useMarkThreadRead`). The answer redraws
+      // the thread without its unread marks, and prosemirror-view's DOM observer answers any change
+      // inside the editor's DOM by reading the page's selection (`DOMObserver.flush`). So the row
+      // waits for the mark before its gestures: a redraw between a gesture and the row's read of
+      // ProseMirror's selection would be a read of the page the row did not make.
+      await expect(editor.locator("[data-inbox-thread-turn]").first()).toBeVisible();
+      await expect(editor.locator("[data-inbox-thread-unread]")).toHaveCount(0);
       return editor;
     },
   },
@@ -650,6 +659,8 @@ for (const place of READ_PLACES) {
     });
   });
 
+  // SLOW(>=2s): a seeded issue opened in its place and, in the Inbox, its thread's read mark
+  // waited for, a definition, Escape, a click, a Shift-click and a second definition.
   test(`after Escape closes Define in ${place.name}, a click inside the defined words and a Shift-click past them select the words between`, async ({
     page,
   }) => {
