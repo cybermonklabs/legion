@@ -5,14 +5,11 @@
 -- row-wide time does not prove a mergeability read. Only writeWindowMergeableRead writes this
 -- nullable column, with the query's own database-clock start, in the pair's write statement.
 --
--- The barrier runs only while a configured repository is in print mode. That process captures
--- its start from the database clock once at boot and accepts MERGEABLE only at or after that
--- start. With every repository off, snapshots remain unchanged and no targeted freshness read
--- runs. Normal mergeability reads keep stamping this column in every mode.
+-- A print-enabled process captures its start from the database clock once at boot and accepts
+-- MERGEABLE only from a read begun at or after that time. writeWindowMergeableRead stamps this
+-- column in every mode.
 --
--- This is additive rather than a replacement identity for the earlier pair migration: accepting
--- that migration's earlier text would not add this column to a database that already ran it.
--- No default, backfill or constraint: the ALTER rewrites no rows and refuses no existing value.
+-- No default, backfill or constraint: the ALTER rewrites and refuses no rows.
 -- The runner bounds the table-lock wait; the lock lasts through commit. Old builds ignore this
 -- column, and rollback leaves it in place. Keep the separate off-first rollout order.
 alter table pull_request_window_facts add column mergeable_read_at timestamptz;
