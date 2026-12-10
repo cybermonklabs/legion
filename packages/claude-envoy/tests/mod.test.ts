@@ -10,9 +10,8 @@
 import { afterAll, beforeAll, expect, jest, test } from "bun:test"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { randomUUID } from "node:crypto"
-import { mkdtemp, rm } from "node:fs/promises"
+import { rm } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
@@ -67,11 +66,9 @@ import {
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState } from "../src/user-turn-state"
+import { modSocketScratch } from "./mod-socket-scratch"
 
 const commandStateRoot = temporaryDirectory("claude-mod-commands-")
-
-/** Keep the socket's temporary home short enough for the native 100-byte path limit. */
-const SOCKET_ROOT = tmpdir()
 
 /** The hook `on("session.start", ...)` takes, as `On` declares it. */
 type SessionStartHook = (
@@ -527,7 +524,7 @@ async function turn(turnId: string, requests: number, inside?: () => Promise<voi
 }
 
 beforeAll(async () => {
-  const directory = await mkdtemp(join(SOCKET_ROOT, "mod-"))
+  const directory = await modSocketScratch("mod-")
   scratch = directory
   const server = await startModLink({
     sessionId: SESSION_ID,
