@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -64,33 +63,13 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 	next := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, old.url), old.url, old.url, nil,
 		[]bus.ConnectOption{bus.WithName(nextOwnerConnection)}), old.url, relayPauseFirst, relayPauseMax, nil)
 	next.relays.clock = fake
-	now := fake.Now()
 
 	sessionID := "ses_relay_restart_tied_" + id.New()
 	consumer, ok := bus.SessionConsumerName(sessionID)
 	if !ok {
 		t.Fatalf("session %s names no session consumer", sessionID)
 	}
-	standIn := startSessionStandIn(t, old.url, sessionID, nil)
-	old.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	const held = 16
-	items := make([]contracts.Envelope, 0, held)
-	stored := make([]uint64, 0, held)
-	for range held {
-		item, seq := old.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-		items = append(items, item)
-		stored = append(stored, seq)
-	}
-	frames := standIn.receive(t, held)
-	requireFrames(t, frames, items...)
-	for _, sent := range frames {
-		withHeldRelayFrame(t, old, sent, func(frame *relayFrame) {
-			if !frame.sentAt.Equal(now) {
-				t.Fatalf("seq %d was stamped %s, want the same fake time as every frame: %s", sent.seq, frame.sentAt, now)
-			}
-		})
-	}
-	fake.AwaitArmedAt(t, "the pull's receipt deadline", now.Add(relayReceiptWait))
+	standIn, stored := holdFramesAtOneInstant(t, old, fake, sessionID)
 	// Gaining the binding starts a relay for each session the listener's cache holds for its
 	// machine, so the cache holds this one before the row hands the binding over.
 	testwait.Until(t, "the next owner's session cache to hold "+sessionID+" on consumer delivery", func() (string, bool) {
@@ -106,6 +85,11 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 	if err != nil {
 		t.Fatalf("read the consumer of %s before the next owner's restart: %v", sessionID, err)
 	}
+	// The next owner's restart deletes the consumer, which delivered every message the first
+	// listener holds, and creates it again under the same name (RestartAtFloor), so the consumer's
+	// state file must first hold the position the server reports (awaitSessionConsumerStored). The
+	// stand-in answers no frame, so no ack is on its way to move that position after the wait.
+	awaitSessionConsumerStored(t, old.harness.client.Conn, sessionID)
 
 	hooks := testnats.Hook(t)
 	pullRequest := hooks.Hold(testnats.ClientPublish, testnats.Subject("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+consumer),
@@ -125,7 +109,7 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 	// next owner's pull request is held.
 	mark := hooks.Mark()
 	old.relays.setOwned(false)
-	requireWholeRelayHandOver(t, old, sessionID, held)
+	requireWholeRelayHandOver(t, old, sessionID, framesAtOneInstant)
 	acks := "$JS.ACK." + bus.Stream + "." + consumer + "."
 	for _, seq := range stored {
 		handled := hooks.Await(t, ackProcessed, testnats.After(mark), testnats.Stream(bus.Stream),
@@ -136,7 +120,7 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 	}
 	pullRequest.Release()
 
-	back := standIn.receive(t, held)
+	back := standIn.receive(t, framesAtOneInstant)
 	delivered := make([]uint64, len(back))
 	order := make([]string, len(back))
 	for i, frame := range back {
@@ -151,12 +135,7 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 		order[i] = fmt.Sprintf("%d/%d", frame.seq, count)
 	}
 	t.Logf("the next owner was sent, as seq/delivery: %v", order)
-	seen := make(map[uint64]bool, held)
 	for i, want := range stored {
-		if seen[back[i].seq] {
-			t.Fatalf("seq %d came back twice, want each of the %d messages the first listener held exactly once; the next owner was sent %v", back[i].seq, held, order)
-		}
-		seen[back[i].seq] = true
 		if back[i].seq != want {
 			t.Fatalf("frames stamped at the same instant came back out of stream order: frame %d was seq %d, want %d; the next owner was sent %v", i+1, back[i].seq, want, order)
 		}
@@ -164,4 +143,10 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 			t.Fatalf("seq %d came back as delivery %d, want its first: the restart created the consumer again at its ack floor, so the next owner's pull is the new consumer's first delivery of each message", back[i].seq, delivered[i])
 		}
 	}
+	// No message comes back twice. Every hand-over nak was handled before the next owner's pull
+	// request went on, so a repeat a nak caused would already wait on the consumer, which delivers
+	// a redelivery ahead of a message stored later (nats-server's getNextMsg); and nothing moves the
+	// relays' clock or registers the session again, so nothing restarts the next owner's relay to
+	// send from the ack floor again. A marker stored now must be the next frame.
+	next.noneThroughMarker(t, standIn, sessionID)
 }
