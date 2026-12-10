@@ -87,7 +87,7 @@ func TestTokenTransportMarksOnlyCompleteInactiveTokenRefusals(t *testing.T) {
 		{name: "broker plain 401", status: http.StatusUnauthorized, body: `{"error":"unauthorized"}`, wantMarked: false},
 		{name: "broker 403", status: http.StatusForbidden, body: `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"forbidden"}`, wantMarked: false},
 		{name: "broker 200", status: http.StatusOK, body: `{"ok":true}`, wantMarked: false},
-		{name: "broker truncated 401", status: http.StatusUnauthorized, body: `{"code":"BROKER_TOKEN_NOT_ACTIVE"`, cutBody: true, wantMarked: false},
+		{name: "broker truncated 401", status: http.StatusUnauthorized, body: notActive, cutBody: true, wantMarked: false},
 		{name: "oversized complete JSON prefix", status: http.StatusUnauthorized, body: notActive + strings.Repeat(" ", refusalReadLimit), wantMarked: false},
 		{name: "plain transport coded 401", status: http.StatusUnauthorized, body: notActive, usePlain: true, wantMarked: false},
 	} {

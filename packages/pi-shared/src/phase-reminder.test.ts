@@ -1409,6 +1409,14 @@ test("a notice the listener failed is published again by the run's next reminder
     });
     expect(await buildRig.reminder.settle(said("Pushed."))).toBeString();
     expect(await buildRig.reminder.settle(said("Still here."))).toBeUndefined();
+    // The run already holds the key the mid-build restore names, so only the floor that restore
+    // adds can stop the publish once the publisher is built.
+    buildRig.reminder.restore({
+      state: "active",
+      count: 1,
+      reported: false,
+      reportKey: "restored-mid-build",
+    });
     const pendingFire = fireLast(buildRig.timers);
     await building.promise;
     buildRig.reminder.restore({
