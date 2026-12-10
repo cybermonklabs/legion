@@ -293,7 +293,6 @@ bun run census:data --group reads
   It exits `2` with `UNKNOWN` and its reasons when the census could not complete: 0 files were read, an OpenAPI document is missing or does not parse as a JSON object, an import failed to resolve, a project file it reads (`tsconfig.json`, or a file that one references or extends) cannot be read or parsed, or another step of the census throws, whose error message is then the reason.
 
 - **The counts of a pull request:** no file keeps the counts, and no test compares them with any.
-  A pull request shows the counts of the same two commands run in a checkout of its base and in its head.
 
 ## Measuring a tab's work
 
@@ -327,10 +326,10 @@ The runner builds the contracts and the web app, seeds a Postgres of its own und
 The runner exits 0 when every checked bound holds, 1 when one breaks, naming each breach, and 2 when a checked page, class or group counted nothing (UNKNOWN), or on a usage error.
 Usage errors include a `DISPATCH_E2E_PROCESSES` other than `1` and a set `PLAYWRIGHT_BASE_URL`.
 An UNKNOWN exits 1, not 2, only when its one cause is a renderer crash of its own page or a busy settle that the same run names as a breach.
-Uncounted list answers are UNKNOWN even beside counted answers for the same read, with a crash as their cause only when that crash prevented counting.
+Uncounted list answers are UNKNOWN even beside counted answers for the same read, with a crash as their cause only when that crash prevented counting, and the busy settle that stopped the run as their cause only when that stop cut off every uncounted answer of the read.
 The run captures original list response bodies through a dedicated page CDP Network session, with buffers bounded at 64 MiB per response and 128 MiB total per page; these limits do not allocate the buffers up front.
 It never repeats a request to count its answer.
-Buffer overflow, a failed body read or a body that holds no list leaves that original answer UNKNOWN; a later answer or crash cannot explain an earlier uncounted answer.
+Buffer overflow, a failed body read or a body that holds no list leaves that original answer UNKNOWN; a later answer, crash or busy settle cannot explain an earlier uncounted answer.
 A tab whose renderer crashes, which the run sees by Playwright's `page.on("crash")` alone, is a breach that names the page, the class or step and Chromium's own words when matched: the run reads that tab no more, measures every other tab through every step and class, and prints each class and group the crashed tab could not then measure as UNKNOWN with that crash as its cause.
 The run keeps the newest known crash-reason line: V8 or out-of-memory failures, fatal errors, failed checks, or a deliberate `chrome://crash` reason.
 It excludes OOM-score permission warnings.
@@ -376,7 +375,7 @@ A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`e2e/si
 
 Each `verdict.json` (version 2) holds a `run` object naming the checkout's `commit`, whether it was `dirty` (`"unknown"` where `git` is absent), and `web` (`"head build"` or the `--web` path).
 The git subprocesses that read `commit` and `dirty` ignore every inherited `GIT_*` variable, so they read this package's checkout.
-`bun run measure:tab-work:compare -- <run>/verdict.json [--against <other>/verdict.json]` prints a run's header, per-page totals, per-group counts, UNKNOWNs and grouped breaches, or its breach-by-breach difference against another run, while printing each breach's real reason and read: for the comparison it pairs a busy settle by its call, its step or class window and its stalled pages, and a renderer crash by its step or class window, leaving out the readings and Chromium's words that differ between runs, and it normalizes UUIDs and `after=<digits>` in every other breach's read.
+`bun run measure:tab-work:compare -- <run>/verdict.json [--against <other>/verdict.json]` prints a run's header, per-page totals, per-group counts, UNKNOWNs and grouped breaches, or its breach-by-breach difference against another run, while printing each breach's real reason and read: for the comparison it pairs a busy settle by its call, its step or class window and its stalled pages, and a renderer crash by its page and its step or class window, leaving out the readings and Chromium's words that differ between runs, and it normalizes UUIDs and `after=<digits>` in every other breach's read.
 
 A run at `production` or `production-10x` goes as a Job of the cluster's builds namespace, never in an issue pod, with the same command and counts: such a run beside other work in a pod's shared memory can end every process of the pod.
 A run in an issue pod is for `ci` and `empty` alone.

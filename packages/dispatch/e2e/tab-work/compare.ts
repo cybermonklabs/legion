@@ -1,10 +1,5 @@
 /**
  * Summarizes one tab-work `verdict.json` or compares two runs' `verdict.json` files.
- *
- * The comparison pairs two runs' breaches by identity (`breachIdentity`), which leaves out what
- * differs between two runs of one shape: a busy settle's readings, a renderer crash's Chromium
- * words, and each UUID and `after=<digits>` in any other breach's read; the named breach keeps its
- * real reason and read.
  */
 
 import {
@@ -170,11 +165,9 @@ export function normalizeRead(read: string | null): string | null {
   return read.replace(UUID_PATTERN, "<uuid>").replace(AFTER_PATTERN, "after=<n>");
 }
 
-/** Cross-run identity of a breach. A busy settle's is its group, page, class, call, step or class
- *  window, and stalled pages in any order; a renderer crash's is its group, page, class, and step
- *  or class window. Neither holds the reason, which holds what differs between runs of one shape:
- *  the settle's readings (wall time waited, task times, page clocks) and Chromium's words. Any
- *  other breach's is its group, page, window kind, class, reason and normalized read. */
+/** Cross-run identity of a breach. A busy settle's and a renderer crash's leave out the reason,
+ *  which holds what differs between runs of one shape: the settle's readings (wall time waited,
+ *  task times, page clocks) and Chromium's words. */
 export function breachIdentity(breach: Breach): string {
   const { busy, crash } = breach;
   if (busy !== undefined) {
