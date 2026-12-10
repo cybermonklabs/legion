@@ -187,7 +187,9 @@ type earlier struct {
 // collection of this window left reads that first (readEarlier), and every collection that
 // writes a directory writes the marker of its own configuration. A refresh of the gathered logs
 // (Config.RefreshLogs) writes it once the files it is given hold (refreshLogs), so the marker of
-// a refresh it refuses is the one the directory held.
+// a refresh it refuses is the one the directory held. A resume that keeps every saved answer
+// (keepsAnswers) writes it with the history carry, once its work ends hold (keepWorkEnds), so the
+// marker of one it refuses is the one the directory held too.
 func (c *collection) openOut() error {
 	if c.out != "" {
 		if err := os.MkdirAll(c.out, 0o755); err != nil {
@@ -199,7 +201,7 @@ func (c *collection) openOut() error {
 			return err
 		}
 	}
-	if c.out == "" || c.cfg.RefreshLogs {
+	if c.out == "" || c.cfg.RefreshLogs || c.keepsAnswers() {
 		return nil
 	}
 	return c.writeMarker()
@@ -362,6 +364,11 @@ func (c *collection) readEarlier() error {
 	case finished && c.out == "":
 		fmt.Fprintf(c.stderr(), "collect: the collection in %s finished, and this command reads it: each of its %d "+
 			"files is whole, and it sends no request for one of them\n", c.in(), len(left.takes))
+	case c.keepsAnswers():
+		fmt.Fprintf(c.stderr(), "collect: the collection in %s finished, and this one adds the history carry to it: "+
+			"each of its %d files is whole and kept as the answer it is; this collection sends no request, runs no git "+
+			"command and writes the history carry, %s and %s\n", c.in(), len(left.takes), collectMarkerFile,
+			raw.RawManifestFile)
 	case finished:
 		fmt.Fprintf(c.stderr(), "collect: the collection in %s finished, and this one carries it on: each of its %d "+
 			"files is whole, and this collection sends no request for one of them; it reads again what git failed to "+

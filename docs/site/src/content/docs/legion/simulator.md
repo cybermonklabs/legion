@@ -109,9 +109,14 @@ It reads no repository the collection read nothing of, and no pull request, time
 It does not retry the missing issues, the issues with zero kept events or the missing ancestors that `collect-issues.jsonl` and `raw.json` record.
 So each input the collection could not read stays listed as `raw.json` lists it.
 It writes the two history files, and writes `collect.json` and `raw.json` again with them named, and changes no answer of GitHub or Dispatch.
-It still recomputes the physical phase carry, which changes `carried/phases.jsonl` where the current rules read the gathered files otherwise than the collection's collector did.
-It also reads again what git failed to give, as any resume of a finished directory does, so a git file holding a `git-error`, or naming a commit a clone given now holds that none held then, can change.
-A copy that lacks a file its `raw.json` names is refused before any write or request.
+It keeps every git verdict as well: it takes each `git/<owner>__<repo>.jsonl`, `git-pairs/<owner>__<repo>.jsonl` and `merges/<owner>__<repo>.jsonl` as it stands, runs no git command and reads no clone.
+It reads each of those files once, a line at a time, for its sha256 and the counts it prints, and holds none of its blocks, so its memory does not grow with a git file's size.
+A `git-error`, a deferred or capped merge, and a commit no clone held stay as the git file records them, whatever clone the resume is given.
+The git verdicts were read for the work ends that `log.jsonl` and `carried/phases.jsonl` give with the saved events and pull requests, so the resume holds both files to the ones the directory holds.
+It recomputes the physical phase carry, and refuses a copy whose saved carry is not the one the gathered files give now, naming each issue whose carried phase differs.
+A refresh is refused where it would take a pod line into `log.jsonl` or out of it, or restore a native line there.
+Both refusals, and that of a copy that lacks a file its `raw.json` names, come before any write or request.
+To pair the history carry with new work ends, first resume the collection without the two options, which reads its git wants again, and then add the carry to the directory that resume leaves.
 
 
 The daemon's own lines:
@@ -488,6 +493,7 @@ A resume may be given a clone the run before it was not, since the clones are th
 A resume with `--refresh-logs` may be given other files of the gathered lines and other manifests of them, as "Add the pod lines the gathered lines lacked" below says.
 A resume recomputes physical phase carry from the gathered files and the retained generation boundaries, even when an earlier phase carry exists.
 A directory whose collection finished, which holds `raw.json`, is carried on as well: every file of it is whole, so the resume sends neither GitHub nor Dispatch a request for one of them, and it reads again what git failed to give, each repository a clone is given for now and each repository whose git file names a commit the clone holds now, writing `raw.json` again as it ends.
+A resume given the history scope reads none of that again: it keeps every git file as it stands and runs no git command, as step 1 says.
 For Dispatch, a finished directory's `raw.json.Files` inventory proves the completed events-file set, which the resume reuses and verifies against its recorded digests.
 With first-read metadata, a plain resume retries missing issues and issues with zero kept events, unless it is given the history scope, as step 1 says.
 It follows one hop of related links from those reads and walks parent chains from the saved discovery seeds, within the same 32-level bound.

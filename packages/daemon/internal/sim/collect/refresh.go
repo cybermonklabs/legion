@@ -126,8 +126,9 @@ func (n namedLines) String() string {
 // absence the files give in place of its own, the launcher's lines the files give, and the
 // marker, which names the files given now. It writes none of them before every file of the
 // daemon's and the launcher's lines given is read whole and its lines are held to the log, so a
-// refresh it refuses for those lines leaves the log and the marker as they were. The provider's
-// record is read after them, as any resume reads it.
+// refresh it refuses for those lines leaves the log and the marker as they were. A resume that
+// keeps every saved answer is held to the log and the phase carry the directory holds before
+// that write (keepWorkEnds). The provider's record is read after them, as any resume reads it.
 //
 // A native-evidence migration (Config.NativeEvidenceManifest) read and held those files in its
 // preflight, before the collection's first write (prepareNativeMigration), and the log it
@@ -149,6 +150,9 @@ func (c *collection) refreshLogs() error {
 		if write, err = c.refreshedLog(read); err != nil {
 			return err
 		}
+	}
+	if err := c.keepWorkEnds(&write); err != nil {
+		return err
 	}
 	c.counts.LogLines = len(write.content)
 	if err := c.putLines(raw.RawLogFile, write.content, true); err != nil {

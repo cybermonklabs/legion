@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
@@ -94,6 +96,61 @@ func (c *collection) carryPhase(line []byte, parsed raw.LogLine, digest *string)
 // an in-workflow retry contributes no such boundary (issueFacts.todos). Under a native-evidence
 // migration it tells what changed of the file the directory held (nativeMigration.tellPhases).
 func (c *collection) writeCarriedPhases() error {
+	lines, carried, dropped := c.carriedPhaseLines()
+	if c.native != nil {
+		c.native.tellPhases(c.stderr(), carried, dropped)
+	}
+	return c.putCarried(raw.RawCarriedPhasesFile, lines)
+}
+
+// keepWorkEnds refuses a resume that keeps every saved answer (keepsAnswers) whose recorded work
+// would not be the work the saved git files were read for. The stretch ends of that work rest on
+// the daemon's log, the carried physical phases, each issue's Dispatch events and each pull
+// request (raw.ReadWork). Such a resume takes the events and the pull requests as they stand, so
+// it holds the log and the phase carry to the files the directory holds, and its git phase then
+// reads no git file again (keepGit). refreshed is what a refresh would write of the log, nil for
+// a resume that takes the log as it stands. It runs before the collection's first write, once
+// the collection has read the gathered files and restored Dispatch, which the carry's fences
+// rest on.
+func (c *collection) keepWorkEnds(refreshed *refreshWrite) error {
+	if !c.keepsAnswers() {
+		return nil
+	}
+	var differ string
+	if refreshed != nil && refreshed.pods+refreshed.removed+refreshed.natives > 0 {
+		differ = fmt.Sprintf("the refresh would take %d lines of an issue pod's start, teardown or absence into %s and "+
+			"%d out of it, and restore %d native lines in it", refreshed.pods, raw.RawLogFile, refreshed.removed,
+			refreshed.natives)
+	} else {
+		lines, _, _ := c.carriedPhaseLines()
+		held, _, err := c.held(raw.RawCarriedPhasesFile)
+		if err != nil {
+			return err
+		}
+		phases, err := phasesDiffer(held, lines)
+		if err != nil {
+			return err
+		}
+		if phases != "" {
+			differ = fmt.Sprintf("the physical phase carry the gathered files give now is not the %s the directory "+
+				"holds: %s", raw.RawCarriedPhasesFile, phases)
+		}
+	}
+	if differ == "" {
+		return nil
+	}
+	return fmt.Errorf("collect: the history scope adds the history carry to the finished collection in %s and keeps "+
+		"every git verdict it saved, which were read for the work ends its %s and its %s give, and %s. The resume "+
+		"wrote nothing and sent no request. Resume the collection without --history-scope first, which reads its git "+
+		"wants again, and add the history carry to the directory that resume leaves", c.in(), raw.RawLogFile,
+		raw.RawCarriedPhasesFile, differ)
+}
+
+// carriedPhaseLines is the lines writeCarriedPhases writes, by issue in key order, and under a
+// native-evidence migration each line it carries and each candidate it drops, by issue.
+func (c *collection) carriedPhaseLines() ([]json.RawMessage, map[string]json.RawMessage,
+	map[string]CarriedPhaseRejection,
+) {
 	var lines []json.RawMessage
 	var carried map[string]json.RawMessage
 	var dropped map[string]CarriedPhaseRejection
@@ -124,10 +181,55 @@ func (c *collection) writeCarriedPhases() error {
 			carried[issue] = line
 		}
 	}
-	if c.native != nil {
-		c.native.tellPhases(c.stderr(), carried, dropped)
+	return lines, carried, dropped
+}
+
+// phasesDiffer says how the lines this collection would write of the physical phase carry differ
+// from the file the directory holds, held: each issue whose carried phase the two give otherwise,
+// sorted. It is "" where the file it would write is held byte for byte.
+func phasesDiffer(held []byte, lines []json.RawMessage) (string, error) {
+	var written []byte
+	for _, line := range lines {
+		written = append(append(written, line...), '\n')
 	}
-	return c.putCarried(raw.RawCarriedPhasesFile, lines)
+	if bytes.Equal(held, written) {
+		return "", nil
+	}
+	byIssue := func(lines []json.RawMessage) (map[string]string, error) {
+		issues := make(map[string]string, len(lines))
+		for _, line := range lines {
+			_, phase, err := raw.ParseCarriedPhaseLine(line)
+			if err != nil {
+				return nil, fmt.Errorf("collect: %s: %w", raw.RawCarriedPhasesFile, err)
+			}
+			issues[phase.Issue] = string(line)
+		}
+		return issues, nil
+	}
+	before, err := byIssue(linesOf(held))
+	if err != nil {
+		return "", err
+	}
+	after, err := byIssue(lines)
+	if err != nil {
+		return "", err
+	}
+	var changed []string
+	for _, issue := range sortedKeys(after) {
+		if before[issue] != after[issue] {
+			changed = append(changed, issue)
+		}
+	}
+	for _, issue := range sortedKeys(before) {
+		if _, kept := after[issue]; !kept {
+			changed = append(changed, issue)
+		}
+	}
+	if len(changed) == 0 {
+		return "its lines stand in another order", nil
+	}
+	slices.Sort(changed)
+	return "the carried phase of " + strings.Join(changed, ", ") + " differs", nil
 }
 
 // phaseFence is what fences a physical phase carried to the reach: a later exit of its issue

@@ -58,7 +58,8 @@ type lineFacts struct {
 // holds the lines the collection kept, which name what they named when they were gathered. A
 // missing carried file is recovered from the gathered files' pre-reach facts (readDaemonLogs).
 // A refresh of the gathered logs (Config.RefreshLogs) reads the daemon's and the launcher's
-// lines again from the files it is given (refreshLogs).
+// lines again from the files it is given (refreshLogs). A resume that keeps every saved answer
+// is held to the phase carry the directory holds before its first write (keepWorkEnds).
 func (c *collection) readLogs() error {
 	if c.cfg.RefreshLogs {
 		return c.refreshLogs()
@@ -71,6 +72,9 @@ func (c *collection) readLogs() error {
 		return err
 	}
 	if err := c.readDaemonLogs(digests); err != nil {
+		return err
+	}
+	if err := c.keepWorkEnds(nil); err != nil {
 		return err
 	}
 	if err := c.readLauncherLogs(digests); err != nil {

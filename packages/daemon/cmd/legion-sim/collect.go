@@ -304,7 +304,8 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"requires the gathered daemon source logs and their manifests to recompute generation-fenced physical phase carry. "+
 			"Changed phase carry can change stretch ends and git wants. What git failed to give, each merge a "+
 			"collection run with --merges none or a smaller --merges cap left, each commit the clone did not hold "+
-			"and holds now, and each repository a clone is given for now, is read again. The --collector of the run "+
+			"and holds now, and each repository a clone is given for now, is read again, except under --history-scope "+
+			"on a finished collection, which keeps every git file and runs no git command. The --collector of the run "+
 			"that stopped may differ, and a clone may be added; every other flag it was run with must be the same, "+
 			"but the gathered logs and their manifests under --refresh-logs")
 	cmd.Flags().BoolVar(&flags.refreshLogs, "refresh-logs", false,
@@ -337,8 +338,11 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"carried/history-scope.json; without this option a resume or refresh keeps any existing history carry "+
 			"unchanged. With --resume on a copy of a finished collection, with or without --refresh-logs, it keeps "+
 			"every answer of GitHub and Dispatch the directory holds, the merge queue's settings and each input "+
-			"listed as unread among them, and sends either no request; a directory that lacks a file its raw.json "+
-			"names is refused before any write or request")
+			"listed as unread among them, and sends either no request; it keeps every git, git-pairs and merges file "+
+			"as it stands, read once a line at a time for its sha256, and runs no git command. Before any write or "+
+			"request it refuses a directory that lacks a file its raw.json names, one whose carried/phases.jsonl is "+
+			"not the carry the gathered files give now, and a refresh that would change log.jsonl: the saved git "+
+			"verdicts were read for the work ends those two files give")
 	cmd.Flags().StringVar(&flags.historyScopeSHA256, "history-scope-sha256", "",
 		"the required SHA-256 of the complete --history-scope file; a mismatch or incomplete scope is refused "+
 			"before any write or request")

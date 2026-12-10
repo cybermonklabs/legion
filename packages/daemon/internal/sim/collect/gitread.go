@@ -1,11 +1,13 @@
 package collect
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -38,7 +40,12 @@ const mergeDeferredDetail = "the collection was told to make no merge, and a res
 // each issue's Dispatch events and each pull request — stands whole in the directory by now,
 // of a collection that read them and of a resume that took them alike, and the reading holds
 // nothing of them past its answer.
+//
+// A collection that keeps every saved answer (keepsAnswers) reads none of that again (keepGit).
 func (c *collection) readGit(ctx context.Context) error {
+	if c.keepsAnswers() {
+		return c.keepGit()
+	}
 	work, err := raw.ReadWork(c.out, c.manifest())
 	if err != nil {
 		return err
@@ -48,6 +55,116 @@ func (c *collection) readGit(ctx context.Context) error {
 		if err := c.readRepositoryGit(ctx, repo); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// keepGit is readGit of a collection that keeps every saved answer (keepsAnswers): it takes each
+// repository's git file and pair verdicts the directory holds as they stand, git's verdicts
+// those of the collection that finished, and runs no git command, reads no clone, makes no merge
+// and takes no verdict of the collections beside it. A reading git failed to give, a merge a
+// collection that made none or a smaller cap left, and a commit no clone held stand as that
+// collection recorded them, whatever clone this one is given. Its preflight held the work ends
+// those files were read for to the ones this collection's record gives (keepWorkEnds), so it
+// reads no record of the work either. Each file is read once, a line at a time, for its sha256
+// and the heads, verdicts and pairs this collection counts, and none of it is held: the git file
+// of a busy repository is gigabytes. A repository the finished collection wrote no such file of
+// stays as raw.json lists it.
+func (c *collection) keepGit() error {
+	for _, r := range c.repos {
+		if err := c.keepFile(rawPath(raw.RawGitDir, raw.RepoDir(r.name)+".jsonl"), c.countGitLine); err != nil {
+			return err
+		}
+		if err := c.keepFile(rawPath(raw.RawGitPairsDir, raw.RepoDir(r.name)+".jsonl"), c.countPairLine); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keepFile takes the file name the collection before this one wrote, where the directory holds
+// it whole, as this collection's own, holding none of it: it reads the file once, through its
+// sha256, and hands each line to each where each is set, holding no more of the file than the
+// line it hands and the reader's buffer. A file the directory does not hold is no file of it.
+func (c *collection) keepFile(name string, each func(line []byte) error) error {
+	if !c.takes(name) {
+		return nil
+	}
+	file, err := os.Open(filepath.Join(c.in(), filepath.FromSlash(name)))
+	if err != nil {
+		return fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
+	}
+	defer file.Close()
+	digest := sha256.New()
+	from := io.TeeReader(file, digest)
+	if each == nil {
+		_, err = io.Copy(io.Discard, from)
+	} else {
+		err = eachLine(from, each)
+	}
+	if err != nil {
+		return fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
+	}
+	return c.took(name, digest.Sum(nil))
+}
+
+// eachLine hands each a line at a time the lines of from that hold anything, without their line
+// break, in as many reads of its buffer as a line takes, and stops at the first error each
+// answers, naming the line. The line each is handed is the caller's no longer than the call.
+func eachLine(from io.Reader, each func(line []byte) error) error {
+	lines := bufio.NewReaderSize(from, rawFileBuffer)
+	var long []byte
+	for at := 1; ; at++ {
+		line, err := lines.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			long = append(long[:0], line...)
+			line, err = readLine(lines, long)
+			long = line
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		if held := bytes.TrimSuffix(line, newline); len(held) > 0 {
+			if err := each(held); err != nil {
+				return fmt.Errorf("line %d: %w", at, err)
+			}
+		}
+		if err != nil {
+			return nil
+		}
+	}
+}
+
+// countGitLine counts the heads and the verdicts one line of a repository's git file holds, and
+// the conflicts among the verdicts, as this collection's own (takeGitLines), reading nothing
+// else of the line.
+func (c *collection) countGitLine(line []byte) error {
+	var counted struct {
+		Kind     string           `json:"kind"`
+		Heads    int              `json:"heads"`
+		Verdicts []raw.GitVerdict `json:"verdicts"`
+	}
+	if err := json.Unmarshal(line, &counted); err != nil {
+		return err
+	}
+	switch counted.Kind {
+	case raw.GitPullLine:
+		c.counts.Heads += counted.Heads
+	case raw.GitReadingLine:
+		c.countVerdicts(counted.Verdicts)
+	}
+	return nil
+}
+
+// countPairLine counts the pair of heads one line of a repository's pair verdicts holds git's
+// verdict of, a conflict or not, as this collection's own (reusePairs).
+func (c *collection) countPairLine(line []byte) error {
+	verdict, err := raw.ParsePairLine(line)
+	if err != nil {
+		return err
+	}
+	if verdict.Kind == raw.GitPairKind {
+		c.countPair(verdict.Conflict)
 	}
 	return nil
 }

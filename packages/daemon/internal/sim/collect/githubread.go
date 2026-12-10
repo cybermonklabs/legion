@@ -825,9 +825,10 @@ func (c *collection) readPull(ctx context.Context, r *repoReads, number int) (js
 // verdicts of the window's heads rest on. A resume whose directory holds the file of those
 // merges whole takes it and walks nothing (reuseMerges); one that holds the answers of the walk
 // of the collection before it takes every one of them and sends no request for one (replayWalk).
-// A collection that keeps every saved answer (keepsAnswers) walks nothing either: a finished
-// collection that wrote no file of the repository's merges placed none before the inputs' end,
-// and raw.json lists each read of that walk GitHub refused.
+// A collection that keeps every saved answer (keepsAnswers) walks nothing either and takes the
+// file as it stands, read once for its sha256 and held nowhere (keepFile): its git phase reads
+// no merge of it (keepGit). A finished collection that wrote no such file placed no merge before
+// the inputs' end, and raw.json lists each read of that walk GitHub refused.
 func (c *collection) readMerges(ctx context.Context, r *repoReads) error {
 	branches := map[string]bool{}
 	for _, number := range r.numbers {
@@ -841,8 +842,11 @@ func (c *collection) readMerges(ctx context.Context, r *repoReads) error {
 		}
 	}
 	r.branches = sortedKeys(branches)
+	if c.keepsAnswers() {
+		return c.keepFile(rawPath(raw.RawMergesDir, raw.RepoDir(r.name)+".jsonl"), nil)
+	}
 	c.replayWalk(r)
-	if reused, err := c.reuseMerges(r); err != nil || reused || c.keepsAnswers() {
+	if reused, err := c.reuseMerges(r); err != nil || reused {
 		return err
 	}
 	var merges []raw.RawMerge

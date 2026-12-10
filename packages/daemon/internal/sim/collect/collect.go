@@ -102,8 +102,9 @@ type Config struct {
 	// enter carried/history.jsonl. It makes no request and changes neither the log reach nor the
 	// trace. Without it, a resume or refresh keeps any history carry and scope the directory holds.
 	// A resume or refresh of a finished directory given it keeps every answer of GitHub and
-	// Dispatch the directory holds and sends either no request (keepsAnswers), so it adds the carry
-	// to a copy of a finished collection and changes no saved answer.
+	// Dispatch and every git verdict the directory holds, and sends either no request and runs no
+	// git command (keepsAnswers), so it adds the carry to a copy of a finished collection and
+	// changes no saved answer; it refuses a copy whose work ends would change (keepWorkEnds).
 	HistoryScope, HistoryScopeSHA256 string
 
 	// GitDirs is the local clone of each repository, by its owner/name: the collection runs git in
@@ -147,8 +148,9 @@ type Config struct {
 	// directory given HistoryScope, which keep the settings the directory holds and read none. A
 	// collection that finished is carried on too, and reads again what git failed to give, each
 	// merge a collection that made none left or a smaller cap than this one's left (Merges), each
-	// repository a clone is given for now and each commit a clone holds now that none held then; a
-	// directory whose marker is another collection's is refused.
+	// repository a clone is given for now and each commit a clone holds now that none held then,
+	// except under HistoryScope, which keeps every git file as it stands (keepGit); a directory
+	// whose marker is another collection's is refused.
 	Resume bool
 	// RefreshLogs has a resume read the daemon's and the launcher's lines again, from the files
 	// Logs and LauncherLogs name now, each held to the Manifests named now, where any other resume
@@ -439,16 +441,19 @@ func (c *collection) in() string { return cmp.Or(c.out, c.cfg.Raw) }
 // of a git phase in it are the blocks it carries on from.
 func (c *collection) resumes() bool { return c.cfg.Raw != "" || c.cfg.Resume && c.out != "" }
 
-// keepsAnswers says whether this collection keeps every answer of GitHub and Dispatch the
-// directory it carries on holds, and sends either no request: a resume of a finished directory
-// given the history scope (Config.HistoryScope), which adds the history carry and changes nothing
-// else the directory saved. It reads each repository under the name the finished collection
-// resolved (savedName), takes each file raw.json names as the answer it is, and takes each read
-// that collection wrote no file of as the read raw.json lists among the inputs it lacks, or as one
-// that answered nothing: a pull request or a timeline GitHub did not give it, the walk of a base
-// branch that placed no commit, and the queue settings of a branch it wrote none of. It restores
-// the Dispatch inputs as a refresh restores them (restoreDispatch), and its preflight refuses a
-// directory that lacks a file raw.json names (readEarlier).
+// keepsAnswers says whether this collection keeps every answer of GitHub and Dispatch and every
+// git verdict the directory it carries on holds, and sends either no request and runs no git
+// command: a resume of a finished directory given the history scope (Config.HistoryScope), which
+// adds the history carry and changes nothing else the directory saved. It reads each repository
+// under the name the finished collection resolved (savedName), takes each file raw.json names as
+// the answer it is, and takes each read that collection wrote no file of as the read raw.json
+// lists among the inputs it lacks, or as one that answered nothing: a pull request or a timeline
+// GitHub did not give it, the walk of a base branch that placed no commit, and the queue settings
+// of a branch it wrote none of. It restores the Dispatch inputs as a refresh restores them
+// (restoreDispatch), and its git phase keeps each git, pairs and merges file as it stands, read
+// once for its sha256 and held nowhere (keepGit). Its preflight refuses a directory that lacks a
+// file raw.json names (readEarlier), and, before its first write, one whose log or phase carry,
+// which the work ends those git files were read for rest on, would change (keepWorkEnds).
 func (c *collection) keepsAnswers() bool { return c.finished != nil && c.history != nil && c.out != "" }
 
 // defersMerges says whether this collection's git phase makes no merge (Config.Merges): each
@@ -507,13 +512,23 @@ func newCollection(cfg Config) (*collection, error) {
 }
 
 // read reads the window's local files, Dispatch and GitHub, writing each input of the raw
-// directory as it is read.
+// directory as it is read. A collection that keeps every saved answer (keepsAnswers) restores
+// Dispatch from the directory first, with no request and no write: the fences of the phase carry
+// rest on it, and once the gathered files are read that carry is held to the one the directory
+// holds before the first write (keepWorkEnds).
 func (c *collection) read(ctx context.Context) error {
+	if c.keepsAnswers() {
+		if err := c.readDispatch(ctx); err != nil {
+			return err
+		}
+	}
 	if err := c.readLogs(); err != nil {
 		return err
 	}
-	if err := c.readDispatch(ctx); err != nil {
-		return err
+	if !c.keepsAnswers() {
+		if err := c.readDispatch(ctx); err != nil {
+			return err
+		}
 	}
 	if err := c.writeCarriedGates(); err != nil {
 		return err
