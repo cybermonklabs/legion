@@ -86,13 +86,23 @@ Cache-served test results are not fresh measurements.
 The join. A binary is one row of class `test` (or `outside`, a test binary of a copy of the
 tree, whose package is the path after the copy's packages/ or tools/). go test writes a
 package's start event before it starts the binary and its terminal event after the binary ends,
-so the row's window lies inside the package execution: the row's events are those of the one
+so the row's window lies inside the package execution: the row's events are those of an
 execution of its package (its cwd mapped to an import path by the go.mod above it at --repo),
 in the job's event files, whose start is at or before the row's start and whose terminal event
-(no Test; pass, fail or skip, with Elapsed) is at or after the row's end, within 1 ms. An
-execution is a start event and the terminal event after it, each with its Time; one with no
-terminal is a binary with no end. A row whose args hold -test.list lists tests and runs none: it
-is no execution; a row with a parent (a wrapper below a test binary) is counted in its parent.
+(no Test; pass, fail or skip, with Elapsed) is at or after the row's end, within 1 ms. Where a
+job runs two binaries of one package at once, more than one execution can enclose a row. Go
+runs a top-level test only where -test.run admits it, so where the row's args hold -test.run
+only the executions each of whose top-level tests that ran the pattern admits are kept
+(run_patterns reads the pattern as Go's testing package does, and reads none that Go's regexp
+and Python's re could read differently; a pattern that admits none of them keeps them all). Of
+several left, the row's is the one that encloses it most tightly, with the least time before
+the row's start and after its end; those within 1 ms of that cannot be told apart, and the
+latest to start of them is taken. Rows left one execution are paired first, then the rest from
+the tightest fit, so the order of the rows in the artifact decides no pairing, and a row whose
+execution already holds a row is a lack (two rows in one execution). An execution is a start
+event and the terminal event after it, each with its Time; one with no terminal is a binary with
+no end. A row whose args hold -test.list lists tests and runs none: it is no execution; a row
+with a parent (a wrapper below a test binary) is counted in its parent.
 A copy of a test binary that a test starts inherits GO_CPU_PARENT, so its spans carry its
 parent's exec_row and a pid of its own, and count once, in the parent's execution, between the
 parent's readings. The spans of a wrapped execution are the lines whose exec_row is the row's
@@ -2019,6 +2029,56 @@ class SecondAttempt:
         return "the second attempt holds no run of it"
 
 
+# The regexp syntax that Go's regexp and Python's re with re.ASCII read alike: word characters and
+# the ASCII punctuation that is no metacharacter of either, `.`, `^`, `$`, `|`, plain and `(?:`
+# groups, a `*`, `+` or `?` with at most one lazy `?` after it, and a backslash before ASCII
+# punctuation or one of dDwWbB. The rest is not read: a class, a count in braces, a flag or other
+# `(?` group, a backreference, `\pL`, `\z`, a possessive `*+`, white space (which Go's testing
+# package rewrites to `_`).
+GO_PORTABLE_RE = re.compile(r"(?:\w|[!\"#%&',\-/:;<=>@`~]|\\[dDwWbB!-/:-@\[-`{-~]|[.^$|)]|\((?!\?)|\(\?:"
+                            r"|[*+?]\??(?![*+?]))*")
+
+
+def run_patterns(args: list[str]) -> list[re.Pattern] | None:
+    """The regexps by which a binary's -test.run admits a top-level test, read as Go's testing
+    package reads the flag (its match.go): the pattern is split at each `|` and each `/` outside
+    brackets and parentheses, and a top-level name is admitted where the first element of one of
+    its alternatives matches it, unanchored, as regexp.MatchString matches. None where the args
+    hold no -test.run, or where the reader cannot read it as Go does: a first element not of the
+    syntax both engines read alike (GO_PORTABLE_RE), or one Python cannot compile."""
+    pattern = go_cpu_record.test_run_arg(args)
+    if pattern == "-":
+        return None
+    firsts, first, brackets, parens, i = [], None, 0, 0, 0
+    while i < len(pattern):
+        char = pattern[i]
+        if char == "[":
+            brackets += 1
+        elif char == "]":
+            brackets = max(brackets - 1, 0)
+        elif char == "(" and not brackets:
+            parens += 1
+        elif char == ")" and not brackets:
+            parens -= 1
+        elif char == "\\":
+            i += 1
+        elif char in "/|" and not brackets and not parens:
+            first = pattern[:i] if first is None else first
+            if char == "|":
+                firsts.append(first)
+                first = None
+            pattern, i = pattern[i + 1:], 0
+            continue
+        i += 1
+    firsts.append(pattern if first is None else first)
+    if not all(GO_PORTABLE_RE.fullmatch(first) for first in firsts):
+        return None
+    try:
+        return [re.compile(first, re.ASCII) for first in firsts]
+    except re.error:
+        return None
+
+
 class Run:
     """One collected run: its jobs, their executions and everything joined to them."""
 
@@ -2135,6 +2195,7 @@ class Run:
             if job.artifact is None:
                 continue
             executions = by_job.get(job.id, [])
+            claims = []
             for kind, row in self.rows.get(job.id, []):
                 # An outside row is a copy's; one that lists its tests runs none, as a list row.
                 if kind not in ("test", "outside") or any(arg == "-test.list" or arg.startswith("-test.list=")
@@ -2158,7 +2219,26 @@ class Run:
                                               f"{row.get('binary')}): a binary with no events (no package execution "
                                               f"encloses its window)")
                     continue
-                chosen = max(matches, key=lambda ex: ex.start)
+                patterns = run_patterns(row["args"])
+                if patterns is not None:
+                    # Go runs a top-level test only where -test.run admits it, so the row lies in no
+                    # execution that ran a test its pattern does not admit. A pattern that admits none of
+                    # them (-test.run=^$ beside -test.bench) says nothing of where the row lies: it keeps all.
+                    matches = [ex for ex in matches if all(any(regexp.search(name) for regexp in patterns)
+                                                            for name, test in ex.tests.items()
+                                                            if test["ran"] and "/" not in name)] or matches
+                # A candidate's slack is the time it runs before the row starts and after the row ends;
+                # the tightest is taken. Candidates within EPS of the least slack cannot be told apart, and
+                # of those the latest to start is taken, so two rows that fit both take the same one and
+                # keep the lack below.
+                slack = [(start - ex.start) + (ex.end - end) for ex in matches]
+                least = min(slack)
+                chosen = max((ex for ex, gap in zip(matches, slack) if gap <= least + EPS), key=lambda ex: ex.start)
+                claims.append(((len(matches) > 1, least, start, str(row.get("id"))), row, package, chosen))
+            # Rows left one candidate are paired first, then the rest from the tightest fit, so the order
+            # of the rows in the artifact decides no pairing. A row whose execution already holds a row
+            # is a lack: the two rows cannot be told apart.
+            for _, row, package, chosen in sorted(claims, key=lambda claim: claim[0]):
                 if chosen.row is not None:
                     self.lacks[job.id].append(f"{job.name}: rows {chosen.row.get('id')} and {row.get('id')} both lie "
                                               f"in the execution of {package} in {chosen.file}")
@@ -4384,6 +4464,16 @@ class Document:
             "applies; and the readings a "
             "test takes of a server it starts itself. A reading is of a test binary's execution: the go test run "
             "of a package's binary with every copy of itself it starts.",
+            "",
+            "A binary's row is paired with an execution of its package whose window encloses the row's. Where "
+            "several do, as when a job runs two binaries of one package at once, only those each of whose top-level "
+            "tests that ran the row's -test.run admits are kept, the pattern read as Go's testing package reads it, "
+            "and not read where Go's regexp and Python's re could read it differently; of several left, the row's is "
+            "the one that encloses it most tightly, with the least time before the row's start and after its end, "
+            "and of those within 1 ms of that the latest to start. "
+            "Rows left one execution are paired first, then the rest from the tightest fit, so the order of the rows "
+            "decides no pairing. Two rows in one execution, and an execution that ran a binary and has no row, are "
+            "lacks.",
             "",
             "A clone is a create of a database one test uses, from a template or from an empty one; a template is "
             "one made once and copied, with its preparation. A seed is a fixture a shared helper writes, timed by a "
