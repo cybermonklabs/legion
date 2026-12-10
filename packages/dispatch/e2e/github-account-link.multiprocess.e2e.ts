@@ -1390,7 +1390,7 @@ test("an existing link is not inherited by another issuer's same email and subje
 });
 
 // SLOW(>=2s): links alice, then starts and completes a second link through a direct form post while she is connected.
-test("a relink over a connected account revokes the token pair it replaces", async ({ page }) => {
+test("a relink over a connected account revokes the access token it replaces", async ({ page }) => {
   const alice = githubUsers.alice;
   const { commit, repo } = await seedPrivateSource([alice], [alice]);
   await projectNaming(repo);
@@ -1402,7 +1402,7 @@ test("a relink over a connected account revokes the token pair it replaces", asy
   expect(live.length, "alice's live access tokens after her first link").toBe(1);
   const replaced = live[0]?.value ?? "";
   // Settings offers no Connect while she is connected, but a second tab or a direct form post
-  // still reaches the start.
+  // still reaches the start, and the relink takes the place of the connection.
   const [startAnswer] = await Promise.all([
     page.waitForResponse(
       (response) =>
@@ -1419,22 +1419,21 @@ test("a relink over a connected account revokes the token pair it replaces", asy
       })
       .catch(() => undefined),
   ]);
-  let relinked = false;
-  if (startAnswer.status() < 400) {
-    await expect(consentPage(page)).toBeVisible();
-    relinked = (await authorizeAndComplete(page)).status < 400;
-  }
+  expect(startAnswer.status(), "the relink's start").toBeLessThan(400);
+  await expect(consentPage(page)).toBeVisible();
+  const result = await authorizeAndComplete(page);
+  expectRelayedCompletion(result, dispatchOrigin());
+  expect(result.status, "the relink's same-origin completion").toBeLessThan(400);
   const oauth = await fakeGithubOAuth();
+  // The access token the relink replaced is revoked at GitHub, the new one alone stays live, and
+  // the App's grant for the user is left as it is.
   const old = oauth.access_tokens.find((token) => token.value === replaced);
-  if (relinked) {
-    // A relink that took the place of the connection: the pair it replaced is revoked at GitHub,
-    // and no more than that pair.
-    expect(old?.revoked, "the access token the relink replaced, at GitHub").toBe(true);
-    expect(oauth.counts.revoke_grant ?? 0, "the App's grant for the user").toBe(0);
-  } else {
-    // A refused relink: the connection keeps the token it had, live.
-    expect(old?.revoked, "the connection's token after a refused relink").toBe(false);
-  }
+  expect(old?.revoked, "the access token the relink replaced, at GitHub").toBe(true);
+  expect(
+    oauth.access_tokens.filter((token) => token.login === alice.login && !token.revoked).length,
+    "alice's live access tokens after the relink"
+  ).toBe(1);
+  expect(oauth.counts.revoke_grant, "the App's grant for the user left as it is").toBe(0);
   await expectLinked(page.context(), alice);
   expect(await privateLines(page.context(), repo, commit)).toEqual([wanted, wanted]);
 });

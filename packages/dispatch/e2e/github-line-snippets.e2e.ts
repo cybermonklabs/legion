@@ -1073,7 +1073,7 @@ test("a linked reader whose stored token cannot be opened still reads public sou
   // draws for her.
   expect(
     await sql(
-      "with ended as (update github_connections set access_token = 'gh1:' || md5(access_token) where state = 'connected' returning 1) select count(*) from ended"
+      "with replaced as (update github_connections set access_token = 'gh1:' || md5(access_token) where state = 'connected' returning 1) select count(*) from replaced"
     ),
     "alice's connection, its sealed access token replaced"
   ).toBe("1");
