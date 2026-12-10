@@ -70,18 +70,24 @@ func (s *Store) StagingUnitHold(ctx context.Context, repo string, members []merg
 
 // EndUnknownStaging records the unit's outcome and notice context, never blame.
 func (s *Store) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason, mode string) (bool, error) {
-	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingUnknown, reason, mode)
+	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingUnknown, reason, mode, nil)
 }
 
-func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason, mode string) (bool, error) {
-	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingStalled, reason, mode)
+func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected mergebot.StagingProgress, reason, mode string) (bool, error) {
+	return s.endUnclassifiedStaging(ctx, repo, id, expected.Push, expected.Run, mergebot.StagingStalled, reason, mode, &expected)
 }
 
-func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, reason, mode string) (bool, error) {
+func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, reason, mode string, expected *mergebot.StagingProgress) (bool, error) {
 	if reason == "" {
 		return false, errors.New("unclassified staging needs a reason")
 	}
 	return s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
+		if expected != nil {
+			matches, err := stagingProgressMatches(ctx, tx, repo, id, *expected)
+			if err != nil || !matches {
+				return false, err
+			}
+		}
 		holdCount, cooldownCount := 0, 0
 		var err error
 		if verdict == mergebot.StagingUnknown {
