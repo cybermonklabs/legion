@@ -126,7 +126,8 @@ bun_test(
 # Job tooling-checks (unit tooling-checks/tooling-checks): the check that the Claude Code plugin's
 # build input list covers what the build reads (`bun test tests/build-inputs.test.ts`): the
 # build's two halves, run in a subprocess, each read matched against scripts/build-inputs.txt with
-# git in a scratch repository. The test
+# git in a scratch repository, run by the path @legion/test-fixtures/version-control-tools gives
+# (packages/test-fixtures' sources are data). The test
 # refuses a read outside the repository's root, and the packages the bundles read are in the
 # install's store, so the store is inside the copy (store_in_copy); its hard links need the
 # store's filesystem and mount, which the sandbox's mounts are not, so the target runs outside it.
@@ -135,7 +136,7 @@ bun_test(
     srcs = ["tests/build-inputs.test.ts"],
     before = GENERATE_CONTRACTS,
     bun_args = ["tests/build-inputs.test.ts"],
-    data = _BUILD_DATA,
+    data = _BUILD_DATA + ["//packages/test-fixtures:srcs"],
     script = None,
     store_in_copy = True,
     tags = [

@@ -23,6 +23,8 @@ Run these at the repository root:
 `docs/contracts.md` at the repository root has the rules.
 `contracts/register/` names each file `bun run contracts` writes, with the step that writes it.
 For conflicts in generated documents, follow [the commit rule](../../docs/contracts.md#the-commit-rule).
+Installation generates no code.
+Builds, typechecks and tests prepare their registered inputs with `bun run contracts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is no such file.
   It is written from the dashboard's route table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.

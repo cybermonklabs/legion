@@ -79,7 +79,7 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
       - uses: ./.github/actions/install-changie
 
       # These three harnesses run on the step's shell before the pool starts any other work.

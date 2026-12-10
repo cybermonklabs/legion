@@ -485,7 +485,9 @@ test(
     // The lie: the tool draws a seed Bun refuses, so the weekly run stops before any test.
     const options = (seed: string) =>
       parseArguments(["--lane", "web", "--out", "out", "--seed", seed], () => 0);
-    expect(options("0")).toEqual({ options: { lane: "web", out: "out", reruns: 20, seed: 0 } });
+    expect(options("0")).toEqual({
+      options: { lane: "web", out: "out", reruns: 20, seed: 0, deadlineSeconds: null },
+    });
     expect(options("4294967295")).toMatchObject({ options: { seed: 4294967295 } });
     for (const refused of ["4294967296", "-1", "1.5", "0x10", ""]) {
       expect(options(refused)).toHaveProperty("problem");
@@ -650,7 +652,7 @@ test(
       progressLine({ event: "end", load: "h", at: 8_004 }),
     ];
     const stop: Stop = {
-      signal: "SIGTERM",
+      cause: { by: "signal", signal: "SIGTERM" },
       at: 10_000,
       afterMs: 9_500,
       afterBun: false,
@@ -1290,7 +1292,7 @@ driverRow(
       { graceMs: 120_000, namesMs: 120_000 }
     );
     expect(code).toBe(1);
-    expect(report.stop?.signal).toBe("SIGTERM");
+    expect(report.stop?.cause).toEqual({ by: "signal", signal: "SIGTERM" });
     const running = [...(report.stop?.running ?? [])].sort((one, other) =>
       one.file.localeCompare(other.file)
     );
@@ -1510,7 +1512,7 @@ driverRow(
     expect(code).toBe(1);
     expect(report.stop).toEqual(
       expect.objectContaining({
-        signal: "SIGTERM",
+        cause: { by: "signal", signal: "SIGTERM" },
         afterBun: true,
         running: [],
         unreported: [],
@@ -1736,7 +1738,7 @@ driverRow(
     const report = JSON.parse(
       readFileSync(join(runner, "unit-repeat", "report.json"), "utf8")
     ) as Report;
-    expect(report.stop?.signal).toBe("SIGINT");
+    expect(report.stop?.cause).toEqual({ by: "signal", signal: "SIGINT" });
     expect(report.stop?.running).toEqual([
       expect.objectContaining({
         file: "e2e/__tests__/spins.test.ts",

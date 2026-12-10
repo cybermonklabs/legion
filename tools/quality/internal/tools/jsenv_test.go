@@ -10,9 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/legion/tools/quality/internal/diag"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
@@ -26,6 +24,14 @@ func init() {
 		n, err := strconv.Atoi(code)
 		if err != nil {
 			os.Exit(125)
+		}
+		if len(os.Args) > 1 && os.Args[1] == prepareJSGenerator {
+			if generated, ok := os.LookupEnv("QUALITY_TEST_FAKE_BUN_GENERATOR_EXIT"); ok {
+				n, err = strconv.Atoi(generated)
+				if err != nil {
+					os.Exit(125)
+				}
+			}
 		}
 		os.Exit(n)
 	}
@@ -70,6 +76,23 @@ func TestPrepareJSWithTheGeneratedAPIIsReady(t *testing.T) {
 	}
 }
 
+func TestPrepareJSFailedLegacyGeneratorIsUnreadableEvenWithEarlierOutput(t *testing.T) {
+	prepareJSFakeBun(t, 0)
+	t.Setenv("QUALITY_TEST_FAKE_BUN_GENERATOR_EXIT", "1")
+	root := t.TempDir()
+	testgit.Write(t, root, map[string]string{
+		"package.json":                                     "{}\n",
+		"packages/contracts/package.json":                  "{}\n",
+		"packages/contracts/scripts/gen-api.ts":            "export {};\n",
+		"packages/contracts/src/dispatch-api.generated.ts": "export {};\n",
+	})
+	err := PrepareJS(context.Background(), root)
+	var u *run.Unreadable
+	if !errors.As(err, &u) || !strings.Contains(u.Reason, "bun "+prepareJSGenerator+" exited 1") {
+		t.Fatalf("err = %v, want *run.Unreadable naming the failed generator", err)
+	}
+}
+
 // A tree whose root package.json has the `contracts` script generates nothing on install, so its
 // generated files are what `bun run contracts` writes, which the stamp marks.
 func TestPrepareJSWithTheContractsScriptAndNoStampIsUnreadable(t *testing.T) {
@@ -89,11 +112,13 @@ func TestPrepareJSWithTheContractsScriptAndNoStampIsUnreadable(t *testing.T) {
 
 func TestPrepareJSWithTheContractsScriptAndItsStampIsReady(t *testing.T) {
 	prepareJSFakeBun(t, 0)
+	t.Setenv("QUALITY_TEST_FAKE_BUN_GENERATOR_EXIT", "1")
 	root := t.TempDir()
 	testgit.Write(t, root, map[string]string{
 		"package.json":                            `{"scripts": {"contracts": "bun scripts/contracts.ts"}}` + "\n",
 		"packages/contracts/package.json":         "{}\n",
 		"packages/contracts/generated/stamp.json": "{}\n",
+		"packages/contracts/scripts/gen-api.ts":   "export {};\n",
 	})
 	if err := PrepareJS(context.Background(), root); err != nil {
 		t.Fatal(err)
@@ -114,105 +139,6 @@ func TestPrepareJSFailedInstallIsUnreadableAndNotRunAgain(t *testing.T) {
 	if again := PrepareJS(context.Background(), root); again == nil || again.Error() != err.Error() {
 		t.Fatalf("second call = %v, want the first call's %v", again, err)
 	}
-}
-
-// prepareJSPackage and prepareJSLock are the package.json and bun.lock of every JavaScript
-// fixture: TypeScript 5.9.3, as the root bun.lock resolves it. The lockfile is what
-// `bun install` (Bun 1.4.4) wrote for that package.json in an empty directory.
-const (
-	prepareJSPackage = `{
-  "name": "quality-fixture",
-  "private": true,
-  "devDependencies": {
-    "typescript": "5.9.3"
-  }
-}
-`
-	prepareJSLock = `{
-  "lockfileVersion": 2,
-  "configVersion": 1,
-  "workspaces": {
-    "": {
-      "name": "quality-fixture",
-      "devDependencies": {
-        "typescript": "5.9.3",
-      },
-    },
-  },
-  "packages": {
-    "typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
-  }
-}
-`
-)
-
-// prepareJSFixture makes a repository whose first commit holds the JavaScript fixture's
-// package.json and bun.lock, a census of the typescript and javascript classes, a copy of
-// tools/quality/npm (which NpmTools installs from the head) and files.
-func prepareJSFixture(t *testing.T, files map[string]string) string {
-	t.Helper()
-	all := map[string]string{
-		"package.json":   prepareJSPackage,
-		"bun.lock":       prepareJSLock,
-		".gitignore":     "node_modules/\n",
-		".gitattributes": "*.ts quality-class=typescript\n*.js quality-class=javascript\n",
-	}
-	for _, name := range []string{"package.json", "bun.lock"} {
-		data, err := os.ReadFile(filepath.Join("..", "..", "npm", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		all["tools/quality/npm/"+name] = string(data)
-	}
-	for p, content := range files {
-		all[p] = content
-	}
-	return testgit.Init(t, all)
-}
-
-// prepareJSEnv is the Env of a report on repo from base to its HEAD, with the base side in a
-// worktree of its own and the base copy of each configuration file.
-func prepareJSEnv(t *testing.T, repo, base string) run.Env {
-	t.Helper()
-	baseRoot := filepath.Join(t.TempDir(), "base")
-	testgit.Git(t, repo, "worktree", "add", "--detach", baseRoot, base)
-	return run.Env{
-		Repo: repo, HeadRoot: repo, BaseRoot: baseRoot,
-		Base: base, Head: testgit.Git(t, repo, "rev-parse", "HEAD"),
-		Temp: t.TempDir(), Cache: integrationCache(t),
-		ConfigSource: func(name string) (string, bool, error) {
-			if p := filepath.Join(baseRoot, name); prepareJSFileExists(p) {
-				return p, false, nil
-			}
-			return filepath.Join(repo, name), true, nil
-		},
-		Classes:  classesAs(""),
-		Deadline: 6 * time.Minute,
-	}
-}
-
-func prepareJSFileExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
-}
-
-// prepareJSNew is the head's findings less the base's, matched as a multiset on every field but
-// Line, as the report matches them.
-func prepareJSNew(base, head []diag.Finding) []diag.Finding {
-	key := func(f diag.Finding) diag.Finding { f.Line = 0; return f }
-	left := map[diag.Finding]int{}
-	for _, f := range base {
-		left[key(f)]++
-	}
-	var added []diag.Finding
-	for _, f := range head {
-		if left[key(f)] > 0 {
-			left[key(f)]--
-			continue
-		}
-		added = append(added, f)
-	}
-	return added
 }
 
 func TestNpmToolsDirIsKeyedByTheLockfile(t *testing.T) {

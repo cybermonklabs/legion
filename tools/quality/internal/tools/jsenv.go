@@ -82,12 +82,11 @@ func NpmTools(ctx context.Context, env run.Env) (string, error) {
 	return dir, nil
 }
 
-// prepareJSGeneratedAPI is the file an older tree's root package.json postinstall generates
-// (packages/contracts/scripts/gen-api.ts) and deletes when that generation fails, so that every type
-// check that reads the Dispatch API types fails naming it. A tree whose root package.json has the
-// `contracts` script generates nothing on install: `bun run contracts` writes every generated file
-// and then prepareJSStamp.
+// An older tree renders prepareJSGeneratedAPI with prepareJSGenerator, when present; a tree from
+// before that generator commits the file instead. A root manifest with the `contracts` script
+// prepares its generated files through the contracts build, which must leave prepareJSStamp.
 const (
+	prepareJSGenerator    = "packages/contracts/scripts/gen-api.ts"
 	prepareJSGeneratedAPI = "packages/contracts/src/dispatch-api.generated.ts"
 	prepareJSStamp        = "packages/contracts/generated/stamp.json"
 )
@@ -129,12 +128,13 @@ func jsPackageAt(root string) bool {
 
 // PrepareJS readies the JavaScript tree at root for the tools that read it whole (tsc,
 // dependency-cruiser and Knip), once per root for the life of the process: `bun install
-// --frozen-lockfile`; then, where packages/contracts/package.json exists, `bun run --cwd
-// packages/contracts build`. That build runs `bun run contracts` in a tree whose root manifest
-// names it, and must leave packages/contracts/generated/stamp.json. An older tree must have
-// packages/contracts/src/dispatch-api.generated.ts after install, from its postinstall.
-// A failed step is *run.Unreadable. Every later call for the root returns
-// the first call's answer, but a call that its context ended is run again by the next caller.
+// --frozen-lockfile --ignore-scripts`, which runs no lifecycle script. Where
+// packages/contracts/package.json exists, an older tree runs its own gen-api.ts if present and
+// must hold prepareJSGeneratedAPI. The contracts build then runs; in a tree whose root manifest
+// names `contracts`, it runs that command and must leave prepareJSStamp.
+// A failed step is *run.Unreadable, even where an earlier render's output remains.
+// Every later call for the root returns the first call's answer, but a call that its context
+// ended is run again by the next caller.
 func PrepareJS(ctx context.Context, root string) error {
 	prepareJSMu.Lock()
 	state, ok := prepareJSRoots[root]
@@ -157,12 +157,12 @@ func PrepareJS(ctx context.Context, root string) error {
 }
 
 func prepareJSRun(ctx context.Context, root string) error {
-	out, err := command(ctx, root, nil, "bun", "install", "--frozen-lockfile")
+	out, err := command(ctx, root, nil, "bun", "install", "--frozen-lockfile", "--ignore-scripts")
 	if err != nil {
 		return err
 	}
 	if out.Exit != 0 {
-		return &run.Unreadable{Reason: fmt.Sprintf("bun install --frozen-lockfile exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
+		return &run.Unreadable{Reason: fmt.Sprintf("bun install --frozen-lockfile --ignore-scripts exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
 	}
 	if _, err := os.Stat(filepath.Join(root, "packages", "contracts", "package.json")); err != nil {
 		if os.IsNotExist(err) {
@@ -175,8 +175,19 @@ func prepareJSRun(ctx context.Context, root string) error {
 		return err
 	}
 	if !contracts {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGenerator))); err == nil {
+			out, err = command(ctx, root, nil, "bun", prepareJSGenerator)
+			if err != nil {
+				return err
+			}
+			if out.Exit != 0 {
+				return &run.Unreadable{Reason: fmt.Sprintf("bun %s exited %d in %s: %s", prepareJSGenerator, out.Exit, root, lastLines(out.Stderr, 20))}
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGeneratedAPI))); err != nil {
-			return &run.Unreadable{Reason: fmt.Sprintf("%s is missing after bun install in %s: its postinstall deletes it when packages/contracts/scripts/gen-api.ts fails", prepareJSGeneratedAPI, root)}
+			return &run.Unreadable{Reason: fmt.Sprintf("%s is missing in %s: %s renders it, and a tree without that generator commits it", prepareJSGeneratedAPI, root, prepareJSGenerator)}
 		}
 	}
 	out, err = command(ctx, root, nil, "bun", "run", "--cwd", "packages/contracts", "build")

@@ -596,9 +596,6 @@ step_admission() {
       [[ "$text" != *"GATED_STEPS ="* ]] || printf 'GATED_STEPS, kept for one release (contract-read-side)' ;;
     packages/contracts/src/dispatch-api-documents.ts)
       [[ "$text" != *"DocumentRoleSchema ="* ]] || printf 'DocumentRoleSchema, kept for one release (contract-read-side)' ;;
-    packages/contracts/src/dispatch-api.generated.ts)
-      [[ ! "$text" =~ steps?:\ (null\ \|\ \()?${dq}decisions${dq} ]] ||
-        printf 'the generated step types, since the gated-steps write still admits the step (steps-write-admits)' ;;
     packages/dispatch/e2e/acceptance/seed-decisions.sh)
       [[ "$text" != *steps* ]] || printf 'test material: the base release'"'"'s gated steps, which must still hold the old step' ;;
   esac

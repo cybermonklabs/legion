@@ -7,7 +7,7 @@
  * changes them too: among them, `.github/scripts/check-plugin-names.sh` lists
  * `dispatch-api-search.ts`, and in `packages/envoy`
  * `internal/dispatch/outbox/expects_reply_never_false_test.go` globs `dispatch-api*.ts` for the
- * `DispatchEvent` union and a comment of `internal/dispatch/model/display_tree.go` names
+ * `DispatchEvent` union and a comment of `internal/dispatch/displaymodel/display_tree.go` names
  * `dispatch-api-core.ts`.
  *
  * The wire shapes are generated from the Go route table through `generated/dispatch-api-v1/openapi.json`:

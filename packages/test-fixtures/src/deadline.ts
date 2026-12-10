@@ -1,9 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 
-// The deadline every wait of `./wait` ends by, and the marks `./row-deadline` takes to set it. A
-// test of another package also imports it as `@legion/test-fixtures/deadline`, to set a guard
-// (`useRowGuard`, `declareGuard`) or to read the row's deadline under Bun's fake clock
-// (`realTimeDeadline`).
+// The deadline every wait of `./wait` ends by, and the marks `./row-deadline` takes to set it. The
+// package exports this module as `./deadline` (`package.json`).
 
 /** Bun's own `--timeout` when a `bun test` command line sets none (`bun test --help`). */
 const BUN_DEFAULT_GUARD_MS = 5_000;
