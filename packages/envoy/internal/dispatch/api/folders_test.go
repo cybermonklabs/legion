@@ -643,9 +643,9 @@ func TestAPlacementIsReadByItsDocumentsCreateEvent(t *testing.T) {
 	placeTestArtifact(t, handler, doc.ID, &folder.ID)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		values ('artifact', $1, 'state', 'value', 'live', now(), '{"kind":"system","id":"backfill"}',
-		        coalesce((select `+graphstore.OwnCreateEventSQL("a")+` from artifacts a where a.id = $2::uuid), 0), true)
-	`, doc.RefKey, doc.ID); err != nil {
+		values ('artifact', $1, 'part_of', 'issue', $2, now(), '{"kind":"system","id":"backfill"}',
+		        coalesce((select `+graphstore.OwnCreateEventSQL("a")+` from artifacts a where a.id = $3::uuid), 0), true)
+	`, doc.RefKey, issue.Key, doc.ID); err != nil {
 		t.Fatalf("append backfill restatement: %v", err)
 	}
 	if gotAfterBackfill := readTestArtifactFolder(t, handler, doc.ID); gotAfterBackfill.FolderID == nil || *gotAfterBackfill.FolderID != folder.ID {
