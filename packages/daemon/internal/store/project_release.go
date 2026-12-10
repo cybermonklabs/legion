@@ -398,10 +398,11 @@ func (s *Store) ProjectReleaseStopSet(ctx context.Context, project string) ([]Pr
 // projectReleaseStopSet is every claim of project stored in a state whose process is up or coming
 // up (supervise.LiveStates), in token order: a project release's stop set (StartProjectRelease).
 // The states are supervise's, bound as text (claimStateNames), so the store names none of them
-// itself.
+// itself. None of them is retired, so the read says `not retired` too, which lets it read through
+// claims_live, the project's live claims, rather than every claim of the project.
 func projectReleaseStopSet(ctx context.Context, tx pgx.Tx, project string) ([]ProjectReleaseClaim, error) {
 	rows, err := tx.Query(ctx, `select token, tree, issue, role, session, state from claims
-		where project = $1 and state = any($2) order by token`, project, claimStateNames(supervise.LiveStates()))
+		where project = $1 and not retired and state = any($2) order by token`, project, claimStateNames(supervise.LiveStates()))
 	if err != nil {
 		return nil, fmt.Errorf("read the claims the project release of %s stops: %w", project, err)
 	}

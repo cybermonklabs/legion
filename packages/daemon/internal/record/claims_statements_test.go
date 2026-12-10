@@ -69,6 +69,9 @@ var (
 	treeScan = func(rows int64) pgplan.Scan {
 		return pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: rows}
 	}
+	liveScan = func(rows int64) pgplan.Scan {
+		return pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: rows}
+	}
 )
 
 // recordInventory is the internal/record lines of claims-statements.txt.
@@ -199,6 +202,21 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 				return readRoleClaims(ctx, tx, []string{string(recordToken), "legion-legion-legion-8-implementer"},
 					func(claim.Token, *RoleClaim) {})
 			}),
+		recordOne("internal/record Postgres.SuspendedClaims 1", scansOf(liveScan(pgplan.FixtureLive)), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.SuspendedClaims(ctx, tx, "legion", supervise.SuspendedByProjectRelease)
+			return err
+		}),
+		// The start of LEGION-7's implementer takes over the queued start of its reviewer, whose claim
+		// the statement reads by the issue alone, since the claim's token is the queued row's claim or
+		// one spelled from the claim's own project and issue. It writes the outbox, so it comes last.
+		recordOne("internal/record Postgres.EnqueueStart 1", scansOf(issueAloneScan(5)), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+				('supervise', 'LEGION-7', '{"op": "start", "role": "reviewer", "task": "the task", "phase": "reviewing", "generation": 1}', 0, now(), '')`); err != nil {
+				return err
+			}
+			return s.EnqueueStart(ctx, tx, OutboxRow{Issue: "LEGION-7", NextAt: since,
+				Payload: []byte(`{"op": "start", "role": "implementer", "task": "the task", "phase": "implementing", "generation": 1}`)})
+		}),
 	}
 	var keys []string
 	for _, row := range rows {

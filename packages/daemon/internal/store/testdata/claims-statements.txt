@@ -20,6 +20,7 @@ internal/record Postgres.ArchitectServed 1 changed issue
 internal/record Postgres.ClaimKeptDecisions 1 same token
 internal/record Postgres.ClaimKeptDecisions 2 same token
 internal/record Postgres.ClaimSession 1 same token
+internal/record Postgres.EnqueueStart 1 changed issue
 internal/record Postgres.HolderClaims 1 changed issues
 internal/record Postgres.HolderClaimsOfIssue 1 changed issues
 internal/record Postgres.IssueClaims 1 same issue
@@ -30,6 +31,7 @@ internal/record Postgres.SessionClaim 1 same token
 internal/record Postgres.SessionClaimsTree 1 changed session
 internal/record Postgres.SessionOfTree 1 changed session
 internal/record Postgres.StepAgentClaims 1 changed issue
+internal/record Postgres.SuspendedClaims 1 changed live
 internal/record Postgres.UnclaimedKept 1 same token
 internal/record agentNow 1 same token
 internal/record parkedDecisions 1 same token
@@ -85,6 +87,7 @@ internal/store Store.issueRelease 1 same issue
 internal/store Store.issueRelease 2 same issue
 internal/store endTreePausePodHoldsTx 1 same tree
 internal/store foldDesignNews 1 same token
+internal/store heldPausePods 1 changed issues
 internal/store holdKeptDecisions 1 same token
 internal/store holdKeptDecisions 2 same token
 internal/store issueStopFences 1 same issue
@@ -93,6 +96,7 @@ internal/store lockedClaim 1 same token
 internal/store lockedClaim 2 same issue
 internal/store markClaimSignOffTx 1 same token
 internal/store pendingTreeClaims 1 changed tree-live
+internal/store projectReleaseStopSet 1 changed live
 internal/store putBackARetakenConfirmation 1 same token
 internal/store readIdleView 1 same issue
 internal/store readIdleView 2 same issue
@@ -105,5 +109,6 @@ internal/store recordDecline 3 same issue
 internal/store recordedNames 1 same project
 internal/store releaseOvertaken 1 same issue
 internal/store stillReleasedClaims 1 same issue
+internal/store takeOverIdleReleases 1 changed token
 internal/store tellKeptDecisions 1 same token
 internal/store upsertClaim 1 changed upsert

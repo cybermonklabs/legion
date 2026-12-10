@@ -2719,7 +2719,7 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 
 func (s *Postgres) SuspendedClaims(ctx context.Context, tx pgx.Tx, project string, source supervise.SuspendSource) ([]SuspendedClaim, error) {
 	rows, err := tx.Query(ctx, `select token, issue, role from claims
-		where project = $1 and issue <> '' and state = $2 and suspended_by = $3 order by token`,
+		where project = $1 and not retired and issue <> '' and state = $2 and suspended_by = $3 order by token`,
 		project, string(supervise.StateSuspended), string(source))
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of project %s suspended by %s: %w", project, source, err)

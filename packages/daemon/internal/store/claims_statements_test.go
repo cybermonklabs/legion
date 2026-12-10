@@ -604,6 +604,39 @@ func fixtureRows() []planRow {
 			_, err := stillReleasedClaims(ctx, tx, "legion", "LEGION-45", []string{"legion-legion-legion-45-implementer"})
 			return err
 		})),
+		// A pause holds the pods of LEGION-7 and LEGION-8 (planSeed), so it refuses a project
+		// release, and the refusal reads the claims of the two held pods' issues.
+		one("internal/store heldPausePods 1", byIssue(10), func(ctx context.Context, f *planFixture) error {
+			var paused *ProjectPausedError
+			switch err := f.st.PauseRefusesProjectRelease(ctx, "LEGION"); {
+			case errors.As(err, &paused):
+				return nil
+			case err == nil:
+				return errors.New("the pause of LEGION refused no project release")
+			default:
+				return err
+			}
+		}),
+		one("internal/store projectReleaseStopSet 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.ProjectReleaseStopSet(ctx, "legion")
+			return err
+		}),
+		// The take-over deletes the release marks that rows above read, and the refusal of a release
+		// keeps it from running through StartProjectRelease here, so it runs alone in a transaction
+		// this row rolls back. A mark names at most its issue's two fixture claims.
+		one("internal/store takeOverIdleReleases 1", mark, func(ctx context.Context, f *planFixture) error {
+			rolledBack := errors.New("the take-over is rolled back")
+			err := f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := takeOverIdleReleases(ctx, tx, "legion"); err != nil {
+					return err
+				}
+				return rolledBack
+			})
+			if errors.Is(err, rolledBack) {
+				return nil
+			}
+			return err
+		}),
 		// The holds of LEGION-7 and LEGION-8 end here and in the next row, so these come last.
 		one("internal/store endTreePausePodHoldsTx 1",
 			scans(byIssueScan(10), pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: 2 * planTreeLive}),
