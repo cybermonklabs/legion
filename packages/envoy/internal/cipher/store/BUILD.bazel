@@ -41,7 +41,6 @@ go_test(
         "account_writes_test.go",
         "audit_append_only_test.go",
         "browser_sessions_test.go",
-        "copy_policy_test.go",
         "dispatch_scopes_writes_test.go",
         "dsn_refusal_test.go",
         "grantlog_test.go",

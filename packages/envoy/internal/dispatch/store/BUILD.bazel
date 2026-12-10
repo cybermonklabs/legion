@@ -88,7 +88,6 @@ go_test(
         "census_test.go",
         "check_constraints_test.go",
         "check_results_no_role_migration_test.go",
-        "copy_policy_test.go",
         "counts_in_documents_test.go",
         "cursor_fill_test.go",
         "definitions_migration_test.go",

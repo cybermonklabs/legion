@@ -265,13 +265,9 @@ For an own-server span they live inside `attrs.reading`.
 Neither the span's post-query `start` nor a duration such as `read_s` supplies either missing boundary.
 An older own-server record without them remains an incomplete diagnostic record.
 
-For real database work, a test that reads the spans its own helpers record takes `testdbcost.Divert(t)`, never a `t.Setenv` of `DATABASE_COST_DIR` alone.
-Divert gives the test a directory of its own, and when the test ends it appends what was written there to the binary's file, so a shared template that the test happened to make first stays in the record.
-Like `t.Setenv`, Divert is not for a parallel test.
-
-A test of a deliberately unread stand-in server or a stubbed counter reader instead keeps its synthetic records in a private directory with `t.Setenv("DATABASE_COST_DIR", dir)`, never Divert.
+A test of a deliberately unread stand-in server or a stubbed counter reader keeps its synthetic records in a private directory with `t.Setenv("DATABASE_COST_DIR", dir)`.
 Those records are not real server readings and must not be copied into the measurement record.
-Spans for real database work still use Divert so that work remains in the record.
+Every line the binary writes while that directory is set goes there and not to the record, so a test that sets it does no real database work while it is set.
 
 A helper's span must change no value, error, statement or order of the helper's database work.
 A span reads nothing from the server for itself, not even the size of the database it made (`pg_database_size`).

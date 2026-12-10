@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Preserve completed background drop spans in database cost records by waiting for drops before
-  Divert copies and removes the recorder directory.
-time: 2026-12-06T18:34:58Z
-custom:
-  Issue: pr7215

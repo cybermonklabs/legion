@@ -91,7 +91,6 @@ go_test(
         "commit_join_test.go",
         "commit_test.go",
         "controller_test.go",
-        "copy_policy_test.go",
         "design_news_credit_test.go",
         "design_news_run_test.go",
         "design_news_told_test.go",
