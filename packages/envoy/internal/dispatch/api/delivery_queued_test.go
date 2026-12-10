@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // INFRA-626: a session the Envoy listener knows and that is not running is a recipient, not a
@@ -95,7 +96,7 @@ func newQueueingListener(t *testing.T, sessions map[string]fakeSession) *queuein
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	listener.url = server.URL
 	return listener
 }
