@@ -83,6 +83,7 @@ go_test(
         "durable_names_race_test.go",
         "durable_names_reader_close_test.go",
         "durable_names_rig_test.go",
+        "durable_names_starts_after_test.go",
         "durable_names_store_test.go",
         "durable_names_test.go",
         "earlier_release_test.go",
