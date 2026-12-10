@@ -80,6 +80,22 @@ func threadsTourSteps() []tourStep {
 			Missing: commentMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/comments/{id}/body", Status: http.StatusOK,
+			Setup: on("id", comment, nil, nil, alice), Missing: commentMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/comments/{id}/body", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				id := comment(t, tour)
+				_, etag := commentBodyRead(t, tour.handler, id)
+				return tourRequest{
+					Path: map[string]string{"id": id}, Body: map[string]any{"body": "A toured comment, saved over the body it read."},
+					As: alice, Header: http.Header{"If-Match": {etag}},
+				}
+			},
+			Missing: commentMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/comments/{id}/deliveries", Status: http.StatusCreated,
 			Setup: on("id", mentioned, nil, map[string]any{"delivery": "btw"}, alice), Missing: commentMissing,
 		},
