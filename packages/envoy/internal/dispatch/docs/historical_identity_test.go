@@ -1,4 +1,4 @@
-package pmdoc_test
+package docs_test
 
 import (
 	"fmt"

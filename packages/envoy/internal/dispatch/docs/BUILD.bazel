@@ -274,6 +274,7 @@ go_test(
         "graph_previous_release_unseen_test.go",
         "graph_previous_release_version_test.go",
         "growth_test.go",
+        "historical_identity_test.go",
         "history_fold_test.go",
         "insert_into_test.go",
         "insert_line_number_test.go",
