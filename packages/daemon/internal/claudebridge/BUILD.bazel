@@ -4,7 +4,10 @@ go_library(
     name = "claudebridge",
     srcs = [
         "bridge.go",
+        "claudeout.go",
         "config.go",
+        "fionread_darwin.go",
+        "fionread_linux.go",
         "inbox.go",
         "native_writes.go",
         "output.go",
@@ -21,6 +24,7 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
         "//packages/envoy/tlstimeout",
+        "@org_golang_x_sys//unix",
     ],
 )
 
@@ -29,6 +33,7 @@ go_test(
     srcs = [
         "bridge_stop_test.go",
         "bridge_test.go",
+        "claudeout_test.go",
         "clockwaits_test.go",
         "model_calls_test.go",
         "native_attempts_test.go",

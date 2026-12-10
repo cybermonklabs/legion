@@ -432,6 +432,18 @@ func fakeClaude() int {
 			result("success", false)
 			fmt.Fprintln(record, "out natural result")
 			continue
+		case body == "stop-split-result":
+			// The result reaches the pipe in two writes, as a line Claude Code writes into a pipe
+			// the bridge has stopped reading does: its first half, and the rest with its newline
+			// once the test releases result-end.
+			burst()
+			released("stop-result")
+			line, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false})
+			_, _ = os.Stdout.Write(line[:len(line)/2])
+			fmt.Fprintln(record, "out half a result")
+			released("result-end")
+			_, _ = os.Stdout.Write(append(line[len(line)/2:], '\n'))
+			continue
 		case body == "stop-provider":
 			interrupt, err := read()
 			if err != nil || !interrupt.isInterrupt() {

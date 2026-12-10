@@ -1200,7 +1200,7 @@ jobs:
       - browser-image
       - pgvector-textsearch-image
       - merge-window-image
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 189 # 10 min verdict + 175 min hold + 4 min other steps; reconcile replaces hold.
     env:

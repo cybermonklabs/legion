@@ -35,6 +35,7 @@ type turnStop struct {
 	requests        []stopRequest
 	before          uint64
 	deferred, retry bool
+	probeFailed     bool
 	bound           <-chan time.Time
 	started         time.Time
 
