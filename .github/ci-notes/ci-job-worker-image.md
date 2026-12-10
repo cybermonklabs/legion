@@ -156,9 +156,9 @@ The build job's `concurrency` is `group: worker-image-${{ github.sha }}` with
 `cancel-in-progress: false`: one group per built commit. A run of one commit shares no group with
 another commit's, so a pending run of one commit never drops another's, and no run cancels a build
 that has started. A build of the same commit that is still pending is cancelled, though, when the
-next one is queued, and `.github/scripts/dispatch-worker-image.sh` then waits instead on a
-dispatched run of the commit that is queued, in progress or a success, such as the one that took
-its place. While each pull request called the file, its builds shared one group per pull request
+next one is queued, and `.github/scripts/dispatch-worker-image.sh` then takes instead a
+successful dispatched run of the commit, else the oldest one still queued or running.
+While each pull request called the file, its builds shared one group per pull request
 number, with cancel-in-progress on pull_request, so a newer head's build cancelled an older
 head's; no pull request calls the file now.
 
