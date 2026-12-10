@@ -762,25 +762,10 @@ func (h *Harness) Settle(n int, head string, failed ...string) {
 	h.t.Helper()
 	h.CI.Failed(head, failed...)
 	state, _, _ := h.CI.Head(h.t.Context(), "o", "r", strconv.Itoa(n), head)
-	zero := cistore.StatusGroup{Checks: []string{}}
-	summary := cistore.Summary{Kind: "checks", Repo: Repo, Number: strconv.Itoa(n), SHA: head, Generation: state.Generation, Snapshot: state.Hash(),
-		CheckRuns: []cistore.CheckRunRef{}, Failed: zero, Running: zero, Passed: zero, Queued: zero, Cancelled: zero, Skipped: zero, FailingChecks: []cistore.FailingCheck{}}
-	names := make([]string, 0, len(state.Checks))
-	for name := range state.Checks {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		check := state.Checks[name]
-		summary.CheckRuns = append(summary.CheckRuns, cistore.CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion})
-		if check.Conclusion == "failure" {
-			summary.Failed.Checks = append(summary.Failed.Checks, name)
-			summary.Failed.Count++
-		} else {
-			summary.Passed.Checks = append(summary.Passed.Checks, name)
-			summary.Passed.Count++
-		}
-	}
+	summary := cistore.SummaryOf(state)
+	// The fake CI record is per head and carries no pull request number; its owner, repository
+	// and SHA (CIRecords.Failed) give the settlement Repo and head.
+	summary.Number = strconv.Itoa(n)
 	raw, err := json.Marshal(summary)
 	if err != nil {
 		h.t.Fatal(err)

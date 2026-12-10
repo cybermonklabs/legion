@@ -36,6 +36,13 @@ func wordedRun(name string, id int64, word string) record.AttemptRun {
 	return record.AttemptRun{Name: name, ID: id, GitHubConclusion: word}
 }
 
+// neutralRun is a check run GitHub concluded neutral as intake's decoder reads it from a settlement
+// of a listener that groups it by the one table of conclusion classes: its skipped group names it,
+// so it has the conclusion skipped, and its check_runs entry carries the word neutral.
+func neutralRun(name string, id int64) record.AttemptRun {
+	return record.AttemptRun{Name: name, ID: id, Conclusion: record.RunSkipped, GitHubConclusion: "neutral"}
+}
+
 // The suites a pull request holds back for the merge queue skip on its head, and the CI message
 // names each of them skipped, by the word GitHub gave it, beside the checks that ran, each by its
 // own word, and says once, after the checks, that a skipped check ran nothing on this head
@@ -43,8 +50,10 @@ func wordedRun(name string, id int64, word string) record.AttemptRun {
 // cybermonklabs/legion#3981's head fb63391ff0d3 (`gh api --paginate
 // "repos/cybermonklabs/legion/commits/fb63391ff0d3/check-runs?filter=latest&per_page=100"`),
 // beside build and lint, which GitHub concluded success, and advice, which it concluded neutral.
-// The settlement is the one the decoder reads from the listener's: the seven in its skipped group,
-// and each run with its word.
+// The settlement is the one the decoder reads from a listener of an earlier release, which grouped
+// a neutral run passed: the seven in its skipped group, advice in none, and each run with its word.
+// The listener now groups advice skipped too, which the CI message names neutral all the same
+// (TestANeutralSkippedRunIsNamedNeutralInTheRolesText).
 func TestASettlementNamesAHeldBackSuiteSkipped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -623,4 +632,49 @@ func TestTheWakeTaskNamesSkippedChecksSkipped(t *testing.T) {
 			t.Fatalf("the woken role's task = %q, want today's %q", task, want)
 		}
 	})
+}
+
+// TestANeutralSkippedRunIsNamedNeutralInTheRolesText holds the texts the roles read of a head's CI
+// to naming a neutral run neutral: the listener groups a run GitHub concluded neutral skipped, by
+// the one table of conclusion classes, so the decoder gives it the conclusion skipped beside its
+// word neutral. The run ran, so neither the wake task nor the CI message says of it that it ran
+// nothing, and the wake task names it neutral, after the skipped checks, and never says the head
+// passed every check. The decision is unchanged: a skipped run decides as a succeeded one
+// (TestASkippedRunDecidesAsASucceededOne).
+func TestANeutralSkippedRunIsNamedNeutralInTheRolesText(t *testing.T) {
+	t.Parallel()
+	checks := func(runs ...record.AttemptRun) intake.PullRequestChecks {
+		fact := settlement("head1")
+		fact.CheckRuns = runs
+		return fact
+	}
+	for _, tc := range []struct {
+		name   string
+		fact   intake.PullRequestChecks
+		detail string
+	}{
+		{"a neutral run beside a passed one", checks(wordedRun("build", 1, "success"), neutralRun("advice", 2)),
+			`head1 had no failed or cancelled check; neutral "advice"`},
+		{"neutral runs in name order", checks(neutralRun("zz-advice", 3), neutralRun("advice", 2), wordedRun("build", 1, "success")),
+			`head1 had no failed or cancelled check; neutral "advice", "zz-advice"`},
+		{"a neutral run beside a skipped one", checks(skippedRun("envoy-go", 1), neutralRun("advice", 2)),
+			`head1 had no failed or cancelled check; skipped "envoy-go": ` + skippedSaid + `; neutral "advice"`},
+	} {
+		got := settlementDetail(tc.fact)
+		if got != tc.detail {
+			t.Errorf("%s: settlementDetail = %q, want %q", tc.name, got, tc.detail)
+		}
+		if strings.Contains(got, "passed every check") {
+			t.Errorf("%s: settlementDetail = %q, want no %q: a neutral run proved nothing", tc.name, got, "passed every check")
+		}
+	}
+	if got := settlementDetail(checks(wordedRun("build", 1, "success"), neutralRun("advice", 2))); strings.Contains(got, skippedSaid) {
+		t.Errorf("settlementDetail = %q, want no %q: a neutral run ran", got, skippedSaid)
+	}
+	build := wordedRun("build", 1, "success")
+	build.Conclusion = record.RunSucceeded // the fence stamps the stored run before the text reads it
+	line := settledChecks(record.PullRequest{CheckedHead: "head1", CheckRuns: []record.AttemptRun{build, neutralRun("advice", 2)}})
+	if want := `CI settled at head1: "advice" neutral, "build" success`; line != want {
+		t.Errorf("settledChecks = %q, want %q: the run is named by its word and the line says nothing of skipped checks", line, want)
+	}
 }

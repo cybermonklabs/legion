@@ -651,9 +651,15 @@ func namedConclusions(shown map[string]string) string {
 // it as a pass (dispatch://INFRA-4135 R1).
 const skippedRanNothing = "a skipped check ran nothing on this head"
 
+// neutralWord is GitHub's word for a check run that ran and proved nothing. The listener groups such
+// a run skipped, by the one table of conclusion classes, so the decoder gives it the conclusion
+// skipped beside its word; the texts name it by its word, neutral, and never say it ran nothing.
+const neutralWord = "neutral"
+
 // skippedClause is what settledChecks and headChecks add after the commit statuses where they name
 // any check skipped, by GitHub's word or by the daemon's conclusion, the two being spelled alike
-// (record.RunSkipped); "" where they name none, so a line with no skipped check reads as before.
+// (record.RunSkipped); "" where they name none, so a line with no skipped check reads as before. A
+// run the skipped group names with the word neutral is named neutral (shownAs) and adds no clause.
 func skippedClause(shown map[string]string) string {
 	for _, word := range shown {
 		if word == string(record.RunSkipped) {

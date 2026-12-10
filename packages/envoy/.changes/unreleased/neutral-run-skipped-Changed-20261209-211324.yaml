@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The listener groups the check runs of a settled checks message by the one table of conclusion
+  classes (`cievidence.Conclusion.Class`), the table Dispatch's results read and measures use: a
+  run concluded `neutral` is listed in `skipped`, not `passed`, and a completed run with no
+  conclusion, or the conclusion `pending` or `waiting`, is running, so it holds its head until a
+  read of GitHub gives its conclusion, where the listener counted the first passed and the others
+  failed. A listener of an earlier release keeps its own groups for the settlements it publishes.
+  Dispatch's merge window passes its approval check, and the delivery timeline a production job,
+  by the same table; an approval check whose conclusion has not completed reads still running.
+time: 2026-12-09T21:13:24Z
+custom:
+    Issue: neutral-run-skipped

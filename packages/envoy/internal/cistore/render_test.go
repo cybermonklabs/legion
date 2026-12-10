@@ -75,9 +75,9 @@ func TestRenderSummaryJSON(t *testing.T) {
 	}
 	assertGroup(t, "failed", sum.Failed, []string{"infra-tests"})
 	assertGroup(t, "running", sum.Running, []string{"build-image", "snapshots"})
-	assertGroup(t, "passed", sum.Passed, []string{"classify", "review"})
+	assertGroup(t, "passed", sum.Passed, []string{"classify"})
 	assertGroup(t, "queued", sum.Queued, []string{"task-tests"})
-	assertGroup(t, "skipped", sum.Skipped, []string{"docs", "lint"})
+	assertGroup(t, "skipped", sum.Skipped, []string{"docs", "lint", "review"})
 }
 
 func TestRenderSummaryCarriesTheAttemptSetSortedByName(t *testing.T) {
@@ -233,6 +233,10 @@ func TestRenderSummaryIncludesReviewerVerdicts(t *testing.T) {
 	assertGroup(t, "failed", sum.Failed, []string{"architect"})
 }
 
+// TestClassify holds each conclusion of a completed check to its class's group in the one table
+// (cievidence.Conclusion.Class): neutral, like skipped, is no result and so skipped, and a completed
+// check whose conclusion has not completed (none, pending, waiting) is running, so it holds its
+// head.
 func TestClassify(t *testing.T) {
 	cases := []struct {
 		status, conclusion string
@@ -245,9 +249,12 @@ func TestClassify(t *testing.T) {
 		{"completed", "startup_failure", catFailed},
 		{"completed", "stale", catFailed},
 		{"completed", "success", catPassed},
-		{"completed", "neutral", catPassed},
+		{"completed", "neutral", catSkipped},
 		{"completed", "skipped", catSkipped},
 		{"completed", "some_future_conclusion", catFailed},
+		{"completed", "", catRunning},
+		{"completed", "pending", catRunning},
+		{"completed", "waiting", catRunning},
 		{"in_progress", "", catRunning},
 		{"queued", "", catQueued},
 		{"waiting", "", catQueued},

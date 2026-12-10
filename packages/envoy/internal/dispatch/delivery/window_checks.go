@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -106,8 +107,9 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 // windowCheckResults is what the reduced view s says of each check name, as the merge window's
 // readiness reads them (mergewindow.PullRequest). failed holds each failed or cancelled check and
 // each failed status (cistore.Summary.FailedChecks). passed holds each name whose every check run
-// and commit status passed: a run concluded success, neutral or skipped, a status in state
-// success. running holds each name with a run that has no conclusion yet or a status still
+// and commit status passed: a run whose conclusion is a pass or no result by the one table of
+// conclusion classes (cievidence.Conclusion.Class), success, neutral or skipped, and a status in
+// state success. running holds each name with a run that has no conclusion yet or a status still
 // pending. A name in failed is in neither of the others, whatever another run or status of it
 // says. A concluded run that neither passed nor failed does not put its name in passed or running,
 // and neither of those holds a name s holds no run or status of. Each list is sorted.
@@ -126,7 +128,8 @@ func windowCheckResults(s cistore.Summary) (failed, passed, running []string) {
 		}
 	}
 	for _, run := range s.CheckRuns {
-		note(run.Name, run.Conclusion == "success" || run.Conclusion == "neutral" || run.Conclusion == "skipped", run.Conclusion == "")
+		class := cievidence.Conclusion(run.Conclusion).Class()
+		note(run.Name, class == cievidence.ClassPass || class == cievidence.ClassNoResult, run.Conclusion == "")
 	}
 	for _, status := range s.Statuses {
 		note(status.Context, status.State == "success", status.State == "pending")

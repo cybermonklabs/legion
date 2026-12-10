@@ -59,6 +59,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -244,6 +245,7 @@ go_test(
     ],
     embed = [":delivery"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
