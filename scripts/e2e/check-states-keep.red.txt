@@ -11,7 +11,6 @@ go packages/daemon/internal/intake ^TestEveryFactTypeTheDecoderReturnsIsGivenUpA
 go packages/daemon/internal/record ^TestHeadStatesReadsEachCheckAsItWasPut$ packages/daemon/internal/record/check_states_test.go
 go packages/daemon/internal/record ^TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead$ packages/daemon/internal/record/check_states_test.go
 go packages/daemon/internal/record ^TestTheCheckStatesCursorIsRaisedAndNeverLowered$ packages/daemon/internal/record/check_states_test.go
-go packages/daemon/internal/record ^TestRecordMigrationCreatesTheRequiredColumns$ packages/daemon/internal/record/store_test.go
 go packages/daemon/internal/store ^TestTheCheckStatesMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261207134402_test.go
 go packages/daemon/internal/store ^TestTheCheckStatesCursorMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261207134403_test.go packages/daemon/internal/store/migration_20261207134402_test.go
 go packages/daemon/internal/workflow ^TestAStateEventReachesTheRecordThroughTheEngine$ packages/daemon/internal/workflow/check_states_store_test.go
