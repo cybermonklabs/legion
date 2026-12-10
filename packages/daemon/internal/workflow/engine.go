@@ -5273,17 +5273,7 @@ func (e *Engine) pullRequestRowsOnBranchInEveryState(ctx context.Context, tx pgx
 			return cmp.Or(b.MergedAt.Compare(a.MergedAt), cmp.Compare(a.Number, b.Number))
 		})
 	}
-	own := rows[:0]
-	for at := range rows {
-		pr, err := e.ownPullRequest(ctx, tx, &rows[at], repo)
-		if err != nil {
-			return nil, err
-		}
-		if pr != nil {
-			own = append(own, *pr)
-		}
-	}
-	return own, nil
+	return e.ownPullRequests(ctx, tx, rows, repo)
 }
 
 // pullRequestSet is the set of issue's pull requests, as rows alone in the set's order
@@ -5322,9 +5312,15 @@ func (e *Engine) pullRequestsUnder(ctx context.Context, tx pgx.Tx, repo string, 
 	if err != nil || found == nil {
 		return nil, err
 	}
-	own := (*found)[:0]
-	for at := range *found {
-		pr, err := e.ownPullRequest(ctx, tx, &(*found)[at], repo)
+	return e.ownPullRequests(ctx, tx, *found, repo)
+}
+
+// ownPullRequests keeps, in place and in their order, the pull requests of prs that
+// ownPullRequest keeps for repo.
+func (e *Engine) ownPullRequests(ctx context.Context, tx pgx.Tx, prs []record.PullRequest, repo string) ([]record.PullRequest, error) {
+	own := prs[:0]
+	for at := range prs {
+		pr, err := e.ownPullRequest(ctx, tx, &prs[at], repo)
 		if err != nil {
 			return nil, err
 		}
