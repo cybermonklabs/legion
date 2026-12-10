@@ -61,11 +61,12 @@ interface MeasuredAnchor {
  * lays out what a fold hides. A placement pass runs after every commit, and while the region is
  * drawn it reads the region's current origin. An anchor drawn inside a document editor, the
  * element that places its card, is read again only when that element, its editor or its reported
- * `pos`/`top` changes; a fold that closes or opens over the card's element changes the element
- * that places it, so its box is read again then. Otherwise the pass keeps its offset inside the
- * editor and adds the editor's current top, so moving the editor or the region still moves the
- * card. The offset is kept so that a remote character reads at most one block box for each
- * card (R3).
+ * `pos`/`top` changes; a fold that closes or opens over a strict ancestor of the card's element
+ * changes the element that places it, and one that closes or opens over the element itself moves
+ * its reported `top`, so its box is read again in either case. Otherwise the pass keeps its
+ * offset inside the editor and adds the editor's current top, so moving the editor or the region
+ * still moves the card. The offset is kept so that a remote character reads at most one block
+ * box for each card (R3).
  *
  * Existing cards keep their last drawn heights during a placement pass: Markdown layout effects
  * can replace portal text before a nested commit restores it, so that pass can see intermediate
