@@ -1594,9 +1594,11 @@ func (h roomHub) pushConsumerOnARoomSubject(t *testing.T) {
 	requireNoRoomDelivery(t, sub, inbox, dropped)
 }
 
-// S6: as the listener's user, which may update the notification stream, add the room subjects to
-// it and read back a room message Dispatch published: the stored body is sealed, holds no 8-byte
-// run of the plaintext, and opens under the room key to that plaintext.
+// S6: the listener's user may not update the notification stream, as no serving grant may: its
+// update that adds the room subjects is refused, naming the update, and the stream keeps its
+// subjects. Once the admin, whose grant holds the update as the topology's provisioning does, adds
+// them, the listener's user reads back a room message Dispatch published: the stored body is
+// sealed, holds no 8-byte run of the plaintext, and opens under the room key to that plaintext.
 func (h roomHub) streamReadHoldsNoPlaintext(t *testing.T) {
 	publisher := h.dispatch(t, "publisher")
 	listener := h.listenerConn(t)
@@ -1613,9 +1615,15 @@ func (h roomHub) streamReadHoldsNoPlaintext(t *testing.T) {
 	widened.Subjects = append(slices.Clone(original.Subjects), bus.RoomSubjectPrefix+">")
 	body, err := json.Marshal(widened)
 	require.NoError(t, err)
-	answer, err := listener.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.UPDATE."+bus.Stream, body)
+	require.NoError(t, listener.Publish("$JS.API.STREAM.UPDATE."+bus.Stream, body))
+	require.NoError(t, listener.FlushWithContext(testnats.Context(t)))
+	require.ErrorContains(t, listener.LastError(), `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.`+bus.Stream+`"`,
+		"the listener's user updated the notification stream")
+	kept, err := js.StreamInfo(bus.Stream)
 	require.NoError(t, err)
-	require.NotContains(t, string(answer.Data), `"error"`, "stream update: %s", answer.Data)
+	require.Equal(t, original.Subjects, kept.Config.Subjects, "the refused update changed the stream's subjects")
+	_, err = js.UpdateStream(&widened)
+	require.NoError(t, err, "the admin's update that adds the room subjects")
 
 	secret := []byte("DISPATCH ROOM SECRET: a plaintext that the stream must not hold")
 	require.NoError(t, publisher.Publish(relaySubject, secret))

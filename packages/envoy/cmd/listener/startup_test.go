@@ -763,11 +763,12 @@ func listenerJSONRecord(t *testing.T, p *listenerProcess, name string) map[strin
 }
 
 // bucketGrant is the publish grant a NATS user needs to open a KV bucket, watch it and write it.
+// It holds no create or update of the bucket's stream, as no listener's grant does: the topology
+// makes the bucket (provisionTopology).
 func bucketGrant(bucket string) []string {
 	stream := "KV_" + bucket
 	return []string{
 		"$JS.API.STREAM.INFO." + stream,
-		"$JS.API.STREAM.CREATE." + stream,
 		"$JS.API.DIRECT.GET." + stream + ".>",
 		"$JS.API.STREAM.MSG.GET." + stream,
 		"$KV." + bucket + ".>",
@@ -775,6 +776,27 @@ func bucketGrant(bucket string) []string {
 		"$JS.API.CONSUMER.DELETE." + stream + ".>",
 		"$JS.FC." + stream + ".>",
 	}
+}
+
+// provisionedMaxBytes caps each store's byte limit when provisionTopology applies the table: a test
+// server's file store takes 75% of its disk's free space, which on a small disk is less than the
+// table's limits add up to, and nats-server refuses a stream whose limit it cannot reserve.
+const provisionedMaxBytes = 8 << 20
+
+// provisionTopology applies the topology to the test's own server at uri
+// (testnats.ProvisionedConn), as the user whose seed is seed while that user's grant is still
+// everything, through a connection of its own that it closes before it returns: no listener's
+// grant makes or changes a stream or a bucket's stream, so the notification stream and every
+// bucket are there before the grant narrows to a listener's, as the deployment's provisioning makes
+// them before its first listener starts. Each store's byte limit is capped at provisionedMaxBytes.
+func provisionTopology(t *testing.T, uri, seed string) {
+	t.Helper()
+	conn, err := testnats.ConnectSeed(t, uri, seed)
+	if err != nil {
+		t.Fatalf("connect to %s to apply the topology: %v", uri, err)
+	}
+	defer conn.Close()
+	testnats.ProvisionedConn(t, conn, testnats.WithMaxBytesCap(provisionedMaxBytes))
 }
 
 // grantBeforeKnownSessions is the grant of a listener whose hub's grant does not carry the
@@ -798,8 +820,9 @@ const v1OpenWithoutTheBucket = 9000
 // A listener whose NATS user may not open the known-session bucket opens /v1 without waiting the
 // bucket out, keeps running, and opens the bucket itself once the grant arrives - the order
 // production applies them in - with no restart. The bucket is there before the listener starts, as
-// `envoy-infra buckets` leaves it: the harness provisions the server while the user's grant
-// carries everything, and the grant is then narrowed to the listener's before it starts.
+// the topology's provisioning leaves it: the harness applies the topology and provisions the server
+// while the user's grant carries everything, and the grant is then narrowed to the listener's
+// before it starts.
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -807,6 +830,7 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	// The provisioning and the child take the seed from env; nothing reads this process's
 	// environment for it.
 	env := []string{"NATS_NKEY_SEED=" + seed}
+	provisionTopology(t, grant.URL, seed)
 	provisionListenerServer(t, grant.URL, env)
 	grant.Grant(t, grantBeforeKnownSessions()...)
 	// This build retries a grant refusal after 100 ms rather than ten minutes. The test waits

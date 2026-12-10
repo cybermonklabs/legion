@@ -44,7 +44,7 @@ var taskBucketCalls = []string{
 // nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
 // with a call on the bucket. The daemon code that writes the bucket brings the daemon's grant. The
 // control is a grant of the calls a writer of the bucket makes (KVWrite), which collides with every
-// call but the purge, which KVWrite does not hold.
+// call but the stream's create, update and purge, none of which KVWrite holds.
 func TestDaemonHoldsNoSubjectOfTheTaskBucket(t *testing.T) {
 	daemon := natsgrant.Daemon()
 	require.NotEmpty(t, daemon.Publish, "Daemon() publishes nothing, so no entry can collide")
@@ -55,7 +55,9 @@ func TestDaemonHoldsNoSubjectOfTheTaskBucket(t *testing.T) {
 	t.Run("control: a grant of the bucket's writes", func(t *testing.T) {
 		var want []string
 		for _, subject := range taskBucketCalls {
-			if subject != "$JS.API.STREAM.PURGE.KV_legion_tasks" {
+			switch subject {
+			case "$JS.API.STREAM.CREATE.KV_legion_tasks", "$JS.API.STREAM.UPDATE.KV_legion_tasks", "$JS.API.STREAM.PURGE.KV_legion_tasks":
+			default:
 				want = append(want, subject+" collides with "+subject)
 			}
 		}

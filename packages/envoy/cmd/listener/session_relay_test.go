@@ -2230,26 +2230,20 @@ func awaitLogLine(t *testing.T, rig *relayRig, line string) {
 	})
 }
 
-// grantConfigBeforeSessionConsumers is the configuration of a server whose one user, the nkey user
-// public, may publish only on the listener grant a hub carries before session consumers.
-func grantConfigBeforeSessionConsumers(public string) string {
-	quoted := make([]string, 0, len(listenerGrantBeforeSessionConsumers()))
-	for _, subject := range listenerGrantBeforeSessionConsumers() {
-		quoted = append(quoted, strconv.Quote(subject))
-	}
-	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ { nkey: %q, permissions: { publish: { allow: [%s] } } } ]\n}\n",
-		public, strings.Join(quoted, ", "))
-}
-
 // On a hub whose grant predates session consumers, the first refused consumer call refuses every
 // registration for ten minutes without another call: the server sees one consumer call refused
 // however many sessions register in that time, and one more after it, at the next registration,
 // which probes the grant again. The refusal is logged once. Without the backoff every heartbeat
-// of every session would call the server and log a permissions violation there and here.
+// of every session would call the server and log a permissions violation there and here. The
+// topology is applied while the user's grant is still everything, and the grant then narrowed to
+// the listener's: no listener's grant makes the stream or a bucket.
 func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	server, uri := testnats.StartConfig(t, grantConfigBeforeSessionConsumers(public), []string{"-DV", "-js"}, false)
+	server := testnats.StartNkeyGranted(t, public, ">")
+	uri := server.URL
+	provisionTopology(t, uri, seed)
+	server.Grant(t, listenerGrantBeforeSessionConsumers()...)
 	credential := bus.WithEnvironment(testnats.SeedOnly(seed))
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), credential)
 	if err != nil {

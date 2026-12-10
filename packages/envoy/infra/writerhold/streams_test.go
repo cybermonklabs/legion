@@ -464,8 +464,9 @@ func TestHoldMessageSchedules(t *testing.T) {
 	hub := startGrantHub(t)
 	_, js, legacy := hub.admin(t)
 	seedProtected(t, legacy)
-	// A listener holding STREAM.UPDATE on the copied bucket allows message schedules on it, which
-	// nats-server takes only with discard old, and persists a schedule whose target is K.
+	// A client holding STREAM.UPDATE on the copied bucket (the topology service's, while streams are
+	// not operator-made; the hub's admin here) allows message schedules on it, which nats-server
+	// takes only with discard old, and persists a schedule whose target is K.
 	updateStream(t, js, sessions, func(config *jetstream.StreamConfig) {
 		config.AllowMsgSchedules = true
 		config.Discard = jetstream.DiscardOld

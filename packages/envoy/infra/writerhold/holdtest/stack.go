@@ -25,8 +25,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The probe and listener accounts the stack's auth service lists, as BROKER_NATS_SERVICES
-// writes each one. The caller supplies the operator account through StackDeps.
+// The probe, measurement, topology and listener accounts the stack's auth service lists, as
+// BROKER_NATS_SERVICES writes each one. The caller supplies the operator account through StackDeps.
 const (
 	ProbeAccount = "system:serviceaccount:envoy-operator:envoy-hold-probe"
 	// ProbeAudience is the audience the stack's probe tokens are minted for, as a projected token's
@@ -34,6 +34,8 @@ const (
 	ProbeAudience = "envoy-nats"
 	// MeasureAccount is the measurement job's, which runs `envoy-infra streams check`.
 	MeasureAccount = "system:serviceaccount:envoy:envoy-measure"
+	// TopologyAccount is the topology service's, which runs `envoy-infra topology apply`.
+	TopologyAccount = "system:serviceaccount:envoy-operator:envoy-topology"
 	// listenerAccountPrefix, followed by a machine id of ListenerMachines, is that listener entry's
 	// account.
 	listenerAccountPrefix = "system:serviceaccount:holdtest:listener-"
@@ -124,6 +126,10 @@ func (tt *tokenTable) verify(_ context.Context, raw string) (identity.Caller, er
 // as user `service`.
 const MeasureToken = "holdtest-measure-token"
 
+// TopologyToken is the topology service's platform token, which `envoy-infra topology apply`
+// presents as user `service` (TopologyCredential).
+const TopologyToken = "holdtest-topology-token"
+
 // ProbeToken is the stack's probe's platform token, which the stack's auth service admits as the
 // probe account.
 func (s *Stack[B, I]) ProbeToken() string { return s.probeToken }
@@ -175,7 +181,8 @@ type Options struct {
 	// StreamsNotOperatorMade starts the auth service as a broker whose
 	// BROKER_NATS_STREAMS_OPERATOR_MADE is false: it answers each client's grant whole, its
 	// stream creates and updates included, as a hub does before every program reads its streams
-	// made, so a listener's own grant can change a protected bucket's stream before a hold.
+	// made, so the topology service's grant (natsgrant.Topology) can change a protected bucket's
+	// stream before a hold. No serving grant, a listener's among them, holds such a change.
 	StreamsNotOperatorMade bool
 }
 
@@ -200,8 +207,9 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 		deps.OperatorToken: deps.OperatorAccount,
 		probe:              ProbeAccount,
 		MeasureToken:       MeasureAccount,
+		TopologyToken:      TopologyAccount,
 	}, life: 50 * time.Minute}
-	entries := []string{"operator/-/*=" + deps.OperatorAccount, "probe/-/*=" + ProbeAccount, "measure/-/*=" + MeasureAccount}
+	entries := []string{"operator/-/*=" + deps.OperatorAccount, "probe/-/*=" + ProbeAccount, "measure/-/*=" + MeasureAccount, "topology/-/*=" + TopologyAccount}
 	for _, machine := range ListenerMachines {
 		account := listenerAccountPrefix + machine
 		tokens.accounts[listenerToken(machine)] = account
@@ -289,6 +297,12 @@ func (s *Stack[B, I]) OperatorCredential() []nats.Option {
 
 // ProbeCredential is the hold probe's CONNECT.
 func (s *Stack[B, I]) ProbeCredential() nats.Option { return nats.UserInfo("service", s.probeToken) }
+
+// TopologyCredential is the topology service's CONNECT, user "service" with its platform token, as
+// natscred.Service sends it, and its inbox prefix, the one its grant subscribes.
+func (s *Stack[B, I]) TopologyCredential() []nats.Option {
+	return []nats.Option{nats.UserInfo("service", TopologyToken), nats.CustomInboxPrefix(natsgrant.TopologyInbox)}
+}
 
 // ListenerCredential is the CONNECT of the listener entry of machine, one of ListenerMachines.
 func (s *Stack[B, I]) ListenerCredential(machine string) nats.Option {

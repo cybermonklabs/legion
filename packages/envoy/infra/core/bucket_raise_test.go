@@ -1,7 +1,6 @@
 package core_test
 
 import (
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,34 +13,34 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A start that finds a bucket with fewer copies than ENVOY_NATS_REPLICAS raises it with an update
-// of the bucket's stream (bus.EnsureKeyValue). On a three-server cluster enforcing the users this
-// module renders, a client holding ListenerPermissions raises the interest bucket from one copy to
-// three. The negative control is a client holding the same grant without the update of any
-// bucket's stream: the server refuses its raise, the start ends at once with the server's refusal
-// and names ENVOY_NATS_REPLICAS, and the bucket keeps its one copy. That client is a bus.Client,
-// as every production caller's connection is, so the refusal the server reports on the connection
-// is recorded and answers the raise (bus.ErrPublishDenied); a connection no client owns would read
-// the refusal as an update nothing answered and send it again until the start's hang guard.
-func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
+// A start that finds a bucket with fewer copies than ENVOY_NATS_REPLICAS sends a raise, an update
+// of the bucket's stream (bus.EnsureKeyValue), and no listener's grant holds that update: the
+// topology's provisioning makes every bucket at the deployment's copies, and no data-plane grant
+// changes a stream's configuration. On a three-server cluster enforcing the users this module
+// renders, a client holding ListenerPermissions finds the interest bucket at the one copy the
+// operator made it with and asks to raise it to three: the server refuses the raise, the start ends
+// at once with the server's refusal naming the update and ENVOY_NATS_REPLICAS, and the bucket keeps
+// its one copy. That client is a bus.Client, as every production caller's connection is, so the
+// refusal the server reports on the connection is recorded and answers the raise
+// (bus.ErrPublishDenied); a connection no client owns would read the refusal as an update nothing
+// answered and send it again until the start's hang guard. The control is the operator's own raise
+// of the same bucket, which the server takes.
+func TestListenerPermissionsCannotRaiseABucketOnACluster(t *testing.T) {
 	// Not parallel: the took < 3*time.Second assertion with a 2 s JetStream MaxWait can fail on a loaded runner.
 	grant := core.ListenerPermissions("example-host-a")
-	withoutUpdate := grant
-	withoutUpdate.Publish.Allow = slices.DeleteFunc(slices.Clone(grant.Publish.Allow), func(entry string) bool {
-		return strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.KV_")
-	})
-	require.Contains(t, grant.Publish.Allow, "$JS.API.STREAM.UPDATE.KV_"+bus.InterestBucket)
-	require.NotContains(t, withoutUpdate.Publish.Allow, "$JS.API.STREAM.UPDATE.KV_"+bus.InterestBucket)
+	for _, entry := range grant.Publish.Allow {
+		require.False(t, strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE."),
+			"ListenerPermissions holds %s, a create or an update of a stream", entry)
+	}
+	require.Contains(t, grant.Publish.Allow, "$JS.API.STREAM.INFO.KV_"+bus.InterestBucket, "ListenerPermissions does not read the bucket it is refused to raise")
 
 	listenerSeed, listenerKey := testnats.User(t)
-	refusedSeed, refusedKey := testnats.User(t)
 	_, adminKey := testnats.User(t)
 	everything := core.Rules{Allow: []string{">"}}
 	config, err := core.Authorization{Users: []core.User{
 		{Name: "example-listener", NKey: listenerKey, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
-		{Name: "example-no-bucket-update", NKey: refusedKey, Publish: &withoutUpdate.Publish, Subscribe: &withoutUpdate.Subscribe, HasSeed: true},
-		// The cluster's readiness check and this test's reads of the bucket connect with no
-		// credential, as this user.
+		// The cluster's readiness check, the operator's create and raise of the bucket and this
+		// test's reads of it connect with no credential, as this user.
 		{Name: "example-admin", NKey: adminKey, Publish: &everything, Subscribe: &everything},
 	}, NoAuthUser: "example-admin"}.Render(nil)
 	require.NoError(t, err)
@@ -54,14 +53,14 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	bucket := func(replicas int) *natsgo.KeyValueConfig {
 		return &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: replicas}
 	}
-	listener, listenerJS, listenerErrs := connectGranted(t, cluster.URL(), listenerSeed, 10*time.Second)
-	// The listener's own grant creates the bucket, the request bus.EnsureKeyValue's create path
-	// sends; through the cluster, so the member each client below is on answers for the bucket
-	// before that client looks it up.
-	cluster.CreateKeyValue(t, listener, bucket(1))
+	// The operator makes the bucket at one copy, through the cluster, so the member the listener's
+	// client is on answers for the bucket before that client looks it up.
+	operator := testnats.Connect(t, cluster.URL())
+	t.Cleanup(operator.Close)
+	cluster.CreateKeyValue(t, operator, bucket(1))
 	testnats.AwaitStreamCopies(t, adminJS, bucketStream, 1)
 
-	refused, err := bus.Connect(cluster.URLs(), bus.WithEnvironment(testnats.SeedOnly(refusedSeed)))
+	refused, err := bus.Connect(cluster.URLs(), bus.WithEnvironment(testnats.SeedOnly(listenerSeed)))
 	require.NoError(t, err)
 	t.Cleanup(refused.Close)
 	refusedJS, err := refused.Conn.JetStream(natsgo.MaxWait(2 * time.Second))
@@ -69,7 +68,7 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	started := time.Now()
 	_, err = bus.EnsureKeyValue(t.Context(), refused.Conn, refusedJS, bucket(3))
 	took := time.Since(started)
-	require.ErrorIs(t, err, bus.ErrPublishDenied, "a client without the bucket's stream update raised it, or its raise did not end at the refusal")
+	require.ErrorIs(t, err, bus.ErrPublishDenied, "a client holding ListenerPermissions raised the bucket, or its raise did not end at the refusal")
 	refusedRaise := "raise KV_" + bus.InterestBucket + ": " + bus.ReplicasEnvVar + "=3: "
 	require.True(t, strings.HasPrefix(err.Error(), refusedRaise), "the refused raise's error %q does not start %q", err, refusedRaise)
 	require.Contains(t, err.Error(), `Publish to "$JS.API.STREAM.UPDATE.KV_`+bus.InterestBucket+`"`)
@@ -77,15 +76,11 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	t.Logf("the refused raise, after %s: %v", took, err)
 	testnats.AwaitStreamCopies(t, adminJS, bucketStream, 1)
 
-	_, err = bus.EnsureKeyValue(t.Context(), listener, listenerJS, bucket(3))
-	require.NoError(t, err, "a client holding ListenerPermissions could not raise the bucket")
+	operatorJS, err := operator.JetStream(natsgo.MaxWait(10 * time.Second))
+	require.NoError(t, err)
+	_, err = bus.EnsureKeyValue(t.Context(), operator, operatorJS, bucket(3))
+	require.NoError(t, err, "control: the operator could not raise the bucket")
 	testnats.AwaitStreamCopies(t, adminJS, bucketStream, 3)
-	require.NoError(t, listener.Flush())
-	select {
-	case err := <-listenerErrs:
-		t.Fatalf("the server refused the listener's grant something: %v", err)
-	default:
-	}
 }
 
 // connectGranted connects to uri as the nkey user whose seed is seed, with JetStream requests that

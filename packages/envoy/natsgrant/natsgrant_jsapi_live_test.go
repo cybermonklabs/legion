@@ -4,7 +4,9 @@ package natsgrant_test
 
 // The rows of this file aim a server's own answer - a republish, a direct get's answer, a push
 // consumer's delivery or heartbeat, a pull's status and an ack's reply - at the JetStream API
-// ($JS.API.), each on nats-server 2.15.1 and on 2.15.3 (apiReachServers).
+// ($JS.API.), each on nats-server 2.15.1 and on 2.15.3 (apiReachServers). Its last two rows hold,
+// on the clustered hub's image (testnats.HubImage), that no serving user changes a stream's
+// configuration through the JetStream API itself: each such update is refused at its publish.
 
 import (
 	"context"
@@ -12,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -393,23 +396,19 @@ func TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI(t *testing.T) {
 
 func edgePushConsumerOnTheAPI(t *testing.T, image string, reaches bool) {
 	edgeSeed, edgeKey := testnats.User(t)
-	sharedSeed, sharedKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
 	otherSeed, otherKey := testnats.User(t)
-	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
+	edge := edge(t, "m", "PRIV")
 	everything := []string{">"}
 	_, uri := testnats.StartImageConfig(t, image, twoAccountsConfig(
 		[]testnats.StaticUser{
 			{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
-			{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 			{NKey: adminKey, Publish: everything, Subscribe: everything},
 		},
 		[]testnats.StaticUser{{NKey: otherKey, Publish: everything, Subscribe: everything}},
 	), []string{"-js"}, false)
 	ctx := testnats.Context(t)
-	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
-	require.NoError(t, err, "the shared listener's user creates the stream")
-	t.Cleanup(owner.Close)
+	provisionAsOperator(t, uri, adminSeed)
 	adminConn, _ := grantedConnection(t, uri, adminSeed)
 	admin, err := adminConn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
@@ -581,18 +580,14 @@ func TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt(t *
 
 func pushConsumersHeartbeatOnTheAPI(t *testing.T, image string, reaches bool) {
 	edgeSeed, edgeKey := testnats.User(t)
-	sharedSeed, sharedKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
-	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
+	edge := edge(t, "m", "PRIV")
 	_, uri := testnats.StartImageConfig(t, image, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
-		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
 	ctx := testnats.Context(t)
-	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
-	require.NoError(t, err, "the shared listener's user creates the stream")
-	t.Cleanup(owner.Close)
+	provisionAsOperator(t, uri, adminSeed)
 	adminConn, _ := grantedConnection(t, uri, adminSeed)
 	admin, err := adminConn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
@@ -665,18 +660,14 @@ func TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete(t *testing.T) {
 
 func pullStatusAndAckAnswerOnTheAPI(t *testing.T, image string, reaches bool) {
 	edgeSeed, edgeKey := testnats.User(t)
-	sharedSeed, sharedKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
-	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
+	edge := edge(t, "m", "PRIV")
 	_, uri := testnats.StartImageConfig(t, image, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
-		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
 	ctx := testnats.Context(t)
-	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
-	require.NoError(t, err, "the shared listener's user creates the stream")
-	t.Cleanup(owner.Close)
+	provisionAsOperator(t, uri, adminSeed)
 	adminConn, _ := grantedConnection(t, uri, adminSeed)
 	admin, err := adminConn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
@@ -761,4 +752,156 @@ func pullStatusAndAckAnswerOnTheAPI(t *testing.T, image string, reaches bool) {
 		refusedNaming(t, edgeErrs, replyRefused("$JS.API.STREAM.DELETE.SCRATCH_ACK"))
 		require.True(t, present(t, ctx, admin, "SCRATCH_ACK"), "SCRATCH_ACK after the server refused the ack aimed at its delete")
 	}
+}
+
+// streamChange is one change a row tries to make to a stream's configuration, named for what it
+// adds.
+type streamChange struct {
+	adds  string
+	apply func(*natsgo.StreamConfig)
+}
+
+// requireStreamChangesRefused sends each of changes to stream through js, the JetStream context of
+// who's connection, whose asynchronous errors are errs: each update must be refused at its publish,
+// the server's permissions violation naming the update (refusedRequest), and leave the stream's
+// configuration as admin read it just before.
+func requireStreamChangesRefused(t *testing.T, who string, js, admin natsgo.JetStreamContext, errs <-chan error, stream string, changes []streamChange) {
+	t.Helper()
+	ctx := testnats.Context(t)
+	read := func() natsgo.StreamConfig {
+		t.Helper()
+		info, err := admin.StreamInfo(stream, natsgo.Context(ctx))
+		require.NoError(t, err, "read %s", stream)
+		return info.Config
+	}
+	for _, change := range changes {
+		before := read()
+		changed := before
+		change.apply(&changed)
+		err := refusedRequest(t, errs, `Publish to "$JS.API.STREAM.UPDATE.`+stream+`"`, func(ctx context.Context) error {
+			_, err := js.UpdateStream(&changed, natsgo.Context(ctx))
+			return err
+		})
+		require.Error(t, err, "%s's update of %s that adds %s was answered", who, stream, change.adds)
+		require.Equal(t, before, read(), "%s's refused update of %s that adds %s changed it", who, stream, change.adds)
+	}
+}
+
+// requireStreamChangeTaken sends change to stream through admin, the operator's JetStream context,
+// requires the server to take it, and returns the stream's configuration after it: the control
+// that the body a row's user is refused is one the server applies.
+func requireStreamChangeTaken(t *testing.T, admin natsgo.JetStreamContext, stream string, change streamChange) natsgo.StreamConfig {
+	t.Helper()
+	ctx := testnats.Context(t)
+	info, err := admin.StreamInfo(stream, natsgo.Context(ctx))
+	require.NoError(t, err, "read %s", stream)
+	changed := info.Config
+	change.apply(&changed)
+	_, err = admin.UpdateStream(&changed, natsgo.Context(ctx))
+	require.NoError(t, err, "the operator's update of %s that adds %s", stream, change.adds)
+	info, err = admin.StreamInfo(stream, natsgo.Context(ctx))
+	require.NoError(t, err, "read %s", stream)
+	return info.Config
+}
+
+// forgedSubject is the plain subject a row's update adds to the notification stream: no stream of
+// the topology takes it.
+const forgedSubject = "notifications.forged.>"
+
+// notificationStreamChanges are the three updates of the notification stream no serving user may
+// send: one that adds a plain subject, one that adds a subject transform storing every team topic
+// under Dispatch's lane, and one that adds a Sources entry whose transform stores what it sources
+// under Dispatch's lane. Each would let its sender have a message stored under a subject its grant
+// does not publish, a lane its deny refuses among them (the comment on dispatchLane).
+var notificationStreamChanges = []streamChange{
+	{"a plain subject", func(c *natsgo.StreamConfig) { c.Subjects = append(slices.Clone(c.Subjects), forgedSubject) }},
+	{"a subject transform", func(c *natsgo.StreamConfig) {
+		c.SubjectTransform = &natsgo.SubjectTransformConfig{Source: "notifications.team.>", Destination: "notifications.dispatch.>"}
+	}},
+	{"a Sources entry", func(c *natsgo.StreamConfig) {
+		c.Sources = append(slices.Clone(c.Sources), &natsgo.StreamSource{
+			Name:              "SCRATCH_FORGE",
+			SubjectTransforms: []natsgo.SubjectTransformConfig{{Source: "scratch.forge.>", Destination: "notifications.dispatch.>"}},
+		})
+	}},
+}
+
+// No serving user can change the notification stream's configuration, on the clustered hub's image
+// (testnats.HubImage, nats-server 2.15.3), with the stream the topology makes (provisionAsOperator):
+// for each of Listener, ListenerHost, WebhookListener, WebhookListenerHost, Dispatch and Host, each
+// update of notificationStreamChanges - a plain subject, a subject transform, a Sources entry - is
+// refused at its publish, the server's permissions violation naming $JS.API.STREAM.UPDATE of the
+// stream, and leaves the stream's configuration as it was. The control is the operator's own update
+// that adds the plain subject, which the server takes.
+func TestNoServingUserCanChangeTheNotificationStream(t *testing.T) {
+	adminSeed, adminKey := testnats.User(t)
+	grants := map[string]natsgrant.Permissions{
+		"Listener":            natsgrant.Listener("m"),
+		"ListenerHost":        natsgrant.ListenerHost("m"),
+		"WebhookListener":     natsgrant.WebhookListener("m"),
+		"WebhookListenerHost": natsgrant.WebhookListenerHost("m"),
+		"Dispatch":            natsgrant.Dispatch("m"),
+		"Host":                natsgrant.Host("m"),
+	}
+	users := []testnats.StaticUser{{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}}}
+	seeds := map[string]string{}
+	for name, grant := range grants {
+		seed, key := testnats.User(t)
+		seeds[name] = seed
+		users = append(users, testnats.StaticUser{NKey: key, Publish: grant.Publish, Subscribe: grant.Subscribe})
+	}
+	_, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(users...), []string{"-js"}, false)
+	provisionAsOperator(t, uri, adminSeed)
+	adminConn, _ := grantedConnection(t, uri, adminSeed)
+	admin, err := adminConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	for name := range grants {
+		t.Run(name, func(t *testing.T) {
+			conn, errs := grantedConnection(t, uri, seeds[name])
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			require.NoError(t, err)
+			requireStreamChangesRefused(t, name, js, admin, errs, bus.Stream, notificationStreamChanges)
+		})
+	}
+	t.Run("control: the operator's update that adds a plain subject", func(t *testing.T) {
+		after := requireStreamChangeTaken(t, admin, bus.Stream, notificationStreamChanges[0])
+		require.Contains(t, after.Subjects, forgedSubject, "the operator's update was answered and the stream does not carry %s", forgedSubject)
+	})
+}
+
+// A listener's user cannot change a bucket's configuration, on the clustered hub's image
+// (testnats.HubImage), with the buckets the topology makes (provisionAsOperator): its update of the
+// interest bucket's stream that sets a republish of the bucket's keys onto Dispatch's lane, and its
+// update that adds a Sources entry reading the notification stream into the bucket, are each
+// refused at their publish, the server's permissions violation naming $JS.API.STREAM.UPDATE of the
+// bucket's stream, and leave its configuration as it was. A republish carries each value stored in
+// the bucket onward to a subject of its setter's choosing, and a source copies a stream the bucket
+// does not hold. The control is the operator's own republish update, which the server takes.
+func TestAListenerUserCannotChangeABucketsConfiguration(t *testing.T) {
+	adminSeed, adminKey := testnats.User(t)
+	listenerSeed, listenerKey := testnats.User(t)
+	listener := natsgrant.Listener("m")
+	_, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
+		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
+	), []string{"-js"}, false)
+	provisionAsOperator(t, uri, adminSeed)
+	adminConn, _ := grantedConnection(t, uri, adminSeed)
+	admin, err := adminConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	stream := "KV_" + bus.InterestBucket
+	republish := streamChange{"a republish", func(c *natsgo.StreamConfig) {
+		c.RePublish = &natsgo.RePublish{Source: "$KV." + bus.InterestBucket + ".>", Destination: "notifications.dispatch.forged.>"}
+	}}
+	source := streamChange{"a Sources entry", func(c *natsgo.StreamConfig) {
+		c.Sources = append(slices.Clone(c.Sources), &natsgo.StreamSource{Name: bus.Stream, FilterSubject: "notifications.dispatch.>"})
+	}}
+	conn, errs := grantedConnection(t, uri, listenerSeed)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	requireStreamChangesRefused(t, "the listener", js, admin, errs, stream, []streamChange{republish, source})
+	t.Run("control: the operator's republish update", func(t *testing.T) {
+		after := requireStreamChangeTaken(t, admin, stream, republish)
+		require.NotNil(t, after.RePublish, "the operator's update was answered and %s carries no republish", stream)
+	})
 }

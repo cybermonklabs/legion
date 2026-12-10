@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -192,16 +193,38 @@ const (
 	deliveryJobsAck   = "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-jobs.>"
 )
 
-// sinceRecord is a publish list of the record with what its set gained after the record was
-// written, as natsgrant's TestEachGrantMatchesTheSetItReplaces adds it, so the list is still compared
-// element for element: every set built on natsgrant's listener grant gained the listener state and
-// last-seen buckets' subjects (natsgrant.ListenerState, natsgrant.LastSeen) just before the interest
-// bucket's purge and the known-session bucket's purge just after it, the listener's two sets
-// (taskReads) end with the Legion task bucket's reads (natsgrant.KVRead of legiontasks.Bucket),
-// and Dispatch's publish set (dispatch) gained the Legion state intake's durable,
-// legion-state-events, after delivery-jobs' acknowledgement, then dispatch.rooms.> at its end.
+// streamWritesCut are the stream creates and updates the record's sets hold and no set built on
+// natsgrant's listener grant holds since the cut: the notification stream's, each bucket's of
+// bus.ListenerBuckets, and in Dispatch's set (dispatch) the webhook redelivery bucket's too.
+func streamWritesCut(dispatch bool) []string {
+	buckets := bus.ListenerBuckets()
+	if dispatch {
+		buckets = slices.Concat(buckets, []string{bus.WebhookRedeliveryBucket})
+	}
+	cut := []string{"$JS.API.STREAM.CREATE." + bus.Stream, "$JS.API.STREAM.UPDATE." + bus.Stream}
+	for _, bucket := range buckets {
+		cut = append(cut, "$JS.API.STREAM.CREATE.KV_"+bucket, "$JS.API.STREAM.UPDATE.KV_"+bucket)
+	}
+	return cut
+}
+
+// sinceRecord is a publish list of the record with what its set gained and lost after the record
+// was written, as natsgrant's TestEachGrantMatchesTheSetItReplaces adds and removes it, so the list
+// is still compared element for element: every set built on natsgrant's listener grant gained the
+// listener state and last-seen buckets' subjects (natsgrant.ListenerState, natsgrant.LastSeen) just
+// before the interest bucket's purge and the known-session bucket's purge just after it, and lost
+// every stream create and update the record holds (streamWritesCut), each of which the record
+// must hold; the listener's two sets (taskReads) end with the Legion task bucket's reads
+// (natsgrant.KVRead of legiontasks.Bucket), and Dispatch's publish set (dispatch) gained the Legion
+// state intake's durable, legion-state-events, after delivery-jobs' acknowledgement, then
+// dispatch.rooms.> at its end.
 func sinceRecord(t *testing.T, recorded []string, machineID string, taskReads, dispatch bool) []string {
 	t.Helper()
+	cut := streamWritesCut(dispatch)
+	for _, entry := range cut {
+		require.Contains(t, recorded, entry, "the record's set holds no %s for the cut to remove", entry)
+	}
+	recorded = slices.DeleteFunc(slices.Clone(recorded), func(entry string) bool { return slices.Contains(cut, entry) })
 	at := slices.Index(recorded, interestPurge)
 	require.NotEqual(t, -1, at, "the record's set holds no %s", interestPurge)
 	publish := slices.Concat(recorded[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(),
@@ -224,11 +247,12 @@ func sinceRecord(t *testing.T, recorded []string, machineID string, taskReads, d
 }
 
 // Without a callout every static user's grant set is the one the hub rendered before this
-// package's narrowing existed, its stream creates and updates included, element for element, and
-// the static goldens render byte for byte: a hub with no auth service keeps its programs making
-// their own streams. The record is fixed, with only what main added to the sets since
-// (sinceRecord), so a narrowing written into natsgrant's sets themselves fails here, which a
-// comparison with natsgrant's own functions could not see.
+// package's narrowing existed, but for the cut, which takes every stream create and update out of
+// the sets built on natsgrant's listener grant whatever renders them, element for element, and
+// the static goldens render byte for byte: the topology's provisioning makes every stream and
+// bucket, on a hub with no auth service too. The record is fixed, with only what main added to and
+// took out of the sets since (sinceRecord), so a narrowing written into natsgrant's sets themselves
+// fails here, which a comparison with natsgrant's own functions could not see.
 //
 // A hub beside a callout whose streamsOperatorMade input is unset renders main's users byte for
 // byte too: the same users hold the same publish rules as without the callout, and the callout

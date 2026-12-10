@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -145,14 +146,17 @@ func refuseServerWrites(step, stream string, writes []streamset.ServerWrite) err
 // the one place of that text. The operator's own grant holds no stream update before the hold
 // (natsgrant.Operator's released and prepare phases), and the hold cannot be set while one of them
 // stands, so the update is a client's whose own grant holds STREAM.UPDATE of the stream: on a hub
-// beside the auth service, which refuses every other static user at the render check, that
-// listener's or Dispatch's token through it (natsgrant.KVWrite), and only while the broker's
-// BROKER_NATS_STREAMS_OPERATOR_MADE is false (natsgrant.ForCallout). The command is natscli's
-// stream edit, which reads the stream's configuration (STREAM.INFO) and sends it back without the
-// setting (STREAM.UPDATE): natscli 0.5.0 is its first release whose --no-republish removes a
-// republish, and for a KV_ stream it asks to go on even with --force. It removes a republish, a
-// subject transform and a mirror; no command removes sources, message schedules or
-// subject_delete_marker_ttl, which only a person can remove.
+// beside the auth service, which refuses every other static user at the render check, the topology
+// service's token through it (natsgrant.Topology, the identity `envoy-infra topology apply`
+// connects as), and only while the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is false
+// (natsgrant.ForCallout). No serving grant, a listener's or Dispatch's, holds a stream's update
+// (natsgrant.KVWrite). The command is natscli's stream edit, which reads the stream's
+// configuration (STREAM.INFO) and sends it back without the setting (STREAM.UPDATE), under the
+// topology service's inbox prefix (natsgrant.TopologyInbox), the one its grant subscribes:
+// natscli 0.5.0 is its first release whose --no-republish removes a republish, and for a KV_
+// stream it asks to go on even with --force. It removes a republish, a subject transform and a
+// mirror; no command removes sources, message schedules or subject_delete_marker_ttl, which only a
+// person can remove.
 func removeServerWrites(stream string, writes []streamset.ServerWrite) string {
 	var removable, flags, personal []string
 	for _, write := range writes {
@@ -170,8 +174,8 @@ func removeServerWrites(stream string, writes []streamset.ServerWrite) string {
 	var parts []string
 	if len(removable) > 0 {
 		parts = append(parts,
-			fmt.Sprintf("remove %s before the hold with the credential of a client whose grant holds STREAM.UPDATE of %s (that listener's or Dispatch's token through the auth service, while the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is false), with natscli 0.5.0 or later, answering yes to its question for a KV stream: nats stream edit %s %s --force",
-				strings.Join(removable, " and "), stream, stream, strings.Join(flags, " ")),
+			fmt.Sprintf("remove %s before the hold with the credential of a client whose grant holds STREAM.UPDATE of %s (the topology service's token through the auth service, while the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is false), with natscli 0.5.0 or later, answering yes to its question for a KV stream: nats stream edit %s %s --force --inbox-prefix %s",
+				strings.Join(removable, " and "), stream, stream, strings.Join(flags, " "), natsgrant.TopologyInbox),
 			"once BROKER_NATS_STREAMS_OPERATOR_MADE is true, or the hub's streamsOperatorMade input is, no client outside a hold can remove it, and a person decides")
 	}
 	if len(personal) > 0 {

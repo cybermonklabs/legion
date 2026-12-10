@@ -30,9 +30,10 @@ func publishes(grant natsgrant.Permissions, subject string) bool {
 // GitHub's lane. The rows are infra/core's lanes_test.go rows, each set named by the natsgrant
 // grant core wraps, then the rows of WebhookListener, the webhook listener's grant as the auth
 // service answers it, then the rows of Edge, the edge listener's grant, to which the spec gives
-// neither lane. A session on a shared host user can still have a message stored under either
-// lane, by a stream update that adds a subject transform, until the host's sessions connect through
-// the auth service (dispatch://INFRA-840); this test checks the deny alone. Every other grant built
+// neither lane. No grant built on the listener grant holds the stream's update since the cut, so
+// none can store a message under either lane by adding a subject transform
+// (TestNoServingUserCanChangeTheNotificationStream); the comment on dispatchLane names the route a
+// session on a shared host user still has. This test checks the deny alone. Every other grant built
 // on the listener grant still publishes the rest of notifications.>, a role lane among them.
 // Dispatch's user may not publish the listener's resume lane, and still publishes the kept lane,
 // the wake topic and a session's agent subject. The listener sets keep the resume and kept lanes,
