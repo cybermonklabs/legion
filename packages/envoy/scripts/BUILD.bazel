@@ -429,6 +429,15 @@ filegroup(
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
+# exec-env.sh, which scripts/e2e/lib/rig.sh sources at the first start that gives a service its
+# settings through the environment, and which the scan of the e2e scripts
+# (scripts/e2e/lib/source-scan.ts) reads through it, for //scripts/e2e/lib:bun_test.
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = ["lib/exec-env.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
     ["fixtures/github/push.json"],
@@ -728,8 +737,9 @@ all_files()
 
 # Files the step targets of //.github/ci/jobs read (the two-build job's build script, the
 # backend-count/database-skips/e2e-local step scripts, and the files
-# .github/scripts/check-ci-images.sh reads image references out of), and the database URL helper
-# the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run.
+# .github/scripts/check-ci-images.sh reads image references out of), the historical web builder
+# //packages/dispatch:e2e_data reads, and the database URL helper the browser legs of
+# //packages/dispatch and the docs site's build (//docs/site:build) run.
 # keep
 exports_files(
     [

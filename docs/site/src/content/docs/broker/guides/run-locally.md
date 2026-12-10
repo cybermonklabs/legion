@@ -398,11 +398,11 @@ agent-secrets machine list: IN_SESSION: pid 2857619 is inside a registered machi
 
 The refusal covers the session's process tree only: a process the session sends out of it (with
 `( cmd & )`, `setsid -f` or a tmux server it started) passes, and any process running as your user
-can stop the helper. Through these commands such a process can list and revoke your own machine
-logins, never a service's machine login, and your grants, which include every grant whose
-approver is you — those you approved and those the model judge approved in your stead — and
-every grant the judge approved in anyone's stead. `agent-secrets enroll --helper` is open to any
-process of your user, so such a process can also enroll a box and read your agent secrets.
+can stop the helper.
+Through these commands such a process can list and revoke your own machine logins, never a service's machine login.
+It can list your grants: every grant whose approver is you or a group the broker lists you in, the ones the model judge approved in your or the group's stead included, and every grant of a session that acts for you.
+It can also revoke each grant you may revoke by its id, a grant the judge approved in anyone's stead included, which your list shows only when a session that acts for you holds it.
+`agent-secrets enroll --helper` is open to any process of your user, so such a process can also enroll a box and read your agent secrets.
 
 ## Write a secret and see it served
 

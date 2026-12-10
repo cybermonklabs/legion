@@ -811,7 +811,8 @@ it.
 Every step that checks a merge group's change reads this one commit, which
 edited-migrations-base.sh finds: the changes job's plan, and through it the workflow rule,
 bazel/affected.sh's diff and the answer,
-envoy-go-build's edited-migrations check and the pmdoc differential that takes its base,
+envoy-go-build's edited-migrations check, and the pmdoc differential and the migration lint
+that take its base,
 envoy-go's leg 2 query proofs and broker-multiprocess's lock/schema compatibility tests,
 text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
 daemon API contract check and its ShellCheck step, which both read the commit the job's step
