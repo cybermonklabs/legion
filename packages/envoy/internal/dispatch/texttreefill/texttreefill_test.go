@@ -3,15 +3,22 @@ package texttreefill
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -63,6 +70,99 @@ func withFillBatch(t *testing.T, size int) {
 	fillBatch = size
 	t.Cleanup(func() { fillBatch = was })
 }
+
+// withRetainBatch stands the retention at a batch size of its own for one test, so a handful of
+// seeded trees takes the several batches a table of them takes.
+func withRetainBatch(t *testing.T, size int) {
+	t.Helper()
+	was := retainBatch
+	retainBatch = size
+	t.Cleanup(func() { retainBatch = was })
+}
+
+// unpaced is the pace of a test that measures neither the rests nor the progress: the wall clock,
+// no wait after a batch and the default logger.
+func unpaced() pacer {
+	return pacer{now: time.Now, rest: func(context.Context, time.Duration) error { return nil }, logger: slog.Default()}
+}
+
+// workTracer stands for the database's time on the fill's statements. Each statement started on
+// the pool it traces moves the fake clock by step, as if the statement had run that long, so a
+// batch's time on the pass's clock is its statements' count times step. It records, too, the rows
+// each delete from text_trees took.
+type workTracer struct {
+	fake *clocktest.Fake
+	step time.Duration
+
+	mu      sync.Mutex
+	deletes []int64
+}
+
+// tracedSQL carries a statement's SQL from its start to its end.
+type tracedSQL struct{}
+
+func (w *workTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	w.fake.Advance(w.step)
+	return context.WithValue(ctx, tracedSQL{}, data.SQL)
+}
+
+func (w *workTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	sql, _ := ctx.Value(tracedSQL{}).(string)
+	if data.Err != nil || !data.CommandTag.Delete() || !strings.Contains(sql, "delete from text_trees") {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.deletes = append(w.deletes, data.CommandTag.RowsAffected())
+}
+
+// tracedFill is the fill's pool on a database of the test's own, every statement of which moves
+// fake by step (workTracer).
+func tracedFill(t *testing.T, database *store.Store, fake *clocktest.Fake, step time.Duration) (*store.Pool, *workTracer) {
+	t.Helper()
+	tracer := &workTracer{fake: fake, step: step}
+	fill, err := storetest.Traced(t, database.Pool, tracer, nil).TextTrees()
+	if err != nil {
+		t.Fatalf("open the display tree fill's pool: %v", err)
+	}
+	return fill, tracer
+}
+
+// restRecorder is the rest of a pass on a fake clock: it records each rest it is asked for, with
+// how long the pass had worked since the rest before it ended (or since the recorder was made),
+// and moves the fake past the rest rather than waiting for it. stop, when set, is asked before
+// each rest and ends the rest with context.Canceled where it answers true: a process stopping
+// between two batches.
+type restRecorder struct {
+	fake  *clocktest.Fake
+	since time.Time
+	rests []restAfter
+	stop  func(rests int) bool
+}
+
+type restAfter struct{ worked, rested time.Duration }
+
+func newRestRecorder(fake *clocktest.Fake) *restRecorder {
+	return &restRecorder{fake: fake, since: fake.Now()}
+}
+
+func (r *restRecorder) rest(_ context.Context, d time.Duration) error {
+	if r.stop != nil && r.stop(len(r.rests)) {
+		return context.Canceled
+	}
+	r.rests = append(r.rests, restAfter{worked: r.fake.Now().Sub(r.since), rested: d})
+	r.fake.Advance(d)
+	r.since = r.fake.Now()
+	return nil
+}
+
+// pace is the pace the recorder rests for, on its fake clock, logging to logger.
+func (r *restRecorder) pace(logger *slog.Logger) pacer {
+	return pacer{now: r.fake.Now, rest: r.rest, logger: logger}
+}
+
+// discard is a logger that writes nowhere, for a test that reads no line of the pass's.
+var discard = slog.New(slog.DiscardHandler)
 
 // The stored texts of one of every kind of row that holds one, each distinct so that each has a
 // row of its own in the table.
@@ -145,7 +245,7 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	database, fill := openFill(t)
 	texts := seedOneOfEveryKind(t, database)
 
-	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow())
+	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), unpaced())
 	if err != nil {
 		t.Fatalf("fill the seeded texts: %v", err)
 	}
@@ -219,7 +319,7 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 	}
 
 	// The process that comes back reads the cursor, not the clock.
-	done, err := fillVersion(ctx, fill, version)
+	done, err := fillVersion(ctx, fill, version, unpaced())
 	if err != nil {
 		t.Fatalf("fill after the restart: %v", err)
 	}
@@ -241,7 +341,7 @@ func TestTheFillEndsDoneAndTakesNoFurtherBatch(t *testing.T) {
 	seedBroadcasts(t, database, 3)
 	version := pmdoc.DisplayTreeVersionNow()
 
-	done, err := fillVersion(ctx, fill, version)
+	done, err := fillVersion(ctx, fill, version, unpaced())
 	if err != nil {
 		t.Fatalf("fill the seeded texts: %v", err)
 	}
@@ -257,7 +357,7 @@ func TestTheFillEndsDoneAndTakesNoFurtherBatch(t *testing.T) {
 		t.Error("the cursor row of the finished version does not say done")
 	}
 
-	again, err := fillVersion(ctx, fill, version)
+	again, err := fillVersion(ctx, fill, version, unpaced())
 	if err != nil {
 		t.Fatalf("run the finished pass again: %v", err)
 	}
@@ -277,12 +377,12 @@ func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 	bodies := seedBroadcasts(t, database, 3)
 	was := pmdoc.DisplayTreeVersionNow()
 
-	if _, err := fillVersion(ctx, fill, was); err != nil {
+	if _, err := fillVersion(ctx, fill, was, unpaced()); err != nil {
 		t.Fatalf("fill at this version: %v", err)
 	}
 	restore := pmdoc.SetDisplayTreeVersionForTest(was + 1)
 	defer restore()
-	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow())
+	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), unpaced())
 	if err != nil {
 		t.Fatalf("fill at the next version: %v", err)
 	}
@@ -299,6 +399,171 @@ func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 	rows := versionCounts(t, database)
 	if rows[was] != len(bodies) || rows[was+1] != len(bodies) {
 		t.Errorf("the table holds %v, want %d rows at each of versions %d and %d", rows, len(bodies), was, was+1)
+	}
+}
+
+// The fill rests after each batch for as long as the batch ran, so it works at most half of its
+// time: on a corpus of twelve texts in batches of three, the trees it stores a second of its own
+// time are at most half the trees a second of its work, the rate it would store them at unpaced.
+// The pass runs on a fake clock that every statement of the fill's pool moves by a fixed step, the
+// database's time on it (workTracer), and each rest moves the clock past itself rather than
+// waiting (restRecorder), so the rows per interval are counted on that clock alone.
+func TestTheFillRestsAsLongAsEachBatchRanSoItStoresAtMostHalfItsUnpacedRate(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedBroadcasts(t, database, 12)
+	withFillBatch(t, 3)
+	fake := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	fill, _ := tracedFill(t, database, fake, 100*time.Millisecond)
+	rests := newRestRecorder(fake)
+	started := fake.Now()
+
+	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), rests.pace(discard))
+	if err != nil {
+		t.Fatalf("fill the seeded texts: %v", err)
+	}
+	if !done.finished || done.texts != 12 {
+		t.Fatalf("the pass took %d texts and finished=%v, want 12 and true", done.texts, done.finished)
+	}
+	if len(rests.rests) != done.batches {
+		t.Errorf("the pass rested %d times over %d batches, want once after each batch", len(rests.rests), done.batches)
+	}
+	var rested time.Duration
+	for index, rest := range rests.rests {
+		rested += rest.rested
+		if rest.worked <= 0 || rest.rested < rest.worked {
+			t.Errorf("rest %d was %s after %s of work, want at least as long as the work", index, rest.rested, rest.worked)
+		}
+	}
+	elapsed := fake.Now().Sub(started)
+	worked := elapsed - rested
+	paced, unpacedRate := float64(done.texts)/elapsed.Seconds(), float64(done.texts)/worked.Seconds()
+	if paced > unpacedRate/2 {
+		t.Errorf("the pass stored %.2f trees a second of its %s, want at most half the %.2f a second of its %s of work",
+			paced, elapsed, unpacedRate, worked)
+	}
+}
+
+// loggedLines is every line logger wrote to logs whose msg is message, each decoded.
+func loggedLines(t *testing.T, logs *bytes.Buffer, message string) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for raw := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+		var line map[string]any
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			t.Fatalf("decode the log line %q: %v", raw, err)
+		}
+		if line["msg"] == message {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// The fill says where it stands: once as it begins, with the rows of stored texts left below its
+// cursor, and then at most once every progressEvery of its time, with the rows and texts it has
+// stored, the rows left, its rate over its whole time - its rests counted - and the seconds that
+// rate leaves it. Each statement here moves the pass's clock by 20 s, so every batch and its rest
+// pass progressEvery and each batch is followed by a line.
+func TestTheFillLogsTheRowsLeftItsRateAndItsTimeLeft(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedBroadcasts(t, database, 12)
+	withFillBatch(t, 3)
+	fake := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	fill, _ := tracedFill(t, database, fake, 20*time.Second)
+	var logs bytes.Buffer
+	rests := newRestRecorder(fake)
+
+	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), rests.pace(slog.New(slog.NewJSONHandler(&logs, nil))))
+	if err != nil || !done.finished {
+		t.Fatalf("fill the seeded texts: finished=%v, %v", done.finished, err)
+	}
+	began := loggedLines(t, &logs, fillBeganMessage)
+	if len(began) != 1 || began[0]["rows_left"] != float64(12) {
+		t.Fatalf("the pass logged %v as it began, want one line with rows_left 12:\n%s", began, logs.String())
+	}
+	progress := loggedLines(t, &logs, fillProgressMessage)
+	if len(progress) < done.batches-1 {
+		t.Fatalf("the pass logged %d progress lines over %d batches, want one after each batch but the last:\n%s",
+			len(progress), done.batches, logs.String())
+	}
+	for _, line := range progress {
+		rows, left := line["rows"].(float64), line["rows_left"].(float64)
+		seconds, rate, leftSeconds := line["seconds"].(float64), line["rows_per_second"].(float64), line["left_seconds"].(float64)
+		if rows <= 0 || rows+left != 12 {
+			t.Errorf("a progress line says %v rows stored and %v left, want a positive count that adds up to the 12 seeded: %v", rows, left, line)
+		}
+		if want := rows / seconds; seconds <= 0 || rate < want*0.999 || rate > want*1.001 {
+			t.Errorf("a progress line says %v rows a second after %v rows in %v s, want %v: %v", rate, rows, seconds, want, line)
+		}
+		if want := left / rate; leftSeconds < want-1 || leftSeconds > want+1 {
+			t.Errorf("a progress line says %v s left for %v rows at %v a second, want %v: %v", leftSeconds, left, rate, want, line)
+		}
+	}
+}
+
+// A pass stopped between two batches - the process stopped for DISPATCH_TEXT_TREE_FILL=off, a
+// deploy or a pod replaced - takes no batch after the rest it was stopped in, and the next pass
+// takes only the texts below the cursor the stopped one left.
+func TestAFillStoppedInItsRestResumesWhereItStopped(t *testing.T) {
+	ctx := context.Background()
+	database, fill := openFill(t)
+	seedBroadcasts(t, database, 6)
+	withFillBatch(t, 2)
+	version := pmdoc.DisplayTreeVersionNow()
+	fake := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	stopped := newRestRecorder(fake)
+	stopped.stop = func(rests int) bool { return rests == 1 }
+
+	first, err := fillVersion(ctx, fill, version, stopped.pace(discard))
+	if err != nil {
+		t.Fatalf("the stopped pass: %v", err)
+	}
+	if first.finished || first.texts != 4 || first.batches != 2 {
+		t.Fatalf("the pass stopped in its second rest took %d texts in %d batches and finished=%v, want 4 in 2, unfinished",
+			first.texts, first.batches, first.finished)
+	}
+	if counts := versionCounts(t, database); counts[version] != 4 {
+		t.Fatalf("the table holds %v after the stopped pass, want the 4 trees of its two batches at version %d", counts, version)
+	}
+
+	again, err := fillVersion(ctx, fill, version, newRestRecorder(fake).pace(discard))
+	if err != nil {
+		t.Fatalf("the pass after the stop: %v", err)
+	}
+	if !again.finished || again.texts != 2 {
+		t.Errorf("the pass after the stop took %d texts and finished=%v, want the 2 below the cursor and true: it started again rather than resuming",
+			again.texts, again.finished)
+	}
+}
+
+// The retention drops no version while this build's own fill is unfinished: a pass stopped before
+// its fill reached the end leaves the version below the two newest whole, and the pass that
+// finishes the fill then drops it. The two would otherwise run over the same table at the same
+// time, the delete of one version beside the inserts of another.
+func TestTheRetentionWaitsUntilThisBuildsFillHasFinished(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	now := pmdoc.DisplayTreeVersionNow()
+	seedTrees(t, database, now-2, 5)
+	seedTrees(t, database, now-1, 5)
+	seedBroadcasts(t, database, 6)
+	withFillBatch(t, 2)
+	fake := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	stopped := newRestRecorder(fake)
+	stopped.stop = func(rests int) bool { return rests == 0 }
+
+	pass(ctx, database.Pool, stopped.pace(discard))
+	if counts := versionCounts(t, database); counts[now-2] != 5 || counts[now] != 2 {
+		t.Fatalf("a pass stopped after its first batch left %v, want the 5 rows of version %d kept and the 2 trees of that batch at %d",
+			counts, now-2, now)
+	}
+
+	pass(ctx, database.Pool, newRestRecorder(fake).pace(discard))
+	if counts := versionCounts(t, database); len(counts) != 2 || counts[now-1] != 5 || counts[now] != 6 {
+		t.Errorf("the pass that finished the fill left %v, want 5 rows at version %d and 6 at %d and none at %d",
+			counts, now-1, now, now-2)
 	}
 }
 
@@ -325,52 +590,83 @@ func versionCounts(t *testing.T, database *store.Store) map[int]int {
 	return counts
 }
 
-// The retention keeps the two newest versions and deletes only what is older, with the cursor of
-// every version it drops. Two, because a rolling deploy runs two builds at once: the rows of the
-// build beside this one are rows it would otherwise miss on and store again.
-func TestTheRetentionKeepsTheTwoNewestVersionsAndTheirCursors(t *testing.T) {
-	ctx := context.Background()
-	database, fill := openFill(t)
-	now := pmdoc.DisplayTreeVersionNow()
-	table := texttrees.New(fill)
-	for _, version := range []int{now - 2, now - 1, now} {
-		restore := pmdoc.SetDisplayTreeVersionForTest(version)
-		if err := table.Store(ctx, pmdoc.DisplayLatest, fmt.Sprintf("A text stored at version %d.", version)); err != nil {
-			t.Fatalf("store a tree at version %d: %v", version, err)
-		}
-		if _, err := database.Pool.Exec(ctx,
-			`insert into text_tree_rebuild (version, through, done) values ($1, now(), true)`, version); err != nil {
-			t.Fatalf("write the cursor of version %d: %v", version, err)
-		}
-		restore()
+// seedTrees writes count rows of text_trees at version, each with a sum of its own, and the
+// version's finished cursor. The tree bytes are no reading of any text: the retention reads none.
+func seedTrees(t *testing.T, database *store.Store, version, count int) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into text_trees (sum, mode, version, tree)
+		select sha256(convert_to($1::integer || '/' || n, 'UTF8')), 0, $1::integer, '\x7b7d'::bytea
+		  from generate_series(1, $2) n
+	`, version, count); err != nil {
+		t.Fatalf("seed %d trees at version %d: %v", count, version, err)
 	}
+	if _, err := database.Pool.Exec(context.Background(),
+		`insert into text_tree_rebuild (version, through, done) values ($1, now(), true)`, version); err != nil {
+		t.Fatalf("write the cursor of version %d: %v", version, err)
+	}
+}
 
-	trees, cursors, err := retain(ctx, fill, now)
+// The retention keeps the two newest versions and deletes what is older in batches of at most
+// retainBatch rows, one statement each and a rest after each as long as it ran, and then the cursor
+// of every version it dropped. Two versions, because a rolling deploy runs two builds at once: the
+// rows of the build beside this one are rows it would otherwise miss on and store again. Batches,
+// because one statement over the whole of an old version holds its transaction, its locks and its
+// write-ahead log for the whole of that version's rows.
+func TestTheRetentionDeletesInBatchesAndKeepsTheTwoNewestVersions(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	now := pmdoc.DisplayTreeVersionNow()
+	seedTrees(t, database, now-3, 7)
+	seedTrees(t, database, now-2, 18)
+	seedTrees(t, database, now-1, 4)
+	seedTrees(t, database, now, 3)
+	withRetainBatch(t, 10)
+	fake := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	fill, tracer := tracedFill(t, database, fake, 100*time.Millisecond)
+	rests := newRestRecorder(fake)
+
+	done, err := retain(ctx, fill, now, rests.pace(discard))
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
 	}
-	if trees != 1 || cursors != 1 {
-		t.Errorf("the retention deleted %d trees and %d cursors, want one of each", trees, cursors)
+	if done.trees != 25 || done.cursors != 2 {
+		t.Errorf("the retention deleted %d trees and %d cursors, want 25 and 2", done.trees, done.cursors)
+	}
+	if want := []int64{10, 10, 5}; !slices.Equal(tracer.deletes, want) {
+		t.Errorf("the retention deleted %v rows a statement, want %v: batches of at most %d", tracer.deletes, want, retainBatch)
+	}
+	if len(rests.rests) != 2 {
+		t.Errorf("the retention rested %d times, want once after each of its two full batches: %+v", len(rests.rests), rests.rests)
+	}
+	for index, rest := range rests.rests {
+		if rest.worked <= 0 || rest.rested < rest.worked {
+			t.Errorf("rest %d was %s after %s of work, want at least as long as the work", index, rest.rested, rest.worked)
+		}
 	}
 	counts := versionCounts(t, database)
-	if len(counts) != 2 || counts[now] != 1 || counts[now-1] != 1 {
-		t.Errorf("the table holds %v, want one row at each of versions %d and %d", counts, now-1, now)
+	if len(counts) != 2 || counts[now] != 3 || counts[now-1] != 4 {
+		t.Errorf("the table holds %v, want 4 rows at version %d and 3 at %d", counts, now-1, now)
 	}
-	var left int
-	if err := database.Pool.QueryRow(ctx,
-		`select count(*)::int from text_tree_rebuild where version = $1`, now-2).Scan(&left); err != nil {
-		t.Fatalf("count the dropped version's cursor: %v", err)
+	var cursors []int
+	rows, err := database.Pool.Query(ctx, `select version from text_tree_rebuild order by version`)
+	if err != nil {
+		t.Fatalf("read the cursors: %v", err)
 	}
-	if left != 0 {
-		t.Errorf("the cursor of version %d survived the retention", now-2)
+	if cursors, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
+		t.Fatalf("read the cursors: %v", err)
+	}
+	if want := []int{now - 1, now}; !slices.Equal(cursors, want) {
+		t.Errorf("the cursors left are those of versions %v, want %v", cursors, want)
 	}
 
 	// Nothing is deleted twice, and a second pass of the retention finds nothing to do.
-	if trees, cursors, err = retain(ctx, fill, now); err != nil {
+	again, err := retain(ctx, fill, now, rests.pace(discard))
+	if err != nil {
 		t.Fatalf("run the retention again: %v", err)
 	}
-	if trees != 0 || cursors != 0 {
-		t.Errorf("the second retention deleted %d trees and %d cursors, want none", trees, cursors)
+	if again.trees != 0 || again.cursors != 0 {
+		t.Errorf("the second retention deleted %d trees and %d cursors, want none", again.trees, again.cursors)
 	}
 }
 
@@ -391,12 +687,12 @@ func TestTheRetentionNeverDeletesTheVersionThisBuildRunsAt(t *testing.T) {
 		restore()
 	}
 
-	trees, _, err := retain(ctx, fill, now)
+	done, err := retain(ctx, fill, now, unpaced())
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
 	}
-	if trees != 0 {
-		t.Errorf("the retention deleted %d rows, want none: the two newest versions are above this build's", trees)
+	if done.trees != 0 {
+		t.Errorf("the retention deleted %d rows, want none: the two newest versions are above this build's", done.trees)
 	}
 	if counts := versionCounts(t, database); counts[now] != 1 {
 		t.Errorf("the table holds %v, want the row at this build's version %d", counts, now)
@@ -429,13 +725,14 @@ const (
 	corpusBound = 24 * time.Hour
 )
 
-// The pass gets through the whole corpus well inside a day at two workers. What is measured is a
-// pass over a seeded corpus of corpusMix's shape - every batch, every reading, every insert the
-// real pass makes - and what is extrapolated from it is the time the same pass takes over
-// 140,622 texts and 5.8 GB, by text and by byte, plus the candidate scans, which are the one cost
-// that grows with the corpus rather than with the batch: each batch reads every kind's head and
-// then the rows of its range, so the whole pass makes 2 * 140,622 / fillBatch such passes over
-// the rows that hold stored texts.
+// The pass gets through the whole corpus well inside a day at two workers and at its pace, a rest
+// after each batch as long as the batch ran (pacer). What is measured is a pass over a seeded
+// corpus of corpusMix's shape - every batch, every reading, every insert and every rest the real
+// pass makes - and what is extrapolated from it is the time the same pass takes over 140,622 texts
+// and 5.8 GB, by text and by byte, plus the candidate scans, which are the one cost that grows
+// with the corpus rather than with the batch: each batch reads every kind's head and then the rows
+// of its range, so the whole pass makes 2 * 140,622 / fillBatch such passes over the rows that
+// hold stored texts.
 //
 // Seeding a corpus of 5.8 GB to measure the same rate would take an hour of a CI run and a disk
 // to put it on; the rate per byte and per text is what the bound needs, and that is measured
@@ -446,7 +743,7 @@ func TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers(t *testing.T) {
 	texts, bytes := seedCorpus(t, database)
 
 	started := time.Now()
-	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow())
+	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), newPacer(clock.Real(), discard))
 	elapsed := time.Since(started)
 	if err != nil {
 		t.Fatalf("fill the seeded corpus: %v", err)
