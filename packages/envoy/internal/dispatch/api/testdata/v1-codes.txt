@@ -375,6 +375,7 @@ VISIBILITY_NOT_ADMITTED 400 # #4193, author-only visibility on a kind that does 
 VISIBILITY_WIDER_THAN_PARENT 400 # #4193, a wider-visibility node under or on an author-only parent
 WORKFLOW_NOT_SHOWN 409 # #4184, a CI run's token writes its project's results and nothing else
 WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
+WRITE_CONFLICT 503 # #6769, a projection target row is held by a write in flight; nothing was applied
 
 # Answered at c8a44f97 and no longer, since a merge on main dropped the refusal.
 # INVALID_REPO_PROJECT 400 # #4457, Dispatch writes no repository mapping, and the App's installation read answers INVALID_REPOSITORY

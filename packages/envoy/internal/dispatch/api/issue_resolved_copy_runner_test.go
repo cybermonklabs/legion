@@ -1,166 +1,171 @@
 //go:build pr6769_6820
 
-// Cycle cases three and four of plan v94's agreed lock order, written for the head that carries
-// both #6769 (INFRA-7305: tree mode, whose marked reparents these cases need, at ce22b811) and
-// #6820 (INFRA-7304: the runner of write attempts, writeAttempts, and its private trace of each
-// attempt, GET /_test/write-attempts, read here through #6820's readTestAttempts, at 0b6528643a).
-// Neither is on this branch, so the file builds only with the tag pr6769_6820: on a scratch merge
-// of both heads before they merge (go test -tags pr6769_6820), and the merge that brings the second
-// of them into this branch deletes the build constraint above, after which the cases run in every
-// suite. Each drives the real runner: no repeated request stands in for it.
+// These schedules need tree-mode dependency locks and the runner of write attempts. Keep them
+// behind this build tag until both are available. Each sends one request through the real
+// runner, whose private write-attempt trace proves whether it waited or retried.
 
 package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// beginMarkedReparentHolding begins R, a transaction marked for tree mode as #6769's
-// markDependencyLocks marks a reparent, whose recompute of key's row of issue_resolved holds that
-// row, as a marked reparent's issue_resolved_recompute holds each row of its subtree (its upsert
-// locks a row it leaves unchanged too). R holds the priority_members key shared, beside the writes'
-// commits.
-func beginMarkedReparentHolding(t *testing.T, database *store.Store, key string) pgx.Tx {
+// beginMarkedReparentHolding takes the exclusive tree lock and shared projection key that a
+// marked reparent retains, then recomputes key's row. An unchanged recompute holds the row too.
+func beginMarkedReparentHolding(t *testing.T, database *store.Store, root, key string) pgx.Tx {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.Rollback(context.Background()) })
+	if err := lockTree(ctx, r, root, treeExclusive); err != nil {
+		t.Fatalf("hold the reparent's tree: %v", err)
+	}
 	if _, err := r.Exec(ctx, `select pg_catalog.set_config('dispatch.dependency_locks', 'tree', true)`); err != nil {
-		t.Fatalf("mark R for tree mode: %v", err)
+		t.Fatalf("mark the reparent for tree mode: %v", err)
 	}
 	if _, err := r.Exec(ctx, `select public.issue_resolved_recompute(array[$1]::text[], false)`, key); err != nil {
-		t.Fatalf("R's recompute of %s: %v", key, err)
+		t.Fatalf("the reparent's recompute of %s: %v", key, err)
 	}
 	return r
 }
 
-// writeBesideMarkedReparent sends the write method path body as alice through handler, the
-// server's routes and so #6820's runner, while R holds a row the write's copy writers take; once
-// the write's first attempt has ended refused, or its backend waits on a lock, it commits R. It
-// answers the write's answer and the runner's attempts, and fails the test on any 40P01.
-func writeBesideMarkedReparent(t *testing.T, handler http.Handler, database *store.Store, r pgx.Tx, method, path string, body any) (*httptest.ResponseRecorder, []writeAttemptTrace) {
+// writeAfterFirstCopyRefusal releases the held row at the runner's between-attempt seam, after
+// the first handler returned and its transaction rolled back, before any next attempt starts.
+// It never resends the request or relies on winning a race against the runner's random backoff.
+func writeAfterFirstCopyRefusal(t *testing.T, handler http.Handler, served *server, held pgx.Tx, method, path string, body any) {
 	t.Helper()
-	ctx := context.Background()
-	request := newDispatchRequest(t, method, path, body, "alice")
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		answered <- response
-	}()
-	rPID := r.Conn().PgConn().PID()
-	testwait.Until(t, "the write's first attempt to end refused, or the write to wait on a lock", func() (string, bool) {
-		if len(answered) == 1 {
-			return "answered", true
+	var releaseErr error
+	retries := 0
+	served.writeAttemptDelay = func() time.Duration {
+		retries++
+		if retries == 1 {
+			releaseErr = held.Commit(t.Context())
 		}
-		attempts := readTestAttempts(t, handler, method, path)
-		if len(attempts) > 0 {
-			return fmt.Sprint(attempts), true
-		}
-		var waiting bool
-		if err := database.Pool.QueryRow(ctx, `
-			select exists (select from pg_stat_activity
-			               where datname = current_database() and pid <> $1 and wait_event_type = 'Lock')`, int32(rPID)).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return "neither", waiting
-	})
-	if err := r.Commit(ctx); err != nil {
-		t.Fatalf("R's commit: %v", err)
+		return 0
 	}
-	response := testwait.Receive(t, "the write's answer once R committed", answered)
+	response := dispatchRequest(t, handler, method, path, body, "alice")
 	attempts := readTestAttempts(t, handler, method, path)
+	if releaseErr != nil {
+		t.Fatalf("release the row after the first attempt rolled back: %v", releaseErr)
+	}
+	if response.Code != http.StatusOK || retries == 0 || len(attempts) < 2 || len(attempts) > 3 {
+		t.Fatalf("one request answered %d %s after %d retries; attempts %+v, want 200 within 3 attempts", response.Code, response.Body, retries, attempts)
+	}
+	if attempts[0].SQLState != "40001" || attempts[0].Status != http.StatusServiceUnavailable || attempts[len(attempts)-1].Status != http.StatusOK {
+		t.Fatalf("attempts %+v, want first refused with 40001 at 503 and a later one committed", attempts)
+	}
 	for _, attempt := range attempts {
-		if attempt.SQLState == "40P01" {
-			t.Fatalf("attempt %d of %s %s ended in 40P01: %+v", attempt.Attempt, method, path, attempts)
+		if attempt.SQLState == "40P01" || attempt.Status == http.StatusInternalServerError || attempt.RequestID != attempts[0].RequestID {
+			t.Fatalf("deadlock, server error or client resend in attempts %+v", attempts)
 		}
 	}
-	return response, attempts
 }
 
-// TestAMoveBetweenEqualRanksBesideAMarkedReparentCommitsThroughTheRunner is the third cycle case:
-// a move between equal ranks rewrites a run of issues in one transaction (rankorder.WriteRun),
-// while a marked reparent's recompute R holds the row of issue_resolved of one of the run's issues.
-// The move's first copy write is its own issue's, which takes its row; its copy write of the held
-// run issue is a later one, which issue_resolved_copy_lock refuses with 40001 rather than wait, so
-// the first attempt ends refused and R commits; #6820's runner runs the move again as a new
-// attempt, which commits. No 40P01, and the copies equal their sources. The test commits R as soon
-// as the trace shows the first attempt refused; the runner's next attempt starts only after its
-// wait of up to 10 ms and runs the whole handler again before its commit, so R's commit comes first
-// [INFERENCE: not yet run on the merged head].
+// A move into equal ranks rewrites a run. The held run issue is a later copy, so the first
+// attempt refuses with 40001; once the holder commits, a later attempt commits the whole move.
 func TestAMoveBetweenEqualRanksBesideAMarkedReparentCommitsThroughTheRunner(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, documentClock: clocktest.Held()})
 	seedPeople(t, database, "alice")
 	createTestProject(t, handler, "RUN")
 	x, y := viewIssue(t, handler, "RUN", "Run neighbour", "alice"), viewIssue(t, handler, "RUN", "Run first", "alice")
 	z, m := viewIssue(t, handler, "RUN", "Run second", "alice"), viewIssue(t, handler, "RUN", "Moved", "alice")
 	seedExec(t, database, "equal ranks", `update issues set rank = 'M', created_at = '2026-01-01'::timestamptz + number * interval '1 second' where key = any($1)`, []string{x, y, z})
-	r := beginMarkedReparentHolding(t, database, y)
-	response, attempts := writeBesideMarkedReparent(t, handler, database, r, http.MethodPatch, "/api/v1/issues/"+m,
+	r := beginMarkedReparentHolding(t, database, y, y)
+	writeAfterFirstCopyRefusal(t, handler, served, r, http.MethodPatch, "/api/v2/issues/"+m,
 		map[string]any{"rank": map[string]string{"after": x, "before": y}})
-	if response.Code != http.StatusOK {
-		t.Fatalf("the move: %d %s, want 200 at a later attempt; attempts %+v", response.Code, response.Body.String(), attempts)
-	}
-	if len(attempts) < 2 || attempts[0].SQLState != "40001" || attempts[len(attempts)-1].Status != http.StatusOK {
-		t.Fatalf("the runner's attempts are %+v, want the first refused with 40001 and a later one answered 200", attempts)
-	}
 	if differ := storedSortValuesThatDiffer(t, database); len(differ) > 0 {
 		t.Fatalf("the copies of %v differ from their sources", differ)
 	}
 }
 
-// TestAPriorityMoveBesideAMarkedReparentCommitsThroughTheRunner is the fourth cycle case: a
-// priority move of an issue whose descendants inherit it appends an issue.updated on each, whose
-// rows fire writer 5 at the commit, while a marked reparent's recompute R holds one descendant's
-// row of issue_resolved. The plan expects the first attempt refused and a later attempt of the
-// runner committed once R commits. [INFERENCE] The move's own issue_resolved_recompute runs first
-// at its commit and upserts that descendant's row with no `nowait`, so it may wait for R rather than
-// refuse, and then commit at its first attempt; the test accepts either, holds both to no 40P01 and
-// to a move that commits, and logs which it saw, so the merged head shows which the plan's sentence
-// describes.
 func TestAPriorityMoveBesideAMarkedReparentCommitsThroughTheRunner(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
-	seedPeople(t, database, "alice")
-	createTestProject(t, handler, "PMOV")
-	create := func(title, parent string) string {
-		t.Helper()
-		body := map[string]any{"project": "PMOV", "title": title, "force": true}
-		if parent != "" {
-			body["parent"] = parent
+	t.Run("wait at the tree before any projection write", func(t *testing.T) {
+		handler, database, deps := newTestServer(t, testServerOptions{testHooks: true, documentClock: clocktest.Held()})
+		seedPeople(t, database, "alice")
+		createTestProject(t, handler, "PMOV")
+		root := viewIssue(t, handler, "PMOV", "The moved root", "alice")
+		child := createdIssue(t, "child", createIssueUnder(t, handler, "PMOV", "The held child", root, nil)).Key
+		createdIssue(t, "grandchild", createIssueUnder(t, handler, "PMOV", "An inheriting grandchild", child, nil))
+		callHandler, callPID := oneConnectionHandler(t, deps)
+		r := beginMarkedReparentHolding(t, database, root, child)
+		path := "/api/v2/issues/" + root
+		request := newDispatchRequest(t, http.MethodPatch, path, map[string]any{"priority": 2}, "alice")
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			response := httptest.NewRecorder()
+			callHandler.ServeHTTP(response, request)
+			answered <- response
+		}()
+		if response, early := storetest.WaitForQueuedBehind(t, r, callPID, answered); early {
+			t.Fatalf("the priority move answered before queuing at the tree: %d %s", response.Code, response.Body)
 		}
-		return createdIssue(t, title, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")).Key
-	}
-	root := create("The moved root", "")
-	create("A child", root)
-	held := create("The held child", root)
-	r := beginMarkedReparentHolding(t, database, held)
-	response, attempts := writeBesideMarkedReparent(t, handler, database, r, http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"priority": 1})
-	if response.Code != http.StatusOK {
-		t.Fatalf("the priority move: %d %s, want 200; attempts %+v", response.Code, response.Body.String(), attempts)
-	}
-	switch {
-	case len(attempts) >= 2 && attempts[0].SQLState == "40001":
-		t.Logf("the first attempt was refused with 40001 and attempt %d committed: %+v", len(attempts), attempts)
-	case len(attempts) == 1:
-		t.Logf("the move waited for R and committed at its first attempt: %+v", attempts)
-	default:
-		t.Fatalf("the runner's attempts are %+v, want the first refused with 40001 and a later one committed, or one that committed", attempts)
-	}
-	if differ := storedSortValuesThatDiffer(t, database); len(differ) > 0 {
-		t.Fatalf("the copies of %v differ from their sources", differ)
-	}
+		// Match this request's ungranted exclusive advisory lock to the holder's tree key.
+		// A recompute or copy writer would also hold RowExclusiveLock on issue_resolved.
+		var treeWait, projectionWrite bool
+		if err := r.QueryRow(t.Context(), `
+			select exists (
+				select from pg_locks w join pg_locks h
+				  on (h.locktype, h.database, h.classid, h.objid, h.objsubid)
+				   = (w.locktype, w.database, w.classid, w.objid, w.objsubid)
+				where w.database = (select oid from pg_database where datname = current_database())
+				  and w.pid = $1 and not w.granted and w.locktype = 'advisory' and w.mode = 'ExclusiveLock'
+				  and h.pid = pg_backend_pid() and h.granted and h.objid = hashtext($2)::oid
+			), exists (
+				select from pg_locks where pid = $1
+				  and database = (select oid from pg_database where datname = current_database())
+				  and relation = 'issue_resolved'::regclass and granted and mode = 'RowExclusiveLock'
+			)`, int32(callPID), root).Scan(&treeWait, &projectionWrite); err != nil {
+			t.Fatal(err)
+		}
+		if !treeWait || projectionWrite {
+			t.Fatalf("before the reparent's release: tree wait %t, projection write %t; want true, false", treeWait, projectionWrite)
+		}
+		if err := r.Commit(t.Context()); err != nil {
+			t.Fatalf("the reparent's commit: %v", err)
+		}
+		response := testwait.Receive(t, "the priority move after the tree is released", answered)
+		attempts := readTestAttempts(t, callHandler, http.MethodPatch, path)
+		if response.Code != http.StatusOK || len(attempts) != 1 || attempts[0].Status != http.StatusOK || attempts[0].SQLState != "" {
+			t.Fatalf("priority move answered %d %s; attempts %+v, want one committed attempt with no refusal", response.Code, response.Body, attempts)
+		}
+		if differ := storedSortValuesThatDiffer(t, database); len(differ) > 0 {
+			t.Fatalf("the copies of %v differ from their sources", differ)
+		}
+	})
+	t.Run("priority and status retry after the outside parent row is released", func(t *testing.T) {
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, documentClock: clocktest.Held()})
+		seedPeople(t, database, "alice")
+		createTestProject(t, handler, "PSTAT")
+		parent, child, grandchild := seedPriorityStatusCopyIssues(t, handler, "PSTAT")
+		held := holdUnmarkedIssueResolvedRow(t, database, parent)
+		writeAfterFirstCopyRefusal(t, handler, served, held, http.MethodPatch, "/api/v2/issues/"+child,
+			map[string]any{"priority": 2, "status": "in_progress"})
+		var priority *int
+		var status string
+		if err := database.Pool.QueryRow(t.Context(), `select priority, status from issues where key = $1`, child).Scan(&priority, &status); err != nil || priority == nil || *priority != 2 || status != "in_progress" {
+			t.Fatalf("the PATCH left priority %v, status %q (%v), want 2 and in_progress", priority, status, err)
+		}
+		if err := database.Pool.QueryRow(t.Context(), `select priority from issue_resolved where issue_key = $1`, grandchild).Scan(&priority); err != nil || priority == nil || *priority != 2 {
+			t.Fatalf("the grandchild resolves priority %v (%v), want 2", priority, err)
+		}
+		if differ := storedSortValuesThatDiffer(t, database); len(differ) > 0 {
+			t.Fatalf("the copies of %v differ from their sources", differ)
+		}
+	})
 }

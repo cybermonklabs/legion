@@ -598,6 +598,8 @@ var (
 	// DependencyCycle is a blocked_by or parent link that would make an issue wait on itself, or
 	// a dependency graph deeper than the walk that looks for one (assertNoWaitPath).
 	DependencyCycle = renamed("DEPENDENCY_CYCLE", http.StatusConflict, "ISSUE_CYCLE")
+	// WriteConflict is a projection recompute refused because a target issue's row is in flight.
+	WriteConflict = both("WRITE_CONFLICT", http.StatusServiceUnavailable)
 
 	// BlockNotFound is a {block_id} the path's document does not hold, the 404 a route's ID names
 	// as its BlockNotFound. /api/v1 answers it as it answers a block an operation names

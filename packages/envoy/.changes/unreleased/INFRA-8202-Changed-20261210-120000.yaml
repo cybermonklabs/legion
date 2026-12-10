@@ -8,8 +8,11 @@ body: |-
   status and newest event id: deferred triggers on `issues` and on `issue_last_event` keep them at
   each commit, for every build, under the lock `issue_resolved`'s recompute takes, waiting on at
   most one copied row a transaction and refusing a later row another transaction holds with
-  `40001`; a resumable background fill with its own progress row copies the rows stored before
-  them. Until that row reads done, tested in the statement that reads the page, these orders sort
+  `40001`, answered by issue writes as `503 WRITE_CONFLICT` with `Retry-After: 1` and nothing
+  applied from the refused transaction. The original PostgreSQL cause is kept for retry
+  classification; `writeIssue` adds no retry of its own. A resumable background fill with its
+  own progress row copies the rows stored before them. Until that row reads done, tested in
+  the statement that reads the page, these orders sort
   the filtered rows as before. Six indexes on `issue_resolved`, each built concurrently, hold the
   orders.
 time: 2026-12-10T12:00:00Z

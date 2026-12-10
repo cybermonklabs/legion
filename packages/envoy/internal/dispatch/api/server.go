@@ -599,6 +599,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 // independent work does not converge on this declaration.
 type server struct {
 	deps Deps
+	// skipWriteConflictMapping removes only the projection-conflict answer for a test's negative
+	// control. Every server the deployment builds leaves it false.
+	skipWriteConflictMapping bool
 	// lifetime bounds every live socket and the loops that serve them: it is the process's own
 	// context, cancelled when the server is shutting down, so a deploy closes each live socket
 	// with 1012, ending every subscription it carries, and http.Server.Shutdown is not held for
@@ -1418,6 +1421,7 @@ func (s *server) signInStillResolves(r *http.Request) error {
 type apiError struct {
 	code           apicode.Code
 	message        string
+	cause          error
 	statusOverride int // ANSWER_NOT_KEPT uses the original answer's status.
 	// retryAfter is the Retry-After the answer carries, in whole seconds, and 0 for an answer
 	// that carries none. Only a refusal that knows when the caller may come back sets it.
@@ -1431,6 +1435,11 @@ type apiError struct {
 }
 
 func (e *apiError) Error() string { return e.message }
+
+// Unwrap preserves a refusal's original cause. WRITE_CONFLICT keeps the projection
+// recompute's original *pgconn.PgError (SQLSTATE 40001) available to errors.As and
+// retry classification, while writeHandlerError answers a coded 503 with Retry-After: 1.
+func (e *apiError) Unwrap() error { return e.cause }
 
 // statusFor is the status e answers r with, in the version r's route serves.
 func (e *apiError) statusFor(r *http.Request) int {

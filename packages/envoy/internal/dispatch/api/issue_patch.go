@@ -245,6 +245,21 @@ type issueWriteResult struct {
 	moved *statusChangeMove
 }
 
+// priorityMembersWriteConflict maps only a projection's refusal of an in-flight target row
+// to 503 WRITE_CONFLICT with Retry-After: 1. Unwrap keeps the original PostgreSQL cause
+// available to errors.As and to the runner's retry classification.
+func priorityMembersWriteConflict(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "40001" && pgErr.Message == store.IssueResolvedCopyRefusal {
+		return &apiError{
+			code: apicode.WriteConflict, retryAfter: 1,
+			message: "a target issue is being updated by another write; nothing was applied",
+			cause:   err,
+		}
+	}
+	return nil
+}
+
 // writeIssue is the PATCH's write core. It parses the call's fields, takes the owner locks of
 // the issue and of every issue the write names, decides the write's refusals under them, and
 // writes the issue's row and everything beside it, the call's comment included, in a transaction
@@ -1246,6 +1261,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			}
 		}
 		if err := ledger.Commit(ctx); err != nil {
+			if !s.skipWriteConflictMapping {
+				if conflict := priorityMembersWriteConflict(err); conflict != nil {
+					return issueWriteResult{}, conflict
+				}
+			}
 			return issueWriteResult{}, err
 		}
 		after.LastSeq = appendedIssueLastSeq(key, appended)
