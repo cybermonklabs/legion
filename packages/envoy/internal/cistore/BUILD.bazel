@@ -73,6 +73,7 @@ go_test(
         "verify_watch_test.go",
         "whole_reads_test.go",
         "writer_test.go",
+        "zz_forced_cistore_hold_test.go",
     ],
     # dispatch-memory's cistore unit passes its tests as --test_filter; the skip takes only the
     # untagged alone row.
