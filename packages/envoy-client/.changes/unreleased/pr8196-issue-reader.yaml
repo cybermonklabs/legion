@@ -3,4 +3,4 @@ body: |-
     `dispatch doc-read --blocks` lists an `issue` scalar with its exact qualified reference, beside typed block pointers. Strings that merely contain references remain plain text. Listing a source workflow grants no execution assignment.
 time: 2026-12-08T12:31:15Z
 custom:
-    Issue: INFRA-4117
+    Issue: pr8196

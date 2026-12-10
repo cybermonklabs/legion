@@ -24,4 +24,4 @@ body: |-
     After canonical activation, use a compatible fix-forward release; the header of `20261210030531_canonical_work_records` gives the way back.
 time: 2026-12-09T17:07:47Z
 custom:
-    Issue: pr8452
+    Issue: pr8702

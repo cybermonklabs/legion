@@ -12,4 +12,4 @@ body: |-
     This change adds no production caller of the guard.
 time: 2026-12-09T17:07:47Z
 custom:
-    Issue: pr8452
+    Issue: pr8702
