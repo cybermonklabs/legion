@@ -702,11 +702,12 @@ type RouteMux interface {
 // Every route refuses a path or query parameter holding U+0000 or a byte that is not UTF-8 before
 // its handler runs (refuseUnstorableParameters), as decodeJSON refuses a U+0000 in a body.
 //
-// Every POST and PATCH route, and every PUT and DELETE route the rules of /api/v2 bind
-// (apiRoute.v2Bound: neither a test hook nor a row of the INFRA-979 tree), takes an
-// Idempotency-Key, and a repeat under one is answered from the key rather than run again
-// (keyedWrites, keyedMethod, request_keys.go). Every write route - a POST, PATCH, PUT or DELETE -
-// that names its presser in Dispatch-Login runs only as that person (refuseChangedLogin).
+// Of the routes not declared with NoRequestKey, every POST and PATCH route, and every PUT and
+// DELETE route the rules of /api/v2 bind (apiRoute.v2Bound: neither a test hook nor a row of the
+// INFRA-979 tree), takes an Idempotency-Key, and a repeat under one is answered from the key
+// rather than run again (keyedWrites, keyedMethod, request_keys.go). Every write route - a POST,
+// PATCH, PUT or DELETE - that names its presser in Dispatch-Login runs only as that person
+// (refuseChangedLogin).
 //
 // Every route apiRoute.decoded names - a routeRow's mount outside the INFRA-979 tree, at /api/v2
 // and, for a row served in both versions, at /api/v1 too - reads its query and its body through
