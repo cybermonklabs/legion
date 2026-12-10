@@ -1,0 +1,90 @@
+import { expect } from "@playwright/test";
+import { chooseAnswer, expectInboxAsk, openView, press, root, row, wholeText, words } from "./page";
+import type { Scenario, ScenarioCase } from "./scenario-types";
+
+export const sp01: Scenario = async (page, source) => {
+  const fixture = await source.load("ordinary");
+  const statement = fixture.statements[0];
+  const decision = fixture.decisions[0];
+  if (statement === undefined || decision === undefined) throw new Error("Spec fixture must hold a recorded shaping tie");
+  await source.request("GET", `/api/v1/issues/${fixture.key}/decisions`);
+  await openView(page, fixture, "spec");
+  await wholeText(words(row(page, statement.id)), statement.words);
+  const provenance = row(page, statement.id).locator("[data-spec-because]");
+  await expect(provenance, "the statement keeps its recorded shaping decision within the item").toContainText(decision.words);
+  const sourceLink = provenance.getByRole("link").first();
+  await expect(sourceLink).toHaveAttribute("href", /.+/);
+  await press(page, source, sourceLink);
+  await expect(row(page, decision.id)).toBeVisible();
+  await page.goBack();
+  await expect(row(page, statement.id)).toBeVisible();
+};
+
+export const sp02: Scenario = async (page, source) => {
+  const fixture = await source.load("ordinary");
+  const statement = fixture.statements[0];
+  if (statement === undefined) throw new Error("shared requirement fixture has no statement");
+  const changed = "Zinnia changed requirement words.";
+  await openView(page, fixture, "spec");
+  await source.request("POST", `/api/v1/artifacts/${fixture.spec.id}/edits`, { ops: [{ find: statement.words, op: "replace", with: changed }] });
+  await expect.poll(async () => JSON.stringify(await source.request("GET", `/api/v1/artifacts/${fixture.spec.id}/text`))).toContain(changed);
+  await expect(row(page, statement.id)).toContainText(changed);
+  for (const view of ["verification", "spec"] as const) {
+    await openView(page, fixture, view);
+    await expect(row(page, statement.id)).toHaveCount(1);
+    await expect(row(page, statement.id)).toContainText(changed);
+    await page.reload();
+    await expect(row(page, statement.id)).toContainText(changed);
+  }
+};
+
+export const sp03: Scenario = async (page, source) => {
+  const fixture = await source.load("ordinary");
+  const statement = fixture.statements[0];
+  const decision = fixture.decisions[0];
+  if (statement === undefined || decision === undefined) throw new Error("Spec fixture has no shaping decision");
+  await openView(page, fixture, "spec");
+  const packet = row(page, statement.id);
+  await expect(words(packet)).toContainText(statement.words);
+  await expect(words(packet)).not.toContainText(decision.words);
+  const provenance = packet.locator("[data-spec-because]");
+  await expect(provenance).toContainText(decision.words);
+  await expect(provenance).toContainText(decision.author ?? "Synthetic writer");
+  await expect(provenance).not.toContainText("alice");
+};
+
+export const sp04: Scenario = async (page, source) => {
+  const fixture = await source.load("ordinary");
+  const absent = fixture.statements[1];
+  if (absent === undefined) throw new Error("Spec fixture has no provenance-free statement");
+  await source.request("GET", `/api/v1/issues/${fixture.key}/decisions`);
+  await openView(page, fixture, "spec");
+  await expect(row(page, absent.id)).toContainText(absent.words);
+  await expect(row(page, absent.id), "known missing provenance is told without a fabricated decision").toContainText(/No (?:recorded |shaping )?decision/i);
+  await expect(row(page, absent.id).locator("[data-decision-card], [data-spec-because] a")).toHaveCount(0);
+};
+
+export const sp05: Scenario = async (page, source) => {
+  const fixture = await source.load("ordinary");
+  const statement = fixture.statements[0];
+  const ask = fixture.asks.find((item) => !item.answer);
+  if (statement === undefined || ask === undefined) throw new Error("Spec action fixture lacks its statement or question");
+  await openView(page, fixture, "spec");
+  const link = row(page, statement.id).getByRole("link", { name: /decision|Cedar/i }).first();
+  await expect(link, "a statement exposes its canonical shaping decision").toHaveAttribute("href", /.+/);
+  await press(page, source, link);
+  await openView(page, fixture, "decisions");
+  await chooseAnswer(page, source, ask.id);
+  await expect.poll(async () => (await source.request<{ ask: { answer: { selected: string[] } | null } }>("GET", `/api/v1/asks/${ask.id}`)).ask.answer?.selected).toEqual(["Amber"]);
+  await page.reload();
+  await expect(root(page)).toContainText("Amber");
+  await expectInboxAsk(page, fixture, ask.id, "Amber");
+};
+
+export const specCases: readonly ScenarioCase[] = [
+  { id: "SP-01", run: sp01, base: "fails on whole coherent statement/provenance item" },
+  { id: "SP-02", run: sp02, base: "passes as retained" },
+  { id: "SP-03", run: sp03, base: "fails on recorded decision words and author beside statement" },
+  { id: "SP-04", run: sp04, base: "fails on honest missing-provenance line" },
+  { id: "SP-05", run: sp05, base: "fails on canonical shared decision action reached from Spec" },
+];
