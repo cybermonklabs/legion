@@ -566,11 +566,7 @@ func TestARacedKeyedWakeStoresTheWinningEnvelopeOnTheProjectSubject(t *testing.T
 	}
 }
 
-// A wake of a project reaches that project's wake subject and the shared one, and no other
-// project's: a message to a session of P, a project of its own (at this base no project has a
-// private form of its subjects, so P's wake goes on notifications.legion.<P>.wake as any project's
-// does), that has no interest row stores its wake on P's subject and on the shared one, the send
-// route's and the durable's under one key, and a consumer of project A's subject gets nothing.
+// This covers project isolation, not private subject forms, which contracts does not define.
 func TestAWakeOfAProjectReachesNoOtherProjectsSubject(t *testing.T) {
 	t.Parallel()
 	const private, privateSubject = "vault", "notifications.legion.vault.wake"

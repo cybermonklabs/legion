@@ -328,17 +328,17 @@ type sessionRelays struct {
 	relays map[string]*relayRun
 	// listed holds, by session id, the consumers listed for the relays that gaining the durable
 	// binding starts together (listConsumers), until the loop has applied the events of that gain;
-	// nil otherwise. The same map is handed to the consumer sweep, whose first pass after the gain
-	// reads it (sweep), so nothing writes it once it is listed. listedAt is the mark taken before
-	// that list. listRefusedLogged is set once a list refused for want of the grant is logged. Only
-	// the loop reads or writes the fields.
+	// nil otherwise. Fixed-mode cleanup shares this map, so nothing writes it after listing.
+	// Fresh-mode cleanup needs full consumer sets and lists independently. listedAt is the mark
+	// taken before that list. listRefusedLogged is set once a list refused for want of the grant
+	// is logged. Only the loop reads or writes the fields.
 	listed            map[string]*jetstream.ConsumerInfo
 	listedAt          uint64
 	listRefusedLogged bool
-	// sweep is the consumer sweep each gain and loss of the durable binding is told of, and handed
-	// the list of each gain (sessionConsumerSweep.bindingListed), so that its first pass after a
-	// gain makes no list of its own; nil on a listener that runs no sweep pass, an edge one. It
-	// is set before the binding is first gained (newSessionConsumerSweep) and read-only after.
+	// sweep receives each binding gain and loss and the list made at a gain. Fixed-mode cleanup
+	// reuses the list to avoid a second one; fresh-mode cleanup needs sets not held here.
+	// It must be set before the first binding gain and stay read-only afterwards; nil on an edge
+	// listener, which runs no sweep pass.
 	sweep *sessionConsumerSweep
 
 	// restarts holds a token for each relay restarting its consumer, relayRestartLimit at most.

@@ -2208,10 +2208,9 @@ func main() {
 	}
 	deps.Store(ready)
 	logger.Info("envoy-listener ready (NATS connected)")
-	// The consumer sweep of a listener that runs its passes, every one but an edge listener, is
-	// made before the binding is gained, so the relays hand it the list they make at that gain
-	// and its first pass lists nothing of its own (newSessionConsumerSweep); its loop starts
-	// below (Phase 6b0a).
+	// Construct the sweep before gaining the binding so fixed-mode cleanup can reuse
+	// the relays' startup list instead of issuing another list. Fresh-mode cleanup
+	// needs full consumer sets, which that relay list does not retain.
 	consumerSweep := newSessionConsumerSweep(edge, delivery, sessions, ready, relays, logger)
 	// This task holds its machine's durable binding: among the tasks of one machine id, it alone
 	// relays the session consumers. A task that loses the binding stops relaying, and one that
