@@ -30,8 +30,9 @@ Anchored comment and decision cards keep their wanted positions beside the docum
 Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
 After a change reaches the page, the cards must not overlap after two completed rendering frames, and their Keep, Change and reply/open controls must remain topmost at their centres.
 
-While a decision card stays mounted, Dashboard's Waiting list keeps the nodes of its heading and text when the decisions read answers that decision unchanged, at the same place or another, even when the names read changes.
-A table's sideways scroll, a selection and a link's focus in that text survive such a redraw; a decision whose text changed is drawn with its new text.
+While a decision card stays mounted, Dashboard's Waiting list keeps the nodes of its heading and text when the decisions read answers that decision unchanged, even when the names read changes.
+A table's sideways scroll, a selection and a link's focus in that text survive such a redraw while the card's nodes stay in place in the page, with no removal and reinsertion; the page does not promise to keep them through a redraw that moves those nodes.
+A decision whose text changed is drawn with its new text.
 
 A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
 Its accessible name does not wait for the remaining document blocks to finish building.

@@ -617,10 +617,13 @@ function written(like: DecisionEntry, change: Written): DecisionEntry {
 // The decisions read can answer its entries in another order than the answer before it, as when
 // an agent's edit of one decision moves that decision after the others. A decision the next answer
 // holds unchanged is drawn from the entry the page held, wherever the answer places it, so its
-// card, its heading and its body keep the nodes they painted, and a reader keeps a table's
-// sideways scroll, a selection or a link's focus in them. A decision whose words changed draws
-// its new words, one the answer no longer holds leaves, and one it holds for the first time is
-// drawn. Each answer is a copy of its own, as a server's is.
+// card, its heading and its body keep the nodes they painted. A table's sideways scroll, a
+// selection or a link's focus in them survives while the card's nodes stay in place in the page,
+// with no removal and reinsertion; the page does not promise to keep them through a redraw that
+// moves those nodes. The new answer below moves the card, so the test checks only that it keeps
+// its nodes. A decision whose words changed draws its new words, one the answer no longer holds
+// leaves, and one it holds for the first time is drawn. Each answer is a copy of its own, as a
+// server's is.
 test("a decision the next decisions read answers unchanged at another place keeps its card's, heading's and body's nodes, while another draws its new words, one leaves and one comes", async () => {
   const store = fixtures();
   store.asks = [];
