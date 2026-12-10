@@ -100,12 +100,10 @@
 // the 200 and no Content-Type, Content-Encoding or Content-Length.
 //
 // A route that sets its own ETag keeps it: the comment lists of an issue and of a document and
-// an issue's events read their validators from metadata before they read their rows, and an
-// issue's references and GET /api/v2/reference-targets hash their own answer once they have read
-// it. GET /api/v2/comments/{id}/body joins the comment's revision its answer was read at to the
-// hex SHA-256 of that whole answer: the comment's id, whether its blocks are indexed, its body,
-// and each block's id, from and to. Its tag is "<revision>-<digest>", one tag for every content
-// coding. These six routes answer their own 304.
+// an issue's events read their validators from metadata before they read their rows, an issue's
+// references and GET /api/v2/reference-targets hash their own answer once they have read it, and
+// GET /api/v2/comments/{id}/body tags its answer with the comment's revision and a hash of that
+// answer, as its route's description gives it. These six routes answer their own 304.
 //
 // GET /api/v2/artifacts/{id}/versions/{number} tags a file's or an image's bytes, inline or with
 // download=true, and a document's Markdown download with the quoted hex
