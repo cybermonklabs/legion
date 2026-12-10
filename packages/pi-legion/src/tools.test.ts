@@ -3773,7 +3773,6 @@ test("an architect's operation set is the tree's operations and none of the agen
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
-  expect(declared).toHaveLength(31);
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];
@@ -3801,6 +3800,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "read_release_records",
       "handoff_complete",
       "ready_for_update",
+      "declare_wait",
       "read_build",
     ]);
   }

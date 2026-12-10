@@ -155,6 +155,13 @@ const implementer: ClaimCapability = {
   generation: 1,
 }
 
+/** The pane environment of LEGION-208's implementer, as the role launcher sets it: the issue and
+ * that issue's own working copy, where `stepCopy` finds the step a handoff completion reads. */
+const pane = {
+  LEGION_ISSUE: "LEGION-208",
+  LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
+}
+
 /** The branch-head lookup of a tool that must never signal readiness for an update. */
 const noBranchHead = async (): Promise<never> => {
   throw new Error("no branch-head lookup expected")
@@ -177,6 +184,7 @@ test("answerLegionTool tells the host an update answered and nothing of a comple
   const runtime = {
     daemon: client,
     claim: () => implementer,
+    env: pane,
     handoffReport: async () => ({ commit: "c0ffee" }),
     branchHead: async () => "",
   }
@@ -294,6 +302,7 @@ test("handoff_complete finds the record and commit for the issue's phase and the
     {
       daemon: client,
       claim: () => implementer,
+      env: pane,
       handoffReport: async (issue: HandoffRecordFields, role: LegionStepRole) => {
         lookups.push(`${issue.phase} ${role}`)
         return {
@@ -394,6 +403,7 @@ test("the retro's handoff_complete sends its rating of the plan as planRating an
     {
       daemon: client,
       claim: () => implementer,
+      env: pane,
       handoffReport: async (issue: HandoffRecordFields, role: LegionStepRole) => {
         lookups.push(`${issue.phase} ${role}`)
         return { commit: standing }
@@ -426,6 +436,7 @@ test("a tester's fail sends return_to as returnTo", async () => {
     {
       daemon: client,
       claim: () => ({ ...implementer, role: "tester" }),
+      env: pane,
       handoffReport: async () => ({ commit: tested }),
       branchHead: noBranchHead,
     },
@@ -451,6 +462,7 @@ test("a handoff report the pane refuses posts nothing and mints nothing", async 
       {
         daemon: client,
         claim: () => implementer,
+        env: pane,
         handoffReport: async () => {
           throw new Error(
             "LEGION-208 has no implement handoff in Dispatch that this session wrote: write it with `dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`, then complete again",
