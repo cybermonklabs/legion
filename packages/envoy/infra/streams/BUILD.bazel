@@ -28,14 +28,16 @@ go_test(
         "census_pages_test.go",
         "census_test.go",
         "command_test.go",
+        "export_test.go",
         "forcedorder_test.go",
+        "markers_test.go",
         "streams_test.go",
     ],
+    embed = [":streams"],
     # envoy-infra-go's operator-made streams proof and forced-order steps run this package's tests
     # with the host go (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
-        ":streams",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/streamset",

@@ -150,7 +150,7 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // removes what the declared set does not name: a stream outside it, removed with STREAM.DELETE; a
 // consumer whose name matches no shape, or whose configuration differs from its shape's, removed
 // with CONSUMER.DELETE. A declared stream that the server writes with no client
-// (streamset.ServerWrites: a source, a mirror, a republish or a subject transform) it fails naming
+// (streamset.ServerWrites: a source, a mirror, a republish, a subject transform or delete markers) it fails naming
 // the setting, and one that the hold's preflight does not read (outside streamset.HoldStreams:
 // ENVOY_MEASURE and the Legion task bucket) it updates back to the build's configuration with
 // STREAM.UPDATE, never deleted. One the preflight reads it updates nowhere: the preflight refuses
@@ -263,7 +263,7 @@ func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error
 			continue
 		}
 		restored := info.Config
-		restored.Sources, restored.Mirror, restored.RePublish, restored.SubjectTransform = nil, nil, nil, nil
+		restored.Sources, restored.Mirror, restored.RePublish, restored.SubjectTransform, restored.SubjectDeleteMarkerTTL = nil, nil, nil, nil, 0
 		report.Failures = append(report.Failures, Finding{Stream: name, What: named})
 		if err := Request(ctx, conn, "$JS.API.STREAM.UPDATE."+name, restored, nil); err != nil {
 			report.Failures = append(report.Failures, Finding{Stream: name, What: "its update back to the build's configuration failed: " + err.Error()})

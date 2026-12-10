@@ -229,31 +229,35 @@ func (i *Info) UnmarshalJSON(raw []byte) error {
 // The settings of a stream's configuration through which the server writes with no client
 // (ServerWrites), by their names in nats-server's stream configuration.
 const (
-	SettingSources          = "sources"
-	SettingMirror           = "mirror"
-	SettingRePublish        = "republish"
-	SettingSubjectTransform = "subject_transform"
-	SettingMsgSchedules     = "allow_msg_schedules"
+	SettingSources                = "sources"
+	SettingMirror                 = "mirror"
+	SettingRePublish              = "republish"
+	SettingSubjectTransform       = "subject_transform"
+	SettingMsgSchedules           = "allow_msg_schedules"
+	SettingSubjectDeleteMarkerTTL = "subject_delete_marker_ttl"
 )
 
 // ServerWrite is one setting of a stream's configuration through which the server writes with no
 // client: it reads another stream into this one (sources, mirror), hands each message it stores to
-// another subject (republish), stores it under another subject (subject_transform), or publishes a
-// message later on a subject the message names (allow_msg_schedules).
+// another subject (republish), stores it under another subject (subject_transform), publishes a
+// message later on a subject the message names (allow_msg_schedules), or stores a delete marker on
+// a subject whose last message it removes by the stream's age or a message's TTL
+// (subject_delete_marker_ttl).
 type ServerWrite struct {
 	// Setting is the setting's name in nats-server's stream configuration (SettingSources and the
 	// rest).
 	Setting string
 	// Value is what the setting holds, as a person reads it: the sources' names, the mirror's name,
-	// a republish's or a subject transform's source -> destination, or true.
+	// a republish's or a subject transform's source -> destination, true, or the markers' TTL.
 	Value string
-	// Off is what the setting holds when it is off, as a person reads it: none, or false.
+	// Off is what the setting holds when it is off, as a person reads it: none, false or 0s.
 	Off string
 }
 
 // String is w as a finding names it, its value quoted (%q), since a client holding the stream's
 // STREAM.UPDATE chooses it: sources from "<names>", mirror of "<name>", republish or
-// subject_transform "<source> -> <destination>", or allow_msg_schedules.
+// subject_transform "<source> -> <destination>", allow_msg_schedules, or subject_delete_marker_ttl
+// <duration>, a duration this package formats.
 func (w ServerWrite) String() string {
 	switch w.Setting {
 	case SettingSources:
@@ -262,15 +266,29 @@ func (w ServerWrite) String() string {
 		return fmt.Sprintf("mirror of %q", w.Value)
 	case SettingMsgSchedules:
 		return w.Setting
+	case SettingSubjectDeleteMarkerTTL:
+		return w.Setting + " " + w.Value
 	}
 	return fmt.Sprintf("%s %q", w.Setting, w.Value)
 }
 
+// SubjectDeleteMarkers is config's subject_delete_marker_ttl as ServerWrites names it, and false
+// when it is unset (SubjectDeleteMarkerTTL of 0 or less): with it set, nats-server stores a delete
+// marker, with no client, on each subject whose last message it removes by the stream's age or a
+// message's TTL. No declared row sets it (topology's TestEveryDeclaredRowLeavesSubjectDeleteMarkerTTLUnset),
+// and a held command refuses a store whose configuration sets it before it sends any store write.
+func SubjectDeleteMarkers(config nats.StreamConfig) (ServerWrite, bool) {
+	if config.SubjectDeleteMarkerTTL <= 0 {
+		return ServerWrite{}, false
+	}
+	return ServerWrite{Setting: SettingSubjectDeleteMarkerTTL, Value: config.SubjectDeleteMarkerTTL.String(), Off: "0s"}, true
+}
+
 // ServerWrites names each setting of info's configuration through which the server writes with no
-// client, in this order: sources, mirror, republish, subject_transform and allow_msg_schedules. It
-// is the one reading of them: the writer hold's preflight, census and postcheck refuse a protected
-// stream by it, the census updates a declared stream back without them, and Drift names each as a
-// difference.
+// client, in this order: sources, mirror, republish, subject_transform, allow_msg_schedules and
+// subject_delete_marker_ttl. It is the one reading of them: the writer hold's preflight, census and
+// postcheck refuse a protected stream by it, the census updates a declared stream back without
+// them, and Drift names each as a difference.
 func ServerWrites(info Info) []ServerWrite {
 	config := info.Config
 	var writes []ServerWrite
@@ -288,6 +306,9 @@ func ServerWrites(info Info) []ServerWrite {
 	}
 	if info.AllowMsgSchedules {
 		writes = append(writes, ServerWrite{Setting: SettingMsgSchedules, Value: "true", Off: "false"})
+	}
+	if markers, ok := SubjectDeleteMarkers(config); ok {
+		writes = append(writes, markers)
 	}
 	return writes
 }
@@ -333,9 +354,10 @@ func Drift(s Stream, info Info) []Difference {
 	}
 	for _, write := range ServerWrites(info) {
 		// The value is the stream's own text, which a client holding its STREAM.UPDATE chose, so it
-		// is quoted wherever a report prints it; allow_msg_schedules holds only true.
+		// is quoted wherever a report prints it; allow_msg_schedules holds only true, and
+		// subject_delete_marker_ttl a duration this package formats.
 		value := fmt.Sprintf("%q", write.Value)
-		if write.Setting == SettingMsgSchedules {
+		if write.Setting == SettingMsgSchedules || write.Setting == SettingSubjectDeleteMarkerTTL {
 			value = write.Value
 		}
 		add(write.Setting, false, write.Off, value)

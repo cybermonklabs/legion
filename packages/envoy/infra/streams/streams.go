@@ -219,11 +219,28 @@ func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Re
 // updates, and refuses to run unless phase reads the hold row held (ErrWrongPhase). No grant
 // outside a hold holds a stream create or update, ENVOY_MEASURE's included: a create or an update
 // carries a configuration of the caller's choosing, whose republish could write any subject, so
-// this is ENVOY_MEASURE's one maker. The barrier is not its.
+// this is ENVOY_MEASURE's one maker. The barrier is not its. A row that sets
+// subject_delete_marker_ttl it refuses before it sends any store create or update (markerFailures).
 func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, phase Phase) (Report, error) {
+	return update(ctx, conn, streamset.Declared(settings), phase)
+}
+
+// update is Update over declared: after the phase check it refuses, naming each store and the
+// setting, every row of declared that sets subject_delete_marker_ttl (markerFailures), before it
+// reads or sends anything else, and with none it makes and raises each row (makeAndRaise).
+func update(ctx context.Context, conn *nats.Conn, declared []streamset.Stream, phase Phase) (Report, error) {
 	if err := requirePhase(ctx, "streams update", phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return Report{}, err
 	}
+	if failures := markerFailures("streams update", declared); len(failures) > 0 {
+		return Report{Failures: failures}, nil
+	}
+	return makeAndRaise(ctx, conn, declared)
+}
+
+// makeAndRaise makes each protected row of declared, and ENVOY_MEASURE's, that is missing on conn
+// and raises each that is there, as Update says.
+func makeAndRaise(ctx context.Context, conn *nats.Conn, declared []streamset.Stream) (Report, error) {
 	js, err := conn.JetStream(nats.MaxWait(RequestWait))
 	if err != nil {
 		return Report{}, err
@@ -233,7 +250,7 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 		return Report{Unknown: []string{unknown}}, nil
 	}
 	var report Report
-	for _, stream := range streamset.Declared(settings) {
+	for _, stream := range declared {
 		if stream.Transient || !(stream.Protected || stream.Name == streamset.MeasureStream) {
 			continue
 		}
@@ -271,6 +288,32 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 		report.Changes = append(report.Changes, Finding{Stream: stream.Name, What: what})
 	}
 	return report, nil
+}
+
+// markerFailures are command's failures of each row of declared whose configuration sets
+// subject_delete_marker_ttl (markerFailure), in declared's order, and none when no row sets it.
+func markerFailures(command string, declared []streamset.Stream) []Finding {
+	var failures []Finding
+	for _, stream := range declared {
+		if failure, ok := markerFailure(command, stream.Name, stream.Config); ok {
+			failures = append(failures, failure)
+		}
+	}
+	return failures
+}
+
+// markerFailure is command's refusal of the store name whose configuration, config, sets
+// subject_delete_marker_ttl (streamset.SubjectDeleteMarkers), and false for one that leaves it
+// unset. With it set, nats-server stores a delete marker in the store with no client each time it
+// removes a subject's last message by age, which no hold can fence, so a held command refuses such a
+// store, whether its row or its configuration as read carries it, before it sends any store create
+// or update: no reviewed row sets it.
+func markerFailure(command, name string, config nats.StreamConfig) (Finding, bool) {
+	markers, ok := streamset.SubjectDeleteMarkers(config)
+	if !ok {
+		return Finding{}, false
+	}
+	return Finding{Stream: name, What: markers.String() + ": nats-server stores a delete marker in this store with no client, which no hold fences; " + command + " sets it on no store, and sent no store create or update"}, true
 }
 
 func differences(drift []streamset.Difference) string {

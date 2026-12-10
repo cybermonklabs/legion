@@ -69,8 +69,8 @@ type Change struct {
 //   - a stream step 1 found absent and the command did not create stays absent, and no other
 //     stream is absent.
 //
-// Each present stream must again show no sources, no mirror, no republish, no subject transform
-// and allow_msg_schedules false, and then the writer census runs again over the account, read
+// Each present stream must again show no sources, no mirror, no republish, no subject transform,
+// allow_msg_schedules false and no subject_delete_marker_ttl, and then the writer census runs again over the account, read
 // again while its answer is not whole, as the hold's own census is (wholeCensusIn). Any other
 // difference stops the command naming the stream. The readings, in streamset.HoldStreams' order,
 // are returned.

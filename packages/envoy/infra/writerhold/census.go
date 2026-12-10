@@ -47,7 +47,8 @@ type Census struct {
 // a $<digits> token or a {{...}} function builds its output from the source subject's tokens, so
 // its spelling does not show what it writes) or is a literal one that overlaps a protected
 // subject; a push consumer whose deliver_subject overlaps a protected subject; a protected stream
-// with sources or a mirror; and a protected stream with allow_msg_schedules (refuseServerWrites).
+// with sources or a mirror; a protected stream with allow_msg_schedules; and a protected stream with
+// subject_delete_marker_ttl (refuseServerWrites).
 func TakeCensus(ctx context.Context, nc *nats.Conn, present, missingAccepted []string) (*Census, error) {
 	return takeCensus(ctx, nc, StepCensus, present, missingAccepted)
 }
@@ -120,8 +121,9 @@ func absentAssignments(ctx context.Context, nc *nats.Conn, step string, missing,
 // writersInside refuses, in step, the first writer inside the server the census finds aimed at a
 // protected subject or stream (TakeCensus): a republish's or a subject transform's destination, of
 // any stream, that is not a literal subject or overlaps a protected subject; every other setting
-// through which the server writes a protected stream with no client (streamset.ServerWrites:
-// sources, a mirror, message schedules); and a push consumer delivering onto a protected subject.
+// through which the server writes a protected stream with no client (classifyServerWrites:
+// sources, a mirror, message schedules, subject delete markers); and a push consumer delivering
+// onto a protected subject.
 func writersInside(step string, census *Census) error {
 	protected := protectedSubjects(census.Streams)
 	for _, info := range census.Streams {
@@ -139,7 +141,7 @@ func writersInside(step string, census *Census) error {
 		if !isProtectedStream(cfg.Name) {
 			continue
 		}
-		writes := slices.DeleteFunc(streamset.ServerWrites(info), func(write streamset.ServerWrite) bool {
+		writes := slices.DeleteFunc(classifyServerWrites(info), func(write streamset.ServerWrite) bool {
 			return write.Setting == streamset.SettingRePublish || write.Setting == streamset.SettingSubjectTransform
 		})
 		if err := refuseServerWrites(step, cfg.Name, writes); err != nil {

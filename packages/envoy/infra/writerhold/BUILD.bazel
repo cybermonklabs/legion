@@ -111,6 +111,7 @@ go_test(
         "hubflags_test.go",
         "journal_test.go",
         "kube_test.go",
+        "markers_test.go",
         "placement_test.go",
         "placement_update_test.go",
         "postcheck_census_test.go",

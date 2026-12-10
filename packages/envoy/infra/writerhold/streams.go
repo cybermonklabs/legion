@@ -47,7 +47,7 @@ type StreamReading struct {
 // bucket for the cutover's first create-bucket, a buckets-create target, and so on); for those
 // alone `stream not found` is recorded as expected absence. An absent stream the workflow does not
 // declare stops the hold naming it, any other read error is UNKNOWN, and a present stream must
-// show no sources, no mirror, no republish, no subject transform and allow_msg_schedules false,
+// show no sources, no mirror, no republish, no subject transform, allow_msg_schedules false and no subject_delete_marker_ttl,
 // since a listener holding STREAM.UPDATE on a copied bucket could have set any of them before the
 // hold, and each makes the server write the stream with no client. Such a stream stops the hold
 // naming the stream, each setting and how to remove it before the hold (removeServerWrites). The
@@ -87,11 +87,19 @@ func readingOf(info streamset.Info) StreamReading {
 	return StreamReading{Name: info.Config.Name, Created: info.Created, LastSeq: info.State.LastSeq, Messages: info.State.Msgs}
 }
 
+// classifyServerWrites is the hold's one reading of the settings through which the server writes
+// a stream with no client, streamset.ServerWrites: the preflight and the postcheck (serverWriters)
+// and the census (writersInside) refuse a protected stream by it. It is a variable only so that
+// TestHoldRefusesAProtectedStoreWithSubjectDeleteMarkers can show that a classification without
+// subject_delete_marker_ttl lets a marker-enabled protected stream through all three.
+var classifyServerWrites = streamset.ServerWrites
+
 // serverWriters refuses, in step, a protected stream, info, that the server itself writes with no
-// client (streamset.ServerWrites): one that sources or mirrors another stream, republishes,
-// transforms its subjects or allows message schedules. The preflight and the postcheck run it.
+// client (classifyServerWrites): one that sources or mirrors another stream, republishes,
+// transforms its subjects, allows message schedules or stores subject delete markers. The
+// preflight and the postcheck run it.
 func serverWriters(step string, info streamset.Info) error {
-	return refuseServerWrites(step, info.Config.Name, streamset.ServerWrites(info))
+	return refuseServerWrites(step, info.Config.Name, classifyServerWrites(info))
 }
 
 // refuseServerWrites refuses, in step, the protected stream stream for writes, settings of its
@@ -126,8 +134,8 @@ func refuseServerWrites(step, stream string, writes []streamset.ServerWrite) err
 // stream edit, which reads the stream's configuration (STREAM.INFO) and sends it back without the
 // setting (STREAM.UPDATE): natscli 0.5.0 is its first release whose --no-republish removes a
 // republish, and for a KV_ stream it asks to go on even with --force. It removes a republish, a
-// subject transform and a mirror; no command removes sources or message schedules, which only a
-// person can remove.
+// subject transform and a mirror; no command removes sources, message schedules or
+// subject_delete_marker_ttl, which only a person can remove.
 func removeServerWrites(stream string, writes []streamset.ServerWrite) string {
 	var removable, flags, personal []string
 	for _, write := range writes {

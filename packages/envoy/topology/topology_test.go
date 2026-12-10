@@ -237,3 +237,46 @@ func TestTheRevisionsRowNamesEachInputWithItsSource(t *testing.T) {
 		t.Error("the row names no source of its multiplier, budget and fill")
 	}
 }
+
+// markerRows are the names of the rows of stores whose stream configuration sets
+// subject_delete_marker_ttl: a stream row's own, and a bucket row's as nats.go renders its stream
+// (Config).
+func markerRows(stores []topology.Store) []string {
+	var names []string
+	for _, store := range stores {
+		if store.Config().SubjectDeleteMarkerTTL != 0 {
+			names = append(names, store.Name())
+		}
+	}
+	return names
+}
+
+// No row of the table sets subject_delete_marker_ttl, through which nats-server stores a delete
+// marker with no client: every stream row leaves it unset, and so does every bucket row's rendered
+// stream. The fault control sets it on one row of a copy of the table, and the check names that row.
+func TestEveryDeclaredRowLeavesSubjectDeleteMarkerTTLUnset(t *testing.T) {
+	t.Parallel()
+	stores := topology.Declared()
+	if marked := markerRows(stores); len(marked) > 0 {
+		t.Fatalf("the rows %v set subject_delete_marker_ttl, which no row may set", marked)
+	}
+	var streams, buckets int
+	for _, store := range stores {
+		if store.Bucket != nil {
+			buckets++
+		} else {
+			streams++
+		}
+	}
+	if streams == 0 || buckets == 0 {
+		t.Fatalf("the table holds %d stream rows and %d bucket rows, so the check read no row of one kind", streams, buckets)
+	}
+
+	faulted := topology.Declared()
+	marked := *faulted[0].Stream
+	marked.SubjectDeleteMarkerTTL = time.Minute
+	faulted[0].Stream = &marked
+	if got, want := markerRows(faulted), []string{faulted[0].Name()}; !slices.Equal(got, want) {
+		t.Fatalf("fault control: with subject_delete_marker_ttl set on %s the check names %v, want %v", faulted[0].Name(), got, want)
+	}
+}

@@ -2,6 +2,7 @@ package streamset_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -62,4 +63,34 @@ func TestADriftedServerWriteIsReportedQuoted(t *testing.T) {
 	}
 	require.Equal(t, `"> -> out\n\x1b[2J"`, got)
 	require.NotContains(t, got, "\n")
+}
+
+// ServerWrites names subject_delete_marker_ttl, through which nats-server stores a delete marker
+// with no client, for a configuration that sets it, and Drift reports it, the TTL printed as a
+// duration and wanted 0s; a configuration that leaves it unset, or sets it at 0, names no server
+// write. The control is the same declared stream with the setting at zero, whose reading is empty,
+// so the finding is the setting's.
+func TestServerWritesNamesASubjectDeleteMarkerTTL(t *testing.T) {
+	t.Parallel()
+	for _, stream := range streamset.Declared(streamset.Settings{}) {
+		if stream.Transient {
+			continue
+		}
+		t.Run(stream.Name, func(t *testing.T) {
+			info := deployed(stream, 1)
+			require.Empty(t, streamset.ServerWrites(info), "the declared stream with no marker TTL")
+			_, set := streamset.SubjectDeleteMarkers(info.Config)
+			require.False(t, set, "a configuration with no marker TTL")
+
+			info.Config.SubjectDeleteMarkerTTL = 30 * time.Second
+			want := streamset.ServerWrite{Setting: streamset.SettingSubjectDeleteMarkerTTL, Value: "30s", Off: "0s"}
+			require.Equal(t, []streamset.ServerWrite{want}, streamset.ServerWrites(info))
+			require.Equal(t, "subject_delete_marker_ttl 30s", want.String())
+			got, set := streamset.SubjectDeleteMarkers(info.Config)
+			require.True(t, set)
+			require.Equal(t, want, got)
+			require.Contains(t, streamset.Drift(stream, info),
+				streamset.Difference{Setting: streamset.SettingSubjectDeleteMarkerTTL, Want: "0s", Got: "30s"})
+		})
+	}
 }
