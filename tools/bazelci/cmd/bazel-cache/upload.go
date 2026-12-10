@@ -926,7 +926,17 @@ func (u *uploader) prepare(ctx context.Context, invocations []*invocationFacts, 
 // blobsOf lists the blobs an entry names, each output directory's files among them, and refuses
 // the entry for a blob it cannot trust.
 func (u *uploader) blobsOf(ctx context.Context, e *entry, a *bucket.ActionResult, p payload, checked map[string]string) error {
-	digests := a.FileBlobs()
+	var digests []bucket.Digest
+	for _, f := range a.Files {
+		if !f.Inline {
+			digests = append(digests, f.Digest)
+		}
+	}
+	for _, d := range []*bucket.Digest{a.StdoutDigest, a.StderrDigest} {
+		if d != nil {
+			digests = append(digests, *d)
+		}
+	}
 	for _, dir := range a.Directories {
 		digests = append(digests, dir.TreeDigest)
 		if dir.RootDigest != nil {

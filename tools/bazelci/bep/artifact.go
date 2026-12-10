@@ -28,9 +28,8 @@ import (
 //     files unchanged; and testlogs/d000001/, testlogs/d000002/, ..., the reports the build events
 //     reference and the testlogs directories that hold them;
 //   - cache: invocation-id.txt, the manifest's Bazel UUID and a newline, and bazel-new/ac/ and
-//     bazel-new/cas/: of the job's disk cache, the entry of each spawn the compact log shows
-//     executed and each blob that entry names. It holds no result metadata and no report; the
-//     results hold no cache blob.
+//     bazel-new/cas/, the job's disk cache. It holds no result metadata and no report; the results
+//     hold no cache blob.
 //
 // Bundle writes one invocation and uploads nothing. Its caller places the two directories at
 // <invocation>/ under the job's two transport roots, which the job uploads as
@@ -61,15 +60,12 @@ type Origin struct {
 	RunID      int64  `json:"run_id"`
 	// Attempt is GitHub's run_attempt, not a Bazel retry.
 	Attempt int `json:"attempt"`
-	// Job is the producer's complete artifact token, the <job> of bazel-results-<job>-<attempt>
-	// and bazel-cache-<job>-<attempt>, and no reader takes it apart. bazel-test's collector writes
-	// the runner job's identity and the invocation's ordinal in that job
-	// (daemon-go-1234-0000); a literal workflow job ID (changes) or matrix + "-" + entry
-	// (shard-x86-64-1) is a token too.
+	// Job is the producer's artifact token. A nonmatrix job uses its literal workflow job ID
+	// (changes, browser-report). A planned matrix entry uses matrix + "-" + entry
+	// (lint-lint, shard-x86-64-1).
 	Job string `json:"job"`
-	// Invocation is the invocation token, the name of the invocation's directory in both
-	// artifacts: a configuration group and an ordinal within the job (ci-0000; bazel-test's
-	// collector also writes helpers-0000 for its own build). It never stands for BazelUUID.
+	// Invocation is the invocation token: the configuration group and the command's ordinal
+	// within the job (ci-0000). It names the artifact and never stands for BazelUUID.
 	Invocation   string `json:"invocation"`
 	Architecture string `json:"architecture"`
 	Command      string `json:"command"`

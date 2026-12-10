@@ -92,7 +92,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-e2e-local
-          check-run-id: ${{ job.check_run_id }}
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
@@ -120,14 +119,6 @@ jobs:
         with:
           name: envoy-e2e-local-evidence-${{ github.run_attempt }}
           path: packages/envoy/out/e2e
-      # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
-      - &collect_helper
-        name: Collect the collector's build where no earlier step of the job collected it
-        if: always()
-        uses: ./.github/actions/bazel-test/invocation
-        with:
-          dir: ${{ runner.temp }}/bazel-invocations/helper
-          command: build
       # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
       - &stop_reader
         name: Stop the owned cache reader
@@ -183,7 +174,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-refill
-          check-run-id: ${{ job.check_run_id }}
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
@@ -200,7 +190,6 @@ jobs:
           job: envoy-refill
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-refill
-      - *collect_helper
       - *stop_reader
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

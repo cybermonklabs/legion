@@ -89,7 +89,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: pi-envoy
-          check-run-id: ${{ job.check_run_id }}
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
@@ -115,13 +114,6 @@ jobs:
           path: ${{ runner.temp }}/bazel-test/pi-envoy-pi-envoy-1/testlogs/packages/pi-envoy/pack/test.outputs/*.tgz
           if-no-files-found: ignore
 
-      # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
-      - name: Collect the collector's build where no earlier step of the job collected it
-        if: always()
-        uses: ./.github/actions/bazel-test/invocation
-        with:
-          dir: ${{ runner.temp }}/bazel-invocations/helper
-          command: build
       # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
       - name: Stop the owned cache reader
         if: always()

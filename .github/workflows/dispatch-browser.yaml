@@ -238,25 +238,13 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
-          # Only ci.yaml's call, which passes ci-ok-changes, collects its invocations: the cache
-          # upload reads ci.yaml's runs alone, so the nightly call builds no collector.
-          # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
-          check-run-id: ${{ inputs.ci-ok-changes != '' && job.check_run_id || '' }}
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
           reader-trust: pending
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - &build_bazel_data
-        name: Build the legs' data with Bazel
-        run: .github/actions/bazel-test/invocation/run.sh "$RUNNER_TEMP/bazel-invocation/e2e-data" build --config=ci //packages/dispatch:e2e_data
-      - &collect_bazel_data
-        name: Collect the data build for the cache upload
-        if: always() && inputs.ci-ok-changes != ''
-        uses: ./.github/actions/bazel-test/invocation
-        with:
-          dir: ${{ runner.temp }}/bazel-invocation/e2e-data
-          command: build
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#shard-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4
@@ -395,14 +383,6 @@ jobs:
         if: always() && steps.file-store.outcome == 'success'
         timeout-minutes: 2 # Master 10 s + weed shell 60 s = 70 s < 120 s.
         run: packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log"
-      # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
-      - &collect_helper
-        name: Collect the collector's build where no earlier step of the job collected it
-        if: always()
-        uses: ./.github/actions/bazel-test/invocation
-        with:
-          dir: ${{ runner.temp }}/bazel-invocations/helper
-          command: build
       # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
       - &stop_reader
         name: Stop the owned cache reader
@@ -498,8 +478,8 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - *build_bazel_data
-      - *collect_bazel_data
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#alone-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 1
@@ -553,7 +533,6 @@ jobs:
           name: ${{ inputs.job }}-test-results-alone-${{ matrix.project }}-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
           if-no-files-found: ignore
-      - *collect_helper
       - *stop_reader
 
   # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
@@ -676,8 +655,8 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - *build_bazel_data
-      - *collect_bazel_data
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes
         if: inputs.ci-ok-changes != ''
@@ -717,7 +696,6 @@ jobs:
         with:
           name: ${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
-      - *collect_helper
       - *stop_reader
 
   # why: .github/ci-notes/dispatch-browser.md#embedder
@@ -808,8 +786,8 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - *build_bazel_data
-      - *collect_bazel_data
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test the bar's two tiers against a counting embedder
         if: inputs.ci-ok-changes != ''
@@ -842,7 +820,6 @@ jobs:
         with:
           name: ${{ inputs.job }}-embedder-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
-      - *collect_helper
       - *stop_reader
 
   # why: .github/ci-notes/dispatch-browser.md#ask-card
@@ -1012,8 +989,8 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - *build_bazel_data
-      - *collect_bazel_data
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test dispatch dashboard against its baselines
         if: inputs.ci-ok-changes != ''
@@ -1049,7 +1026,6 @@ jobs:
             packages/dispatch/e2e/__screenshots__
             ${{ runner.temp }}/dispatch-e2e-run-*/worker-*/log/*.log
           if-no-files-found: ignore
-      - *collect_helper
       - *stop_reader
 
   # why: .github/ci-notes/dispatch-browser.md#report-merge

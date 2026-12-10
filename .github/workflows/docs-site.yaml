@@ -9,9 +9,8 @@ name: Docs site
 # Three inputs and the cache secrets carry the only difference between the callers. Two booleans
 # add trailing steps that only docs-pages.yaml needs, upload-pages-artifact the two uploads of the
 # site and save-cache the cache save, and `.github/workflows/ci.yaml#ci-ok-changes` adds the ci-ok
-# report its own jobs end with and the collection of the job's Bazel invocations for the cache
-# upload. Only ci.yaml's call passes the three cache secrets, so docs-pages.yaml's build reads no
-# remote cache. Every other step is the same for both.
+# report its own jobs end with. Only ci.yaml's call passes the three cache secrets, so
+# docs-pages.yaml's build reads no remote cache. Every other step is the same for both.
 #
 # A reusable workflow, not a composite action, for two reasons. A composite action's step keys do
 # not include timeout-minutes, which the screenshots step sets. `services:` is a job-level key,
@@ -188,10 +187,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: docs
-          # Only ci.yaml's call, which passes ci-ok-changes, collects its invocations: the cache
-          # upload reads ci.yaml's runs alone, so docs-pages.yaml's call builds no collector.
-          # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
-          check-run-id: ${{ inputs.ci-ok-changes != '' && job.check_run_id || '' }}
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
@@ -298,13 +293,6 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
-      # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
-      - name: Collect the collector's build where no earlier step of the job collected it
-        if: always()
-        uses: ./.github/actions/bazel-test/invocation
-        with:
-          dir: ${{ runner.temp }}/bazel-invocations/helper
-          command: build
       # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
       - name: Stop the owned cache reader
         if: always()

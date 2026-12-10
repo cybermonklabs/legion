@@ -955,56 +955,20 @@ Setup reports `remote-cache-read=true` only after the reader actually starts; ad
 
 The credential action sets `output-env-credentials: false`.
 Its session credentials reach only the step that starts the reader, never `$GITHUB_ENV` or a Bazel command.
-The invocation runner removes `ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_URL` before Bazel starts, since its build events record the client environment.
+The step of `.github/actions/bazel-test` that runs the unit's Bazel commands, its queries among them, removes `ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_URL` from its shell before them, since the build events it writes, which the job uploads, record the client environment.
+No other Bazel command of a job writes build events, and the sign-in that needs both variables runs earlier, in setup.
 The reader's private process log is not printed or uploaded.
 
 The reader is the pinned `bazel-remote` row for the runner's architecture, fetched by `.github/scripts/ci-tools.sh`.
 It listens on loopback, reads S3 over HTTPS and has no uploader.
 Bazel gets `--remote_upload_local_results=false`, a 10-second timeout, one retry with at most a one-second delay, and the failure circuit breaker with a 10-percent threshold over 60 seconds.
 Bazel keeps its default downloads of top-level outputs, since steps execute binaries that a preceding `bazel build` produced.
-Testlogs are downloaded for the report readers and the collector.
+Testlogs are downloaded for the report readers.
 Each job stops the reader after its last Bazel command with `.github/actions/setup-bazel/remote-cache.sh stop`, which stops only the recorded PID with the recorded Linux process start time, even after a failed invocation.
 
 The reader does not replace the per-job disk cache: a job restores and saves it as `.github/actions/setup-bazel` describes.
 A disk-cache hit is not evidence that S3 served an action: the BEP's `cachedRemotely` also covers disk-cache hits.
-For hit comparisons, use the compact log's `Runner` (`remote cache hit` versus `disk cache hit`) and split test spawns (`TestRunner`) from build spawns.
 The `test-results.jsonl` execution classes distinguish execution from reuse; they do not measure S3 hits.
-
-### The invocation artifacts
-
-Only a merge group, a push to `main` and a `workflow_dispatch` of a `refs/heads/scratch/` branch keep the invocation artifacts.
-`.github/actions/bazel-test/invocation` collects and uploads on those runs alone, and setup builds the collector on them alone, so a pull request, a schedule, a dispatch of another branch and every other event upload no pair and build no collector.
-The cache upload on `main` therefore receives nothing from a pull request's run.
-On the runs that keep them, every collection step runs with `always()`, so a failed command is collected too.
-
-`.github/actions/bazel-test/invocation/run.sh` runs each collected build, test or run command with a native JSON BEP and compact execution log in that invocation's directory.
-Its callers keep their target lists, startup options, configurations, test flags and external tags.
-The unit action uses its leg directory, and removes an earlier step's BEP file and compact log there before any check can end the step, so a failed step's collection never takes an earlier invocation as its own.
-Raw workflow commands use distinct directories and are followed immediately by an `always()` collection step.
-The two native files and all referenced test reports are collected before another command can replace or clean them, whether the command passed or failed.
-An invocation whose files are incomplete or whose UUIDs differ fails collection instead of borrowing another invocation's evidence.
-
-Setup builds `//tools/bazelci/cmd/bazel-cache` once per runner job and installs it outside the output base.
-The job's first collected invocation also takes that helper build's native evidence into its pair, as `helpers-0000`.
-A job none of whose steps collected an invocation, such as one whose leg took no target, collects the helper build at its end instead: its step after its last Bazel command runs `.github/actions/bazel-test/invocation` on the helper's directory, which collects it as a pair of its own, and collects nothing where an earlier step took it.
-The helper build is marked collected only once its bundle succeeds.
-The build happens before test invocations, so building the collector cannot replace their reports.
-Jobs that collect invocations pass their real `job.check_run_id` to setup; cache fills and query-only jobs do not build the collector.
-Neither do docs-pages.yaml's and dispatch-browser-nightly.yaml's calls of docs-site.yaml and dispatch-browser.yaml, which pass no `ci-ok-changes`: the cache upload (.github/workflows/cache-upload.yaml) reads ci.yaml's runs alone, so those calls pass no check-run ID and upload no pair.
-
-Each collection uploads two artifacts through the pinned upload action:
-`bazel-results-<job>-<check-run-id>-<ordinal>-<attempt>` and `bazel-cache-<job>-<check-run-id>-<ordinal>-<attempt>`.
-The check-run ID distinguishes runner jobs and matrix legs even when they share the CI job's name.
-The ordinal distinguishes commands within that runner job; the attempt distinguishes reruns.
-The manifest's `job` is the complete token before the attempt, and each invocation's cache directory holds the same Bazel UUID as its BEP, compact log and manifest.
-Results are retained for 90 days and cache payloads for 30 days.
-The `bazel-bep-*` artifact and the Go execution events are uploaded too; the compact log is in the results artifact alone, not in `bazel-bep-*`.
-
-`bazel-cache bundle` reads the BEP and the test reports with the repository's BEP/report reader, and the cache entries with its ActionResult/Tree parsers.
-It copies from the configured disk cache only AC entries for spawns the invocation's compact log shows executed, plus their referenced output, stdout, stderr and directory-tree blobs.
-Restored entries that the invocation only read are not a new execution and are not copied into its payload.
-Copying the entire restored cache into every invocation would duplicate the working sets and can exceed the uploader's 20-GiB run bound; an mtime filter would still include entries touched by cache reads.
-The uploader's origin checks, archive bounds, hash checks, failure-first writes and PR test-only publication scope decide what reaches the bucket; the collector decides none of it.
 
 ### Why the caches are at /tmp/legion-bazel
 

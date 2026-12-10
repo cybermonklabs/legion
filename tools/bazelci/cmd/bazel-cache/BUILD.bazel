@@ -17,7 +17,6 @@ go_test(
         "zip_test.go",
     ],
     data = [
-        "//.github/actions/bazel-test:all_files",
         # GitHub's captured answers (testdata/github), the captured artifacts and uploads
         # (testdata/artifacts, testdata/uploads), Bazel's captured outputs (testdata/bazel) and the
         # Playwright reports (testdata/playwright, testdata/playwright-projects).

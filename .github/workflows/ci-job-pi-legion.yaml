@@ -159,7 +159,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: pi-legion
-          check-run-id: ${{ job.check_run_id }}
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
@@ -176,14 +175,6 @@ jobs:
           job: pi-legion
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion
-      # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
-      - &collect_helper
-        name: Collect the collector's build where no earlier step of the job collected it
-        if: always()
-        uses: ./.github/actions/bazel-test/invocation
-        with:
-          dir: ${{ runner.temp }}/bazel-invocations/helper
-          command: build
       # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
       - &stop_reader
         name: Stop the owned cache reader
@@ -229,7 +220,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: pi-legion-build
-          check-run-id: ${{ job.check_run_id }}
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
@@ -256,7 +246,6 @@ jobs:
           name: pi-legion-pr
           path: ${{ runner.temp }}/bazel-test/pi-legion-build-pi-legion-build-1/testlogs/packages/pi-legion/pack/test.outputs/*.tgz
           if-no-files-found: ignore
-      - *collect_helper
       - *stop_reader
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

@@ -197,10 +197,11 @@ start() {
     [ "$SECONDS" -lt "$deadline" ] || fail "bazel-remote's gRPC port did not answer within $BAZEL_REMOTE_WAIT_SECONDS s"
     sleep 0.2
   done
-  # Read only, with the outage settings: a bucket that stops answering trips the circuit breaker
-  # and every later action runs. Bazel's default --remote_download_outputs=toplevel stays, since
+  # Read only, with the outage settings: once failed remote calls reach the circuit breaker's
+  # minimum sample and its failure threshold, the breaker rejects later remote calls, and the
+  # actions still run locally. Bazel's default --remote_download_outputs=toplevel stays, since
   # steps run a binary a `bazel build` made (envoy-go-build's), and a test's testlogs are fetched
-  # so the job's steps and its collector read them from the runner.
+  # so the job's steps read them from the runner.
   {
     echo "common --remote_cache=grpc://$grpc"
     echo "common --remote_upload_local_results=false"

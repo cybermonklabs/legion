@@ -63,43 +63,6 @@ func (a *ActionResult) Paths() []string {
 	return append(paths, a.Symlinks...)
 }
 
-// FileBlobs are the digests of the blobs the entry names outside its output directories: each
-// output file whose bytes the entry does not hold itself, in order, then its standard output and
-// standard error where it names them. Each digest is as the entry gives it, a repeated or empty
-// one included. It answers nil, and allocates nothing, where the entry names no such blob, and
-// otherwise one slice of exactly that many digests. A caller appends the blobs of the output
-// directories to the slice it answers.
-func (a *ActionResult) FileBlobs() []Digest {
-	n := 0
-	for _, f := range a.Files {
-		if !f.Inline {
-			n++
-		}
-	}
-	if a.StdoutDigest != nil {
-		n++
-	}
-	if a.StderrDigest != nil {
-		n++
-	}
-	if n == 0 {
-		return nil
-	}
-	blobs := make([]Digest, 0, n)
-	for _, f := range a.Files {
-		if !f.Inline {
-			blobs = append(blobs, f.Digest)
-		}
-	}
-	if a.StdoutDigest != nil {
-		blobs = append(blobs, *a.StdoutDigest)
-	}
-	if a.StderrDigest != nil {
-		blobs = append(blobs, *a.StderrDigest)
-	}
-	return blobs
-}
-
 // The field numbers of remote_execution.proto that the reader reads.
 const (
 	digestHash protowire.Number = 1

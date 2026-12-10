@@ -293,10 +293,8 @@ func extractFile(f *zip.File, dst string) error {
 	return nil
 }
 
-// requestRecord names the job's record of its bucket requests. A results artifact may hold it at
-// its root, where the reading of the cache's cost reads it; a results artifact without it is read
-// the same way. The upload reads none of it, and it is the one file at that root that the upload
-// does not report as a problem (readResults).
+// requestRecord is the job's record of its bucket requests at the results artifact's root, which
+// the reading of the cache's cost reads; the upload reads none of it.
 const requestRecord = "s3-requests.jsonl"
 
 // invocationMember splits a cleaned member name of a job's artifact into its invocation's

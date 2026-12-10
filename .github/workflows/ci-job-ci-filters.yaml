@@ -68,7 +68,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: ci-filters
-          check-run-id: ${{ job.check_run_id }}
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
@@ -89,13 +88,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: ci-filters
           flags: --test_env=ACTIONLINT_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
-      # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
-      - name: Collect the collector's build where no earlier step of the job collected it
-        if: always()
-        uses: ./.github/actions/bazel-test/invocation
-        with:
-          dir: ${{ runner.temp }}/bazel-invocations/helper
-          command: build
       # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
       - name: Stop the owned cache reader
         if: always()

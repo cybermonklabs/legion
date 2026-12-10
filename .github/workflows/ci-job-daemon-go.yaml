@@ -257,7 +257,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: daemon-go
-          check-run-id: ${{ job.check_run_id }}
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
@@ -275,14 +274,6 @@ jobs:
           unit: legs
           leg: ${{ matrix.leg }}
           flags: --test_timeout=900 --test_env=LEGION_RUN_FUZZ_ITERS --test_env=LEGION_E2E_PG_DSN
-      # why: .github/ci-notes/ci-caches.md#the-invocation-artifacts
-      - &collect_helper
-        name: Collect the collector's build where no earlier step of the job collected it
-        if: always()
-        uses: ./.github/actions/bazel-test/invocation
-        with:
-          dir: ${{ runner.temp }}/bazel-invocations/helper
-          command: build
       # why: .github/ci-notes/ci-caches.md#the-remote-cache-reader
       - &stop_reader
         name: Stop the owned cache reader
@@ -470,7 +461,6 @@ jobs:
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
 
-      - *collect_helper
       - *stop_reader
 
       - name: Report ci-ok when this job decides a merge-group run
@@ -658,7 +648,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: merge-order
           flags: --stamp --workspace_status_command=bazel/go/contract-order-status.sh --test_timeout=60
-      - *collect_helper
       - *stop_reader
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

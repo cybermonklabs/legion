@@ -29,13 +29,6 @@ description: >-
   its BEP result id. Replayed test logs remain in the BEP artifact, not in the current run's events
   or CPU evidence. .github/actions/go-test-events-upload uploads the execution events.
 
-  The leg's Bazel command runs through .github/actions/bazel-test/invocation/run.sh, which also
-  writes its compact execution log beside the BEP file (the bazel-bep artifact leaves it out),
-  and .github/actions/bazel-test/invocation then collects that invocation, pass or fail, and
-  uploads it as its own bazel-results-*/bazel-cache-* pair for the cache upload, on a merge
-  group, a push to main and a dispatch of a scratch/ branch alone
-  (.github/ci-notes/ci-caches.md#the-invocation-artifacts).
-
   With `list-only`, the action reads the leg's targets as above, writes them to the output
   `labels` and keeps them in the leg's directory, and stops: it runs and uploads nothing, so a
   step before the leg's run can decide from the targets that run takes (an install one target's
@@ -44,8 +37,7 @@ description: >-
   in one step and not the other would give the two different targets. A list-only step runs no
   unit, and `bazel/bazel-select.sh units` reads it as none.
 
-  Bazel must be on PATH (.github/actions/setup-bazel, whose LEGION_BAZEL_RUNNER names the
-  invocation's artifacts). Go-test callers must also install Go
+  Bazel must be on PATH (.github/actions/setup-bazel). Go-test callers must also install Go
   (actions/setup-go) for `go tool test2json`. A missing Go tool fails event conversion.
   The job's own steps start the services and install the tools the unit's tests use.
   This action decides nothing about which tests a change reaches.
@@ -143,12 +135,6 @@ runs:
         # No OIDC request variable in this step's Bazel commands, its queries among them: Bazel
         # writes its client's whole environment into the build events the job uploads.
         unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-        out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
-        mkdir -p "$out"
-        # An earlier step of this job, unit and leg left its invocation's files here and collected
-        # them: none of them is this step's, so they go before any check below can end the step and
-        # leave them for this step's collect step to take as its own.
-        rm -f "$out/bep.json" "$out/execution-log.binpb.zst"
         if [ ! -f "$WORKFLOW_FILE" ] || [ ! -s "$WORKFLOW_FILE" ]; then
           echo "::error::bazel-test: workflow must name a non-empty file: $WORKFLOW_FILE" >&2
           exit 1
@@ -162,6 +148,8 @@ runs:
           *) echo "::error::bazel-test: command is $COMMAND, and a unit is run with test or build" >&2; exit 1 ;;
         esac
         select="$GITHUB_ACTION_PATH/../../../bazel/bazel-select.sh"
+        out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
+        mkdir -p "$out"
         result=
         if [ -n "$CHANGES" ] && ! result=$(jq -er '.result | strings' <<<"$CHANGES" 2>/dev/null); then
           echo "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result, so this leg cannot tell whether the first job succeeded" >&2
@@ -226,6 +214,7 @@ runs:
         fi
         echo "bazel-test: $JOB/$UNIT leg $LEG of $legs runs $(wc -l < "$out/targets.txt") target(s):"
         cat "$out/targets.txt"
+        read -r -a startup <<<"$STARTUP_FLAGS"
         read -r -a flags <<<"$FLAGS"
         extra=()
         [ "$COMMAND" != test ] || extra+=(--nozip_undeclared_test_outputs)
@@ -242,19 +231,9 @@ runs:
           mkdir -p "$cpu"
           extra+=("--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel" "--test_env=GO_CPU_DIR=$cpu" --test_env=GITHUB_JOB --test_env=GITHUB_ACTION "--sandbox_writable_path=$cpu")
         fi
-        BAZEL_STARTUP_FLAGS="$STARTUP_FLAGS" "$GITHUB_ACTION_PATH/invocation/run.sh" "$out" \
-          "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
+        bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
+          --build_event_json_file="$out/bep.json" \
           --target_pattern_file="$out/targets.txt"
-
-    # The leg's invocation, pass or fail, before any later Bazel command of the job can clean or
-    # replace what it left: its own bazel-results-*/bazel-cache-* pair for the cache upload. A leg
-    # that took no target ran no invocation, and collects none.
-    - name: Collect the leg's invocation for the cache upload
-      if: always() && inputs.list-only != 'true'
-      uses: ./.github/actions/bazel-test/invocation
-      with:
-        dir: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
-        command: ${{ inputs.command }}
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
     # path holds whatever configuration the unit's flags chose.
@@ -361,17 +340,14 @@ runs:
           done
 
     # include-hidden-files: a target of a package under .github keeps its test.log under
-    # testlogs/.github/, which upload-artifact leaves out by default. The directory holds the BEP
-    # file, the leg's lists of targets and the testlogs directories the step "Keep each target's
-    # test.xml, test.log and outputs beside the BEP file" copied there, and the compact execution
-    # log, which the leg's bazel-results-* artifact holds and this one leaves out.
+    # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the
+    # BEP file, the leg's lists of targets and the testlogs directories the step "Keep each
+    # target's test.xml, test.log and outputs beside the BEP file" copied there.
     - if: always() && inputs.list-only != 'true'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: bazel-bep-${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
-        path: |
-          ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
-          !${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}/execution-log.binpb.zst
+        path: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
         include-hidden-files: true
         if-no-files-found: ignore
         overwrite: true

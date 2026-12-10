@@ -12,8 +12,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
-	"github.com/sjawhar/legion/tools/bazelci/bucket"
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
 // testOrigin is the origin a test hands Bundle; Bundle fills BazelUUID from the build events.
@@ -182,13 +180,21 @@ func TestBundleKeepsAllReferencedOutputs(t *testing.T) {
 			}
 		}
 	}
-	// The cache partner: the UUID and, of the disk cache, the entries of the executed spawns and the
-	// blobs they name, and nothing else.
+	// The cache partner: the UUID and the disk cache's ac/ and cas/, and nothing else.
 	id, err := os.ReadFile(filepath.Join(in.Cache, "invocation-id.txt"))
 	if err != nil || string(id) != m.Origin.BazelUUID+"\n" {
 		t.Errorf("invocation-id.txt %q (%v)", id, err)
 	}
-	requireExecutedPayload(t, in)
+	want := listFiles(t, in.DiskCache)
+	got := listFiles(t, filepath.Join(in.Cache, "bazel-new"))
+	if len(got) != len(want) || len(want) == 0 {
+		t.Errorf("cache/bazel-new holds %d files and the disk cache %d", len(got), len(want))
+	}
+	for name, data := range want {
+		if got[name] != data {
+			t.Errorf("cache/bazel-new/%s differs from the disk cache's", name)
+		}
+	}
 	for name := range listFiles(t, in.Results) {
 		if strings.HasPrefix(name, "bazel-new/") || strings.HasPrefix(name, "ac/") || strings.HasPrefix(name, "cas/") || name == "invocation-id.txt" {
 			t.Errorf("results/ holds %s, a cache artifact's file", name)
@@ -236,158 +242,6 @@ func TestBundleKeepsAllReferencedOutputs(t *testing.T) {
 			t.Errorf("manifest.json has no empty report list for //:pass_test")
 		}
 	})
-
-	// A job's disk cache is restored from earlier runs, and holds entries and blobs that are no
-	// part of this invocation's execution: none of them reaches its cache directory.
-	t.Run("a restored disk cache's other entries", func(t *testing.T) {
-		t.Parallel()
-		in := stage(t, "cold", nil)
-		restored := filepath.Join(t.TempDir(), "disk-cache")
-		copyTree(t, in.DiskCache, restored)
-		entries, err := os.ReadDir(filepath.Join(restored, "ac"))
-		if err != nil || len(entries) == 0 {
-			t.Fatalf("the cold capture's disk cache holds no ac/ (%v)", err)
-		}
-		shard, err := os.ReadDir(filepath.Join(restored, "ac", entries[0].Name()))
-		if err != nil || len(shard) == 0 {
-			t.Fatalf("the cold capture's ac/%s holds no entry (%v)", entries[0].Name(), err)
-		}
-		earlier, err := os.ReadFile(filepath.Join(restored, "ac", entries[0].Name(), shard[0].Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		planted := map[string][]byte{
-			// An earlier run's entry, of an action this invocation never ran.
-			"ac/ab/" + strings.Repeat("ab", 32): earlier,
-			// A blob no entry of this invocation names.
-			"cas/cd/" + strings.Repeat("cd", 32): []byte("an earlier run's output"),
-		}
-		for name, data := range planted {
-			file := filepath.Join(restored, filepath.FromSlash(name))
-			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(file, data, 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		in.DiskCache = restored
-		if _, err := bep.Bundle(in); err != nil {
-			t.Fatal(err)
-		}
-		got := listFiles(t, filepath.Join(in.Cache, "bazel-new"))
-		for name := range planted {
-			if _, ok := got[name]; ok {
-				t.Errorf("cache/bazel-new holds %s, which no executed spawn of the invocation wrote", name)
-			}
-		}
-		requireExecutedPayload(t, in)
-	})
-}
-
-// requireExecutedPayload fails unless cache/bazel-new holds exactly, each a copy of the disk
-// cache's file: the disk cache's entry of each spawn in.ExecLog shows executed, and each blob such
-// an entry names, including each output directory's Tree and files, that the disk cache holds.
-func requireExecutedPayload(t *testing.T, in bep.BundleInput) {
-	t.Helper()
-	log, err := execlog.ReadFile(in.ExecLog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	disk := listFiles(t, in.DiskCache)
-	object := func(kind, hash string) string { return kind + "/" + hash[:2] + "/" + hash }
-	want := map[string]bool{}
-	for _, s := range log.Spawns {
-		if s.CacheHit || s.Digest == nil {
-			continue
-		}
-		entry := object("ac", s.Digest.Hash)
-		data, ok := disk[entry]
-		if !ok {
-			continue
-		}
-		want[entry] = true
-		a, err := bucket.ParseActionResult([]byte(data))
-		if err != nil {
-			t.Fatalf("the disk cache's %s is no ActionResult: %v", entry, err)
-		}
-		named := []*bucket.Digest{a.StdoutDigest, a.StderrDigest}
-		for i := range a.Files {
-			if !a.Files[i].Inline {
-				named = append(named, &a.Files[i].Digest)
-			}
-		}
-		for i := range a.Directories {
-			d := &a.Directories[i]
-			named = append(named, &d.TreeDigest, d.RootDigest)
-			if tree, held := disk[object("cas", d.TreeDigest.Hash)]; held {
-				files, err := bucket.TreeFiles([]byte(tree))
-				if err != nil {
-					t.Fatal(err)
-				}
-				for j := range files {
-					named = append(named, &files[j])
-				}
-			}
-		}
-		for _, d := range named {
-			if d == nil || !execlog.IsSHA256Hex(d.Hash) {
-				continue
-			}
-			blob := object("cas", d.Hash)
-			if _, held := disk[blob]; held {
-				want[blob] = true
-			}
-		}
-	}
-	if len(want) == 0 {
-		t.Fatal("the disk cache holds no entry of a spawn the log shows executed")
-	}
-	got := listFiles(t, filepath.Join(in.Cache, "bazel-new"))
-	for name, data := range got {
-		if !want[name] {
-			t.Errorf("cache/bazel-new holds %s, no entry of an executed spawn nor a blob one names", name)
-		} else if data != disk[name] {
-			t.Errorf("cache/bazel-new/%s differs from the disk cache's", name)
-		}
-	}
-	for name := range want {
-		if _, ok := got[name]; !ok {
-			t.Errorf("cache/bazel-new lacks %s", name)
-		}
-	}
-}
-
-// The same targets after bazel clean, served by the cold run's disk cache: the cache holds every
-// cold entry, but none is an execution of this invocation and none belongs to its payload.
-func TestBundleOmitsServedSpawnsFromRestoredCache(t *testing.T) {
-	t.Parallel()
-	in := stage(t, "cold", nil)
-	stream := readShape(t, "disk-hit")
-	data, err := os.ReadFile(filepath.Join(shapeDir("disk-hit"), "bep.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, result := range stream.TestResults {
-		for _, output := range result.Outputs {
-			if prefix, _, ok := strings.Cut(output.URI, "/testlogs/"); ok {
-				data = bytes.ReplaceAll(data, []byte(prefix+"/testlogs/"), []byte("file://"+filepath.Join(filepath.Dir(in.BEP), "testlogs")+"/"))
-			}
-		}
-	}
-	if err := os.WriteFile(in.BEP, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	in.ExecLog = filepath.Join(shapeDir("disk-hit"), "execution-log.binpb.zst")
-	if _, err := bep.Bundle(in); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := bep.ReadArtifact(in.Results); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(in.Cache, "bazel-new")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the served invocation copied a cache payload: %v", err)
-	}
 }
 
 func TestBundleKeepsRetryReportsSeparate(t *testing.T) {
