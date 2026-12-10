@@ -60,10 +60,9 @@ on:
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-# go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-# straight from the source and checks them against go.sum, so this is a second path, not a weaker
-# check.
+# When proxy.golang.org resets a download mid-stream, a module whose hash go.sum already holds
+# fails to download; with `|direct` the command fetches the same bytes straight from the source
+# and checks them against go.sum, so this is a second path, not a weaker check.
 env:
   GOPROXY: https://proxy.golang.org|direct
 
@@ -84,12 +83,6 @@ jobs:
     # same listener build (.github/workflows/ci-caches.yaml fills it on a push to main). Without
     # it the pack step would recompile the set per architecture from nothing on every push, which
     # is the runner time this change exists to cut.
-    # A pull request that changes a package most of the module imports takes longer than the
-    # others, since the darwin vet below compiles each of its dependents once per tag set, which
-    # the cache from main does not hold: for a change that reaches internal/dispatch/model, the vet
-    # step takes about 600 s of a 15-minute job (8 tag sets, 46 s to 143 s each). Half again over
-    # those 15 minutes is 23; 25 leaves the change room, and the pmdoc differential's 3-minute
-    # limit after it, and stays under the 45-minute bar.
     timeout-minutes: 25
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
