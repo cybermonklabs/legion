@@ -1,8 +1,11 @@
 package cievidence_test
 
 import (
+	"bytes"
+	"compress/flate"
 	"encoding/json"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -34,9 +37,36 @@ func decode(t *testing.T, revision cievidence.Revision, text []byte) cievidence.
 	t.Helper()
 	decoded, err := cievidence.DecodeRevision(cievidence.HeadSubject(revision.Head()), text)
 	if err != nil {
-		t.Fatalf("decode the revision's own text: %v\n%s", err, text)
+		t.Fatalf("decode the revision's own text (%d compressed bytes): %v", len(text), err)
 	}
 	return decoded
+}
+
+// deflate is plain compressed as EncodeRevision compresses a revision's JSON.
+func deflate(t *testing.T, plain []byte) []byte {
+	t.Helper()
+	var compressed bytes.Buffer
+	writer, err := flate.NewWriter(&compressed, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write(plain); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return compressed.Bytes()
+}
+
+// inflate is the JSON text, a revision's text, compresses.
+func inflate(t *testing.T, text []byte) []byte {
+	t.Helper()
+	plain, err := io.ReadAll(flate.NewReader(bytes.NewReader(text)))
+	if err != nil {
+		t.Fatalf("decompress a revision's text: %v", err)
+	}
+	return plain
 }
 
 // TestARevisionDecodesToTheRecordItCarries holds a revision to the record it carries, whole,
@@ -77,9 +107,11 @@ func TestARevisionDecodesToTheRecordItCarries(t *testing.T) {
 
 // TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject holds DecodeRevision to refusing, with a
 // *cievidence.NotARevisionError, every message on a head's subject that is not a revision of that
-// head as the contract writes it: a JetStream API answer a caller had the server store there, a
-// value of another kind, a revision of another head, a member the contract does not know or one it
-// lacks, and a revision that breaks a rule of the contract.
+// head as the contract writes it: a text that does not decompress, a JetStream API answer a caller
+// had the server store there among them, one that decompresses to more than 16 MiB, one with a
+// byte after the end of its compressed stream, a value of another kind, a revision of another
+// head, a member the contract does not know or one it lacks, and a revision that breaks a rule of
+// the contract. A revision whose JSON is exactly 16 MiB decodes.
 func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	valid := revisionOf(everyFieldRun(9401))
 	valid.Record.Statuses = []cievidence.Status{everyFieldStatus("ci/preview", 7201, cievidence.StateSuccess)}
@@ -91,10 +123,10 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	if _, err := cievidence.DecodeRevision(subject, text); err != nil {
 		t.Fatalf("the revision's own text is refused: %v", err)
 	}
-	// changed is the valid revision's text with change made to its members.
-	changed := func(change func(members map[string]any)) []byte {
+	// changedOf is of, a revision's text, with change made to its members, compressed again.
+	changedOf := func(of []byte, change func(members map[string]any)) []byte {
 		var members map[string]any
-		if err := json.Unmarshal(text, &members); err != nil {
+		if err := json.Unmarshal(inflate(t, of), &members); err != nil {
 			t.Fatal(err)
 		}
 		change(members)
@@ -102,11 +134,29 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return changedText
+		return deflate(t, changedText)
 	}
+	// changed is the valid revision's text with change made to its members.
+	changed := func(change func(members map[string]any)) []byte { return changedOf(text, change) }
 	record := func(members map[string]any) map[string]any { return members["record"].(map[string]any) }
 	run := func(members map[string]any) map[string]any {
 		return record(members)["check_runs"].([]any)[0].(map[string]any)
+	}
+	// exact is the valid revision with its run's name grown until its JSON is 16 MiB, the most a
+	// revision's text decompresses to, and beyond is the same text one byte longer.
+	exact := valid
+	exact.Record.CheckRuns = []cievidence.CheckRun{everyFieldRun(9401)}
+	exact.Record.CheckRuns[0].Name += strings.Repeat("a", 16<<20-len(inflate(t, text)))
+	exactText, err := cievidence.EncodeRevision(exact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size := len(inflate(t, exactText)); size != 16<<20 {
+		t.Fatalf("the revision of 16 MiB decompresses to %d bytes, want %d", size, 16<<20)
+	}
+	beyond := changedOf(exactText, func(m map[string]any) { run(m)["name"] = run(m)["name"].(string) + "a" })
+	if size := len(inflate(t, beyond)); size != 16<<20+1 || len(beyond) > 1<<20 {
+		t.Fatalf("the text beyond 16 MiB is %d bytes and decompresses to %d, want at most %d decompressing to %d", len(beyond), size, 1<<20, 16<<20+1)
 	}
 	otherRepo := valid
 	otherRepo.Record.Head.Repo = "legion_v2"
@@ -120,9 +170,12 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 		text    []byte
 		why     string
 	}{
-		{"a stored JetStream publish answer", subject, []byte(`{"stream":"ENVOY_CI_REVISIONS","seq":7,"duplicate":false}`), "unknown field"},
+		{"a stored JetStream publish answer", subject, []byte(`{"stream":"ENVOY_CI_REVISIONS","seq":7,"duplicate":false}`), "does not decompress"},
 		{"a stored JetStream API error answer", subject,
-			[]byte(`{"type":"io.nats.jetstream.api.v1.consumer_info_response","error":{"code":404,"err_code":10014,"description":"consumer not found"}}`), "unknown field"},
+			[]byte(`{"type":"io.nats.jetstream.api.v1.consumer_info_response","error":{"code":404,"err_code":10014,"description":"consumer not found"}}`), "does not decompress"},
+		{"a revision's text cut short", subject, text[:len(text)/2], "does not decompress"},
+		{"a text that decompresses to more than 16 MiB", subject, beyond, "more than 16777216 bytes"},
+		{"a byte after the end of its compressed stream", subject, append(append([]byte{}, text...), 0), "after the end of its compressed stream"},
 		{"a value of another kind", subject, changed(func(m map[string]any) { m["kind"] = "ci-head" }), "kind"},
 		{"a revision with no kind", subject, changed(func(m map[string]any) { delete(m, "kind") }), "kind"},
 		{"a revision of a repository whose name differs by a dot", cievidence.HeadSubject(cievidence.Head{Owner: "cybermonklabs", Repo: "legion.v2", SHA: testHead.SHA}), otherRepoText, "subject"},
@@ -148,29 +201,44 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 		{"a status with no creator", subject, changed(func(m map[string]any) {
 			record(m)["statuses"].([]any)[0].(map[string]any)["creator_login"] = ""
 		}), "creator"},
-		{"no JSON", subject, []byte("ENVOY_CI_REVISIONS"), "not one JSON value"},
-		{"two revisions in one message", subject, append(append([]byte{}, text...), text...), "not one JSON value"},
-		{"a JSON array", subject, []byte("[1]"), "not a JSON object"},
+		{"no JSON", subject, deflate(t, []byte("ENVOY_CI_REVISIONS")), "not one JSON value"},
+		{"two revisions in one message", subject, append(append([]byte{}, text...), text...), "after the end of its compressed stream"},
+		{"a JSON array", subject, deflate(t, []byte("[1]")), "not a JSON object"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decoded, err := cievidence.DecodeRevision(tc.subject, tc.text)
 			var refusal *cievidence.NotARevisionError
 			if !errors.As(err, &refusal) {
-				t.Fatalf("DecodeRevision answers %+v, %v; want a *NotARevisionError", decoded, err)
+				t.Fatalf("DecodeRevision answers the revision %d to %d of %s, %v; want a *NotARevisionError", decoded.LowestSeq, decoded.Seq, decoded.Head(), err)
 			}
 			if refusal.Subject != tc.subject || !strings.Contains(refusal.Reason, tc.why) {
 				t.Fatalf("the refusal is %q on %q, want one naming %q on %q", refusal.Reason, refusal.Subject, tc.why, tc.subject)
 			}
 			if !reflect.DeepEqual(decoded, cievidence.Revision{}) {
-				t.Fatalf("a refused message decodes to %+v, want nothing", decoded)
+				t.Fatalf("a refused message decodes to the revision %d to %d of %s, want nothing", decoded.LowestSeq, decoded.Seq, decoded.Head())
 			}
 		})
 	}
+	t.Run("a revision of exactly 16 MiB decompressed", func(t *testing.T) {
+		decoded, err := cievidence.DecodeRevision(subject, exactText)
+		if err != nil {
+			t.Fatalf("the revision of 16 MiB is refused: %v", err)
+		}
+		if !reflect.DeepEqual(decoded, exact) {
+			t.Fatal("the revision of 16 MiB reads back otherwise")
+		}
+	})
 	held := valid
 	held.Record.CheckRuns = []cievidence.CheckRun{everyFieldRun(9402)}
 	held.Record.CheckRuns[0].Held = true
 	if _, err := cievidence.EncodeRevision(held); err == nil {
 		t.Error("EncodeRevision writes a revision that carries a held run")
+	}
+	above := exact
+	above.Record.CheckRuns = []cievidence.CheckRun{exact.Record.CheckRuns[0]}
+	above.Record.CheckRuns[0].Name += "a"
+	if _, err := cievidence.EncodeRevision(above); err == nil {
+		t.Error("EncodeRevision writes a revision whose JSON is above 16 MiB")
 	}
 }
 
