@@ -22,8 +22,9 @@ from pathlib import Path
 # Schema 3 adds the contract owner's five line-slot rules: a slot of the same state's identity, a retained value's
 # derivation (str.lower, a job name's suite family), a changed-file path, listed unbound, and embeds (a rendering
 # held whole, byte for byte); table 3 holds them.
-SCHEMA_VERSION = 3
-TABLE_VERSION = 3
+# Schema/table 4 add G26's per-slot comparison marks and the actual report members' comparison classes.
+SCHEMA_VERSION = 4
+TABLE_VERSION = 4
 FIELDS = (
     "own_requests[].label", "admission[].label", "admission[].outcome", "waits[].cause", "waits[].label",
     "parts[].notes[][1]", "detail.jobs[].reasons[]", "coverage.unknown[]", "recovery.unknown[].why",
@@ -1863,6 +1864,7 @@ def extract(source_text, with_lines=False):
     if unknown_types:
         raise ValueError("missing slot grammars: " + ", ".join(sorted(unknown_types)))
     table["unbound_slots"] = unbound_slots(table)
+    add_g26_marks(table)
     return table
 
 
@@ -1912,6 +1914,93 @@ def unbound_slots(table):
 
 def load_table(path=None):
     return json.loads(Path(path or Path(__file__).with_name("diagnostic-templates.json")).read_bytes())
+
+
+def add_g26_marks(table):
+    """Comparison marks are separate from slot grammars: matching a type never exempts its value from equality.
+    Literals and slots without an explicit exception remain record-derived, including every read-time slot."""
+    for rows in [*table["fields"].values(), *table["sub_grammars"].values(),
+                 *table["line_grammars"].values(), *[s["rows"] for s in table["line_templates"].values()]]:
+        for row in rows:
+            row["g26_slots"] = {name: {"kind": "record-derived"} for name in row["slots"]}
+            writers = {s["writer"] for s in row.get("sources", [])} | {row.get("writer")}
+            if "reading.head" in writers and row["template"].startswith("- API calls and budget (at read time):"):
+                for name, source in (("s0", "merge.journal.rest"), ("s3", "merge.journal.graphql"),
+                                     ("s4", "merge.journal.graphql_points")):
+                    row["g26_slots"][name] = {"kind": "own-activity", "source": source,
+                                               "format": "comma-integer"}
+                row["g26_slots"]["s2"] = {"kind": "own-rate-state",
+                                           "source": "merge.answers.last_core_remaining", "format": "text"}
+            if "render_window" in writers and row["template"] == "# Reading of window {s0}":
+                row["g26_slots"]["s0"] = {"kind": "identity", "source": "window_id"}
+            if row.get("writer") == "prepare_listing" and row["template"] == "runs of window {s0}":
+                row["g26_slots"]["s0"] = {"kind": "identity", "source": "acquisition_window_id_prefix"}
+            if "api_render" in writers and row["template"].startswith("Identity: "):
+                for number, field in ((4, "rest"), (5, "graphql"), (6, "points"), (7, "inventory"),
+                                      (8, "log_reads"), (9, "archives"), (10, "logs"), (11, "archives_cached"),
+                                      (12, "logs_cached"), (13, "rate")):
+                    row["g26_slots"][f"s{number}"] = {"kind": "own-activity", "source": "own.journal." + field}
+            expressions = [s["expression"] for s in row.get("sources", [])]
+            if "api_render" in writers and any("b.get(k)" in e for e in expressions):
+                row["g26_slots"] = {name: {"kind": "own-rate-state", "source": "rates.headers", "slot": name}
+                                    for name in row["slots"]}
+                row["g26_keys"] = ["s0"]
+            if "api_pace_render" in writers and row["template"].startswith("| {s0}"):
+                rate = any("iso(reset)" in e for e in expressions)
+                row["g26_slots"] = {name: {
+                    "kind": "own-rate-state" if rate else "own-activity",
+                    "source": "pace.rate_headers" if rate else "pace.journal", "slot": name}
+                    for name in row["slots"]}
+                row["g26_keys"] = ["s0", "s1"] if rate or any("len(rs)" in e for e in expressions) else ["s0"]
+                if any("CAPS.get(" in e for e in expressions):
+                    row["g26_slots"]["s3"] = {"kind": "record-derived"}
+            if "api_pace_render" in writers and row["template"].startswith("Pace verdict: kept."):
+                row["g26_slots"]["s0"] = {"kind": "own-activity", "source": "own.journal.admitted"}
+    report = next(g for g in table["artifacts"] if g["template"] == "ci-reading-report")
+    report["g26_members"] = {
+        name: {"class": "own-diagnostic-lines" if name.endswith("/own-requests.jsonl") else "report-content",
+               "default_kind": "record-derived"} for name in report["members"]}
+    # These paths name only the reading's identities, never its item, bounds, selection or execution input.
+    report["g26_paths"] = {
+        "index.json": {path: {"kind": "identity", "source": source} for path, source in (
+            ("run_id", "inputs.run_id"), ("run_attempt", "inputs.run_attempt"),
+            ("windows[].window_id", "window_id"), ("windows[].source.run_id", "inputs.run_id"),
+            ("windows[].source.run_attempt", "inputs.run_attempt"))},
+        "windows/{hex64}/detail.json": {"window_id": {"kind": "identity", "source": "window_id"}},
+        "windows/{hex64}/coverage.json": {"window_id": {"kind": "identity", "source": "window_id"}},
+    }
+    for path, source in (("generation", "generation"), ("windows[].generation", "generation"),
+                         ("state_digests", "part_digests")):
+        report["g26_paths"]["index.json"][path] = {"kind": "identity", "source": source}
+    for member in ("reading.md", "detail.json", "coverage.json", "execution-part.json", "own-requests.jsonl"):
+        report["g26_paths"]["index.json"]["windows[].paths." + member] = {
+            "kind": "identity", "source": "member_path", "member": member}
+    for path in ("source_revision", "windows[].source_revision"):
+        report["g26_paths"]["index.json"][path] = {"kind": "identity", "source": "inputs.source_revision"}
+    report["g26_paths"]["windows/{hex64}/detail.json"]["attempts[].part"] = {
+        "kind": "identity", "source": "attempt_part_digest"}
+    report["g26_part_paths"] = {"window_id": {"kind": "identity", "source": "window_id"}}
+    report["g26_journal_fields"] = {
+        **{field: {"kind": "own-activity", "source": "own_requests[]." + field}
+           for field in ("n", "admission_id", "admitted_at", "answered_at")},
+        "basis": {"kind": "own-rate-state", "source": "RatePace.basis of preceding recorded answer rate headers"},
+        "label": {"kind": "record-derived", "grammar": "own_requests[].label"},
+    }
+    table["g26"] = {
+        "default_kind": "record-derived", "literal_kind": "record-derived",
+        "kinds": ["record-derived", "own-rate-state", "own-activity", "identity"],
+        "member_classes": ["report-content", "retained-answer", "own-diagnostic-lines"],
+        "read_time": "record-derived",
+        "identity_coverage": "A digest is identity only when all bytes it covers are compared or are own inputs.",
+        "production_replay": {
+            "state": "pending",
+            "missing": ["full request URL including query", "GraphQL request body",
+                        "occurrence-addressed response bodies", "response headers at every occurrence",
+                        "recorded cache write/read times"],
+            "surface": "gh-cache keeps successful bodies by internal SHA-1 key; own-requests strips queries and "
+                       "keeps no body or headers; actions_get has no cache; logs and .err belong to closed states",
+        },
+    }
 
 
 def part_documents(parts):

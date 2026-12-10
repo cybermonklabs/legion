@@ -1507,6 +1507,10 @@ def list_runs(gh, start, end):
     """Every workflow run of the repository created in [start, end). Each created interval is closed only by
     listing_pages' positive evidence (row G31); one whose total_count is above the 1,000 a search lists is halved,
     and one that cannot be halved into two smaller queries (iso floors to the second) is refused, never read short."""
+    prepared = getattr(gh, "prepared_runs", None)
+    if prepared is not None and prepared[0] == (start, end):
+        gh.stamp("listing", "prepared repository run listing")
+        return {int(r["id"]): slim_run(r) for r in prepared[1]}
     def page(s, e, n):
         path = f"{R}/runs?created={iso(s)}..{iso(e)}&per_page=100&page={n}"
         d = gh.rest(path)
@@ -2414,9 +2418,10 @@ def nth_merge_end(merges, start, n):
 def pr_numbers(gh, start, end=None):
     """PRs updated since start, as before; with an explicit end, discovery stays inside that proof interval.
     Include merged-in-interval PRs even if their latest update occurred later, preserving the merge denominator."""
+    exhausted = []
     def walk(a, b, field="updated"):
         q = f"repo:{REPO} is:pr {field}:{iso(a)}..{iso(b)}"
-        nums, after = set(), None
+        nums, after, seen = set(), None, 0
         while True:
             v = {"q": q} | ({"after": after} if after else {})
             s = gh.graphql(SEARCH, cache=False, **v)["data"]["search"]
@@ -2424,7 +2429,9 @@ def pr_numbers(gh, start, end=None):
                 mid = a + (b - a) / 2
                 return walk(a, mid, field) | walk(mid, b, field)
             nums.update(n["number"] for n in s["nodes"] if n)
+            seen += len(s["nodes"])
             if not s["pageInfo"]["hasNextPage"]:
+                exhausted.append(s["issueCount"] <= 1000 and seen == s["issueCount"] == len(nums))
                 return nums
             after = s["pageInfo"]["endCursor"]
 
@@ -2434,7 +2441,10 @@ def pr_numbers(gh, start, end=None):
         for field in (("updated", "merged") if end is not None else ("updated",)):
             slices.append((t, min(t + timedelta(hours=6), stop), field))
         t += timedelta(hours=6)
-    return set().union(*pmap(lambda ab: walk(*ab), slices))
+    result = set().union(*pmap(lambda ab: walk(*ab), slices))
+    gh.pr_search_complete = bool(exhausted) and all(exhausted)
+    gh.pr_search_bounds = start, stop
+    return result
 
 
 def read_prs(gh, numbers, unknown):
@@ -11932,6 +11942,28 @@ def resolve_check(gh, check):
     return check["start"], iso(datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0))
 
 
+def outside_window(read_window, check_window):
+    """Half-open portions of read_window outside check_window, in epoch nanoseconds."""
+    lo, hi = utc_ns(read_window["start"]), utc_ns(read_window["end"])
+    if check_window is None:
+        return [(lo, hi)]
+    a, b = utc_ns(check_window["start"]), utc_ns(check_window["end"])
+    return [(s, e) for s, e in ((lo, min(hi, a)), (max(lo, b), hi)) if s < e]
+
+
+def window_list_spans(w):
+    """Check-only acquisition first, then disjoint outside-item spans, with no virtual overlap list rows."""
+    spans = []
+    check = w["check_bounds"] if not w["fixed_cost"] and w["read_mode"] == "full" else None
+    if check:
+        spans += [(a, b, "check") for a, b in list_slices(check, 21600)]
+    if w["read_window"]:
+        for a, b in outside_window(w["read_window"], check):
+            spans += [(lo, hi, "item") for lo, hi in list_slices(
+                dict(start=utc_text(a), end=utc_text(b)), w["selection"]["list_partition_seconds"])]
+    return spans
+
+
 def prepare_listing(reader, gh, state, log):
     """List each window's pending list slices and select its attempts (and the check window's runs), each request
     through the paced reader. Stops at SliceDeadline with the rest pending."""
@@ -11943,12 +11975,7 @@ def prepare_listing(reader, gh, state, log):
                 w["merge_path"]["detail"] = f"fewer than {w['check']['merges']} merges after {w['check']['start']}"
                 continue
             w["check_bounds"] = dict(start=bounds[0], end=bounds[1])
-        spans = []
-        if w["read_window"]:
-            spans += [(lo, hi, "item") for lo, hi in list_slices(w["read_window"], w["selection"]["list_partition_seconds"])]
-        if w["check_bounds"] and not w["fixed_cost"] and w["read_mode"] == "full":
-            b = w["check_bounds"]
-            spans += [(lo, hi, "check") for lo, hi in list_slices(dict(start=b["start"], end=b["end"]), 21600)]
+        spans = window_list_spans(w)
         for lo, hi, kind in spans:
             key = f"{kind}:{utc_text(lo)}..{utc_text(hi)}"
             if key in w["lists"]:
@@ -11966,7 +11993,8 @@ def prepare_listing(reader, gh, state, log):
         if w["selected"] or not all(k in w["lists"] for k in
                                     [f"{kind}:{utc_text(lo)}..{utc_text(hi)}" for lo, hi, kind in spans]):
             continue
-        item_runs = [w["runs"][str(i)] for k, v in w["lists"].items() if v["kind"] == "item" for i in v["runs"]]
+        item_runs = [r for r in w["runs"].values() if w["read_window"]
+                     and utc_ns(w["read_window"]["start"]) <= utc_ns(r["created_at"]) < utc_ns(w["read_window"]["end"])]
         check_runs = [w["runs"][str(i)] for k, v in w["lists"].items() if v["kind"] == "check" for i in v["runs"]]
         picked = set(select_attempts(item_runs, w["selection"], w["window_id"])) if w["selection"] else set()
         picked |= {(int(r["id"]), a) for r in check_runs for a in range(1, int(r["run_attempt"]) + 1)}
@@ -12058,6 +12086,11 @@ def run_merge_path(gh, w, logs_dir):
     step's admitted gh: its markdown, as a CLI reading of the same window prints it on the same answers."""
     unknown = []
     a = reading_args(w["check"], logs_dir)
+    check_lists = [row for row in w["lists"].values() if row["kind"] == "check"]
+    listed = {rid for row in check_lists for rid in row["runs"]}
+    if check_lists:
+        gh.prepared_runs = ((when(w["check_bounds"]["start"]), when(w["check_bounds"]["end"])),
+                            [w["runs"][str(rid)] for rid in sorted(listed)])
     buf = io.StringIO()
     with contextlib.redirect_stderr(buf):
         body, head = reading(gh, a, when(w["check_bounds"]["start"]), when(w["check_bounds"]["end"]), unknown)
@@ -12075,11 +12108,15 @@ def window_progress(w, outcome_reason=None):
         return [dict(start=None, end=None, state="complete" if done else "pending", unreadable_jobs=0)], outcome_reason
     slices = []
     for lo, hi in list_slices(w["read_window"], w["selection"]["list_partition_seconds"]):
-        key = f"item:{utc_text(lo)}..{utc_text(hi)}"
-        listed = w["lists"].get(key)
-        attempts = [] if listed is None else [v for k, v in w["attempts"].items()
-                                              if int(k.split("/")[0]) in set(listed["runs"])]
-        if listed is None or not w["selected"] or any(a["state"] not in ("complete", "unreadable") for a in attempts):
+        cursor = lo
+        for a, b in sorted((max(lo, utc_ns(row["start"])), min(hi, utc_ns(row["end"])))
+                           for row in w["lists"].values() if utc_ns(row["start"]) < hi and lo < utc_ns(row["end"])):
+            if a > cursor:
+                break
+            cursor = max(cursor, b)
+        selected = {str(r["id"]) for r in w["runs"].values() if lo <= utc_ns(r["created_at"]) < hi}
+        attempts = [v for k, v in w["attempts"].items() if k.split("/")[0] in selected]
+        if cursor < hi or not w["selected"] or any(a["state"] not in ("complete", "unreadable") for a in attempts):
             slices.append(dict(start=utc_text(lo), end=utc_text(hi), state="pending", unreadable_jobs=0))
         else:
             bad = sum(a["unreadable_jobs"] for a in attempts)
@@ -12100,7 +12137,18 @@ def window_census(reader, w):
     why where GitHub refused it or the search did not close. A deadline or budget pause raises, leaving it unread."""
     lo, hi = window_interval(w)
     try:
-        merges = merged_into_main(reader, lo, hi, closed=True)
+        overlap = w["check_bounds"]
+        can_reuse = (overlap and getattr(reader, "pr_search_complete", False)
+                     and reader.pr_search_bounds[0] <= max(lo, when(overlap["start"]))
+                     and min(hi, when(overlap["end"])) <= reader.pr_search_bounds[1])
+        if can_reuse:
+            merges = [(datetime.fromtimestamp(p["merged"], timezone.utc), n)
+                      for n, p in reader.window_prs.items() if p["merged"] and p["base"] == "main"
+                      and utc_ns(overlap["start"]) <= int(p["merged"] * 10 ** 9) < utc_ns(overlap["end"])]
+            for a, b in outside_window(w["read_window"], overlap):
+                merges += merged_into_main(reader, when(utc_text(a)), when(utc_text(b)), closed=True)
+        else:
+            merges = merged_into_main(reader, lo, hi, closed=True)
     except ApiError as error:
         return dict(value=None, start=iso(lo), end=iso(hi), source=None, why=f"the merge census did not close: {error}")
     return dict(value=sum(1 for t, _ in merges if lo <= t < hi), start=iso(lo), end=iso(hi), why=None,
@@ -12732,7 +12780,7 @@ def actions_slice(args, ctx, transport=None, log=say):
                          else "unreadable", part=digest, unreadable_jobs=part["unreadable_jobs"]
                          if part["inventory_complete"] else max(1, part["unreadable_jobs"]))
         for w in state["windows"]:
-            if w["merge_path"]["state"] == "pending" and w["check_bounds"] and \
+            if w["merge_path"]["state"] == "pending" and w["check_bounds"] and w["selected"] and \
                     all(a["state"] in ("complete", "unreadable") for a in w["attempts"].values()):
                 reader.logs = source
                 part = run_merge_path(reader, w, logs_dir)
@@ -12917,6 +12965,25 @@ def actions_export(windows, work, paths, own):
                                         api_replay_reference_out=paths["reference"]), analysis, own)
 
 
+def report_index_window(w, state, coverage, ctx):
+    """The production index entry of one rendered window; also used by the offline check-window view."""
+    return dict(window_id=w["window_id"], item_id=w["item_id"],
+                source=dict(run_id=ctx.run_id, run_attempt=ctx.run_attempt, continues=state.get("continues")),
+                generation=state["generation"], status=window_status(w),
+                bounds=w["read_window"] or w["check_bounds"], source_revision=state["source_revision"],
+                cursor=coverage["unread_work"][:20], paths={f: f"windows/{w['window_id']}/{f}" for f in
+                    ("reading.md", "detail.json", "own-requests.jsonl", "coverage.json", "execution-part.json")})
+
+
+def report_index(state, ctx, outcomes, windows, unread):
+    """The production successful-handoff index, without writing or acquiring any member."""
+    return dict(schema_version=1, repository=REPO, run_id=ctx.run_id, run_attempt=ctx.run_attempt,
+                generation=state["generation"], source_revision=state["source_revision"],
+                state_digests=sorted(state["parts"]), slice_outcomes=outcomes, closed_slices=state["slices"],
+                cold_wait=state.get("cold_wait"), recovery=state.get("recovery"), windows=windows,
+                unread_work=unread, identity=ctx.identity(), waits=state.get("waits", [])[-500:])
+
+
 def actions_report(args, ctx, log=say):
     """--actions-report: the read job's step `reader`. Validates the newest closed state and every part it names,
     accounts for all eight slice outcomes and any interrupted lease, and writes the ci-reading-report tree and, for a
@@ -13058,20 +13125,8 @@ def actions_report(args, ctx, log=say):
             for r in state["own_requests"]:
                 fh.write(json.dumps(r, sort_keys=True) + "\n")
         unread_all += [dict(window_id=w["window_id"], attempt=a) for a in coverage["unread_work"]]
-        index_windows.append(dict(window_id=w["window_id"], item_id=w["item_id"],
-                                  source=dict(run_id=ctx.run_id, run_attempt=ctx.run_attempt,
-                                              continues=state.get("continues")),
-                                  generation=state["generation"], status=window_status(w),
-                                  bounds=w["read_window"] or w["check_bounds"], source_revision=state["source_revision"],
-                                  cursor=coverage["unread_work"][:20], paths={f: f"windows/{w['window_id']}/{f}" for f in
-                                                                             ("reading.md", "detail.json", "own-requests.jsonl",
-                                                                              "coverage.json", "execution-part.json")}))
-    index = dict(schema_version=1, repository=REPO, run_id=ctx.run_id, run_attempt=ctx.run_attempt,
-                 generation=state["generation"], source_revision=state["source_revision"],
-                 state_digests=sorted(state["parts"]), slice_outcomes=outcomes, closed_slices=state["slices"],
-                 cold_wait=state.get("cold_wait"), recovery=state.get("recovery"), windows=index_windows,
-                 unread_work=unread_all, identity=ctx.identity(),
-                 waits=state.get("waits", [])[-500:])
+        index_windows.append(report_index_window(w, state, coverage, ctx))
+    index = report_index(state, ctx, outcomes, index_windows, unread_all)
     try:
         check_diagnostics("index", index, state=state, directory=work)
     except ValueError:
@@ -13847,6 +13902,756 @@ class World:
                 ("POST", r"/graphql", lambda *_: json_answer(t(), dict(data=dict(
                     search=dict(issueCount=0, nodes=[], pageInfo=dict(hasNextPage=False, endCursor=None)),
                     rateLimit=dict(cost=1, remaining=4999))), "graphql"))]
+
+
+def g26_request_identity(method, url, body=None):
+    """The complete request identity. Query bytes and GraphQL body bytes are never reduced to route labels."""
+    return method, url, hashlib.sha256(body or b"").hexdigest() if method == "POST" else None
+
+
+class G26Cassette(FakeTransport):
+    """An immutable, predeclared identity -> occurrences cassette; each run owns its consumption cursor."""
+
+    def __init__(self, clock, entries):
+        super().__init__(clock)
+        self.entries, self.counts, self.consumed = entries, collections.Counter(), []
+
+    def send(self, method, url, body=None, credential=True, storage=False):
+        identity = g26_request_identity(method, url, body)
+        occurrence = self.counts[identity]
+        if occurrence >= len(self.entries.get(identity, ())):
+            self.missing = method, url, (body or b"").decode("utf-8", errors="replace")
+            raise AssertionError(f"cassette has no occurrence {occurrence + 1} for {identity}")
+        answer = self.entries[identity][occurrence]
+        self.counts[identity] += 1
+        split = urllib.parse.urlsplit(url)
+        self.sent.append(dict(method=method, url=url, body=body, at=self.clock.now,
+                              target=split.path + ("?" + split.query if split.query else ""),
+                              credential=credential and not storage, storage=storage))
+        self.consumed.append((identity, occurrence, answer))
+        return answer
+
+    def require_complete(self, unused=None):
+        unused = unused or collections.Counter()
+        if len(self.sent) != len(self.consumed) or sum(self.counts.values()) != len(self.consumed):
+            raise AssertionError("cassette answer reused or a physical request was not counted")
+        for identity, answers in self.entries.items():
+            used = [k for key, k, _ in self.consumed if key == identity]
+            if used != list(range(self.counts[identity])):
+                raise AssertionError("cassette answer reused or consumption cursor changed")
+            if len(answers) - len(used) != unused[identity]:
+                raise AssertionError(f"unused cassette answer outside the derived difference: {identity}")
+
+
+def g26_world():
+    """One recorded GitHub world for both cases: four merges and an outside pull-request attempt."""
+    world = World(FakeClock("2026-12-02T00:00:00Z"))
+    world.runs[7000] = run_dict(7000, "2026-12-01T00:15:00Z", event="pull_request")
+    world.jobs[7000, 1] = [job_dict(70001, "build", 7000, 1, start="2026-12-01T00:15:00Z",
+                                  end="2026-12-01T00:20:00Z")]
+    world.archives[7000, 1] = zip_bytes({"0_build.txt": log_lines(record_rows(
+        7000, 1, "build", "inst-70001", 1, start="2026-12-01T00:15:00", event="pull_request"))})
+    world.merges = {1: "2026-12-01T00:00:00Z", 2: "2026-12-01T00:30:00Z",
+                    3: "2026-12-01T02:00:00Z", 4: "2026-12-01T03:30:00Z"}
+
+    def graphql(_, body):
+        request = json.loads(body)
+        query, variables = request["query"], request["variables"]
+        data = {}
+        if query in (SEARCH, MERGED):
+            match = re.search(r"(?:updated|merged):(\S+)\.\.(\S+)", variables["q"])
+            lo, hi = map(when, match.groups())
+            nodes = [dict(number=n, mergedAt=at, baseRefName="main") if query == MERGED else dict(number=n)
+                     for n, at in world.merges.items() if lo <= when(at) <= hi]
+            data["search"] = dict(issueCount=len(nodes), nodes=nodes,
+                                  pageInfo=dict(hasNextPage=False, endCursor=None))
+        elif query.startswith(PR_FIELDS):
+            data["repository"] = {}
+            for number in map(int, re.findall(r"p(\d+):pullRequest", query)):
+                at = world.merges[number]
+                data["repository"][f"p{number}"] = dict(number=number, state="MERGED", mergedAt=at,
+                    baseRefName="main", headRefName=f"pull-{number}", reviews=dict(nodes=[]),
+                    timelineItems=dict(nodes=[dict(__typename="MergedEvent", createdAt=at,
+                        commit=dict(oid="a" * 40))], pageInfo=dict(hasNextPage=False, endCursor=None)),
+                    commits=dict(nodes=[dict(commit=dict(oid="a" * 40, checkSuites=dict(nodes=[])))]))
+        else:
+            data["repository"] = {}
+        data["rateLimit"] = dict(cost=1, remaining=4999)
+        return json_answer(world.t, dict(data=data), "graphql")
+
+    world.t.routes.insert(0, ("POST", r"/graphql", graphql))
+    return world
+
+
+def g26_fixture_cassette(world, case="B"):
+    """Predeclare each case's request domain from one fixed world, before either invocation runs.
+    Bodies, headers and per-identity occurrences are shared; observed requests never add an entry."""
+    host, base = "https://api.github.com", f"/repos/{REPO}/actions"
+    requests = [("GET", host + "/rate_limit", None)] * 8
+    start = "2026-12-01T01:00:00Z" if case == "A" else "2026-12-01T00:00:00Z"
+    end = "2026-12-01T03:30:01Z" if case == "A" else "2026-12-01T03:30:00Z"
+    paths = [f"{base}/runs/9999",
+             f"{base}/workflows/555/runs?created=%3E%3D2026-11-02T01:00:01Z&per_page=100&page=1",
+             f"{base}/runs?created={start}..{utc_text(utc_ns(end) - 1)}&per_page=100&page=1",
+             f"{base}/runs/7002/attempts/1"]
+    if case == "A":
+        paths.append(f"{base}/runs?created=2026-12-01T00:00:00Z..2026-12-01T00:59:59Z&per_page=100&page=1")
+    paths += [f"{base}/runs/{rid}/jobs?filter=all&per_page=100&page=1" for rid in (7000, 7001, 7002, 7003)]
+    paths += [f"{base}/runs/{rid}/attempts/{a}/logs" for rid, a in
+              ((7000, 1), (7001, 1), (7002, 1), (7002, 2), (7003, 1))]
+    paths += [f"{base}/jobs/{jid}/logs" for jid in (70012, 70022)]
+    for i in range(8):
+        a = when(start) - timedelta(days=1) + timedelta(hours=i * 3)
+        b = a + timedelta(hours=3) - timedelta(seconds=1)
+        paths.append(f"{base}/workflows/ci.yaml/runs?event=merge_group&created={iso(a)}..{iso(b)}&per_page=100&page=1")
+    requests += [("GET", host + path, None) for path in paths]
+    requests += [("GET", f"https://results.example.test/sig/{name}?sig=x", None) for name in (
+        "archive-7000-1.zip", "archive-7001-1.zip", "archive-7002-1.zip", "archive-7003-1.zip",
+        "job-70012.txt", "job-70022.txt")]
+
+    def query(text, **variables):
+        requests.append(("POST", host + "/graphql", json.dumps(dict(query=text, variables=variables)).encode()))
+
+    if case == "A":
+        for lo, hi in (("2026-12-01T01:00:00Z", "2026-12-02T01:00:00Z"),
+                       ("2026-12-02T01:00:00Z", "2026-12-02T01:00:01Z"),
+                       ("2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z")):
+            query(MERGED, q=f"repo:{REPO} is:pr is:merged base:main merged:{lo}..{hi}")
+    a, stop = when(start), when("2026-12-02T03:00:00Z")
+    while a < stop:
+        b = min(a + timedelta(hours=6), stop)
+        query(SEARCH, q=f"repo:{REPO} is:pr updated:{iso(a)}..{iso(b)}")
+        a = b
+    numbers = (3, 4) if case == "A" else (1, 2, 3, 4)
+    aliases = " ".join(f"p{n}:pullRequest(number:{n}){{...F}}" for n in numbers)
+    query(PR_FIELDS + ' query{repository(owner:"cybermonklabs",name:"legion"){' + aliases + "} rateLimit{remaining cost}}")
+    head = "a" * 40
+    query('query{repository(owner:"cybermonklabs",name:"legion"){' +
+          f'h{head}:object(oid:"{head}"){{... on Commit{{file(path:".github/workflows"){{object{{... on Tree{{entries{{name oid}}}}}}}}}}}}' +
+          '} rateLimit{remaining cost}}')
+    entries = collections.defaultdict(list)
+    for method, url, body in requests:
+        identity = g26_request_identity(method, url, body)
+        used = 10 + int(hashlib.sha256(repr(identity).encode()).hexdigest()[:4], 16) % 100
+        world.t.headers = lambda resource="core", used=used: rate_headers(
+            resource, used=used, limit=5000 if resource == "graphql" else 15000, reset=1796176201)
+        answer = world.t.send(method, url, body, storage=not url.startswith(host))
+        if url == host + "/rate_limit":
+            answer = Answer(200, answer.headers, json.dumps(dict(resources={
+                r: dict(limit=15000 if r == "core" else 5000, used=10, remaining=14990 if r == "core" else 4990,
+                        reset=1796176201) for r in RESOURCES})).encode())
+        entries[identity].append(copy.deepcopy(answer))
+    return dict(entries)
+
+
+def g26_check_probes(cassette):
+    """Recompute the documented missing/header-less/stale probe rule from physical answers and journal labels."""
+    calls = [(sent, used) for sent, used in zip(cassette.sent, cassette.consumed) if not sent["storage"]]
+    if not any(urllib.parse.urlsplit(sent["url"]).path == "/rate_limit" for sent, _ in calls):
+        return
+    journal = getattr(cassette, "journal", ())
+    if len(journal) != len(calls):
+        raise AssertionError("probe accounting needs every physical call's retained journal row")
+    current, stale, explicit = {}, set(RESOURCES), 0
+    for (sent, (identity, _, answer)), record in zip(calls, journal):
+        path = urllib.parse.urlsplit(identity[1]).path
+        resource = "graphql" if identity[0] == "POST" else "core"
+        now = sent["at"]
+        if path == "/rate_limit":
+            forced = record["label"] == "GET /rate_limit (the reading's budget read)"
+            fresh = current.get(resource)
+            needed = (resource in stale or fresh is None or fresh[1] <= now
+                      or now - fresh[0] > API_PACE_MAX_AGE_S * 10 ** 9)
+            explicit += forced
+            if (not needed and not forced) or explicit > 1:
+                raise AssertionError("unexplained GET /rate_limit occurrence")
+            for name, rate in answer.json()["resources"].items():
+                current[name] = now, rate["reset"] * 10 ** 9
+                stale.discard(name)
+        elif path.endswith("/logs"):
+            # gh's unheaded download hides redirect headers. Storage answers never clear the API pace.
+            stale.add(resource)
+        elif answer.header("x-ratelimit-resource") == resource:
+            current[resource] = now, int(answer.header("x-ratelimit-reset")) * 10 ** 9
+            stale.discard(resource)
+        else:
+            stale.add(resource)
+
+
+def g26_expected_difference(cassette, read_window, check_window, item=None, window_id=None):
+    """Derive the outside prefix's request graph from the item and recorded answers, never observed extras."""
+    spans = outside_window(read_window, check_window)
+    expected = collections.Counter()
+    if not spans:
+        return expected
+    if item is None:
+        raise ValueError("outside-span accounting requires the independently supplied item")
+    host, base = "https://api.github.com", f"/repos/{REPO}/actions"
+
+    def need(method, url, body=None):
+        key = g26_request_identity(method, url, body)
+        while True:
+            k = expected[key]
+            if k >= len(cassette.entries.get(key, ())):
+                raise AssertionError(f"derived acquisition has no recorded occurrence: {key}")
+            answer = cassette.entries[key][k]
+            expected[key] += 1
+            retry = answer.status is None or 500 <= answer.status < 600
+            if method == "POST":
+                try:
+                    data = answer.json()
+                    retry |= data.get("data") is None or any(e.get("type") != "NOT_FOUND" for e in data.get("errors", []))
+                except ValueError:
+                    retry = True
+            if not retry:
+                return answer
+
+    outside_runs = {}
+    for lo, hi in spans:
+        for a, b in list_slices(dict(start=utc_text(lo), end=utc_text(hi)), item["selection"]["list_partition_seconds"]):
+            def page(n):
+                return need("GET", f"{host}{base}/runs?created={utc_text(a)}..{utc_text(b - 1)}"
+                            f"&per_page={item['page_sizes']['runs']}&page={n}").json()
+            for run in listing_pages(page, item["page_sizes"]["runs"], "G26 independently derived outside list", "workflow_runs"):
+                if a <= utc_ns(run["created_at"]) < b:
+                    outside_runs[int(run["id"])] = run
+        q = f"repo:{REPO} is:pr is:merged base:main merged:{utc_text(lo)}..{utc_text(hi)}"
+        need("POST", host + "/graphql", json.dumps(dict(query=MERGED, variables=dict(q=q))).encode())
+    selected = select_attempts(list(outside_runs.values()), item["selection"], window_id)
+    by_run = collections.defaultdict(list)
+    for rid, attempt in selected:
+        by_run[rid].append(attempt)
+    downloads = 0
+    for rid, attempts in sorted(by_run.items()):
+        def jobs_page(n):
+            return need("GET", f"{host}{base}/runs/{rid}/jobs?filter=all&per_page={item['page_sizes']['jobs']}&page={n}").json()
+        jobs = listing_pages(jobs_page, item["page_sizes"]["jobs"], "G26 independently derived outside jobs")
+        for attempt in sorted(attempts):
+            if attempt != int(outside_runs[rid]["run_attempt"]):
+                need("GET", f"{host}{base}/runs/{rid}/attempts/{attempt}")
+            ran = [j for j in jobs if int(j.get("run_attempt") or 1) == attempt
+                   and j.get("started_at") and j.get("conclusion") != "skipped"]
+            if not ran or item["read_mode"] != "full":
+                continue
+            archive = need("GET", f"{host}{base}/runs/{rid}/attempts/{attempt}/logs")
+            downloads += 1
+            if archive.header("location"):
+                archive = need("GET", archive.header("location"))
+            supplied = set()
+            if archive.status == 200:
+                with zipfile.ZipFile(io.BytesIO(archive.body)) as files:
+                    for name in files.namelist():
+                        if name.endswith("/"):
+                            continue
+                        for line in files.read(name).decode("utf-8").splitlines():
+                            if "api-record: " not in line:
+                                continue
+                            row = json.loads(line.split("api-record: ", 1)[1])
+                            if row.get("kind") != "job_open":
+                                continue
+                            matches = [j for j in ran if str(row.get("run_id")) == str(rid)
+                                       and str(row.get("run_attempt")) == str(attempt)
+                                       and row.get("job_key") == outside_runs[rid]["path"] + ":" + j["name"]]
+                            if len(matches) == 1:
+                                supplied.add(matches[0]["id"])
+            for job in ran:
+                if job["id"] in supplied:
+                    continue
+                log = need("GET", f"{host}{base}/jobs/{job['id']}/logs")
+                downloads += 1
+                if log.header("location"):
+                    need("GET", log.header("location"))
+    # Each outside-prefix unheaded download makes core stale before the next attempt's normal API request.
+    # The reference's explicit budget read is common and is not charged as another outside probe.
+    probe = g26_request_identity("GET", host + "/rate_limit")
+    if downloads:
+        expected[probe] += downloads
+        if expected[probe] > len(cassette.entries.get(probe, ())):
+            raise AssertionError("derived outside probes have no recorded occurrences")
+    return expected
+
+
+def g26_account(union, reference, read_window, check_window, item=None, window_id=None):
+    """Preserve full identities and occurrences; independently derive and charge every outside acquisition."""
+    derived = g26_expected_difference(union, read_window, check_window, item, window_id)
+    if union.counts - reference.counts != derived or reference.counts - union.counts:
+        raise AssertionError("observed calls differ from the independently derived union-only multiset")
+    for identity, count in reference.counts.items():
+        for k in range(count):
+            a, b = union.entries[identity][k], reference.entries[identity][k]
+            if (a.status, a.headers, a.body, a.exit, a.stderr) != (b.status, b.headers, b.body, b.exit, b.stderr):
+                raise AssertionError("common answer occurrence differs")
+    for cassette in (union, reference):
+        cassette.require_complete(derived if cassette is reference else None)
+        g26_check_probes(cassette)
+        for identity, count in cassette.counts.items():
+            method, url, _ = identity
+            if method == "GET" and re.search(r"/(?:runs/\d+/(?:attempts/\d+(?:/logs)?|jobs)|jobs/\d+/logs)(?:\?|$)", url):
+                answers = cassette.entries[identity]
+                if count != 1 and any(a.status not in (500, 502, 503, 504) for a in answers[:count - 1]):
+                    raise AssertionError("duplicate attempt read without a recorded retryable answer")
+            elif count > 1 and url != "https://api.github.com/rate_limit":
+                for answer in cassette.entries[identity][:count - 1]:
+                    retryable = answer.status is None or 500 <= answer.status < 600
+                    if method == "POST":
+                        try:
+                            data = answer.json()
+                            retryable |= data.get("data") is None or any(
+                                e.get("type") != "NOT_FOUND" for e in data.get("errors", []))
+                        except ValueError:
+                            retryable = True
+                    if not retryable:
+                        raise AssertionError("unexplained repeated request without a recorded retryable answer")
+    return derived
+
+
+def g26_render_members(state, ctx, work, outcomes):
+    """Render a closed state's actual report members with the production window and index writers, without API I/O."""
+    members, windows, unread = {}, [], []
+    for window in state["windows"]:
+        md, detail, coverage, _ = render_window(window, state, work)
+        prefix = f"windows/{window['window_id']}/"
+        members.update({prefix + "reading.md": md.encode(), prefix + "detail.json": json_bytes(detail),
+                        prefix + "coverage.json": json_bytes(coverage),
+                        prefix + "execution-part.json": (state["request"].get("part_text") or "null").encode() + b"\n",
+                        prefix + "own-requests.jsonl": "".join(json.dumps(row, sort_keys=True) + "\n"
+                            for row in state["own_requests"]).encode()})
+        windows.append(report_index_window(window, state, coverage, ctx))
+        unread += [dict(window_id=window["window_id"], attempt=a) for a in coverage["unread_work"]]
+    members["index.json"] = json_bytes(report_index(state, ctx, outcomes, windows, unread))
+    return members
+
+
+def g26_check_item_context(members, state, ctx, work, outcomes, part_text):
+    """Check every raw union member against its own bound state and inputs, including the item's non-reference output."""
+    part = parse_part(part_text)
+    window, item = state["windows"][0], part["items"][0]
+    if state["request"]["part_text"] != part_text or window["item_id"] != item["item_id"] \
+            or window["read_window"] != item["read_window"] or window["read_mode"] != item["read_mode"] \
+            or window["window_id"] != hashlib.sha256(jcs(dict(
+                execution_digest=part["execution_digest"], item_id=item["item_id"]))).hexdigest():
+        raise AssertionError("union item context differs from its independently supplied execution part")
+    expected_keys = {f"{kind}:{utc_text(a)}..{utc_text(b)}" for a, b, kind in window_list_spans(window)}
+    if set(window["lists"]) != expected_keys:
+        raise AssertionError("union list coverage is not exactly check plus outside-item spans")
+    rows = sorted((utc_ns(row["start"]), utc_ns(row["end"])) for row in window["lists"].values())
+    if any(b > c for (_, b), (c, _) in zip(rows, rows[1:])):
+        raise AssertionError("union acquisition lists overlap")
+    progress, _ = window_progress(window)
+    problem = check_report(json.loads(write_run_report(ctx.run_id, ctx.run_attempt, part_text,
+        {item["item_id"]: dict(slices=progress)})), part)
+    if problem:
+        raise AssertionError("item slices do not cover read_window: " + problem)
+    expected = g26_render_members(state, ctx, work, outcomes)
+    if members.keys() != expected.keys() or any(members[name] != expected[name] for name in expected):
+        raise AssertionError("a raw union member is outside its exact item-context rendering")
+    return [dict(member=name, rule="exact own-input item context and own closed-state rendering") for name in sorted(members)]
+
+
+def g26_build_view(state, ctx, work, outcomes, destination):
+    """Build the authorised check-window view solely from the union's own verified closed state."""
+    view = copy.deepcopy(state)
+    window = view["windows"][0]
+    request = view["request"]
+    request.update(part=None, part_text=None, part_digest=None)
+    window.update(item_id=None, read_window=None, selection=None, page_sizes=dict(DEFAULT_PAGE_SIZES),
+                  fixed_cost=False, read_mode="full" if request["logs"] == "api" else "skip_archives",
+                  window_id=window_id_of_inputs(request))
+    window["lists"] = {k: row for k, row in window["lists"].items() if row["kind"] == "check"}
+    ids = {rid for row in window["lists"].values() for rid in row["runs"]}
+    window["runs"] = {str(rid): window["runs"][str(rid)] for rid in ids}
+    selected = {akey(rid, a) for rid in ids for a in range(1, int(window["runs"][str(rid)]["run_attempt"]) + 1)}
+    window["attempts"] = {key: value for key, value in window["attempts"].items() if key in selected}
+    if set(window["attempts"]) != selected:
+        raise AssertionError("the union lacks a check-window attempt")
+    window.pop("merged_changes", None)
+    view["parts"] = {}
+    for attempt in window["attempts"].values():
+        digest = attempt["part"]
+        if digest is None:
+            raise AssertionError("the check-window view has an unread attempt")
+        path = "parts/" + digest.removeprefix("sha256:") + ".json"
+        with open(os.path.join(work, path), "rb") as source:
+            data = source.read()
+        if sha_tag(data) != digest:
+            raise AssertionError("view source part differs from its retained digest")
+        atomic_write(os.path.join(destination, path), data)
+        view["parts"][digest] = state["parts"][digest]
+    merge = get_part(work, window["merge_path"]["part"])
+    merge["window_id"] = window["window_id"]
+    window["merge_path"]["part"] = put_part(destination, view, merge)
+    return view, g26_render_members(view, ctx, destination, outcomes)
+
+
+def g26_observations(state, cassette):
+    """Recompute own rate state from the recorded headers and own activity from the retained request journal."""
+    pace = RatePace(state["identity"]["percent"])
+    calls = [(sent, used) for sent, used in zip(cassette.sent, cassette.consumed) if not sent["storage"]]
+    if len(calls) != len(state["own_requests"]):
+        raise AssertionError("own journal does not enumerate every cassette API request")
+    for (sent, (_, _, answer)), row in zip(calls, state["own_requests"]):
+        if row.get("basis") != pace.basis(row["resource"], sent["at"]):
+            raise AssertionError("own rate basis differs from its preceding answer headers")
+        path = urllib.parse.urlsplit(sent["url"]).path
+        if path == "/rate_limit":
+            fields = [dict(resource=r, **rate) for r, rate in sorted(answer.json()["resources"].items())]
+        elif path.endswith("/logs"):
+            fields = []
+        else:
+            rate = api_rate_fields(answer.headers)
+            fields = [rate] if rate else []
+        for rate in fields:
+            pace.note(rate, sent["at"], "answer to " + row["label"])
+        if row["resource"] not in {r["resource"] for r in fields}:
+            pace.stale.add(row["resource"])
+    observed = dict(state, pace=pace.state())
+    own = actions_own(observed, state["identity"])
+    return dict(own=own, pace_lines=api_pace_render(own),
+                rate_lines=table(["Resource", "Observed limit", "Observed used", "Observed remaining", "Reset"],
+                    [[str(rate[k]) for k in ("resource", "limit", "used", "remaining", "reset")]
+                     for rate in own["budgets"]]))
+
+
+def g26_compare_reports(left, right, left_sources, right_sources, table=None):
+    """Compare every actual report member without changing either output. Return all member rules and failures.
+    The caller supplies independently retained journals/answers and own inputs, never normalized output."""
+    module, _ = diagnostic_table()
+    table = table or module.load_table()
+    group = next(g for g in table["artifacts"] if g["template"] == "ci-reading-report")
+    rules, errors = [], []
+    pattern = re.compile(r"windows/([0-9a-f]{64})/")
+    matcher = module.Matcher(table)
+
+    def member_key(name):
+        return pattern.sub("windows/{hex64}/", name)
+
+    def identity_value(source, context, mark=None, parent=None):
+        if source.startswith("inputs."):
+            return context["inputs"][source.split(".", 1)[1]]
+        if source == "window_id":
+            request = context["request"]
+            part = request.get("part")
+            basis = (dict(execution_digest=part["execution_digest"], item_id=part["items"][0]["item_id"]) if part else
+                     dict(execution_digest=None, inputs={k: request.get(k) for k in
+                          ("start", "merges", "end", "logs", "extra_pr")}))
+            return hashlib.sha256(jcs(basis)).hexdigest()
+        if source == "acquisition_window_id_prefix":
+            actual = dict(context, request=context.get("actual_request", context["request"]))
+            return identity_value("window_id", actual)[:12]
+        if source == "generation":
+            return f"{context['inputs']['run_id']}-a{context['inputs']['run_attempt']}"
+        if source == "member_path":
+            return f"windows/{identity_value('window_id', context)}/{mark['member']}"
+        if source == "part_digests":
+            return sorted(context["parts"])
+        if source == "attempt_part_digest":
+            key = tuple(map(int, parent["attempt"].split("/")))
+            found = [digest for digest, data in context["parts"].items()
+                     for part in [json.loads(data)] if part.get("kind") == "attempt"
+                     and (part["run_id"], part["attempt"]) == key]
+            if len(found) == 1:
+                return found[0]
+            raise ValueError("attempt digest has no unique compared source part")
+        raise ValueError("unknown identity recomputation")
+
+    def marked(mark, value, context, parent=None, row=None, values=None):
+        kind, source = mark.get("kind", "record-derived"), mark.get("source")
+        if kind == "identity":
+            return value == identity_value(source or "", context, mark, parent)
+        if kind not in ("own-activity", "own-rate-state") or not source:
+            raise ValueError("observation slot names no closed kind and source")
+        if source == "merge.answers.last_core_remaining":
+            answers = [a for a in context["merge_answers"] if a.header("x-ratelimit-resource") == "core"]
+            expected = int(answers[-1].header("x-ratelimit-remaining")) if answers else None
+        elif source.startswith("own.journal."):
+            field = source.removeprefix("own.journal.")
+            own = context["observations"]["own"]
+            expected = (own["archives"] + own["logs"] if field == "log_reads" else
+                        sum(bool(r.get("admission_id")) for r in own["requests"]) if field == "admitted" else own[field])
+        elif source in ("rates.headers", "pace.journal", "pace.rate_headers"):
+            lines = context["observations"]["rate_lines" if source == "rates.headers" else "pace_lines"]
+            for line in lines:
+                candidate = row_values(row, line)
+                if candidate is not None and all(candidate[k] == values[k] for k in row.get("g26_keys", [])) \
+                        and candidate[mark["slot"]] == value:
+                    return True
+            return False
+        else:
+            journal = context["merge_journal"]
+            expected = {
+                "merge.journal.rest": sum(r["route"] not in ("/graphql", "/rate_limit") for r in journal),
+                "merge.journal.graphql": sum(r["route"] == "/graphql" for r in journal),
+                "merge.journal.graphql_points": sum(r["primary_units"] or 0 for r in journal if r["route"] == "/graphql"),
+            }[source]
+        rendered = f"{expected:,}" if mark.get("format") == "comma-integer" else str(expected)
+        return value == rendered
+
+    def compare_value(a, b, member, path="", parents=(None, None)):
+        paths = group["g26_part_paths"] if member == "closed-state-part" else group.get("g26_paths", {}).get(member, {})
+        mark = paths.get(path, {"kind": "record-derived"})
+        if mark["kind"] != "record-derived":
+            return marked(mark, a, left_sources, parents[0]) and marked(mark, b, right_sources, parents[1])
+        if member == "closed-state-part" and path == "markdown":
+            return compare_text(a, b)
+        if isinstance(a, dict) and isinstance(b, dict):
+            return a.keys() == b.keys() and all(
+                compare_value(a[k], b[k], member, path + ("." if path else "") + k, (a, b)) for k in a)
+        if isinstance(a, list) and isinstance(b, list):
+            return len(a) == len(b) and all(compare_value(x, y, member, path + "[]") for x, y in zip(a, b))
+        return jcs(a) == jcs(b)
+
+    compiled = {}
+    def row_values(row, text):
+        key = row["template"]
+        if key not in compiled:
+            expression = "".join(re.escape(literal) + ("(.*?)" if slot else "")
+                                 for literal, slot, _, _ in module.Matcher.tokens(row))
+            compiled[key] = re.compile(expression)
+        found = compiled[key].fullmatch(text)
+        return dict(zip(row["slots"], found.groups())) if found else None
+
+    def compare_rows(rows, a, b, contexts=None, active=frozenset()):
+        contexts = contexts or (left_sources, right_sources)
+        key = id(rows), a, b
+        if key in active:
+            return False
+        active = active | {key}
+        for row in rows:
+            x, y = row_values(row, a), row_values(row, b)
+            if x is None or y is None:
+                continue
+            if any(not any(matcher.match_row(row, text, ctx) for ctx in source.get("line_contexts", [None]))
+                   for text, source in zip((a, b), contexts)):
+                continue
+            matches = True
+            for name, kind in row["slots"].items():
+                mark = row.get("g26_slots", {}).get(name, {"kind": "record-derived"})
+                if mark["kind"] == "record-derived":
+                    matches &= (compare_rows(matcher.grammars[kind], x[name], y[name], contexts, active)
+                                if kind in matcher.grammars else x[name] == y[name])
+                else:
+                    matches &= marked(mark, x[name], contexts[0], row=row, values=x) \
+                               and marked(mark, y[name], contexts[1], row=row, values=y)
+            if matches:
+                return True
+        return False
+
+    rows = [row for spec in table["line_templates"].values() for row in spec["rows"]]
+    def compare_line(a, b):
+        return compare_rows(rows, a, b)
+
+    def compare_text(a, b):
+        aa, bb = a.split("\n"), b.split("\n")
+        return len(aa) == len(bb) and all(compare_line(x, y) for x, y in zip(aa, bb))
+
+    def compare_journals(a, b, member):
+        documents = [[json.loads(line) for line in data.splitlines()] for data in (a, b)]
+        if not all("journal" in source for source in (left_sources, right_sources)):
+            return compare_value(*documents, member)
+        indexed = []
+        for records, source in zip(documents, (left_sources, right_sources)):
+            if jcs(records) != jcs(source["journal"]):
+                return False
+            cassette = source["cassette"]
+            physical = [sent for sent in cassette.sent if not sent["storage"]]
+            if len(records) != len(physical):
+                return False
+            counts, entries = collections.Counter(), {}
+            for sent, record in zip(physical, records):
+                key = g26_request_identity(sent["method"], sent["url"], sent["body"])
+                occurrence = counts[key]
+                counts[key] += 1
+                entries[key, occurrence] = record
+            indexed.append(entries)
+        aa, bb = indexed
+        difference = collections.Counter(key for key, _ in aa.keys() - bb.keys())
+        if bb.keys() - aa.keys() or difference != left_sources["derived"]:
+            return False
+        for key in aa.keys() & bb.keys():
+            x, y = aa[key], bb[key]
+            if x.keys() != y.keys():
+                return False
+            for field in x:
+                spec = group["g26_journal_fields"].get(field, {"kind": "record-derived"})
+                if "grammar" in spec:
+                    if not compare_rows(matcher.grammars[spec["grammar"]], x[field], y[field]):
+                        return False
+                elif spec["kind"] == "record-derived" and jcs(x[field]) != jcs(y[field]):
+                    return False
+                elif spec["kind"] == "own-rate-state" and not all("observations" in s for s in (left_sources, right_sources)):
+                    return False
+        return True
+
+    covered_parts = []
+    left_parts, right_parts = {}, {}
+    for context, indexed in ((left_sources, left_parts), (right_sources, right_parts)):
+        for digest, data in context.get("parts", {}).items():
+            if sha_tag(data) != digest:
+                errors.append("wrong covered part digest: " + digest)
+            part = json.loads(data)
+            key = part["kind"], part.get("run_id"), part.get("attempt")
+            if key in indexed:
+                errors.append("duplicate covered part identity")
+            indexed[key] = part
+    for key in sorted(left_parts.keys() | right_parts.keys()):
+        covered_parts.append(dict(part=list(key), rule="field and line marks; digest recomputed over these bytes"))
+        try:
+            same = key in left_parts and key in right_parts and compare_value(
+                left_parts[key], right_parts[key], "closed-state-part")
+            if not same:
+                errors.append("covered part differs: " + repr(key))
+        except (ValueError, KeyError, TypeError) as error:
+            errors.append(f"covered part {key}: {error}")
+
+    a_members, b_members = {}, {}
+    for members, indexed, context in ((left, a_members, left_sources), (right, b_members, right_sources)):
+        for name, data in members.items():
+            key = member_key(name)
+            if key not in group["g26_members"]:
+                errors.append("unlisted member: " + name)
+                continue
+            if key in indexed:
+                errors.append("ambiguous member: " + name)
+            indexed[key] = (name, data)
+            window = pattern.search(name)
+            if window and window[1] != identity_value("window_id", context):
+                errors.append("wrong member identity: " + name)
+    for member in sorted(set(group["g26_members"]) | a_members.keys() | b_members.keys()):
+        spec = group["g26_members"][member]
+        rules.append(dict(member=member, rule=spec["class"] + ": per-slot marks; unmarked bytes record-derived",
+                          left=a_members.get(member, (None,))[0], right=b_members.get(member, (None,))[0]))
+        if member not in a_members or member not in b_members:
+            errors.append("missing report-content member: " + member)
+            continue
+        a, b = a_members[member][1], b_members[member][1]
+        try:
+            if member.endswith(".md"):
+                same = compare_text(a.decode(), b.decode())
+            elif member.endswith(".jsonl"):
+                same = compare_journals(a, b, member)
+            else:
+                same = compare_value(json.loads(a), json.loads(b), member)
+            if not same:
+                errors.append("record-derived value or named-source check differs: " + member)
+        except (ValueError, KeyError, TypeError) as error:
+            errors.append(f"{member}: {error}")
+    return dict(passed=not errors, members=rules, covered_parts=covered_parts, errors=errors)
+
+
+def g26_sources(state, ctx, work, retained_work, members, cassette, merge_evidence, actual_request=None):
+    """Bind comparison marks to independent inputs, exact part bytes, retained headers and the own journal."""
+    module, _ = diagnostic_table()
+    parts = {}
+    for digest in state["parts"]:
+        with open(os.path.join(work, "parts", digest.removeprefix("sha256:") + ".json"), "rb") as source:
+            parts[digest] = source.read()
+    documents = [json.loads(data) for data in parts.values()]
+    context = module.source_context(state["own_requests"],
+        [value for part in documents for value in module.github_sources(part)],
+        documents=module.part_documents(documents), state_jobs={state["identity"]["job"]})
+    detail = json.loads(next(data for name, data in members.items() if name.endswith("/detail.json")))
+    coverage = json.loads(next(data for name, data in members.items() if name.endswith("/coverage.json")))
+    merged = detail.get("merged_changes") or {}
+    context["validated"] = {
+        "coverage.unknown[]": set(coverage.get("unknown") or []),
+        "detail.jobs[].reasons[]": {reason for job in detail.get("jobs") or [] for reason in job["reasons"]},
+        "detail.merged_changes.why": {merged.get("why")} - {None},
+        "detail.merged_changes.source": {merged.get("source")} - {None}}
+    return dict(merge_evidence, request=state["request"], actual_request=actual_request or state["request"],
+                inputs=dict(run_id=ctx.run_id, run_attempt=ctx.run_attempt, source_revision=ctx.revision), parts=parts,
+                journal=state["own_requests"], cassette=cassette, observations=g26_observations(state, cassette),
+                line_contexts=[diagnostic_context(state, directory=retained_work,
+                    parts={digest: json.loads(data) for digest, data in parts.items()}), context])
+
+
+def g26_run_case(source, case, root):
+    """Drive both real invocations, retain every raw member, check item context and compare the source-only view."""
+    from unittest.mock import patch
+    inputs = (dict(start="2026-12-01T01:00:00Z", merges="2", logs="api") if case == "A" else
+              dict(start="2026-12-01T00:00:00Z", end="2026-12-01T03:30:00Z", logs="api"))
+    read_window = (dict(start="2026-12-01T00:00:00Z", end="2026-12-01T02:00:00Z") if case == "A" else
+                   dict(start="2026-12-01T01:00:00Z", end="2026-12-01T03:00:00Z"))
+    part_text = one_item_part(read_window=read_window)
+    entries = g26_fixture_cassette(source, case)
+    real_store, real_merge, real_slice = GitHub._store, run_merge_path, actions_slice
+    read_time = utc_ns("2026-12-02T01:00:01Z") // 10 ** 9
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(read_time, tz or timezone.utc)
+
+    def store(path, data, mode="w"):
+        real_store(path, data, mode)
+        if path:
+            os.utime(path, (read_time, read_time))
+
+    runs = []
+    for name, extra in (("union", dict(execution_input=part_text)), ("check", {})):
+        directory = os.path.join(root, name)
+        world = types.SimpleNamespace(clock=FakeClock("2026-12-02T00:00:00Z"), current=source.current)
+        world.t = G26Cassette(world.clock, entries)
+        evidence = {}
+        def merge(reader, window, logs_dir):
+            part = real_merge(reader, window, logs_dir)
+            evidence["merge_journal"] = copy.deepcopy(reader.own)
+            evidence["merge_answers"] = [a for _, _, a in world.t.consumed]
+            return part
+        def slice_step(args, context, transport=None, log=say):
+            messages = []
+            code = real_slice(args, context, transport, messages.append)
+            evidence["slice_messages"] = messages
+            return code
+        with patch.dict(globals(), datetime=FrozenDateTime, run_merge_path=merge, actions_slice=slice_step,
+                        pmap=lambda fn, values: list(map(fn, values))), \
+                patch.object(GitHub, "_store", staticmethod(store)), patch.object(time, "time", return_value=read_time):
+            ctx, codes = run_flow(world, directory, **extra, **inputs)
+            if codes != [0]:
+                raise AssertionError(f"G26 {case} {name}: slice {codes}; missing {getattr(world.t, 'missing', None)}; "
+                                     + "; ".join(evidence.get("slice_messages", [])))
+            exports = os.path.join(directory, "rrr")
+            code = actions_report(flow_args(directory, 0, slice_outcomes=ctx.planned_outcomes,
+                api_replay_traces_out=os.path.join(exports, EXPORT_FILES[0]),
+                api_replay_bindings_out=os.path.join(exports, EXPORT_FILES[1]),
+                api_replay_reference_out=os.path.join(exports, EXPORT_FILES[2])), ctx, lambda _: None)
+            if code:
+                raise AssertionError(f"G26 {case} {name}: real report exit {code}")
+        work = os.path.join(directory, "states", "ci-reading-state-a1-s1")
+        state = load_closed(work, ctx.run_id, ctx.run_attempt)
+        world.t.journal = state["own_requests"]
+        members = {}
+        for member in artifact_members(os.path.join(directory, "report")):
+            with open(os.path.join(directory, "report", member), "rb") as stream:
+                members[member] = stream.read()
+        outcomes = json.loads(ctx.planned_outcomes)
+        if members != g26_render_members(state, ctx, work, outcomes):
+            raise AssertionError("a real report differs from its own production rendering")
+        runs.append(dict(state=state, ctx=ctx, work=work, members=members, cassette=world.t,
+                         evidence=evidence, outcomes=outcomes))
+    union, reference = runs
+    window = union["state"]["windows"][0]
+    item = parse_part(part_text)["items"][0]
+    item_rules = g26_check_item_context(union["members"], union["state"], union["ctx"], union["work"],
+                                      union["outcomes"], part_text)
+    derived = g26_account(union["cassette"], reference["cassette"], read_window, window["check_bounds"],
+                          item, window["window_id"])
+    view_work = os.path.join(root, "view")
+    view_state, view_members = g26_build_view(union["state"], union["ctx"], union["work"], union["outcomes"], view_work)
+    left = g26_sources(view_state, union["ctx"], view_work, union["work"], view_members,
+                       union["cassette"], union["evidence"], union["state"]["request"])
+    right = g26_sources(reference["state"], reference["ctx"], reference["work"], reference["work"],
+                        reference["members"], reference["cassette"], reference["evidence"])
+    left["derived"], right["derived"] = derived, collections.Counter()
+    comparison = g26_compare_reports(view_members, reference["members"], left, right)
+    for rule in item_rules + comparison["members"]:
+        print(f"G26 {case} compared " + json.dumps(rule, sort_keys=True), file=sys.stderr)
+    if not comparison["passed"]:
+        raise AssertionError(f"G26 {case}: " + "; ".join(comparison["errors"]))
+    print(f"G26 {case}: passes; derived union-only occurrences {sum(derived.values())}; "
+          f"raw members {len(union['members'])}, derived-view members {len(view_members)}, reference members {len(reference['members'])}",
+          file=sys.stderr)
+    return dict(union=union, reference=reference, view=view_state, view_members=view_members,
+                comparison=comparison, item_context=item_rules, derived=derived)
 
 
 def flow_args(root, n, **kw):
@@ -14685,31 +15490,32 @@ def actions_self_test(examples=None):
 
     # ------------------------------------------------------------------ G26
     def g26():
-        inputs = dict(start="2026-12-01T00:00:00Z", end="2026-12-01T03:30:00Z", logs="api")
-        part_text = one_item_part(read_window=dict(start="2026-12-01T01:00:00Z", end="2026-12-01T03:00:00Z"))
-        w1 = World(FakeClock("2026-12-02T00:00:00Z"))
-        r1 = scratch("g26-union")
-        ctx1, _ = run_flow(w1, r1, execution_input=part_text, **inputs)
-        w2 = World(FakeClock("2026-12-02T00:00:00Z"))
-        r2 = scratch("g26-check")
-        ctx2, _ = run_flow(w2, r2, **inputs)
-        s1 = load_closed(os.path.join(r1, "states", "ci-reading-state-a1-s1"), 9999, 1)
-        s2 = load_closed(os.path.join(r2, "states", "ci-reading-state-a1-s1"), 9999, 1)
-        win = s1["windows"][0]
-        check(win["window_id"] == window_id_of(parse_part(part_text)["execution_digest"], "item-1"),
-              "the window_id is not derived from execution_digest and item_id")
-        reads = collections.Counter(re.search(r"/runs/(\d+)/attempts/(\d+)/logs", s["target"]).groups()
-                                    for s in w1.t.sent if re.search(r"/attempts/\d+/logs$", s["target"]))
-        check(reads and max(reads.values()) == 1 and ("7003", "1") in reads, "an attempt of the union was read twice or not at all")
-        md = lambda st, r: get_part(os.path.join(r, "states", "ci-reading-state-a1-s1"),
-                                    st["windows"][0]["merge_path"]["part"])["markdown"]
-        check(any(line.startswith("| build |") for line in md(s1, r1).split("\n")),
-              "the check window's real reading measured no merge-group suite")
-        check(md(s1, r1) == md(s2, r2), "the check window's reading differs from a start/end run's on the same records")
-        slices, _ = window_progress(win)
-        check(check_report(json.loads(write_run_report("1", 1, part_text, {"item-1": dict(slices=slices)})),
-                           parse_part(part_text)) is None, "the slices do not cover read_window")
-        return f"union of {len(reads)} attempts each read once; the check window's report equals a start/end run's"
+        source = g26_world()
+        for name in ("A", "B"):
+            result = g26_run_case(source, name, scratch("g26-" + name))
+            union, reference = result["union"], result["reference"]
+            window = union["state"]["windows"][0]
+            check(reference["state"]["request"].get("part_text") is None
+                  and reference["state"]["windows"][0]["read_window"] is None, "the reference serves an item")
+            expected = [(utc_ns("2026-12-01T00:00:00Z"), utc_ns("2026-12-01T01:00:00Z"))] if name == "A" else []
+            check(outside_window(window["read_window"], window["check_bounds"]) == expected,
+                  "the governing outside span or preserved containment control changed")
+            check(bool(result["derived"]) == (name == "A"), "the derived union-only multiset has the wrong domain")
+            reads = collections.Counter(re.search(r"/runs/(\d+)/attempts/(\d+)/logs", row["target"]).groups()
+                for row in union["cassette"].sent if re.search(r"/attempts/\d+/logs$", row["target"]))
+            check(reads and max(reads.values()) == 1 and ("7003", "1") in reads,
+                  "an attempt of the union was read twice or the check-only tail is missing")
+            markdown = get_part(union["work"], window["merge_path"]["part"])["markdown"]
+            check(any(line.startswith("| build |") for line in markdown.split("\n")),
+                  "the check window's real reading measured no merge-group suite")
+            missing = copy.deepcopy(union["state"])
+            del missing["windows"][0]["attempts"]["7003/1"]
+            check(raises(AssertionError, lambda: g26_build_view(missing, union["ctx"], union["work"],
+                union["outcomes"], scratch("g26-read-only-control-" + name))),
+                "a read-only-read_window variant kept the check's tail")
+            print(f"G26 {name} control read-only-read_window: FAILS as required: missing check-window attempt",
+                  file=sys.stderr)
+        return "Cases A and B: all raw members checked; own-state check view equals the window-only reference"
 
     # ------------------------------------------------------------------ G27 and G28
 
@@ -15684,6 +16490,8 @@ def reading(gh, a, start, end, unknown):
                 {i: r for i, r in list_mg_lookback(gh, start).items() if r.created < start.timestamp()})
     numbers = (set() if explicit else pr_numbers(gh, start)) | set(a.extra_pr)
     prs = read_prs(gh, numbers, unknown)
+    gh.window_prs = prs
+    gh.pr_search_complete = getattr(gh, "pr_search_complete", False) and set(prs) == numbers
     first_ready(gh, prs, [n for n, p in prs.items() if p["merged"] and start.timestamp() <= p["merged"] < end.timestamp()])
     log(f"{len(prs)} pull requests read")
 

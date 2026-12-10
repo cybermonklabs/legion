@@ -1216,6 +1216,234 @@ class ReaderInventoryTests(unittest.TestCase):
                 report("missing", slice_outcomes=missing)
             self.assertEqual(written("missing"), [])
 
+    def test_G26_table_marks_slots_and_actual_members(self):
+        table = diagnostics.load_table()
+        self.assertEqual((table["schema_version"], table["table_version"]), (4, 4))
+        for rows in [*table["fields"].values(), *table["sub_grammars"].values(),
+                     *table["line_grammars"].values(), *[v["rows"] for v in table["line_templates"].values()]]:
+            for row in rows:
+                self.assertEqual(set(row["g26_slots"]), set(row["slots"]))
+                for mark in row["g26_slots"].values():
+                    if mark["kind"] in ("own-activity", "own-rate-state", "identity"):
+                        self.assertTrue(mark.get("source"))
+        group = next(g for g in table["artifacts"] if g["template"] == "ci-reading-report")
+        self.assertEqual(set(group["g26_members"]), set(group["members"]))
+        self.assertEqual(table["g26"]["read_time"], "record-derived")
+        self.assertNotIn("windows/{hex64}/execution-part.json", group["g26_paths"])
+
+    def test_G26_all_members_and_fail_closed_controls(self):
+        request = reader.parse_dispatch_inputs(start="2026-12-01T00:00:00Z", end="2026-12-01T03:30:00Z", logs="api")
+        wid = reader.window_id_of_inputs(request)
+        prefix = f"windows/{wid}/"
+        budget_line = ("- API calls and budget (at read time): REST 0 made and 0 answered from the cache "
+                       "(core budget left 500, floor 0); GraphQL 0 queries made (0 points) and 0 answered from the cache.\n")
+        members = {"index.json": b'{"run_id":"9999","run_attempt":1}',
+                   prefix + "reading.md": budget_line.encode(),
+                   prefix + "detail.json": reader.json_bytes(dict(window_id=wid, status="complete")),
+                   prefix + "coverage.json": reader.json_bytes(dict(window_id=wid)),
+                   prefix + "execution-part.json": b"null\n", prefix + "own-requests.jsonl": b""}
+        sources = dict(request=request, inputs=dict(run_id="9999", run_attempt=1), merge_journal=[],
+                       merge_answers=[reader.Answer(200, reader.rate_headers(used=14500))])
+        compare = lambda left, right=members, table=None: reader.g26_compare_reports(left, right, sources, sources, table)
+        result = compare(members)
+        self.assertTrue(result["passed"], result["errors"])
+        self.assertEqual(len(result["members"]), 6)
+        controls = {
+            "changed record-derived slot": dict(members, **{
+                prefix + "detail.json": reader.json_bytes(dict(window_id=wid, status="pending"))}),
+            "scalar normalization of a record count in a mixed line": dict(members, **{
+                prefix + "reading.md": budget_line.replace("REST 0 made and 0 answered", "REST 0 made and 1 answered").encode()}),
+            "observation unequal to named source": dict(members, **{
+                prefix + "reading.md": budget_line.replace("left 500", "left 501").encode()}),
+            "wrong identity recomputation": dict(members, **{
+                prefix + "coverage.json": reader.json_bytes(dict(window_id="0" * 64))}),
+            "unlisted member": dict(members, **{"unlisted.json": b"{}"}),
+            "output filter dropping a member": {k: v for k, v in members.items() if not k.endswith("execution-part.json")},
+            "changed execution input is not an identity": dict(members, **{prefix + "execution-part.json": b"{}\n"}),
+            "changed read time is not an observation": dict(members, **{
+                prefix + "reading.md": b"- This read (at read time): 2026-12-02T00:00:00Z.\n"}),
+        }
+        for name, planted in controls.items():
+            with self.subTest(control=name):
+                failed = compare(planted)
+                self.assertFalse(failed["passed"], name)
+                print(f"G26 control {name}: FAILS as required: {'; '.join(failed['errors'])}", file=sys.stderr)
+        both_wrong = controls["observation unequal to named source"]
+        self.assertFalse(compare(both_wrong, both_wrong)["passed"], "cross-run equality cannot validate an observation")
+        table = copy.deepcopy(diagnostics.load_table())
+        row = next(r for r in table["line_templates"]["parts[kind=merge_path].markdown"]["rows"]
+                   if r["template"].startswith("- API calls and budget"))
+        del row["g26_slots"]["s2"]["source"]
+        self.assertFalse(compare(members, table=table)["passed"], "an observation with no named source passed")
+
+    def test_G26_cassette_identity_occurrences_and_accounting_controls(self):
+        clock = reader.FakeClock("2026-12-02T00:00:00Z")
+        url = f"https://api.github.com/repos/{reader.REPO}/actions/runs/7002/attempts/1"
+        key = reader.g26_request_identity("GET", url)
+        good = reader.Answer(200, reader.rate_headers(), b'{"run_started_at":"2026-12-01T01:30:00Z"}')
+        item = dict(start="2026-12-01T01:00:00Z", end="2026-12-01T03:00:00Z")
+        check = dict(start="2026-12-01T00:00:00Z", end="2026-12-01T03:30:00Z")
+        self.assertEqual(reader.outside_window(item, check), [])
+        def pair(answers=(good,)):
+            result = [reader.G26Cassette(clock, {key: list(answers)}) for _ in range(2)]
+            for cassette in result:
+                for _ in answers:
+                    cassette.send("GET", url)
+            return result
+        left, right = pair()
+        self.assertEqual(reader.g26_account(left, right, item, check), {})
+        with self.assertRaisesRegex(AssertionError, "no occurrence"):
+            left.send("GET", url)
+        a, b = pair()
+        a.counts[key] = 0
+        a.send("GET", url)
+        controls = {
+            "reused cassette answer": lambda: reader.g26_account(a, b, item, check),
+            "duplicate attempt read in both paths": lambda: reader.g26_account(*pair((good, good)), item, check),
+        }
+        extra, reference = pair()
+        extra.entries = {key: [good, good]}
+        extra.send("GET", url)
+        controls["extra union call outside derived difference"] = lambda: reader.g26_account(extra, reference, item, check)
+        for name, control in controls.items():
+            with self.subTest(control=name):
+                with self.assertRaises(AssertionError) as caught:
+                    control()
+                print(f"G26 control {name}: FAILS as required: {caught.exception}", file=sys.stderr)
+        retry = reader.Answer(502, reader.rate_headers(), b'{"message":"busy"}')
+        reader.g26_account(*pair((retry, good)), item, check)
+        unused = reader.G26Cassette(clock, {key: [good]})
+        with self.assertRaisesRegex(AssertionError, "unused cassette answer"):
+            unused.require_complete()
+        different = reader.G26Cassette(clock, {key: [good]})
+        for method, target, body in (("GET", url + "?page=2", None), ("POST", url, b"{}"),
+                                     ("POST", "https://api.github.com/graphql", b'{"query":"different"}')):
+            with self.assertRaisesRegex(AssertionError, "no occurrence"):
+                different.send(method, target, body)
+        other = reader.g26_request_identity("GET", url + "?page=2")
+        order_free = [reader.G26Cassette(clock, {key: [good], other: [good]}) for _ in range(2)]
+        for cassette, targets in zip(order_free, ((url, url + "?page=2"), (url + "?page=2", url))):
+            for target in targets:
+                cassette.send("GET", target)
+        reader.g26_account(*order_free, item, check)
+
+    def test_G26_disjoint_listing_preserves_independent_selection(self):
+        def acquire(part, bounds, failure=None, other_sources=False):
+            request = reader.parse_dispatch_inputs(execution=reader.jcs(part).decode(),
+                start=bounds["start"] if bounds else "", end=bounds["end"] if bounds else "", logs="api" if bounds else "")
+            state = dict(windows=reader.register_windows(request))
+            gh = reader.GitHub(None, 0, 0)
+            gh.admission = reader.types.SimpleNamespace(context={})
+            world = reader.World(reader.FakeClock("2026-12-02T00:00:00Z"))
+            world.runs[7004] = reader.run_dict(7004, "2026-12-01T02:15:00Z", event="push",
+                                                path=".github/workflows/other.yaml")
+            if failure == "failed page":
+                world.runs.update({8000 + i: reader.run_dict(8000 + i, f"2026-12-01T01:00:{i % 60:02}Z")
+                                   for i in range(101)})
+            calls = []
+            if other_sources:
+                # Existing workflow-specific lookbacks are not the raw repository listing namespace.
+                gh.shared[("workflow-runs", ".github/workflows/ci.yaml", "merge_group")] = [world.runs[7001]]
+            def get(path, label):
+                calls.append(path)
+                query = reader.urllib.parse.parse_qs(reader.urllib.parse.urlsplit(path).query)
+                lo, hi = query["created"][0].split("..")
+                page, per = int(query["page"][0]), int(query["per_page"][0])
+                is_check = bounds is not None and lo == bounds["start"] and hi == reader.utc_text(reader.utc_ns(bounds["end"]) - 1)
+                if is_check and (failure == "failed answer" or failure == "failed page" and page == 2):
+                    return reader.Answer(502, {}, b'{"message":"busy"}')
+                rows = [r for r in world.runs.values()
+                        if reader.utc_ns(lo) <= reader.utc_ns(r["created_at"]) <= reader.utc_ns(hi)]
+                count = len(rows) + (1 if is_check and failure == "unexhausted" else 0)
+                return reader.Answer(200, {}, json.dumps(dict(
+                    total_count=count, workflow_runs=rows[(page - 1) * per:page * per])).encode())
+            gh.actions_get = get
+            reader.prepare_listing(gh, gh, state, lambda _: None)
+            return state["windows"][0], calls
+
+        check = dict(start="2026-12-01T00:00:00Z", end="2026-12-01T03:30:00Z")
+        part = json.loads(reader.one_item_part(read_window=dict(
+            start="2026-12-01T01:00:00Z", end="2026-12-01T03:00:00Z")))
+        variants = [part]
+        other = copy.deepcopy(part)
+        other["items"][0]["selection"] = dict(list_partition_seconds=7200, classes=[
+            dict(class_id="push-only", events=["push"], workflow_paths=[".github/workflows/other.yaml"],
+                 attempts="all", take="all"),
+            dict(class_id="first-pr", events=["pull_request"], workflow_paths=None, attempts="first", take=1)])
+        variants.append(other)
+        for variant in variants:
+            with self.subTest(selection=variant["items"][0]["selection"]):
+                reused, calls = acquire(variant, check)
+                separate, direct = acquire(variant, None, other_sources=True)
+                self.assertEqual(len(calls), 1)
+                self.assertTrue(direct, "a workflow-filtered lookback replaced a repository listing")
+                self.assertTrue(all(v["kind"] == "check" for v in reused["lists"].values()))
+                bounds = variant["items"][0]["read_window"]
+                listed = [r for r in reused["runs"].values() if
+                          reader.utc_ns(bounds["start"]) <= reader.utc_ns(r["created_at"]) < reader.utc_ns(bounds["end"])]
+                picked = set(reader.select_attempts(listed, reused["selection"], reused["window_id"]))
+                self.assertEqual(picked, {tuple(map(int, key.split("/"))) for key in separate["attempts"]})
+                self.assertEqual({int(r["id"]) for r in listed}, {int(rid) for rid in separate["runs"]})
+        for failure in ("unexhausted", "failed answer", "failed page"):
+            with self.subTest(control=failure):
+                result, calls = acquire(part, check, failure)
+                self.assertFalse(any("created=2026-12-01T01:00:00Z..2026-12-01T01:59:59Z" in c for c in calls))
+                self.assertFalse(result["selected"])
+        partial = dict(check, end="2026-12-01T02:00:00Z")
+        long_slice = copy.deepcopy(part)
+        long_slice["items"][0]["selection"]["list_partition_seconds"] = 7200
+        _, calls = acquire(long_slice, partial)
+        self.assertTrue(any("created=2026-12-01T02:00:00Z..2026-12-01T02:59:59Z" in c for c in calls))
+        self.assertFalse(any("created=2026-12-01T01:00:00Z..2026-12-01T02:59:59Z" in c for c in calls))
+
+    def test_G26_census_requires_exhausted_covering_search(self):
+        start, end = map(reader.when, ("2026-12-01T00:00:00Z", "2026-12-01T03:30:00Z"))
+        window = dict(read_window=dict(start="2026-12-01T01:00:00Z", end="2026-12-01T03:00:00Z"),
+                      check_bounds=dict(start=reader.iso(start), end=reader.iso(end)))
+        for complete, covering in ((True, True), (False, True), (True, False)):
+            with self.subTest(complete=complete, covering=covering):
+                gh, queries = reader.GitHub(None, 0, 0), []
+                def graphql(query, cache=True, **variables):
+                    queries.append((query, variables))
+                    nodes = [dict(number=1, mergedAt="2026-12-01T01:30:00Z", baseRefName="main")]
+                    return dict(data=dict(search=dict(issueCount=1 if complete else 2, nodes=nodes,
+                        pageInfo=dict(hasNextPage=False, endCursor=None))))
+                gh.graphql = graphql
+                reader.pr_numbers(gh, start if covering else reader.when("2026-12-01T02:00:00Z"), end)
+                gh.window_prs = {1: dict(merged=reader.ts("2026-12-01T01:30:00Z"), base="main"),
+                                 2: dict(merged=reader.ts("2026-12-01T03:10:00Z"), base="main"),
+                                 3: dict(merged=reader.ts("2026-12-01T02:00:00Z"), base="other")}
+                queries.clear()
+                result = reader.window_census(gh, window)
+                if complete and covering:
+                    self.assertEqual((result["value"], queries), (1, []))
+                else:
+                    self.assertEqual(len(queries), 1)
+                    self.assertEqual(queries[0], (reader.MERGED, dict(
+                        q=f"repo:{reader.REPO} is:pr is:merged base:main merged:2026-12-01T01:00:00Z..2026-12-01T03:00:00Z")))
+
+    def test_G26_item_context_and_source_only_view(self):
+        with tempfile.TemporaryDirectory() as root:
+            result = reader.g26_run_case(reader.g26_world(), "B", root)
+            union, reference = result["union"], result["reference"]
+            raw_part = next(data for name, data in union["members"].items() if name.endswith("/execution-part.json"))
+            self.assertNotEqual(raw_part, b"null\n")
+            self.assertEqual(next(data for name, data in result["view_members"].items()
+                                 if name.endswith("/execution-part.json")), b"null\n")
+            self.assertIsNone(reference["state"]["request"].get("part_text"))
+            for member in union["members"]:
+                planted = dict(union["members"])
+                planted[member] += b" "
+                with self.subTest(control="raw member outside item context", member=member):
+                    with self.assertRaises(AssertionError):
+                        reader.g26_check_item_context(planted, union["state"], union["ctx"], union["work"],
+                            union["outcomes"], union["state"]["request"]["part_text"])
+            with patch.object(reader.G26Cassette, "send", side_effect=AssertionError("view attempted a request")), \
+                    patch.object(reader.subprocess, "run", side_effect=AssertionError("view attempted a process")):
+                _, rebuilt = reader.g26_build_view(union["state"], union["ctx"], union["work"],
+                    union["outcomes"], os.path.join(root, "second-view"))
+            self.assertEqual(rebuilt, result["view_members"])
+
 
 def line_slot_types(table, kind):
     """Every slot type a slot reaches through its sub-grammars and joined items."""

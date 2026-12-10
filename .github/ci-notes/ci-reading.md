@@ -157,6 +157,48 @@ The test job (`.github/workflows/ci-job-test.yaml`) runs the reader's own `--sel
 The self-test needs git on the PATH for a repository it makes in a directory of its own; neither test reads GitHub, a network or a file outside `tools/ci-reading`.
 No private baseline and no citation map is an input of either: a comparison of the reader with its earlier private outputs runs outside this repository.
 
+## The same-records comparison
+
+G26 has two cases over one fixed recorded GitHub world.
+Case A gives the item the interval from merge M0 to the second merge after M0, and gives the check an effect time after M1 with `merges=2`, so the check ends one merge later.
+Its union-only span is the prefix from M0 to that effect time.
+Case B preserves the item window at 01:00–03:00 inside the check window at 00:00–03:30 and requires an empty union-only difference.
+The union invocation receives the execution part; the window-only invocation does not.
+Both invocations of each case read one predeclared cassette keyed by method, the full URL including its query, and the SHA-256 of the GraphQL body.
+Occurrence `k` of an identity consumes recorded answer `k`, including its body and headers.
+The fixture supplies the clock and the cache files' write and read times, without changing the production renderer or its counters for the fixture.
+An absent occurrence, a reused answer, or an unused answer outside the independently derived union-only difference fails.
+Common requests form an order-free multiset, and each run separately refuses duplicate attempt metadata, jobs pages, archives and logs unless a recorded answer requires the retry.
+Only the portion of the item window outside the check window can justify union-only acquisitions, their required retries and their required rate probes.
+The union lists the check with the same slices as the reference and lists only the outside part as item slices.
+It applies the item's selector independently to those raw records and the overlap's records.
+The merge reading consumes the prepared check listing rather than issuing another overlapping repository run listing.
+An unclosed listing stays UNKNOWN and supplies no records.
+The item's merge census reuses only a positively exhausted covering PR search with every returned PR's retained details, and queries only the outside portion when it can reuse the overlap.
+
+Schema and table version 4 add per-slot comparison marks and list all six actual `ci-reading-report` member templates with their classes.
+Literal bytes, unmarked slots, unlisted JSON paths and read times are record-derived.
+An own-activity mark names the journal count it must equal; an own-rate-state mark names the answer-header field it must equal.
+An identity mark requires recomputation from that run's inputs and bytes, and every byte covered by an identity digest is compared separately.
+The comparison names every member and its rule, rejects an unlisted member and keeps a report-content member present on only one side as a failure.
+It does not filter output, normalize a scalar or treat execution inputs and window bounds as identities.
+
+Every actual member of both reports is retained.
+The union's execution text, item, read mode, bounds, acquisition slices and index context must equal its own inputs and closed-state rendering exactly.
+That check also covers the item's own analysis, which is not compared with a window-only reference.
+The validator builds a check-window view from the union's own closed state, with no reference answer or byte as an input.
+It removes the item context, keeps exactly the check's lists and attempts, recomputes the window and part identities, and renders the view through `render_window` and the same index writers as `actions_report`.
+The view's five content members compare with the reference field by field or slot by slot under the marks.
+`own-requests.jsonl` keeps every occurrence and compares common request records by complete identity, with exactly the independently derived union-only difference.
+A field outside both the exact item-context check and the view comparison fails.
+The fixture's cassette is not a production retained-answer replay.
+The closed-state `gh-cache` retains successful bodies by internal SHA-1 keys, without complete request identities, response headers or occurrence histories.
+`own-requests.jsonl` strips queries and retains no bodies or headers, and `actions_get` has no response cache.
+Logs and `.err` files belong to closed-state artifacts, not `ci-reading-report`.
+Those surfaces cannot supply every response occurrence and recorded cache time needed to replay the real union through the window-only reading and rendering path.
+The production proof remains pending until an approved contract names a sufficient retained surface.
+This work adds no public member, `api-replay/*` member, capture `raw/` member or state field.
+
 ## Replacement runs
 
 A merge-queue job that a cancellation took out has a replacement only in a `workflow_dispatch` run of `ci.yaml` on the same `gh-readonly-queue/` branch at the same head, whose run name names `replaces-run` as the cancelled job's run and `job` as the job's `ci.yaml` id, its caller's id or `changes`.
