@@ -13,11 +13,26 @@ A person or a role starts a proof two ways, and takes no devbox for either:
 
 ```sh
 gh workflow run e2e.yaml -f script=child-adoption   # one proof, with or without the .sh
-gh pr edit <number> --add-label e2e                    # every hosted proof, on that pull request
+gh pr edit <number> --add-label e2e               # every hosted proof except dispatch_only rows
 ```
 
-A nightly run makes the whole hosted set on `main`:
+A nightly run makes the hosted set except `dispatch_only` rows on `main`:
 GitHub starts a scheduled run from the default branch alone, so it proves main's scripts, never a pull request's.
+
+`dispatch-broker-mode` is a dispatch-only choice for `script=dispatch-broker` (with or without `.sh`):
+`default`, the default, keeps the script's normal selection; `token-renewal` sets `LEGION_E2E_TOKEN_RENEWAL=1`, and `proxy` sets `LEGION_E2E_PROXY=1`.
+The label and nightly keep the default selection.
+
+```sh
+gh workflow run e2e.yaml --ref <branch> -f script=dispatch-broker -f dispatch-broker-mode=token-renewal
+gh workflow run e2e.yaml --ref <branch> -f script=dispatch-broker -f dispatch-broker-mode=proxy
+gh workflow run e2e.yaml --ref <branch> -f script=approved-version-news
+```
+
+`approved-version-news.sh` is a `dispatch_only` hosted row.
+Its fixed adapter runs `bash scripts/e2e/approved-version-news.sh --part one`, the driver with no agent, model or secret.
+There is no hosted input for `both`, a negative control or controller mode.
+The label and nightly do not select it.
 
 Read the result, and take the evidence:
 
@@ -30,6 +45,8 @@ gh run download <run id>    # every evidence directory the run uploaded
 
 Each job writes its evidence to one directory and uploads it as `e2e-<script>-<run id>-<run attempt>`, on a pass and on a failure.
 The job sets the evidence variable of the script it runs, as `.github/e2e-scripts.json` names each, so that script writes its transcript and its logs there:
+
+- `APPROVED_VERSION_NEWS_EVIDENCE_DIR`
 
 - `BEHIND_ENTRY_FENCE_EVIDENCE_DIR`
 
