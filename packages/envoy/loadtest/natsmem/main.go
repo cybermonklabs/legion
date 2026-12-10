@@ -28,6 +28,11 @@
 // samples at least -settle apart. A stale unforced peak runs the operation again with gc=1 samples
 // at -forced-sample-every. Each result retains the controls, both runs and an idle noise window.
 // -phase-file appends and syncs timestamps for an external process/cgroup high-water observer.
+// -reset-file replaces the servers with fresh ones after each experiment's deletes, through a file
+// handshake with the process that runs them: the rig writes the next sequence number to
+// <reset-file>.req, and waits for that process to write it to <reset-file>.ack.<i> for each server
+// i in -monitor's order. The retention each delete left is recorded, and the fresh servers must
+// read idle before the next experiment.
 //
 // natsmem -h lists every flag.
 package main
@@ -125,6 +130,7 @@ func parseFlags(args []string, stderr io.Writer) (Config, string, error) {
 	nullFor := flags.Duration("null-for", 0, "idle sampler-noise window (0 uses at least settle, two samples and one forced sample)")
 	phaseFile := flags.String("phase-file", "", "append and sync timestamped phase boundaries to this private file")
 	writeUser := flags.String("write-backup-user", "", "write fresh backup.seed (0600) and auth.conf into this directory, then exit")
+	resetFile := flags.String("reset-file", "", "replace the servers with fresh ones after each experiment through <path>.req and <path>.ack.<i> (empty: the same servers must return to idle)")
 	if err := flags.Parse(args); err != nil {
 		return Config{}, "", err
 	}
@@ -192,6 +198,7 @@ func parseFlags(args []string, stderr io.Writer) (Config, string, error) {
 		NullFor:             *nullFor,
 		PhaseFile:           *phaseFile,
 		WriteBackupUser:     *writeUser,
+		ResetFile:           *resetFile,
 	}, *out, nil
 }
 

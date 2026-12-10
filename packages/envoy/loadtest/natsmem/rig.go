@@ -72,6 +72,10 @@ type Config struct {
 	PhaseFile string
 	// WriteBackupUser selects credential generation instead of a measurement.
 	WriteBackupUser string
+	// ResetFile, when set, has every post-delete negative control replace the servers with fresh
+	// ones through a file handshake with the process that runs them (resetServers), so each
+	// experiment starts on servers that hold nothing an earlier one left. It is never serialized.
+	ResetFile string
 }
 
 // ServerConfig is where one server of the cluster is read.
@@ -162,6 +166,10 @@ type rig struct {
 	// groupBytes is each server's per-group Raft heap measured on the idle buckets.
 	groupBytes []int64
 	idleGroups int
+	// version is the servers' version identify read first; a reset refuses servers of another.
+	version string
+	// resets is the sequence number of the last reset requested (resetServers).
+	resets int
 }
 
 // Run measures every holder on the cluster cfg names, in this order: the idle servers and the
@@ -176,29 +184,38 @@ func Run(ctx context.Context, cfg Config) (result Result, err error) {
 	if err := cfg.validate(); err != nil {
 		return Result{}, err
 	}
-	nc, err := nats.Connect(cfg.NATSURL, nats.Name("natsmem"))
-	if err != nil {
-		return Result{}, fmt.Errorf("connect to the cluster: %w", err)
-	}
-	defer nc.Close()
-	js, err := jetstream.New(nc, jetstream.WithDefaultTimeout(apiTimeout))
-	if err != nil {
-		return Result{}, fmt.Errorf("open JetStream: %w", err)
-	}
 	r := &rig{
 		cfg:    cfg,
 		heap:   cfg.Servers[0].ProfileURL != "",
 		client: &http.Client{Timeout: readTimeout},
-		nc:     nc,
-		js:     js,
 		made:   map[string]bool{},
 	}
+	if err := r.connect(); err != nil {
+		return Result{}, err
+	}
+	// A reset replaces r.nc, so the close reads it when Run returns, after the deletes below.
+	defer func() { r.nc.Close() }()
 	defer func() {
 		if cleanupErr := r.deleteMade(ctx); cleanupErr != nil {
 			err = errors.Join(err, fmt.Errorf("%w: %w", errCleanup, cleanupErr))
 		}
 	}()
 	return r.run(ctx)
+}
+
+// connect opens the rig's connection to the cluster and its JetStream context.
+func (r *rig) connect() error {
+	nc, err := nats.Connect(r.cfg.NATSURL, nats.Name("natsmem"))
+	if err != nil {
+		return fmt.Errorf("connect to the cluster: %w", err)
+	}
+	js, err := jetstream.New(nc, jetstream.WithDefaultTimeout(apiTimeout))
+	if err != nil {
+		nc.Close()
+		return fmt.Errorf("open JetStream: %w", err)
+	}
+	r.nc, r.js = nc, js
+	return nil
 }
 
 // validate names every setting of c the rig cannot run with.
@@ -317,6 +334,7 @@ func (r *rig) run(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	r.version = version
 	res := Result{ServerVersion: version, MeasuredAt: time.Now().UTC(), Servers: r.names, Basis: basisVarzMem, Controls: r.controls()}
 	if r.heap {
 		res.Basis = basisHeap
