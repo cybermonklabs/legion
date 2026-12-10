@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -296,6 +297,76 @@ func TestApalacheOwnedEndpointUsesOnlyChildListeningSockets(t *testing.T) {
 			t.Fatalf("listening(/proc, self) = ports %v, sockets %d; want port %d", ports, sockets, wantPort)
 		}
 	})
+}
+
+// oneLinkFails reads a procfs root, but its read of the link at path fails with err, as the read of
+// the link of a descriptor that closed after the read of its fd directory fails with ENOENT. asked
+// records that a read of path was asked for.
+type oneLinkFails struct {
+	procfs
+	path  string
+	err   error
+	asked bool
+}
+
+func (r *oneLinkFails) links(pid int) ([]string, error) {
+	return r.linksWith(pid, func(name string) (string, error) {
+		if name == r.path {
+			r.asked = true
+			return "", r.err
+		}
+		return os.Readlink(name)
+	})
+}
+
+// TestProcfsLinksSkipsADescriptorClosedDuringScan reads a procfs root whose process holds the
+// descriptors and TCP tables of the jvm-port0 capture and one descriptor more, which closes after
+// the read of its fd directory, so the read of its link fails with ENOENT. No procfs closes a
+// descriptor between those two reads on demand, so the test answers the read of that one link. The
+// listener on another descriptor is still the process's one port, and a read of that link that
+// fails otherwise is still an error.
+func TestProcfsLinksSkipsADescriptorClosedDuringScan(t *testing.T) {
+	jvm := loadEndpointFixture(t, "jvm-port0")
+	root := t.TempDir()
+	fd := filepath.Join(root, "42", "fd")
+	tables := filepath.Join(root, "42", "net")
+	for _, dir := range []string{fd, tables} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The capture's descriptors are 0 to 19, in order; 18 and 19 hold its two sockets.
+	for n, target := range jvm.fdLinks {
+		if err := os.Symlink(target, filepath.Join(fd, strconv.Itoa(n))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closed := filepath.Join(fd, strconv.Itoa(len(jvm.fdLinks)))
+	if err := os.Symlink("pipe:[2909400]", closed); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"tcp": jvm.tcp, "tcp6": jvm.tcp6} {
+		if err := os.WriteFile(filepath.Join(tables, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gone := &oneLinkFails{procfs: procfs(root), path: closed, err: &os.PathError{Op: "readlink", Path: closed, Err: syscall.ENOENT}}
+	ports, sockets, err := listening(gone, 42)
+	if err != nil {
+		t.Fatalf("listening with descriptor %s closed during the scan: %v; want ports [37661], sockets 2", closed, err)
+	}
+	if !gone.asked {
+		t.Fatalf("listening never read the link of descriptor %s", closed)
+	}
+	if !slices.Equal(ports, []int{37661}) || sockets != 2 {
+		t.Fatalf("listening with descriptor %s closed during the scan = ports %v, sockets %d; want ports [37661], sockets 2", closed, ports, sockets)
+	}
+
+	denied := &oneLinkFails{procfs: procfs(root), path: closed, err: &os.PathError{Op: "readlink", Path: closed, Err: syscall.EACCES}}
+	if ports, _, err := listening(denied, 42); !errors.Is(err, syscall.EACCES) || len(ports) != 0 {
+		t.Fatalf("listening with the link of descriptor %s unreadable = ports %v, err %v; want EACCES", closed, ports, err)
+	}
 }
 
 // TestApalacheReadinessRejectsUnownedAndUncertainEndpoints drives a start through each readiness

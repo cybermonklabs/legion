@@ -340,13 +340,19 @@ func repairIssueAsks(ctx context.Context, deps api.Deps, timeout time.Duration) 
 
 // bootTask runs task, a repair the boot makes before it serves, bounded by timeout on clk, and logs
 // what it reports: the counts task returns under done at INFO, or, when task fails or runs out of
-// time, those counts and the error under failed at ERROR. Either way the start goes on.
+// time, those counts and the error under failed at ERROR. Document refusal chains use a safe
+// group that also retains joined operational causes; other errors keep their full diagnostics.
+// Either way the start goes on.
 func bootTask(ctx context.Context, clk bootClock, timeout time.Duration, failed, done string, task func(context.Context) ([]any, error)) {
 	taskCtx, cancel := clk.WithTimeout(ctx, timeout)
 	defer cancel()
 	counts, err := task(taskCtx)
 	if err != nil {
-		slog.Error(failed, append(counts, "error", err)...)
+		logged := slog.AnyValue(err)
+		if docs.RefusalClass(err) != "" {
+			logged = docs.LoggedFault(err)
+		}
+		slog.Error(failed, append(counts, "error", logged)...)
 		return
 	}
 	slog.Info(done, counts...)

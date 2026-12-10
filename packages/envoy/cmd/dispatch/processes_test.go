@@ -333,6 +333,9 @@ func asReaderOfAsks(login string) http.Header {
 
 // ───── the notification stream ──────────────────────────────────────────────
 
+// The outbox never publishes a subscription command whose payload says pending.
+const unpublishedEventPredicate = `published_at is null and (payload ->> 'pending') is distinct from 'true'`
+
 // waitForEveryEventPublished waits for every event row the outbox publishes to carry published_at.
 // A row whose payload says `pending` is a subscription command the outbox never publishes, so it
 // is not waited for; the predicate is spelled as the outbox's own (outbox.readBatchSQL). The wait
@@ -344,7 +347,7 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 		var unpublished int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from events
-			where published_at is null and (payload ->> 'pending') is distinct from 'true'
+			where `+unpublishedEventPredicate+`
 		`).Scan(&unpublished); err != nil {
 			t.Fatalf("count unpublished events: %v", err)
 		}
