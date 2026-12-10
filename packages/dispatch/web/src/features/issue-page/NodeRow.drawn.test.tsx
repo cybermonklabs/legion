@@ -2440,6 +2440,7 @@ test("the read's names are named as chips once per answer, not once per row", as
           <ReferenceNamesProvider>
             <Named published={published}>
               {Array.from({ length: 20 }, (_unused, at) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: twenty rows of one text.
                 <RowText key={at} markdown={text} tree={readingOf(text)} />
               ))}
             </Named>

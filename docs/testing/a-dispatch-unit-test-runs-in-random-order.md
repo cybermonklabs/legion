@@ -38,8 +38,10 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
   State a module keeps across rows on purpose stays, such as the loaded Markdown engine (`markdown-engine.ts`).
   Without that reset, `row-references.test.ts` fails on a rerun:
   a row that counts readings finds texts read, or ids of lists of keys given, by rows that ran before it, and counts fewer reads than it expects.
+
   A counter on a shared engine method forwards every argument.
-  Restore the original method even if setup or cleanup throws.
+  Dropping `rawHtml` changes whether the parser keeps HTML comments.
+  The engine is reused by later files, so restore its original method even if setup or cleanup throws.
   Use `countEngineParses` (`web/src/__tests__/display-trees.ts`) with `try`/`finally`, or the per-row spy cleanup in `web/src/features/refs/stored-text-drawing.test.tsx`.
 
 - `bun run test:web:cold` is `test:web` with `web/src/__tests__/hold-lazy-loads.ts` added last to its preloads.
