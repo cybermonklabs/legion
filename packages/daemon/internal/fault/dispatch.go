@@ -18,7 +18,6 @@ const DispatchBoundary Boundary = "dispatch"
 const (
 	DispatchStatus          Op = "write_status"
 	DispatchStatusAt        Op = "write_status_at_reading"
-	DispatchStatusMarked    Op = "write_marked_status"
 	DispatchMessage         Op = "post_message"
 	DispatchRelease         Op = "release_claim"
 	DispatchDesignGates     Op = "publish_design_gates"
@@ -104,9 +103,8 @@ const (
 
 // DispatchNotFound under /api/v1, or DispatchNoRoute under /api/v2, with DispatchNoRoutePrefix
 // identifies a router 404. Dispatch uses it when no handler ran, including during a rollout. A
-// handler can also return NOT_FOUND, but with a different message. Only the router answers
-// NO_ROUTE, so under /api/v2 the code alone tells its 404 from a handler's (DispatchRouteAtV2).
-// Keep these spellings in sync with the router in packages/envoy (routes/router.go, writeNoRoute).
+// handler can also return NOT_FOUND, but with a different message. Keep these spellings in sync
+// with the router in packages/envoy (routes/router.go, writeNoRoute).
 const (
 	DispatchNotFound      = "NOT_FOUND"
 	DispatchNoRoute       = "NO_ROUTE"
@@ -125,14 +123,10 @@ const (
 
 func DispatchAccepted(status int) bool { return accepted(status) }
 
-// DispatchHTTP sorts an answer a caller read from Dispatch without the Dispatch client by the
-// operation's rules over its status alone. A rule of class zero takes the answer, and an
-// unlisted operation's answer is Transient.
-func DispatchHTTP(op Op, status int) Class {
-	if r := matchRule(op, dispatchRows[:], dispatchInput{status: status}); r != nil {
-		return r.class
-	}
-	return Transient
+// DispatchAdmissionBlocksAnswer sorts the answer to the admission block read `legion rank-readers`
+// makes without the Dispatch client by its status alone. NoFault takes the answer.
+func DispatchAdmissionBlocksAnswer(status int) Class {
+	return matchRule(DispatchAdmissionBlocks, dispatchRows[:], dispatchInput{status: status}).class
 }
 
 // FormatDispatchError keeps the message alone when the wire answer has no code.
@@ -259,14 +253,6 @@ var dispatchRows = [...]ruleRow[dispatchInput]{
 		dispatchConflict(CallerFault, DispatchIssueChanged, DispatchIssueChanged),
 		{input: "other Dispatch answer", class: Permanent},
 	}},
-	// The marked write of a next change's todo. Its ISSUE_CHANGED, at any status, is settled by the
-	// events after the request's sequence and then a fresh read. WRITE_ID_TAKEN ends the write, and
-	// the caller reads the issue's whole log for an event carrying the write's UUID first.
-	{DispatchStatusMarked, Architect, []rule[dispatchInput]{
-		{input: "ISSUE_CHANGED", class: CallerFault, matches: func(a dispatchInput) bool { return a.code == DispatchIssueChanged }},
-		dispatchConflict(Permanent, DispatchWriteIDTaken, DispatchWriteIDTaken),
-		dispatchFinalWrite, dispatchOther,
-	}},
 	{DispatchChildStatusRefusal, Architect, []rule[dispatchInput]{
 		dispatchConflict(Permanent, DispatchForeignChildOpen, DispatchForeignChildOpen),
 		dispatchConflict(Permanent, DispatchParentStatusConflict, DispatchParentStatusConflict),
@@ -371,10 +357,10 @@ var dispatchRows = [...]ruleRow[dispatchInput]{
 		dispatchOther,
 	}},
 	// `legion rank-readers` reads the admission blocks once, and reads the body of a 200 alone
-	// (DispatchHTTP).
+	// (DispatchAdmissionBlocksAnswer).
 	{DispatchAdmissionBlocks, Log, []rule[dispatchInput]{
 		{input: "200", matches: func(a dispatchInput) bool { return a.status == http.StatusOK }},
-		{input: "other answer", class: Transient},
+		dispatchOther,
 	}},
 }
 

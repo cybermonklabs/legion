@@ -1075,10 +1075,7 @@ func Contended(err error) bool {
 // ParentContended is the wire code for an issue PATCH refused by a concurrent reparent.
 const ParentContended = fault.DispatchParentContended
 
-// WriteIDTaken is the wire code for a marked status write (HTTPClient.SetStatusMarked) whose UUID
-// an event already carries, on that issue or another (fault.DispatchWriteIDTaken). The write's
-// policy takes it as permanent (fault.DispatchStatusMarked); the outbox reads the issue's whole
-// log first (internal/daemon's nextChangeWrite.answer, which calls recover after 0).
+// WriteIDTaken is the wire code for a marked status write whose UUID an event already carries.
 const WriteIDTaken = fault.DispatchWriteIDTaken
 
 // IssueClaimed and ClaimContended are the wire codes for the two claim-release conflicts.
@@ -1099,9 +1096,7 @@ func NoRoute(err error) bool {
 // NoRouteAtV2 is whether err is a Dispatch process's answer that it has no route for a request
 // under /api/v2: its router's 404 under the code NO_ROUTE (fault.DispatchRouteAtV2;
 // packages/envoy/internal/dispatch/routes/router.go, writeNoRoute;
-// testdata/issue-row/no-route-status-writes-v2.json). Only the router answers that code, so the
-// code alone tells its answer from a handler's own 404, ISSUE_NOT_FOUND among them, with no
-// reading of the message, as NoRoute needs under /api/v1. A Dispatch older than the marked status
+// testdata/issue-row/no-route-status-writes-v2.json). A Dispatch older than the marked status
 // write (HTTPClient.SetStatusMarked) answers it so, and so does the older build while a release
 // rolls out: no handler ran, and nothing was written.
 func NoRouteAtV2(err error) bool {

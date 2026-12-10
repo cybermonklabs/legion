@@ -96,7 +96,7 @@ func runRankReaders(ctx context.Context, endpoint, token string, since time.Time
 		return unknown("Dispatch did not answer the admission block read")
 	}
 	defer resp.Body.Close()
-	if fault.DispatchHTTP(fault.DispatchAdmissionBlocks, resp.StatusCode) != fault.NoFault {
+	if fault.DispatchAdmissionBlocksAnswer(resp.StatusCode) != fault.NoFault {
 		var refusal struct {
 			Code string `json:"code"`
 		}

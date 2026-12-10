@@ -126,13 +126,6 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 		{fault.DispatchRouteAtV2, 404, "ISSUE_NOT_FOUND", "no route for POST", fault.Transient},
 		{fault.DispatchRouteAtV2, 404, "NOT_FOUND", "no route for POST", fault.Transient},
 		{fault.DispatchRouteAtV2, 400, "NO_ROUTE", "", fault.Transient},
-		{fault.DispatchStatusMarked, 409, "WRITE_ID_TAKEN", "taken", fault.Permanent},
-		{fault.DispatchStatusMarked, 409, "ISSUE_CHANGED", "moved", fault.CallerFault},
-		{fault.DispatchStatusMarked, 400, "ISSUE_CHANGED", "moved", fault.CallerFault},
-		{fault.DispatchStatusMarked, 409, "ISSUE_CLOSED", "closed", fault.Permanent},
-		{fault.DispatchStatusMarked, 409, "PARENT_CONTENDED", "retry", fault.Transient},
-		{fault.DispatchStatusMarked, 403, "LEGION_STATUS_SCOPE_REQUIRED", "denied", fault.Transient},
-		{fault.DispatchStatusMarked, 503, "UNAVAILABLE", "Dispatch is down", fault.Transient},
 		{fault.DispatchListedEvents, 500, "INTERNAL", "internal server error", fault.Transient},
 		{fault.DispatchListedEvents, 400, "QUERY_INVALID", "bad query", fault.Transient},
 		{fault.DispatchRoleHolders, 400, "INVALID_ROLE_HOLDER", "malformed", fault.Permanent},
@@ -210,7 +203,6 @@ func TestHTTPPoliciesLeaveUnlistedOperationsTransient(t *testing.T) {
 		{fault.BrokerBoundary, fault.Broker(op, status, "", "")},
 		{fault.BucketBoundary, fault.Bucket(op, status)},
 		{fault.DaemonAPIBoundary, fault.DaemonAPI(op, status, "")},
-		{fault.DispatchBoundary, fault.DispatchHTTP(op, status)},
 		{fault.GitHubBoundary, fault.GitHub(op, status, nil, "")},
 	} {
 		if row.got != fault.Transient {
@@ -251,10 +243,9 @@ func TestDispatchRecordsTheCodeOfTheOperationThatMatched(t *testing.T) {
 		{fault.DispatchIssueRow, 503, "", "", fault.Transient, "503"},
 		{fault.DispatchIssueRow, 503, fault.UnknownCode, "", fault.Transient, fault.UnknownCode},
 		{fault.DispatchRead, 503, fault.UnknownCode, "", fault.Transient, "503"},
-		{fault.DispatchStatusMarked, 409, "WRITE_ID_TAKEN", "", fault.Permanent, fault.DispatchWriteIDTaken},
-		{fault.DispatchStatusMarked, 503, "WRITE_ID_TAKEN", "", fault.Transient, fault.DispatchWriteIDTaken},
-		{fault.DispatchStatusMarked, 400, "ISSUE_CHANGED", "", fault.CallerFault, fault.DispatchIssueChanged},
-		{fault.DispatchStatusMarked, 409, "KEY_COMMITTED", "", fault.Permanent, "KEY_COMMITTED"},
+		{fault.DispatchStatus, 409, "WRITE_ID_TAKEN", "", fault.Permanent, fault.DispatchWriteIDTaken},
+		{fault.DispatchStatus, 503, "WRITE_ID_TAKEN", "", fault.Transient, fault.DispatchWriteIDTaken},
+		{fault.DispatchStatus, 400, "ISSUE_CHANGED", "", fault.Transient, fault.DispatchIssueChanged},
 		{fault.DispatchRouteAtV2, 404, "NO_ROUTE", "no route for POST", fault.Gone, "NO_ROUTE"},
 		{fault.DispatchListedEvents, 500, "INTERNAL", "", fault.Transient, fault.DispatchLeftOutOfListing},
 		{fault.DispatchListedEvents, 503, "", "", fault.Transient, fault.DispatchLeftOutOfListing},
@@ -270,7 +261,7 @@ func TestDispatchRecordsTheCodeOfTheOperationThatMatched(t *testing.T) {
 
 // `legion rank-readers` reads the body of a 200 alone: any other answer, another 2xx among them,
 // is no admission-block list it reads, and the command reports UNKNOWN.
-func TestDispatchHTTPTakesOnlyA200OfTheAdmissionBlocks(t *testing.T) {
+func TestDispatchAdmissionBlocksAnswerTakesOnlyA200(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		status int
@@ -284,7 +275,7 @@ func TestDispatchHTTPTakesOnlyA200OfTheAdmissionBlocks(t *testing.T) {
 		{http.StatusNotFound, fault.Transient},
 		{http.StatusServiceUnavailable, fault.Transient},
 	} {
-		if got := fault.DispatchHTTP(fault.DispatchAdmissionBlocks, row.status); got != row.want {
+		if got := fault.DispatchAdmissionBlocksAnswer(row.status); got != row.want {
 			t.Errorf("%s %d: %s, want %s", fault.DispatchAdmissionBlocks, row.status, got, row.want)
 		}
 	}
