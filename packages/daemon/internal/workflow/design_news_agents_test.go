@@ -308,46 +308,60 @@ func TestAGateMoveTellsASharedKeyedClaimOnce(t *testing.T) {
 	})
 }
 
-// A newly registered key shared by two roles keeps both steps' news on its one stored claim.
-// The tester's own unused claim must not receive or overwrite that shared session's record.
-// The plan `implementer:a tester:a reviewer` is one this release refuses, since its tester attests
-// the work of its own key's implementer (plan.Refusals), so it is written as a run of the release
-// before holds it (seedGivenVersion).
+// One key on two attesting roles keeps each step's news on the claim its stored run names. On
+// `implementer reviewer:a tester:a`, key a has the logical name reviewer at both steps, but a new
+// tester start uses the tester's own claim (record.StepRunClaim). Before that start, the tester
+// has no news record. Afterwards, each claim keeps its own session and news, and the tester
+// inherits what the preceding reviewer took, not the gate's newer version.
 func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
+	apply := applyFacts(t, pool, engine)
 	root := stepRoot(t, pool, phase.Admitted)
 	key, gen := root.Key, root.Generation
 	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
 	claims := []struct {
 		role    claim.Role
 		session string
-	}{{claim.RoleImplementer, "ses-implementer"}, {claim.RoleTester, "ses-tester"}}
+	}{{claim.RoleReviewer, "ses-reviewer"}, {claim.RoleTester, "ses-tester"}}
 	for _, c := range claims {
 		seedClaimSession(t, pool, seedPhaseWorker(t, pool, key, c.role, ""), c.session)
 	}
-	seedGivenVersion(t, pool, engine, ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer:a", "tester:a", "reviewer")))
-	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "implementer", "reviewer"}) {
-		t.Fatalf("premise: the agents of the plan are named %q, want key a named implementer at steps 1 and 2", got)
+	mustTake(t, "the owner's plan", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1,
+		givenTask(t, "Build the widget.", "implementer", "reviewer:a", "tester:a"))))
+	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "reviewer", "reviewer"}) {
+		t.Fatalf("premise: the agents of the plan are named %q, want key a named reviewer at steps 2 and 3", got)
 	}
 
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	assertWalksAt(t, pool, engine, key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
+	assertWalksAt(t, pool, engine, key, phase.Reviewing, stepPlace(2))
 
 	records := holderRecords(t, pool, key, key)
 	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
-	if got, held := records["implementer"]; !held || got.Session != "ses-implementer" || !reflect.DeepEqual(got.Versions, took3) {
-		t.Fatalf("the shared key's record = %+v (held %t), want ses-implementer at %v", got, held, took3)
+	if got, held := records["reviewer"]; !held || got.Session != "ses-reviewer" || !reflect.DeepEqual(got.Versions, took3) {
+		t.Fatalf("the shared key's review record = %+v (held %t), want ses-reviewer at %v", got, held, took3)
 	}
 	if got, held := records["tester"]; held {
 		t.Fatalf("the unused tester claim acquired a news record %+v", got)
 	}
+	before := records["reviewer"]
+	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4), EverOpened: true})
+	move(t, pool, engine, key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	assertWalksAt(t, pool, engine, key, phase.Testing, stepPlace(3))
+
+	records = holderRecords(t, pool, key, key)
+	if got, held := records["tester"]; !held || got.Session != "ses-tester" || !reflect.DeepEqual(got.Versions, took3) {
+		t.Fatalf("the shared key's test record = %+v (held %t), want ses-tester at %v", got, held, took3)
+	}
+	if got := records["reviewer"]; !reflect.DeepEqual(got, before) {
+		t.Fatalf("the reviewer's record after the tester started = %+v, want unchanged %+v", got, before)
+	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		run, found, err := record.NewStore().RunOfClaim(t.Context(), tx, key, gen, agentClaim(t, key, "implementer"))
-		if err == nil && (!found || run.Role != claim.RoleTester || run.Ref.Place() != stepPlace(2).StepPlace("a")) {
-			t.Fatalf("the shared key works %+v (found %t), want the stored tester run at a/2", run, found)
+		run, found, err := record.NewStore().RunOfClaim(t.Context(), tx, key, gen, agentClaim(t, key, "tester"))
+		if err == nil && (!found || run.Mark != record.RunOpen || run.Role != claim.RoleTester || run.Ref.Place() != stepPlace(3).StepPlace("a")) {
+			t.Fatalf("the shared key works %+v (found %t), want the open tester run at a/3 on the tester's claim", run, found)
 		}
 		return err
 	})
