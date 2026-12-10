@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -90,7 +91,7 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 	// another person exactly what a login nobody holds answers, byte for byte, so it tells nobody
 	// that she exists or wrote anything (R1 of the spec, which changes this branch's
 	// own earlier reading, a 200 here); it answers alice herself 200.
-	if _, found, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindPerson, brokerTestPerson); err != nil || !found {
+	if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, graphstore.KindPerson, brokerTestPerson); err != nil || !found {
 		t.Fatalf("the store holds no person node of %s once her proved session has written (%v), so her page would answer what a login nobody holds by the earlier rule too", brokerTestPerson, err)
 	}
 	early := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/people/"+brokerTestPerson+"/nodes", nil, identityTwin)
@@ -200,7 +201,7 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		}
 	}
 	for _, person := range []string{brokerTestPerson, identityTwin} {
-		if _, held, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindPerson, person); err != nil || !held {
+		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, graphstore.KindPerson, person); err != nil || !held {
 			t.Errorf("the store holds no person node %s (err %v)", person, err)
 		}
 	}
@@ -236,7 +237,7 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		if kind == graphstore.KindPage {
 			id = graphstore.RolePageID(identityRole)
 		}
-		if _, held, err := graphstore.ReadNode(ctx, rig.database.Pool, kind, id); err != nil || !held {
+		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, kind, id); err != nil || !held {
 			t.Errorf("the store holds no %s node %s (err %v)", kind, id, err)
 		}
 	}
@@ -312,7 +313,7 @@ func newIdentityRig(t *testing.T) *identityRig {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return newIdentityRigOn(t, listener.URL)
 }
 

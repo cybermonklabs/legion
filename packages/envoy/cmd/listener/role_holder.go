@@ -118,11 +118,11 @@ func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (ses
 // route's refusal, with nothing kept, of a send whose keep would tell nobody
 // (roleSend.keepTellsNobody), the route's confirmation of any other send's miss before its message
 // is handed to the daemon of the role's stopped Legion agent (roleSend.missConfirmed), and the
-// marked send's resolution before it hands the send off or keeps it (handOffOrKeepRoleSend). A
-// copy of either bucket that is behind answers a live holder as not live, and the cache can pass
-// a live deadline before the resolution judges it, so any other read would refuse a message a
-// live holder can take, or give it to the daemon of a stopped agent while the holder never
-// receives it.
+// marked send's resolution, which answerRoleSend or resolveMarkedKeepSend reads before the send
+// is handed off or kept. A copy of either bucket that is behind answers a live holder as not
+// live, and the cache can pass a live deadline before the resolution judges it, so any other read
+// would refuse a message a live holder can take, or give it to the daemon of a stopped agent while
+// the holder never receives it.
 func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {
 	return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
 }
@@ -383,9 +383,10 @@ const (
 //   - This listener's own renewal of role's claim for the holder failed inside liveWindow
 //     (store.Registry.RenewalFailedWithin, which says what clears that record and how long it
 //     stands): a claim read or write that did not answer or failed, or a registration that
-//     failed before its renewal could run, at its store work or at a consumer call that met a
-//     NATS reconnect (store.Registry.RecordRenewalFailures, from subscribeHandler). The record
-//     is this listener's own and is lost at a restart, and a claim may reach another listener,
+//     failed before its renewal could run, at its store work or at a consumer call classified
+//     as deliveryRefusal.unanswered: a reconnect or a request lost with its connection
+//     (store.Registry.RecordRenewalFailures, from subscribeHandler). The record is this
+//     listener's own and is lost at a restart, and a claim may reach another listener,
 //     so the repair's bound and not this record is what bounds the harm.
 func roleOwnSessionVerdict(registry *store.Registry, role string, claim store.RoleClaim, claimantInstanceID string, liveWindow time.Duration) (roleSupersession, error) {
 	if claim.HeldByProcess(claimantInstanceID) {
