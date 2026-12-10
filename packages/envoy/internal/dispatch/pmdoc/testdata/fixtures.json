@@ -38228,6 +38228,414 @@
     }
   },
   {
+    "name": "graph-excerpt-mention-in-a-form-heading",
+    "markdown": "- [x] <!-- -->\n  # Heading CHARLIE dispatch://DRAW/artifact/kepttarget-md\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Heading CHARLIE dispatch://DRAW/artifact/kepttarget-md"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARMBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIDBGh0bWwoAAEDBXZhbHVlAXcIPCEtLSAtLT4oAAECB2Jsb2NrSWQBdwhiLTAwMDAwM4cBAgMHaGVhZGluZwcAAQYGBAABBzZIZWFkaW5nIENIQVJMSUUgZGlzcGF0Y2g6Ly9EUkFXL2FydGlmYWN0L2tlcHR0YXJnZXQtbWQoAAEGAmlkAXcAKAABBgVsZXZlbAF9ASgAAQYHYmxvY2tJZAF3CGItMDAwMDA0KAABAQVsYWJlbAF3A+KAoigAAQEIbGlzdFR5cGUBdwZidWxsZXQoAAEBBnNwcmVhZAF5KAABAQdjaGVja2VkAXgoAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMigAAQAGc3ByZWFkAXkoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMQA=",
+    "rendered_by_milkdown": "* [x] <!-- -->\n  # Heading CHARLIE dispatch://DRAW/artifact/kepttarget-md\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<!-- -->"
+        }
+      ]
+    }
+  },
+  {
+    "name": "graph-excerpt-mention-in-an-indexed-callout-title-then-words",
+    "markdown": ":::callout{#kept-callout kind=\"note\" title=\"zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads thisx dispatch://DRAW/artifact/kepttarget-md\"}\n- [x] <!-- --> AFTER\n  # Heading CHARLIE\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "callout",
+          "attrs": {
+            "kind": "note",
+            "title": "zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads thisx dispatch://DRAW/artifact/kepttarget-md",
+            "blockId": "kept-callout"
+          },
+          "content": [
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": true,
+                    "blockId": "b-000002"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000003"
+                      },
+                      "content": [
+                        {
+                          "type": "html",
+                          "attrs": {
+                            "value": "<!-- -->",
+                            "blockId": null
+                          }
+                        },
+                        {
+                          "type": "text",
+                          "text": " AFTER"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "heading",
+                      "attrs": {
+                        "id": "",
+                        "level": 1,
+                        "blockId": "b-000004"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Heading CHARLIE"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARkBAAcBC3Byb3NlbWlycm9yAwdjYWxsb3V0BwABAAMLYnVsbGV0X2xpc3QHAAEBAwlsaXN0X2l0ZW0HAAECAwlwYXJhZ3JhcGgHAAEDAwRodG1sKAABBAV2YWx1ZQF3CDwhLS0gLS0+hwEEBgQAAQYGIEFGVEVSKAABAwdibG9ja0lkAXcIYi0wMDAwMDOHAQMDB2hlYWRpbmcHAAEOBgQAAQ8PSGVhZGluZyBDSEFSTElFKAABDgJpZAF3ACgAAQ4FbGV2ZWwBfQEoAAEOB2Jsb2NrSWQBdwhiLTAwMDAwNCgAAQIFbGFiZWwBdwPigKIoAAECCGxpc3RUeXBlAXcGYnVsbGV0KAABAgZzcHJlYWQBeSgAAQIHY2hlY2tlZAF4KAABAgdibG9ja0lkAXcIYi0wMDAwMDIoAAEBBnNwcmVhZAF5KAABAQdibG9ja0lkAXcIYi0wMDAwMDEoAAEABGtpbmQBdwRub3RlKAABAAV0aXRsZQF3owN6cWNhbGxvdXQgcGFkcyB0aGlzIHRpdGxlIHRvIGl0cyBsZW5ndGggenFjYWxsb3V0IHBhZHMgdGhpcyB0aXRsZSB0byBpdHMgbGVuZ3RoIHpxY2FsbG91dCBwYWRzIHRoaXMgdGl0bGUgdG8gaXRzIGxlbmd0aCB6cWNhbGxvdXQgcGFkcyB0aGlzIHRpdGxlIHRvIGl0cyBsZW5ndGggenFjYWxsb3V0IHBhZHMgdGhpcyB0aXRsZSB0byBpdHMgbGVuZ3RoIHpxY2FsbG91dCBwYWRzIHRoaXMgdGl0bGUgdG8gaXRzIGxlbmd0aCB6cWNhbGxvdXQgcGFkcyB0aGlzIHRpdGxlIHRvIGl0cyBsZW5ndGggenFjYWxsb3V0IHBhZHMgdGhpcyB0aXRsZSB0byBpdHMgbGVuZ3RoIHpxY2FsbG91dCBwYWRzIHRoaXMgdGl0bGUgdG8gaXRzIGxlbmd0aCB6cWNhbGxvdXQgcGFkcyB0aGlzeCBkaXNwYXRjaDovL0RSQVcvYXJ0aWZhY3Qva2VwdHRhcmdldC1tZCgAAQAHYmxvY2tJZAF3DGtlcHQtY2FsbG91dAA=",
+    "rendered_by_milkdown": ":::callout{#kept-callout kind=\"note\" title=\"zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads thisx dispatch://DRAW/artifact/kepttarget-md\"}\n* [x] <!-- --> AFTER\n  # Heading CHARLIE\n:::\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<!-- --> AFTER"
+        }
+      ]
+    }
+  },
+  {
+    "name": "graph-excerpt-mention-in-an-indexed-callout-title",
+    "markdown": ":::callout{#kept-callout kind=\"note\" title=\"zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads thisx dispatch://DRAW/artifact/kepttarget-md\"}\n- [x] <!-- -->\n  # Heading CHARLIE\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "callout",
+          "attrs": {
+            "kind": "note",
+            "title": "zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads thisx dispatch://DRAW/artifact/kepttarget-md",
+            "blockId": "kept-callout"
+          },
+          "content": [
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": true,
+                    "blockId": "b-000002"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000003"
+                      },
+                      "content": [
+                        {
+                          "type": "html",
+                          "attrs": {
+                            "value": "<!-- -->",
+                            "blockId": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "heading",
+                      "attrs": {
+                        "id": "",
+                        "level": 1,
+                        "blockId": "b-000004"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Heading CHARLIE"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARcBAAcBC3Byb3NlbWlycm9yAwdjYWxsb3V0BwABAAMLYnVsbGV0X2xpc3QHAAEBAwlsaXN0X2l0ZW0HAAECAwlwYXJhZ3JhcGgHAAEDAwRodG1sKAABBAV2YWx1ZQF3CDwhLS0gLS0+KAABAwdibG9ja0lkAXcIYi0wMDAwMDOHAQMDB2hlYWRpbmcHAAEHBgQAAQgPSGVhZGluZyBDSEFSTElFKAABBwJpZAF3ACgAAQcFbGV2ZWwBfQEoAAEHB2Jsb2NrSWQBdwhiLTAwMDAwNCgAAQIFbGFiZWwBdwPigKIoAAECCGxpc3RUeXBlAXcGYnVsbGV0KAABAgZzcHJlYWQBeSgAAQIHY2hlY2tlZAF4KAABAgdibG9ja0lkAXcIYi0wMDAwMDIoAAEBBnNwcmVhZAF5KAABAQdibG9ja0lkAXcIYi0wMDAwMDEoAAEABGtpbmQBdwRub3RlKAABAAV0aXRsZQF3owN6cWNhbGxvdXQgcGFkcyB0aGlzIHRpdGxlIHRvIGl0cyBsZW5ndGggenFjYWxsb3V0IHBhZHMgdGhpcyB0aXRsZSB0byBpdHMgbGVuZ3RoIHpxY2FsbG91dCBwYWRzIHRoaXMgdGl0bGUgdG8gaXRzIGxlbmd0aCB6cWNhbGxvdXQgcGFkcyB0aGlzIHRpdGxlIHRvIGl0cyBsZW5ndGggenFjYWxsb3V0IHBhZHMgdGhpcyB0aXRsZSB0byBpdHMgbGVuZ3RoIHpxY2FsbG91dCBwYWRzIHRoaXMgdGl0bGUgdG8gaXRzIGxlbmd0aCB6cWNhbGxvdXQgcGFkcyB0aGlzIHRpdGxlIHRvIGl0cyBsZW5ndGggenFjYWxsb3V0IHBhZHMgdGhpcyB0aXRsZSB0byBpdHMgbGVuZ3RoIHpxY2FsbG91dCBwYWRzIHRoaXMgdGl0bGUgdG8gaXRzIGxlbmd0aCB6cWNhbGxvdXQgcGFkcyB0aGlzeCBkaXNwYXRjaDovL0RSQVcvYXJ0aWZhY3Qva2VwdHRhcmdldC1tZCgAAQAHYmxvY2tJZAF3DGtlcHQtY2FsbG91dAA=",
+    "rendered_by_milkdown": ":::callout{#kept-callout kind=\"note\" title=\"zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads this title to its length zqcallout pads thisx dispatch://DRAW/artifact/kepttarget-md\"}\n* [x] <!-- -->\n  # Heading CHARLIE\n:::\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<!-- -->"
+        }
+      ]
+    }
+  },
+  {
+    "name": "graph-excerpt-mention-in-an-unindexed-callout-title-then-words",
+    "markdown": ":::callout{#callout-past-the-block-id-bound-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx kind=\"note\" title=\"dispatch://DRAW/artifact/kepttarget-md\"}\n- [x] <!-- --> AFTER\n  # Heading CHARLIE\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "callout",
+          "attrs": {
+            "kind": "note",
+            "title": "dispatch://DRAW/artifact/kepttarget-md",
+            "blockId": "callout-past-the-block-id-bound-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          },
+          "content": [
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": true,
+                    "blockId": "b-000002"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000003"
+                      },
+                      "content": [
+                        {
+                          "type": "html",
+                          "attrs": {
+                            "value": "<!-- -->",
+                            "blockId": null
+                          }
+                        },
+                        {
+                          "type": "text",
+                          "text": " AFTER"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "heading",
+                      "attrs": {
+                        "id": "",
+                        "level": 1,
+                        "blockId": "b-000004"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Heading CHARLIE"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARkBAAcBC3Byb3NlbWlycm9yAwdjYWxsb3V0BwABAAMLYnVsbGV0X2xpc3QHAAEBAwlsaXN0X2l0ZW0HAAECAwlwYXJhZ3JhcGgHAAEDAwRodG1sKAABBAV2YWx1ZQF3CDwhLS0gLS0+hwEEBgQAAQYGIEFGVEVSKAABAwdibG9ja0lkAXcIYi0wMDAwMDOHAQMDB2hlYWRpbmcHAAEOBgQAAQ8PSGVhZGluZyBDSEFSTElFKAABDgJpZAF3ACgAAQ4FbGV2ZWwBfQEoAAEOB2Jsb2NrSWQBdwhiLTAwMDAwNCgAAQIFbGFiZWwBdwPigKIoAAECCGxpc3RUeXBlAXcGYnVsbGV0KAABAgZzcHJlYWQBeSgAAQIHY2hlY2tlZAF4KAABAgdibG9ja0lkAXcIYi0wMDAwMDIoAAEBBnNwcmVhZAF5KAABAQdibG9ja0lkAXcIYi0wMDAwMDEoAAEABGtpbmQBdwRub3RlKAABAAV0aXRsZQF3JmRpc3BhdGNoOi8vRFJBVy9hcnRpZmFjdC9rZXB0dGFyZ2V0LW1kKAABAAdibG9ja0lkAXeJA2NhbGxvdXQtcGFzdC10aGUtYmxvY2staWQtYm91bmQteHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eAA=",
+    "rendered_by_milkdown": ":::callout{#callout-past-the-block-id-bound-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx kind=\"note\" title=\"dispatch://DRAW/artifact/kepttarget-md\"}\n* [x] <!-- --> AFTER\n  # Heading CHARLIE\n:::\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<!-- --> AFTER"
+        }
+      ]
+    }
+  },
+  {
+    "name": "graph-excerpt-mention-in-an-unindexed-callout-title",
+    "markdown": ":::callout{#callout-past-the-block-id-bound-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx kind=\"note\" title=\"dispatch://DRAW/artifact/kepttarget-md\"}\n- [x] <!-- -->\n  # Heading CHARLIE\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "callout",
+          "attrs": {
+            "kind": "note",
+            "title": "dispatch://DRAW/artifact/kepttarget-md",
+            "blockId": "callout-past-the-block-id-bound-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          },
+          "content": [
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": true,
+                    "blockId": "b-000002"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000003"
+                      },
+                      "content": [
+                        {
+                          "type": "html",
+                          "attrs": {
+                            "value": "<!-- -->",
+                            "blockId": null
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "heading",
+                      "attrs": {
+                        "id": "",
+                        "level": 1,
+                        "blockId": "b-000004"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Heading CHARLIE"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARcBAAcBC3Byb3NlbWlycm9yAwdjYWxsb3V0BwABAAMLYnVsbGV0X2xpc3QHAAEBAwlsaXN0X2l0ZW0HAAECAwlwYXJhZ3JhcGgHAAEDAwRodG1sKAABBAV2YWx1ZQF3CDwhLS0gLS0+KAABAwdibG9ja0lkAXcIYi0wMDAwMDOHAQMDB2hlYWRpbmcHAAEHBgQAAQgPSGVhZGluZyBDSEFSTElFKAABBwJpZAF3ACgAAQcFbGV2ZWwBfQEoAAEHB2Jsb2NrSWQBdwhiLTAwMDAwNCgAAQIFbGFiZWwBdwPigKIoAAECCGxpc3RUeXBlAXcGYnVsbGV0KAABAgZzcHJlYWQBeSgAAQIHY2hlY2tlZAF4KAABAgdibG9ja0lkAXcIYi0wMDAwMDIoAAEBBnNwcmVhZAF5KAABAQdibG9ja0lkAXcIYi0wMDAwMDEoAAEABGtpbmQBdwRub3RlKAABAAV0aXRsZQF3JmRpc3BhdGNoOi8vRFJBVy9hcnRpZmFjdC9rZXB0dGFyZ2V0LW1kKAABAAdibG9ja0lkAXeJA2NhbGxvdXQtcGFzdC10aGUtYmxvY2staWQtYm91bmQteHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eAA=",
+    "rendered_by_milkdown": ":::callout{#callout-past-the-block-id-bound-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx kind=\"note\" title=\"dispatch://DRAW/artifact/kepttarget-md\"}\n* [x] <!-- -->\n  # Heading CHARLIE\n:::\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<!-- -->"
+        }
+      ]
+    }
+  },
+  {
     "name": "hard-break-before-inline-html-then-a-paragraph",
     "markdown": "x\\\n<i>a</i>\n\nThe second paragraph is here.\n",
     "pm_json": {
@@ -42188,6 +42596,194 @@
           "strong": [],
           "struck": [],
           "text": "around x and all-space ."
+        }
+      ]
+    }
+  },
+  {
+    "name": "inline-drawing-after-checked-at-the-answer-head-cut",
+    "markdown": "zqanswerhead CHARLIE opens this answer in plain words, enough of them that the start of the answer an ask hit draws keeps the comment of the task below it and leaves out the words after that comment, since the preview counts the characters of the text it draws and so stops there\n\n- [x] <!-- --> AFTER\n  # Heading CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "zqanswerhead CHARLIE opens this answer in plain words, enough of them that the start of the answer an ask hit draws keeps the comment of the task below it and leaves out the words after that comment, since the preview counts the characters of the text it draws and so stops there"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "text": " AFTER"
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Heading CHARLIE"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARkBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQGXAnpxYW5zd2VyaGVhZCBDSEFSTElFIG9wZW5zIHRoaXMgYW5zd2VyIGluIHBsYWluIHdvcmRzLCBlbm91Z2ggb2YgdGhlbSB0aGF0IHRoZSBzdGFydCBvZiB0aGUgYW5zd2VyIGFuIGFzayBoaXQgZHJhd3Mga2VlcHMgdGhlIGNvbW1lbnQgb2YgdGhlIHRhc2sgYmVsb3cgaXQgYW5kIGxlYXZlcyBvdXQgdGhlIHdvcmRzIGFmdGVyIHRoYXQgY29tbWVudCwgc2luY2UgdGhlIHByZXZpZXcgY291bnRzIHRoZSBjaGFyYWN0ZXJzIG9mIHRoZSB0ZXh0IGl0IGRyYXdzIGFuZCBzbyBzdG9wcyB0aGVyZSgAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwtidWxsZXRfbGlzdAcAAZoCAwlsaXN0X2l0ZW0HAAGbAgMJcGFyYWdyYXBoBwABnAIDBGh0bWwoAAGdAgV2YWx1ZQF3CDwhLS0gLS0+hwGdAgYEAAGfAgYgQUZURVIoAAGcAgdibG9ja0lkAXcIYi0wMDAwMDSHAZwCAwdoZWFkaW5nBwABpwIGBAABqAIPSGVhZGluZyBDSEFSTElFKAABpwICaWQBdwAoAAGnAgVsZXZlbAF9ASgAAacCB2Jsb2NrSWQBdwhiLTAwMDAwNSgAAZsCBWxhYmVsAXcD4oCiKAABmwIIbGlzdFR5cGUBdwZidWxsZXQoAAGbAgZzcHJlYWQBeSgAAZsCB2NoZWNrZWQBeCgAAZsCB2Jsb2NrSWQBdwhiLTAwMDAwMygAAZoCBnNwcmVhZAF5KAABmgIHYmxvY2tJZAF3CGItMDAwMDAyAA==",
+    "rendered_by_milkdown": "zqanswerhead CHARLIE opens this answer in plain words, enough of them that the start of the answer an ask hit draws keeps the comment of the task below it and leaves out the words after that comment, since the preview counts the characters of the text it draws and so stops there\n\n* [x] <!-- --> AFTER\n  # Heading CHARLIE\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "zqanswerhead CHARLIE opens this answer in plain words, enough of them that the start of the answer an ask hit draws keeps the comment of the task below it and leaves out the words after that comment, since the preview counts the characters of the text it draws and so stops there"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<!-- --> AFTER"
+        }
+      ]
+    }
+  },
+  {
+    "name": "inline-drawing-after-checked-at-the-item-head-cut",
+    "markdown": "zqitemhead CHARLIE opens this question in plain words, enough of them that the head the graph read cuts from its text ends right after the comment of the task below it, whose words after that comment the cut leaves out of it\n\n- [x] <!-- --> AFTER\n  # Heading CHARLIE\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "zqitemhead CHARLIE opens this question in plain words, enough of them that the head the graph read cuts from its text ends right after the comment of the task below it, whose words after that comment the cut leaves out of it"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "text": " AFTER"
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Heading CHARLIE"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARkBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQHgAXpxaXRlbWhlYWQgQ0hBUkxJRSBvcGVucyB0aGlzIHF1ZXN0aW9uIGluIHBsYWluIHdvcmRzLCBlbm91Z2ggb2YgdGhlbSB0aGF0IHRoZSBoZWFkIHRoZSBncmFwaCByZWFkIGN1dHMgZnJvbSBpdHMgdGV4dCBlbmRzIHJpZ2h0IGFmdGVyIHRoZSBjb21tZW50IG9mIHRoZSB0YXNrIGJlbG93IGl0LCB3aG9zZSB3b3JkcyBhZnRlciB0aGF0IGNvbW1lbnQgdGhlIGN1dCBsZWF2ZXMgb3V0IG9mIGl0KAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADC2J1bGxldF9saXN0BwAB4wEDCWxpc3RfaXRlbQcAAeQBAwlwYXJhZ3JhcGgHAAHlAQMEaHRtbCgAAeYBBXZhbHVlAXcIPCEtLSAtLT6HAeYBBgQAAegBBiBBRlRFUigAAeUBB2Jsb2NrSWQBdwhiLTAwMDAwNIcB5QEDB2hlYWRpbmcHAAHwAQYEAAHxAQ9IZWFkaW5nIENIQVJMSUUoAAHwAQJpZAF3ACgAAfABBWxldmVsAX0BKAAB8AEHYmxvY2tJZAF3CGItMDAwMDA1KAAB5AEFbGFiZWwBdwPigKIoAAHkAQhsaXN0VHlwZQF3BmJ1bGxldCgAAeQBBnNwcmVhZAF5KAAB5AEHY2hlY2tlZAF4KAAB5AEHYmxvY2tJZAF3CGItMDAwMDAzKAAB4wEGc3ByZWFkAXkoAAHjAQdibG9ja0lkAXcIYi0wMDAwMDIA",
+    "rendered_by_milkdown": "zqitemhead CHARLIE opens this question in plain words, enough of them that the head the graph read cuts from its text ends right after the comment of the task below it, whose words after that comment the cut leaves out of it\n\n* [x] <!-- --> AFTER\n  # Heading CHARLIE\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "zqitemhead CHARLIE opens this question in plain words, enough of them that the head the graph read cuts from its text ends right after the comment of the task below it, whose words after that comment the cut leaves out of it"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<!-- --> AFTER"
         }
       ]
     }
