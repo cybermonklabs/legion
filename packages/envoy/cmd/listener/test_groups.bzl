@@ -197,6 +197,7 @@ GROUPS = [
         "TestARoleClaimUnderAProjectItDoesNotWorkForIsRefused",
         "TestARoleClaimWhoseRecordIsReplacedUnderItIsDecidedAgainOnTheRecordThatStands",
         "TestARoleClaimWritesTheServingPortOutOfTheClaimantsEntry",
+        "TestARoleCopyCheckStartedAfterWarmUpKeepsHealthAndTheGrantGuardFresh",
         "TestARoleCopyLostClaimIsBackInTheSessionsRowsAndTheRegistryWithinTheBound",
         "TestARoleCopySurplusClaimGetsNoRoleDelivery",
         "TestARoleHolderInsideTheLiveWindowReadsLiveOnEveryRoleRoute",

@@ -46,7 +46,7 @@ type grantGuardRig struct {
 	set       http.Handler
 	subscribe http.Handler
 	// checks is the fake clock the registry's check loop of its role copy runs on
-	// (store.Registry.StartRoleCopyCheck), as main starts it beside the role claim reaper; nil
+	// (store.Registry.StartRoleCopyCheck), as main starts it after the registry's warm-up; nil
 	// until a case first asks for a check (startChecks).
 	checks *clocktest.Fake
 }
@@ -150,7 +150,13 @@ func (r *grantGuardRig) caughtUp(t *testing.T) {
 // the registry clock's present, which the case leaves where it is until the check has sent it.
 func (r *grantGuardRig) fireCheck(t *testing.T) {
 	t.Helper()
+	// Starting a loop whose copy is already an interval old runs the first check without a
+	// wait. Moving that attempt's deadline would cancel the very check the caller awaits.
+	immediate := r.checks == nil && r.deps.registry.RoleClaimRepair().Age >= 65*time.Second
 	checks := r.startChecks(t)
+	if immediate {
+		return
+	}
 	armed := checks.AwaitArmed(t, "the role copy's check loop to arm its wait", 1)
 	checks.Set(armed[0])
 }

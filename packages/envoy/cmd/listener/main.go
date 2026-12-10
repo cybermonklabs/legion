@@ -1735,6 +1735,17 @@ func main() {
 	}
 	cacheReadyCancel()
 
+	// Check the role copy from its warm-up onward: session warm-ups and a rolling deploy's
+	// durable bind can outlast the freshness bound's margin. This loop only compares and asks
+	// for reads; every start failure and the ordered shutdown end it before NATS is drained.
+	roleCheckCtx, roleCheckCancel := context.WithCancel(context.Background())
+	roleCheckDone := registry.StartRoleCopyCheck(roleCheckCtx, clock.Real())
+	stopRoleCheck := func() {
+		roleCheckCancel()
+		<-roleCheckDone
+	}
+	defer stopRoleCheck()
+
 	// A departed session's last heartbeat is kept for the registry's own session.LastSeenMemory
 	// (2 hours), which this listener does not shorten: it is the one value, declared once, and it
 	// outlasts both the gone horizon, so a caller told a session is gone can still be told when
@@ -1756,6 +1767,7 @@ func main() {
 	// roleHolderWindows).
 	sessionLiveWindow, sessionGoneHorizon, err := envconf.SessionWindows(logger.Slog(), os.LookupEnv)
 	if err != nil {
+		stopRoleCheck()
 		log.Fatal(err)
 	}
 	// The two reaper loops below run on periods of their own: what the session reaper decides is
@@ -1764,10 +1776,12 @@ func main() {
 	// why).
 	sessionReapInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_SESSION_REAP_INTERVAL", defaultSessionReapInterval)
 	if err != nil {
+		stopRoleCheck()
 		log.Fatal(err)
 	}
 	roleClaimReapInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_ROLE_CLAIM_REAP_INTERVAL", defaultRoleClaimReapInterval)
 	if err != nil {
+		stopRoleCheck()
 		log.Fatal(err)
 	}
 	// The session consumer sweep's period, the bound on how long a session that ended without
@@ -1777,6 +1791,7 @@ func main() {
 	// a session.
 	sessionConsumerSweepInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL", defaultSessionConsumerSweepInterval)
 	if err != nil {
+		stopRoleCheck()
 		log.Fatal(err)
 	}
 	sessions, err := session.OpenSessionRegistry(
@@ -1790,6 +1805,7 @@ func main() {
 		session.WithSessionRequestWait(storeRequestWait()),
 	)
 	if err != nil {
+		stopRoleCheck()
 		log.Fatal(err)
 	}
 
@@ -2021,6 +2037,7 @@ func main() {
 	lane, err := startRoleLane(cfg, edge, coreNATSDeliveryHandler(deliveryConfig), roleForwards, met, logger, start)
 	if err != nil {
 		start.stepFailed(logger, "core role subscription failed", err, os.LookupEnv)
+		stopRoleCheck()
 		client.Conn.Close()
 		os.Exit(1)
 	}
@@ -2042,7 +2059,10 @@ func main() {
 	// consumer the listener's own delete had not reached, and with it the only record of where
 	// that session's delivery stopped (inactiveThresholdFor, bus.ConnectSessionConsumers).
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
-	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, os.Exit)
+	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, func(code int) {
+		stopRoleCheck()
+		os.Exit(code)
+	})
 	// A test build's registration consumer call bound (storeRequestWait); 0 in every deployed build,
 	// which keeps sessionConsumerCallTimeout.
 	delivery.registrationCallBudget = storeRequestWait()
@@ -2052,10 +2072,12 @@ func main() {
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	converted := func(err error) {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
+		stopRoleCheck()
 		os.Exit(1)
 	}
 	if err := startConsumerNaming(cfg.HostListener, delivery.consumers, client, met, logger, converted); err != nil {
 		logger.Error("session consumer naming refuses the start: "+err.Error(), slog.String("error", err.Error()))
+		stopRoleCheck()
 		delivery.close()
 		client.Conn.Close()
 		os.Exit(1)
@@ -2067,6 +2089,7 @@ func main() {
 	relays, err := startSessionRelays(delivery, deliveryConfig)
 	if err != nil {
 		logger.Error("session relay reply subscription failed: no relayed frame could be answered", slog.String("error", err.Error()))
+		stopRoleCheck()
 		delivery.close()
 		client.Conn.Close()
 		os.Exit(1)
@@ -2080,6 +2103,7 @@ func main() {
 		socketsClient, err := bus.Connect(cfg.NATSURLs, append(options, dialOptions...)...)
 		if err != nil {
 			logger.Error("relay socket connection failed: an edge listener serves its sessions' sockets on it", slog.String("error", err.Error()))
+			stopRoleCheck()
 			relays.stop(context.Background())
 			delivery.close()
 			client.Conn.Close()
@@ -2175,8 +2199,8 @@ func main() {
 	// after the connect could not read the durable (logged at WARN above), and it also catches a
 	// durable made refusable since that check.
 	bind, err := bindListenerDurable(stopping, clock.Real(), client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, listenerDurableBindInterval, durableBindDeadline)
-	// A start the bind ends shuts down in order: /v1 and the role lane already serve, and no
-	// background loop has started yet. shutdownListener exits, so nothing below runs on an error.
+	// A start the bind ends shuts down in order: /v1 and the role lane already serve, and the
+	// role copy's check has started. shutdownListener exits, so nothing below runs on an error.
 	if err != nil {
 		switch {
 		case durableRefused(err):
@@ -2196,7 +2220,7 @@ func main() {
 				slog.Int64("waited_ms", bind.waited.Milliseconds()),
 			)
 		}
-		shutdownListener(logger, parts, listenerLoops{})
+		shutdownListener(logger, parts, listenerLoops{stop: roleCheckCancel, kvLoopsDone: []<-chan struct{}{roleCheckDone}})
 	}
 	deps.Store(ready)
 	logger.Info("envoy-listener ready (NATS connected)")
@@ -2234,18 +2258,15 @@ func main() {
 	// why). Each pass is judged against this listener's own live window, not counted, so the
 	// period moves when a gone holder's role is freed and nothing else.
 	//
-	// The role copy's check runs beside the role claim reaper, on the same context, and the
-	// shutdown waits for it as it waits for the reaper: every 65 s, and at once after a resumed
-	// read of the role claims, it compares the copy the claim views answer from with the bucket's
-	// metadata and asks for a whole read only where they differ (store.Registry.StartRoleCopyCheck),
-	// so no interval reads the whole bucket regardless, and none runs while the copy is caught up
-	// with it; the role claim watcher's own missed change reads whole once the copy has stayed
-	// behind its bucket's stream past its bound.
+	// The role copy's check starts after its warm-up, ahead of the durable bind. Its own context
+	// is cancelled with these loops, and the shutdown waits for its attempt as for a reaper pass.
+	// Each comparison reads metadata and asks for a whole read only where the copy differs;
+	// the role claim watcher's missed-change read covers a copy behind its bucket past its bound.
 	kvLoopsCtx, kvLoopsCancel := context.WithCancel(context.Background())
 	kvLoopsDone := []<-chan struct{}{
+		roleCheckDone,
 		registry.StartReaper(kvLoopsCtx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, sessionID) }, 5*time.Minute, store.InterestReapGrace),
 		registry.StartRoleClaimReaper(kvLoopsCtx, func(sessionID string) bool { return roleHolderMayBeLive(logger, clock.Real(), sessions, sessionID) }, roleClaimReapInterval, sessionLive, sessionLive),
-		registry.StartRoleCopyCheck(kvLoopsCtx, clock.Real()),
 		// The session reaper is the one loop that deletes a session's record, and the one place
 		// the bucket's maximum age is settled while the listener runs (session.ReapSessions). It
 		// deletes the session consumer of each record it deletes, so the stream holds a consumer
@@ -2420,6 +2441,7 @@ func main() {
 			monitorCancel()
 			summaryCancel()
 			kvLoopsCancel()
+			roleCheckCancel()
 		},
 		monitorDone: monitorDone,
 		kvLoopsDone: kvLoopsDone,
@@ -2507,10 +2529,10 @@ func sweepPhaseSeed(sweep string) string {
 	return host + " " + sweep
 }
 
-// listenerLoops are the background loops main starts once the durable binds: stop ends them,
-// monitorDone is closed once the self-health monitor has returned, and each of kvLoopsDone once
-// one of the loops that list a KV bucket (the reapers and the interest marker collector) has. A
-// start that ends before the bind has started none, and passes the zero value.
+// listenerLoops are the listener's background loops: stop ends them, monitorDone is closed once
+// the self-health monitor has returned, and each of kvLoopsDone once a loop that lists a KV bucket
+// has. The role copy check starts after its cache's warm-up; the other loops start once the durable
+// binds. A start that ends during the bind passes the check's cancel and done channel alone.
 type listenerLoops struct {
 	stop        func()
 	monitorDone <-chan struct{}

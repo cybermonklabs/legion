@@ -295,6 +295,11 @@ type roleHandleFaults struct {
 	failedReads int
 	watches     []*recordedRoleWatch
 	failedWatch int
+	// omitKey is left out of the next watch's first delivery, as a rewritten key whose
+	// replacement arrives after the nil entry is.
+	omitKey string
+	// failLeader refuses the next read that settles an omitted key.
+	failLeader bool
 	// longestBound is the longest bound the bus armed for any stream read, on the clock of the
 	// client that owns the connection (armedBound): the one bus.KeyValue.ReadStreamState arms for
 	// each read, whatever deadline its caller set.
@@ -309,9 +314,26 @@ func (f *roleHandleFaults) streamReadBound() time.Duration {
 	return f.longestBound
 }
 
-// wrap is kv with its stream reads and its watches going through f.
+// wrap is kv with its stream reads, leader reads and watches going through f.
 func (f *roleHandleFaults) wrap(kv bus.KeyValue) bus.KeyValue {
-	return bus.NewKeyValue(kv.Legacy(), faultyRoleWatches{KeyValue: kv.WatchHandle(), faults: f}, faultyRoleStreams{JetStream: kv.Streams(), faults: f})
+	return bus.NewKeyValue(faultyRoleLeader{KeyValue: kv.Legacy(), original: kv, faults: f}, faultyRoleWatches{KeyValue: kv.WatchHandle(), faults: f}, faultyRoleStreams{JetStream: kv.Streams(), faults: f})
+}
+
+type faultyRoleLeader struct {
+	natsgo.KeyValue
+	original bus.KeyValue
+	faults   *roleHandleFaults
+}
+
+func (k faultyRoleLeader) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	k.faults.mu.Lock()
+	fail := k.faults.failLeader
+	k.faults.failLeader = false
+	k.faults.mu.Unlock()
+	if fail {
+		return nil, errRefusedByTheTest
+	}
+	return k.original.NewestFromLeader(ctx, key)
 }
 
 // option is the watcher option that puts f on the role claim watcher's handles.
@@ -347,6 +369,13 @@ func (f *roleHandleFaults) holdWatchCreate() *roleHold {
 	defer f.mu.Unlock()
 	f.heldWatch = newRoleHold()
 	return f.heldWatch
+}
+
+// omitFromNextWatch leaves key out of the next watch the handle creates.
+func (f *roleHandleFaults) omitFromNextWatch(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.omitKey = key
 }
 
 // counts is how many stream reads were made and failed, and how many watches were created and
@@ -420,6 +449,8 @@ func (k faultyRoleWatches) Watch(ctx context.Context, keys string, opts ...jetst
 	f.mu.Lock()
 	hold := f.heldWatch
 	f.heldWatch = nil
+	omit := f.omitKey
+	f.omitKey = ""
 	fail := hold == nil && f.failWatches > 0
 	if fail {
 		f.failWatches--
@@ -445,6 +476,9 @@ func (k faultyRoleWatches) Watch(ctx context.Context, keys string, opts ...jetst
 	go func() {
 		defer close(recorded.updates)
 		for entry := range watcher.Updates() {
+			if entry != nil && entry.Key() == omit {
+				continue
+			}
 			if entry != nil {
 				recorded.entries.Add(1)
 				recorded.valueBytes.Add(int64(len(entry.Value())))
@@ -1225,10 +1259,10 @@ func TestARepairCountsADeleteItDeliversOnceAndAReleaseNotAtAll(t *testing.T) {
 // check has had it put back in the copy. The record is one this build cannot decode, so the
 // registration's write replaces it with the registration's own topics, none of them the role's;
 // the copy lost the claim just after a check found it equal, so a registration before the next
-// check renews nothing; that check finds the claim missing, the whole read it asks for puts the
-// claim back, and the registration after it renews the claim. From the claim's last renewal to
-// its next is at most the repair bound and one heartbeat, on the registry's clock, with
-// registrations a heartbeat apart from the claim's own.
+// check renews nothing. Other sessions and another process of the holder's session are refused
+// the role while its claim is absent from the copy. The check finds the claim missing, the whole
+// read puts it back, and the next registration renews it within the repair bound and one heartbeat
+// of its last renewal, on the registry's clock.
 func TestARescanBringsBackAClaimNeitherTheRecordNorTheCopyNames(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1256,6 +1290,29 @@ func TestARescanBringsBackAClaimNeitherTheRecordNorTheCopyNames(t *testing.T) {
 	if !beat.Before(repairDue) {
 		t.Fatalf("the first registration after the loss comes at %s and the check at %s: the row needs a registration between the loss and the repair",
 			beat, repairDue)
+	}
+	for _, claimant := range []struct {
+		session  string
+		instance string
+	}{
+		{session: "ses_rescan_contender", instance: roleClaimSecondInstance},
+		{session: holder, instance: roleClaimSecondInstance},
+	} {
+		request := RoleClaimRequest{
+			SessionID: claimant.session, MachineID: "m1", ClientInstanceID: claimant.instance,
+			Role: role, Soft: true,
+		}
+		_, err := rig.reg.SetRoleWithPrevious(testwait.Context(t), request)
+		var held *ErrRoleHeld
+		if !errors.As(err, &held) || held.Role != role || held.Holder != holder {
+			t.Fatalf("claim of %s by %s as %s while the copy lacks it: %v; want refused as held by %s",
+				role, claimant.session, claimant.instance, err, holder)
+		}
+		if stored := storedRoleClaim(t, rig.reg, role); stored.Revision != claimed.Revision ||
+			stored.HolderSessionID != holder || stored.ClientInstanceID != roleClaimInstance {
+			t.Fatalf("after refusing %s's claim as %s the stored claim is %+v, want the holder's unchanged claim %+v",
+				claimant.session, claimant.instance, stored, claimed)
+		}
 	}
 	rig.clock.Set(beat)
 	row := rig.register(holder, roleClaimInstance, own)
@@ -1291,6 +1348,13 @@ func TestARescanBringsBackAClaimNeitherTheRecordNorTheCopyNames(t *testing.T) {
 	}
 	if gap, limit := beat.Sub(lastRenewal), RoleClaimRepairBound+contracts.SessionHeartbeat; gap > limit {
 		t.Fatalf("the claim was renewed %s after its last renewal, past the repair bound and one heartbeat (%s)", gap, limit)
+	}
+	if renewed.HolderSessionID != holder || renewed.ClientInstanceID != roleClaimInstance {
+		t.Fatalf("the renewed claim is held by %s as %s, want %s as %s",
+			renewed.HolderSessionID, renewed.ClientInstanceID, holder, roleClaimInstance)
+	}
+	if got := heldRoles(t, rig.reg, holder); !slices.Equal(got, []string{role}) {
+		t.Fatalf("after its renewal RolesHeldBy(%s) = %v, want [%s]", holder, got, role)
 	}
 }
 
@@ -1702,6 +1766,120 @@ func TestAClaimWrittenBetweenTheCheckAndItsComparisonIsNoDifference(t *testing.T
 			}
 			if after := rig.reg.RoleClaimRepair(); after.Completed != before.Completed {
 				t.Fatalf("the check with a claim written %s completed %d whole reads, want none", tc.name, after.Completed-before.Completed)
+			}
+		})
+	}
+}
+
+// A scan can omit a key rewritten while it runs: its old message is removed and its replacement
+// arrives after the nil. The leader settles that candidate before a whole read is requested.
+// A real delete, purge marker or absent key still repairs the surplus entry.
+func TestAnOmittedRoleIsSettledFromTheLeaderBeforeAWholeRead(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []string{"rewritten", "same revision", "deleted", "purged", "absent", "missing beside rewritten", "leader refused"} {
+		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
+			const role, holder = "planner", "ses_omitted_claim"
+			faults := &roleHandleFaults{}
+			var omit atomic.Bool
+			rig := newRepairRig(t, func(roles natsgo.KeyValue) {
+				putRoleClaim(t, roles, role, holder, repairBaseNow)
+				putRoleClaim(t, roles, "reviewer", "ses_kept", repairBaseNow)
+			}, faults.option(), WithRoleClaimWatch(kvwatch.WithCacheWrapper(func(inner kvwatch.Cache) kvwatch.Cache {
+				return missedRoleClaims{Cache: inner, miss: func(entry kvwatch.Entry) bool {
+					return omit.Load() && entry.Key == role
+				}}
+			})))
+			rig.caughtUp()
+			omit.Store(true)
+			rewritten := outcome == "rewritten" || outcome == "missing beside rewritten"
+			if outcome == "deleted" || outcome == "purged" || outcome == "absent" {
+				if outcome == "deleted" {
+					if err := rig.roles.Delete(role); err != nil {
+						t.Fatalf("delete the leader's claim: %v", err)
+					}
+				} else {
+					if err := rig.roles.Purge(role); err != nil {
+						t.Fatalf("purge the leader's claim: %v", err)
+					}
+					if outcome == "absent" {
+						js, err := rig.conn.JetStream(testnats.MaxWait(t))
+						if err != nil {
+							t.Fatalf("jetstream: %v", err)
+						}
+						if err := js.PurgeStream("KV_"+bus.RoleClaimBucket, &natsgo.StreamPurgeRequest{Subject: "$KV." + bus.RoleClaimBucket + "." + role}, natsgo.Context(testwait.Context(t))); err != nil {
+							t.Fatalf("remove the leader's marker: %v", err)
+						}
+					}
+				}
+				putRoleClaim(t, rig.roles, "reviewer", "ses_kept", rig.clock.Now)
+				rig.caughtUp()
+			}
+			before := rig.reg.RoleClaimRepair()
+			reads, asked := rig.reg.roleWatcher.StreamReads(), rig.armed(0)
+			through := rig.reg.roleWatcher.ReadPoint().Through
+			faults.omitFromNextWatch(role)
+			hold := faults.holdWatchCreate()
+			t.Cleanup(hold.let)
+			at := rig.due()
+			rig.clock.Set(at)
+			if outcome == "leader refused" {
+				faults.mu.Lock()
+				faults.failLeader = true
+				faults.mu.Unlock()
+			}
+			done := make(chan checkAttempt, 1)
+			go func() {
+				found, err := rig.reg.checkRoleCopy(testwait.Context(t), rig.reg.timerClock())
+				done <- checkAttempt{outcome: found, err: err}
+			}()
+			testwait.Receive(t, "the check's scan create after its stream read", hold.reached)
+			if rewritten {
+				revision := putRoleClaim(t, rig.roles, role, holder, rig.clock.Now)
+				if revision <= through {
+					t.Fatalf("rewritten claim is at %d, want above the compared revision %d", revision, through)
+				}
+				if outcome == "missing beside rewritten" {
+					loseRoleClaim(rig.reg, "reviewer")
+				}
+			}
+			hold.let()
+			got := testwait.Receive(t, "the check to settle the omitted role", done)
+			if outcome == "leader refused" {
+				after := rig.reg.RoleClaimRepair()
+				if got.outcome != roleCheckFailed || !errors.Is(got.err, errRefusedByTheTest) ||
+					rig.reg.roleWatcher.StreamReads() != reads || rig.armed(0) != asked || after.Completed != before.Completed || !after.CompletedAt.Equal(before.CompletedAt) {
+					t.Fatalf("a refused leader read: outcome %v (%v), reads %d -> %d, whole reads armed %d -> %d, report %+v; want failed with no whole read or freshness",
+						got.outcome, got.err, reads, rig.reg.roleWatcher.StreamReads(), asked, rig.armed(0), after)
+				}
+				return
+			}
+			if got.err != nil {
+				t.Fatalf("the check failed: %v", got.err)
+			}
+			if outcome == "rewritten" || outcome == "same revision" {
+				after := rig.reg.RoleClaimRepair()
+				if got.outcome != roleCheckEqual || rig.reg.roleWatcher.StreamReads() != reads || rig.armed(0) != asked ||
+					after.Completed != before.Completed || !after.CompletedAt.Equal(at) {
+					t.Fatalf("a rewritten key omitted by the scan: outcome %v, reads %d -> %d, whole reads armed %d -> %d, report %+v; want equal, no whole read and freshness at %s",
+						got.outcome, reads, rig.reg.roleWatcher.StreamReads(), asked, rig.armed(0), after, at)
+				}
+				return
+			}
+			if got.outcome != roleCheckDiffers {
+				t.Fatalf("the check found %v for %s, want a difference", got.outcome, outcome)
+			}
+			omit.Store(false)
+			repaired := rig.awaitRead(before)
+			if outcome == "missing beside rewritten" {
+				if line := causeLine(t, rig.logs, roleCopyDiffersCause); !strings.Contains(line, "surplus=0") || !strings.Contains(line, "missing=1") {
+					t.Fatalf("the difference log names a settled key as surplus: %s", line)
+				}
+				if got := holderOf(rig.reg, "reviewer"); got != "ses_kept" || repaired.PutBack != 1 {
+					t.Fatalf("the missing claim was not repaired: holder %q, report %+v", got, repaired)
+				}
+			} else if got := holderOf(rig.reg, role); got != "" || repaired.TookOut != 1 {
+				t.Fatalf("the leader's %s left holder %q and report %+v, want one surplus claim removed", outcome, got, repaired)
 			}
 		})
 	}

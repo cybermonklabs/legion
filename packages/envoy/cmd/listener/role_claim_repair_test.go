@@ -648,6 +648,57 @@ func (r *grantGuardRig) awaitProbeAt(t *testing.T) time.Time {
 	return now
 }
 
+// A delayed start spends the interval from the copy's last showing, not from the end of a
+// durable bind. Checks keep health and the grant guard fresh while the listener finishes starting.
+func TestARoleCopyCheckStartedAfterWarmUpKeepsHealthAndTheGrantGuardFresh(t *testing.T) {
+	t.Parallel()
+	const holder, role = "ses_slow_role_check_start", "slow-role-check-start"
+	for _, delay := range []time.Duration{60 * time.Second, 70 * time.Second} {
+		t.Run(delay.String(), func(t *testing.T) {
+			t.Parallel()
+			holds := &roleHandleHolds{}
+			rig := newHealthzRepairRig(t, "slow_role_check_start", holds.option())
+			rig.seed(t, holder, role)
+			rig.ageClaim(t, role, 2*rig.liveWindow())
+			rig.caughtUp(t)
+			before := rig.deps.registry.RoleClaimRepair()
+			reports := reportsOver(rig.deps)
+			requireHealthy(t, reports.health(t, "after role warm-up"), "the role copy's first read completed")
+
+			rig.clock.Advance(delay)
+			hold := holds.holdWatch(t)
+			checks := rig.startChecks(t)
+			armed := checks.AwaitArmed(t, "the delayed check loop's first wait or attempt deadline", 1)
+			if delay < 65*time.Second {
+				firstWait := 65*time.Second - delay
+				if got := armed[0].Sub(checks.Now()); got != firstWait {
+					t.Fatalf("after a %s start delay the first check waits %s, want %s from the copy's last showing", delay, got, firstWait)
+				}
+				rig.clock.Advance(firstWait)
+				checks.Advance(firstWait)
+			} else if got := armed[0].Sub(checks.Now()); got > 10*time.Second {
+				t.Fatalf("after a %s start delay the loop armed a %s wait, want an immediate attempt with its 10s deadline", delay, got)
+			}
+			testwait.Receive(t, "the first check's metadata scan", hold.reached)
+			hold.let()
+			at := rig.clock.Now()
+			after := rig.awaitShownAt(t, "the first check to show the copy complete", at)
+			if after.Completed != before.Completed {
+				t.Fatalf("the first check completed %d whole reads, want a comparison alone", after.Completed-before.Completed)
+			}
+
+			// At this point a full interval after the delayed start would still be waiting,
+			// while the start's showing has passed the health and grant guard's 120s bound.
+			rig.clock.Advance(before.CompletedAt.Add(store.RoleClaimRepairBound + time.Second).Sub(rig.clock.Now()))
+			requireHealthy(t, reports.health(t, "while the durable bind finishes"), "the first comparison renewed freshness before the bound")
+			if verdict, err := roleOwnSessionVerdict(rig.deps.registry, role, rig.storedClaim(t, role), secondProcess, rig.liveWindow()); verdict != roleTakenFromHolder || err != nil {
+				t.Fatalf("the own-session grant verdict after the delayed start is %v (%v), want the guard open", verdict, err)
+			}
+			rig.requireHeldBy(t, role, holdingProcess, "a comparison and verdict alone write no claim")
+		})
+	}
+}
+
 // c-repair-bound, the listener's half. /healthz carries when the role claim copy was last shown
 // complete - how long ago on the registry's clock, the bound, and what the last whole read put back
 // and took out - and /metrics carries the same as three gauges with no sample before a read has

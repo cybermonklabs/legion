@@ -17,6 +17,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -307,8 +308,8 @@ type roleCheckSeams struct {
 	attempted func(outcome roleCheckOutcome, err error)
 }
 
-// roleRecord is one role's last record as a check's scan found it: its revision, and whether it is
-// a claim (a put) or a delete or purge marker.
+// roleRecord is one role's last record as a check's scan or leader settlement found it:
+// its revision, and whether it is a claim (a put) or a delete or purge marker.
 type roleRecord struct {
 	revision uint64
 	live     bool
@@ -316,11 +317,13 @@ type roleRecord struct {
 
 // StartRoleCopyCheck runs the role copy's check (checkRoleCopy) every roleCopyCheckInterval until
 // ctx ends, its waits and each attempt's deadline armed on clk, and returns a channel closed once
-// it has returned, as StartRoleClaimReaper's is; the listener starts and stops it beside that
-// reaper with the real clock, and a test hands it a clocktest fake, as the listener's own sweeps
-// take theirs (cmd/listener's startSweep). It also runs a check at once when a resumed read of the
-// role claims completes (roleReadCompleted), once the copy follows the bucket again, rather than at
-// the next interval: a resumed read shows the copy complete only through its own replay, and the
+// it has returned, as StartRoleClaimReaper's is; the listener starts it after the registry's cache
+// warm-up and stops it before draining NATS. A test hands it a clocktest fake, as the listener's
+// own sweeps take theirs (cmd/listener's startSweep). Its first wait is the interval less the age
+// of the copy's last showing, or zero when that showing is already an interval old.
+// It also runs a check at once when a resumed role read completes (roleReadCompleted), once the
+// copy follows the bucket again, rather than at the next interval: a resumed read shows the copy
+// complete only through its own replay, and the
 // check is what shows it equal again. One such notification waits while a check runs, whatever
 // that check finds, and runs the next check as soon as it ends. Each check starts the next
 // interval's wait.
@@ -336,7 +339,15 @@ func (r *Registry) StartRoleCopyCheck(ctx context.Context, clk clock.Clock) <-ch
 	interval := r.roleCheckInterval()
 	go func() {
 		defer close(done)
-		next := clk.NewTimer(interval)
+		firstWait := interval
+		if report := r.RoleClaimRepair(); report.Completed > 0 {
+			firstWait = max(interval-report.Age, 0)
+		}
+		if firstWait == 0 {
+			r.runRoleCopyCheck(ctx, clk)
+			firstWait = interval
+		}
+		next := clk.NewTimer(firstWait)
 		defer next.Stop()
 		for {
 			select {
@@ -479,14 +490,54 @@ func (r *Registry) checkRoleCopy(ctx context.Context, clk clock.Clock) (roleChec
 	if r.roleCheck.scanned != nil {
 		r.roleCheck.scanned()
 	}
-	r.holdersMu.Lock()
-	point := w.ReadPoint()
-	if point.Generation != first.Generation || point.ProofGeneration != first.ProofGeneration || point.Epoch != first.Epoch ||
-		point.Following != first.Following || !point.Created.Equal(first.Created) || point.RaftGroup != first.RaftGroup {
+	var point kvwatch.ReadPoint
+	var missing, surplus []string
+	for {
+		r.holdersMu.Lock()
+		point = w.ReadPoint()
+		if point.Generation != first.Generation || point.ProofGeneration != first.ProofGeneration || point.Epoch != first.Epoch ||
+			point.Following != first.Following || !point.Created.Equal(first.Created) || point.RaftGroup != first.RaftGroup {
+			r.holdersMu.Unlock()
+			return roleCheckAbandoned, nil
+		}
+		if err := ctx.Err(); err != nil {
+			r.holdersMu.Unlock()
+			return roleCheckFailed, roleCheckExpired(err)
+		}
+		through := min(state.LastSeq, point.Through)
+		missing, surplus = r.roleCopyDiffersLocked(scanned, through, point.Epoch)
+		var unsettled map[string]uint64
+		for _, role := range surplus {
+			if _, named := scanned[role]; !named {
+				if unsettled == nil {
+					unsettled = make(map[string]uint64)
+				}
+				unsettled[role] = r.roleHolders.FenceFor(point.Epoch, role)
+			}
+		}
+		if len(unsettled) == 0 {
+			break
+		}
 		r.holdersMu.Unlock()
-		return roleCheckAbandoned, nil
+		// A rewrite can remove a key's old message before the scan reaches it and deliver its
+		// replacement after the nil. Settle each omitted key on the leader, outside holdersMu,
+		// even when another claim is missing, so the surplus roles logged are differences too.
+		for role, fence := range unsettled {
+			entry, err := kv.NewestFromLeader(ctx, role)
+			switch {
+			case errors.Is(err, nats.ErrKeyNotFound):
+				scanned[role] = roleRecord{}
+			case err != nil:
+				return roleCheckFailed, fmt.Errorf("%s: settle role %s from the stream's leader: %w", roleCopyCheckName, role, err)
+			case entry.Revision() > through || entry.Operation() == nats.KeyValuePut && entry.Revision() >= fence:
+				scanned[role] = roleRecord{revision: entry.Revision(), live: entry.Operation() == nats.KeyValuePut}
+			default:
+				scanned[role] = roleRecord{}
+			}
+		}
+		// Recheck the point, deadline and copy after the leader reads before publishing or
+		// requesting a whole read. A local result can have changed the copy while they ran.
 	}
-	missing, surplus := r.roleCopyDiffersLocked(scanned, min(state.LastSeq, point.Through), point.Epoch)
 	if len(missing) == 0 && len(surplus) == 0 {
 		shown := sent
 		if point.Through < state.LastSeq && point.ShownAt.Before(sent) {
@@ -510,10 +561,14 @@ func (r *Registry) checkRoleCopy(ctx context.Context, clk clock.Clock) (roleChec
 	if r.roleCheck.compared != nil {
 		r.roleCheck.compared()
 	}
+	r.holdersMu.Lock()
 	if err := ctx.Err(); err != nil {
+		r.holdersMu.Unlock()
 		return roleCheckFailed, roleCheckExpired(err)
 	}
-	if !w.ReadAgain(point, roleCopyDiffersCause) {
+	asked := w.ReadAgain(point, roleCopyDiffersCause)
+	r.holdersMu.Unlock()
+	if !asked {
 		return roleCheckAbandoned, nil
 	}
 	logged := min(len(missing), roleClaimRepairLoggedRoles)
@@ -545,8 +600,9 @@ func roleCheckExpired(err error) error {
 // registry's own delete removed the entry during the check after the copy held that revision or a
 // later one (removals). A claim the scan found past through is one the copy has not applied yet,
 // which the missed-change read covers (roleMissedChangeBound), and no difference. An entry the copy
-// holds at or below through is surplus when the scan found no live record of its role and no record
-// of it past through; one past through is newer than the compared revision.
+// holds at or below through is a surplus candidate when the scan found no live record of its role
+// and no record of it past through; one past through is newer than the compared revision.
+// checkRoleCopy settles a candidate the scan did not name with a leader read before acting.
 func (r *Registry) roleCopyDiffersLocked(scanned map[string]roleRecord, through, epoch uint64) (missing, surplus []string) {
 	repair := &r.roleRepair
 	for role, record := range scanned {
