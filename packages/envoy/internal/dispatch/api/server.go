@@ -329,7 +329,7 @@ type Deps struct {
 	// agentStateCutoffSkew ahead of this clock's reading) and the time each access-log line records
 	// (accesslog.HandlerOn), which a test hands AnswersLatency's clock too. A test that hands the
 	// server a fake standing at another moment than the wall clock therefore sends its marks from
-	// that fake. This clock also runs the keyed run bound (keyedHandlerLimit), the claim,
+	// that fake. This clock also runs the keyed run bound (IdempotencyRunLimit), the claim,
 	// settlement and release bookkeeping bounds (claimRequestKey, settleRequestKey,
 	// releaseRequestKey), the ticker for lease renewals (keyedLeaseRenewal, renewRequestKeyLease),
 	// and the slow-write hook's delay (waitSlowWrite). It runs the related-item check's meaning
@@ -659,6 +659,7 @@ type server struct {
 	serverPrioritiesState
 	serverResultsState
 	serverQuestionsState
+	serverIssueMapsState
 }
 
 // warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
@@ -788,7 +789,7 @@ type Background struct {
 // its client, then for every live socket and the subscriptions it ran, serving none that opens from
 // then on (liveSocketSet.wait), then for the hub's goroutines, the relay's and the test hooks'
 // listener. The detached work comes first because it is the only work lifetime does not stop: a
-// keyed handler is bounded by keyedHandlerLimit, and each delivery's listener calls have a
+// keyed handler is bounded by IdempotencyRunLimit, and each delivery's listener calls have a
 // receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
 // deadline changes the database work this wait holds the pool open for.
 func (s *server) waitBackground() {
@@ -996,6 +997,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s := &server{deps: deps, lifetime: lifetime, listAnswers: newListAnswerCache(), rosters: rosterCache{
 		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 	}}
+	s.issueMapWalkLimit = issueMapWalkBound
 	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
 	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()
 	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
