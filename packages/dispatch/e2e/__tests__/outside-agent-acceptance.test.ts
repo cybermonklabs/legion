@@ -36,7 +36,7 @@ const scratchRoot = memoryRoot({ need: 32 * 2 ** 20 });
 const scratch = temporaryDirectories("outside-agent-acceptance", { root: scratchRoot });
 // The legs split each OUTSIDE_*_COMMAND on blanks, by design, so every script such a command names
 // sits where the path holds no whitespace, even under a TMPDIR that holds some.
-const blankFree = blankFreeScratch("outside-agent-acceptance-blank-free", scratchRoot);
+const blankFree = blankFreeScratch(scratch, scratchRoot, "outside-agent-acceptance-blank-free");
 
 async function runLeg(
   leg: string,

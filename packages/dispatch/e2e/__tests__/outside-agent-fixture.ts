@@ -14,7 +14,6 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -64,16 +63,16 @@ export type BlankFreeScratch = Scratch & { readonly [holdsNoBlank]: true };
 /** Whitespace, which a leg splits each command line it is given on. */
 const whitespace = /\s/;
 
-/** `root`'s nearest existing ancestor whose resolved path holds no whitespace, alone in the list;
- *  an empty list where no ancestor is such. */
-function cleanAncestors(root: string): string[] {
+/** `root`'s nearest existing ancestor whose resolved path holds no whitespace, or undefined. */
+function cleanAncestor(root: string): string | undefined {
   for (let directory = dirname(resolve(root)); ; directory = dirname(directory)) {
     try {
-      if (!whitespace.test(realpathSync(directory))) return [directory];
+      const real = realpathSync(directory);
+      if (!whitespace.test(real)) return real;
     } catch {
       // An ancestor that does not exist: the next one up may.
     }
-    if (directory === dirname(directory)) return [];
+    if (directory === dirname(directory)) return undefined;
   }
 }
 
@@ -82,7 +81,6 @@ function cleanAncestors(root: string): string[] {
  *  such as some `/dev/shm`. The probe script sits in a directory of its own, made with a unique
  *  name so concurrent runs never meet, and that directory is gone again when this returns. */
 function whyNotBlankFree(base: string): string | undefined {
-  if (!statSync(base).isDirectory()) return "it is no directory";
   if (whitespace.test(base)) return `its resolved path ${JSON.stringify(base)} holds whitespace`;
   let probe: string | undefined;
   try {
@@ -101,20 +99,36 @@ function whyNotBlankFree(base: string): string | undefined {
   }
 }
 
-/** The maker of a test file's directories whose paths hold no whitespace and whose scripts run.
- *  Its base is the first of `root`, `root`'s nearest ancestor whose resolved path holds no
- *  whitespace, and `/tmp` that `whyNotBlankFree` passes, taken at its resolved path; it throws,
- *  naming each candidate and why it was passed over, where none passes. Call it where
- *  `temporaryDirectories` is called, at the test file's module scope. */
-export function blankFreeScratch(prefix: string, root: string): BlankFreeScratch {
-  const passedOver: string[] = [];
+/** Reuses `scratch` when its `root` and resolved path hold no whitespace and its scripts run.
+ *  Otherwise makes a separate maker under `root`'s nearest clean ancestor (only when `root`
+ *  holds whitespace), then `/tmp`. It throws, naming each candidate and why it was passed over,
+ *  where none passes. Call it where `temporaryDirectories` is called, at module scope. */
+export function blankFreeScratch(scratch: Scratch, root: string, prefix: string): BlankFreeScratch {
+  let realRoot: string | undefined;
+  let rootProblem: string;
+  if (whitespace.test(root)) {
+    rootProblem = "its path holds whitespace";
+  } else {
+    try {
+      realRoot = realpathSync(root);
+      const why = whyNotBlankFree(realRoot);
+      if (why === undefined) return scratch as BlankFreeScratch;
+      rootProblem = why;
+    } catch (error) {
+      rootProblem = error instanceof Error ? error.message : String(error);
+    }
+  }
+  const passedOver = [`${root}: ${rootProblem}`];
   const seen = new Set<string>();
-  for (const candidate of [root, ...cleanAncestors(root), "/tmp"]) {
+  if (realRoot !== undefined) seen.add(realRoot);
+  const ancestor = whitespace.test(root) ? cleanAncestor(root) : undefined;
+  for (const candidate of ancestor === undefined ? ["/tmp"] : [ancestor, "/tmp"]) {
     let base: string;
     try {
       base = realpathSync(candidate);
-    } catch {
-      passedOver.push(`${candidate}: it does not exist`);
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      passedOver.push(`${candidate}: ${why}`);
       continue;
     }
     if (seen.has(base)) continue;
