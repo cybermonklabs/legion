@@ -47,10 +47,15 @@ What the right column shows follows the row:
 - A thread opens whole — every message in it, and the box to reply at the end. A thread anchored
   in a document opens inside that document, under the text it is anchored to.
 
-The Inbox selects its first row when it opens. Click a row to select it, or press `j` or `k`.
-The arrow keys do the same while the focus is in the list. The selected row is in the page's
-address as `?item=<id>`, so a link or a reload keeps your place. A question the agent withdraws,
-or that somebody answers elsewhere, leaves the list at once, and the next row is selected.
+The Inbox selects its first row when it opens.
+Click a row to select it, or press `j` or `k`.
+The arrow keys do the same while the focus is in the list.
+If the selected row is still shown in the list, stepping from that row or its reading column moves keyboard focus to the destination.
+A step from a reading column that shows a question withdrawn or answered elsewhere leaves the focus in the column.
+The page's address (`?item=<id>`) keeps the selection across links and reloads.
+
+A question the agent withdraws, or that somebody answers elsewhere, leaves the list once focus and the pointer leave its row.
+If it was selected, the Inbox selects the next row unless the column is keeping an answer you typed.
 
 Three things stay in the column until you select another row: a question you had typed an answer
 into, which is shown closed with your text to copy; a question whose answer you sent and the
@@ -170,7 +175,7 @@ across it, the rows stay put until the pointer rests, leaves the list, or you cl
 
 ### Whose asks you see
 
-Every ask waits on one person: whoever it was handed to, else the assignee of its issue, else the
+Every ask waits on one person: its explicit recipient, else the assignee of its issue, else the
 project's default assignee. Every project names a default assignee, so every ask reaches
 somebody. The **Assignee** field inside
 **Filter** picks whose asks the Inbox holds. Its button reads `Assignee · you` while it is on you, and
@@ -189,6 +194,7 @@ own list, and your counts, from then on. An ask on a project document belongs to
 never has one.
 
 To hand an open question to somebody else, choose **Hand this question to…** in the card's menu, or press `a`, and pick the person.
+An open question waits on its explicit recipient, named when it was asked or by a hand-on; without one it waits on the issue's assignee, or on the project's default assignee when nobody holds the issue or the question is on a project document.
 Hand a question on and it leaves your list and joins theirs, wherever its issue goes after that; hand it back to the issue's assignee and it follows the issue again.
 The card works the same wherever the question is drawn: the Inbox, the issue page and a document's margin.
 Once the question waits on somebody else, the line under it reads, for example, `Waiting on bruno, handed on by dana 20 minutes ago`.

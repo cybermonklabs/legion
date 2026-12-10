@@ -133,10 +133,10 @@ type Credential struct {
 	// minted from a read entry or narrowed to reading because its trade asked for read; and a
 	// read-only personal token, a row of agent_read_tokens, which a person made holding read
 	// alone or beside person (personalTokenActor in internal/dispatch/api). Dispatch answers it
-	// 403 READ_ONLY_TOKEN on every route it does not serve such a token on (refuseLimitedToken),
-	// before anything else the route does. The scope itself is not among Scopes: those are what a
-	// route can require of a credential, and read meets no route's requirement; it narrows what
-	// this credential may call rather than widening it. whoami lists it as ScopeRead after
+	// 403 READ_ONLY_TOKEN outside the read class and caller-introspection routes
+	// (refuseLimitedToken), before anything else the route does. The scope itself is not among
+	// Scopes: those are what a route can require of a credential, and read meets no route's
+	// requirement; it narrows what this credential may call. Whoami lists it as ScopeRead after
 	// Scopes. False for every other credential: a cookie, the deployment's shared token, a
 	// service-account token, and a broker-issued or personal token that may write.
 	ReadOnly bool
@@ -145,9 +145,9 @@ type Credential struct {
 	// mints for a person's approve grant, binds to its own pod's key and spends through its proxy,
 	// never released. It acts as its person with ScopePerson and ScopeApprove, never ScopeP0
 	// (brokerApproveOnlyScopes), and Dispatch serves it on the routes whose declaration states
-	// ApproveOnly (api's routeDecl.ApproveOnly) alone, answering it 403 APPROVE_ONLY_TOKEN on every
-	// other (refuseLimitedToken), before anything else the route does. False for every other
-	// credential.
+	// ApproveOnly (api's routeDecl.ApproveOnly), their /api/v2 successors and caller-introspection
+	// routes, answering it 403 APPROVE_ONLY_TOKEN on every other route (refuseLimitedToken),
+	// before anything else the route does. False for every other credential.
 	ApproveOnly bool
 	// SignInApprove marks a box sign-in's broker token that holds approve, not the broker's
 	// approve-only proxy token. It cannot create or approve credentials.
@@ -183,9 +183,9 @@ type Credential struct {
 	// checks (ciphertoken.ScopeResults): one the secrets broker minted from a result entry for one
 	// CI run, naming a person, one project and the run. The person stays inside the server: a
 	// result, an answer and the access log name the run (SpecCheckRecorder). Dispatch serves it on
-	// the routes whose declaration states ResultsScope (api's routeDecl.ResultsScope) alone and
-	// answers it 403 RESULTS_ONLY_TOKEN on every other (refuseLimitedToken), before anything else
-	// the route does. False for every other credential.
+	// the routes whose declaration states ResultsScope (api's routeDecl.ResultsScope) and on
+	// caller-introspection routes. Every other route answers it 403 RESULTS_ONLY_TOKEN
+	// (refuseLimitedToken) before anything else the route does. False for every other credential.
 	ResultsOnly bool
 	// CI is the run a ResultsOnly credential was minted for, read whole by the verifier
 	// (ciphertoken.Caller.CI, oauthwire.ParseCIRun): what that credential writes is held to the
@@ -930,7 +930,9 @@ type IssueClaim struct {
 // claim now in force (nil on a release); Previous is the claim this one replaced or cleared,
 // so a takeover names whose work was taken and the outbox can tell that session. Reason is
 // "claimed", "takeover", "forced", "released", or "closed". Repo and ResolvedRepo are the
-// issue's, as on every issue event.
+// issue's, as on every issue event. Ancestors is the issue's parent chain, parent first up to
+// the root ([] for a root), read in the write's own transaction as IssueEventPayload's is, and
+// absent from an event written before it existed.
 type IssueClaimEventPayload struct {
 	Key          string      `json:"key"`
 	Status       string      `json:"status"`
@@ -939,6 +941,7 @@ type IssueClaimEventPayload struct {
 	Claim        *IssueClaim `json:"claim"`
 	Previous     *IssueClaim `json:"previous_claim,omitempty"`
 	Reason       string      `json:"reason"`
+	Ancestors    []string    `json:"ancestors,omitzero"`
 }
 
 // ProgressCount is done of total: the task items of a spec, or the direct children of an issue.
@@ -1143,11 +1146,21 @@ type IssueSummary struct {
 
 // IssueSummaryPage is one page of GET /api/v1/issues?limit=&offset=: the issues at [offset,
 // offset+limit) of the filtered listing, in its order, and Total, how many the filters matched.
+// A page read with after= answers Offset 0, and its issues are the Limit rows after the cursor's
+// row, not the rows at [Offset, Offset+Limit).
+// A page of one priority's issues and nothing else (advances=<id>, with open, limit, offset or
+// after alone) carries NextAfter where more rows follow its last, but only once the server sends
+// that page's own statement, which it does once it has read the fills of priority_members'
+// membership, fields and order done. NextAfter is the cursor of the last row, which `after=` reads
+// the next page from. Until then such a page carries no NextAfter even where more rows follow, so
+// a caller that gets none pages on by Total, Limit and Offset. Every other page, and the last,
+// carries none.
 type IssueSummaryPage struct {
-	Issues []IssueSummary `json:"issues"`
-	Total  int            `json:"total"`
-	Limit  int            `json:"limit"`
-	Offset int            `json:"offset"`
+	Issues    []IssueSummary `json:"issues"`
+	Total     int            `json:"total"`
+	Limit     int            `json:"limit"`
+	Offset    int            `json:"offset"`
+	NextAfter string         `json:"next_after,omitempty"`
 }
 
 // SearchOwner identifies the issue or standalone project document that owns a search result.
@@ -1219,11 +1232,11 @@ type SearchResult struct {
 	Issue    *SearchIssue    `json:"issue,omitempty"`
 	Artifact *SearchArtifact `json:"artifact,omitempty"`
 	ID       string          `json:"id"`
-	// BlockID is the block of the hit whose own text matched, read from the window of blocks the
-	// meaning leg found (INFRA-370): for a document the block of the document, for a comment or
-	// a message a block of its body, for an ask the part of its question, options or answer. It
-	// is nil on an issue hit, which has no blocks, and on a hit only the keyword list found,
-	// which matched the item's whole text rather than one of its windows.
+	// BlockID is the block of the hit whose own text matched, among the blocks the window the
+	// meaning leg found covers: for a document a block of the document, for a comment or a message
+	// a block of its body, for an ask the part of its question, options or answer. It is nil on an
+	// issue hit, which has no blocks, and on a hit only the keyword list found, which matched the
+	// item's whole text rather than one of its windows.
 	BlockID *string `json:"block_id,omitempty"`
 	Snippet string  `json:"snippet"`
 	// SnippetTree is the ProseMirror tree the snippet is shown as, with the match marked
@@ -2784,10 +2797,8 @@ type Ask struct {
 	// snapshot from when the request opened. nil for questions, and for an approval ask whose
 	// document has since been deleted.
 	ApprovalArtifact *AskAnchorArtifact `json:"approval_artifact,omitempty"`
-	// AskedOf is the person this ask waits on: the canonical login of somebody who has signed in
-	// to Dispatch. It is empty until a person hands the ask on, and an empty field means the ask
-	// waits on the assignee of its issue, or on its project's default assignee while the issue
-	// holds nobody, which is where every ask starts.
+	// AskedOf is the signed-in person explicitly chosen at creation or by a later hand-on.
+	// When empty, the ask follows its issue's assignee or its project's default assignee.
 	AskedOf *string `json:"asked_of"`
 	// AskedOfBy is the person who last handed the ask on and AskedOfAt when they did; both are
 	// empty until somebody first hands the ask on. A hand-on to the assignee of the ask's own
@@ -2799,9 +2810,9 @@ type Ask struct {
 	// a reply newer than the one it answered decides it. Set on ask reads only (inbox rows, ask lists,
 	// the ask detail), never on the ask.* event payloads; empty for answered and resolved asks.
 	WaitingOn string `json:"waiting_on,omitempty"`
-	// WaitingOnPerson is the person an ask waits on, in three steps: AskedOf once somebody has
-	// handed the ask on, then the assignee of its issue, then the default assignee of its
-	// project (api.askedOfPersonExpression), which every project names, so every ask names a
+	// WaitingOnPerson is the person an ask waits on, in three steps: AskedOf when set,
+	// then its issue's assignee, then its project's default assignee
+	// (api.askedOfPersonExpression), which every project names, so every ask names a
 	// person. Set on ask reads only (inbox rows, ask lists, the ask detail), never on the ask.*
 	// event payloads.
 	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
@@ -3311,8 +3322,8 @@ type MyAnswerReply struct {
 	DeletedBy *Actor      `json:"deleted_by,omitempty"`
 }
 
-// MyAnswerRow is one answer or reply written by the caller, newest first.
-type MyAnswerRow struct {
+// MyAnswerItem is the frozen v2 answer row, shared with the v1 row.
+type MyAnswerItem struct {
 	Kind     string    `json:"kind"`
 	At       time.Time `json:"at"`
 	AskID    string    `json:"ask_id"`
@@ -3330,9 +3341,42 @@ type MyAnswerRow struct {
 	Reply        *MyAnswerReply     `json:"reply,omitempty"`
 }
 
+// MyAnswerRow adds the v1 history's optional issue context without widening the
+// closed v2 wire shape. A standalone project document has no issue tree.
+type MyAnswerRow struct {
+	MyAnswerItem
+	Project string `json:"project,omitempty"`
+	Root    string `json:"root,omitempty"`
+}
+
 // MyAnswersResponse is a page of the caller's answers and ask replies.
 type MyAnswersResponse struct {
 	Rows   []MyAnswerRow `json:"rows"`
+	Total  int           `json:"total"`
+	Limit  int           `json:"limit"`
+	Offset int           `json:"offset"`
+}
+
+// MyReviewDocument identifies the document a direct review was given on.
+type MyReviewDocument struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Slug    string `json:"slug"`
+	Name    string `json:"name"`
+}
+
+// MyReviewRow is a person's document review made without an approval ask.
+type MyReviewRow struct {
+	ArtifactReview
+	Document MyReviewDocument `json:"document"`
+	Ref      string           `json:"ref"`
+	Project  string           `json:"project,omitempty"`
+	Root     string           `json:"root,omitempty"`
+}
+
+// MyReviewsResponse is one offset page of direct document reviews.
+type MyReviewsResponse struct {
+	Rows   []MyReviewRow `json:"rows"`
 	Total  int           `json:"total"`
 	Limit  int           `json:"limit"`
 	Offset int           `json:"offset"`
@@ -5167,6 +5211,11 @@ type ReferenceTarget struct {
 	// issue's documents included, on a gone member and on every other kind.
 	DocumentName string      `json:"document_name,omitempty"`
 	TextTree     DisplayTree `json:"text_tree,omitempty"`
+	// NameTree is Name as the tree a reader is shown, on a member naming an interaction, a lens,
+	// a risk, a constraint or a lens kind that is not gone, whose name is the head of its stored
+	// text, and only for a caller that sent `Dispatch-Trees: 1`. A member of any other kind
+	// carries none: a block's whole text is its TextTree.
+	NameTree DisplayTree `json:"name_tree,omitempty"`
 }
 
 // ReferenceTargets is GET /api/v1/reference-targets: one member per ?ref= the request named, in

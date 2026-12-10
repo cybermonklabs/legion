@@ -48,8 +48,9 @@ name: CI job plugin-pack
 #     entry.
 # That job starts no database, no tmux, no uv and no container image.
 #
-# What the step-models-chain job runs is the two e2e-tagged tests of the same package, which
-# STEP_MODELS_CHAIN_TESTS names. What it holds is below its own `if:`.
+# What the step-models-chain job runs is the e2e-tagged tests of the same package that
+# packages/daemon/internal/daemon/test_groups.bzl's STEP_MODELS_CHAIN names. What it holds is below
+# its own `if:`.
 #
 # Each job's last step reports ci-ok for its caller. On a merge-group run that job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -164,12 +165,15 @@ jobs:
   # agents end and whose steps an architect stops. It judges each step record's set model and its
   # answering counts against the agents' own transcripts (scripts/e2e/step-models-check.sh).
   # TestTheStandInGivesEachResponseItsOwnID holds the model stand-ins those counts rest on to one
-  # id per response. Everything below the model endpoint is the real thing, and CI holds no model
-  # credential. So each harness talks to a stand-in endpoint of the test's own, as every live
-  # proof of this repository does.
+  # id per response. TestLateCompletionsThroughTheRealClaudeLegionToolLive runs the late-completion
+  # proof (scripts/e2e/docs/late-completion.md) on real Claude Code implementer, tester and reviewer
+  # panes, each loading this checkout's claude-envoy build. Everything below the model endpoint is
+  # the real thing, and CI holds no model credential. So each harness talks to a stand-in endpoint
+  # of the test's own, as every live proof of this repository does.
   #
   # What this job holds that the pack job does not:
-  #   * Claude Code at the pin .claude-code-pin names, which the tester panes run.
+  #   * Claude Code at the pin .claude-code-pin names, which the chain's tester panes and the
+  #     late-completion proof's implementer, tester and reviewer panes run.
   #   * jj, which the workspace seed runs.
   #   * The NATS test container image of the package's own broker.
   #   * A Postgres service, the daemon's store. Its command line allows the Dispatch processes the
@@ -229,8 +233,8 @@ jobs:
           persist-credentials: false
 
       # * The `dispatch` CLI the test reads each issue's records with.
-      # * The packs of the two Oh My Pi plugins each implementer pane loads.
-      # * The claude-envoy build each tester pane loads.
+      # * The packs of the two Oh My Pi plugins each Oh My Pi pane loads.
+      # * The claude-envoy build each Claude Code pane loads.
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
@@ -261,11 +265,11 @@ jobs:
       # The test seeds each issue's workspace with the real jj.
       - uses: ./.github/actions/install-jj
 
-      # The implementer panes run the pinned Oh My Pi (testbin.OMP), which refuses on GitHub
+      # The Oh My Pi panes run the pinned Oh My Pi (testbin.OMP), which refuses on GitHub
       # Actions without one. The action exports LEGION_TEST_OMP.
       - uses: ./.github/actions/install-omp
 
-      # The tester panes run the pinned Claude Code (testbin.Claude), which refuses on GitHub
+      # The Claude Code panes run the pinned Claude Code (testbin.Claude), which refuses on GitHub
       # Actions without one. The action exports LEGION_TEST_CLAUDE.
       - uses: ./.github/actions/install-claude-code
 
@@ -301,7 +305,7 @@ jobs:
           job: step-models-chain
           export-go-env: 'true'
 
-      # The two e2e-tagged tests of internal/daemon in
+      # The e2e-tagged tests of internal/daemon in
       # //packages/daemon/internal/daemon:daemon_step_models_chain_test.
       - name: Run the step-models chain on the real harnesses
         env:
@@ -321,7 +325,8 @@ jobs:
         run: test -s "$RUNNER_TEMP/step-models-evidence/passed.txt"
 
       # Whatever the result: both issues' records, the daemon's JSON log, the four claims'
-      # transcripts, the stand-ins' served lists, the comparator's whole output and the captures.
+      # transcripts, the stand-ins' served lists, the comparator's whole output and the captures,
+      # and under late-completion/ the late-completion proof's daemon, Dispatch and pane logs.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

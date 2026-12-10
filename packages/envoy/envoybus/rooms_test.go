@@ -192,7 +192,7 @@ func roomTap(t *testing.T, nc *nats.Conn, subject string) *nats.Subscription {
 	sub, err := nc.SubscribeSync(subject)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	require.NoError(t, nc.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
 	return sub
 }
 
@@ -840,7 +840,7 @@ func (h roomHub) watchSubjects(t *testing.T, subjects ...string) <-chan *nats.Ms
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = sub.Unsubscribe() })
 	}
-	require.NoError(t, h.admin.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, h.admin.FlushWithContext(testnats.Context(t)))
 	return inbox
 }
 
@@ -939,7 +939,7 @@ func (h roomHub) replyTargetsAndWireControls(t *testing.T) {
 	_, err = nc.SubscribeSync("notifications.team.x")
 	require.NoError(t, err)
 	require.NoError(t, nc.Publish("notifications.team.y", []byte("raw control")))
-	require.NoError(t, nc.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
 	require.True(t, slices.ContainsFunc(recorder.read(), func(frames []roomFrame) bool {
 		return slices.Contains(frames, roomFrame{command: "SUB", subject: "notifications.team.x"}) &&
 			slices.Contains(frames, roomFrame{command: "PUB", subject: "notifications.team.y"})
@@ -1000,7 +1000,7 @@ func (h roomHub) closedRooms(t *testing.T) {
 	request := testwait.Receive(t, "the admin's request on the rooms subscription", inbox)
 
 	silent := roomTap(t, h.admin, querySubject)
-	ctx := testwait.Context(t)
+	ctx := testnats.Context(t)
 	result := make(chan error, 1)
 	go func() {
 		_, err := r.Request(ctx, querySubject, []byte("wait for close"), normalBound, readMore)
@@ -1124,7 +1124,7 @@ func (h roomHub) namedReply(t *testing.T) {
 	}
 	require.Equal(t, []string{"B", "C"}, late)
 	require.NoError(t, tap.Unsubscribe())
-	require.NoError(t, h.admin.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, h.admin.FlushWithContext(testnats.Context(t)))
 
 	// The requester's publish after Request returns reaches the admin only
 	// after the server has read the reply subscription's UNSUB.
@@ -1310,7 +1310,7 @@ func (h roomHub) unverifiedReply(t *testing.T) {
 	}()
 	query := tapMessage(t, queries)
 	require.NoError(t, query.Respond([]byte("unsealed fixture")))
-	require.NoError(t, h.admin.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, h.admin.FlushWithContext(testnats.Context(t)))
 	got := testwait.Receive(t, "the request deadline", result)
 	requireDeadline(t, got, atOnce)
 	require.Empty(t, got.bodies)
@@ -1483,7 +1483,7 @@ func (h roomHub) listenerConn(t *testing.T) *nats.Conn {
 // delivery is the server's answer and not a refusal read as silence.
 func flushRefused(t *testing.T, nc *nats.Conn) {
 	t.Helper()
-	require.NoError(t, nc.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
 	require.NoError(t, nc.LastError())
 }
 

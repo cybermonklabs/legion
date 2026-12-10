@@ -171,8 +171,8 @@ function currentList(listed: readonly Agent[]): BroadcastRoster {
 }
 
 // The signed-in reader is `alice`, and a card's first number is their own work: these rows wait
-// on them, which is what the server answers in `waiting_on_person` for an ask nobody has handed
-// on whose issue is theirs.
+// on them, which is what the server answers in `waiting_on_person` for an ask without an explicit
+// recipient whose issue is theirs.
 let inbox: InboxRow[];
 beforeEach(() => {
   inbox = [1, 2].map((number) => ({

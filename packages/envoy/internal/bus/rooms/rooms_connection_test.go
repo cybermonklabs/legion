@@ -76,7 +76,7 @@ func roomConnection(t *testing.T, hook func(context.Context, *nats.Conn) error) 
 
 func flushRoomConnection(t *testing.T, conn *nats.Conn) {
 	t.Helper()
-	require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 }
 
 func (rig roomConnectionTest) publish(t *testing.T, subject, data string) {
