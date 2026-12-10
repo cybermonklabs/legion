@@ -2084,12 +2084,6 @@ docs/rollbacks/20261204085751_cap_prompt.md	no
 docs/rollbacks/20261202161332_published_controller_notices.md	no
 docs/rollbacks/20261205230000_launch_profile.md	no
 docs/testing/test-the-remedy-a-refusal-gives.md	no
-docs/rollbacks/20261204192929_pull_requests_by_repository_and_number.md	no
-docs/rollbacks/20261206031656_next_change_follows_repo.md	no
-docs/rollbacks/20261208143936_step_commits.md	no
-docs/rollbacks/20261209121943_production_close_notice.md	no
-packages/daemon/internal/dispatch/testdata/links/README.md	no
-packages/envoy/internal/dispatch/envoy/testdata/README.md	no
 docs/rollbacks/20261205105245_claims_reads.md	no
 packages/envoy/consumernames/README.md	no
 docs/testing/a-test-in-packagesenvoyinternalstore-runs-beside-the-others.md	no

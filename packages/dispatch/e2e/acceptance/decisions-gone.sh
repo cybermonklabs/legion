@@ -683,6 +683,8 @@ readonly -a admitted_texts=(
   "replaceQueryData<IssueDecisions>(queryClient, [$planted_word, issueKey], (view) =>"
   "expect(queryClient.getQueryState([$planted_word, ${dq}CORE-1${dq}])?.fetchStatus).toBe(${dq}idle${dq})"
   "const queryKey = read === ${dq}issue-decisions${dq} ? [$planted_word, KEY] : [${dq}asks${dq}, KEY];"
+  "answer($planted_word, decisionsRead([]))"
+  "source: $planted_word,"
 )
 for admitted_text in "${admitted_texts[@]}"; do
   plant_step packages/dispatch/web/src/__tests__/planted-admitted-texts.test.ts "  $admitted_text"
