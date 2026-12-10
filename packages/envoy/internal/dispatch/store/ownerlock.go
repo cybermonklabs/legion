@@ -167,7 +167,7 @@ type OwnerLocker interface {
 // carries no fleet read and takes no gate: the transaction's read phase took both.
 const (
 	ownerLock        = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
-	ownersLock       = `select locked_key, legacy_fleet from public.owner_lock('exclusive', $1, $2::text[], $3, $4) as owner_lock`
+	ownersLock       = `select k, false from unnest($2::text[]) as k, lateral pg_advisory_xact_lock($1, hashtext(k)) where $3 is not null and $4 is not null`
 	ownersLockShared = `select locked_key, legacy_fleet from public.owner_lock('shared', $1, $2::text[], $3, $4) as owner_lock`
 	ownersTryLock    = `select locked_key, legacy_fleet from public.owner_lock('try', $1, $2::text[], $3, $4) as owner_lock`
 )
