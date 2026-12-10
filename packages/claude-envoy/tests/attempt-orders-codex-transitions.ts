@@ -12,6 +12,7 @@ import {
   orderCover,
   orderSeed,
   orderShard,
+  type ShardOrder,
   shardPlan,
 } from "@legion/pi-shared/test/attempt-order-shards"
 import {
@@ -21,7 +22,11 @@ import {
   runOrder,
 } from "@legion/pi-shared/test/attempt-orders"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import { CODEX_ORDER_VARIANTS, CodexOrderDriver } from "./attempt-orders-codex-driver"
+import {
+  CODEX_ORDER_VARIANTS,
+  CodexOrderDriver,
+  type CodexOrderVariant,
+} from "./attempt-orders-codex-driver"
 
 /**
  * Each variant's fixed count of seeded random orders. The seeded orders may add a tenth of the
@@ -32,13 +37,53 @@ import { CODEX_ORDER_VARIANTS, CodexOrderDriver } from "./attempt-orders-codex-d
  */
 const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 450, command: 60 }
 
-// The attempt owner's records are this process's, and `bun test` runs every row in one process.
-afterEach(resetUserTurnAcceptsForTests)
+// Bun's guard fails the row but does not stop its body. So teardown stops the body before its next
+// order, and waits for the order it is running before the attempt owner's records, which are this
+// process's, are reset and `temporaryDirectory`'s `afterAll` removes that order's directory.
+let rowEnded = false
+let running: { readonly held: ShardOrder; readonly order: Promise<void> } | undefined
+afterEach(async () => {
+  rowEnded = true
+  const active = running
+  try {
+    if (active !== undefined) {
+      console.error(
+        `The row ended while its body ran ${formatSelectedOrder(active.held.selection, active.held.index)}\nIts teardown waits for that order to end before it resets the attempt owner's records`,
+      )
+      try {
+        await active.order
+      } catch (error) {
+        console.error("That order drained with an error")
+        throw error
+      }
+      console.error("That order drained normally")
+    }
+  } finally {
+    resetUserTurnAcceptsForTests()
+  }
+})
 
 const shard = orderShard()
 const seed = orderSeed()
 const cover = orderCover()
 const directory = join(temporaryDirectory("codex-attempt-transitions-"), "order")
+
+/** Runs one order of the shard in `directory`, made for it and removed after it. */
+async function runShardOrder(variant: CodexOrderVariant, held: ShardOrder): Promise<void> {
+  let driver: CodexOrderDriver | undefined
+  mkdirSync(directory)
+  try {
+    driver = await CodexOrderDriver.start(variant, directory)
+    await runOrder(held.order, driver)
+  } catch (error) {
+    throw new Error(
+      `${formatSelectedOrder(held.selection, held.index)}\n${messageFor(error)}\nDispatch received ${driver?.posted() ?? "no driver started"}`,
+      { cause: error },
+    )
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
 
 test("Codex attempt-order transition cover and seeded orders", async () => {
   for (const variant of CODEX_ORDER_VARIANTS) {
@@ -52,18 +97,17 @@ test("Codex attempt-order transition cover and seeded orders", async () => {
     const spent = { cover: { orders: 0, ms: 0 }, seeded: { orders: 0, ms: 0 } }
     for (const held of plan.orders) {
       const started = performance.now()
-      let driver: CodexOrderDriver | undefined
-      mkdirSync(directory)
+      const order = runShardOrder(variant, held)
+      running = { held, order }
       try {
-        driver = await CodexOrderDriver.start(variant, directory)
-        await runOrder(held.order, driver)
-      } catch (error) {
-        throw new Error(
-          `${formatSelectedOrder(held.selection, held.index)}\n${messageFor(error)}\nDispatch received ${driver?.posted() ?? "no driver started"}`,
-          { cause: error },
-        )
+        await order
       } finally {
-        rmSync(directory, { recursive: true, force: true })
+        running = undefined
+      }
+      // The body waits only here, so only here can Bun's guard have ended the row, failing it.
+      if (rowEnded) {
+        console.error("The row has ended, so its body starts no further order")
+        return
       }
       const tally = held.selection.selection === "random" ? spent.seeded : spent.cover
       tally.orders++
