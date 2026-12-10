@@ -31,7 +31,8 @@ import (
 // built on the shape of delivery's own newFakeGitHub: it mounts the installation lookup and the
 // token mint, and over them the three reads this package makes of a commit -- its check runs,
 // check suites and commit statuses -- each paged as GitHub pages them, each answered with an ETag
-// of its own, and each recorded with the route it was answered by.
+// of its own, and each recorded with the route it was answered by. It answers GitHub's GraphQL
+// query of commits' CI rollups too (graphQLRoute), from the same check runs and statuses.
 //
 // Its ETag is a digest of the body the URL (path and query together) would answer with, so the
 // ETag of a URL changes exactly when a test changes what that URL answers, and a request whose
@@ -130,7 +131,13 @@ const (
 	checkRunsRoute    = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 	checkSuitesRoute  = "GET /repos/{owner}/{repo}/commits/{sha}/check-suites"
 	statusRoute       = "GET /repos/{owner}/{repo}/commits/{sha}/status"
+	graphQLRoute      = "POST " + graphQLPath
 )
+
+// graphQLPath is the path GitHub answers every GraphQL query at: the path a test fails, refuses or
+// rate-limits the rollup query by (failNext, answerStatus, rateLimitNext) and counts it by
+// (sincePath).
+const graphQLPath = "/graphql"
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
 	t.Helper()
@@ -304,6 +311,60 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			"statuses":    onePage(r, statuses),
 		})
 	})
+	// GitHub's CI rollup of commits, one aliased field of the query for each: field h<i> names
+	// its repository's owner, its repository's name and its commit in the variables o<i>, n<i>
+	// and s<i>, from h0 on, and answers the commit's statusCheckRollup (rollupState). A
+	// repository GitHub answers nothing about -- one the App is not installed on, as the
+	// installation lookup reads f.repos, and one hideRepository hides -- answers its field null,
+	// with GitHub's NOT_FOUND entry against the field's path, beside the other fields' data. A
+	// body that is not JSON is answered 400 as GitHub answers it, and fails no test here: the
+	// pass reads that answer as a failed query, which its rollups line shows, and a body whose
+	// read a client's giving up cut short (stall, the pass's bound) is no fault of the pass.
+	f.mux.HandleFunc(graphQLRoute, func(w http.ResponseWriter, r *http.Request) {
+		var asked struct {
+			Variables map[string]any `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+			http.Error(w, `{"message":"Problems parsing JSON"}`, http.StatusBadRequest)
+			return
+		}
+		data := map[string]any{}
+		var failures []any
+		for i := 0; ; i++ {
+			index := strconv.Itoa(i)
+			owner, ownerNamed := asked.Variables["o"+index].(string)
+			name, nameNamed := asked.Variables["n"+index].(string)
+			sha, shaNamed := asked.Variables["s"+index].(string)
+			if !ownerNamed || !nameNamed || !shaNamed {
+				break
+			}
+			alias := "h" + index
+			repository := owner + "/" + name
+			f.mu.Lock()
+			known, found := f.repos[repository]
+			runs, statuses := f.runs[repository+"@"+sha], f.statuses[repository+"@"+sha]
+			f.mu.Unlock()
+			if !found || known.unreadable {
+				data[alias] = nil
+				failures = append(failures, map[string]any{
+					"type":    "NOT_FOUND",
+					"path":    []string{alias},
+					"message": fmt.Sprintf("Could not resolve to a Repository with the name '%s'.", repository),
+				})
+				continue
+			}
+			var rollup any
+			if state := rollupState(runs, statuses); state != "" {
+				rollup = map[string]any{"state": state}
+			}
+			data[alias] = map[string]any{"object": map[string]any{"statusCheckRollup": rollup}}
+		}
+		answer := map[string]any{"data": data}
+		if len(failures) > 0 {
+			answer["errors"] = failures
+		}
+		f.encode(w, answer)
+	})
 	return f
 }
 
@@ -337,6 +398,40 @@ func combinedState(statuses []object) string {
 		}
 	}
 	return state
+}
+
+// rollupState is the state of GitHub's statusCheckRollup of one commit, made of its check runs and
+// its commit statuses, and "" where it holds neither, which GitHub answers as a null rollup:
+// PENDING where a run has not completed or a status is pending, else FAILURE where a completed run
+// concluded other than success, neutral or skipped or a status is a failure or an error, else
+// SUCCESS. Check suites are no part of it, as they are no part of GitHub's rollup.
+func rollupState(runs, statuses []object) string {
+	if len(runs) == 0 && len(statuses) == 0 {
+		return ""
+	}
+	failed := false
+	for _, run := range runs {
+		if run["status"] != "completed" {
+			return "PENDING"
+		}
+		switch run["conclusion"] {
+		case "success", "neutral", "skipped":
+		default:
+			failed = true
+		}
+	}
+	for _, status := range statuses {
+		switch status["state"] {
+		case "pending":
+			return "PENDING"
+		case "failure", "error":
+			failed = true
+		}
+	}
+	if failed {
+		return "FAILURE"
+	}
+	return "SUCCESS"
 }
 
 // commitKey is the key a commit's check objects are held under: "owner/repo@sha".
