@@ -14,8 +14,8 @@ filegroup(
             "package.json",
             "bunfig.toml",
         ],
-        exclude = ["**/*.test.ts"],
         allow_empty = True,
+        exclude = ["**/*.test.ts"],
     ),
     visibility = ["//visibility:public"],
 )

@@ -92,6 +92,7 @@ filegroup(
             "*.json",
             "scripts/*.json",
         ],
+        allow_empty = True,
         exclude = [
             "**/*.test.ts",
             "schemas/dispatch-openapi.json",
@@ -99,7 +100,6 @@ filegroup(
             "src/dispatch-api.generated.ts",
             "src/dispatch-api-v2.generated.ts",
         ],
-        allow_empty = True,
     ) + _GO_READS + [
         "bunfig.toml",
         "fixtures/dispatch-frame-verdicts.json",
