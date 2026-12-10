@@ -114,9 +114,13 @@ func TestTheTradeBrokerAnswersItsIntrospectionRouteWithEachBinding(t *testing.T)
 		t.Fatal(err)
 	}
 	const session = "ses_introspected"
+	brokerHTTP := cipherclient.HTTPClient()
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(transport.CloseIdleConnections)
+	brokerHTTP.Transport = transport
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(broker.Server.URL), Key: key, Subject: cipherclient.NewProjectedToken(pod), Session: session,
-		NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
+		NoLauncherCredential: true, HTTP: brokerHTTP,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -104,7 +104,8 @@ type sessionBeat struct {
 func startHeartbeat(t *testing.T) *sessionBeat {
 	t.Helper()
 	h := &sessionBeat{}
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, stop := context.WithCancel(testwait.Context(t))
+	client := newListenerTestHTTPClient(t)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -118,7 +119,7 @@ func startHeartbeat(t *testing.T) *sessionBeat {
 			}
 			h.mu.Lock()
 			if h.port != 0 && !h.silence {
-				if status, err := beatRegistration(ctx, h.port, h.body); (err != nil || status != http.StatusOK) && ctx.Err() == nil {
+				if status, err := beatRegistration(ctx, client, h.port, h.body); (err != nil || status != http.StatusOK) && ctx.Err() == nil {
 					t.Errorf("a heartbeat to port %d answered %d: %v", h.port, status, err)
 				}
 			}
@@ -151,14 +152,14 @@ func (h *sessionBeat) quiet(on bool) {
 
 // beatRegistration posts body to port's /v1/interests/subscribe as the shared-token caller, as a
 // heartbeat does from its own goroutine.
-func beatRegistration(ctx context.Context, port int, body string) (int, error) {
+func beatRegistration(ctx context.Context, client *http.Client, port int, body string) (int, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+"/v1/interests/subscribe", strings.NewReader(body))
 	if err != nil {
 		return 0, err
 	}
 	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
 	request.Header.Set("Content-Type", "application/json")
-	answer, err := http.DefaultClient.Do(request)
+	answer, err := client.Do(request)
 	if err != nil {
 		return 0, err
 	}
@@ -220,8 +221,8 @@ func (s *splitSession) nextOf(t *testing.T, text string) {
 // makes a first bind that finds no holder and, once its durable is deleted, binds again; the relay
 // start its first gain makes for a fifth session is held after its judgment until D's second bind
 // and that bind's start of the session are written, and its record still names the first bind.
-// Every gain start joined to its bind by bind id gives, by R1's rule, each process's binding
-// series; B writes none of these records.
+// Every gain start joined to its bind by bind id gives, by the binding-move rule, each process's
+// binding series; B writes none of these records.
 func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -440,7 +441,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		t.Errorf("the held start's relay ended %v, want binding_lost", end)
 	}
 
-	// Step 7: each process's gain starts, joined to its binds by bind id and judged by R1's rule,
+	// Step 7: each process's gain starts, joined to its binds by bind id and judged by the binding rule,
 	// give its binding series; each process wrote one bind record for each bind, and B none.
 	for _, process := range []struct {
 		name     string
@@ -457,7 +458,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 			t.Errorf("%s wrote %d bind records, want one for each of its %d binds: %v", process.name, len(binds), process.binds, binds)
 		}
 		if judged := judgeGainStarts(t, process.name, binds, listenerRecords(process.listener, relayEventStart, nil)); judged != process.moves {
-			t.Errorf("%s's gain starts judged by R1's rule count %g binding moves, and its /metrics %g", process.name, judged, process.moves)
+			t.Errorf("%s's gain starts judged by the binding rule count %g binding moves, and its /metrics %g", process.name, judged, process.moves)
 		}
 	}
 	if records := linesIn(b.Output.String(), relayLogRecord, nil); len(records) != 0 {
@@ -597,8 +598,8 @@ func requireGainStart(t *testing.T, start map[string]any, bind any, info *natsgo
 	}
 }
 
-// judgeGainStarts applies R1's binding rule to each gain start of starts, joined to its bind among
-// binds by bind id, and returns how many it counts, failing the test where a start's
+// judgeGainStarts applies the binding-move rule to each gain start of starts, joined to its bind
+// among binds by bind id, and returns how many it counts, failing the test where a start's
 // move_counted says otherwise.
 func judgeGainStarts(t *testing.T, process string, binds, starts []map[string]any) float64 {
 	t.Helper()
@@ -626,7 +627,7 @@ func judgeGainStarts(t *testing.T, process string, binds, starts []map[string]an
 			moved = recordNumber(t, start, "consumer_delivered") > 0 || (!created.IsZero() && created.Before(recordTime(t, bind, "process_start")))
 		}
 		if moved != (start["move_counted"] == true) {
-			t.Errorf("%s's gain start %v under bind %v: R1's rule gives %t", process, start, bind, moved)
+			t.Errorf("%s's gain start %v under bind %v: the binding rule gives %t", process, start, bind, moved)
 		}
 		if moved {
 			counted++

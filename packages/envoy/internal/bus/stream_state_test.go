@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -229,11 +231,15 @@ func TestTheStreamStateReadsItsNumberOfHoles(t *testing.T) {
 	if len(fixture.Stored) != 3 || fixture.Deleted != fixture.Stored[1] {
 		t.Fatalf("the fixture stored %v and deleted %d, want three messages and the middle one deleted", fixture.Stored, fixture.Deleted)
 	}
+	var captured natsgo.StreamInfo
+	if err := json.Unmarshal(fixture.Reply, &captured); err != nil {
+		t.Fatalf("decode the fixture's stream info: %v", err)
+	}
 	state, err := decodeStreamState(fixture.Reply)
 	if err != nil {
 		t.Fatalf("decode the captured answer: %v", err)
 	}
-	want := sessionStreamState{id: state.id, firstSeq: fixture.Stored[0], lastSeq: fixture.Stored[2], numDeleted: 1}
+	want := sessionStreamState{id: captured.Config.Metadata[StreamIDMetadataKey], firstSeq: fixture.Stored[0], lastSeq: fixture.Stored[2], numDeleted: 1}
 	if state.id == "" || state != want {
 		t.Fatalf("the captured answer decodes as %+v, want %+v with the stream's identity", state, want)
 	}

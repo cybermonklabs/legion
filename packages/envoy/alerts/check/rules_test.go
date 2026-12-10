@@ -91,9 +91,8 @@ type servedBy struct {
 	program, file string
 }
 
-// servedSeries is every series the listener and the probe serve, by name: the family of each
-// # TYPE line of their lists, and for a histogram the _bucket, _sum and _count series its samples
-// carry.
+// servedSeries is every sample name the listener and the probe serve: counter and gauge names
+// from the # TYPE lines of their lists, and only _bucket, _sum and _count for each histogram.
 func servedSeries(t *testing.T) map[string]servedBy {
 	t.Helper()
 	series := make(map[string]servedBy)
@@ -112,7 +111,7 @@ func servedSeries(t *testing.T) map[string]servedBy {
 			}
 			names := []string{fields[2]}
 			if fields[3] == "histogram" {
-				names = append(names, fields[2]+"_bucket", fields[2]+"_sum", fields[2]+"_count")
+				names = []string{fields[2] + "_bucket", fields[2] + "_sum", fields[2] + "_count"}
 			}
 			for _, name := range names {
 				series[name] = list

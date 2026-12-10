@@ -32,17 +32,18 @@ const (
 
 // The outcomes envoy_session_delivery_outcomes_total counts, each written at 0 from the start.
 const (
-	// outcomeSent: a frame a session relay published, once for each copy; a task frame and a
-	// connection probe are no frame of a relay and count nothing.
+	// outcomeSent: a frame a session relay published, once for each copy; a connection probe is no
+	// frame of a relay and counts nothing.
 	outcomeSent = "sent"
-	// outcomeReceived: the relay's first receipt of a message, above its boundary H: the delivered
-	// count.
+	// outcomeReceived: the relay's first receipt of a message above its stream's boundary H:
+	// the delivered count.
 	outcomeReceived = "received"
 	// outcomeDone: the relay's first completion of a message by the session.
 	outcomeDone = "done"
 	// outcomeNak: a session's nak of a frame.
 	outcomeNak = "nak"
-	// outcomeRedelivered: a copy that is not the message's first send in the relay.
+	// outcomeRedelivered: a copy of an identity the relay sent before, with delivery count above 1,
+	// or at or below its stream's prior-delivered position; the copy after a session nak is excluded.
 	outcomeRedelivered = "redelivered"
 	// outcomeRefused: the relay's first refusal of a message, by its reason
 	// (envoy_session_delivery_refusals_total).
@@ -112,7 +113,7 @@ type deliveryOutcomes struct {
 func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 	o := &deliveryOutcomes{
 		outcomes: met.NewFixedCounter(deliveryOutcomesMetric,
-			"Outcomes of the deliveries the listener's session relays made, each counted once by the relay that owns the frame: sent (each copy of a frame), received (the relay's first receipt of a message above its boundary, the delivered count), done (its first completion), nak (a session's nak), redelivered (a copy that is not the message's first send in the relay), refused, expired, dead_letter, gap, other",
+			"Outcomes of the deliveries the listener's session relays made, each counted once by the relay that owns the frame: sent (each copy of a frame), received (the relay's first receipt of a message above its stream's boundary, the delivered count), done (its first completion), nak (a session's nak), redelivered (a repeated stored identity, a server delivery count above 1, or a sequence at or below the largest prior-delivered position read by the relay's starts on that stream; except the copy after a session nak), refused, expired, dead_letter, gap, other",
 			metrics.Label{Name: "outcome", Values: deliveryOutcomeValues}),
 		refusals: met.NewFixedCounter(deliveryRefusalsMetric,
 			"Messages a session relay refused, once each, by the reason of the first refusal: too_large, or the edge's verdict (not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, answer_unknown), other",
@@ -121,7 +122,7 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 			"Owed messages the delivery path dropped, by reason: kept_hour (a kept role copy past its keep window), stream_removed (a framed copy the stream removed before its completion), session_gone (the messages a deleted session consumer still owed), other",
 			metrics.Label{Name: "reason", Values: deliveryExpiryReasons}),
 		handovers: met.NewFixedCounter(handoverReceiptsMetric,
-			"First receipts of a session relay for a message at or below the relay's boundary, the stream's last sequence when the relay started or last recreated its consumer: messages an earlier relay may have framed and counted"),
+			"First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last recreated its consumer there: messages an earlier relay may have framed and counted"),
 		openTotals: met.NewFixedCounter(openReceiptsTotalMetric,
 			"Receipts a session relay took and saw no completion for, counted when the relay ends; a run that a new run of the same relay replaces adds nothing"),
 		moves: met.NewFixedCounter(relayMovesMetric,
@@ -157,8 +158,8 @@ func (o *deliveryOutcomes) count(outcome string) {
 	}
 }
 
-// sent counts one copy a relay published, and redelivered beside it when it is not the message's
-// first send in the relay.
+// sent counts one copy a relay published, and redelivered beside it when the relay classified it
+// as a repeat by stored identity, server delivery count or that stream's prior-delivered position.
 func (o *deliveryOutcomes) sent(redelivered bool) {
 	if o == nil {
 		return
@@ -170,7 +171,7 @@ func (o *deliveryOutcomes) sent(redelivered bool) {
 }
 
 // received counts a relay's first receipt of a message: as a receipt after a hand-over where its
-// sequence is at or below the relay's boundary, and as received otherwise.
+// sequence is at or below that stream's boundary, and as received otherwise.
 func (o *deliveryOutcomes) received(handover bool) {
 	if o == nil {
 		return

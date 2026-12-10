@@ -28,6 +28,14 @@ func TestMain(m *testing.M) {
 	os.Exit(cmdtest.Run(func() int { return testnats.Main(m) }))
 }
 
+// newProbeHTTPClient owns its connection pool, so another test's server close cannot reach it.
+func newProbeHTTPClient(t *testing.T) *http.Client {
+	t.Helper()
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: transport}
+}
+
 // observationTag is the build tag of the probe's observation build (clock_observation.go).
 const observationTag = "envoy_observation_test"
 
@@ -59,6 +67,7 @@ type stack struct {
 	natsURL  string
 	listener *listenertest.Listener
 	token    string
+	client   *http.Client
 }
 
 // startStack starts a hub of its own and a listener with machine id machine on it, and waits for
@@ -74,7 +83,7 @@ func startStack(t *testing.T, machine string) *stack {
 			t.Logf("the listener %s's log:\n%s", machine, listener.Output.String())
 		}
 	})
-	return &stack{server: server, natsURL: url, listener: listener, token: token}
+	return &stack{server: server, natsURL: url, listener: listener, token: token, client: newProbeHTTPClient(t)}
 }
 
 // tokenFile writes the stack's bearer to a file of the test's, for ENVOY_PROBE_TOKEN_FILE.
@@ -105,7 +114,7 @@ func (s *stack) call(t *testing.T, method, path string, body, answer any) int {
 	}
 	request.Header.Set("Authorization", "Bearer "+s.token)
 	request.Header.Set("Content-Type", "application/json")
-	response, err := http.DefaultClient.Do(request)
+	response, err := s.client.Do(request)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -155,6 +164,7 @@ type probeProcess struct {
 	// metrics and control are the base URLs of its servers, control empty for the normal build.
 	metrics string
 	control string
+	client  *http.Client
 }
 
 // probeEnvironment is the probe's whole environment for options: nothing of the test's own.
@@ -181,7 +191,7 @@ func startProbe(t *testing.T, options probeOptions) *probeProcess {
 	t.Helper()
 	cmd := exec.Command(options.binary)
 	cmd.Env = probeEnvironment(options)
-	p := &probeProcess{Process: cmdtest.Start(t, "the probe "+options.session, cmd), options: options}
+	p := &probeProcess{Process: cmdtest.Start(t, "the probe "+options.session, cmd), options: options, client: newProbeHTTPClient(t)}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the probe %s's output:\n%s", options.session, p.Output.String())
@@ -300,7 +310,7 @@ func (p *probeProcess) controlCall(t *testing.T, method, route string, body any)
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := p.client.Do(request)
 	if err != nil {
 		t.Fatalf("%s %s on the probe's control: %v", method, route, err)
 	}
@@ -349,7 +359,7 @@ func (p *probeProcess) scrape(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := p.client.Do(request)
 	if err != nil {
 		t.Fatalf("scrape the probe: %v", err)
 	}

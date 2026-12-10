@@ -66,8 +66,9 @@ type StandIn struct {
 	silent   atomic.Bool
 	closed   atomic.Bool
 
-	mu   sync.Mutex
-	sent map[string]int
+	mu        sync.Mutex
+	sent      map[string]int
+	probeDone int
 }
 
 // StartStandIn subscribes conn to sessionID's relay subject and answers each frame by rule (nil is
@@ -97,14 +98,14 @@ func (s *StandIn) take(msg *nats.Msg) {
 	if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
 		s.probes.Add(1)
 		if !s.silent.Load() {
-			s.send(msg.Reply, bus.RelayReplyDone)
+			s.send(msg.Reply, bus.RelayReplyDone, true)
 		}
 		return
 	}
 	frame := Frame{Msg: msg, Number: int(s.received.Add(1))}
 	if !s.silent.Load() {
 		for _, word := range s.rule(frame) {
-			s.send(msg.Reply, word)
+			s.send(msg.Reply, word, false)
 		}
 	}
 	select {
@@ -116,7 +117,7 @@ func (s *StandIn) take(msg *nats.Msg) {
 
 // send publishes word on reply and counts it once nats.go took it. A send the stand-in's close cut
 // short fails nothing; any other failure fails the test.
-func (s *StandIn) send(reply, word string) {
+func (s *StandIn) send(reply, word string, probe bool) {
 	if err := s.conn.Publish(reply, []byte(word)); err != nil {
 		if s.closed.Load() && errors.Is(err, nats.ErrConnectionClosed) {
 			return
@@ -126,12 +127,15 @@ func (s *StandIn) send(reply, word string) {
 	}
 	s.mu.Lock()
 	s.sent[word]++
+	if probe {
+		s.probeDone++
+	}
 	s.mu.Unlock()
 }
 
 // Reply sends word as the answer to frame, as a session that answers later does, and counts it.
 func (s *StandIn) Reply(frame Frame, word string) {
-	s.send(frame.Msg.Reply, word)
+	s.send(frame.Msg.Reply, word, false)
 }
 
 // Next is the next frame the stand-in received that no Next has returned, waited for through the
@@ -159,7 +163,7 @@ func (s *StandIn) Sent(word string) int {
 func (s *StandIn) Receipts() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.sent[bus.RelayReplyReceived] + s.sent[bus.RelayReplyDone] - int(s.probes.Load())
+	return s.sent[bus.RelayReplyReceived] + s.sent[bus.RelayReplyDone] - s.probeDone
 }
 
 // Silence stops the stand-in answering anything, frames and probes alike, while silent is true; a

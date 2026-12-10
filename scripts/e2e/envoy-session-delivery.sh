@@ -792,10 +792,10 @@ if [[ -z "$prebuilt_listener" || -z "$prebuilt_legion" ]]; then
     { [[ -n "$prebuilt_legion" ]] || (cd "$tree/packages/daemon" && go build -o "$legion_bin" ./cmd/legion); }) >"$work/logs/build-tree.log" 2>&1 ||
     fail "the listener or legion did not build from $tree; see $work/logs/build-tree.log"
 fi
-(cd "$tree" && bun install --frozen-lockfile) >"$work/logs/bun-install.log" 2>&1 ||
+(cd "$tree" && bun install --frozen-lockfile --ignore-scripts) >"$work/logs/bun-install.log" 2>&1 ||
   fail "bun install in $tree failed; see $work/logs/bun-install.log"
 if [[ "$plugins_tree" != "$tree" ]]; then
-  (cd "$plugins_tree" && bun install --frozen-lockfile) >"$work/logs/bun-install-plugins.log" 2>&1 ||
+  (cd "$plugins_tree" && bun install --frozen-lockfile --ignore-scripts) >"$work/logs/bun-install-plugins.log" 2>&1 ||
     fail "bun install in $plugins_tree failed; see $work/logs/bun-install-plugins.log"
 fi
 # pi-envoy packed as the release packs it (that tree's lib/pack-plugin.sh) and unpacked as the
@@ -853,7 +853,7 @@ if [[ -n "$resume_plugins_from" ]]; then
   mkdir -p "$before_tree"
   git -C "$repo_root" archive "$before_rev" | tar -x -C "$before_tree" ||
     fail "git archive $before_rev | tar -x failed"
-  (cd "$before_tree" && bun install --frozen-lockfile) >"$work/logs/bun-install-before.log" 2>&1 ||
+  (cd "$before_tree" && bun install --frozen-lockfile --ignore-scripts) >"$work/logs/bun-install-before.log" 2>&1 ||
     fail "bun install in $before_tree failed; see $work/logs/bun-install-before.log"
   before_tarball=$(bash "$before_tree/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack-before" 2>"$work/logs/pack-pi-envoy-before.log") ||
     fail "pi-envoy did not pack from $before_tree; see $work/logs/pack-pi-envoy-before.log"

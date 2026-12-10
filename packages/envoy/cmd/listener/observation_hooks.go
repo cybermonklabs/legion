@@ -35,7 +35,7 @@ func observationStopsWith(context.Context) {}
 func observeSessionConsumers(*bus.SessionConsumers) {}
 
 // observeRunStart records nothing.
-func observeRunStart(context.Context, string) {}
+func observeRunStart(context.Context, string, <-chan struct{}) {}
 
 // observeRunExit records nothing.
 func observeRunExit(context.Context, relayCancelReason) {}

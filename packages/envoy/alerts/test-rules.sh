@@ -46,6 +46,10 @@ if command -v promtool >/dev/null; then
   answered=$(promtool --version 2>/dev/null || true)
   if [[ $answered == "promtool, version $PROMTOOL_VERSION "* ]]; then
     promtool=$(command -v promtool)
+    case "$promtool" in
+      /*) ;;
+      *) promtool=$PWD/$promtool ;;
+    esac
     echo "test-rules.sh: running $promtool, which answers version $PROMTOOL_VERSION"
   fi
 fi
@@ -56,6 +60,10 @@ if [ -z "$promtool" ]; then
     command -v "$tool" >/dev/null || die "needs $tool on PATH to fetch promtool $PROMTOOL_VERSION, or that promtool on PATH"
   done
   work=$(mktemp -d "${TMPDIR:-/tmp}/test-rules.XXXXXX")
+  case "$work" in
+    /*) ;;
+    *) work=$PWD/$work ;;
+  esac
   trap 'rm -rf -- "$work"' EXIT
   url=https://github.com/prometheus/prometheus/releases/download/v$PROMTOOL_VERSION/prometheus-$PROMTOOL_VERSION.linux-amd64.tar.gz
   echo "test-rules.sh: fetching $url into $work"
