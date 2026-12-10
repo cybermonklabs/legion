@@ -22,7 +22,7 @@ func TestManifestSchemaAndOperations(t *testing.T) {
 			"reads": ["internal/**"], "writes": ["internal/dispatch/**", "docs/**"]}`,
 		manifest.FileSplit: `{"id": "20261201120001-split-guide", "kind": "file_split",
 			"sources": ["docs/guide.md"], "destinations": ["docs/guide"], "splitter": ["go", "run", "./split"],
-			"settle": ["removed", "reason", "appended"], "reads": ["docs/guide.md"], "writes": ["docs/**"]}`,
+			"joiner": ["go", "run", "./join"], "settle": ["removed", "reason", "appended"], "reads": ["docs/guide.md"], "writes": ["docs/**"]}`,
 		manifest.GoDeclExtract: `{"id": "20261201120002-anchors", "kind": "go_decl_extract",
 			"sources": ["internal/model"], "destinations": ["wire/anchors/anchors.go"],
 			"source_package": "example.com/m/internal/model", "dest_package": "example.com/m/wire/anchors",
@@ -50,8 +50,13 @@ func TestManifestSchemaAndOperations(t *testing.T) {
 		t.Fatalf("the go_decl_extract map's fields did not parse: %+v", extract)
 	}
 	split, _ := manifest.Parse([]byte(valid[manifest.FileSplit]))
-	if !slices.Equal(split.Splitter, []string{"go", "run", "./split"}) || !slices.Equal(split.Settle, []string{"removed", "reason", "appended"}) {
+	if !slices.Equal(split.Splitter, []string{"go", "run", "./split"}) || !slices.Equal(split.Joiner, []string{"go", "run", "./join"}) ||
+		!slices.Equal(split.Settle, []string{"removed", "reason", "appended"}) {
 		t.Fatalf("the file_split map's fields did not parse: %+v", split)
+	}
+	unjoined := strings.Replace(valid[manifest.FileSplit], `"joiner": ["go", "run", "./join"], `, "", 1)
+	if m, err := manifest.Parse([]byte(unjoined)); err != nil || m.Joiner != nil {
+		t.Fatalf("a file_split map that names no joiner parsed to %+v, %v; want no joiner", m, err)
 	}
 
 	base := `"sources": ["a"], "destinations": ["b"], "writes": ["a/**", "b/**"]`
