@@ -557,7 +557,6 @@ var issueMapWalkPinnedStatistics = []string{`
 	       'reltuples', 2::real, 'relallvisible', 0::integer)`,
 }
 
-// Under issueMapWalkPinnedStatistics the map walk reads each walked issue's children by its key.
 func TestIssueMapWalkKeepsTheParentIndexWithPinnedStats(t *testing.T) {
 	t.Parallel()
 	f := seedIssueMap(t)
@@ -579,7 +578,6 @@ func TestIssueMapWalkKeepsTheParentIndexWithPinnedStats(t *testing.T) {
 	}
 	explaintest.NewIndexKeys(f.database.Pool).RequireIndexKeyed(t, plan, "issues_parent_key",
 		"the map walk under pinned statistics", explaintest.CondOptional)
-	// The recursive term's lookup is keyed by the work-table row's key.
 	if !slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
 		return scan.Index == "issues_parent_key" && scan.Cond == "(parent_key = s.key)"
 	}) {

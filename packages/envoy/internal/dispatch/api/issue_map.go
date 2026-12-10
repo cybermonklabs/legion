@@ -28,12 +28,9 @@ import (
 // Each issue has one parent, so a path that cannot revisit the root or an earlier key visits
 // every descendant once. The outer limit therefore counts unique issues even in a parent cycle.
 //
-// The recursive term reads each walked issue's children in a lateral fenced by `offset 0`, as
-// issueChildrenStatement does. The fence keeps Postgres from flattening the lookup into a join
-// with the work table, so every lookup stays an issues_parent_key scan keyed by that row's key.
-// Flattened, the planner could read the whole index once, materialize it and filter it against
-// every work-table row; it chose that plan under the statistics of an issues table analyzed
-// while it held a few issues (TestIssueMapWalkKeepsTheParentIndexWithPinnedStats).
+// Keep the recursive lookup correlated: flattening it can share one unconditioned index scan
+// across every work-table row instead of using issues_parent_key to find each parent's children.
+// OFFSET 0 prevents that flattening; a small table may still use a per-parent sequential scan.
 var issueMapWalkStatement = `
 	with recursive map_subtree as (
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
