@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  Both session answers routes, `GET /api/v1/agents/{session_id}/answers` and `GET /api/v2/agents/{session_id}/answers`, send `targeted: true` on a message whose target is the session: a person's direct message, a message on an issue sent to the session, a reply that continues such a thread, and the session's broadcast copy, each delivered to the session by an attempt of its own.
-  The field is left out of every other item: a message that reached the session only through its issue's route or claim, a message with a role's or another session's target, and every answer, comment and decline.
+  Both session answers routes, `GET /api/v1/agents/{session_id}/answers` and `GET /api/v2/agents/{session_id}/answers`, send `targeted: true` on every message the session's own delivery reached, whatever its target names: a person's direct message, a message on an issue sent to the session, a message sent to a role the session holds (`role:<name>`), a reply that continues any of those threads, and the session's broadcast copy, each delivered to the session by an attempt of its own.
+  The field is left out of every other item: a message with no target, which reached the session only through its issue's route, its claim or its author route, and every answer, comment and decline.
   The read at a cut marks each item as the read of the present does.
   Which items are listed, their order, their words and their command outcomes are unchanged, and a reader that does not read the field reads each list as before.
 time: 2026-12-09T18:41:01Z

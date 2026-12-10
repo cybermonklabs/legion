@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  Both Dispatch OpenAPI documents declare optional boolean `SessionAnswer.targeted`, sent as `true` on a message whose target is the session (a direct message, a message on an issue sent to the session, a reply that continues such a thread, or a broadcast copy) and left out of every other item.
+  Both Dispatch OpenAPI documents declare optional boolean `SessionAnswer.targeted`, sent as `true` on every message the session's own delivery reached, whatever its target names (a direct message, a message on an issue sent to the session or to a role it holds, a reply that continues such a thread, or a broadcast copy) and left out of every other item.
   A reader written before the field reads each list as before.
 time: 2026-12-09T18:41:01Z
 custom:

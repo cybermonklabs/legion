@@ -64,20 +64,23 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 	}
 }
 
-// Targeted (model.SessionAnswer.Targeted) marks a message for the session its target names,
-// whatever delivered it: a person's direct message the listener sent, a message on an issue sent
-// to the session that the listener stored while the session did not run (queued), and the
-// session's broadcast copy, whose target is its recipient. A message on the issue routed to the
-// session that names no target, and a comment, reached it through the route alone and carry no
-// mark; nor does a message whose target is another session, which a delivery to this one lists
-// all the same. Each session's list marks its own: the other recipient's copy is marked in that
-// recipient's list and is in none of the reader's. The read at a cut marks each item as the read
-// of the present does.
-func TestTheListMarksAMessageTargetedForTheSessionItsTargetNames(t *testing.T) {
+// Targeted (model.SessionAnswer.Targeted) marks every message the session's own delivery reached,
+// whatever its target names: a person's direct message the listener sent, a message on an issue
+// sent to the session that the listener stored while the session did not run (queued), the
+// session's broadcast copy, whose target is its recipient, a message sent to a role the session
+// holds (role:<name>), on an issue and on none, with a person's reply in each of those threads,
+// which takes its root's target, and a message whose target is another session that a delivery
+// to this one lists all the same. No route stores a message on no issue for a role, but the list
+// reads a delivery whatever its message's target, so the rows stand for one. A message on the
+// issue routed to the session that names no target, and a comment, reached it through the route
+// alone and carry no mark. Each session's list marks its own: the other recipient's copy is marked
+// in that recipient's list and is in none of the reader's. The read at a cut marks each item as
+// the read of the present does.
+func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
 	at := f.now.Add(-time.Hour)
-	toReader, toAsker := "session:"+answersReader, "session:"+answersAsker
+	toReader, toAsker, toRole := "session:"+answersReader, "session:"+answersAsker, "role:reviewer"
 	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
 	f.issue("AN-1", 1, "Routed to the reader", &toReader, nil)
 	// deliver writes the listener's attempt of m to session in state, with the receipt that dates
@@ -112,11 +115,20 @@ func TestTheListMarksAMessageTargetedForTheSessionItsTargetNames(t *testing.T) {
 	f.commentCreated(comment, agentTopic(answersReader))
 	elsewhere := written(fixtureMessage{author: alice, body: "For the asker.", target: &toAsker, at: at.Add(5 * time.Second)})
 	deliver(elsewhere, answersReader, "sent")
+	roleOnIssue := written(fixtureMessage{issue: "AN-1", author: alice, body: "Review the pool change.", target: &toRole, at: at.Add(6 * time.Second)})
+	deliver(roleOnIssue, answersReader, "sent")
+	roleReplyOnIssue := written(fixtureMessage{issue: "AN-1", author: alice, body: "The diff is up.", target: &toRole, inReplyTo: roleOnIssue, at: at.Add(7 * time.Second)})
+	deliver(roleReplyOnIssue, answersReader, "sent")
+	roleDirect := written(fixtureMessage{author: alice, body: "Review the queue.", target: &toRole, at: at.Add(8 * time.Second)})
+	deliver(roleDirect, answersReader, "queued")
+	roleDirectReply := written(fixtureMessage{author: alice, body: "Any news on the queue?", target: &toRole, inReplyTo: roleDirect, at: at.Add(9 * time.Second)})
+	deliver(roleDirectReply, answersReader, "sent")
 	f.send()
 
 	readerMarks := map[string]bool{
-		direct.ID: true, onIssue.ID: true, readerCopy.ID: true,
-		routed.ID: false, comment.ID: false, elsewhere.ID: false,
+		direct.ID: true, onIssue.ID: true, readerCopy.ID: true, elsewhere.ID: true,
+		roleOnIssue.ID: true, roleReplyOnIssue.ID: true, roleDirect.ID: true, roleDirectReply.ID: true,
+		routed.ID: false, comment.ID: false,
 	}
 	cut := asof.CutAt(at.Add(10 * time.Second))
 	for _, read := range []struct {

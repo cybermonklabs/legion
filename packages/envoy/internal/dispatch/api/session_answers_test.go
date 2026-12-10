@@ -758,30 +758,44 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 	}
 }
 
-// The list marks a message targeted (model.SessionAnswer.Targeted) where its target is the
-// session, read as a host reads it, through both answers routes with command_outcomes=true, over
-// what the API and the real outbox recorded: a person's direct Send, a message on the issue routed
-// to the session that names the session as its target, the session's broadcast copy, a targeted
-// message both sources hold, and the session's commands. Each command keeps the outcome main
-// lists: the one the session posted where it posted a final one (ran and refused by a reply,
-// not_sent by a failed receipt alone), and not_known for one still running whose only reply is the
-// notice that it runs, one accepted with no reply, and one the listener only stored (queued) and
-// the session never accepted. A message on the routed issue that names no target, one on an issue
-// the session claims, a person's reply to a message the session wrote on an issue with neither, and
-// a person's reply on an ask the session follows each reach the session through that route alone,
-// and none is marked. A message has no follow route (the outbox's addFollowerRoutes reads ask and
-// comment events alone), so the follow is a comment's. Each list lists every item once. The cases
-// and each route's answer, whole, are kept as evidence (answersEvidence).
+// The list marks a message targeted (model.SessionAnswer.Targeted) where the session's own
+// delivery reached it, whatever its target names, read as a host reads it, through both answers
+// routes with command_outcomes=true, over what the API and the real outbox recorded: a person's
+// direct Send, a message on the issue routed to the session that names the session as its target,
+// the session's broadcast copy, a targeted message both sources hold, a Send to a role the session
+// holds on the issue and a person's reply in its thread, which takes its root's target, the same
+// two on no issue, and the session's commands. The stand-in listener's role lookup names the
+// session as the role's live holder, so each send to the role resolves to it. No route stores a
+// message on no issue for a role, and the event log takes no event of one, so those two messages
+// and their attempts are written in SQL. Each command keeps the outcome main lists: the one the
+// session posted where it posted a final one (ran and refused by a reply, not_sent by a failed
+// receipt alone), and not_known for one still running whose only reply is the notice that it runs,
+// one accepted with no reply, and one the listener only stored (queued) and the session never
+// accepted. A message on the routed issue that names no target, one on an issue the session
+// claims, a person's reply to a message the session wrote on an issue with neither, and a person's
+// reply on an ask the session follows each reach the session through that route alone, and none is
+// marked. A message has no follow route (the outbox's addFollowerRoutes reads ask and comment
+// events alone), so the follow is a comment's. Each list lists every item once. The cases and each
+// route's answer, whole, are kept as evidence (answersEvidence).
 func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	t.Parallel()
 	// storeOnly makes the stand-in listener answer a send as one it only stored for a session that
 	// is not running (envoy.SendStateStopped), which Dispatch records queued.
 	var storeOnly atomic.Bool
+	const role = "reviewer"
 	f := newAnswersFixtureOn(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
 		if !storeOnly.Load() || r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
 			return false
 		}
 		_, _ = w.Write([]byte(`{"event_id":"envelope-stored","recipient":"` + answersSession + `","state":"stopped","last_seen":1700000000000}`))
+		return true
+	}, func(w http.ResponseWriter, r *http.Request) bool {
+		// The listener's role lookup (GET /v1/roles/<role>, Client.Role) names the session as the
+		// role's live holder.
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/roles/"+role {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"role":"` + role + `","holder":"` + answersSession + `","title":"Answers","capabilities":["aside","btw","steer"]}`))
 		return true
 	})
 	f.route(t, "session:"+answersSession)
@@ -847,6 +861,54 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 		copies[recipient.SessionID] = recipient.Message.ID
 	}
 	cases["the session's broadcast copy"] = targetedCase{ID: copies[answersSession], Targeted: true}
+	// sentToSession fails unless the newest attempt of message id was sent to the session.
+	sentToSession := func(id string) {
+		t.Helper()
+		var session, state string
+		if err := f.database.Pool.QueryRow(context.Background(), `
+			select session_id, state from message_deliveries where message_id = $1 order by attempt desc limit 1
+		`, id).Scan(&session, &state); err != nil || session != answersSession || state != model.DeliveryStateSent {
+			t.Fatalf("message %s's newest attempt went to %q in state %q (%v), want sent to %s", id, session, state, err, answersSession)
+		}
+	}
+	toRole := "role:" + role
+	roleRoot := f.message(t, map[string]any{"body": "Review the pool change.", "target": toRole, "delivery": "btw"}, "alice")
+	sentToSession(roleRoot)
+	cases["a Send to the session's role on the issue"] = targetedCase{ID: roleRoot, Targeted: true}
+	// A person's reply that names no target takes its thread root's target and mode
+	// (createStoredMessage), so the role's holder is sent it too.
+	roleReply := f.message(t, map[string]any{"body": "The diff is up.", "in_reply_to": roleRoot}, "alice")
+	sentToSession(roleReply)
+	cases["a person's reply in the role's thread on the issue"] = targetedCase{ID: roleReply, Targeted: true}
+	// No route creates an issue-less role target, and events.agentEventSessionID cannot assign
+	// its events to an owner. Seed each message and its delivery directly to test classification
+	// of these rows without claiming an HTTP create or delivery path. The on-issue role cases
+	// above exercise role resolution and delivery through the real routes.
+	issueless := func(statement, from string) string {
+		t.Helper()
+		var id string
+		if err := f.database.Pool.QueryRow(context.Background(), statement, from).Scan(&id); err != nil {
+			t.Fatalf("write a message on no issue to %s: %v", toRole, err)
+		}
+		if _, err := f.database.Pool.Exec(context.Background(), `
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+			select id, 1, 'btw', $2, 'sent', author from messages where id = $1
+		`, id, answersSession); err != nil {
+			t.Fatalf("write message %s's attempt sent to %s: %v", id, answersSession, err)
+		}
+		return id
+	}
+	issuelessRoot := issueless(`
+		insert into messages (author, body, target)
+		select author, 'Review the queue.', target from messages where id = $1
+		returning id::text
+	`, roleRoot)
+	cases["an issue-less Send to the session's role"] = targetedCase{ID: issuelessRoot, Targeted: true}
+	cases["a person's reply in the issue-less role thread"] = targetedCase{ID: issueless(`
+		insert into messages (author, body, target, in_reply_to)
+		select author, 'Any news on the queue?', target, id from messages where id = $1
+		returning id::text
+	`, issuelessRoot), Targeted: true}
 	cases["a command that ran"] = targetedCase{ID: command("/effort high", map[string]any{
 		"body": "Thinking set to high.", "command_outcome": "ran",
 	}, http.StatusCreated), Targeted: true, Outcome: model.SessionAnswerCommandRan}
@@ -906,9 +968,15 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 			t.Fatalf("the %s of %s reached %v, want the session's own topic", reached.eventType, reached.id, topics)
 		}
 	}
-	// The outbox gives a message sent to a session no route copy, so the session's topic is put
-	// among the event's destinations here: the list then reads the message by its delivery and by
-	// its event alike, and lists it once.
+	// The outbox gives a message that has a target no route copy, so neither message to the role
+	// reached the session's topic, and the list reads each by its delivery alone. For the message
+	// sent to the session, the session's topic is put among the event's destinations here: the list
+	// then reads that message by its delivery and by its event alike, and lists it once.
+	for _, sent := range []struct{ eventType, id string }{{"message.created", roleRoot}, {"message.answered", roleReply}} {
+		if topics := f.destinations(t, sent.eventType, sent.id); slices.Contains(topics, topic) {
+			t.Fatalf("the %s of %s, sent to %s, reached %v, want no copy on the session's own topic", sent.eventType, sent.id, toRole, topics)
+		}
+	}
 	if topics := f.destinations(t, "message.created", bothSources); slices.Contains(topics, topic) {
 		t.Fatalf("the message sent to the session reached %v, want no copy on the session's own topic", topics)
 	}

@@ -38,6 +38,10 @@ const (
 	targetedBuildOther   = "session-other"
 )
 
+// targetedBuildRole is the role the listener's role lookup names targetedBuildSession the live
+// holder of.
+const targetedBuildRole = "reviewer"
+
 type targetedAnswersBuildCase struct {
 	ID             string `json:"id"`
 	Kind           string `json:"kind"`
@@ -46,12 +50,11 @@ type targetedAnswersBuildCase struct {
 	CommandOutcome string `json:"command_outcome,omitempty"`
 }
 
-// Both servers read the very same rows, written once through head's real HTTP routes. Only the
-// head runs an outbox, on a test NATS server, so its real publisher records the natural routes.
-// The synthetic two-source case is seeded only after that publisher has finished and the test
-// has proved that it gave the targeted message no session-topic copy. This is the same setup as
-// api's TestSessionAnswersMarksTheMessagesTargetedAtTheSession, with an ordinary comment and an
-// ask's answer added as preserved list data. No frozen SQL query stands in for main's HTTP read.
+// Both servers read the same rows. The head writes them through HTTP except for the SQL fixtures
+// described below. Only the head runs an outbox, on a test NATS server, so its publisher records
+// the natural routes before the synthetic two-source case adds a session-topic copy.
+// The setup matches api's TestSessionAnswersMarksTheMessagesTargetedAtTheSession, with a comment
+// and an ask's answer added as preserved list data. Neither build's HTTP read uses a frozen query.
 func TestSessionAnswersAddsOnlyTargetedAcrossNamedBuilds(t *testing.T) {
 	if strings.TrimSpace(os.Getenv(evidenceVariable)) == "" {
 		couldNotRun(t, "EVIDENCE_DIR is unset: name a directory outside the checkout for the raw responses and case map")
@@ -109,9 +112,10 @@ func TestSessionAnswersAddsOnlyTargetedAcrossNamedBuilds(t *testing.T) {
 	}
 }
 
-// The listener stands in only for Envoy's registry and send, as the API metadata fixture's
-// newBroadcastListener does. It never answers a Dispatch route. A stopped receipt means the
-// listener stored the command but the session never took it; Dispatch records that attempt queued.
+// The listener stands in only for Envoy's registry, its role lookup and its send, as the API
+// metadata fixture's newBroadcastListener does. It never answers a Dispatch route. A stopped
+// receipt means the listener stored the command but the session never took it; Dispatch records
+// that attempt queued.
 func targetedAnswersBuildListener(t *testing.T, storeOnly *atomic.Bool) *httptest.Server {
 	t.Helper()
 	sessions := map[string]string{
@@ -128,6 +132,9 @@ func targetedAnswersBuildListener(t *testing.T, storeOnly *atomic.Bool) *httptes
 			}
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = fmt.Fprintf(w, "[%s,%s]", sessions[targetedBuildSession], sessions[targetedBuildOther])
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/"+targetedBuildRole:
+			// The role lookup (Client.Role) names the session as the role's live holder.
+			_, _ = fmt.Fprintf(w, `{"role":%q,"holder":%q,"title":"Answers","capabilities":["aside","btw","steer"]}`, targetedBuildRole, targetedBuildSession)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var sent struct {
 				TargetSession string `json:"target_session"`
@@ -236,6 +243,54 @@ func seedTargetedAnswersBuildCases(t *testing.T, ctx context.Context, head *disp
 		return copies, len(read.Recipients) == 2 && copies[targetedBuildSession] != "" && copies[targetedBuildOther] != ""
 	})
 	add("the session's broadcast copy", copies[targetedBuildSession], "message", "Stand down and report status.", true, "")
+	// sentToSession fails unless the newest attempt of message id was sent to the session.
+	sentToSession := func(id string) {
+		t.Helper()
+		var session, state string
+		if err := conn.QueryRow(ctx, `
+			select session_id, state from message_deliveries where message_id = $1 order by attempt desc limit 1
+		`, id).Scan(&session, &state); err != nil || session != targetedBuildSession || state != "sent" {
+			t.Fatalf("seed: message %s's newest attempt went to %q in state %q (%v), want sent to %s", id, session, state, err, targetedBuildSession)
+		}
+	}
+	toRole := "role:" + targetedBuildRole
+	roleRoot := onIssue(map[string]any{"body": "Review the pool change.", "target": toRole, "delivery": "btw"})
+	sentToSession(roleRoot)
+	add("a Send to the session's role on the issue", roleRoot, "message", "Review the pool change.", true, "")
+	// A person's reply that names no target takes its thread root's target and mode, so the role's
+	// holder is sent it too.
+	roleReply := onIssue(map[string]any{"body": "The diff is up.", "in_reply_to": roleRoot})
+	sentToSession(roleReply)
+	add("a person's reply in the role's thread on the issue", roleReply, "message", "The diff is up.", true, "")
+	// No route creates an issue-less role target, and events.agentEventSessionID cannot assign
+	// its events to an owner. Seed each message and its delivery directly to test classification
+	// of these rows without claiming an HTTP create or delivery path. The on-issue role cases
+	// above exercise role resolution and delivery through the real routes.
+	issueless := func(statement, from, body string) string {
+		t.Helper()
+		var id string
+		if err := conn.QueryRow(ctx, statement, from, body).Scan(&id); err != nil {
+			t.Fatalf("seed: write %q on no issue to %s: %v", body, toRole, err)
+		}
+		if _, err := conn.Exec(ctx, `
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+			select id, 1, 'btw', $2, 'sent', author from messages where id = $1
+		`, id, targetedBuildSession); err != nil {
+			t.Fatalf("seed: write message %s's attempt sent to %s: %v", id, targetedBuildSession, err)
+		}
+		return id
+	}
+	issuelessRoot := issueless(`
+		insert into messages (author, body, target)
+		select author, $2::text, target from messages where id = $1
+		returning id::text
+	`, roleRoot, "Review the queue.")
+	add("an issue-less Send to the session's role", issuelessRoot, "message", "Review the queue.", true, "")
+	add("a person's reply in the issue-less role thread", issueless(`
+		insert into messages (author, body, target, in_reply_to)
+		select author, $2::text, target, id from messages where id = $1
+		returning id::text
+	`, issuelessRoot, "Any news on the queue?"), "message", "Any news on the queue?", true, "")
 	command := func(name, line, outcome string, reply map[string]any, status int) {
 		t.Helper()
 		id := direct(line)
@@ -335,8 +390,12 @@ func seedTargetedAnswersBuildCases(t *testing.T, ctx context.Context, head *disp
 			t.Fatalf("seed: %s of %s reached %v, want %s", reached.eventType, reached.id, topics, topic)
 		}
 	}
-	if topics := destinations("message.created", bothSources); slices.Contains(topics, topic) {
-		t.Fatalf("seed: targeted message naturally reached %v, want no session-topic copy before the explicit two-source seed", topics)
+	for _, sent := range []struct{ eventType, id string }{
+		{"message.created", roleRoot}, {"message.answered", roleReply}, {"message.created", bothSources},
+	} {
+		if topics := destinations(sent.eventType, sent.id); slices.Contains(topics, topic) {
+			t.Fatalf("seed: targeted %s of %s naturally reached %v, want no session-topic copy before the explicit two-source seed", sent.eventType, sent.id, topics)
+		}
 	}
 	var delivered bool
 	if err := conn.QueryRow(ctx, `
