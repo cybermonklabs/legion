@@ -719,11 +719,34 @@ func (r *renewalRig) useAutoSecret(ttl string) time.Time {
 	return done
 }
 
-// requireRenewalEnds waits for the renewer to stop and the lease to lapse, and checks that the
-// renewer's log gives the reason in want.
+// holdLeasesLive writes one broker_serving row with one beat of the broker's own serving clock
+// (enroll.ServingClock.Beat) on the rig's database, with NotServingAfter left at zero, so that
+// from just after the beat the store's outage rule (broker_outage_since, migration 0024) reads no
+// broker serving. enrollment_lease_live then holds live every lease that runs past the beat, each
+// later renewal's included, whatever the wall clock. Where the last renewal's lease lapsed before
+// the renewer's stop decision reads the broker, that read answers not live, and the renewer renews
+// and is refused for good rather than stopping as unused; under the row it reads the enrollment
+// live however late the decision comes. A second beat would find the outage and give its gap back
+// to every unended lease, so a test beats once. requireRenewalEnds deletes the row.
+func (r *renewalRig) holdLeasesLive() {
+	r.t.Helper()
+	clock := &enroll.ServingClock{Enrollments: &enroll.Service{Store: r.broker.Store, Lease: r.lease}, Interval: r.lease}
+	if err := clock.Beat(r.ctx); err != nil {
+		r.t.Fatalf("write the broker_serving row: %v", err)
+	}
+}
+
+// requireRenewalEnds waits for the renewer to stop, deletes any broker_serving row
+// (holdLeasesLive) before it waits for the lease to lapse, and checks that the renewer's log gives
+// the reason in want.
 func (r *renewalRig) requireRenewalEnds(want string) {
 	r.t.Helper()
 	r.waitFor("the sign-in's renewer to stop", func() bool { return len(r.renewerPIDs()) == 0 })
+	// A row left in place holds every lease that runs past its beat live, so the lease would never
+	// read lapsed. In a rig that wrote none, this deletes nothing.
+	if _, err := r.broker.Store.Pool.Exec(r.ctx, `delete from broker_serving`); err != nil {
+		r.t.Fatalf("delete the broker_serving row: %v", err)
+	}
 	// enrollmentLive reads `revoked_at is null and enrollment_lease_live(lease_expires_at)`, the
 	// rule the broker's sweep (EndLapsed) applies, so a sweep at each read would make the lease
 	// read lapsed no sooner.
@@ -747,6 +770,9 @@ func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 		if !rig.enrollmentLive() {
 			t.Fatalf("one lease after the command, the enrollment ended; want it renewed while the command's use is recent (renewer log %q)", rig.renewerLog())
 		}
+		// Only after the check above: written before it, the row would hold the lease live, and the
+		// check would prove nothing.
+		rig.holdLeasesLive()
 		rig.requireRenewalEnds("stopped: nothing has used it")
 		// The renewer renews only while the command's use is less than a lease old, so the lease
 		// its last renewal got lapses less than two leases after the command. The slack is a third
@@ -779,6 +805,9 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 		if len(rig.renewerPIDs()) != 1 || !rig.enrollmentLive() {
 			t.Fatalf("three renewals after the request without recent use: renewers %v, enrollment live %v; want the pending request to keep it (renewer log %q)", rig.renewerPIDs(), rig.enrollmentLive(), rig.renewerLog())
 		}
+		// Once the cancel ends the pending request, nothing needs the enrollment: the row holds it
+		// live through the renewer's stop decision.
+		rig.holdLeasesLive()
 		if code, stdout, stderr := rig.machine.run("cancel", asked.RequestID); code != 0 {
 			t.Fatalf("cancel: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 		}
