@@ -128,6 +128,7 @@ type loadWorkload struct {
 	drives         map[string][]EventRecord
 	children       map[string]*ProcessSpool
 	resources      map[string]*R3Process
+	serverSamples  map[string]*serverProcessSample
 	consumerReads  R3ConsumerReads
 	answers        []workloadAnswer
 	publishAcks    []time.Duration
@@ -786,76 +787,11 @@ func (w *loadWorkload) waitProgram(ctx context.Context, replica ReplicaProcess, 
 }
 
 func (w *loadWorkload) startPostgres(ctx context.Context) error {
-	bin, err := exec.LookPath("pg_ctl")
-	if err != nil {
-		matches, globErr := filepath.Glob("/usr/lib/postgresql/*/bin/pg_ctl")
-		if globErr != nil || len(matches) == 0 {
-			return errors.New("load workload: pg_ctl is not installed")
-		}
-		slices.Sort(matches)
-		bin = matches[len(matches)-1]
+	dsn, err := startRecordedPostgres(ctx, w.oc.Recorder, w.oc.WorkDir, w.opts.Command, w.opts.ReadyTimeout)
+	if err == nil {
+		w.dsn = dsn
 	}
-	dir := filepath.Join(w.oc.WorkDir, "postgres")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	init := w.opts.Command(ctx, filepath.Join(filepath.Dir(bin), "initdb"), "-D", filepath.Join(dir, "data"), "-U", "postgres", "--auth=trust", "--encoding=UTF8", "--locale=C.UTF-8", "--no-sync")
-	child, err := w.oc.Recorder.StartChild(context.WithoutCancel(ctx), "initdb", "postgres-init", init)
-	if err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-child.Done():
-	}
-	if !child.Output().WaitResult.Succeeded() {
-		return errors.New("load workload: initdb failed; see postgres-init output")
-	}
-	// The supervisor is a recorded child. Its TERM trap stops the database, so
-	// the recorder owns Postgres's lifetime on every finalization path.
-	script := `"$1" -D "$2/data" -l "$2/server.log" -o "-k $2 -c listen_addresses= -p 55433" -w start || exit
-trap '"$1" -D "$2/data" -m fast -w stop; exit' TERM INT
-: > "$2/ready"
-while :; do sleep 1 & wait $!; done`
-	cmd := w.opts.Command(ctx, "/bin/sh", "-c", script, "postgres-supervisor", bin, dir)
-	supervisor, err := w.oc.Recorder.StartChild(context.WithoutCancel(ctx), "postgres", "postgres", cmd)
-	if err != nil {
-		return err
-	}
-	w.dsn = (&url.URL{Scheme: "postgres", User: url.User("postgres"), Host: "localhost:55433", Path: "/postgres", RawQuery: url.Values{"host": {dir}, "sslmode": {"disable"}}.Encode()}).String()
-	psql := filepath.Join(filepath.Dir(bin), "psql")
-	readyCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
-	defer cancel()
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
-			break
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		select {
-		case <-supervisor.Done():
-			return errors.New("load workload: Postgres ended before readiness")
-		default:
-		}
-		if err := workloadSleep(readyCtx, 100*time.Millisecond); err != nil {
-			return err
-		}
-	}
-	check := w.opts.Command(readyCtx, psql, "-h", dir, "-p", "55433", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", "CREATE EXTENSION IF NOT EXISTS vector")
-	extension, err := w.oc.Recorder.StartChild(context.WithoutCancel(ctx), "psql", "postgres-vector", check)
-	if err != nil {
-		return err
-	}
-	select {
-	case <-readyCtx.Done():
-		return readyCtx.Err()
-	case <-extension.Done():
-	}
-	if !extension.Output().WaitResult.Succeeded() {
-		return errors.New("load workload: vector extension failed; see postgres-vector output")
-	}
-	return nil
+	return err
 }
 
 func (w *loadWorkload) node(ctx context.Context, name, command string) (nodeAnswer, error) {
@@ -901,12 +837,24 @@ func (w *loadWorkload) node(ctx context.Context, name, command string) (nodeAnsw
 type workloadNodes struct{ work *loadWorkload }
 
 func (n workloadNodes) KillServer(ctx context.Context, name string) error {
-	_, err := n.work.node(ctx, name, "kill")
-	return err
+	w := n.work
+	w.sampleMu.Lock()
+	defer w.sampleMu.Unlock()
+	if _, err := w.node(ctx, name, "kill"); err != nil {
+		return err
+	}
+	w.serverSample(name).restartExpected = true
+	return nil
 }
 
 func (n workloadNodes) RestartServer(ctx context.Context, name string) error {
-	_, err := n.work.node(ctx, name, "restart")
+	w := n.work
+	w.sampleMu.Lock()
+	defer w.sampleMu.Unlock()
+	if !w.serverSample(name).restartExpected {
+		return fmt.Errorf("load cluster: %s has no planned kill to restart", name)
+	}
+	_, err := w.node(ctx, name, "restart")
 	return err
 }
 
@@ -1093,15 +1041,84 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 			}
 			resource.EndMemoryBytes, resource.EndCPUCores = &memory, &cpu
 		} else {
-			if read.answer.Cgroup == nil || read.answer.Proc == nil {
-				return errors.New("load cluster: node returned incomplete resource reads")
-			}
-			if err := w.resources[server.Name].Observe(read.answer.At, read.answer.Cgroup.MemoryCurrent, w.cpuTime(read.answer.Proc.Stat)); err != nil {
+			if err := w.observeServerSample(server.Name, read.answer); err != nil {
 				return err
 			}
 		}
 	}
 	return w.emit(ctx, "process_sample", w.processSnapshot())
+}
+
+// serverProcessSample stitches sampled CPU across a harness-planted restart. The resource's
+// last real CPU sample stays unchanged while only the container's memory is readable.
+type serverProcessSample struct {
+	pid             int
+	start           uint64
+	ticks           uint64
+	retired         uint64
+	lastAt          time.Time
+	restartExpected bool
+}
+
+// serverSample is called with sampleMu held.
+func (w *loadWorkload) serverSample(name string) *serverProcessSample {
+	if w.serverSamples == nil {
+		w.serverSamples = make(map[string]*serverProcessSample)
+	}
+	if w.serverSamples[name] == nil {
+		w.serverSamples[name] = &serverProcessSample{}
+	}
+	return w.serverSamples[name]
+}
+
+func (w *loadWorkload) observeServerSample(name string, answer nodeAnswer) error {
+	sample := w.serverSample(name)
+	if answer.Error != "" {
+		return errors.New(answer.Error)
+	}
+	if answer.Cgroup == nil || answer.At.IsZero() || (!sample.lastAt.IsZero() && !answer.At.After(sample.lastAt)) {
+		return fmt.Errorf("load cluster: %s needs a cgroup read with increasing sample time", name)
+	}
+	resource := w.resources[name]
+	if answer.PlannedDown {
+		if !sample.restartExpected || answer.Running || answer.PID != 0 || answer.Proc != nil {
+			return fmt.Errorf("load cluster: %s returned an unplanned or inconsistent outage", name)
+		}
+		memory := answer.Cgroup.MemoryCurrent
+		if resource.PeakMemoryBytes == nil || memory > *resource.PeakMemoryBytes {
+			resource.PeakMemoryBytes = new(memory)
+		}
+		resource.EndMemoryBytes = new(memory)
+		sample.lastAt = answer.At
+		return nil
+	}
+	if !answer.Running || answer.PID <= 0 || answer.Proc == nil {
+		return fmt.Errorf("load cluster: %s unexpectedly has no running process sample", name)
+	}
+	stat := answer.Proc.Stat
+	if stat.Pid != answer.PID || answer.Proc.Status.Pid != answer.PID {
+		return fmt.Errorf("load cluster: %s proc identities do not name PID %d", name, answer.PID)
+	}
+	ticks, retired := stat.UTime+stat.STime, sample.retired
+	same := sample.pid == answer.PID && sample.start == stat.StartTime
+	if sample.pid != 0 {
+		switch {
+		case same && sample.restartExpected:
+			return fmt.Errorf("load cluster: %s returned the retired process generation", name)
+		case same && ticks < sample.ticks:
+			return fmt.Errorf("load cluster: %s live generation CPU ticks decreased", name)
+		case !same && !sample.restartExpected:
+			return fmt.Errorf("load cluster: %s changed process generation without a planned restart", name)
+		case !same:
+			retired += sample.ticks
+		}
+	}
+	if err := resource.Observe(answer.At, answer.Cgroup.MemoryCurrent, w.cpuTime(ProcStat{UTime: retired + ticks})); err != nil {
+		return err
+	}
+	sample.pid, sample.start, sample.ticks, sample.retired = answer.PID, stat.StartTime, ticks, retired
+	sample.lastAt, sample.restartExpected = answer.At, false
+	return nil
 }
 
 // sampleChildProcess keeps the last real sample when the child ends during its /proc reads.

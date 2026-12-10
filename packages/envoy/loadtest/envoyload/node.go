@@ -42,16 +42,16 @@ type NodeSupervisor struct {
 	CgroupDir string
 	ProcRoot  string
 
-	mu   sync.Mutex
-	proc *nodeProcess
+	mu          sync.Mutex
+	proc        *nodeProcess
+	plannedDown bool
 }
 
-// nodeProcess is one start of the server. err and state are set before done closes.
+// nodeProcess is one start of the server. state is set before done closes.
 type nodeProcess struct {
 	cmd   *exec.Cmd
 	done  chan struct{}
 	state *os.ProcessState
-	err   error
 }
 
 // Start starts the server; it refuses while one runs.
@@ -71,11 +71,11 @@ func (s *NodeSupervisor) Start() error {
 	}
 	p := &nodeProcess{cmd: cmd, done: make(chan struct{})}
 	go func() {
-		p.err = cmd.Wait()
+		_ = cmd.Wait()
 		p.state = cmd.ProcessState
 		close(p.done)
 	}()
-	s.proc = p
+	s.proc, s.plannedDown = p, false
 	return nil
 }
 
@@ -101,10 +101,24 @@ func (s *NodeSupervisor) Reload() error { return s.signal(syscall.SIGHUP) }
 
 // Kill ends the server with SIGKILL and returns how it ended.
 func (s *NodeSupervisor) Kill(ctx context.Context) (*os.ProcessState, error) {
-	if err := s.signal(syscall.SIGKILL); err != nil {
-		return nil, err
+	p := s.current()
+	if p == nil || p.exited() {
+		return nil, errNodeNotRunning
 	}
-	return s.Wait(ctx)
+	if err := p.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		return nil, fmt.Errorf("node: kill: %w", err)
+	}
+	select {
+	case <-p.done:
+		s.mu.Lock()
+		if s.proc == p {
+			s.plannedDown = true
+		}
+		s.mu.Unlock()
+		return p.state, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // Shutdown ends the server with SIGTERM (and SIGCONT, so a stopped server can act on it), then
@@ -165,11 +179,17 @@ func (s *NodeSupervisor) ReadCgroup() (CgroupSnapshot, error) {
 
 // ReadProc reads the running server's /proc files.
 func (s *NodeSupervisor) ReadProc() (ProcSnapshot, error) {
-	pid := s.PID()
-	if pid == 0 {
+	p := s.current()
+	if p == nil || p.exited() {
 		return ProcSnapshot{}, errNodeNotRunning
 	}
-	return ReadProcPID(cmp.Or(s.ProcRoot, defaultProcRoot), pid)
+	snapshot, err := ReadProcPID(cmp.Or(s.ProcRoot, defaultProcRoot), p.cmd.Process.Pid)
+	// Wait may have reaped this generation during the reads. Never use a replacement PID's
+	// files, even if the kernel reused it before ReadProcPID finished.
+	if p.exited() {
+		return ProcSnapshot{}, errNodeNotRunning
+	}
+	return snapshot, err
 }
 
 func (s *NodeSupervisor) current() *nodeProcess {
@@ -207,14 +227,15 @@ func (p *nodeProcess) endState() *os.ProcessState {
 
 // nodeAnswer is the <tag>.done file of one control request.
 type nodeAnswer struct {
-	Command string          `json:"command"`
-	At      time.Time       `json:"at"`
-	PID     int             `json:"pid"`
-	Running bool            `json:"running"`
-	Ended   string          `json:"ended,omitempty"`
-	Error   string          `json:"error,omitempty"`
-	Cgroup  *CgroupSnapshot `json:"cgroup,omitempty"`
-	Proc    *ProcSnapshot   `json:"proc,omitempty"`
+	Command     string          `json:"command"`
+	At          time.Time       `json:"at"`
+	PID         int             `json:"pid"`
+	Running     bool            `json:"running"`
+	PlannedDown bool            `json:"planned_down,omitempty"`
+	Ended       string          `json:"ended,omitempty"`
+	Error       string          `json:"error,omitempty"`
+	Cgroup      *CgroupSnapshot `json:"cgroup,omitempty"`
+	Proc        *ProcSnapshot   `json:"proc,omitempty"`
 }
 
 // RunNodeCommand is `loadgen envoy-node`: it starts one server of the cluster and serves the
@@ -314,10 +335,17 @@ func (s *NodeSupervisor) answer(ctx context.Context, base string) (end bool, err
 	case "read-cgroup":
 		cgroup, cgroupErr := s.ReadCgroup()
 		proc, procErr := s.ReadProc()
+		s.mu.Lock()
+		planned := s.plannedDown
+		s.mu.Unlock()
+		if planned && errors.Is(procErr, errNodeNotRunning) {
+			a.PlannedDown = true
+			procErr = nil
+		}
 		if cgroupErr == nil {
 			a.Cgroup = &cgroup
 		}
-		if procErr == nil {
+		if procErr == nil && !a.PlannedDown {
 			a.Proc = &proc
 		}
 		cmdErr = errors.Join(cgroupErr, procErr)
@@ -326,7 +354,8 @@ func (s *NodeSupervisor) answer(ctx context.Context, base string) (end bool, err
 	default:
 		cmdErr = fmt.Errorf("unknown command %q", a.Command)
 	}
-	a.At, a.PID, a.Running = time.Now().UTC(), s.PID(), s.Running()
+	a.At, a.PID = time.Now().UTC(), s.PID()
+	a.Running = a.PID != 0
 	if state != nil {
 		a.Ended = state.String()
 	}

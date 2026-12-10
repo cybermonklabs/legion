@@ -1362,6 +1362,10 @@ type runAttempt struct {
 // its error, and a step that fails before the executor writes its end writes failed.json with
 // that step's failure.
 func (a *runAttempt) run(ctx context.Context) (EndRecord, error) {
+	a.rec.Execution = ExecutionRecord{Executor: a.eff.Executor}
+	if a.eff.ExternalTest != nil {
+		a.rec.Execution.ExternalTest = new(a.eff.ExternalTest.clone())
+	}
 	if _, err := a.rec.WriteStarted(ctx); err != nil {
 		return EndRecord{}, err
 	}
@@ -1609,7 +1613,6 @@ func newDriverAttempt(ctx context.Context, o runOptions, eff *EffectiveRun, meta
 		Job:        JobRecord{Namespace: "builds", Name: o.JobName, UID: o.JobUID, PodName: o.PodName},
 		Run:        meta,
 		Harness:    harness,
-		Execution:  ExecutionRecord{Executor: eff.Executor},
 	}
 	a := &runAttempt{
 		eff:         eff,
@@ -1630,11 +1633,15 @@ func newDriverAttempt(ctx context.Context, o runOptions, eff *EffectiveRun, meta
 		if err := os.MkdirAll(runDir, 0o755); err != nil {
 			return ExternalTestConfig{}, err
 		}
+		dsn, err := startRecordedPostgres(ctx, rec, o.WorkDir, nil, 90*time.Second)
+		if err != nil {
+			return ExternalTestConfig{}, err
+		}
 		binaries := make([]string, 0, len(builds))
 		for _, b := range builds {
 			binaries = append(binaries, filepath.Join(o.WorkDir, "builds", b.Program))
 		}
-		return ExternalTestConfig{Spec: *eff.ExternalTest, Dir: dir, RunDir: runDir, PostgresDSN: os.Getenv("LEGION_TEST_PG_DSN"), Binaries: binaries, Bound: bound}, nil
+		return ExternalTestConfig{Spec: *eff.ExternalTest, Dir: dir, RunDir: runDir, PostgresDSN: dsn, Binaries: binaries, Bound: bound}, nil
 	}
 	return a, nil
 }

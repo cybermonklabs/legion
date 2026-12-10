@@ -1034,3 +1034,57 @@ func gitFixtureEnv() []string {
 		return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}, key)
 	})
 }
+
+func TestEarlyExternalFailuresKeepTheDescriptorAndStopOwnedChildren(t *testing.T) {
+	t.Parallel()
+	for _, phase := range []string{"observer", "build", "setup"} {
+		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			spec := ExternalTestSpec{
+				SourceCommit: testHarnessCommit, Argv: []string{"/bin/sh", "-c", "exit 99"},
+				Env: map[string]string{"OUT": "$RUN/proof.txt"}, MaxDurationS: 60,
+				ExpectedArtifacts: []string{"proof.txt"}, Mode: "capture",
+			}
+			eff := &EffectiveRun{Executor: ExecutorExternalTest, ExternalTest: &spec, Observers: []string{ObserverCore}}
+			if phase == "observer" {
+				eff.Observers = []string{"missing-observer"}
+			}
+			if phase == "build" {
+				eff.Builds = []BuildSpec{{Program: "listener", Digest: runTestDigest}}
+			}
+			store := newMemoryStore()
+			rec := testRecorder(store, "external-"+phase, "pod-1", time.Now().UTC(), ExecutorExternalTest)
+			var child *ProcessSpool
+			attempt := &runAttempt{eff: eff, rec: rec, workDir: t.TempDir(),
+				fetch: func(context.Context, string, string, string) error {
+					return errors.New("build failed before execution")
+				},
+				external: func(context.Context, []BuildResult) (ExternalTestConfig, error) {
+					child = startHelperChild(t, rec, "setup-owned", "exec sleep 60")
+					return ExternalTestConfig{}, errors.New("setup failed after starting an owned child")
+				},
+			}
+			end, err := attempt.run(ctx)
+			if err != nil || end.Status != StatusFailed {
+				t.Fatalf("early %s failure: status=%s error=%v", phase, end.Status, err)
+			}
+			requireStoredRecordSchema(t, store, startedObject)
+			requireStoredRecordSchema(t, store, failedObject)
+			if end.Execution.ExternalTest == nil || !reflect.DeepEqual(*end.Execution.ExternalTest, spec) ||
+				end.Execution.InstanceID != nil || end.Execution.Exit != nil {
+				t.Fatalf("early failure lost the original descriptor or invented execution: %+v", end.Execution)
+			}
+			if child != nil {
+				select {
+				case <-child.Done():
+				default:
+					t.Fatal("failed setup did not finalize its owned child")
+				}
+				if p := child.Output().Problems(); len(p) != 0 {
+					t.Errorf("failed setup left incomplete output: %v", p)
+				}
+			}
+		})
+	}
+}

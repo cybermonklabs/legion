@@ -161,3 +161,84 @@ func TestTheNodeSupervisorKillsStopsAndRestartsItsServer(t *testing.T) {
 		t.Error("the server runs after Shutdown")
 	}
 }
+
+func TestNodeResourceAnswersDistinguishPlannedOutageFromDeath(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	cgroup := t.TempDir()
+	writeTestFiles(t, cgroup, map[string][]byte{
+		"memory.current": capturedBytes(t, "node/memory.current"),
+		"memory.stat":    capturedBytes(t, "node/memory.stat"),
+	})
+	s := &NodeSupervisor{Args: []string{"/bin/sh", "-c", "exec sleep 60"}, CgroupDir: cgroup}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), DefaultNodeGrace+killGrace)
+		defer cancel()
+		_, _ = s.Shutdown(cleanup)
+	})
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	index := 0
+	request := func(command string) nodeAnswer {
+		t.Helper()
+		index++
+		base := filepath.Join(dir, strconv.Itoa(index))
+		if err := os.WriteFile(base+".req", []byte(command), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.answer(ctx, base); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(base + ".done")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var answer nodeAnswer
+		if err := json.Unmarshal(raw, &answer); err != nil {
+			t.Fatal(err)
+		}
+		if answer.Running != (answer.PID != 0) {
+			t.Errorf("one node answer contradicts its PID snapshot: %+v", answer)
+		}
+		return answer
+	}
+	if live := request("read-cgroup"); live.Error != "" || live.Proc == nil || live.PlannedDown {
+		t.Fatalf("live resource read: %+v", live)
+	}
+	if killed := request("kill"); killed.Error != "" || killed.Running {
+		t.Fatalf("planned kill: %+v", killed)
+	}
+	if down := request("read-cgroup"); down.Error != "" || !down.PlannedDown || down.Proc != nil ||
+		down.Cgroup == nil || down.Cgroup.MemoryCurrent != 22736896 {
+		t.Fatalf("planned outage lost container memory or invented a live process: %+v", down)
+	}
+	if err := os.Remove(filepath.Join(cgroup, "memory.current")); err != nil {
+		t.Fatal(err)
+	}
+	if broken := request("read-cgroup"); broken.Error == "" {
+		t.Fatal("the planned outage hid a cgroup read failure")
+	}
+	writeTestFiles(t, cgroup, map[string][]byte{"memory.current": capturedBytes(t, "node/memory.current")})
+	if restarted := request("restart"); restarted.Error != "" || !restarted.Running {
+		t.Fatalf("restart: %+v", restarted)
+	}
+	if live := request("read-cgroup"); live.Error != "" || live.Proc == nil || live.PlannedDown {
+		t.Fatalf("restarted resource read: %+v", live)
+	}
+	s.ProcRoot = t.TempDir()
+	if broken := request("read-cgroup"); broken.Error == "" || broken.PlannedDown {
+		t.Fatal("a live proc read failure was mistaken for a planned outage")
+	}
+	s.ProcRoot = ""
+	if err := s.signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if dead := request("read-cgroup"); dead.Error == "" || dead.PlannedDown || dead.Proc != nil {
+		t.Fatalf("an unexpected death was hidden: %+v", dead)
+	}
+}

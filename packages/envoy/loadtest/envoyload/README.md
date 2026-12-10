@@ -70,7 +70,8 @@ The build farm's heavy-work procedure, which the deployment repository documents
 
 - **Native proofs and captures are Jobs too.**
   A capture of a real program's output and every native Go proof run as a Job with `executor: external_test` ("External tests").
-  Such a Job starts its own PostgreSQL in the pod and gives it to the test; a native test that starts its own NATS server runs it inside the Job, never against the profile cluster.
+  Such a Job initializes its own Unix-socket-only PostgreSQL under its work directory, installs pgvector, and gives that DSN to the test instead of any inherited `LEGION_TEST_PG_DSN`.
+  The recorded Postgres supervisor stops its server on finalization, including when setup fails; a native test that starts its own NATS server runs it inside the Job, never against the profile cluster.
   Neither ever reads the issue pod's sessions database or any shared database, and neither runs in the issue pod.
 
 - **The machine type.**
@@ -381,7 +382,8 @@ The record keeps the child's actual exit code or signal and every artifact.
 A missing artifact, a failing child or a failed finalizer never reads as a success, and a successful exit with no artifact is not one.
 The attempt's `status` says whether the attempt finished and stored its evidence; it is not the test's verdict.
 `execution` in the record holds the executor; for an external test also the `external_test` descriptor (with `max_duration_s`), the child's `instance_id`, whose output is in `process_output`, its `exit` (code, signal, `timed_out` and times), each stored artifact, each path in `missing_artifacts`, each binary's SHA-256 under `binaries`, and `extension`, an object of the side that registered the executor.
-If setup or the build fails before the child starts, `instance_id` and `exit` are `null`; the record never invents a child start or exit.
+The descriptor is recorded before observer preparation, builds and setup, so an early failure retains the command and environment as written.
+If setup or the build fails before the external command starts, `instance_id` and `exit` are `null`; the record never invents a command start or exit.
 Another side may register an executor that calls the same primitive: side B registers `api_accounting` for its API proof, documented in `COUNTERS.md`.
 
 ## Programs and their identities
@@ -773,6 +775,7 @@ Every status but `complete` lists its reasons in `failures`, each with a `kind` 
 ### Finalization
 
 Every run ends the same way, inside one 120-second bound that lies within the 300-second deadline reserve; `finalization` in the record gives each step's time.
+Shutdown-evidence collection, artifact uploads, finalizers and successful end publication share that deadline.
 
 1. Keep the settled workload cut: the metrics, taps and transcripts as the phase's fence left them.
 2. Stop the measured programs and the workload's producers, every remaining listener among them (`run_end_stop`), while any start hold of a control still denies.
@@ -784,8 +787,10 @@ Every run ends the same way, inside one 120-second bound that lies within the 30
 7. Run each finalizer that an observer registered, in order, on the completed evidence; each returns its verdict record for `finalizers`.
 8. Write the one `results.json`.
 
-A timeout, a missing Wait result, EOF or flush, or a capture error writes `status: incomplete` or `failed`, and no finalizer's admission runs on incomplete evidence.
+A timeout, a missing Wait result, EOF or flush, or a capture error makes the record `incomplete` or `failed`, and no finalizer's admission runs on incomplete evidence.
 After the bound, the supervisor ends each child it owns by its exact process id.
+An already-timed-out finalization can publish its failure once under a separate deadline capped by the remaining 300-second reserve and the attempt's deadline.
+A failed or stalled end publication returns its error; the driver does not retry an ambiguous write or extend the successful finalization budget.
 
 ### Process output
 
@@ -798,6 +803,8 @@ The supervisor opens each child's stdout and stderr pipes before it starts the c
 
 A killed child has its actual Wait result and EOFs, never a successful exit.
 A reader rebuilds the exact bytes from the parts; a gap between parts, a hash that differs, an error, a missing EOF, a missing flush or a missing Wait result makes that output incomplete.
+After a part write fails, the spool stops writing that stream but keeps draining and counting every byte from both child pipes.
+It retains at most the failed part, records how many later bytes it discarded, and makes snapshots and finalization report incomplete evidence rather than silently truncate.
 
 ### Identities
 
@@ -849,8 +856,12 @@ The value for each request, session or delivery is a line of an event part, and 
 | each planted fault | `faults.<name>` | |
 
 A value not read is `null`, never 0.
+An absent load section `replay`, `evaluator` or `audit` is written as explicit `null`, never omitted.
 Each child generation keeps its last successful resource sample if it ends during a `/proc` read; a process that later reuses its PID is not charged to that generation.
 A read or parse error from a live child still fails the step.
+During a harness-planted NATS outage, the node keeps reading container memory without inventing a live process or CPU sample.
+The server keeps its last real CPU measurement until restart; subsequent samples add the last observed CPU ticks of retired generations to the current generation's ticks, identified by PID and process start time.
+A decrease in the same live generation, an unexpected death, or a live process or cgroup read failure still fails the run.
 If the step's sampler fails, the failure record puts the labeled sampler cause before the schedule's cancellation error.
 
 ### Event parts

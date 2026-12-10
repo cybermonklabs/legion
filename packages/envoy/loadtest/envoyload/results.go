@@ -150,6 +150,13 @@ type ExternalTestSpec struct {
 	Mode              string            `json:"mode"`
 }
 
+func (s ExternalTestSpec) clone() ExternalTestSpec {
+	s.Argv = slices.Clone(s.Argv)
+	s.Env = nonNilMap(maps.Clone(s.Env))
+	s.ExpectedArtifacts = slices.Clone(s.ExpectedArtifacts)
+	return s
+}
+
 // Validate refuses a descriptor the schema refuses, an env name that is not a name, and an
 // artifact path that leaves $RUN.
 func (s ExternalTestSpec) Validate() error {
@@ -318,9 +325,9 @@ type LoadSections struct {
 	Events         json.RawMessage `json:"events,omitempty"`
 	Faults         json.RawMessage `json:"faults,omitempty"`
 	Drives         json.RawMessage `json:"drives,omitempty"`
-	Replay         json.RawMessage `json:"replay,omitempty"`
-	Evaluator      json.RawMessage `json:"evaluator,omitempty"`
-	Audit          json.RawMessage `json:"audit,omitempty"`
+	Replay         json.RawMessage `json:"replay"`
+	Evaluator      json.RawMessage `json:"evaluator"`
+	Audit          json.RawMessage `json:"audit"`
 }
 
 // StartedRecord is started.json.
@@ -721,6 +728,8 @@ func (r *AttemptRecorder) FinalizeAndPublish(ctx context.Context, cfg FinalizeCo
 
 	stopAt := step("stop")
 	deadline := stopAt.Add(bound)
+	finCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 	for _, c := range children {
 		_ = c.Signal(syscall.SIGTERM)
 	}
@@ -750,15 +759,13 @@ func (r *AttemptRecorder) FinalizeAndPublish(ctx context.Context, cfg FinalizeCo
 	step("finalize_output")
 
 	if cfg.ShutdownEvidence != nil {
-		failures = append(failures, cfg.ShutdownEvidence(ctx, in.Outputs, &execution)...)
+		failures = append(failures, cfg.ShutdownEvidence(finCtx, in.Outputs, &execution)...)
 		step("shutdown_evidence")
 	}
 	in.Execution = execution
 
-	admitted := len(failures) == 0 && !timedOut && !cfg.Failed
-	finCtx, cancel := context.WithDeadline(ctx, deadline)
+	admitted := len(failures) == 0 && !timedOut && finCtx.Err() == nil && !cfg.Failed
 	verdicts := runFinalizers(finCtx, r.Finalizers, admitted, &in)
-	cancel()
 	for _, v := range verdicts {
 		if admitted && v.Verdict != VerdictPass {
 			failures = append(failures, FailureRecord{Kind: "finalizer", Detail: fmt.Sprintf("%s (%s): %s", v.Name, v.Observer, v.Verdict)})
@@ -767,7 +774,7 @@ func (r *AttemptRecorder) FinalizeAndPublish(ctx context.Context, cfg FinalizeCo
 	step("finalizers")
 
 	completedAt := time.Now().UTC()
-	if completedAt.After(deadline) && !timedOut {
+	if (finCtx.Err() != nil || completedAt.After(deadline)) && !timedOut {
 		timedOut = true
 		failures = append(failures, FailureRecord{Kind: "finalization_timeout", Detail: fmt.Sprintf("the finalization passed its bound of %s", bound), At: new(completedAt)})
 	}
@@ -802,7 +809,33 @@ func (r *AttemptRecorder) FinalizeAndPublish(ctx context.Context, cfg FinalizeCo
 		TimedOut:      timedOut,
 		Order:         steps,
 	}
-	ref, err := r.publish(ctx, rec)
+	publishCtx := finCtx
+	if timedOut {
+		// A timed-out finalization can report its failure, but never gets another successful
+		// finalization budget. Cleanup and this one write share the attempt's existing reserve.
+		failureDeadline := stopAt.Add(DeadlineReserve)
+		if r.DeadlineAt.Before(failureDeadline) {
+			failureDeadline = r.DeadlineAt
+		}
+		var cancelFailure context.CancelFunc
+		publishCtx, cancelFailure = context.WithDeadline(context.WithoutCancel(ctx), failureDeadline)
+		defer cancelFailure()
+	}
+	ref, err := r.publish(publishCtx, rec)
+	if !timedOut && (finCtx.Err() != nil || time.Now().After(deadline)) {
+		if err == nil {
+			err = finCtx.Err()
+			if err == nil {
+				err = context.DeadlineExceeded
+			}
+		}
+		// The write may have reached the store: do not retry an ambiguous publication.
+		rec.Finalization.TimedOut = true
+		if rec.Status == StatusComplete {
+			rec.Status = StatusIncomplete
+		}
+		rec.Failures = append(rec.Failures, FailureRecord{Kind: "finalization_timeout", Detail: "the end publication did not finish within the finalization bound", At: new(time.Now().UTC())})
+	}
 	return rec, ref, err
 }
 
@@ -947,7 +980,7 @@ func (r *AttemptRecorder) RunExternalTest(ctx context.Context, cfg ExternalTestC
 	if cfg.RunDir == "" {
 		return EndRecord{}, errors.New("external_test: no $RUN directory")
 	}
-	spec.Argv, spec.Env, spec.ExpectedArtifacts = slices.Clone(spec.Argv), nonNilMap(maps.Clone(spec.Env)), slices.Clone(spec.ExpectedArtifacts)
+	spec = spec.clone()
 	r.mu.Lock()
 	r.Execution.Executor = cmp.Or(r.Execution.Executor, ExecutorExternalTest)
 	r.Execution.ExternalTest = &spec
@@ -961,9 +994,10 @@ func (r *AttemptRecorder) RunExternalTest(ctx context.Context, cfg ExternalTestC
 	if base == nil {
 		base = os.Environ()
 	}
+	base = append(slices.Clone(base), "LEGION_TEST_PG_DSN="+cfg.PostgresDSN)
 	cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
 	cmd.Dir = cfg.Dir
-	cmd.Env = append(slices.Clone(base), ExpandExternalTestEnv(spec.Env, cfg.RunDir, cfg.PostgresDSN)...)
+	cmd.Env = append(base, ExpandExternalTestEnv(spec.Env, cfg.RunDir, cfg.PostgresDSN)...)
 	instance := cmp.Or(cfg.InstanceID, "external-test")
 	finalCtx := context.WithoutCancel(ctx)
 

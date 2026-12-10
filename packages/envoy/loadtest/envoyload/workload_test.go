@@ -1951,8 +1951,8 @@ func TestAProcessSampleAsksEveryServersNodeAtOnce(t *testing.T) {
 	for i := range servers {
 		name := fmt.Sprintf("nats-%d", i)
 		node := &workloadTestNode{dir: t.TempDir(), answer: func(command string) nodeAnswer {
-			return nodeAnswer{Command: command, At: time.Now().UTC(), Running: true, Error: failures[name],
-				Cgroup: &CgroupSnapshot{MemoryCurrent: 1 << 20}, Proc: &ProcSnapshot{Stat: ProcStat{UTime: 10, STime: 5}}}
+			return nodeAnswer{Command: command, At: time.Now().UTC(), PID: i + 1, Running: true, Error: failures[name],
+				Cgroup: &CgroupSnapshot{MemoryCurrent: 1 << 20}, Proc: &ProcSnapshot{Status: ProcStatus{Pid: i + 1}, Stat: ProcStat{Pid: i + 1, StartTime: 100, UTime: 10, STime: 5}}}
 		}}
 		w.opts.Servers = append(w.opts.Servers, WorkloadServer{Name: name, ControlDir: node.dir})
 		serving.Go(func() { node.serve(ctx, hold) })
@@ -2006,5 +2006,122 @@ func TestAStepReadsEachServersCgroupOnce(t *testing.T) {
 		if took := nodes[i].took.Load(); took != 1 {
 			t.Errorf("%s's node took %d requests for the step's two cgroup reads, want 1", server.Name, took)
 		}
+	}
+}
+
+func TestPlannedServerOutagesKeepMemoryAndStitchGenerationCPU(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	var serving sync.WaitGroup
+	defer serving.Wait()
+	defer cancel()
+	store := newMemoryStore()
+	w := &loadWorkload{
+		oc:       &ObserverContext{Recorder: startedRecorder(t, store, "server-generations", "pod-1", time.Now().UTC(), ExecutorLoad)},
+		children: map[string]*ProcessSpool{}, resources: map[string]*R3Process{}, hz: 100,
+	}
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	pid, start, ticks, memory := 41, uint64(100), uint64(100), uint64(1024)
+	down := false
+	node := &workloadTestNode{dir: t.TempDir(), answer: func(command string) nodeAnswer {
+		at = at.Add(time.Second)
+		answer := nodeAnswer{Command: command, At: at, PID: pid, Running: true}
+		switch command {
+		case "kill":
+			down = true
+		case "restart":
+			// The same PID with another start time is a new generation too.
+			start++
+			ticks = 7
+			down = false
+		case "read-cgroup":
+			memory += 1024
+			answer.Cgroup = &CgroupSnapshot{MemoryCurrent: memory}
+			if !down {
+				ticks += 10
+				answer.Proc = &ProcSnapshot{Status: ProcStatus{Pid: pid}, Stat: ProcStat{Pid: pid, StartTime: start, UTime: ticks}}
+			}
+		}
+		if down {
+			answer.PID, answer.Running, answer.PlannedDown = 0, false, true
+		}
+		return answer
+	}}
+	w.opts.Servers = []WorkloadServer{{Name: "nats-0", ControlDir: node.dir}}
+	serving.Go(func() { node.serve(ctx, nil) })
+	sample := func() {
+		t.Helper()
+		if err := w.sampleProcesses(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sample()
+	sample()
+	before := w.resources["nats-0"]
+	cpu, cores := *before.CPUSeconds, *before.EndCPUCores
+	cpuAt := before.lastAt
+	if err := (workloadNodes{w}).KillServer(ctx, "nats-0"); err != nil {
+		t.Fatal(err)
+	}
+	sample()
+	sample()
+	during := w.resources["nats-0"]
+	if *during.CPUSeconds != cpu || *during.EndCPUCores != cores || !during.lastAt.Equal(cpuAt) || *during.EndMemoryBytes != 5120 {
+		t.Fatalf("outage invented a CPU sample or lost container memory: %+v", during)
+	}
+	if err := (workloadNodes{w}).RestartServer(ctx, "nats-0"); err != nil {
+		t.Fatal(err)
+	}
+	sample()
+	after := w.resources["nats-0"]
+	if want := 1.37; *after.CPUSeconds != want || after.MemorySource != "cgroup" || *after.EndMemoryBytes != 6144 {
+		t.Fatalf("restart CPU=%g memory=%d source=%s, want CPU=%g memory=6144 source=cgroup",
+			*after.CPUSeconds, *after.EndMemoryBytes, after.MemorySource, want)
+	}
+	if len(w.oc.Recorder.eventParts) != 5 {
+		t.Errorf("the sampler did not retain all five successful reads: %d parts", len(w.oc.Recorder.eventParts))
+	}
+}
+
+func TestServerSamplesRejectUnexpectedDeathAndLiveCorruption(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	live := func(at time.Time, pid int, start, ticks uint64) nodeAnswer {
+		return nodeAnswer{At: at, PID: pid, Running: true, Cgroup: &CgroupSnapshot{MemoryCurrent: 1024},
+			Proc: &ProcSnapshot{Status: ProcStatus{Pid: pid}, Stat: ProcStat{Pid: pid, StartTime: start, UTime: ticks}}}
+	}
+	for _, tc := range []struct {
+		name    string
+		edit    func(*nodeAnswer)
+		planned bool
+	}{
+		{"unexpected death", func(a *nodeAnswer) { a.PID, a.Running, a.Proc = 0, false, nil }, false},
+		{"live read error", func(a *nodeAnswer) { a.Error = "permission denied reading live stat" }, false},
+		{"missing cgroup during planned outage", func(a *nodeAnswer) {
+			a.PID, a.Running, a.Proc, a.PlannedDown, a.Cgroup = 0, false, nil, true, nil
+		}, true},
+		{"same generation CPU reset", func(a *nodeAnswer) { a.Proc.Stat.UTime = 1 }, false},
+		{"unplanned generation change", func(a *nodeAnswer) { a.Proc.Stat.StartTime++ }, false},
+		{"PID does not match stat", func(a *nodeAnswer) { a.Proc.Stat.Pid++ }, false},
+		{"nonincreasing sample time", func(a *nodeAnswer) { a.At = at }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			resource := &R3Process{Name: "nats-0", Kind: "nats_server", MemorySource: "cgroup"}
+			w := &loadWorkload{hz: 100, resources: map[string]*R3Process{"nats-0": resource}}
+			if err := w.observeServerSample("nats-0", live(at, 41, 100, 100)); err != nil {
+				t.Fatal(err)
+			}
+			before := *resource
+			w.serverSample("nats-0").restartExpected = tc.planned
+			next := live(at.Add(time.Second), 41, 100, 110)
+			tc.edit(&next)
+			if err := w.observeServerSample("nats-0", next); err == nil {
+				t.Error("a corrupt or missing live sample was accepted")
+			}
+			if *resource != before {
+				t.Errorf("a rejected read changed the last real resources: %+v", resource)
+			}
+		})
 	}
 }

@@ -215,12 +215,17 @@ func (s *ProcessSpool) Start(ctx context.Context, cmd *exec.Cmd) error {
 func (s *ProcessSpool) spool(ctx context.Context, i int, r io.Reader) {
 	buf := make([]byte, cmp.Or(s.PartSize, DefaultPartSize))
 	n, stored := 0, true
+	var discarded int64
 	for {
 		m, err := r.Read(buf[n:])
 		if m > 0 {
 			s.mu.Lock()
 			s.out.Streams[i].Bytes += int64(m)
-			s.pending[i] = append(s.pending[i], buf[n:n+m]...)
+			if stored {
+				s.pending[i] = append(s.pending[i], buf[n:n+m]...)
+			} else {
+				discarded += int64(m)
+			}
 			s.mu.Unlock()
 		}
 		n += m
@@ -241,6 +246,9 @@ func (s *ProcessSpool) spool(ctx context.Context, i int, r io.Reader) {
 	}
 	if n > 0 {
 		stored = stored && s.writePart(ctx, i, buf[:n], "flush")
+	}
+	if discarded > 0 {
+		s.streamError(i, "discard", fmt.Errorf("%d tail bytes drained but not retained after the spool write failed", discarded))
 	}
 	s.mu.Lock()
 	s.out.Streams[i].Flushed = stored
@@ -276,17 +284,15 @@ func (s *ProcessSpool) writePart(ctx context.Context, i int, data []byte, op str
 		ObjectGeneration: ref.ObjectGeneration,
 		SHA256:           ref.SHA256,
 	})
-	if len(s.pending[i]) >= len(data) {
-		s.pending[i] = append([]byte(nil), s.pending[i][len(data):]...)
-	} else {
-		s.pending[i] = nil
-	}
+	// spool writes synchronously before reading again, so this is exactly the part just
+	// stored. Keep its allocation for the next part; Snapshot copies under the same lock.
+	s.pending[i] = s.pending[i][:0]
 	return true
 }
 
-// Snapshot returns every byte of stdout and stderr observed so far: stored parts (read through
-// reader when non-nil) followed by unflushed bytes still buffered in memory, with no overlap or
-// gap across part boundaries.
+// Snapshot returns stored parts (read through reader when non-nil) followed by unflushed bytes
+// still buffered in memory, with no overlap across part boundaries. A failed stream returns its
+// error with the retained prefix; bytes drained after its failed part are not retained.
 func (s *ProcessSpool) Snapshot(ctx context.Context, reader ObjectReader) ([]byte, error) {
 	s.mu.Lock()
 	if len(s.out.Streams) < 2 {
@@ -295,9 +301,13 @@ func (s *ProcessSpool) Snapshot(ctx context.Context, reader ObjectReader) ([]byt
 	}
 	var parts [2][]OutputPart
 	var tail [2][]byte
+	var problems []error
 	for i := range 2 {
 		parts[i] = slices.Clone(s.out.Streams[i].Parts)
 		tail[i] = slices.Clone(s.pending[i])
+		for _, e := range s.out.Streams[i].Errors {
+			problems = append(problems, fmt.Errorf("%s %s: %s", s.out.Streams[i].Stream, e.Op, e.Detail))
+		}
 	}
 	s.mu.Unlock()
 	var combined []byte
@@ -314,7 +324,7 @@ func (s *ProcessSpool) Snapshot(ctx context.Context, reader ObjectReader) ([]byt
 		}
 		combined = append(combined, tail[i]...)
 	}
-	return combined, nil
+	return combined, errors.Join(problems...)
 }
 
 func (s *ProcessSpool) streamError(i int, op string, err error) {
