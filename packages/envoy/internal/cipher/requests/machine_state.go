@@ -3144,7 +3144,17 @@ func currentPolicyAdmits(requested []requestedSecret, set *policy.Set, requester
 			return fmt.Errorf("%w: %s is withheld from this session and the current policy denies it, so no one may approve it now", record.ErrNotApprover, g.name)
 		}
 		if d.Outcome == policy.Approval && !who.maySettle(d.Approver, recordApprover, set.Groups()) {
-			return fmt.Errorf("%w: the current policy has %s approve %s", record.ErrNotApprover, d.Approver, g.name)
+			refusal := fmt.Errorf("%w: the current policy has %s approve %s", record.ErrNotApprover, d.Approver, g.name)
+			// A group whose members were not read in the last two hours cannot say whether the person
+			// is one, so the refusal carries that lapse (record.ErrApproverNotAdmittedNow): the final
+			// grant of a per-key request then waits for a fresh read (perKeyRefusalEnds), as a release
+			// of such a grant does (stillAllowed), rather than deny the request.
+			if !who.isJudge() {
+				if lapse := record.CheckDecider(record.KindAgentSecret, d.Approver, "", who.login, set.Groups()); errors.Is(lapse, record.ErrApproverNotAdmittedNow) {
+					return fmt.Errorf("%w: %w", refusal, lapse)
+				}
+			}
+			return refusal
 		}
 	}
 	for _, g := range requested {

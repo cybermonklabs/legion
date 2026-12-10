@@ -158,17 +158,20 @@ func TestKeyedFinalizationRechecksPriorProfileAuthority(t *testing.T) {
 	first := keyResult(t, m, keyClaim(t, m, r, "DEEL_API_KEY"), "grant").Key
 	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, policytest.KindsFile(`{"name":"DEEL_API_KEY","proxy":"example"}`), fixtureService)
 	// This key's own scope is unchanged. It may persist, but it cannot rebind
-	// the first key's old fingerprint or assemble authority the first never gave.
+	// the first key's old fingerprint or assemble authority the first never gave:
+	// the first key's changed profile ends its decision, as it ends a grant of it
+	// at a release, so the final grant denies the request.
 	last := keyClaim(t, m, r, secondJudgeKey)
 	d, err := m.ApplyJudgeKeyResult(t.Context(), last, JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"})
-	if err != nil || d.Key.Result != "granted" || d.GrantID != "" || d.FinalizeError == nil || d.AggregateRecordID != "" {
-		t.Fatalf("finalization accepted stale prior profile authority: %+v,%v", d, err)
+	const want = "the decision on DEEL_API_KEY no longer stands: DEEL_API_KEY's profile changed since this grant was decided: its entry in the profiles file, or the tier or max-grant tag of its source key DEEL_API_KEY"
+	if err != nil || d.Key.Result != "granted" || d.GrantID != "" || d.FinalizeError != nil || d.AggregateRecordID != "" || d.State != "denied" || d.Detail != want {
+		t.Fatalf("finalization accepted stale prior profile authority: %+v,%v; want the request denied with %q", d, err, want)
 	}
 	if got := keyState(t, m, r).Keys[0]; !reflect.DeepEqual(got, first) {
 		t.Fatal("the final actor rebound a prior scoped decision")
 	}
-	if g, e, a := terminalCounts(t, m, r); g != 0 || e != 0 || a != 0 {
-		t.Fatalf("failed assembly leaked terminal authority: %d/%d/%d", g, e, a)
+	if g, e, a := terminalCounts(t, m, r); g != 0 || e != 1 || a != 1 {
+		t.Fatalf("failed assembly wrote terminal rows %d/%d/%d; want one denial and no grant", g, e, a)
 	}
 }
 

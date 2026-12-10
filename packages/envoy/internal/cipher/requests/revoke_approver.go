@@ -681,9 +681,6 @@ func (m *Machine) revokeScopedKeys(ctx context.Context, tx pgx.Tx, judged grantJ
 		if k.Result != "granted" || k.Approver != shown.Approver || k.RecordID != shown.RecordID {
 			return nil, 0, ErrNotApprover
 		}
-		if namedOnly && record.CanonicalLogin(k.Approver) != canonical {
-			return nil, 0, ErrNotApprover
-		}
 		if allowed, _ := mayRevoke(login, &k.Approver, nil, m.Groups, true); !allowed {
 			return nil, 0, ErrNotApprover
 		}

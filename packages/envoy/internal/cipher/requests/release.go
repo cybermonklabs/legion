@@ -453,9 +453,10 @@ func releasedNames(read []releasedName) []string {
 // proves its grant by a placeholder and names none), and read a grant another enrollment holds now
 // first. Such a grant was moved by an adoption during the reads, which the release answers
 // ErrGrantNotLive, as the transaction's own read does, and never ErrNotYours (403 at the proxy,
-// where ErrGrantNotLive is 407). They read the rows again and ask Dispatch nothing: the
-// preflight's answers (checked) serve, so a Dispatch that hangs after answering the preflight
-// leaves this transaction its time.
+// where ErrGrantNotLive is 407). They read the rows again and ask Dispatch nothing while the
+// preflight's answers (checked) are younger than projectaccess.CacheTTL, so a Dispatch that hangs
+// after answering the preflight leaves this transaction its time; answers that aged past it during
+// the reads or the mints are asked afresh, within the release's deadline.
 //
 // The transaction's first read takes the policy head for share and compares it with the set the
 // release captured, needing its shared full validation too (fence): a head that moved while the

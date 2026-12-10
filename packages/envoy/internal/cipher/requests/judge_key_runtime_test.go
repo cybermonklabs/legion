@@ -690,24 +690,83 @@ func TestJudgeKeyAggregateChain(t *testing.T) {
 		rollProfiles(t, m, profile("12m"))
 		c := keyClaim(t, m, r, secondJudgeKey)
 		d, err := m.ApplyJudgeKeyResult(t.Context(), c, JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"})
-		if err != nil || d.FinalizeError == nil || d.GrantID != "" {
-			t.Fatalf("changed prior authority = %+v,%v", d, err)
+		// The prior key's changed profile ends its decision, as it ends a grant of it at a release,
+		// so the final grant denies the request rather than wait for the profile to come back.
+		const want = "the decision on DEEL_API_KEY no longer stands: DEEL_API_KEY's profile changed since this grant was decided: its entry in the profiles file, or the tier or max-grant tag of its source key DEEL_API_KEY"
+		if err != nil || d.State != "denied" || d.FinalizeError != nil || d.GrantID != "" || d.Detail != want {
+			t.Fatalf("changed prior authority = %+v,%v; want the request denied with %q", d, err, want)
 		}
 		after := keyState(t, m, r).Keys[0]
 		if !reflect.DeepEqual(before, after) {
 			t.Fatal("the last actor rebound the prior key")
 		}
-		if g, _, _ := terminalCounts(t, m, r); g != 0 {
-			t.Fatal("changed authority created a grant")
+		if g, events, audits := terminalCounts(t, m, r); g != 0 || events != 1 || audits != 1 {
+			t.Fatalf("changed authority wrote %d grants, %d events and %d audits; want one denial and no grant", g, events, audits)
 		}
 	})
+	// The trace of a judged key whose authority is taken away after the judge granted it and then
+	// given back: the judge grants DEEL_API_KEY; its owner tags it an administrator's
+	// (admin-tag), takes its judge tier off (tier-removed), or lowers its max-grant below the
+	// request's 600 seconds (cap-lowered); SECOND_JUDGED_KEY's person then approves the last key.
+	// The final grant denies the request, since a release of a grant of DEEL_API_KEY would end it
+	// for good on the same refusal (perKeyRefusalEnds). The owner then puts the key back as it
+	// was, and the next final grant, the sweeper's FinalizeKeyRequest, finds the request denied
+	// and grants nothing: the judge's decision the owner overrode is not revived.
+	for _, change := range []struct{ name, want string }{
+		{"admin-tag", "the decision on DEEL_API_KEY no longer stands: a person approves every release of DEEL_API_KEY, an administrator's or an Anthropic federation secret"},
+		{"tier-removed", "the decision on DEEL_API_KEY no longer stands: DEEL_API_KEY is not judge tier now"},
+		{"cap-lowered", "the decision on DEEL_API_KEY no longer stands: DEEL_API_KEY now allows grants of at most 5m, shorter than this request asks, so no one may approve it now; its session asks again within that bound"},
+	} {
+		t.Run("judged-"+change.name, func(t *testing.T) {
+			m, enr, key := newScopedFixture(t)
+			r := scopedPending(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey)
+			keyResult(t, m, keyClaim(t, m, r, "DEEL_API_KEY"), "grant")
+			if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, []string{secondJudgeKey}, "no verdict", false); err != nil {
+				t.Fatal(err)
+			}
+			judged := policytest.Judged(policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1"), 900, "")
+			switch change.name {
+			case "admin-tag":
+				retag(t, m, deelAsAdmin())
+			case "tier-removed":
+				retag(t, m, policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1"))
+			case "cap-lowered":
+				retag(t, m, policytest.Judged(policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1"), 300, ""))
+			}
+			session, err := m.signInToThePage(t.Context(), otherPerson)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, secondJudgeKey), true, session)
+			if err != nil || d.State != "denied" || d.FinalizeError != nil || d.GrantID != "" || d.Key.Result != "granted" || d.Detail != change.want {
+				t.Fatalf("the last key's approval after %s = %+v, %v; want the key granted and the request denied with %q", change.name, d, err, change.want)
+			}
+			retag(t, m, judged)
+			if again, err := m.FinalizeKeyRequest(t.Context(), *r.RecordID); !errors.Is(err, ErrTerminal) || again.GrantID != "" {
+				t.Fatalf("the final grant once DEEL_API_KEY is as it was = %+v, %v; want ErrTerminal and no grant", again, err)
+			}
+			s := keyState(t, m, r)
+			if s.State != "denied" || s.DecidedBy != PolicyDeniedActor || s.Detail != change.want {
+				t.Fatalf("request after the owner undid %s = %s by %q (%q); want denied by %s with %q", change.name, s.State, s.DecidedBy, s.Detail, PolicyDeniedActor, change.want)
+			}
+			if g, events, audits := terminalCounts(t, m, r); g != 0 || events != 1 || audits != 1 {
+				t.Fatalf("terminal rows = %d grants, %d events, %d audits; want one denial and no grant", g, events, audits)
+			}
+		})
+	}
 	// A refusal of an automatic companion that would end a per-key grant of it at its first
-	// release (perKeyRefusalEnds) denies the request at its final grant, as the policy's denial of
-	// a scoped key does: the companion is now an approval no one in this request can give
-	// (automatic-tier), is served from another source (automatic-source), or no longer lists the
-	// requester (automatic-requesters). A cap below the request's lifetime and a revoked
-	// constituent leave it pending for the final grant to try again.
-	denies := map[string]bool{"automatic-tier": true, "automatic-source": true, "automatic-requesters": true}
+	// release (perKeyRefusalEnds) denies the request at its final grant, as a scoped key's does,
+	// with a detail worded for a request that never had a grant: the companion is now an approval
+	// no one in this request can give (automatic-tier), allows less than the request's lifetime
+	// (automatic-cap), is served from another source (automatic-source), or no longer lists the
+	// requester (automatic-requesters). A revoked constituent leaves it pending for the final
+	// grant to try again.
+	denies := map[string]string{
+		"automatic-tier":       "the decision on AUTO_TOKEN no longer stands: the current policy requires approval for AUTO_TOKEN",
+		"automatic-cap":        "the decision on AUTO_TOKEN no longer stands: AUTO_TOKEN now allows grants of at most 1s, shorter than this request asks",
+		"automatic-source":     "the decision on AUTO_TOKEN no longer stands: AUTO_TOKEN is now served from another source than this grant's",
+		"automatic-requesters": (&policyDenial{name: "AUTO_TOKEN", reason: policy.CallerReason(policy.ReasonRequesterNotListed)}).Error(),
+	}
 	for _, change := range []string{"automatic-tier", "automatic-cap", "automatic-source", "automatic-requesters", "revoked-constituent"} {
 		t.Run(change, func(t *testing.T) {
 			m, enr, key := newScopedFixture(t)
@@ -735,14 +794,15 @@ func TestJudgeKeyAggregateChain(t *testing.T) {
 				}
 			}
 			d, err := m.ApplyJudgeKeyResult(t.Context(), keyClaim(t, m, r, secondJudgeKey), JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"})
-			if !denies[change] {
+			want, deny := denies[change]
+			if !deny {
 				if err != nil || d.FinalizeError == nil || d.GrantID != "" {
 					t.Fatalf("invalid companion = %+v,%v", d, err)
 				}
 				return
 			}
-			if err != nil || d.State != "denied" || d.FinalizeError != nil || d.GrantID != "" || !strings.Contains(d.Detail, "AUTO_TOKEN") {
-				t.Fatalf("deterministically refused companion = %+v,%v; want the request denied naming AUTO_TOKEN", d, err)
+			if err != nil || d.State != "denied" || d.FinalizeError != nil || d.GrantID != "" || !strings.Contains(d.Detail, "AUTO_TOKEN") || d.Detail != want {
+				t.Fatalf("deterministically refused companion = %+v,%v; want the request denied with %q", d, err, want)
 			}
 			var state, decidedBy, detail string
 			if err := m.Store.Pool.QueryRow(t.Context(), `select state,coalesce(decided_by,''),coalesce(decision_detail,'') from requests where id=$1`, r.ID).Scan(&state, &decidedBy, &detail); err != nil {

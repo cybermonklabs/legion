@@ -692,6 +692,41 @@ func TestAPendingListWhoseKeyReadFailsAnswersTheFailure(t *testing.T) {
 	}
 }
 
+// TestAPendingListLogsAKeyItLeavesOutBesideAListedKey: a per-key request holds DEEL_API_KEY and
+// TEAM_TOKEN, tagged TEAM, both the fixture's operator's and both handed over to them. Dispatch
+// then answers nothing of TEAM, so the operator's list cannot say whether they may see TEAM_TOKEN:
+// it lists the request with DEEL_API_KEY alone, failing closed for TEAM_TOKEN, and drops nothing
+// in silence. One WARN line names the record, the key left off and the read's error, however often
+// the list is read, as the list logs a whole-request row it leaves out (logRowUnanswered).
+func TestAPendingListLogsAKeyItLeavesOutBesideAListedKey(t *testing.T) {
+	t.Parallel()
+	m, enr, key, dispatch := newProjectFixture(t, bound(), publicTeam)
+	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 900, "ordinary")
+	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "TEAM_TOKEN", 900, "ordinary")
+	m.Judge = func(PendingRequest) {}
+	r := scopedPending(t, m, enr, key, "DEEL_API_KEY", "TEAM_TOKEN")
+	if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, nil, "no verdict", false); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{Pending: true})
+	if err != nil || len(rows) != 1 || !slices.Equal(rows[0].Identifiers, []string{"DEEL_API_KEY", "TEAM_TOKEN"}) {
+		t.Fatalf("the owner's list while Dispatch answers = %+v, %v; want %s with both keys: the test is blind", rows, err, *r.RecordID)
+	}
+	dispatch.SetProjectsDown(true)
+	m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
+	capture := captureRecords(m)
+	for range 2 {
+		rows, err := m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{Pending: true})
+		if err != nil || len(rows) != 1 || rows[0].RecordID != *r.RecordID || !slices.Equal(rows[0].Identifiers, []string{"DEEL_API_KEY"}) {
+			t.Fatalf("the owner's list while Dispatch answers nothing of TEAM = %+v, %v; want %s listed with DEEL_API_KEY alone", rows, err, *r.RecordID)
+		}
+	}
+	lines := linesOf(capture, rowUnansweredMessage)
+	if len(lines) != 1 || lines[0]["level"] != slog.LevelWarn.String() || lines[0]["record"] != *r.RecordID || lines[0]["key"] != "TEAM_TOKEN" || lines[0]["error"] == "" {
+		t.Fatalf("%q lines after two lists = %v; want one WARN naming record %s, key TEAM_TOKEN and the read's error", rowUnansweredMessage, lines, *r.RecordID)
+	}
+}
+
 // TestAPerKeyGrantLeftOutOfTheGrantListIsLoggedOnce: the grant list that leaves out a per-key grant
 // signed for another broker (TestAPerKeyGrantSignedForAnotherBrokerLeavesTheGrantListReadable)
 // drops nothing in silence: one WARN line names the grant, its record and the reason, however

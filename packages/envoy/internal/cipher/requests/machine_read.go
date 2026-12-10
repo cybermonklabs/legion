@@ -361,12 +361,14 @@ type releaseReads struct {
 // second connection.
 //
 // answered is nil for the release's preflight. The release's audit (auditGrantUsed) passes the
-// grant as its preflight checked it, and then asks Dispatch nothing: it reads the rows again and
-// takes Dispatch's answers from answered, which the preflight read for the same session and names
-// (the audit refuses the release when the names differ) and whose check found no restricted member
-// (checkRelease ends such a person's grant), so a Dispatch that answered the preflight and hangs
-// after cannot hold the audit past the release's deadline, and checkRelease still holds those
-// answers to their bound (factsHeld).
+// grant as its preflight checked it, and asks Dispatch nothing of the person's member kind: it
+// reads the rows again and takes Dispatch's answers from answered, which the preflight read for
+// the same session and names (the audit refuses the release when the names differ) and whose check
+// found no restricted member (checkRelease ends such a person's grant), while those answers are
+// younger than projectaccess.CacheTTL (factsHeld), so a Dispatch that answered the preflight and
+// hangs after cannot hold the audit past the release's deadline. Answers that aged past it while
+// the values were read or minted are asked afresh (projectFacts), within the release's own
+// deadline, rather than refuse the release on an age the session did not cause.
 func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, owner string, answered *grantRelease) (releaseReads, error) {
 	var r releaseReads
 	var live bool
@@ -421,7 +423,7 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 		if err != nil {
 			return releaseReads{}, err
 		}
-		if answered != nil {
+		if answered != nil && m.factsHeld(answered.facts) == nil {
 			r.facts = answered.facts
 		} else if r.facts, err = m.projectFacts(ctx, *enr, names, set); err != nil {
 			return releaseReads{}, err

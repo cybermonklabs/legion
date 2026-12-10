@@ -899,11 +899,12 @@ func (s *KeyRequestState) decisionRow(kind, actor, grant, detail string, set *po
 
 // finalizeKeysTx assembles s, the request tx locked, once no approval key of it is undecided: the
 // aggregate record and its grant when every key passes its current authority (mayGrant, f, under
-// requester), or the request's denial where a key's refusal is one no later read can lift. It
-// answers the request's state as it leaves it. A refusal a later attempt can pass leaves the
-// request pending and is the answer's FinalizeError, with every key decision tx already wrote kept
-// for tx to commit; the error it returns aborts tx. A request that still has a key undecided is
-// answered pending, untouched.
+// requester), or the request's denial where a key's refusal is one a release ends a per-key grant
+// of that key on (perKeyRefusalEnds), so that restoring what the refusal took away never turns the
+// key decisions it overrode into a grant. It answers the request's state as it leaves it. A
+// refusal a later attempt can pass leaves the request pending and is the answer's FinalizeError,
+// with every key decision tx already wrote kept for tx to commit; the error it returns aborts tx.
+// A request that still has a key undecided is answered pending, untouched.
 func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestState, mayGrant bool, f keyedFacts, requester policy.Requester) (KeyDecision, error) {
 	pending := func(blocked error) (KeyDecision, error) {
 		return KeyDecision{Decision: Decision{RequestID: s.RequestID, State: s.State}, FinalizeError: blocked}, nil
@@ -920,10 +921,9 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 	}
 	var a record.Aggregate
 	a.Request, a.Parent, a.Approver, a.LifetimeSeconds = s.Parent.Request, s.RecordID, record.AggregateApprover, s.Parent.LifetimeSeconds
-	// A deterministic denial of any key ends the request however the other keys read, as
-	// currentPolicyAdmits reads its denies ahead of its other refusals: the first other refusal is
-	// answered only once every key is read, so a cause on one key that can pass later, such as its
-	// approver's stale group read, leaves no denial of another key unapplied behind it.
+	// A refusal that ends any key's decision ends the request however the other keys read: a cause
+	// on one key that can pass later, such as its approver's stale group read, is answered only
+	// once every key is read, so it leaves no ending refusal of another key unapplied behind it.
 	var blocked error
 	block := func(err error) {
 		if blocked == nil {
@@ -935,45 +935,17 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 			block(ErrGrantChainInvalid)
 			continue
 		}
+		if err := m.finalKeyRefusal(k, s.Parent.LifetimeSeconds, f, requester); err != nil {
+			if perKeyRefusalEnds(f.set, k.Name, err) {
+				return denied(keyDenial(f.set, requester, k.Name, err))
+			}
+			block(err)
+			continue
+		}
 		if k.Decision == policy.Automatic {
-			g := requestedOfKey(k)
-			if err := stillAllowed(f.set, m.sourceRule(), k.Name, k.Authority.Source, k.Decision, "", new(s.Parent.LifetimeSeconds), requester); err != nil {
-				// A refusal that would end a per-key grant of this companion at its first release
-				// denies the request, as the scoped keys' *policyDenial does below; a name the set
-				// does not serve, an unread requesters group and a group approver that cannot be
-				// read now leave it pending, as each pauses such a grant.
-				if _, served := f.set.Secrets[k.Name]; served && perKeyRefusalEnds(err) {
-					return denied(automaticKeyDenial(f.set, requester, k.Name, err))
-				}
-				block(err)
-				continue
-			}
-			if err := frozenReachAllowed(f.set, g, ""); err != nil {
-				block(err)
-				continue
-			}
 			a.Automatic = append(a.Automatic, record.AutomaticKey{Name: k.Name, Authority: k.Authority})
 		} else {
-			who := decider{login: actorLogin(k.Actor)}
-			if model, judge := record.JudgeLogin(k.Actor); judge {
-				who = byJudge(model)
-			}
-			if err := m.admitScopedKey(k, who, f, requester); err != nil {
-				var refused *policyDenial
-				if errors.As(err, &refused) {
-					return denied(refused.Error())
-				}
-				block(err)
-				continue
-			}
-			if err := frozenReachAllowed(f.set, requestedOfKey(k), actorLogin(k.Actor)); err != nil {
-				block(err)
-				continue
-			}
 			a.Keys = append(a.Keys, record.ScopedReference{Name: k.Name, RecordID: k.RecordID})
-		}
-		if limit, over := overMaxGrant(f.set, k.Name, new(s.Parent.LifetimeSeconds)); over {
-			block(fmt.Errorf("%w: %s allows %s", ErrGrantRequiresLifetime, k.Name, limit))
 		}
 	}
 	if blocked != nil {
@@ -1025,14 +997,70 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 	return KeyDecision{Decision: Decision{RequestID: s.RequestID, State: "granted", GrantID: grant}, AggregateRecordID: id}, nil
 }
 
-// automaticKeyDenial is the detail of the request's denial for automatic key name, which set
-// refuses requester with err: the words currentPolicyAdmits gives such a denial (*policyDenial)
-// where set denies the name, and the refusal's own words for every other refusal.
-func automaticKeyDenial(set *policy.Set, requester policy.Requester, name string, err error) string {
+// finalKeyRefusal is the refusal of key k at its request's final grant, for lifetime, the seconds
+// the request asks, under f's set for requester, and nil where k still holds its current
+// authority: an automatic key's re-check as a release makes it (stillAllowed), a scoped key's
+// admission by the decider who decided it (admitScopedKey), and then for either the reach its
+// decision froze (frozenReachAllowed) and the key's max-grant over that lifetime.
+func (m *Machine) finalKeyRefusal(k KeyDecisionState, lifetime int, f keyedFacts, requester policy.Requester) error {
+	actor := ""
+	if k.Decision == policy.Automatic {
+		if err := stillAllowed(f.set, m.sourceRule(), k.Name, k.Authority.Source, k.Decision, "", &lifetime, requester); err != nil {
+			return err
+		}
+	} else {
+		actor = actorLogin(k.Actor)
+		who := decider{login: actor}
+		if model, judge := record.JudgeLogin(k.Actor); judge {
+			who = byJudge(model)
+		}
+		if err := m.admitScopedKey(k, who, f, requester); err != nil {
+			return err
+		}
+	}
+	if err := frozenReachAllowed(f.set, requestedOfKey(k), actor); err != nil {
+		return err
+	}
+	if limit, over := overMaxGrant(f.set, k.Name, &lifetime); over {
+		return fmt.Errorf("%w: %s now allows grants of at most %s, shorter than this request asks", ErrGrantRequiresLifetime, k.Name, limit)
+	}
+	return nil
+}
+
+// keyDenial is the detail of the denial of a per-key request for key name, refused under set for
+// requester with err, a refusal that ends the key's decision (perKeyRefusalEnds). The session is
+// told it of a request that never had a grant, so it is a request's words and never a release's
+// (ErrGrantNotLive's "grant is expired, revoked, or its session ended"): the policy's own denial
+// (*policyDenial), in the words currentPolicyAdmits gives one where set denies the name; and for
+// every other refusal, that the decision on name no longer stands, in the refusal's own words
+// (ownWords).
+func keyDenial(set *policy.Set, requester policy.Requester, name string, err error) string {
+	var refused *policyDenial
+	if errors.As(err, &refused) {
+		return refused.Error()
+	}
 	if d, evalErr := set.Evaluate(name, requester); evalErr == nil && d.Outcome == policy.Deny {
 		return (&policyDenial{name: name, reason: policy.CallerReason(d.Reason)}).Error()
 	}
-	return err.Error()
+	return "the decision on " + name + " no longer stands: " + ownWords(err)
+}
+
+// ownWords is err's text without the text of each error it wraps ahead of its own words, as
+// fmt.Errorf's leading %w verbs put them ("%w: %w: ..."): those say what kind of refusal it is,
+// ErrGrantNotLive's a grant's, and the rest says which key and why.
+func ownWords(err error) string {
+	text := err.Error()
+	var leads []error
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		leads = wrapped.Unwrap()
+	case interface{ Unwrap() error }:
+		leads = []error{wrapped.Unwrap()}
+	}
+	for _, lead := range leads {
+		text = strings.TrimPrefix(text, lead.Error()+": ")
+	}
+	return text
 }
 
 // FinalizeKeyRequest retries only aggregate assembly, never a key's model work.

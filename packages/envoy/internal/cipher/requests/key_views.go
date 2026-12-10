@@ -152,7 +152,10 @@ func (m *Machine) scopeKeyDiagnostics(ctx context.Context, s KeyRequestState, ke
 	return nil
 }
 
-func commonKeyActor(keys []wire.KeyDecisionResp) string {
+// CommonKeyActor is the one actor every key of keys that names an actor names, "" when none names
+// one, and record.AggregateActor when two name different actors: who decided a per-key request's
+// keys, as its grant list and its approval page say it.
+func CommonKeyActor(keys []wire.KeyDecisionResp) string {
 	actor := ""
 	for _, k := range keys {
 		if k.Actor == "" {
@@ -215,14 +218,19 @@ func (m *Machine) readKeyRecord(ctx context.Context, detail RecordDetail, facts 
 // key or disclose its own name through that key's card. A request whose record
 // does not verify for this broker (ErrGrantChainInvalid) is left out and logged
 // as PendingForApprover leaves out a whole-request record that does not verify
-// (leaveOut); any other failed read of its keys is the list's error, never a
-// list without the request, but for a shared key another person is responsible
-// for whose read the list's clock for such rows left unread (listedInStead,
-// listFallbackBound): that key is left off, as a whole-request row in the same
-// place is, and a request left with no key for that reason answers
-// errFallbackCut, which the list counts with those rows (logFallbackCut) and
-// goes on. On a list that asks for states, an expired request
-// lists only the keys no dismissal took off the lists (Dismiss).
+// (leaveOut); any other failed read of its key rows (ReadKeyRequest) is the
+// list's error, never a list without the request. A key whose own read of
+// Dispatch fails is left off, failing closed for that key alone: beside a key
+// that is listed, the request is listed without it and the key is logged as
+// the list logs a row it leaves out (logRowUnanswered), and a request with no
+// key listed answers the first such failure, which the list answers as it
+// answers a whole-request row's. A shared
+// key another person is responsible for whose read the list's clock for such
+// rows left unread (listedInStead, listFallbackBound) is left off unlogged, as
+// a whole-request row in the same place is, and a request left with no key for
+// that reason answers errFallbackCut, which the list counts with those rows
+// (logFallbackCut) and goes on. On a list that asks for states, an expired
+// request lists only the keys no dismissal took off the lists (Dismiss).
 func (m *Machine) scopedPendingSummary(ctx, fallback context.Context, p *PendingSummary, login string, projects []string, byState bool) (bool, error) {
 	s, err := m.ReadKeyRequest(ctx, p.RecordID)
 	if errors.Is(err, ErrGrantChainInvalid) {
@@ -239,7 +247,11 @@ func (m *Machine) scopedPendingSummary(ctx, fallback context.Context, p *Pending
 	}
 	p.Identifiers, p.Keys = nil, nil
 	set := m.Policy.Get()
-	var unanswered error
+	type unread struct {
+		name string
+		err  error
+	}
+	var unanswered []unread
 	cut := false
 	for _, k := range s.Keys {
 		if k.Result != "pending" || byState && p.State == "expired" && k.Dismissed || !record.MayDecide(record.KindAgentSecret, k.Approver, "", login, m.Groups) || p.State != "expired" && !s.PersonControls(k.Name) {
@@ -257,8 +269,8 @@ func (m *Machine) scopedPendingSummary(ctx, fallback context.Context, p *Pending
 		if err != nil {
 			if instead && fallback.Err() != nil {
 				cut = true
-			} else if unanswered == nil {
-				unanswered = err
+			} else {
+				unanswered = append(unanswered, unread{k.Name, err})
 			}
 			continue
 		}
@@ -270,8 +282,14 @@ func (m *Machine) scopedPendingSummary(ctx, fallback context.Context, p *Pending
 	if err := m.scopeKeyDiagnostics(ctx, s, p.Keys); err != nil {
 		return false, err
 	}
-	if len(p.Keys) == 0 && unanswered != nil {
-		return false, unanswered
+	if len(p.Keys) == 0 && len(unanswered) > 0 {
+		return false, unanswered[0].err
+	}
+	// A list whose caller went away is read by nobody, so it logs nothing (PendingForApprover).
+	if len(p.Keys) > 0 && !errors.Is(ctx.Err(), context.Canceled) {
+		for _, key := range unanswered {
+			m.logRowUnanswered("pending "+p.RecordID+" "+key.name, key.err, "list", "pending", "record", p.RecordID, "key", key.name)
+		}
 	}
 	if len(p.Keys) == 0 && cut {
 		return false, fmt.Errorf("%w: %w", errFallbackCut, fallback.Err())
@@ -352,7 +370,7 @@ func (m *Machine) scopedGrantSummary(ctx context.Context, g *ApproverGrant, logi
 	if err := m.scopeKeyDiagnostics(ctx, s, g.Keys); err != nil {
 		return false, err
 	}
-	g.DecidedBy = commonKeyActor(g.Keys)
+	g.DecidedBy = CommonKeyActor(g.Keys)
 	return len(g.Names) > 0, nil
 }
 

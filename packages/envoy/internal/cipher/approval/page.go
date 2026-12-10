@@ -496,8 +496,11 @@ func (p *Page) recordView(d requests.RecordDetail, login string, now time.Time) 
 		v.DecidedBy, v.DecidedByJudge = decidedBy(*d.Decided)
 		if d.DecisionMode == "per-key" && d.Decided.Actor == record.AggregateActor {
 			copy := *d.Decided
-			copy.Actor = keyActor(d.Keys)
-			copy.Login = strings.TrimPrefix(copy.Actor, "human:")
+			copy.Actor = requests.CommonKeyActor(d.Keys)
+			copy.Login = copy.Actor
+			if login, ok := record.HumanLogin(copy.Actor); ok {
+				copy.Login = login
+			}
 			if copy.Actor == record.AggregateActor {
 				copy.Login = "the recorded key decisions"
 			}
@@ -1136,20 +1139,6 @@ func actionableKeys(d requests.RecordDetail) []requests.PersonKeyScope {
 	}
 	slices.SortFunc(keys, func(a, b requests.PersonKeyScope) int { return strings.Compare(a.Name, b.Name) })
 	return keys
-}
-
-func keyActor(keys []wire.KeyDecisionResp) string {
-	actor := ""
-	for _, key := range keys {
-		if key.Actor == "" {
-			continue
-		}
-		if actor != "" && actor != key.Actor {
-			return record.AggregateActor
-		}
-		actor = key.Actor
-	}
-	return actor
 }
 
 func keyScopeField(id string, key requests.PersonKeyScope) string {

@@ -212,11 +212,12 @@ func (m *Machine) handOverDueJudgeKeys(ctx context.Context) error {
 // key's result failed and left it pending with every key's result kept, as a stale group read or a
 // Dispatch read that failed does. Each check runs under the judge's one bound on Dispatch
 // (JudgeDispatchOn), as the runner's own check does, and moves the request as it would there:
-// granted once, or denied once for a deterministic denial, its session then woken with that state;
-// or left pending, FinalGrantFailedMessage logged at the first failure of its run (finalFailing). A
-// request another writer settled first is left as it is. The sweep's own failure is its read of the
-// requests; a check that fails is its request's line, not the sweep's. Once ctx has ended, the
-// broker shutting down, it logs nothing more and keeps finalFailing as it was.
+// granted once, or denied once for a refusal that ends a key's decision (perKeyRefusalEnds), its
+// session then woken with that state; or left pending, FinalGrantFailedMessage logged at the first
+// failure of its run (finalFailing). A request another writer settled first is left as it is. The
+// sweep's own failure is its read of the requests; a check that fails is its request's line, not
+// the sweep's. Once ctx has ended, the broker shutting down, it logs nothing more and keeps
+// finalFailing as it was.
 func (s *Sweeper) finalGrants(ctx context.Context) error {
 	rows, err := s.Machine.Store.Pool.Query(ctx, `select r.record_id,r.id,r.enrollment_id from requests r
 		where r.decision_mode='per-key' and r.state='pending' and r.pending_expires_at>clock_timestamp()

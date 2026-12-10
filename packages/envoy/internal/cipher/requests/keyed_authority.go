@@ -4,17 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// actorLogin is the login of a person's audit actor (record.HumanActor), and any other actor as
+// actorLogin is the login of a person's audit actor (record.HumanLogin), and any other actor as
 // it is.
 func actorLogin(actor string) string {
-	return strings.TrimPrefix(actor, "human:")
+	if login, ok := record.HumanLogin(actor); ok {
+		return login
+	}
+	return actor
 }
 
 // grantAuthority verifies the actual aggregate and installs content-addressed
@@ -155,7 +157,7 @@ func grantedAuthorityError(set *policy.Set, sources sourceRule, granted []reques
 			err := stillAllowed(set, sources, g.name, g.source, g.decision, g.actor, lifetime, requester)
 			if err != nil {
 				permanent := errors.Is(err, errSourceMoved) || errors.Is(err, errRequesterNotListed) || errors.Is(err, errJudgedAdminSecret) || errors.Is(err, errProjectNotNamed) || errors.Is(err, errJudgeAuthority)
-				if g.scoped && perKeyRefusalEnds(err) {
+				if g.scoped && perKeyRefusalEnds(set, g.name, err) {
 					permanent = true
 				}
 				if permanent {
@@ -178,14 +180,25 @@ func grantedAuthorityError(set *policy.Set, sources sourceRule, granted []reques
 
 var errJudgeAuthority = errors.New("judge tier or max-grant no longer admits the grant")
 
-// perKeyRefusalEnds reports whether err, stillAllowed's refusal of one key of a per-key decision
-// under the policy as it stands, ends that decision for good: every refusal of a live grant
-// (ErrGrantNotLive) but the two a fresh read can lift, a requesters group the broker has not read
-// (ErrRequestersGroupUnread) and a group approver that cannot say its decider is a member now
-// (record.ErrApproverNotAdmittedNow). A release ends a per-key grant on it (grantedAuthorityError),
-// and the final grant of a per-key request denies the request on an automatic key's
-// (finalizeKeysTx). A name the policy does not serve pauses both, and each tells it apart before
-// it asks this.
-func perKeyRefusalEnds(err error) bool {
-	return errors.Is(err, ErrGrantNotLive) && !errors.Is(err, ErrRequestersGroupUnread) && !errors.Is(err, record.ErrApproverNotAdmittedNow)
+// perKeyRefusalEnds reports whether err, the refusal of key name of a per-key decision under set,
+// the policy as it stands, ends that decision for good, so that restoring what it refused never
+// revives it: a release ends a per-key grant on it (grantedAuthorityError), and the final grant of
+// a per-key request denies the request on it (finalizeKeysTx). Such a refusal is one of the key's
+// authority: a grant the policy no longer keeps live (ErrGrantNotLive), a decider or a decision
+// the policy no longer admits (record.ErrNotApprover, and a group that does not list the decider
+// now: record.ApproverNotAdmittedError), the policy's own denial (*policyDenial), a target the
+// key's profile refuses (ErrTargetRefused) and a lifetime past the key's max-grant
+// (ErrGrantRequiresLifetime). Four causes a fresh read can lift pause both instead: a name set
+// does not serve, a requesters group the broker has not read (ErrRequestersGroupUnread), a group
+// approver that cannot say its decider is a member now (record.ErrApproverNotAdmittedNow), and a
+// read of Dispatch that failed, which is none of those refusals. No other error ends anything
+// either: a keyed transaction's retry (errKeyRetry), or a database's failure.
+func perKeyRefusalEnds(set *policy.Set, name string, err error) bool {
+	if _, served := set.Secrets[name]; !served || errors.Is(err, ErrRequestersGroupUnread) || errors.Is(err, record.ErrApproverNotAdmittedNow) {
+		return false
+	}
+	var denied *policyDenial
+	var lapse record.ApproverNotAdmittedError
+	return errors.Is(err, ErrGrantNotLive) || errors.Is(err, record.ErrNotApprover) || errors.As(err, &lapse) ||
+		errors.As(err, &denied) || errors.Is(err, ErrTargetRefused) || errors.Is(err, ErrGrantRequiresLifetime)
 }
