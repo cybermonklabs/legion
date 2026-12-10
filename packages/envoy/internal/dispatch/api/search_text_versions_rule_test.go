@@ -59,7 +59,7 @@ var r3KeywordTables = []string{"search_text_versions", "search_text_versions_fil
 // spec has; and the markdown of each (spec, from 1). halved is the version that holds the halved
 // spec instead (textversionstest.HalvedSpec), and differing the version whose stored document
 // vector is written apart from the one its trigger makes, as an older trigger wrote 7.1 % of
-// production's (textversionstest.ProductionShape.Differing): the trigger's vector less its first
+// production's (textversionstest.WriteDifferingSpecVector): the trigger's vector less its first
 // lexeme. Each is 0 where the issue holds none.
 type r3Issue struct {
 	title, retitle    string

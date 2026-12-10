@@ -8691,10 +8691,31 @@ Each item below names a path with its method and identity, then its purpose.
   At each connection of the hub's listener to Postgres, the hub reads every `legion` and `legion_issue` view again, so a notification sent while the listener was down leaves no view stale.
   Dispatch never refuses a `legion_issue` view for a project that names no daemon: its body then says `configured` `false`.
   A well-formed view has one refusal, an `error` frame with the route's code `NOT_FOUND`, for a key that names no issue.
-  An events subscription resumes after a decimal event id;
-  its `events_start` says `replay_complete: true` when that id is at or below the log's head and the gap fits the replay's bounds (at most 256 events whose frames total at most 1 MiB), so every event after it is replayed before it goes live and a client may skip the refresh it would owe the gap, and `false` with no resume, past either bound, or above the head (a log that was reset).
-  An events subscription that falls 64 events behind the relay catches up from the log within the same bounds and goes on;
-  past them, or once the log is reset, it ends as `behind` and the page subscribes again.
+  An events subscription replays the events it missed, catches up after a drop, and logs each drop, catch-up and end:
+
+  - An events subscription resumes after a decimal event id;
+    its `events_start` says `replay_complete: true` when that id is at or below the log's head and the gap fits the replay's bounds (at most 3000 events whose encodings, display trees included, total at most 16 MiB: `maxLiveReplay` and `maxLiveReplayBytes`), so every event after it is replayed before it goes live and a client may skip the refresh it would owe the gap, and `false` with no resume, past either bound, or above the head (a log that was reset).
+    The bounds limit the memory and the work of one replay, not a span of time: how many events commit in a minute varies.
+    An events subscription that falls 64 events behind the relay catches up from the log within the same bounds and goes on;
+    past them, or once the log is reset, it ends as `behind` and the page subscribes again.
+
+  - Each drop of an events subscription, each catch-up after a drop, and each `ended` frame of an events subscription logs one line:
+    `dispatch: the event relay dropped an events subscription that fell behind` at the drop, `dispatch: an events subscription caught up from the event log after a relay drop` once the events it caught up are queued for the socket, `dispatch: an events subscription stopped before it queued its catch-up` when the socket or the subscription ends first, and `dispatch: an events subscription ended as behind` at each `ended` frame.
+    A read that fails before the feed starts also warns `dispatch: an events subscription could not …; it ends, and its page subscribes again` before the retry's wait that comes ahead of its `ended` frame.
+    That warning carries only the read's `error`, and the `ended` line logged after it carries the rest.
+
+  - Each line of a drop, a catch-up or an `ended` frame names the subscription (`sub`) and `after`, the id it holds every event through, which a subscription that named no since and has not started lacks.
+    A line whose catch-up or replay read the relay's cursor also names that cursor as `through`, so the gap it counted is `(after, through]`.
+    The group `lag` holds what the reads counted of that gap: `lag.events`, its events, and `lag.bytes`, the bytes of the frames' `event` members (`encodeLiveEvent`, display trees included).
+    Beside each, `lag.events_measure` or `lag.bytes_measure` says how far it is known.
+    `exact` is the whole count.
+    `at_least` is a lower bound, where a read stopped just past a bound: an event count of 3001, whose bytes are `unknown`, or the bytes encoded through the first event past 16 MiB, beside an exact event count.
+    `unknown`, with no number, is a count nothing took: at the drop, at a reset or a shutdown, or where a read failed before it counted.
+    No read runs or goes on only to fill a line.
+
+  - An `ended` line's `reason` is `past the replay's event bound`, `past the replay's byte bound`, `the event log was reset`, `the event relay ended its run: the event log was reset, or the server is shutting down`, or `could not …` for a read or a relay subscription that failed, and then the line is a warning that carries the `error`.
+    Its `queued` says whether the `ended` frame was queued for the socket, and is `false` when the socket or the subscription ended first.
+
   An agent view holds at most 8 MiB of queued frames and ends as `behind` past that.
   Every agent view open when Dispatch's agent-stream NATS connection drops or closes also ends as `behind`, since a frame a session publishes before the reconnect reaches no view; the connection's own log line, `envoy nats disconnected` with a `name` that begins with `dispatch-agent-stream`, marks each outage.
   An agent view whose session listens on its control subject but answers no replay request within 2 s (`agentStreamReplayTimeout`) sends none of the session's frames until the session answers the request of a later re-arm, every 10 s: the page marks a gap before a frame that comes ahead of any replay, but can load that gap only from the cursor a replay gives, so the replay goes first; a session nobody listens for gets its frames at once.
@@ -10325,7 +10346,12 @@ Each item below names a path with its method and identity, then its purpose.
     The public text check refuses a host below `.internal.` everywhere, and one ending in `.internal` only in a pull request's own text, where it still lets `metadata.google.internal` and `host.docker.internal` pass: over the whole repository such names are well known, while the line is pasted into public text with no reader in between and drops them too.
     A key counts in any case, at the start of a word or after a character that is neither a letter nor a digit, and up to the end of its number: `ACME-12's`, `(ACME-12)` and `fix/acme-12-lines` each hold one.
     `UTF-8`, `SHA-256` and `TEST-1` hold none while no project is called UTF, SHA or TEST, and `kernel-6.8` holds none even where KERNEL is a project, since a number that runs on into a decimal part is a version.
-    What is left, when it is longer than 80 runes, is cut at the last blank within its first 80 runes, or, where those runes hold no blank, at the limit itself, with `…` where it was cut; a cut text is judged again, since a cut at the limit can fall inside a word and leave a key the whole word did not hold; a reading of which nothing is left, before the cut or after that second judging, says `The reading holds only words this line leaves out.`, and a result with no reading says `The role recorded no reading.`
+    Each run of consecutive words the line leaves out, whether a word holds a rune outside those plain ones or is a plain word that holds `://`, a private or Dispatch host or an issue key, leaves one `…` in its place.
+    What is left, including those marks, when it is longer than 80 runes, is cut at the last blank within its first 80 runes, or, where those runes hold no blank or only the one after a leading `…`, at the limit itself.
+    The cut leaves `…` unless a mark already ends the text.
+    A cut text is judged again, since a cut at the limit can fall inside a word and leave a key the whole word did not hold.
+    That judging keeps existing mark words and marks any newly dropped run, collapsing adjacent marks.
+    A reading of which only marks or nothing remain, before the cut or after that second judging, says `The reading holds only words this line leaves out.`, and a result with no reading says `The role recorded no reading.`
     Words are judged only until what is kept passes 80 runes, since the cut reads no further.
     No line is stored: each is written when it is answered, from the projects Dispatch holds then.
 
@@ -10643,6 +10669,10 @@ Each item below names a path with its method and identity, then its purpose.
   `{id}` must be a UUID.
   Every version on every artifact read and list (this route, the issue and project artifact lists, the issue read, the reference reads, and each version write's answer and event) carries `size`:
   the bytes it stores, a file's or an image's bytes or a document's markdown, read from the row's own length without rendering the document or loading its history.
+  A retired document (`docs.RetireDocument`) answers as any other, with `Dispatch-Document-Retired: ?1` (`contracts.DispatchDocumentRetiredHeader`) beside the same body, which `model.Artifact.Retired` decides from its retirement record, at a cut from that record as it stood then (`getArtifact`).
+  No list of its owner's documents names it, it takes no new text, and each of its versions stays readable.
+  Writes remain refused: `409 DECISIONS_ARE_NODES` for an issue's decisions document and `409 DOCUMENT_RETIRED` for other retired documents.
+  Any other answer, and every refusal, carries no such header.
   A document's `approval` holds its latest review's `carries_version` (`/api/v1/artifacts/{id}/reviews`, below), null where that review is no carry or no review stands.
 
 - `/api/v1/artifacts/{id}/rebuild` (POST; cookie, trusted header, or bearer; needs the `person` scope)
@@ -11127,6 +11157,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   Read an issue artifact and its incoming references.
   `{slug}` is resolved within `{key}`.
+  A retired document is read here by its slug, and answers with `Dispatch-Document-Retired: ?1`, as `/api/v1/artifacts/{id}` does; a filename finds only a document the issue still lists.
 
 - `/api/v1/issues/{key}/artifacts/{slug}/text` (GET; cookie, trusted header, or bearer)
 
@@ -11153,6 +11184,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   Read an unlinked project artifact and its incoming references.
   `{slug}` is resolved within `{key}`.
+  A retired document is read here by its slug, and answers with `Dispatch-Document-Retired: ?1`, as `/api/v1/artifacts/{id}` does; a filename finds only a document the project still lists.
 
 - `/api/v1/projects/{key}/artifacts/{slug}/summary` (GET; cookie, trusted header, or bearer)
 
