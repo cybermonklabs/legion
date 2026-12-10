@@ -144,6 +144,17 @@ func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t 
 	waitReadyz(t, b.b)
 	ready := startLaneReadStream(t, b.b, "/readyz", 25*time.Millisecond)
 	ready.waitForAnswer(t)
+	// Write the ask between the candidate's first two ticks. A tick reads the rows it owes early
+	// in the tick, and the next tick starts one interval after a tick ends, so an ask written
+	// during the first tick after that read would wait a full interval plus the rest of that tick.
+	// The first tick logs its count before that read; a sixth of an interval after the line, the
+	// first tick has ended and the second is still far off, so the one-interval bound
+	// requireAskTick holds the tick to stays the bound the check states.
+	const counted = `msg="dispatch: decisions step counted what it owes"`
+	testwait.WithinPolling(t, docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the candidate's first decisions tick to count what it owes", func() bool {
+		return strings.Contains(b.b.Output.String(), counted)
+	})
+	time.Sleep(docs.BlockIndexReconcileInterval / 6)
 	ask := openEarlierAsk(t, old, issue)
 	requireAskTick(t, b, ask, true)
 	ready.finish(t, 0)
