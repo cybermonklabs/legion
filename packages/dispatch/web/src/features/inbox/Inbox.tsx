@@ -263,6 +263,9 @@ import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
 
+/** CONTROL ONLY: text far longer than any cap a control puts on a row. */
+const CONTROL_LONG = "Long words that run past the cap of this row ".repeat(30);
+
 /** One of the **Filter** panel's five controls that opens a popover of its own: one of the four
  *  filter fields, or the assignee control beside them. */
 type InboxFilterPanel = InboxFilterField | "assignee";
@@ -526,7 +529,7 @@ function ShortRowFrame({
       section={section}
       selected={selected}
     >
-      <div className="flex h-14 items-center gap-3 px-3" data-inbox-compact-row="">
+      <div className="mx-auto flex h-14 max-w-[1000px] items-center gap-3 px-3" data-inbox-compact-row="">
         <span className="relative flex shrink-0 items-center gap-3" data-inbox-row-lead="">
           <span className="flex shrink-0 items-center justify-center" data-inbox-row-check="">
             {check}
@@ -549,6 +552,7 @@ function ShortRowFrame({
             </span>
             <RowStatusMark status={status} />
             {keyPart}
+            <span className="min-w-0 truncate">{CONTROL_LONG}</span>
             {title === null ? (
               <span className="min-w-0 flex-1" />
             ) : (
