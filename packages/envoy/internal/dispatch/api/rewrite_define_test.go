@@ -1468,11 +1468,12 @@ func TestAKeyedDefineThatFailsAfterItsModelCallKeepsItsFailure(t *testing.T) {
 
 // A Define whose write the database holds past defineBound ends at that bound on the server's
 // clock, while the database still holds the write: the keyed request answers 500 once the clock
-// reaches the bound, far short of the keyed layer's own (keyedHandlerLimit, ten minutes), and the
-// definition and its Define use never commit, once the hold has ended too. The server runs on a
-// fake clock the test moves to the bound. A trigger on definitions makes each insert wait for an
-// advisory lock the test holds and nothing else takes, so the backend that waits behind the test's
-// lock is the Define's insert, and the test lets it go only after the answer.
+// reaches the bound, far short of the keyed layer's own (contracts.IdempotencyRunLimit, ten
+// minutes), and the definition and its Define use never commit, once the hold has ended too. The
+// server runs on a fake clock the test moves to the bound. A trigger on definitions makes each
+// insert wait for an advisory lock the test holds and nothing else takes, so the backend that
+// waits behind the test's lock is the Define's insert, and the test lets it go only after the
+// answer.
 func TestADefinitionHandlerBoundsDatabaseWait(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)

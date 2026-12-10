@@ -60,9 +60,9 @@ const (
 
 // defineBound limits the request context used for Define's reads, model call, transaction,
 // listener send and answer read. A stalled transaction must not keep a Define and its key for
-// the keyed layer's ten-minute bound (keyedHandlerLimit). Post-commit side-question settlement
-// deliberately uses postContext instead: the request's deadline must not prevent the record of
-// a confirmed delivery or a failed send from being written.
+// the keyed layer's ten-minute bound (contracts.IdempotencyRunLimit). Post-commit side-question
+// settlement deliberately uses postContext instead: the request's deadline must not prevent the
+// record of a confirmed delivery or a failed send from being written.
 const defineBound = 150 * time.Second
 
 // The states of a definition's side question (definitionAgent.State).
@@ -866,7 +866,7 @@ func (s *server) blockWordingAt(ctx context.Context, askID string, subject revie
 		var unreadable *docs.ErrAskBlockUnrepresentable
 		if !errors.Is(err, pmdoc.ErrTargetNotFound) && !errors.As(err, &unreadable) {
 			slog.Warn("dispatch: read a decision block's wording at a past version",
-				"block", subject.BlockID, "version", version, "error", err)
+				"block", subject.BlockID, "version", version, "error", docs.LoggedError(err))
 		}
 		return &model.TextWording{}, nil
 	}
