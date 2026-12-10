@@ -169,6 +169,7 @@ var settingRoles = map[string]settingRole{
 	// that setting's row marks.
 	"BROKER_NATS_HOLD_READ":             givesNone("a switch"),
 	"BROKER_NATS_STREAMS_OPERATOR_MADE": givesNone("a switch"),
+	"BROKER_NATS_REQUIRE_SELECTION_TTL": givesNone("a switch"),
 	"BROKER_NATS_HOLD_SIGNING_KEYS":     givesNone("public keys"),
 	// Load's int.
 	"BROKER_NATS_HOLD_POOL_SIZE": givesNone("a number of connections"),

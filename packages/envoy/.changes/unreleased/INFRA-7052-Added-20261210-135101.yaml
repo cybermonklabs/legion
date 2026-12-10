@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  The broker's NATS auth service can refuse a connection whose grant writes the session consumers'
+  selection bucket and whose client name lacks the word `selection-ttl`, the word a build names
+  once every record it writes to `envoy_session_consumers` carries a `Nats-TTL`. The service copies
+  the client's name (`CONNECT`'s `name`) from each authorization request, and the rule follows the
+  grant rather than a list of kinds: it applies wherever the grant the service would answer with
+  publishes a subject under `$KV.envoy_session_consumers.` (today a listener's, the webhook
+  listener's, an edge listener's, and the operator's while the writer hold is held), and the word
+  may be any whitespace-separated word of the name after its first. The new
+  `BROKER_NATS_REQUIRE_SELECTION_TTL` is its setting (default `false`; `true`, `false` or unset,
+  and any other value refuses the start). With it `true` such a connection is refused
+  `client name lacks selection-ttl: the <kind> grant writes envoy_session_consumers`, counted in
+  `broker_nats_callout_decisions_total` under the reason `lacks_selection_ttl`. With it `false` the
+  connection is admitted as before and counted in the new
+  `broker_nats_callout_name_word_would_refuse_total{word="selection-ttl",kind="<grant's kind>"}`.
+  Turn the setting on only once that count, summed over every broker pod, has stayed at zero for 7
+  full days. A static user of the hub's `auth.conf` skips the auth service, so neither the refusal
+  nor the count reaches it.
+time: 2026-12-10T13:51:01Z
+custom:
+    Issue: INFRA-7052

@@ -952,7 +952,8 @@ type Config struct {
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_HOLD_READ,
-	// BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE:
+	// BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_REQUIRE_SELECTION_TTL,
+	// BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE:
 	// the NATS auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends
 	// the authorization of every connection its configuration lists no static user for, and which
 	// answers each with a NATS user of that connection's own, and the NATS writer hold it decides
@@ -1045,6 +1046,14 @@ type Config struct {
 	// the operator makes, changes or removes a stream, for a hub whose every program beside the
 	// auth service starts with ENVOY_STREAMS_OPERATOR_MADE=1 and only reads its streams, so it is
 	// set true only after each of them does.
+	// BROKER_NATS_REQUIRE_SELECTION_TTL, true or false, default false, is whether the auth service
+	// refuses a connection whose grant writes a key of the session consumers' selection bucket
+	// ($KV.envoy_session_consumers.>, read from the grant whatever its kind, the operator's while
+	// the hold is held included) and whose client name lacks the word selection-ttl after its
+	// first word, which a build that writes every such record with a Nats-TTL names
+	// (lacks_selection_ttl): false, such a connection is admitted as before and counted in
+	// broker_nats_callout_name_word_would_refuse_total by the grant's kind; true, it is refused, so
+	// it is set true only once that count has stayed at zero for 7 full days.
 	// BROKER_NATS_HOLD_SIGNING_KEYS is the operator's Ed25519 public keys, a list for rotation,
 	// parted by whitespace or commas, each the unpadded base64url of its 32 bytes and refused by its
 	// place in the list, never its text: every write of the /v1/nats-hold routes must be signed by
@@ -1283,6 +1292,10 @@ type NATSCallout struct {
 	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: whether the auth service answers
 	// every client but the operator without a stream create, update, delete or restore.
 	StreamsOperatorMade bool
+	// RequireSelectionTTL is BROKER_NATS_REQUIRE_SELECTION_TTL: whether the auth service refuses a
+	// connection whose grant writes the session consumers' selection bucket and whose client name
+	// lacks the word selection-ttl, rather than admitting and counting it.
+	RequireSelectionTTL bool
 	// HoldSigningKeys is BROKER_NATS_HOLD_SIGNING_KEYS, in the list's order: the operator's public
 	// keys, retired ones kept verify-only among them, one of which must have signed every hold row,
 	// record and cutover row a route stores and the auth service reads.

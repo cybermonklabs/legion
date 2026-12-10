@@ -139,9 +139,10 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	return settings, nil
 }
 
-// loadNATSHold reads the writer hold's switch and signing keys, and the switch of the auth
-// service's narrowing, BROKER_NATS_STREAMS_OPERATOR_MADE (Config.NATS documents each), into
-// settings. Each switch is true, false or unset, which is false, and nothing else (natsSwitch).
+// loadNATSHold reads the writer hold's switch and signing keys, the switch of the auth service's
+// narrowing, BROKER_NATS_STREAMS_OPERATOR_MADE, and the switch of its selection-ttl word,
+// BROKER_NATS_REQUIRE_SELECTION_TTL (Config.NATS documents each), into settings. Each switch is
+// true, false or unset, which is false, and nothing else (natsSwitch).
 // Each entry of BROKER_NATS_HOLD_SIGNING_KEYS, parted by whitespace or commas, is the unpadded
 // base64url of a 32-byte Ed25519 public key, and one that is not is refused by its place in the
 // list, never by its text, since text pasted there in error may be the private half. None of them
@@ -155,6 +156,9 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 		return err
 	}
 	if settings.StreamsOperatorMade, err = natsSwitch(getenv, "BROKER_NATS_STREAMS_OPERATOR_MADE"); err != nil {
+		return err
+	}
+	if settings.RequireSelectionTTL, err = natsSwitch(getenv, "BROKER_NATS_REQUIRE_SELECTION_TTL"); err != nil {
 		return err
 	}
 	keys, err := signedrecord.ParsePublicKeys("BROKER_NATS_HOLD_SIGNING_KEYS", getenv("BROKER_NATS_HOLD_SIGNING_KEYS"))
