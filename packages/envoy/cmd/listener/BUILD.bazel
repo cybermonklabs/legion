@@ -316,6 +316,7 @@ go_test(
         "role_keep_reads_test.go",
         "role_keep_refusal_test.go",
         "role_keep_sessions_copy_behind_test.go",
+        "role_keep_stop_test.go",
         "role_keep_sweep_window_test.go",
         "role_keep_test.go",
         "role_keep_unaccounted_counter_test.go",
