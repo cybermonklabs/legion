@@ -346,9 +346,8 @@ func (kv *sweepRoleKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyVal
 }
 
 // sweepRoleJS is sweepRoleKeyValue's jetstream twin: its deletes count with the wrapper's, run its
-// hook, take its delay and its failures (sweepRoleKeyValue.deleting). The delay is the wrapper's
-// own, which stands in for the round trip a deployed bucket's call pays and an in-process server
-// does not: the sweep rows' subject is what a deregistration costs the bucket.
+// hook and take its failures (sweepRoleKeyValue.deleting), so a deregistration's deletes count
+// whichever handle sends them.
 type sweepRoleJS struct {
 	jetstream.KeyValue
 	kv *sweepRoleKeyValue

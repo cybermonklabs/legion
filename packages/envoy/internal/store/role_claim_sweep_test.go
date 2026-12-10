@@ -100,8 +100,8 @@ func (kv *sweepRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) error 
 }
 
 // deleting counts a delete of key through this handle or its jetstream twin (sweepRoleJS), runs
-// beforeFirstDelete ahead of the first, delays it by delay, and answers the failure failDelete
-// names for key, nil for none.
+// beforeFirstDelete ahead of the first, and answers the failure failDelete names for key, nil for
+// none.
 func (kv *sweepRoleKeyValue) deleting(key string) error {
 	kv.mu.Lock()
 	kv.deletes[key]++
