@@ -103,10 +103,11 @@ The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
 
 The reset before each row (`resetDatabase`, `e2e/seed.ts`) accounts for every table of the
-schema in one of four groups: the tables its list names and every table whose foreign key
-reaches one of those, directly or through another such table; the store's tables it deletes a
-scenario's rows from; the rows it writes back; and the tables it keeps, each with its reason
-beside its name (`kept`). A migration that adds a table puts it in one of them: the row of
+schema in one of four groups: the tables its list names, every table whose foreign key
+reaches one of those, directly or through another such table, and the append-only CI report
+tables, which refuse a delete and which it empties with one `TRUNCATE`; the store's tables it
+deletes a scenario's rows from; the rows it writes back; and the tables it keeps, each with its
+reason beside its name (`kept`). A migration that adds a table puts it in one of them: the row of
 `e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
 empty table included.
 

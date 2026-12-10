@@ -11,11 +11,13 @@ import { harnessApplicationName, sql } from "./psql";
 
 // The reset accounts for every table of the schema in one of four groups: it empties each table
 // on the list below and each table the closure below reaches from one on it through a foreign
-// key (`truncated`); it deletes the rows a scenario wrote from the store's own two tables
-// (`storeDeletes`); it writes back the rows of `rewrites`; and it leaves each table of `kept`, for
-// the reason written beside the table's name. A table in none of the four is one whose rows a
-// scenario would leave to the next, whether or not it holds any now: e2e/reset.e2e.ts reads the
-// schema the server migrated and fails naming each such table (`tablesTheResetMisses`).
+// key (`truncated`), and the append-only report tables, which refuse the delete that empties the
+// others (`appendOnlyTables`); it deletes the rows a scenario wrote from the store's own two
+// tables (`storeDeletes`); it writes back the rows of `rewrites`; and it leaves each table of
+// `kept`, for the reason written beside the table's name. A table in none of the four is one
+// whose rows a scenario would leave to the next, whether or not it holds any now:
+// e2e/reset.e2e.ts reads the schema the server migrated and fails naming each such table
+// (`tablesTheResetMisses`).
 const tables = [
   "agent_tokens",
   // The read-only personal tokens (migration 20261120023712), a table of their own beside
@@ -293,10 +295,29 @@ const storeDeletes = [
 // holding it waits for the reset rather than meeting it in a cycle.
 const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
 
-// The tables the reset touches beside the closure: the store's two and the write-backs. The reset
-// locks them (`resetDatabaseOnce`), and the schema check counts them as covered
-// (`tablesTheResetMisses`).
-const scopedTables = [...storeDeletes, ...rewrites].map((entry) => entry.table);
+// The append-only CI report tables (migration 20261209215100): a target report's header and its
+// rows, and a selection report's header and its rows. A row trigger on each
+// (`ci_report_is_immutable`) refuses the UPDATE or DELETE of any row, so the delete that empties
+// the closure would fail on them; and left, a report one scenario wrote would decide the check of
+// a later scenario that names the same target at the same repository and head, as the rows of
+// e2e/verification.e2e.ts do. A TRUNCATE fires no row trigger, and the migration declares no
+// TRUNCATE trigger, so the reset empties the four in one TRUNCATE (`resetDatabaseOnce`) and the
+// production triggers stay as they are. It names no CASCADE: a table whose foreign key reached
+// one of the four would fail the reset, naming that table, rather than be emptied unseen.
+const appendOnlyTables = [
+  "ci_target_rows",
+  "ci_target_reports",
+  "ci_selection_rows",
+  "ci_selection_reports",
+];
+
+// The tables the reset touches beside the closure: the store's two, the write-backs and the
+// append-only report tables. The reset locks them (`resetDatabaseOnce`), and the schema check
+// counts them as covered (`tablesTheResetMisses`).
+const scopedTables = [
+  ...[...storeDeletes, ...rewrites].map((entry) => entry.table),
+  ...appendOnlyTables,
+];
 
 // The tables the reset keeps, each with the reason it stays, which is why none of them is on the
 // lists above.
@@ -652,6 +673,7 @@ async function resetDatabaseOnce(): Promise<void> {
         holds_rows boolean;
         held bigint;
         counts text[] := '{}';
+        reports_held boolean := false;
         contended regclass;
         holders text;
         others int[];
@@ -705,10 +727,12 @@ async function resetDatabaseOnce(): Promise<void> {
         -- The closure the deletes below reach (truncated, above this function).
         ${truncated}
         SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
-        -- Every table this block empties, which is the closure plus the store's own two, and every
-        -- row it writes back: the locks cover what the scoped deletes and the write-backs below
-        -- touch as well, so nothing writes a node or a tuple between the projection's delete and
-        -- theirs, and no pass reads a cursor between the log's delete and its write-back.
+        -- Every table this block empties, which is the closure, the store's own two and the
+        -- append-only report tables, and every row it writes back: the locks cover what the scoped
+        -- deletes, the TRUNCATE and the write-backs below touch as well, so nothing writes a node
+        -- or a tuple between the projection's delete and theirs, no report is appended while the
+        -- reset empties the others, and no pass reads a cursor between the log's delete and its
+        -- write-back.
         locked := targets || ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[];
         LOOP
           tries := tries + 1;
@@ -778,6 +802,12 @@ ${storeDeletes
       `            SELECT count(*) INTO held FROM ${entry.rows};\n            counts := counts || format('%s=%s', ${sqlLiteral(entry.table)}, held);`
   )
   .join("\n")}
+${appendOnlyTables
+  .map(
+    (table) =>
+      `            SELECT count(*) INTO held FROM ${table};\n            IF held > 0 THEN\n              counts := counts || format('%s=%s', ${sqlLiteral(table)}, held);\n              reports_held := true;\n            END IF;`
+  )
+  .join("\n")}
             RAISE LOG 'reset: probe % ms; rows at the start: %', ${elapsedMs},
               coalesce(nullif(array_to_string(counts, ' '), ''), 'none');
             phase_start := clock_timestamp();
@@ -798,6 +828,14 @@ ${storeDeletes
             RAISE EXCEPTION 'tables still held rows after % delete passes: %', passes, deletes;
           END IF;
         END LOOP;
+        -- The append-only report tables (appendOnlyTables, above this function), which refuse the
+        -- deletes above: one TRUNCATE of the four, under the locks the block took, and only where
+        -- the first pass counted a row in one, as the deletes empty only the tables holding rows.
+        IF reports_held THEN
+          TRUNCATE ${appendOnlyTables.join(", ")};
+          RAISE LOG 'reset: append-only reports % ms', ${elapsedMs};
+          phase_start := clock_timestamp();
+        END IF;
         -- The store, after the projections it holds: a node may go only once the rows whose
         -- foreign key names it are gone, which the loop above did. Each delete keeps the rows
         -- the schema migration seeded and takes every row a scenario wrote.
@@ -910,11 +948,12 @@ export async function resetDatabase(): Promise<void> {
  * The tables of the schema the server migrated that are in none of the reset's four groups (the
  * comment above `tables`), sorted by name: each base or partitioned table of `public` that is not
  * in the closure the reset empties (`truncated`, walked from `tables` alone, as the reset walks
- * it), not a store table it deletes a scenario's rows from (`storeDeletes`), not written back
- * (`rewrites`) and not kept with its reason (`kept`). Whether a table holds rows now does not
- * matter: an empty table is one the next scenario can write. Each name of the last three groups is
- * read as a `regclass`, as the reset reads the tables it locks, so a name the schema no longer
- * holds fails the read, naming it. e2e/reset.e2e.ts holds the reset to an empty answer.
+ * it), not an append-only report table it truncates (`appendOnlyTables`), not a store table it
+ * deletes a scenario's rows from (`storeDeletes`), not written back (`rewrites`) and not kept with
+ * its reason (`kept`). Whether a table holds rows now does not matter: an empty table is one the
+ * next scenario can write. Each name but the closure's is read as a `regclass`, as the reset reads
+ * the tables it locks, so a name the schema no longer holds fails the read, naming it.
+ * e2e/reset.e2e.ts holds the reset to an empty answer.
  */
 export async function tablesTheResetMisses(): Promise<string[]> {
   const named = [...scopedTables, ...Object.keys(kept)];
