@@ -2,7 +2,6 @@ package testwait
 
 import (
 	"fmt"
-	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -21,8 +20,6 @@ type waitsClock interface {
 	Now() time.Time
 	// Timer returns a channel that receives once at has come, and the function that releases it.
 	Timer(at time.Time) (<-chan time.Time, func() bool)
-	// wall is the wall clock's moment at which at comes.
-	wall(at time.Time) time.Time
 }
 
 // clockBox holds a waitsClock, so that one atomic pointer can hold the wall clock and a step clock
@@ -51,20 +48,11 @@ func (wallClock) Timer(at time.Time) (<-chan time.Time, func() bool) {
 	return timer.C, timer.Stop
 }
 
-func (wallClock) wall(at time.Time) time.Time { return at }
-
 // Now is the time on the clock the waits of this binary read: the wall clock's, or, in a child that
 // took SetUpDone, its step clock's, which stands at the waits' give-up and moves only at the
 // child's own steps. A fixture that keeps a span or a deadline of its own reads its start here
-// (Within, WallTime).
+// (Within).
 func Now() time.Time { return currentClock().Now() }
-
-// WallTime is the wall clock's moment at which at, a moment on the clock the waits read (Now),
-// comes: at itself on the wall clock, and on a child's step clock, which does not follow the wall
-// clock, the wall clock's now plus what is left until at on the step clock, or now once at has come
-// there. It is for a deadline only the kernel keeps, such as a socket's, which a fixture takes from
-// the waits' clock.
-func WallTime(at time.Time) time.Time { return currentClock().wall(at) }
 
 // Stepped reports whether the waits of this binary read a step clock (SetUpDone), on which nothing
 // the machine does moves the time. A fixture whose span another library keeps for it on the wall
@@ -95,17 +83,19 @@ func Pause(d time.Duration) { Within[struct{}](nil, d) }
 
 // stepClock is the clock a child test binary gives the waits here (waitsClock). Its time moves only
 // when a timer armed on it fires, which moves it to the timer's moment when that is later. A timer
-// fires only once a wait is blocked waiting on a timer and no timer still pending is due before it
-// (fireOnceWaited): timers fire in the order of their moments, as the wall clock's do, so a stand-in
-// that answers on this clock answers before a bound due after it ends; a wait that gives up without
-// waiting never gets its tick, and a value that came before the wait blocked is taken first. A clock
-// with a deadline, the test binary's own (SetUpDone), ends the binary as go test's alarm would once
-// the next timer to fire is due past it. Its lock lets a wait on a goroutine other than the test's,
-// such as a hook's, read it beside the test goroutine.
+// fires only once a wait is blocked on a timer in received and no timer still pending is due
+// before it (fireOnceWaited): timers fire in the order of their moments, as the wall clock's do, so
+// a stand-in that answers on this clock answers before a bound due after it ends; a wait that gives
+// up without waiting never gets its tick, and a value that came before the wait blocked is taken
+// first. Its deadline, the test binary's own (SetUpDone), ends the binary as go test's alarm would
+// once the next timer to fire is due past it. Its lock lets a wait on a goroutine other than the
+// test's, such as a hook's, read it beside the test goroutine.
 type stepClock struct {
 	mu  sync.Mutex
 	now time.Time
-	// deadline is the test binary's deadline on this clock, or zero for none.
+	// deadline is the test binary's deadline on this clock, past which no timer of it fires
+	// (alarm). It is set when the clock is made (useStepClock) and never changes, so it is read
+	// without the lock.
 	deadline time.Time
 	timers   []*stepTimer
 }
@@ -127,13 +117,6 @@ func (c *stepClock) Now() time.Time {
 	return c.now
 }
 
-// setDeadline gives c the test binary's deadline on c, past which no timer of c fires (alarm).
-func (c *stepClock) setDeadline(deadline time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.deadline = deadline
-}
-
 func (c *stepClock) Timer(at time.Time) (<-chan time.Time, func() bool) {
 	timer := &stepTimer{at: at, fired: make(chan time.Time, 1), quit: make(chan struct{})}
 	c.mu.Lock()
@@ -149,20 +132,13 @@ func (c *stepClock) Timer(at time.Time) (<-chan time.Time, func() bool) {
 	}
 }
 
-// wall is the wall clock's moment at which at, a moment on c, comes: the wall clock's now plus
-// what is left until at on c, or now once at has come on c. c does not follow the wall clock, so
-// this is the moment for a deadline only the kernel keeps, such as a socket's.
-func (c *stepClock) wall(at time.Time) time.Time {
-	return time.Now().Add(max(at.Sub(c.Now()), 0))
-}
-
 // fireOnceWaited fires timer, moving c's time to its moment when that is later, once a goroutine of
-// this binary is blocked in a wait's own select on its timer and no other timer still pending on c
-// is due before it. It asks at the package's pace until then, and ends without firing once the
-// timer is stopped: a wait that returned without waiting has stopped it. It reads the stop again
-// after it found a wait blocked, so a timer whose wait returned while it read the stacks does not
-// fire for the next wait. A timer due past c's deadline that would fire next panics as go test's
-// alarm does (alarm): the binary's deadline comes first.
+// this binary is blocked in received's select on its timer (blockedInAWait) and no other timer
+// still pending on c is due before it. It asks at the package's pace until then, and ends without
+// firing once the timer is stopped: a wait that returned without waiting has stopped it. It reads
+// the stop again after it found a wait blocked, so a timer whose wait returned while it read the
+// stacks does not fire for the next wait. A timer due past c's deadline that would fire next panics
+// as go test's alarm does (alarm): the binary's deadline comes first.
 func (c *stepClock) fireOnceWaited(timer *stepTimer) {
 	for {
 		select {
@@ -178,10 +154,9 @@ func (c *stepClock) fireOnceWaited(timer *stepTimer) {
 				return
 			case c.earlierThan(timer):
 				c.mu.Unlock()
-			case !c.deadline.IsZero() && timer.at.After(c.deadline):
-				deadline := c.deadline
+			case timer.at.After(c.deadline):
 				c.mu.Unlock()
-				alarm(deadline, timer.at)
+				alarm(c.deadline, timer.at)
 			default:
 				if timer.at.After(c.now) {
 					c.now = timer.at
@@ -214,30 +189,27 @@ func alarm(deadline, at time.Time) {
 		deadline.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), at.Sub(deadline)))
 }
 
-// useStepClock gives the waits of this test binary a stepClock whose time is now, until t ends.
-func useStepClock(t testing.TB, now time.Time) *stepClock {
-	stepped := &stepClock{now: now}
-	clock.Store(&clockBox{stepped})
+// useStepClock gives the waits of this test binary a stepClock whose time is now and whose
+// deadline, the test binary's on that clock, is deadline, until t ends.
+func useStepClock(t testing.TB, now, deadline time.Time) {
+	clock.Store(&clockBox{&stepClock{now: now, deadline: deadline}})
 	t.Cleanup(func() { clock.Store(&clockBox{wallClock{}}) })
-	return stepped
 }
 
-// waitFrames is how a goroutine's stack names the functions of this package that select on a
-// wait's timer: received, which Receive, ReceiveInHelper, UntilChanged and so Returns wait in, then
-// Next, Span, Quiet, and nextQuestion, which Eventually waits in, each after this package's path.
-var waitFrames = func() []string {
-	path := strings.TrimSuffix(runtime.FuncForPC(reflect.ValueOf(GiveUpAt).Pointer()).Name(), "GiveUpAt")
-	return []string{path + "received[", path + "Next[", path + "Span(", path + "Quiet[", path + "nextQuestion("}
-}()
+// waitFrame is how a goroutine's stack names received, the function of this package whose select
+// on a wait's timer Receive, ReceiveInHelper, UntilChanged and Returns wait in, after this package's
+// path.
+var waitFrame = packagePrefix + "received["
 
-// blockedInAWait reports whether a goroutine of this binary is blocked in a wait's select on its
-// timer: its state is a select, and one of waitFrames is a frame of its stack, the first or any
-// below it. runtime.Stack forces its own traceback level, so GOTRACEBACK cannot hide the frames; a
-// Go release that renamed a wait's frame or the select's state would, and then a child's timer
-// would never fire: the child's wait then runs into the child's -timeout, which its parent gives as
-// a hang guard (RunChild), and the parent fails naming it. The stacks are read whole, in a buffer
-// grown until they fit, so a binary with many goroutines, a database pool's among them, still has
-// the waiting one read.
+// blockedInAWait reports whether a goroutine of this binary is blocked in received's select on its
+// timer: its state is a select, and waitFrame is a frame of its stack, the first or any below it. A
+// goroutine blocked in another wait (Eventually, Next, Span, Quiet) does not count. runtime.Stack
+// forces its own traceback level, so GOTRACEBACK cannot hide the frames; a Go release that renamed
+// received's frame or the select's state would, and then a child's timer would never fire: the
+// child's wait then runs into the child's -timeout, which its parent gives as a hang guard
+// (RunChild), and the parent fails naming it. The stacks are read whole, in a buffer grown until
+// they fit, so a binary with many goroutines, a database pool's among them, still has the waiting
+// one read.
 func blockedInAWait() bool {
 	buffer := make([]byte, 1<<20)
 	for {
@@ -249,13 +221,8 @@ func blockedInAWait() bool {
 	}
 	for _, stack := range strings.Split(string(buffer), "\n\n") {
 		header, frames, _ := strings.Cut(stack, "\n")
-		if !strings.Contains(header, " [select") {
-			continue
-		}
-		for _, frame := range waitFrames {
-			if strings.Contains(frames, frame) {
-				return true
-			}
+		if strings.Contains(header, " [select") && strings.Contains(frames, waitFrame) {
+			return true
 		}
 	}
 	return false

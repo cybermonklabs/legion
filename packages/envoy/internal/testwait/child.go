@@ -16,13 +16,15 @@ const childWaitDelay = 10 * time.Second
 // SetUpDone is the step a child test binary takes once its setup has reported done, in a child its
 // parent runs to read how a wait of the child gives up (RunChild). From the call until t ends, the
 // waits of this binary read a clock the child moves (stepClock) that stands at the moment they give
-// up (GiveUpAt): the next wait asks its question once and gives up, and a wait that waits on its
-// timer, such as Receive, takes a value already there and otherwise gives up once it is blocked on
-// that timer. An Eventually, whose end is a second before the test binary's deadline, asks once,
-// waits on the timer of that end, which the clock fires once the wait is blocked on it, asks once
-// more there and gives up. A fixture's own spans pass on that clock too (Within), in their moments'
-// order, and one that would end past the test binary's deadline, the margin past the give-up, ends
-// the binary as go test's alarm would, so what a child holds of the margin it holds in clock time.
+// up (GiveUpAt): a wait that asks, such as Until or InHelper, asks its question once and gives up,
+// and a wait that waits in received (Receive, ReceiveInHelper, UntilChanged, Returns) takes a value
+// already there and otherwise gives up once it is blocked on its timer. Eventually, Next, Span and
+// Quiet take no step of this clock: in a child they wait on the wall clock (Eventually asks at the
+// package's pace and Next waits for its stream, each until what it waits for comes; a Span or Quiet
+// holds its span), and none gives up at a step, so a child whose such wait never holds ends at its
+// hang guard. A fixture's own spans pass on that clock too (Within), in their moments' order, and
+// one that would end past the test binary's deadline, the margin past the give-up, ends the binary
+// as go test's alarm would, so what a child holds of the margin it holds in clock time.
 // The setup before the call ran on the wall clock under the shared wait's own bound, however long a
 // loaded machine took over it, so the give-up the child then reports comes at a step of its own,
 // and follows from what its waits did, not from how long the machine took. The child's -timeout is
@@ -34,7 +36,7 @@ func SetUpDone(t testing.TB) {
 	if !bounded {
 		t.Fatalf("testwait: %s: SetUpDone has no moment to give up at: the child has no deadline, and a child its parent runs (RunChild) takes the hang guard its parent gives it as its -timeout", t.Name())
 	}
-	useStepClock(t, end).setDeadline(end.Add(margin))
+	useStepClock(t, end, end.Add(margin))
 }
 
 // RunChild runs binary, the test binary that runs t, again, once, as a child of t: with env added

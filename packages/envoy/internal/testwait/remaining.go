@@ -57,8 +57,7 @@ func leftOf(t *testing.T, spare time.Duration, fn string) (time.Duration, error)
 	}
 	left := time.Until(deadline)
 	if left <= spare {
-		timeout, known := binaryTimeout()
-		return 0, errors.New(oneLine.Replace("testwait: " + t.Name() + ": " + spent(left, spare, timeout, known)))
+		return 0, errors.New(oneLine.Replace("testwait: " + t.Name() + ": " + spent(left, spare, binaryTimeout())))
 	}
 	shared.Watch(t, shared.Bound{Function: fn, End: deadline.Add(-spare), EndDescription: shared.DeadlineLess(spare), Caller: packagePrefix})
 	return left - spare, nil
@@ -69,35 +68,21 @@ func leftOf(t *testing.T, spare time.Duration, fn string) (time.Duration, error)
 // to raise it. A longer one was used up before the wait began, by the tests the binary ran first or
 // by this test's own earlier waits: the run is not set up wrong, and the text says how long the
 // binary had been running its tests, the -timeout it began with less left (testing.M sets the
-// deadline that long after the tests begin, M.startAlarm). known is false when that -timeout could
-// not be read.
+// deadline that long after the tests begin, M.startAlarm).
 // Callers not yet moved still use this, through Remaining and Left; it goes with its last caller.
-func spent(left, spare, timeout time.Duration, known bool) string {
-	switch {
-	case !known:
-		return fmt.Sprintf("the test binary's deadline leaves %s, not more than the %s this wait must leave its test: what ran before this wait used up that deadline (the -timeout the binary began with could not be read)",
-			left.Round(time.Millisecond), spare)
-	case timeout <= spare:
+func spent(left, spare, timeout time.Duration) string {
+	if timeout <= spare {
 		return fmt.Sprintf("the test binary's -timeout is %s, not more than the %s this wait must leave its test before the deadline, so no test has room to wait: raise -timeout",
 			timeout, spare)
-	default:
-		return fmt.Sprintf("the test binary's deadline leaves %s, not more than the %s this wait must leave its test: the binary began its tests %s ago under -timeout %s, and what ran before this wait (an earlier test, or this test's own earlier waits) used up that deadline",
-			left.Round(time.Millisecond), spare, (timeout - left).Round(time.Millisecond), timeout)
 	}
+	return fmt.Sprintf("the test binary's deadline leaves %s, not more than the %s this wait must leave its test: the binary began its tests %s ago under -timeout %s, and what ran before this wait (an earlier test, or this test's own earlier waits) used up that deadline",
+		left.Round(time.Millisecond), spare, (timeout - left).Round(time.Millisecond), timeout)
 }
 
 // binaryTimeout is the -timeout the test binary began its tests under, testing's -test.timeout
-// flag, and false when that flag cannot be read.
+// flag, read as testing registers it (a time.Duration flag). Its caller reads it only once
+// t.Deadline has reported a deadline, which only that flag sets.
 // Callers not yet moved still use this, through Remaining and Left; it goes with its last caller.
-func binaryTimeout() (time.Duration, bool) {
-	registered := flag.Lookup("test.timeout")
-	if registered == nil {
-		return 0, false
-	}
-	getter, ok := registered.Value.(flag.Getter)
-	if !ok {
-		return 0, false
-	}
-	timeout, ok := getter.Get().(time.Duration)
-	return timeout, ok
+func binaryTimeout() time.Duration {
+	return flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
 }

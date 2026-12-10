@@ -193,11 +193,11 @@ type goroutine struct {
 }
 
 var (
-	traceHeader  = regexp.MustCompile(`^goroutine (\d+)(?: [^\[]*)? \[([^\]]*)\](?: \{.*\})?:$`)
+	traceHeader  = regexp.MustCompile(`^goroutine (\d+) \[([^\]]*)\](?: \{.*\})?:$`)
 	traceCreator = regexp.MustCompile(`^created by (.*) in goroutine (\d+)$`)
 	waitedFor    = regexp.MustCompile(`, \d+ minutes?`)
 	frameArgs    = regexp.MustCompile(`\([^()]*\)$`)
-	frameOffset  = regexp.MustCompile(` \+0x[0-9a-f]+( fp=.*)?$`)
+	frameOffset  = regexp.MustCompile(` \+0x[0-9a-f]+$`)
 )
 
 // readTrace reads a goroutine's id from its trace's header, its creator's id from the first creator
@@ -230,8 +230,8 @@ func readTrace(trace string) *goroutine {
 }
 
 // stackKey is what goroutines of one stack share in g's trace: its state without the minutes it
-// has waited, its frames without their argument values, offsets and frame pointers, and its
-// creator line without the creator's id. The labels after the state are left out too.
+// has waited, its frames without their argument values and offsets, and its creator line without
+// the creator's id. The labels after the state are left out too.
 func (g *goroutine) stackKey() string {
 	lines := strings.Split(g.trace, "\n")
 	key := make([]string, 0, len(lines))

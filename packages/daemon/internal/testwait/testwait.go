@@ -254,14 +254,12 @@ func ReceiveWithin[T any](t *testing.T, bound time.Duration, what, why string, c
 	return zero
 }
 
-// timeoutFlag is the test binary's -test.timeout, and 0 when it has none: the span flagDeadline
-// adds to the process's start. BinaryDeadline reads that flag too, for a TestMain, and adds it to
-// the moment it is called.
+// timeoutFlag is the test binary's -test.timeout: the span flagDeadline adds to the process's
+// start. Its caller, Receive, reads it only once t.Deadline has reported a deadline, which only
+// that flag sets, so flagDeadline has one. BinaryDeadline reads that flag too, for a TestMain, and
+// adds it to the moment it is called.
 func timeoutFlag() time.Duration {
-	deadline, ok := flagDeadline()
-	if !ok {
-		return 0
-	}
+	deadline, _ := flagDeadline()
 	return deadline.Sub(started)
 }
 

@@ -111,11 +111,11 @@
 // child reports follows from what its waits did, not from how long a loaded machine took over the
 // setup.
 //
-// A fixture that keeps a span or a deadline of its own, a hang guard on a request, a stand-in's
-// latency, a socket's deadline at the give-up, reads it on the same clock (Now, Within, Pause,
-// WallTime, Stepped): on the wall clock it is what it was, and in a child that took the step it
-// passes on the step clock, in its moment's order, and one that would end past the binary's
-// deadline there ends the binary as go test's alarm would. None of them is a wait of a test's own.
+// A fixture that keeps a span or a deadline of its own, a hang guard on a request or a stand-in's
+// latency, reads it on the same clock (Now, Within, Pause, Stepped): on the wall clock it is what
+// it was, and in a child that took the step it passes on the step clock, in its moment's order, and
+// one that would end past the binary's deadline there ends the binary as go test's alarm would.
+// None of them is a wait of a test's own.
 package testwait
 
 import (
@@ -220,7 +220,7 @@ func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan
 		}
 		// The end's timer is armed once, only once a reading before the end did not hold, as an
 		// Eventually's is (askedBy), released when the wait returns, and waited on in received,
-		// whose select a step clock fires its timers for (waitFrames).
+		// whose select a step clock fires its timers for (waitFrame).
 		if bounded && expired == nil {
 			var stop func() bool
 			expired, stop = currentClock().Timer(end)
@@ -526,8 +526,8 @@ func asked(end time.Time, bounded bool, holds func() bool) bool {
 // askedBy asks holds until it reports true, and reports whether it did, for an Eventually that
 // gives up at end on waits, the clock it read as it began. Once end has passed a false answer ends
 // the asking, so the question is asked once after end. Between two questions it waits for the
-// package's pace, or for end when that comes first (nextQuestion); it arms end's timer on waits
-// only once its first question was answered false before end.
+// package's pace, or for end when that comes first; it arms end's timer on waits only once its
+// first question was answered false before end.
 func askedBy(waits waitsClock, end time.Time, holds func() bool) bool {
 	if holds() {
 		return true
@@ -537,36 +537,20 @@ func askedBy(waits waitsClock, end time.Time, holds func() bool) bool {
 	}
 	expired, stop := waits.Timer(end)
 	defer stop()
-	var pacer *time.Timer
-	var paced <-chan time.Time
-	if _, stepped := waits.(*stepClock); !stepped {
-		pacer = time.NewTimer(pace)
-		defer pacer.Stop()
-		paced = pacer.C
-	}
+	pacer := time.NewTimer(pace)
+	defer pacer.Stop()
 	for {
-		nextQuestion(paced, expired)
+		select {
+		case <-pacer.C:
+		case <-expired:
+		}
 		if holds() {
 			return true
 		}
 		if !waits.Now().Before(end) {
 			return false
 		}
-		if pacer != nil {
-			pacer.Reset(pace)
-		}
-	}
-}
-
-// nextQuestion waits for an Eventually's next question: the receive of paced, the package's pace
-// after the last question, or of expired, the timer of the wait's end. On a step clock paced is
-// nil, since nothing the machine does moves that clock: the wait then waits for its end's timer
-// alone, which the clock fires once the wait is blocked here (waitFrames), so there an Eventually
-// that never holds asks once, then once more at its end.
-func nextQuestion(paced, expired <-chan time.Time) {
-	select {
-	case <-paced:
-	case <-expired:
+		pacer.Reset(pace)
 	}
 }
 
