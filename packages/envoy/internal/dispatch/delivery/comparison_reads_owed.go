@@ -169,7 +169,7 @@ func OweComparisonReads(ctx context.Context, db store.Queryer, owes []OwedRead) 
 			select o.kind, o.repo, o.ref, o.sha, o.number,
 				array(select k.key from jsonb_array_elements_text(o.issue_keys) with ordinality as k(key, at) order by k.at),
 				array(select k.key from jsonb_array_elements_text(o.missing_issue_keys) with ordinality as k(key, at) order by k.at)
-			from jsonb_to_recordset($1::jsonb) as o(kind text, repo text, ref text, sha text, number integer, issue_keys jsonb, missing_issue_keys jsonb)
+			from jsonb_to_recordset($1::jsonb) as o(kind text, repo text, ref text, sha text, number bigint, issue_keys jsonb, missing_issue_keys jsonb)
 			order by o.kind, o.repo, o.ref, o.sha, o.number
 			on conflict (kind, repo, ref, sha, number) do update set
 				(issue_keys, missing_issue_keys) = (

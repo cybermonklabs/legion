@@ -19,8 +19,8 @@
 -- (nameWrite); its count of the rows that still name an old name reads the table too.
 --
 -- A new table the release before this migration neither reads nor writes, so the two roll side by
--- side (cmd/dispatch/README.md, "Database migrations"), and the census answers 0 because the table
--- holds no row at this schema. Rolling back past this migration is an image rollback alone.
+-- side (cmd/dispatch/README.md, "Database migrations"). Rolling back past this migration is an
+-- image rollback alone.
 create table repository_default_branches (
     repo text primary key,
     branch text not null,

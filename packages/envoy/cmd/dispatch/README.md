@@ -5473,7 +5473,7 @@ Repository names are canonical and lowercased; branch names remain case-sensitiv
 A refusal is fresh for five minutes and answers only a commit with no stored branch answer.
 An answered compare deletes the refusal; the repository's stored default branch gets no refusal row.
 
-All three migrations create new tables that the previous release neither reads nor writes, so their censuses answer `0` and the releases can roll together.
+All three migrations create new tables that the previous release neither reads nor writes, so the releases can roll together.
 The boot's rename pass writes each table's `repo`, retaining its other fields and deleting collisions as described below.
 Rolling back past these migrations is an image rollback alone; the tables and their version rows remain.
 
