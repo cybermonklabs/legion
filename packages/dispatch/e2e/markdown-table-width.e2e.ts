@@ -2,6 +2,7 @@
  * Dispatch stores the tables and reads them back through the document room, past versions,
  * Inbox selection, and the server-rendered records behind each post surface. */
 import { readFileSync } from "node:fs";
+import { pinFontFaces } from "@legion/design/layout/check";
 import {
   createComment,
   createIssue,
@@ -14,7 +15,6 @@ import { documentEditor, indexedBlockAsk } from "./editor";
 import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
-import { pinFontFaces } from "./layout-check";
 import {
   POST_TABLE,
   SPEC_TABLE_PLACE,
