@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -280,11 +281,17 @@ func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
 				_, _ = w.Write([]byte(`{"access_token":"` + secret + `","expires_in":3600,"token_type":"Bearer"}`))
 			}))
 			t.Cleanup(tokens.Close)
-			dir := filepath.Join(t.TempDir(), "keys dir")
+			// Exercise both a blank and an apostrophe even when TMPDIR holds neither.
+			dir := filepath.Join(t.TempDir(), "the key's dir")
 			gcptest.WriteServiceAccountFile(t, filepath.Join(dir, "credentials.json"), "gac@example.iam.gserviceaccount.com", tokens.URL)
 			t.Chdir(dir)
 			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "credentials.json")
-			quoted := "'" + filepath.Join(dir, "credentials.json") + "'"
+			path := filepath.Join(dir, "credentials.json")
+			quoted := shellword.Word(path)
+			// Read the expected assignment back as one shell word, not just matching its text.
+			if got, err := shellReads(quoted); err != nil || got != path {
+				t.Fatalf("a shell reads %s as %q (%v), want %q", quoted, got, err, path)
+			}
 			return "GOOGLE_APPLICATION_CREDENTIALS=" + quoted + " ", "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=" + quoted + " "
 		}, []string{secret, "$GOOGLE_APPLICATION_CREDENTIALS"}},
 		{"control: the metadata server, no variable set", func(t *testing.T, o *gcp.Options) (string, string) {
@@ -337,6 +344,13 @@ func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
 			})
 		}
 	}
+}
+
+// shellReads returns the one word a POSIX shell reads, using an absolute shell path because
+// these rows put their stand-ins on PATH.
+func shellReads(word string) (string, error) {
+	out, err := exec.Command("/bin/sh", "-c", `set -- `+word+`; [ "$#" -eq 1 ] || { echo "$# words" >&2; exit 1; }; printf %s "$1"`).Output()
+	return string(out), err
 }
 
 // useProductionShapedDial serves fake over TLS on loopback (HTTP/2, as gRPC needs) for the rest of

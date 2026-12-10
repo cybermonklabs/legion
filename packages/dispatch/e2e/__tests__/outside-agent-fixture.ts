@@ -1,15 +1,20 @@
 /** What the outside agent's acceptance test files share: where the legs are, the rows each prints,
  *  and the helpers that copy a leg, make a PATH of text tools, give a leg its HOME and TMPDIR,
  *  and read a TSV. It runs no leg and imports no `bounded-subprocess.ts`: each test file runs its
- *  legs itself, through `runBounded`. `textToolPath` can still
- *  run `mise which` through `hostTool`. Each helper that makes a
- *  directory takes the test file's own `scratch`, whose directories that file's hooks remove. */
+ *  legs itself, through `runBounded`. `textToolPath` can run `mise which` through `hostTool`, and
+ *  `blankFreeScratch` probes whether a script runs under a base. Each helper takes a directory
+ *  maker of the test file's own, whose directories that file's hooks remove. */
 
-import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import { moduleRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  baseWithout,
+  cleanAncestor,
+  moduleRoot,
+  temporaryDirectories,
+} from "@legion/test-fixtures/temporary-directories";
 
 export const acceptance = fileURLToPath(new URL("../acceptance/", import.meta.url));
 export const publicLeg = join(acceptance, "outside-agent-public.sh");
@@ -43,6 +48,28 @@ export const publicRows = [
 
 /** A directory maker of a test file's own: `temporaryDirectories(...)`'s answer. */
 export type Scratch = (label: string) => string;
+
+declare const holdsNoBlank: unique symbol;
+/** Paths read as blank-separated command words or pins entries hold no whitespace. */
+export type BlankFreeScratch = Scratch & { readonly [holdsNoBlank]: true };
+
+/** Why a script cannot run under this base, or undefined; noexec bases must be refused. */
+function runsScripts(directory: string): string | undefined {
+  const probe = script(join(directory, "runs"), "#!/bin/sh\nexit 0\n");
+  try {
+    const ran = Bun.spawnSync([probe]);
+    return ran.success ? undefined : `a script there exits ${ran.exitCode}`;
+  } finally {
+    rmSync(probe, { force: true });
+  }
+}
+
+/** A maker for blank-separated command paths and pins, registered at the test's module scope. */
+export function blankFreeScratch(prefix: string, root: string): BlankFreeScratch {
+  return temporaryDirectories(prefix, {
+    root: baseWithout(/\s/g, [root, ...cleanAncestor(root, /\s/g), "/tmp"], runsScripts),
+  }) as BlankFreeScratch;
+}
 
 declare const holdsNoModulePathRefusal: unique symbol;
 /** A `Scratch` whose directories' paths hold no `?` or literal backslash `\`, so Bun can load

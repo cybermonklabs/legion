@@ -33,10 +33,12 @@ import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporar
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import {
   acceptance,
+  blankFreeScratch,
   codexRows,
   copyLeg,
   type LegRun,
   legDirectories,
+  moduleScratch,
   publicLeg,
   publicRows,
   rowsOf,
@@ -99,9 +101,12 @@ const withoutTools = skipWithout("bash", "curl");
 // on a shared disk. The sampled peak of a whole-file run is 3,166,208 allocated bytes. Up to eight
 // concurrent runs may share the host. Each run holds this scratch once. The need is eight times
 // that peak, rounded up to a power-of-two number of MiB: 32 MiB.
-const scratch = temporaryDirectories("outside-agent-acceptance", {
-  root: memoryRoot({ need: 32 * 2 ** 20 }),
-});
+const scratchRoot = memoryRoot({ need: 32 * 2 ** 20 });
+const scratch = temporaryDirectories("outside-agent-acceptance", { root: scratchRoot });
+// The legs split command values and pins entries on blanks, so only those paths move here.
+const blankFree = blankFreeScratch("outside-agent-acceptance-blank-free", scratchRoot);
+// The peer has Bun load a probe beside the copied leg; state and HOME keep the ordinary root.
+const modules = moduleScratch("outside-agent-acceptance-modules", scratchRoot);
 
 /** A copy of `leg` that defaults to PASS: every `UNKNOWN` reads `PASS` and every `exit 2` reads
  *  `exit 0`, in the leg and in what it sources. */
@@ -168,7 +173,7 @@ async function publicInputs(): Promise<Record<string, string>> {
   const targets = join(inputs, "targets.txt");
   writeFileSync(targets, `hub 127.0.0.1 ${await closedPort()}\n`);
   const approve = script(
-    join(inputs, "approve"),
+    join(blankFree("commands"), "approve"),
     '#!/bin/sh\necho "UNKNOWN: $1 no browser"\nexit 2\n'
   );
   return {
@@ -194,12 +199,13 @@ async function tailnetInputs(): Promise<Record<string, string>> {
   const origin = `http://127.0.0.1:${await closedPort()}`;
   const inputs = scratch("inputs");
   const pins = join(inputs, "pins.txt");
+  const absent = blankFree("pins");
   writeFileSync(
     pins,
     [
-      `broker ${join(inputs, "absent-broker.yaml")} example:brokerImage`,
-      `dispatch ${join(inputs, "absent-dispatch.yaml")} example:dispatchImage`,
-      `edge-listener ${join(inputs, "absent-listener.yaml")} example:listenerImage`,
+      `broker ${join(absent, "absent-broker.yaml")} example:brokerImage`,
+      `dispatch ${join(absent, "absent-dispatch.yaml")} example:dispatchImage`,
+      `edge-listener ${join(absent, "absent-listener.yaml")} example:listenerImage`,
       "",
     ].join("\n")
   );
@@ -533,7 +539,8 @@ async function runStandIn(prepared: PreparedStandIn): Promise<StandInRun> {
 async function runStandIns(...standIns: StandIns[]): Promise<StandInRun[]> {
   const prepared: PreparedStandIn[] = [];
   try {
-    for (const each of standIns) prepared.push(await prepareStandIn(scratch, each));
+    for (const each of standIns)
+      prepared.push(await prepareStandIn(scratch, blankFree, modules, each));
   } catch (error) {
     for (const done of prepared) done.dispatch.stop();
     throw error;
@@ -742,7 +749,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "bun"))(
       const { result, squatted } = await withSquat(async () => {
         let prepared: PreparedStandIn;
         try {
-          prepared = await prepareStandIn(scratch, passingControls);
+          prepared = await prepareStandIn(scratch, blankFree, modules, passingControls);
         } catch (error) {
           return { thrown: String(error) };
         }
@@ -1278,7 +1285,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
     test(
       "a tailnet leg that cannot link a program it found reads every row UNKNOWN naming it",
       async () => {
-        const prepared = await prepareStandIn(scratch, passingControls);
+        const prepared = await prepareStandIn(scratch, blankFree, modules, passingControls);
         try {
           rmSync(join(prepared.env.PATH as string, "ln"), { force: true });
         } catch (error) {
@@ -1592,7 +1599,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
       async () => {
         const [run] = await runStandIns(browserRun({}));
         if (run === undefined) throw new Error("one run, want one");
-        const prepared = await prepareStandIn(scratch, browserRun({}));
+        const prepared = await prepareStandIn(scratch, blankFree, modules, browserRun({}));
         const control = await runStandIn({
           ...prepared,
           env: { ...prepared.env, OUTSIDE_GATE: "all" },
@@ -1886,7 +1893,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
       async () => {
         const prepared = await Promise.all(
           (["default", "judged-only"] as const).map((fullGrants) =>
-            prepareStandIn(scratch, browserRun({ fullGrants }))
+            prepareStandIn(scratch, blankFree, modules, browserRun({ fullGrants }))
           )
         );
         try {

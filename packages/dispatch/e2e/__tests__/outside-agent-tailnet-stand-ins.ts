@@ -13,9 +13,11 @@ import { fileURLToPath } from "node:url";
 
 import { shellQuote } from "../../scripts/shell-quote";
 import {
+  type BlankFreeScratch,
   copyLeg,
   type LegRun,
   legDirectories,
+  type ModuleScratch,
   publicRows,
   rowsOf,
   type Scratch,
@@ -550,7 +552,7 @@ export const linkToken = "owner-made-token";
  *  `state` once, quoted for its shell. */
 function browserStandIn(
   state: string,
-  inputs: string,
+  words: string,
   standIns: StandIns,
   browser: BrowserStandIns
 ): { readonly run: string; readonly env: Record<string, string> } {
@@ -562,7 +564,7 @@ function browserStandIn(
     browser.unlistedListed === true ? `${unlistedPerson}\n` : ""
   );
   const add = script(
-    join(inputs, "owner-add.sh"),
+    join(words, "owner-add.sh"),
     `#!/usr/bin/env bash
 state=${shellQuote(state)}
 while IFS= read -r each; do [ "$each" != "$1" ] || exit 0; done <"$state/listed"
@@ -570,11 +572,11 @@ printf '%s\\n' "$1" >>"$state/listed"
 `
   );
   const list = script(
-    join(inputs, "owner-list.sh"),
+    join(words, "owner-list.sh"),
     `#!/usr/bin/env bash\nstate=${shellQuote(state)}\ncat "$state/listed"\n`
   );
   const remove = script(
-    join(inputs, "owner-remove.sh"),
+    join(words, "owner-remove.sh"),
     `#!/usr/bin/env bash
 state=${shellQuote(state)}
 ${
@@ -588,7 +590,7 @@ printf '%s' "$kept" >"$state/listed"`
 `
   );
   const invite = script(
-    join(inputs, "owner-invite.sh"),
+    join(words, "owner-invite.sh"),
     `#!/usr/bin/env bash
 state=${shellQuote(state)}
 ${browser.invite === "browser-session" ? "echo '403 BROWSER_SESSION_REQUIRED'\nexit 1" : ""}
@@ -613,7 +615,7 @@ exit 1
     )
     .join("\n");
   const run = script(
-    join(inputs, "browser-run.sh"),
+    join(words, "browser-run.sh"),
     `#!/usr/bin/env bash
 state=${shellQuote(state)}
 out=$OUTSIDE_PUBLIC_RESULTS
@@ -680,8 +682,12 @@ exit "$worst"
   };
 }
 
+/** `blankFree` holds command words and local pins; `modules` holds the copied leg and Bun probe.
+ *  State and HOME stay under scratch, including paths used by credential and link-token cases. */
 export async function prepareStandIn(
   scratch: Scratch,
+  blankFree: BlankFreeScratch,
+  modules: ModuleScratch,
   standIns: StandIns
 ): Promise<PreparedStandIn> {
   // The ports the broker and the listener are named at: refused, each held bound and never
@@ -758,7 +764,8 @@ export async function prepareStandIn(
   );
   const repo = checkout(scratch);
   const inputs = scratch("inputs");
-  const leg = copyLeg(scratch, tailnetLeg, standIns.legChange);
+  const words = blankFree("words");
+  const leg = copyLeg(modules, tailnetLeg, standIns.legChange);
   if (standIns.proxyRefusesToken === true) writeFileSync(join(state, "proxy-refuses-token"), "");
   const legDir = leg.slice(0, leg.lastIndexOf("/"));
   if (standIns.window !== undefined) {
@@ -805,19 +812,16 @@ esac
   );
   // The pins at the deployment repository's main (state/deploy), or local files. The browser gate's
   // edge-listener line names a file the repository lacks: that gate reads no edge listener's pin.
-  mkdirSync(join(state, "deploy"), { recursive: true });
   const pinsLocal = standIns.pins === "local";
+  const deploy = join(pinsLocal ? words : state, "deploy");
+  mkdirSync(deploy, { recursive: true });
   const pins: string[] = [];
   for (const name of ["broker", "dispatch", "edge-listener"]) {
+    const file = join(deploy, `${name}.yaml`);
     if (standIns.browser === undefined || name !== "edge-listener") {
-      writeFileSync(
-        join(state, "deploy", `${name}.yaml`),
-        `example:image: registry.example/${name}@sha256:0\n`
-      );
+      writeFileSync(file, `example:image: registry.example/${name}@sha256:0\n`);
     }
-    pins.push(
-      `${name} ${pinsLocal ? join(state, "deploy", `${name}.yaml`) : `${name}.yaml`} example:image`
-    );
+    pins.push(`${name} ${pinsLocal ? file : `${name}.yaml`} example:image`);
   }
   // A second `dispatch` line, naming another file, where the pins file is to hold one twice.
   if (standIns.pins === "duplicate") pins.push("dispatch dispatch-second.yaml example:image");
@@ -838,7 +842,7 @@ esac
       ? ""
       : `printf 'T5-agent\\tthe agent part\\tno trade refused; last_answered_at=%s refused_at=none\\tUNKNOWN\\n' "$(( $(date -u +%s) + ${standIns.window.lastAnsweredAfter} ))" >>"$out/outside-agent-public.tsv"`;
   const publicLegCommand = script(
-    join(inputs, "public.sh"),
+    join(words, "public.sh"),
     `#!/usr/bin/env bash
 state=${shellQuote(state)}
 ${approve}
@@ -864,8 +868,8 @@ exit ${standIns.publicExit ?? 0}
   const browserRun =
     standIns.browser === undefined
       ? undefined
-      : browserStandIn(state, inputs, standIns, standIns.browser);
-  const revision = script(join(inputs, "revision.sh"), `#!/bin/sh\necho ${repo.built}\n`);
+      : browserStandIn(state, words, standIns, standIns.browser);
+  const revision = script(join(words, "revision.sh"), `#!/bin/sh\necho ${repo.built}\n`);
   writeFileSync(join(inputs, "cookie"), "session=full\n");
   writeFileSync(join(inputs, "token"), `${fullToken}\n`);
   const dispatch = standInDispatch(state, standIns.controls, repo, standIns.serving ?? "pinned");
@@ -874,7 +878,7 @@ exit ${standIns.publicExit ?? 0}
       throw new Error("a step after the stand-in Dispatch started failed, as the row asks");
     }
     const remove = script(
-      join(inputs, "remove.sh"),
+      join(words, "remove.sh"),
       `#!/bin/sh\nexec curl -q -sS -X POST '${dispatch.origin}/_remove' -o /dev/null\n`
     );
     const env: Record<string, string> = {

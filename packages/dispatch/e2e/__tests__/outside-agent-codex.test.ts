@@ -1203,6 +1203,11 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
     async () => {
       // A leg still running at the Codex run's bound fails here as well: runBounded throws.
       const run = await codexStandInRun({ firstStart: "new-model" });
+      expect(rowOf(run, "C2").row?.verdict).not.toBe("PASS");
+      expect(rowOf(run, "C3").row?.verdict).not.toBe("PASS");
+      expect(rowOf(run, "C2").row?.got).toContain("Codex listed no dispatch tool to the model");
+      expect(rowOf(run, "C2").row?.got).toContain("main: Meet GPT-6 Sol -> Try new model");
+      expect(run.code).not.toBe(0);
       expect(
         run.outlived,
         `the leg ran on ${run.outlived} ms after its last row: ${run.stderr}`

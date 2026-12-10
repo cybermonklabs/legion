@@ -680,3 +680,6 @@ The comment above each file's `memoryRoot` call gives its peak and its need.
 In this file and the Codex test's no-input run, `legDirectories(scratch)` makes `TMPDIR` a `tmp` leaf under `HOME`.
 The leaf adds each listed character once, in this order, if the caller's `TMPDIR` contains it: space, `'`, `"`, `?`, `\`.
 The Codex test's stand-in runs instead pass `TMPDIR: modules("leg-tmp")` under the module root, because the leg runs Bun scripts there.
+The tailnet test's stand-in runs copy their leg and Bun probe under `moduleScratch` too, while keeping state and `HOME` under the ordinary scratch root.
+Scripts named by blank-separated `OUTSIDE_*_COMMAND` values, and local filenames in pins entries, use `blankFreeScratch`.
+That maker chooses a whitespace-free base where scripts can run; it refuses `noexec` bases.

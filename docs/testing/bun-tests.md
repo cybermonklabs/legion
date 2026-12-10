@@ -38,6 +38,16 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Both remove a tree a test left read-only:
   the removal chmods `u+rwX` down the tree first, following no symlink out of it and leaving a file's own mode alone, because `rmSync` alone fails on the 0555 directories and 0444 files a Go module cache writes, and because a file in such a tree can be a hard link to one outside it.
 
+- A path a tool cannot load a character from, however it is quoted, comes from a base without that character.
+  Bun 1.4.4 loads no module from a path holding `?` or a literal backslash `\`.
+  A generated program, import or `--preload` goes under `moduleRoot()` from `@legion/test-fixtures/temporary-directories`, passed as the `root` of a directory fixture.
+  `moduleRoot(root)` tries `root` (`tmpdir()` by default), its closest ancestor holding neither character, then `/tmp`.
+  Only programs and working directories that Bun treats as modules move; state, HOME and other data keep their ordinary scratch root so their quoting is still tested.
+  For a tool with other path restrictions, `scratchWithout(refuses, bases, prefix)` makes a directory under the first acceptable base, and `baseWithout(refuses, bases)` returns that base for a directory fixture.
+  They make a missing base except `tmpdir()`, and `cleanAncestor(directory, refuses)` supplies the closest ancestor without a refused character.
+  `scratchWithout` can also require a relative socket path to fit Linux's 107-byte limit and an `accept` check to pass.
+  If no base qualifies, they fail naming each refusal; they never skip.
+
 - Put a variable back with `restoreEnvironment` or `captureEnvironment` (`@legion/test-fixtures/environment`), which set and delete the names themselves.
   A name that held no value is captured as unset and the restore deletes it again;
   setting it to the empty string instead would leave the next reader a value its caller never had.

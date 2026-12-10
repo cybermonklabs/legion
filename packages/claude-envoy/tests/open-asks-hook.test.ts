@@ -8,6 +8,7 @@ import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { RETRY_FIRST_WAIT_MS, TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
 import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { moduleRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
@@ -18,6 +19,9 @@ import { reachedModules, type WaitSite, waitSites } from "./hook-wait-sites"
 import { collected, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 import { unresolvedNames } from "./unresolved-names"
+
+// Only generated programs and preloads move; HOME, records and state keep the caller's root.
+const preloadDir = temporaryDirectories("claude-envoy-hook-preload", { root: moduleRoot() })
 
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`
@@ -430,7 +434,7 @@ test("names an unreachable Dispatch whose password holds an '@' by no part of th
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-at-"))
   const tail = `Tail${crypto.randomUUID().slice(0, 8)}`
   try {
-    const names = await unresolvedNames(scratch)
+    const names = await unresolvedNames(preloadDir())
     const result = await runHook(
       hookInput,
       {
@@ -964,6 +968,7 @@ test("writes the pane's attribution overlay and exports the chain layering it ov
 
     expect(result.exitCode).toBe(0)
     const overlay = join(stateDir, "omp-attribution-s-1.toml")
+    const repository = await realpath(join(workspace, ".jj", "repo"))
     expect(await readFile(envFile, "utf8")).toBe(
       [
         "export DISPATCH_HOST=claude",
@@ -974,7 +979,7 @@ test("writes the pane's attribution overlay and exports the chain layering it ov
     )
     expect(await readFile(overlay, "utf8")).toBe(
       unscopedTable() +
-        `\n[[--scope]]\n--when.repositories = ["${await realpath(join(workspace, ".jj", "repo"))}"]\n` +
+        `\n[[--scope]]\n--when.repositories = [${JSON.stringify(repository)}]\n` +
         `[--scope.templates]\ncommit_trailers = '"Omp-Session: s-1\\nDispatch: ACME-7"'\n`,
     )
   } finally {
@@ -1007,12 +1012,13 @@ test("writes the pane's role after the session line, in the unscoped table and t
 
     expect(result.exitCode).toBe(0)
     const overlay = join(stateDir, "omp-attribution-s-1.toml")
+    const repository = await realpath(join(workspace, ".jj", "repo"))
     expect(await readFile(envFile, "utf8")).toContain(
       `export JJ_CONFIG=${shellQuote(`${userConfig}:${overlay}`)}\n`,
     )
     expect(await readFile(overlay, "utf8")).toBe(
       unscopedTable("implementer") +
-        `\n[[--scope]]\n--when.repositories = ["${await realpath(join(workspace, ".jj", "repo"))}"]\n[--scope.templates]\n` +
+        `\n[[--scope]]\n--when.repositories = [${JSON.stringify(repository)}]\n[--scope.templates]\n` +
         `commit_trailers = '"Omp-Session: s-1\\nLegion-Role: implementer\\nDispatch: ACME-7"'\n`,
     )
   } finally {
@@ -1735,7 +1741,7 @@ test("a hook whose jj and Dispatch answer at once writes its summary with no sta
 // the census and requires it to hold them.
 test("the census sees each child a script starts through node:child_process", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-census-routing-"))
-  const script = join(scratch, "starts.ts")
+  const script = join(preloadDir("census-routing"), "starts.ts")
   await writeFile(
     script,
     [
@@ -1862,9 +1868,10 @@ function neverAnswers() {
 
 /** A preload that makes the hook's fetches of Google's security token service and IAM Credentials,
  *  whose addresses a pool identity takes from no variable, wait unanswered until their signal ends
- *  them, as a service that hangs does; every other fetch is the real one. */
-async function silentGooglePreload(directory: string): Promise<string> {
-  const preload = join(directory, "silent-google.preload.ts")
+ *  them, as a service that hangs does; every other fetch is the real one. It is generated under
+ *  preloadDir so Bun can load it even when the state directory holds `?` or `\`. */
+async function silentGooglePreload(): Promise<string> {
+  const preload = join(preloadDir(), "silent-google.preload.ts")
   await writeFile(
     preload,
     [
@@ -2037,7 +2044,7 @@ const BROKER_ROUTES: readonly {
       AGENT_SECRETS_POOL_ACCOUNT: "machine@example.iam.gserviceaccount.com",
     }),
     cpuMs: POOL_CPU_CEILING_MS,
-    preloads: async (scratch) => [await silentGooglePreload(scratch)],
+    preloads: async () => [await silentGooglePreload()],
     clockReads: 5 + 4,
     expected: [
       DISPATCH_READ,

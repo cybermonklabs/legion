@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { moduleRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import {
   annotations,
@@ -42,7 +42,8 @@ import {
 } from "../tools/unit-repeat";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-const scratch = temporaryDirectories("unit-repeat");
+// Bun loads the copied tool, tests and preloads here; their paths must hold neither `?` nor `\`.
+const scratch = temporaryDirectories("unit-repeat", { root: moduleRoot() });
 
 const tool = fileURLToPath(new URL("../tools/unit-repeat.ts", import.meta.url));
 

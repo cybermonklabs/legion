@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { moduleRoot } from "@legion/test-fixtures/temporary-directories";
 import { CLAIM_RUN_VARIABLE, RESERVE_VARIABLE } from "../reserve";
 import {
   closureDigestOf,
@@ -38,8 +38,9 @@ const PINNED_DIGEST = "2e5a4ae5518cbf49b9037a2e043804d7b461e6cac6d17c196fa3793a9
 
 let scratch: string | undefined;
 
+// Bun loads the copied closure and preloads here; its path must hold neither `?` nor `\`.
 beforeAll(async () => {
-  scratch = await realpath(await mkdtemp(join(tmpdir(), "s10-decision-")));
+  scratch = await realpath(await mkdtemp(join(moduleRoot(), "s10-decision-")));
 });
 
 afterAll(async () => {

@@ -33,6 +33,7 @@ import { DEVICE_LOGIN_COMMAND } from "@legion/cipher-client/token-errors";
 import { BROKER_REQUEST_REASON_MAX, DISPATCH_SIGN_IN_SCOPES } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
+import { moduleRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
 import { dispatchSettings } from "../dispatch-config";
 import { readEnvoyConfig } from "../envoy-config";
@@ -43,6 +44,7 @@ import { deviceLoginStandIns } from "./broker-stand-ins";
 setDefaultTimeout(HANG_GUARD_MS);
 
 const { broker, laptopEnvironment, loginFile, tempDir } = deviceLoginStandIns("device-login");
+const moduleDir = temporaryDirectories("device-login-modules", { root: moduleRoot() });
 
 const PERSON = "ada@example.com";
 
@@ -605,7 +607,7 @@ async function tradeTwiceAtOnce(
   file: string,
   lock: "file" | "none" | "refresh-only"
 ) {
-  const child = path.join(tempDir(), "trade.ts");
+  const child = path.join(moduleDir(), "trade.ts");
   writeFileSync(
     child,
     `import { DeviceLoginIdentity, refreshDeviceLogin, withDeviceLoginLock } from ${JSON.stringify(DEVICE_LOGIN_MODULE)};
@@ -693,7 +695,8 @@ function presented(refreshes: readonly { form: URLSearchParams }[]): Map<string,
 
 test("two processes trading at once spend the device login's refresh token once", async () => {
   // The broker holds each refresh's answer for up to 2 s, until another arrives, so two refreshes
-  // made at once overlap there: under the lock the second process never refreshes at all.
+  // made at once overlap there: under the lock the second process never refreshes at all. Its
+  // control below holds the answer until two refreshes arrive, so no clock decides whether it fails.
   const stub = broker({ refreshOverlapMs: 2_000 });
   const written = await loginFile(stub.url);
   const outcomes = await tradeTwiceAtOnce(stub.url, written.path, "file");
@@ -720,7 +723,8 @@ test("a process refreshes the login only once another's trade of it is answered"
   // Access tokens of 30 s, under the one-minute margin, so each process refreshes before its
   // trade, and the broker holds each trade's answer for up to 2 s, until a refresh arrives: a
   // refresh while a trade is out revokes that trade's token. Under the login's lock the second
-  // process refreshes only after the first one's trade is answered.
+  // process refreshes only after the first one's trade is answered. Its control below holds the
+  // trade until two refreshes arrive, so no clock decides whether it can fail.
   const stub = broker({ accessSeconds: 30, tradeHoldMs: 2_000 });
   const written = await loginFile(stub.url);
   const outcomes = await tradeTwiceAtOnce(stub.url, written.path, "file");
