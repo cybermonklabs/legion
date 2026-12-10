@@ -8,8 +8,9 @@ import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
-import { blocksKey, CHECK_RESULTS_LINE, useOutlineReads } from "../outline-reads";
+import { useOutlineReads } from "../outline-reads";
 import { presetView } from "../presets";
+import { blocksKey, CHECK_RESULTS_LINE } from "../tree-read-state";
 import type { ReadCheck } from "../verification-filter/statement-state";
 import {
   type FailedRead,

@@ -54,7 +54,7 @@ import { NodeGlyph } from "../NodeGlyph";
 import { NODE_EDITED_MARKS } from "../NodeRow";
 import { DeletedLine, NodeParentLine } from "../node-line";
 import { shortDay } from "../node-time";
-import { CHECK_RESULTS_LINE, NO_FAILED_READS, type OutlineReads } from "../outline-reads";
+import type { OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import {
   authorKind,
@@ -73,6 +73,7 @@ import {
 import { RowText } from "../RowText";
 import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
 import { useAddressActed, useAddressLanding } from "../spec-filter/address-landing";
+import { CHECK_RESULTS_LINE, NO_FAILED_READS } from "../tree-read-state";
 import { moveToRow } from "../useTreeKeymap";
 import {
   type CheckReading,

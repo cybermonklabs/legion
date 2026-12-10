@@ -4908,6 +4908,83 @@ test("with no checkVisibility, Add still lists a control that takes a press", as
   }
 });
 
+// Details' history holds no control an entry of Add's reaches, and a long one keeps drawing names
+// into its entries while its reads answer. Each read of Add's asks of a control whether it is
+// drawn (`checkVisibility()`), which lays the page out, so a change made inside the history alone
+// reads nothing, and a change of a control outside it is still read.
+test("Add reads no control on a change inside Details' history, and reads one on a change of a control outside it", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  // Open, Details reads what waits on the issue.
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  getIssue.mockResolvedValue(advancesOnly);
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+  let visibility: Mock<Element["checkVisibility"]> | undefined;
+  try {
+    await screen.findByRole("link", { name: "CORE-3" });
+    const history = await screen.findByTestId("issue-history");
+    await waitFor(() =>
+      expect(
+        within(history).queryByText(ANSWER_LINES.loading_history),
+        "the history is still reading"
+      ).toBeNull()
+    );
+    const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
+    await waitFor(() =>
+      expect(addMenuControl(), "Advances has no value, but Details draws no Add").not.toBeNull()
+    );
+    expect(
+      !history.contains(control) &&
+        (control.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      "the history is not drawn after the control of Advances"
+    ).toBe(true);
+    const heading = history.querySelector("h2");
+    if (heading === null) throw new Error("the history drew no heading");
+    await act(async () => {
+      await nextFrame();
+    });
+
+    visibility = spyOn(Element.prototype, "checkVisibility");
+    // An element drawn into the history, then named, styled and hidden, then taken out: each a
+    // change Add watches for (`WATCHED`), made inside the history.
+    const drawnName = document.createElement("span");
+    await act(async () => {
+      heading.append(drawnName);
+      drawnName.setAttribute("aria-label", "A name the history drew");
+      drawnName.setAttribute("class", "italic");
+      drawnName.setAttribute("aria-hidden", "true");
+    });
+    await act(async () => drawnName.remove());
+    expect(
+      visibility,
+      "a change inside the history alone read the controls Add reaches"
+    ).not.toHaveBeenCalled();
+    expect(addMenuControl(), "a change inside the history took Add away").not.toBeNull();
+
+    await act(async () => control.setAttribute("aria-disabled", "true"));
+    await waitFor(() =>
+      expect(addMenuControl(), "Add lists Advances while its control refuses a press").toBeNull()
+    );
+    await act(async () => control.removeAttribute("aria-disabled"));
+    await waitFor(() =>
+      expect(
+        addMenuControl(),
+        "the control of Advances takes a press again, but Details draws no Add"
+      ).not.toBeNull()
+    );
+    expect(
+      visibility,
+      "Add listed Advances again without asking whether its control is drawn"
+    ).toHaveBeenCalled();
+  } finally {
+    unmount();
+    visibility?.mockRestore();
+    getReferences.mockRestore();
+    priorities.mockRestore();
+    restore();
+  }
+});
+
 /** Details as the shell's drawer draws it: the details slot, whose panel the drawer's `aside`
  *  holds under a box of the sheet's own (`MarginSheet.tsx`'s `SheetBody`, which the phone's
  *  sheet hides while a margin thread is open), the box found by the test id `sheet-body`. */

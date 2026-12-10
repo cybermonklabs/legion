@@ -40,7 +40,7 @@ export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProp
   // Whether the list draws the node the address names, which the stage is told by the rule for
   // refused reads (`useTellsAddressDrawn`). The list draws a line of its own for the decisions
   // read and the asks read (`DecisionsFilterBody`), each under the key the outline draws its line
-  // under (`outline-reads.ts`). Where the view may tell, the body says whether it draws the node
+  // under (`tree-read-state.ts`). Where the view may tell, the body says whether it draws the node
   // (`onRevealDrawn`): only the body knows the rows it draws, and which nodes are a write-up of
   // an answered question - a `reading` node under it - which is no row here, so that an address
   // naming one lands on the row of the question it answers where the list draws one. Where the

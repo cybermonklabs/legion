@@ -21,7 +21,7 @@ import {
 import type { AskRead, CommentRead, MessageRead, ReferenceTarget } from "../../api/types";
 import { issueDecisionsOutlineQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
-import { askQuery, commentQuery, EVENT_FRESH } from "../refs/reference-target";
+import { askQuery, commentQuery, EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { useActReads } from "./act-reads";
 import { type AddressTarget, pathToTarget } from "./issue-address";
@@ -51,11 +51,40 @@ import {
   withPathOpen,
 } from "./tree-fold";
 import { nodesInOrder } from "./tree-keys";
+import {
+  blocksKey,
+  blocksUnreadable,
+  type FailedRead,
+  failedLines,
+  NO_FAILED_READS,
+  SOURCE_LINES,
+} from "./tree-read-state";
 import { useLineRefusals } from "./useLineRefusals";
 import type { AddressedItems, ViewReads } from "./view-reads";
 
 /** The issue's tree, and how far the reads it is built from have got. */
 export interface IssueTreeView {
+  /** The lines of the source reads that stand failed: the six reads in query order, then each
+   *  document's blocks. A read the view does not send (`sends`) draws no line, whatever the
+   *  cache holds under its key. The names' line is separate (`namesFailure`). */
+  readonly failed: readonly FailedRead[];
+  /** The reads of the issue's conversation as the tree took them in: the asks, the comments and
+   *  the messages its view reads (`ViewReads`), each with what the address names beside them
+   *  (`AddressedItems`) - the ask read whole, the comment's thread, the message's thread - and
+   *  each undefined until its read has answered, and where the view reads none and the address
+   *  names nothing of it; and whether each of the six source reads the view sends holds an
+   *  answer and every read of what the address names has answered (`held`). */
+  readonly reads: {
+    readonly asks: IssueTreeReads["asks"];
+    readonly comments: IssueTreeReads["comments"];
+    readonly held: boolean;
+    readonly messages: IssueTreeReads["messages"];
+  };
+  /** Every source read the view sends, every read of what the address names beside them
+   *  (`AddressedItems`) and each document's blocks has answered with data or failure. A read the
+   *  view does not send is no part of it. Neither the reader's login nor the names place rows,
+   *  so neither holds this back. */
+  readonly readsSettled: boolean;
   /** Whether every document the tree reads (`treeDocumentIds`) holds blocks, which `root` is
    *  built from: what a view that draws from the blocks it holds waits on. A refetch that fails
    *  over blocks already read keeps them held - TanStack keeps a query's data through a failed
@@ -71,20 +100,6 @@ export interface IssueTreeView {
    *  missing from `root` because it has not arrived rather than because its document holds
    *  none. A view that draws from the blocks it holds reads `blocksHeld` instead. */
   readonly blocksRead: boolean;
-  /** The reads of the issue's conversation as the tree took them in: the asks, the comments and
-   *  the messages its view reads (`ViewReads`), each with what the address names beside them
-   *  (`AddressedItems`) - the ask read whole, the comment's thread, the message's thread - and
-   *  each undefined until its read has answered, and where the view reads none and the address
-   *  names nothing of it. */
-  readonly conversation: {
-    readonly asks: IssueTreeReads["asks"];
-    readonly comments: IssueTreeReads["comments"];
-    readonly messages: IssueTreeReads["messages"];
-  };
-  /** Whether every read of what the address names beside the view's own reads
-   *  (`AddressedItems`) has answered, with its data or with its failure: the tree holds the item
-   *  once it has, or never will. True where the address names none. */
-  readonly itemsSettled: boolean;
   /** The names line's state while the names stand failed (`useLineRefusals`), and none while
    *  they do not: what a view reads to draw the page's line that the names failed. The names
    *  reads are the batched one, which names what a typed block's words cite too, and each act's
@@ -595,7 +610,7 @@ export interface TreeAnswers {
  *  conversation's among them as the tree took them in, and the set of addresses its batched
  *  names read is given. */
 export interface UnnamedTree {
-  readonly conversation: IssueTreeView["conversation"];
+  readonly conversation: Omit<IssueTreeView["reads"], "held">;
   readonly reads: IssueTreeReads;
   readonly refs: readonly string[];
   readonly root: TreeNode;
@@ -617,7 +632,7 @@ export function unnamedTree(issue: PageIssue, view: ViewReads, answers: TreeAnsw
   const key = issue.key;
   const { ask, comment, head, message } = answers.items;
   const askItem = ask?.ask;
-  const conversation: IssueTreeView["conversation"] = {
+  const conversation: UnnamedTree["conversation"] = {
     asks: withItems(
       sends(view.asks) ? answers.asks : undefined,
       askItem?.issue_key === key ? [askItem] : [],
@@ -685,6 +700,68 @@ function pageNamed(targets: readonly CitedReferenceTarget[]): {
     return reference === target.ref ? target : { ...target, ref: reference };
   });
   return { cited, targets: named };
+}
+
+/**
+ * The six reads the tree's nodes other than the issue's children and the documents' blocks come
+ * from, as `view` reads them, in the order every observer group of them takes them: the coverage,
+ * the decisions, the results, the asks, the comments and the messages. Each is under the key and
+ * with the freshness every observer of it reads it by, so none costs a request of its own.
+ */
+function sourceQueries(key: string, view: ViewReads) {
+  return [
+    { ...view.coverage, ...EVENT_FRESH },
+    // The decisions' outline: each entry whole but an ask's that no view draws by its own
+    // words, whose words the asks read holds (`decisions?outline=true`).
+    { ...issueDecisionsOutlineQuery(key, true), ...EVENT_FRESH },
+    { ...view.results, ...EVENT_FRESH },
+    { ...view.asks, ...EVENT_FRESH },
+    // Under the keys the margin, the history and the focused row's facts read too, so a reader
+    // opening the panel after the tree finds them answered rather than read a second time.
+    { ...view.comments, ...EVENT_FRESH },
+    { ...view.messages, ...EVENT_FRESH },
+  ] as const;
+}
+
+/** Whether `view` sends each of `sourceQueries`' reads, in their order (`sends`): the decisions'
+ *  outline every view sends. */
+function sourcesSent(view: ViewReads): readonly boolean[] {
+  return [
+    sends(view.coverage),
+    true,
+    sends(view.results),
+    sends(view.asks),
+    sends(view.comments),
+    sends(view.messages),
+  ];
+}
+
+/** The blocks read of each of `documentIds`, under the key and with the freshness every observer
+ *  of it reads it by, so none costs a request of its own. */
+function blocksQueries(documentIds: readonly string[]) {
+  return documentIds.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH }));
+}
+
+/**
+ * Whether every read the tree of `view` of `issue` is built from has answered, with its data or
+ * with its failure (`IssueTreeView.readsSettled`): read off the states of those reads alone - the
+ * six source reads the view sends (`sourceQueries`), what the address names beside them
+ * (`useAddressedItems`) and each document's blocks - and never off the tree, which this builds
+ * none of. Each observer group's `combine` gives that answer alone, so a caller draws again only
+ * when it changes, and not on every answer the tree would take in.
+ */
+export function useTreeReadsSettled(issue: PageIssue, view: ViewReads): boolean {
+  const sent = sourcesSent(view);
+  const sourcesSettled = useQueries({
+    combine: (answers) => answers.every((answer, index) => !sent[index] || !answer.isPending),
+    queries: sourceQueries(issue.key, view),
+  });
+  const documentsSettled = useQueries({
+    combine: (answers) => answers.every((answer) => !answer.isPending),
+    queries: blocksQueries(treeDocumentIds(issue)),
+  });
+  const items = useAddressedItems(issue.key, view.items);
+  return sourcesSettled && !items.pending && documentsSettled;
 }
 
 /**
@@ -759,16 +836,47 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   //
   // A read the view does not send stands in observed and unsent (`sends`): nothing is read of it
   // and the tree takes nothing of it, whatever the cache holds under its key.
-  const coverage = useQuery({ ...view.coverage, ...EVENT_FRESH });
-  // The decisions' outline: each entry whole but an ask's that no view draws by its own words,
-  // whose words the asks read holds (`decisions?outline=true`).
-  const decisions = useQuery({ ...issueDecisionsOutlineQuery(key, true), ...EVENT_FRESH });
-  const results = useQuery({ ...view.results, ...EVENT_FRESH });
-  const asks = useQuery({ ...view.asks, ...EVENT_FRESH });
-  // Under the keys the margin, the history and the focused row's facts read too, so a reader
-  // opening the panel after the tree finds them answered rather than read a second time.
-  const comments = useQuery({ ...view.comments, ...EVENT_FRESH });
-  const messages = useQuery({ ...view.messages, ...EVENT_FRESH });
+  //
+  // One observer group owns both the model's answers and their compact read state. `combine`
+  // shares each projection separately, so failure changes never replace the model's inputs. A
+  // read the view does not send draws no line and holds nothing back.
+  const sent = sourcesSent(view);
+  const own = useQueries({
+    combine: (
+      answers
+    ): {
+      data: Pick<IssueTreeReads, keyof typeof SOURCE_LINES>;
+      failed: readonly FailedRead[];
+      held: boolean;
+      pending: boolean;
+    } => {
+      const [coverage, decisions, results, asks, comments, messages] = answers;
+      const sending = (
+        [
+          [coverage, SOURCE_LINES.coverage],
+          [decisions, SOURCE_LINES.decisions],
+          [results, SOURCE_LINES.results],
+          [asks, SOURCE_LINES.asks],
+          [comments, SOURCE_LINES.comments],
+          [messages, SOURCE_LINES.messages],
+        ] as const
+      ).filter((_, index) => sent[index]);
+      return {
+        data: {
+          asks: asks.data,
+          comments: comments.data,
+          coverage: coverage.data,
+          decisions: decisions.data,
+          messages: messages.data,
+          results: results.data,
+        },
+        failed: failedLines(sending),
+        held: sending.every(([answer]) => answer.data !== undefined),
+        pending: sending.some(([answer]) => answer.isPending),
+      };
+    },
+    queries: sourceQueries(key, view),
+  });
   // What the reader's acts on the outline drew that the view's first load did not read
   // (`act-reads.tsx`): the whole results of each check whose result rows an act drew, each by its
   // own read (`issueCheckResultsQuery`), which the tree takes in place of the view's row of that
@@ -817,16 +925,36 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   const documents = useQueries({
     combine: (
       answers
-    ): { blocks: DocumentBlocks[]; held: boolean; pending: boolean; read: boolean } => ({
+    ): {
+      blocks: DocumentBlocks[];
+      failed: readonly FailedRead[];
+      held: boolean;
+      pending: boolean;
+      read: boolean;
+    } => ({
       blocks: answers.map((answer, index) => ({
         artifactId: documentIds[index] ?? "",
         blocks: answer.data ?? [],
       })),
+      // A document's line is built only for a read that stands failed: its words look the
+      // document up in the issue.
+      failed: failedLines(
+        answers.flatMap((answer, index) => {
+          if (!standsFailed(answer)) return [];
+          const id = documentIds[index] ?? "";
+          const line = {
+            bringsQuestions: false,
+            key: blocksKey(id),
+            message: blocksUnreadable(issue, id),
+          };
+          return [[answer, line] as const];
+        })
+      ),
       held: answers.every((answer) => answer.data !== undefined),
       pending: answers.some((answer) => answer.isPending),
       read: answers.every((answer) => answer.isSuccess),
     }),
-    queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH })),
+    queries: blocksQueries(documentIds),
   });
   // The tree before its names, and the set of addresses its names read is given, built from the
   // view's reads by the one function a press builds them by from the cache (`unnamedTree`), so
@@ -841,30 +969,30 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   const built = useMemo(
     () =>
       unnamedTree(issue, view, {
-        asks: asks.data,
+        asks: own.data.asks,
         checks: wholeChecks,
-        comments: comments.data,
-        coverage: coverage.data,
-        decisions: decisions.data,
+        comments: own.data.comments,
+        coverage: own.data.coverage,
+        decisions: own.data.decisions,
         documents: documents.blocks,
         items: { ask: askAnswer, comment: commentAnswer, head: headAnswer, message: messageAnswer },
-        messages: messages.data,
-        results: results.data,
+        messages: own.data.messages,
+        results: own.data.results,
         viewer,
       }),
     [
       askAnswer,
-      asks.data,
       commentAnswer,
-      comments.data,
-      coverage.data,
-      decisions.data,
       documents.blocks,
       headAnswer,
       issue,
       messageAnswer,
-      messages.data,
-      results.data,
+      own.data.asks,
+      own.data.comments,
+      own.data.coverage,
+      own.data.decisions,
+      own.data.messages,
+      own.data.results,
       view,
       viewer,
       wholeChecks,
@@ -875,7 +1003,7 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   // the same, whatever other read answered.
   const { asks: heldAsks, comments: heldComments, messages: heldMessages } = built.conversation;
   const conversation = useMemo(
-    (): IssueTreeView["conversation"] => ({
+    (): UnnamedTree["conversation"] => ({
       asks: heldAsks,
       comments: heldComments,
       messages: heldMessages,
@@ -892,16 +1020,8 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   // view sends is enabled, so each ends in an answer or an error and none of them holds the
   // names for good; a read it does not send is no part of the gate. Nothing waits on the names:
   // until they land the tree draws with each chip naming its target's address.
-  const treeRead =
-    !(sends(view.asks) && asks.isPending) &&
-    !(sends(view.comments) && comments.isPending) &&
-    !(sends(view.coverage) && coverage.isPending) &&
-    !decisions.isPending &&
-    !(sends(view.messages) && messages.isPending) &&
-    !(sends(view.results) && results.isPending) &&
-    !itemsPending &&
-    !who.isPending &&
-    !documents.pending;
+  const readsSettled = !own.pending && !itemsPending && !documents.pending;
+  const treeRead = readsSettled && !who.isPending;
   // The last answer stands while the next one loads and after it fails, because the key is the
   // set of addresses itself: one comment, message, ask or block arriving changes that set, and
   // without this the whole page would fall back to no names at all - every block row drawn with
@@ -1050,25 +1170,41 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
         : sharedIssueTree({ ...reads, targets: named }),
     [first, firstTree, named, reads]
   );
+  // Whether the tree holds what its view reads: every source read the view sends holds an
+  // answer, and every read of what the address names has answered (`IssueTreeView.reads`).
+  const sourcesHeld = own.held && !itemsPending;
+  const conversationReads = useMemo(
+    (): IssueTreeView["reads"] => ({ ...conversation, held: sourcesHeld }),
+    [conversation, sourcesHeld]
+  );
+  const failed = useMemo(
+    () =>
+      own.failed.length + documents.failed.length === 0
+        ? NO_FAILED_READS
+        : [...own.failed, ...documents.failed],
+    [documents.failed, own.failed]
+  );
   return useMemo(
     () => ({
       blocksHeld: documents.held,
       blocksRead: documents.read,
-      conversation,
-      itemsSettled: !itemsPending,
+      failed,
       namesFailure,
       namesHeld,
       published,
       root,
+      reads: conversationReads,
+      readsSettled,
     }),
     [
-      conversation,
+      conversationReads,
       documents.held,
       documents.read,
-      itemsPending,
+      failed,
       namesFailure,
       namesHeld,
       published,
+      readsSettled,
       root,
     ]
   );

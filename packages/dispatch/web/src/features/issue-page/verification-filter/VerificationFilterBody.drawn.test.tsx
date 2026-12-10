@@ -40,7 +40,6 @@ import { measureNearWords } from "../clamp-fixtures";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import type { IssueTreeReads, TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
-import { CHECK_RESULTS_LINE, NO_FAILED_READS } from "../outline-reads";
 import {
   BLOCK_ATTRIBUTE_LABELS,
   CHECK_WHEN_WORDS,
@@ -64,6 +63,7 @@ import { ViewStage } from "../slots/stage";
 import { drawStage, REFUSED, rowTakesFocus, stubReads } from "../slots/stage-fixtures";
 import { useVerificationReads } from "../slots/view-verification";
 import { targetNaming, treeContext } from "../target-naming";
+import { CHECK_RESULTS_LINE, NO_FAILED_READS } from "../tree-read-state";
 import { VIEW_READS } from "../view-reads";
 import {
   type FailedRead,
