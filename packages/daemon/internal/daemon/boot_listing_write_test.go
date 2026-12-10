@@ -152,6 +152,31 @@ func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
 	return matched
 }
 
+// writeReasserts is every re-assert status row (record.ReassertStatusRow) the outbox holds for the
+// child, oldest first: the status of its running change written back over a todo that the
+// running-child guard keeps that change through (workflow's keepNextChange).
+func writeReasserts(t *testing.T, pool *store.Pool) []record.StatusWrite {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
+		writeChild, string(record.OutboxKindDispatchStatus), string(record.ReassertStatusRow))
+	if err != nil {
+		t.Fatalf("read the re-assert rows of %s: %v", writeChild, err)
+	}
+	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		t.Fatalf("read the re-assert rows of %s: %v", writeChild, err)
+	}
+	writes := make([]record.StatusWrite, 0, len(payloads))
+	for _, payload := range payloads {
+		var write record.StatusWrite
+		if err := json.Unmarshal(payload, &write); err != nil {
+			t.Fatalf("decode a re-assert row of %s from %s: %v", writeChild, payload, err)
+		}
+		writes = append(writes, write)
+	}
+	return writes
+}
+
 // The boot listing's preparation gives a recorded issue's listed fact the write id of the newest
 // status change of the issue's Dispatch event log after the record's sequence and at or below the
 // listing's (listedWrite), with that change's sequence, so admission and the engine take a listed
@@ -163,18 +188,26 @@ func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
 //   - the marked write is the newest status change (a comment after it): the identity is matched at
 //     the write's sequence and the child stays at its generation in planning;
 //   - a person's todo after the write and the promotion's in_progress is the newest: no write id, so
-//     main's path, which re-enters the child at generation 3, and the identity stays open;
+//     main's path, where the running-child guard keeps the child's running change (workflow's
+//     ReenterChild and keepNextChange): the child stays on its change 2 at generation 2 in planning,
+//     the record takes Dispatch's todo at the listing's sequence, one row writes in_progress back
+//     over the todo, and the identity stays open. A request never starts a new run
+//     (dispatch://INFRA-6369 R1), and a newer todo after the boot re-asserts the running change's
+//     status with its generation and its change unchanged, so the child is not re-entered at
+//     generation 3, which would run a new generation that is no change;
 //   - the log moved past the listing: a person's backlog, or the promotion's in_progress, came after
 //     the listing's sequence, so the write is still the newest the listing shows, and it is matched;
-//     read past the listing, the later change named no write and the listed todo re-entered the
-//     child (TestABootListingBeforeAPersonsLaterMoveTakesTheMarkedWrite in internal/admit drives the
-//     prepared fact through admission and the person's move after it);
+//     read past the listing, the later change named no write and the listed todo took main's path
+//     as a person's todo (TestABootListingBeforeAPersonsLaterMoveTakesTheMarkedWrite in
+//     internal/admit drives the prepared fact through admission and the person's move after it);
 //   - no identity, and an identity already matched: the log is not read, and the listing takes
-//     main's path, a re-entry and an edit;
+//     main's path, the guard's kept change with its status written back over the todo, as above,
+//     and an edit;
 //   - a page the client cannot read (an *dispatch.EventLogError) and a log the daemon cannot decode:
 //     the child is left out of admission's decision, its record and its identity as they stand, with
 //     one ERROR line naming it, the event's place in the log and its sequence, and the listing goes
-//     on, recording writeTodo; fallen through to main's path, the listed todo re-entered the child;
+//     on, recording writeTodo; fallen through to main's path, the listed todo was taken as a
+//     person's todo;
 //   - a read Dispatch refused with a 4xx, and a read no answer came back to (a transport failure),
 //     fail the listing, naming the child, and record nothing.
 func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
@@ -192,11 +225,18 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 			}
 		}
 	}
-	reentered := func(t *testing.T, got *record.Issue) {
-		t.Helper()
-		if got.Generation != 3 || got.NextChange != 0 || got.ReadmittedSeq == 0 {
-			t.Fatalf("%s after the listing = generation %d, change %d, readmitted at %d; want main's re-entry at generation 3, readmitted", writeChild,
-				got.Generation, got.NextChange, got.ReadmittedSeq)
+	// guarded is the child as the listing must leave it where the listed todo is no write of the
+	// daemon's and the running-child guard keeps the change (workflow's keepNextChange): at its
+	// change's generation in planning, with Dispatch's todo at seq, and not readmitted. The case's
+	// reasserted names the write of in_progress back over that todo.
+	guarded := func(seq int64) func(*testing.T, *record.Issue) {
+		return func(t *testing.T, got *record.Issue) {
+			t.Helper()
+			kept(seq)(t, got)
+			if got.ReadmittedGeneration != 0 || got.ReadmittedSeq != 0 {
+				t.Fatalf("%s after the listing is readmitted at generation %d, sequence %d; want no re-admission: the guard keeps its change 2",
+					writeChild, got.ReadmittedGeneration, got.ReadmittedSeq)
+			}
 		}
 	}
 	untouched := func(t *testing.T, got *record.Issue) {
@@ -221,18 +261,21 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 		leftOut *unreadableLog
 		// fails is what a failed listing's error says beside the child's key.
 		fails string
+		// reasserted is the sequence of the listed todo the running-child guard writes in_progress
+		// back over (workflow's keepNextChange), 0 where the case asserts no such write.
+		reasserted int64
 	}{
 		{name: "the marked write is the newest status change", identity: openIdentity, status: "todo", seq: 3,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
 		{name: "a person's later todo is the newest status change", identity: openIdentity, status: "todo", seq: 4,
 			log:   []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "daemon", "in_progress", ""), writeEvent(4, "person", "todo", "")},
-			reads: 1, matched: 0, child: reentered},
+			reads: 1, matched: 0, child: guarded(4), reasserted: 4},
 		{name: "a person's backlog after the listing", identity: openIdentity, status: "todo", seq: 2,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "person", "backlog", "")}, reads: 1, matched: 2, child: kept(2)},
 		{name: "the promotion's in_progress after the listing", identity: openIdentity, status: "todo", seq: 2,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "daemon", "in_progress", "")}, reads: 1, matched: 2, child: kept(2)},
 		{name: "no identity: no read", identity: noIdentity, status: "todo", seq: 2,
-			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write)}, reads: 0, matched: -1, child: reentered},
+			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write)}, reads: 0, matched: -1, child: guarded(2), reasserted: 2},
 		{name: "a matched identity: no read", identity: matchedIdentity, status: "todo", seq: 3,
 			log: []json.RawMessage{commentEvent(3)}, reads: 0, matched: 2, child: kept(3)},
 		{name: "a page the client cannot read", identity: openIdentity, status: "todo", seq: 3,
@@ -278,6 +321,13 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 				t.Fatalf("%s has no record after the listing", writeChild)
 			}
 			tc.child(t, child)
+			if tc.reasserted != 0 {
+				want := record.ReassertStatusWrite("in_progress", "todo", tc.reasserted)
+				if got := writeReasserts(t, w.pool); len(got) != 1 || got[0] != want {
+					t.Fatalf("the re-assert rows of %s after the listing = %+v, want the guard's one write of in_progress back over the todo, %+v",
+						writeChild, got, want)
+				}
+			}
 			lines := loggedMessages(t, logs.String(), leftOutLine)
 			if tc.leftOut == nil {
 				if len(lines) != 0 {
@@ -393,7 +443,12 @@ func rootLogEvent(seq int64, writeID string) json.RawMessage {
 //   - a 5xx on every read of the events route, as Dispatch answers each one while its database
 //     fails, which clears after the boot, with no event of the child delivered and the change's
 //     todo row finished: the retry applies the person's todo the listing alone shows, down main's
-//     path, which re-enters the child at generation 3. With no retry, the todo is lost;
+//     path, where the running-child guard keeps the child's running change (workflow's ReenterChild
+//     and keepNextChange): the child stays on its change 2 at generation 2 in planning, the record
+//     takes Dispatch's todo at 4, one row writes in_progress back over it, and the identity stays
+//     open. A request never starts a new run (dispatch://INFRA-6369 R1), and a newer todo after the
+//     boot re-asserts the running change's status with its generation and its change unchanged.
+//     With no retry, the todo is lost;
 //   - the root in verifying with testing, the todo its ended change started at written, marked, at
 //     20 and a comment at 30, which the listing shows: the write's own event at 20 applies and
 //     matches the identity while the retry reads the root's log, so the listing at 30 the retry
@@ -460,10 +515,14 @@ func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *test
 
 		retried(t, w)
 
-		if got := readIssue(t, w.pool, writeChild); got.Generation != 3 || got.NextChange != 0 || got.ReadmittedSeq != 4 || got.DispatchStatus != "todo" ||
-			got.LastDispatchSeq != 4 {
-			t.Fatalf("%s after the retry = %+v, want the person's todo at 4 applied as on main: re-entered at generation 3 with no change, readmitted at 4",
-				writeChild, got)
+		if got := readIssue(t, w.pool, writeChild); got.Generation != 2 || got.NextChange != 2 || got.Phase != phase.Planning || got.Status != "in_progress" ||
+			got.DispatchStatus != "todo" || got.LastDispatchSeq != 4 || got.ReadmittedGeneration != 0 || got.ReadmittedSeq != 0 {
+			t.Fatalf("%s after the retry = %+v, want the person's todo at 4 applied down main's path, where the guard keeps its change 2 in planning "+
+				"with in_progress, Dispatch's todo at 4, not readmitted", writeChild, got)
+		}
+		if got, want := writeReasserts(t, w.pool), record.ReassertStatusWrite("in_progress", "todo", 4); len(got) != 1 || got[0] != want {
+			t.Fatalf("the re-assert rows of %s after the retry = %+v, want the guard's one write of in_progress back over the todo at 4, %+v",
+				writeChild, got, want)
 		}
 		if got := writeMatchedAt(t, w.pool, write); got != 0 {
 			t.Fatalf("the identity %s is matched at %d after the retry, want it open: the todo is the person's", write, got)

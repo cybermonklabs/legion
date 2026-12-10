@@ -504,9 +504,20 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 
 // A same-tree child's recorded close ends a started parent's wait even while the mirror still
 // shows testing: the daemon's own close changes neither the record's Dispatch status nor its
-// sequence. The active child is the control. A newer mirror reading with the same status keeps the
-// parent released. A mirror reading of the reopen holds the parent again before intake applies the
-// reopen's event, and that event restores the child's workflow record in the next generation.
+// sequence. The close is the daemon's at the pass of the last step of a task that does not merge,
+// a tester's step, which takes the child from testing to done and needs no merge, so the record
+// holds no proof that the child's work merged. The active child is the control. A newer mirror
+// reading with the same status keeps the parent released. A mirror reading of the reopen holds the
+// parent again before intake applies the reopen's event, and that event restores the child's
+// workflow record in the next generation.
+//
+// Work that never merged runs again as today (dispatch://INFRA-6369 R1), but with no proof of a
+// merge a todo on the closed child starts nothing until a person confirms that the work never
+// merged, which is a person's backlog, then the todo (the workflow's closedHistoryMove and
+// RouteRequest). So a person's backlog of the child stands before the reopen, applied as the
+// daemon applies an event, mirror first. A child its record holds closed that Dispatch shows in
+// backlog is not open (record.ChildOpen), so the backlog holds the parent no more than the close
+// did, and each assertion of the parent and of the reopened child reads as it would without it.
 func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -563,8 +574,13 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 		t.Fatalf("the parent's starts after a newer mirror reading of the same status = %+v, want implementing's one held task waiting for a slot", got)
 	}
 
+	// A person confirms that the closed child's work never merged: their own backlog, which leaves
+	// the child closed and the parent released.
+	applyMirrored(t, pool, admission, "child-backlog", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
+		Seq: 3, Type: "issue.updated", Status: "backlog", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person"}, admission.engine)
+
 	// A read of Dispatch writes the reopen to the mirror before intake applies its event.
-	spMirror(t, pool, spChild, "todo", spParent, 3)
+	spMirror(t, pool, spChild, "todo", spParent, 4)
 	spPass(t, pool, admission)
 
 	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
@@ -574,7 +590,7 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 	}
 
 	apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
-		Seq: 3, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild}, admission.engine)
+		Seq: 4, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild}, admission.engine)
 
 	if got := issue(t, pool, spChild); got.Tree != spParent || got.Generation != closed.Generation+1 ||
 		got.Phase != phase.Admitted || got.Status != "todo" || !record.InWorkflow(got) {

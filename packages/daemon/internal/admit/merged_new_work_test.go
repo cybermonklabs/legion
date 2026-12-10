@@ -1583,6 +1583,10 @@ func TestEveryMergedContinuationSetsItsBranchOrigin(t *testing.T) {
 		mnwClosedRoot(t, pool, false, false)
 		member := mnwIssue(mnwMember, mnwRoot, new(mnwRoot), phase.Implementing, "in_progress", 2)
 		member.NextChange, member.NextChanges = 2, 1
+		// The merge its next change starts its branch from, which the change's start keeps on the
+		// issue (record.Issue.NextChangeStart, workflow's StartNextChange): PutIssue writes it on the
+		// insert of a new record alone, and the branch row reads it, never the merge snapshot.
+		member.NextChangeStart = record.Merge{Number: mnwMerged.Number, Base: mnwMerged.Base, Head: mnwMerged.Head}
 		putIssue(t, pool, member)
 		mnwSnapshot(t, pool, mnwMember)
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))

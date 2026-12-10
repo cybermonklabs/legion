@@ -175,18 +175,19 @@ func TestALinkEndsTheWaitOfAClearedMergedChild(t *testing.T) {
 	}
 }
 
-// mnwHolder is a closed root of the rename case, whose pull request row holds the new name and the
-// branch the renamed root's row named, so the rename deletes that row.
+// mnwHolder is a closed root of the rename case, whose pull request row holds the number the
+// renamed root's row named under the new name, so the rename deletes that row.
 const mnwHolder = "ACME-9"
 
 // A closed root whose record holds only a retained pull request row, #7 on the repository's old
 // name, which the record names closed. GitHub's stand-in answers #7 merged. The rename pass writes
-// the new name over the old one and deletes that row, because another closed root's row holds the
-// new name and the same branch: the deletion keeps the row's clock under the new name, and the
-// root's class stays PARTIAL. No snapshot, production check, link or Dispatch result names it. A
-// person's todo queues the merge read, whose one candidate is the kept clock. The GitHub read finds
-// the merge, which starts one next change of the root, carrying the person's request, with its
-// gate kept and the merge's snapshot saved under the new name.
+// the new name over the old one and deletes that row, because another closed root's row holds #7
+// under the new name: the rename collides on the repository and the number
+// (record.RenameIssueRepository), and the deletion keeps the row's clock under the new name, and
+// the root's class stays PARTIAL. No snapshot, production check, link or Dispatch result names it.
+// A person's todo queues the merge read, whose one candidate is the kept clock. The GitHub read
+// finds the merge, which starts one next change of the root, carrying the person's request, with
+// its gate kept and the merge's snapshot saved under the new name.
 func TestARenamedAwayRowStillFindsItsMerge(t *testing.T) {
 	t.Parallel()
 	const from = "acme/gizmos"
@@ -201,7 +202,7 @@ func TestARenamedAwayRowStillFindsItsMerge(t *testing.T) {
 			r.records.PutIssue(ctx, tx, mnwIssue(mnwHolder, mnwHolder, nil, phase.Done, "done", mnwSeq)),
 			r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: mnwRoot, Repo: from, Number: 7, Branch: "release/shared", Base: "main",
 				HeadSHA: "h7", State: record.PullRequestClosed, Failing: []string{}}),
-			r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: mnwHolder, Repo: liveRepo, Number: 9, Branch: "release/shared", Base: "main",
+			r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: mnwHolder, Repo: liveRepo, Number: 7, Branch: "release/shared", Base: "main",
 				HeadSHA: "h9", State: record.PullRequestMerged, Failing: []string{}}),
 		} {
 			if put != nil {
