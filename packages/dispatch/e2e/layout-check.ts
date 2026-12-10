@@ -577,23 +577,53 @@ async function settleForComparison(
   inFlight: RouteAnsweredRequests["inFlight"]
 ): Promise<void> {
   await waitForQuietRequests(inFlight);
+  let tries = 0;
   await expect
     .poll(
-      () =>
-        page.evaluate(
-          () =>
-            new Promise<boolean>((resolve) => {
+      async () => {
+        tries += 1;
+        const moved = await page.evaluate(
+          (report) =>
+            new Promise<string[] | true>((resolve) => {
+              const elements = [...document.querySelectorAll("[data-issue-page] *")];
               const boxes = () =>
-                [...document.querySelectorAll("[data-issue-page] *")]
-                  .map((element) => {
-                    const { height, width, x, y } = element.getBoundingClientRect();
-                    return `${x},${y},${width},${height},${getComputedStyle(element).visibility}`;
-                  })
-                  .join(";");
+                elements.map((element) => {
+                  const { height, width, x, y } = element.getBoundingClientRect();
+                  return `${x},${y},${width},${height},${getComputedStyle(element).visibility}`;
+                });
               const before = boxes();
-              requestAnimationFrame(() => requestAnimationFrame(() => resolve(boxes() === before)));
-            })
-        ),
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => {
+                  const after = boxes();
+                  const now = [...document.querySelectorAll("[data-issue-page] *")].length;
+                  if (now === elements.length && after.every((box, i) => box === before[i])) {
+                    resolve(true);
+                    return;
+                  }
+                  if (!report) {
+                    resolve([]);
+                    return;
+                  }
+                  const changed = elements
+                    .map((element, i) => [element, before[i], after[i]] as const)
+                    .filter(([, a, b]) => a !== b)
+                    .slice(0, 8)
+                    .map(([element, a, b]) => {
+                      const attrs = [...element.attributes]
+                        .filter(({ name }) => name.startsWith("data-") || name === "aria-label" || name === "role" || name === "class")
+                        .map(({ name, value }) => `${name}=${value.slice(0, 60)}`)
+                        .join(" ");
+                      return `<${element.tagName.toLowerCase()} ${attrs}> ${a} -> ${b}`;
+                    });
+                  resolve([`elements ${elements.length} -> ${now}`, ...changed]);
+                })
+              );
+            }),
+          tries % 40 === 0
+        );
+        if (moved !== true && moved.length > 0) console.log(`DIAG_MOVING\n  ${moved.join("\n  ")}`);
+        return moved === true;
+      },
       { intervals: [50], message: "the issue page stopped moving", timeout: expectTimeout }
     )
     .toBe(true);
