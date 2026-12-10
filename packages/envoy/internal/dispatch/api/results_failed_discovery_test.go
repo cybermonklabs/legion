@@ -1431,7 +1431,7 @@ func messagesKey(repo string, number int) string {
 }
 
 // discoveryKey is the key of request r, served under route: a commit's pull requests by repository
-// and commit, as the results read keys its discoveries (commitPullsKey), a pull request's commit
+// and commit, as the results read keys its discoveries (askedPulls), a pull request's commit
 // messages by repository and number, and every other request by its route and repository, each
 // repository as intercept lowercased it.
 func discoveryKey(r *http.Request, route string) string {
