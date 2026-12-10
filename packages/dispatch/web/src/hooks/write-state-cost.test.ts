@@ -3,6 +3,7 @@ import { until } from "@legion/test-fixtures/wait";
 import {
   hashKey,
   type MutationCacheNotifyEvent,
+  type MutationKey,
   type QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
@@ -10,19 +11,26 @@ import { act, render } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { signedInClient } from "../__tests__/reloaded-write";
+import { ApiError } from "../api/client";
+import { heldSends, useHeldSendsUnder } from "../features/conversation/held-sends";
 import { useBoardMoves } from "../features/project/board-moves";
 import { useKeyedWrite } from "../features/writes/useKeyedWrite";
+import { plainWrite, type Writes, writesOf } from "../features/writes/write-store";
 import { useSending } from "./useSending";
 
-// What holding writes and reading pending writes cost the mutation cache. The holders are the
-// app's own write hooks, each written as a surface writes it: options built inline, so each
+// What holding writes and reading pending writes cost the mutation cache, and what one change of
+// the app's write store (`features/writes/write-store.ts`) costs the store's readers. The holders
+// are the app's own write hooks, each written as a surface writes it: options built inline, so each
 // render hands the hook a new options object, new functions and a new `mutationKey` array of the
-// same hash. The readers are the app's own reader of pending writes (`useSending`).
+// same hash. The readers are the app's own: its reader of pending writes (`useSending`), and the
+// reader of held comment edits each thread card has (`useHeldSendsUnder`).
 //
 // The file imports only modules that a build whose readers search the whole cache
 // (`MutationCache.findAll`) has too, so it measures such a build unchanged: the index those
 // readers read through instead (`api/pending-writes.ts`) is loaded where the build has one
-// (`loadPendingWrites`).
+// (`loadPendingWrites`). So too a build whose store hands each of its readers every write it
+// holds: its readers are counted through that list alone, where a store that hands each reader
+// only the writes it picks is counted through its picks too (`countStoreReads`).
 
 /** The `useKeyedWrite` holders and the `useBoardMoves` holders the first row draws again. */
 const KEYED_HOLDERS = 500;
@@ -51,10 +59,8 @@ interface HolderRig {
  * A surface's keyed write, its options written inline. Its writes go in one scope with every other
  * holder's, as a board's moves go in the board's (`useBoardMoves`): the first press's request goes
  * out, and each later press is a pending mutation that waits its turn behind it. So the write
- * store holds one write however many holders are pressed. With every press's request out at once
- * it would hold N, and each change of the store makes each holder read every write it holds
- * (`useWriteSelection`): a cost of the store, not of the mutation cache, that grows with the cube
- * of N and took this file 33 s at the second row's sizes, where it takes 1 s in a scope.
+ * store holds one write however many holders are pressed, and the first two rows count the
+ * mutation cache's work alone; what a change of the store costs its readers is the last two rows'.
  */
 function KeyedWriteHolder({ index, rig }: { index: number; rig: HolderRig }): null {
   const write = useKeyedWrite({
@@ -367,4 +373,284 @@ test("one mutation-cache event with N write holders, N readers of pending writes
   for (const { told } of [small, large]) {
     expect(told.map(({ event }) => describeEvent(event))).toEqual(answered);
   }
+});
+
+/** What the readers of a write store were handed while it told them of one change. */
+interface StoreReads {
+  /** The writes of each whole list a `rows()` call handed out: every write the store holds. */
+  every: number;
+  /** The writes each pick handed out (`Writes.picked`). */
+  picked: number;
+}
+
+/** The store's read of the writes one pick picks (`Writes.picked`), or `undefined` in a build
+ *  whose store has no picks and hands each of its readers every write it holds (`Writes.rows`). */
+type PickedRead = Writes["picked"] | undefined;
+
+/**
+ * Counts the write records `writes` hands its readers from now on, until `stop`: the whole list
+ * each `rows()` call hands back, which a reader of every write runs its selection over, and the
+ * writes each pick hands back (`Writes.picked`), where the build has picks, which a reader of one
+ * key, one subject or one prefix runs its selection over. The store finds a pick's writes in a
+ * group it keeps them in by that pick, so the lookup reads no record it does not hand back. Each
+ * hand-out counts whole, for each reader it is handed to, even where the reader runs no selection
+ * over it, as one whose writes did not change does with the array it read before. No selection is
+ * shared among readers, so no record counts once for several of them.
+ */
+function countStoreReads(writes: Writes) {
+  const reads: StoreReads = { every: 0, picked: 0 };
+  const rows = writes.rows;
+  Object.defineProperty(writes, "rows", {
+    configurable: true,
+    value: () => {
+      const every = rows();
+      reads.every += every.length;
+      return every;
+    },
+  });
+  const picked = writes.picked as PickedRead;
+  if (picked !== undefined) {
+    writes.picked = (pick) => {
+      const some = picked.call(writes, pick);
+      reads.picked += some.length;
+      return some;
+    };
+  }
+  return {
+    reads,
+    stop: () => {
+      Object.defineProperty(writes, "rows", { configurable: true, value: rows });
+      if (picked !== undefined) Reflect.deleteProperty(writes, "picked");
+    },
+  };
+}
+
+const storeTotal = ({ every, picked }: StoreReads): number => every + picked;
+
+/** What one change of the write store cost its readers, with `count` readers and `count` writes. */
+interface ChangeCost {
+  readonly count: number;
+  readonly reads: StoreReads;
+}
+
+/** Prints what the change cost the readers, named `readers`, at each size and the ratio of the two
+ *  costs, and holds the ratio to 2.5. */
+function expectCostGrowsWithN(readers: string, small: ChangeCost, large: ChangeCost): void {
+  for (const { count, reads } of [small, large]) {
+    console.log(
+      `N = ${count} ${readers}: write records read: ${reads.every} in whole lists (rows) + ` +
+        `${reads.picked} through picks = ${storeTotal(reads)}`
+    );
+  }
+  const ratio = storeTotal(large.reads) / storeTotal(small.reads);
+  console.log(
+    `${readers}: read at N = 1,000 over read at N = 500: ${storeTotal(large.reads)} / ` +
+      `${storeTotal(small.reads)} = ${ratio.toFixed(2)}`
+  );
+  expect(storeTotal(small.reads)).toBeGreaterThan(0);
+  expect(ratio).toBeLessThanOrEqual(2.5);
+}
+
+/** The write of the store the last two rows change: the first holder's subject's, and the save
+ *  under the prefix, the first write made. */
+const CHANGED = 0;
+
+/** Dispatch's verdict on a write, which it is not tried again after: it stays, refused. */
+const verdict = new ApiError(400, { code: "INVALID_INPUT", error: "refused" });
+
+/** The subject holder `index` is drawn for, of which the store keeps one write. */
+const subjectOf = (index: number): string => `write-state-cost:subject-${index}`;
+
+/** A surface drawn for a subject of its own (`drawnFor`), its keyed write written as a surface
+ *  writes it; it puts in `readings` whether a write of its subject it did not press is out in the
+ *  store (`keptPending`). */
+function SubjectHolder({ index, readings }: { index: number; readings: boolean[] }): null {
+  const write = useKeyedWrite({
+    drawnFor: subjectOf(index),
+    label: (name: string) => `Rename ${index} to ${name}`,
+    method: "PATCH",
+    mutationKey: holderKey(index),
+    subject: () => subjectOf(index),
+    write: () => Promise.reject(new Error("this row presses no write")),
+  });
+  readings[index] = write.keptPending;
+  return null;
+}
+
+function SubjectHolders({ count, readings }: { count: number; readings: boolean[] }): ReactNode {
+  return Array.from({ length: count }, (_, index) =>
+    createElement(SubjectHolder, { index, key: index, readings })
+  );
+}
+
+/**
+ * Keeps `count` writes out in a store, each of a subject of its own, its request held until the
+ * row answers it, as a reload's take-up or another surface's press leaves a write of a subject
+ * out. Then draws a holder drawn for each subject (`SubjectHolder`), which reads its subject's
+ * write as out and not its own, and has Dispatch refuse the first subject's write: what the store
+ * hands its readers from that change until React has drawn it is the cost.
+ */
+async function costOfSubjectChange(count: number): Promise<ChangeCost> {
+  const client = signedInClient();
+  const writes = writesOf(client);
+  /** What refuses each write's request, held until the row answers it. */
+  const refusers: ((refusal: Error) => void)[] = [];
+  /** How each write's press ended: its refusal, or `undefined` for a landing. */
+  const ended: Promise<unknown>[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const answer = Promise.withResolvers<unknown>();
+    refusers.push(answer.reject);
+    const press = writes.run({
+      detail: null,
+      kind: plainWrite,
+      label: `Rename ${index}`,
+      method: "PATCH",
+      presentation: "indicator",
+      subject: subjectOf(index),
+      write: () => answer.promise,
+    });
+    ended.push(press.then(() => undefined, (refusal: unknown) => refusal));
+  }
+  const readings: boolean[] = [];
+  const holders = render(createElement(SubjectHolders, { count, readings }), {
+    wrapper: withClient(client),
+  });
+  try {
+    expect(readings).toEqual(Array.from({ length: count }, () => true));
+    let refusal: unknown;
+    const counted = countStoreReads(writes);
+    try {
+      await act(async () => {
+        refusers[CHANGED]?.(verdict);
+        refusal = await ended[CHANGED];
+      });
+    } finally {
+      counted.stop();
+    }
+    expect(refusal).toBeInstanceOf(ApiError);
+    expect(readings).toEqual(Array.from({ length: count }, (_, index) => index !== CHANGED));
+    return { count, reads: counted.reads };
+  } finally {
+    holders.unmount();
+    writes.clear();
+    client.clear();
+  }
+}
+
+/** The name every comment edit's save sits beneath, followed by the comment's id: the prefix each
+ *  thread card reads its comments' held edits under (`ThreadCard`'s `COMMENT_EDIT_SEND_KEY`). */
+const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
+
+/** A thread card's reader of its comments' held edits (`useHeldSendsUnder`); it puts in
+ *  `readings` how the first of them stands. */
+function HeldEditsReader({
+  index,
+  readings,
+}: {
+  index: number;
+  readings: (string | undefined)[];
+}): null {
+  readings[index] = useHeldSendsUnder(COMMENT_EDIT_SEND_KEY)[0]?.status;
+  return null;
+}
+
+function HeldEditsReaders({
+  count,
+  readings,
+}: {
+  count: number;
+  readings: (string | undefined)[];
+}): ReactNode {
+  return Array.from({ length: count }, (_, index) =>
+    createElement(HeldEditsReader, { index, key: index, readings })
+  );
+}
+
+/**
+ * Makes `count` writes in a store as thread cards make them: first the save of one comment's edit
+ * under the prefix (`HeldSends.send`), its host's save held until the row answers it, then a read
+ * mark of each other thread, a quiet write on its thread's line as `useSendMarkOnce` makes one,
+ * its request held unanswered. Then draws `count` readers of the prefix (`HeldEditsReader`), each
+ * reading the save as out, and has Dispatch refuse the save: what the store hands its readers from
+ * that change until React has drawn it is the cost.
+ */
+async function costOfPrefixChange(count: number): Promise<ChangeCost> {
+  const client = signedInClient();
+  const writes = writesOf(client);
+  const save = Promise.withResolvers<unknown>();
+  heldSends(client).send([...COMMENT_EDIT_SEND_KEY, `comment-${CHANGED}`], {
+    anchor: undefined,
+    ask: { multiple: false, options: [], urgency: "med" },
+    draft: { body: "Edited", replacement: "" },
+    edit: {
+      base: "Written",
+      blocks: undefined,
+      id: `comment-${CHANGED}`,
+      ifMatch: '"1"',
+      save: () => save.promise,
+    },
+    kind: "comment",
+    owner: { issueKey: "CORE-1", kind: "issue" },
+    plainDelivery: "steer",
+    replyTo: null,
+    sendKey: "send-edit",
+  });
+  /** The answer to each read mark's request, which never comes. */
+  const unanswered = Promise.withResolvers<never>().promise;
+  for (let index = CHANGED + 1; index < count; index += 1) {
+    void writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: "Read mark",
+        presentation: "quiet",
+        request: {
+          body: { read_through: "2026-12-10T00:00:00Z" },
+          method: "PUT",
+          path: `/api/v1/me/threads/thread-${index}/read`,
+        },
+        target: `thread-read:thread-${index}`,
+        write: () => unanswered,
+      })
+      .catch(() => {});
+  }
+  const refused = Promise.withResolvers<void>();
+  const stopHearing = writes.onOutcome((outcome) => {
+    if (outcome.kind === "refused") refused.resolve();
+  });
+  const readings: (string | undefined)[] = [];
+  const readers = render(createElement(HeldEditsReaders, { count, readings }), {
+    wrapper: withClient(client),
+  });
+  try {
+    expect(readings).toEqual(Array.from({ length: count }, () => "sending"));
+    const counted = countStoreReads(writes);
+    try {
+      await act(async () => {
+        save.reject(verdict);
+        await refused.promise;
+      });
+    } finally {
+      counted.stop();
+    }
+    expect(readings).toEqual(Array.from({ length: count }, () => "refused"));
+    return { count, reads: counted.reads };
+  } finally {
+    stopHearing();
+    readers.unmount();
+    writes.clear();
+    client.clear();
+  }
+}
+
+test("one write-store change with N write holders, each drawn for a subject of its own and keeping one write of that subject, makes the store's readers read at most 2.5 times as many write records at N = 1,000 as at N = 500", async () => {
+  const small = await costOfSubjectChange(500);
+  const large = await costOfSubjectChange(1000);
+  expectCostGrowsWithN("holders each drawn for a subject", small, large);
+});
+
+test("one write-store change with N readers of one key prefix and N writes, one of them under that prefix, makes the store's readers read at most 2.5 times as many write records at N = 1,000 as at N = 500", async () => {
+  const small = await costOfPrefixChange(500);
+  const large = await costOfPrefixChange(1000);
+  expectCostGrowsWithN("readers of the comment-edit prefix", small, large);
 });
