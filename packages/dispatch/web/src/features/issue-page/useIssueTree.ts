@@ -1,8 +1,16 @@
-import { hashKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import {
+  hashKey,
+  type QueryClient,
+  queryOptions,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 
 import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
+import { dispatchOrigins } from "../../api/origins";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
@@ -16,15 +24,16 @@ import { issueDecisionsQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import {
-  buildIssueTree,
   type DocumentBlocks,
+  IssueTreeBuilder,
   type IssueTreeReads,
   nodeWords,
   type TreeAsk,
   type TreeNode,
+  TreeRecall,
 } from "./issue-tree";
 import { addAskedReference, citedReferences } from "./row-references";
-import { NO_TARGET_NAMING, targetNaming } from "./target-naming";
+import { NO_TARGET_NAMING } from "./target-naming";
 import { askState } from "./tree-drafts";
 import {
   blocksKey,
@@ -34,6 +43,7 @@ import {
   NO_FAILED_READS,
   SOURCE_LINES,
 } from "./tree-read-state";
+import { Remembered } from "./tree-recall";
 import { useLineRefusals } from "./useLineRefusals";
 
 /** The issue's tree, and how far the reads it is built from have got. */
@@ -174,26 +184,107 @@ export function treeDocumentIds(issue: IssueDetails): string[] {
  * view (`DecisionsRow.tsx`'s `Declined`) from the asks read, not from a node, so what each note
  * cites (`asks`) is asked for here too. An ask is declined by the tree's own rule (`askState`):
  * the server stores a decline as a `resolved` ask whose resolution is of kind `declined`.
+ *
+ * Each node's own addresses are read once (`NODE_REFERENCES`): a build keeps every node an answer
+ * did not change, so after one answer only the nodes it changed are read again. They are read
+ * against the origins whoami named (`origins`), which a dashboard URL is read by.
  */
-function treeReferences(root: TreeNode, asks: readonly TreeAsk[] = []): string[] {
+function treeReferences(
+  root: TreeNode,
+  asks: readonly TreeAsk[] | undefined,
+  origins: readonly string[]
+): string[] {
   const refs = new Set<string>();
   const walk = (node: TreeNode): void => {
-    if (node.reference !== undefined) addAskedReference(refs, node.reference);
-    for (const chip of [...node.chips, ...node.alsoUnder]) addAskedReference(refs, chip.ref);
-    for (const reference of citedReferences(nodeWords(node))) addAskedReference(refs, reference);
-    for (const reference of citedReferences(node.answer?.text ?? "")) {
-      addAskedReference(refs, reference);
-    }
+    for (const reference of NODE_REFERENCES.of(node, origins)) refs.add(reference);
     for (const child of node.children) walk(child);
   };
   walk(root);
-  for (const ask of asks) {
+  for (const ask of asks ?? []) {
     if (askState(ask) !== "declined") continue;
     for (const reference of citedReferences(ask.resolution?.reason ?? "")) {
       addAskedReference(refs, reference);
     }
   }
   return [...refs];
+}
+
+/** The addresses `node` itself holds that the batched reference read is asked for
+ *  (`treeReferences`), in the order its walk asks for them, read against `origins`. */
+function nodeReferences(node: TreeNode, _origins: readonly string[]): readonly string[] {
+  const refs = new Set<string>();
+  if (node.reference !== undefined) addAskedReference(refs, node.reference);
+  for (const chip of [...node.chips, ...node.alsoUnder]) addAskedReference(refs, chip.ref);
+  for (const reference of citedReferences(nodeWords(node))) addAskedReference(refs, reference);
+  for (const reference of citedReferences(node.answer?.text ?? "")) {
+    addAskedReference(refs, reference);
+  }
+  return [...refs];
+}
+
+/** Each node's own addresses (`nodeReferences`), by the node, while the origins they were read
+ *  against are the ones whoami named. */
+const NODE_REFERENCES = new Remembered(true, nodeReferences);
+
+/** The computation of one issue's tree that every consumer of it shares (`sharedTree`): the
+ *  build of the tree before its names (`unnamed`), the build with the first names read's answer
+ *  (`first`) and the one with both names reads' answers where the second adds any (`named`),
+ *  what the three keep in common (`recall`), and the addresses each tree holds (`references`). */
+interface SharedTree {
+  readonly first: IssueTreeBuilder;
+  readonly named: IssueTreeBuilder;
+  readonly recall: TreeRecall;
+  readonly references: Remembered<
+    TreeNode,
+    [readonly TreeAsk[] | undefined, readonly string[]],
+    string[]
+  >;
+  readonly unnamed: IssueTreeBuilder;
+}
+
+/** How many issues' trees a page keeps (`sharedTree`): the issue it draws and the last few it
+ *  drew, so going back to one of them builds again only what changed meanwhile. */
+const SHARED_TREES_KEPT = 4;
+
+/** Each issue's shared tree by its key, for each query client, the one asked for last at the
+ *  end. */
+const sharedTrees = new WeakMap<QueryClient, Map<string, SharedTree>>();
+
+/**
+ * The computation of issue `key`'s tree its consumers share. The view row, the foot, the body,
+ * the contents and each view read the one tree through a `useIssueTree` of their own, each with
+ * its own observers of the same reads, so each holds the same answers: the first of them to
+ * render after a read answers builds the tree, and every other is handed that tree by the
+ * builder, which answers the reads it built last with the tree it built (`IssueTreeBuilder`). It
+ * is kept with the query client that holds the reads, so a test's own client shares nothing with
+ * another test's.
+ */
+function sharedTree(client: QueryClient, key: string): SharedTree {
+  let trees = sharedTrees.get(client);
+  if (trees === undefined) {
+    trees = new Map();
+    sharedTrees.set(client, trees);
+  }
+  const held = trees.get(key);
+  if (held !== undefined) {
+    trees.delete(key);
+    trees.set(key, held);
+    return held;
+  }
+  const recall = new TreeRecall(true);
+  const made: SharedTree = {
+    first: new IssueTreeBuilder(recall),
+    named: new IssueTreeBuilder(recall),
+    recall,
+    references: new Remembered(true, treeReferences),
+    unnamed: new IssueTreeBuilder(recall),
+  };
+  trees.set(key, made);
+  if (trees.size > SHARED_TREES_KEPT) {
+    const oldest = trees.keys().next();
+    if (oldest.done !== true) trees.delete(oldest.value);
+  }
+  return made;
 }
 
 /** The set of addresses the batched names read is given until the gate first opens: none, and
@@ -251,9 +342,9 @@ export const issueMessagesQuery = (key: string) =>
   });
 
 /**
- * The issue's tree, from the page's reads. This hook is where the reads are; `buildIssueTree` is
- * pure and holds none of them, so the model is testable without a server and the page makes no
- * request per node.
+ * The issue's tree, from the page's reads. This hook is where the reads are; the model
+ * (`issue-tree.ts`) is pure and holds none of them, so it is testable without a server and the
+ * page makes no request per node.
  *
  * The reads are the issue's own (handed in, because the page already has it), the coverage, the
  * decisions, the results, the issue's asks, and the blocks of the spec and of the plan and
@@ -279,9 +370,18 @@ export const issueMessagesQuery = (key: string) =>
  * draws, with a chip naming its target's address and a block of a document carrying no words
  * yet; on every read after the first the names already in hand stand while the new set loads,
  * and after its read fails (`IssueTreeView.namesFailure`).
+ *
+ * Every surface of the page that draws from the tree - the view row, the foot, the body, the
+ * contents, Details and each view - calls this hook, and all of them share one computation of it
+ * (`sharedTree`): one builder for each of the three trees above, the tree before its names, with
+ * the first names read's answer and with both, each of which builds its tree again from what
+ * changed since its last build and nothing else (`IssueTreeBuilder`), and hands the tree it built
+ * to each caller that renders after another with the same answers. No surface builds a tree of
+ * its own, and no answer has the whole tree built again.
  */
 export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const key = issue.key;
+  const shared = sharedTree(useQueryClient(), key);
   // Every read here takes `EVENT_FRESH`: events refresh it, and a slot mounted again reads
   // nothing.
   // The page's stage mounts the tree's slot again on every press of a view, so under the app's
@@ -405,8 +505,14 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     }),
     [documents.blocks, issue, own.data, viewer]
   );
-  const unnamed = useMemo(() => buildIssueTree(reads), [reads]);
-  const refs = useMemo(() => treeReferences(unnamed, own.data.asks), [unnamed, own.data.asks]);
+  const unnamed = useMemo(() => shared.unnamed.tree(reads), [reads, shared]);
+  // A node's words are read against the origins whoami named, a dashboard URL of any of which is
+  // an address (`treeReferences`).
+  const origins = dispatchOrigins();
+  const refs = useMemo(
+    () => shared.references.of(unnamed, own.data.asks, origins),
+    [origins, own.data.asks, shared, unnamed]
+  );
   // One request for every name, not one per read that landed. Each of these reads adds nodes to
   // the tree as it arrives, so asking while any is still out would ask for the addresses known
   // so far and ask again for the rest: measured on this pod, that cost the first load two reads
@@ -461,8 +567,8 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     [firstAnswer]
   );
   const firstTree = useMemo(
-    () => (first === undefined ? unnamed : buildIssueTree({ ...reads, targets: first })),
-    [first, reads, unnamed]
+    () => (first === undefined ? unnamed : shared.first.tree({ ...reads, targets: first })),
+    [first, reads, shared, unnamed]
   );
   // What the named tree's words cite that the first read was not given: a typed block's words
   // come from that read's answer, so what they cite is known only now (above). An empty set is
@@ -485,10 +591,11 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     const asked = new Set(askedFor);
     const held = new Set(refs);
     const before = new Set(kept.current);
-    return treeReferences(firstTree).filter(
+    const cited = shared.references.of(firstTree, undefined, origins);
+    return cited.filter(
       (reference) => !asked.has(reference) && (!held.has(reference) || before.has(reference))
     );
-  }, [askedFor, first, firstTree, refs]);
+  }, [askedFor, first, firstTree, origins, refs, shared]);
   kept.current = extra;
   const moreQuery = useMemo(() => referenceTargetsQuery(extra), [extra]);
   const moreHash = useMemo(() => hashKey(moreQuery.queryKey), [moreQuery]);
@@ -584,8 +691,8 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     () =>
       named === undefined
         ? NO_TARGET_NAMING
-        : targetNaming({ documents: documents.blocks, issue, targets: named }),
-    [documents.blocks, issue, named]
+        : shared.recall.naming({ documents: documents.blocks, issue, targets: named }),
+    [documents.blocks, issue, named, shared]
   );
   // The tree is read anew whenever any of its reads answers, and so is each set of references
   // published from it; the store hands readers the set it already holds where a new one holds
@@ -600,8 +707,8 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     () =>
       named === undefined || named === first
         ? firstTree
-        : buildIssueTree({ ...reads, targets: named }),
-    [first, firstTree, named, reads]
+        : shared.named.tree({ ...reads, targets: named }),
+    [first, firstTree, named, reads, shared]
   );
   const conversation = useMemo(
     (): IssueTreeView["reads"] => ({

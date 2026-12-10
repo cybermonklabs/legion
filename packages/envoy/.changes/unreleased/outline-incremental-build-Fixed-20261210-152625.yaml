@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The outline of Dispatch's issue page stays responsive while its reads answer on a large issue.
+  Before, each time one read answered, and again when a view was pressed, the page built the
+  whole outline again before it drew anything; on a large issue each build held the page for 100
+  to 490 ms on a slowed CPU, so a click, the requests that wait on that answer and the rows drawn
+  from it all came late. The page now builds again only the part of the outline that the answer
+  changed, once for every part of the page that draws it. The outline itself is unchanged: the
+  same rows, in the same order, under the same parents, in the same states and folded alike.
+time: 2026-12-10T15:26:25Z
+custom:
+    Issue: outline-incremental-build

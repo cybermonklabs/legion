@@ -135,6 +135,15 @@ export function changeDocumentIds(
   return new Set(changeableByDocument(issue, decisions).keys());
 }
 
+/** Whether `comment` can be a change a person asked of a decision: a person's comment anchored in
+ *  a document's words. `decisionChangeComments` reads no other comment, so a caller that keeps
+ *  its answer keeps it for as long as these comments are the same (`tree-drafts.ts`). */
+export function asksChange<C extends ChangeComment>(
+  comment: C
+): comment is C & { readonly anchor: NonNullable<ChangeComment["anchor"]> } {
+  return comment.anchor !== null && comment.author.kind === "user";
+}
+
 /**
  * Each change a person asked of a decision, by the comment's id, to the decision's own address
  * (`DecisionEntry.ref`): every comment a person wrote, anchored in the document a decision's block
@@ -173,8 +182,8 @@ export function decisionChangeComments(
   // The decision each block sits in, by document, read once for the first comment of each.
   const sections = new Map<string, ReadonlyMap<string, string | null>>();
   for (const comment of comments ?? []) {
+    if (!asksChange(comment)) continue;
     const anchor = comment.anchor;
-    if (anchor === null || comment.author.kind !== "user") continue;
     const rows = byDocument.get(anchor.artifact_id);
     if (rows === undefined) continue;
     const quote = flat(anchor.quote);

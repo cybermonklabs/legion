@@ -12,7 +12,9 @@ import type { Artifact, IssueDetails } from "../../api/types";
  */
 
 /** Each artifact of the issue by its slug, which is how every block node of the tree names one. */
-export function artifactsBySlug(issue: IssueDetails): ReadonlyMap<string, Artifact> {
+export function artifactsBySlug(
+  issue: Pick<IssueDetails, "artifacts">
+): ReadonlyMap<string, Artifact> {
   return new Map((issue.artifacts ?? []).map((artifact) => [artifact.slug, artifact]));
 }
 

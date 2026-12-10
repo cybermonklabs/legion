@@ -1,5 +1,5 @@
 import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-cache";
-import type { Artifact, DisplayTree, IssueDetails, ReferenceTarget } from "../../api/types";
+import type { Artifact, ArtifactWithTrees, DisplayTree, ReferenceTarget } from "../../api/types";
 import { blockWords } from "../decision-card/block-words";
 import { storedReading } from "../decision-card/stored-reading";
 import { type AgentText, actorLabelText } from "../refs/AgentName";
@@ -8,9 +8,10 @@ import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-m
 import type { PublishedReferences, ReferenceNameReading } from "../refs/reference-names";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
 import { firstWordedBlock } from "../refs/tree-fragment";
-import type { IssueTreeReads, NodeChip } from "./issue-tree";
+import type { DocumentBlocks, IssueTreeReads, NodeChip, TreeIssue } from "./issue-tree";
 import { NODE_TYPE_NAMES, NODE_TYPES, type NodeType, PRESET_NAMES } from "./page-words";
 import { blockNodeId, nodeIdOf, titleReading } from "./statement-rules";
+import { Remembered, RememberedLast } from "./tree-recall";
 
 /**
  * The page's one rule for how a target of the batched reference read is named: by the chip
@@ -19,8 +20,9 @@ import { blockNodeId, nodeIdOf, titleReading } from "./statement-rules";
  * target never disagree.
  *
  * It holds no React, makes no request, and imports no code of the tree's model - `tree-drafts.ts`,
- * `issue-tree.ts`, `useIssueTree.ts` - only its types, so Dashboard publishes the names it reads
- * by the rule the tree names them by, without carrying the tree in its chunk (R14).
+ * `issue-tree.ts`, `useIssueTree.ts` - only its types and the recall a context keeps its values
+ * by (`tree-recall.ts`, which reads no model), so Dashboard publishes the names it reads by the
+ * rule the tree names them by, without carrying the tree in its chunk (R14).
  */
 
 /** How the model names the actor of a delete: as `AgentName` names one before the agent
@@ -124,19 +126,102 @@ export interface TreeContext {
  * (`NodeRow.tsx`'s `Chip`, with `EditedMark`), and a place that names the post in one string
  * writes it with `editedName`.
  */
-export function treeContext(reads: IssueTreeReads): TreeContext {
-  const key = reads.issue.key;
-  const artifacts = reads.issue.artifacts ?? [];
-  const slugs = new Map(artifacts.map((artifact) => [artifact.id, artifact.slug]));
-  const spec = primarySpec(reads.issue);
-  const specSlug = spec?.slug ?? "";
+export function treeContext(reads: IssueTreeReads, recall?: ContextRecall): TreeContext {
+  const addressing =
+    recall === undefined ? addressingOf(reads.issue) : recall.addressing.of(reads.issue);
+  const basis =
+    recall === undefined
+      ? chipBasis(reads.issue, reads.documents, addressing)
+      : recall.basis.of(reads.issue, reads.documents, addressing);
   const names = new Map((reads.targets ?? []).map((target) => [target.ref, target]));
-  // The kind of each typed block of the documents the tree read, by its node id, which is all a
-  // chip can say of a block of this issue the read sent no words for.
+  // One chip per reference, made the first time it is asked for: a tree asks once for every
+  // citation of a target, and no caller changes a chip - its fields are read-only (`NodeChip`),
+  // and a caller that adds one, a `needs` label or a link's `stale`, spreads it into a chip of
+  // its own - so every place that cites the target holds the same one. A context made with a
+  // recall takes an answered target's chip from the contexts before it where nothing the chip is
+  // named from has changed (`ContextRecall`), so a node that holds it stays as it was.
+  const chips = new Map<string, NodeChip>();
+  return {
+    ...addressing,
+    chipOf: (reference: string): NodeChip => {
+      const held = chips.get(reference);
+      if (held !== undefined) return held;
+      const target = names.get(reference);
+      const titledBy = basis.titledBy(reference);
+      const titling = titledBy === undefined ? undefined : names.get(titledBy);
+      const chip =
+        target === undefined || recall === undefined
+          ? referenceChip(reference, target, basis, titling)
+          : recall.chips.of(target, basis, titling);
+      chips.set(reference, chip);
+      return chip;
+    },
+    excerptOf: (reference: string): string => {
+      const target = names.get(reference);
+      if (target === undefined) return "";
+      return recall === undefined ? targetExcerpt(target) : recall.excerpts.of(target);
+    },
+    treeOf: (reference: string) => names.get(reference)?.text_tree,
+    viewer: reads.viewer,
+  };
+}
+
+/** How one issue addresses its nodes and documents, read from the issue read alone
+ *  (`TreeContext`'s `key`, `nodeIdOf`, `slugOf` and `specSlug`). */
+export type Addressing = Pick<TreeContext, "key" | "nodeIdOf" | "slugOf" | "specSlug">;
+
+/** How `issue` addresses its nodes and documents (`Addressing`). A tree asks for the node of
+ *  every reference it holds on each build, so each reference's node is read once by `nodeIdOf`'s
+ *  own rule (`statement-rules.ts`) and kept for as long as this value lives. */
+export function addressingOf(issue: TreeIssue): Addressing {
+  const nodeIdOfReference = nodeIdOf(issue);
+  const ids = new Map<string, string | undefined>();
+  const slugs = new Map((issue.artifacts ?? []).map((artifact) => [artifact.id, artifact.slug]));
+  return {
+    key: issue.key,
+    nodeIdOf: (reference: string): string | undefined => {
+      if (ids.has(reference)) return ids.get(reference);
+      const id = nodeIdOfReference(reference);
+      ids.set(reference, id);
+      return id;
+    },
+    slugOf: (artifactId: string) => slugs.get(artifactId),
+    specSlug: primarySpec(issue)?.slug ?? "",
+  };
+}
+
+/** What every chip of one issue is named from but its own target (`treeContext`): how the issue
+ *  addresses its nodes, the issue read, the kind of each typed block of the documents the tree
+ *  read, and the whole titles the issue read holds. */
+export interface ChipBasis {
+  readonly addressing: Addressing;
+  readonly issue: TreeIssue;
+  /** The kind of each typed block of the documents the tree read, by its node id, which is all a
+   *  chip can say of a block of this issue the read sent no words for. */
+  readonly kinds: ReadonlyMap<string, NodeType>;
+  /** The issue's spec (`primarySpec`). */
+  readonly spec: ArtifactWithTrees | undefined;
+  /** The whole title of the issue and of each child the issue read lists, by its own address:
+   *  the names read cuts a title to its first 240 characters, and the issue read holds these
+   *  whole, as the rows draw them. */
+  readonly titles: ReadonlyMap<string, string>;
+  /** The address of the issue whose answer titles the whole document `reference` names - an
+   *  issue's spec or document, where `titles` holds no title for that issue (`titledIssue`) - and
+   *  undefined for every other reference, whose chip is named from its own target alone. Each
+   *  reference is read once. */
+  readonly titledBy: (reference: string) => string | undefined;
+}
+
+/** The `ChipBasis` of `issue` and the blocks of its documents the tree read. */
+export function chipBasis(
+  issue: TreeIssue,
+  documents: readonly DocumentBlocks[] | undefined,
+  addressing: Addressing
+): ChipBasis {
   const types: readonly string[] = NODE_TYPES;
   const kinds = new Map<string, NodeType>();
-  for (const document of reads.documents ?? []) {
-    const slug = slugs.get(document.artifactId);
+  for (const document of documents ?? []) {
+    const slug = addressing.slugOf(document.artifactId);
     if (slug === undefined) continue;
     for (const block of document.blocks) {
       if (types.includes(block.type)) {
@@ -144,119 +229,172 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
       }
     }
   }
-  const nodeIdOfReference = nodeIdOf(reads.issue);
-  // The whole title of the issue and of each child the issue read lists, by its own address:
-  // the names read cuts a title to its first 240 characters, and the issue read holds these
-  // whole, as the rows draw them.
   const titles = new Map<string, string>([
-    [buildDispatchReference({ key, kind: "issue" }), reads.issue.title],
-    ...(reads.issue.children ?? []).map((child): [string, string] => [
+    [buildDispatchReference({ key: issue.key, kind: "issue" }), issue.title],
+    ...(issue.children ?? []).map((child): [string, string] => [
       buildDispatchReference({ key: child.key, kind: "issue" }),
       child.title,
     ]),
   ]);
-  // The issue `issueKey` as a link to it is titled: by its whole title where the issue read holds
-  // it, and else by the batched read's name for it, where that read answered for the issue. The
-  // page asks it for the issue of every whole spec the tree holds (`useIssueTree.ts`'s
-  // `treeReferences`), so another issue's spec is titled as a link to it is.
-  const titledIssue = (issueKey: string): { readonly title: string } | undefined => {
-    const reference = buildDispatchReference({ key: issueKey, kind: "issue" });
-    const whole = titles.get(reference);
-    if (whole !== undefined) return { title: whole };
-    const answered = names.get(reference);
-    return answered?.kind === "issue" && !answered.gone ? { title: answered.name } : undefined;
-  };
-  const readingOf = (
-    reference: string,
-    target: ReferenceTarget | undefined,
-    deleted: PostDeletion | null
-  ): ReferenceNameReading | undefined => {
-    const route = parseNodeReference(reference);
-    const block = route !== undefined && "block" in route ? route.block : undefined;
-    if (block !== undefined || target?.kind === "block") {
-      if (target === undefined) return undefined;
-      const kind = kinds.get(nodeIdOfReference(reference) ?? "");
-      const word = kind === undefined ? undefined : NODE_TYPE_NAMES[kind];
-      const whole = target.text_tree;
-      if (whole === undefined || firstWordedBlock(whole) === undefined) {
-        return word === undefined ? undefined : { words: word };
-      }
-      return word === undefined ? { tree: whole } : { fallback: word, tree: whole };
-    }
-    // A block of it returned above, so this is the document itself: one of this issue's by the
-    // issue read, and another issue's by what the batched read answered for it.
-    if (route?.kind === "spec" || route?.kind === "artifact") {
-      const own =
-        route.key !== key
-          ? undefined
-          : route.kind === "spec"
-            ? spec
-            : artifactAtAddress(artifacts, route.slug);
-      const answered = target?.kind === "artifact" ? target : undefined;
-      return documentReading(
-        reads.issue,
-        own,
-        issueOrDocumentTitle(route, titledIssue(route.key), own ?? answered)
-      );
-    }
-    if (target === undefined) return undefined;
-    if (target.kind === "ask" || target.kind === "comment" || target.kind === "message") {
-      if (deleted !== null) return { words: deletedLineText(deleted, ACTOR) };
-      // A post is named by its citation (`citing`), so only an ask's words are read: a `#id`
-      // naming the ask reads it by its question.
-      return target.kind === "ask" || !citesPost(route)
-        ? { tree: storedReading(target.name, target) }
-        : { words: "" };
-    }
-    if (target.kind === "issue") {
-      return { tree: titleReading(titles.get(reference) ?? target.name) };
-    }
-    const words = blockWords(target.name);
-    return words === "" ? undefined : { words };
-  };
-  // One chip per reference, made the first time it is asked for: a tree asks once for every
-  // citation of a target, and no caller changes a chip - its fields are read-only (`NodeChip`),
-  // and a caller that adds one, a `needs` label or a link's `stale`, spreads it into a chip of
-  // its own - so every place that cites the target holds the same one.
-  const chips = new Map<string, NodeChip>();
+  const titled = new Map<string, string | undefined>();
   return {
-    chipOf: (reference: string): NodeChip => {
-      const held = chips.get(reference);
-      if (held !== undefined) return held;
-      const target = names.get(reference);
-      const gone = target?.gone ?? false;
-      const deleted = postDeletion(target);
-      // A deleted post's deleted line already says what became of its text, so it carries no
-      // edit mark.
-      const edited = deleted === null ? target?.edited_at : undefined;
-      const reading = gone
-        ? undefined
-        : citing(reference, target, readingOf(reference, target, deleted));
-      const chip: NodeChip = {
-        ...(target?.ambiguous === true ? { ambiguous: true } : {}),
-        answered: target !== undefined,
-        ...(deleted === null ? {} : { deletedAt: deleted.at }),
-        ...(deleted === null || deleted.by === null ? {} : { deletedBy: deleted.by }),
-        ...(edited === undefined ? {} : { editedAt: edited }),
-        gone,
-        ...(reading === undefined ? {} : { reading }),
-        ref: reference,
-        ...(target?.status === undefined ? {} : { status: target.status }),
-      };
-      chips.set(reference, chip);
-      return chip;
+    addressing,
+    issue,
+    kinds,
+    spec: primarySpec(issue),
+    titles,
+    titledBy: (reference: string): string | undefined => {
+      if (titled.has(reference)) return titled.get(reference);
+      const route = parseNodeReference(reference);
+      const issueReference =
+        route?.kind === "spec" || route?.kind === "artifact"
+          ? buildDispatchReference({ key: route.key, kind: "issue" })
+          : undefined;
+      const by =
+        issueReference === undefined || titles.has(issueReference) ? undefined : issueReference;
+      titled.set(reference, by);
+      return by;
     },
-    excerptOf: (reference: string): string => {
-      const target = names.get(reference);
-      return target === undefined || target.gone ? "" : blockWords(target.name);
-    },
-    key,
-    nodeIdOf: nodeIdOfReference,
-    specSlug,
-    slugOf: (artifactId: string) => slugs.get(artifactId),
-    treeOf: (reference: string) => names.get(reference)?.text_tree,
-    viewer: reads.viewer,
   };
+}
+
+/** What the contexts of one issue's builds keep for the next (`issue-tree.ts`'s `TreeRecall`):
+ *  how the issue addresses its nodes and what its chips are named from, while the issue read and
+ *  the documents' blocks are the same objects, and each answered target's chip and excerpt by the
+ *  target's own object while what else the chip is named from is the same. A names read that
+ *  answers again with one target changed makes that target's chip and excerpt again, and no
+ *  other. */
+export interface ContextRecall {
+  readonly addressing: RememberedLast<[TreeIssue], Addressing>;
+  readonly basis: RememberedLast<
+    [TreeIssue, readonly DocumentBlocks[] | undefined, Addressing],
+    ChipBasis
+  >;
+  readonly chips: Remembered<ReferenceTarget, [ChipBasis, ReferenceTarget | undefined], NodeChip>;
+  readonly excerpts: Remembered<ReferenceTarget, [], string>;
+}
+
+/** A `ContextRecall`, or with `keeps` false one that makes every value anew. */
+export function contextRecall(keeps: boolean): ContextRecall {
+  return {
+    addressing: new RememberedLast(keeps, addressingOf),
+    basis: new RememberedLast(keeps, chipBasis),
+    chips: new Remembered(keeps, targetChip),
+    excerpts: new Remembered(keeps, targetExcerpt),
+  };
+}
+
+/** The chip naming `reference` (`TreeContext.chipOf`) from what the batched reference read
+ *  answered for it (`target`), from `basis`, and for another issue's document from what that read
+ *  answered for the issue (`titling`, `ChipBasis.titledBy`). */
+function referenceChip(
+  reference: string,
+  target: ReferenceTarget | undefined,
+  basis: ChipBasis,
+  titling: ReferenceTarget | undefined
+): NodeChip {
+  const gone = target?.gone ?? false;
+  const deleted = postDeletion(target);
+  // A deleted post's deleted line already says what became of its text, so it carries no
+  // edit mark.
+  const edited = deleted === null ? target?.edited_at : undefined;
+  const reading = gone
+    ? undefined
+    : citing(reference, target, readingOf(reference, target, deleted, basis, titling));
+  return {
+    ...(target?.ambiguous === true ? { ambiguous: true } : {}),
+    answered: target !== undefined,
+    ...(deleted === null ? {} : { deletedAt: deleted.at }),
+    ...(deleted === null || deleted.by === null ? {} : { deletedBy: deleted.by }),
+    ...(edited === undefined ? {} : { editedAt: edited }),
+    gone,
+    ...(reading === undefined ? {} : { reading }),
+    ref: reference,
+    ...(target?.status === undefined ? {} : { status: target.status }),
+  };
+}
+
+/** The chip of `target`'s own reference (`referenceChip`), the function a context made with a
+ *  recall keeps each answered target's chip by (`ContextRecall.chips`). */
+function targetChip(
+  target: ReferenceTarget,
+  basis: ChipBasis,
+  titling: ReferenceTarget | undefined
+): NodeChip {
+  return referenceChip(target.ref, target, basis, titling);
+}
+
+/** The words of the stored excerpt the batched reference read names `target` by
+ *  (`TreeContext.excerptOf`), `""` for a target nothing answers to now: the function a context
+ *  made with a recall keeps each answered target's excerpt by (`ContextRecall.excerpts`). */
+function targetExcerpt(target: ReferenceTarget): string {
+  return target.gone ? "" : blockWords(target.name);
+}
+
+/** How a chip names `reference` (`NodeChip.reading`), by the rules `treeContext` gives. */
+function readingOf(
+  reference: string,
+  target: ReferenceTarget | undefined,
+  deleted: PostDeletion | null,
+  basis: ChipBasis,
+  titling: ReferenceTarget | undefined
+): ReferenceNameReading | undefined {
+  const route = parseNodeReference(reference);
+  const block = route !== undefined && "block" in route ? route.block : undefined;
+  if (block !== undefined || target?.kind === "block") {
+    if (target === undefined) return undefined;
+    const kind = basis.kinds.get(basis.addressing.nodeIdOf(reference) ?? "");
+    const word = kind === undefined ? undefined : NODE_TYPE_NAMES[kind];
+    const whole = target.text_tree;
+    if (whole === undefined || firstWordedBlock(whole) === undefined) {
+      return word === undefined ? undefined : { words: word };
+    }
+    return word === undefined ? { tree: whole } : { fallback: word, tree: whole };
+  }
+  // A block of it returned above, so this is the document itself: one of this issue's by the
+  // issue read, and another issue's by what the batched read answered for it.
+  if (route?.kind === "spec" || route?.kind === "artifact") {
+    const own =
+      route.key !== basis.addressing.key
+        ? undefined
+        : route.kind === "spec"
+          ? basis.spec
+          : artifactAtAddress(basis.issue.artifacts, route.slug);
+    const answered = target?.kind === "artifact" ? target : undefined;
+    return documentReading(
+      basis.issue,
+      own,
+      issueOrDocumentTitle(route, titledIssue(route.key, basis, titling), own ?? answered)
+    );
+  }
+  if (target === undefined) return undefined;
+  if (target.kind === "ask" || target.kind === "comment" || target.kind === "message") {
+    if (deleted !== null) return { words: deletedLineText(deleted, ACTOR) };
+    // A post is named by its citation (`citing`), so only an ask's words are read: a `#id`
+    // naming the ask reads it by its question.
+    return target.kind === "ask" || !citesPost(route)
+      ? { tree: storedReading(target.name, target) }
+      : { words: "" };
+  }
+  if (target.kind === "issue") {
+    return { tree: titleReading(basis.titles.get(reference) ?? target.name) };
+  }
+  const words = blockWords(target.name);
+  return words === "" ? undefined : { words };
+}
+
+/** The issue `issueKey` as a link to it is titled: by its whole title where the issue read holds
+ *  it (`ChipBasis.titles`), and else by the batched read's name for it (`titling`), where that
+ *  read answered for the issue. The page asks it for the issue of every whole spec the tree holds
+ *  (`useIssueTree.ts`'s `treeReferences`), so another issue's spec is titled as a link to it is. */
+function titledIssue(
+  issueKey: string,
+  basis: ChipBasis,
+  titling: ReferenceTarget | undefined
+): { readonly title: string } | undefined {
+  const whole = basis.titles.get(buildDispatchReference({ key: issueKey, kind: "issue" }));
+  if (whole !== undefined) return { title: whole };
+  return titling?.kind === "issue" && !titling.gone ? { title: titling.name } : undefined;
 }
 
 /** `reading` with what the batched read answered of the post `reference` cites, which names it
@@ -282,10 +420,14 @@ function citing(
  * rule a chip naming the target is named by (`treeContext`), so a link and a chip naming one
  * target never disagree, save that a chip draws the page's word for a whole document in place
  * of its name (`ReferenceNameReading.chipWord`): the chip of each answered target, named by
- * `chipNaming`.
+ * `chipNaming`. With a recall, each chip is the one the issue's contexts keep for its target
+ * (`ContextRecall`), so a names read that answers again names again only what changed.
  */
-export function targetNaming(reads: IssueTreeReads): Omit<PublishedReferences, "asked"> {
-  const context = treeContext(reads);
+export function targetNaming(
+  reads: IssueTreeReads,
+  recall?: ContextRecall
+): Omit<PublishedReferences, "asked"> {
+  const context = treeContext(reads, recall);
   return chipNaming((reads.targets ?? []).map((target) => context.chipOf(target.ref)));
 }
 
@@ -370,7 +512,7 @@ export function chipNaming(chips: Iterable<NodeChip>): Omit<PublishedReferences,
  * nothing titles is published by that word as well.
  */
 export function documentReading(
-  issue: IssueDetails,
+  issue: TreeIssue,
   own: Pick<Artifact, "id"> | undefined,
   title: string | undefined
 ): ReferenceNameReading {
@@ -400,7 +542,7 @@ export function documentReading(
  * a decision is a `decision` block of the spec or of another document, and a decisions document
  * an earlier release stored is named by the page's word for a document too.
  */
-function documentWord(issue: IssueDetails, document: Pick<Artifact, "id"> | undefined): string {
+function documentWord(issue: TreeIssue, document: Pick<Artifact, "id"> | undefined): string {
   if (document === undefined) return NODE_TYPE_NAMES.document;
   if (document.id === primarySpec(issue)?.id) return PRESET_NAMES.spec;
   for (const role of ["plan", "verification"] as const) {

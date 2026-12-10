@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactElement, type ReactNode } from "react";
@@ -36,17 +36,23 @@ import { usePlainHeadline } from "../refs/plain-text";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
+import * as nodeFacts from "./check-node-facts";
 import { chipName, drawnLine, FIRST_LINE_LIMIT, firstLineOf } from "./first-line";
 import { historyItem } from "./issue-address";
 import {
   buildIssueTree,
+  type DocumentBlocks,
+  IssueTreeBuilder,
+  type IssueTreeReads,
   lineWordsRaw,
   type NodeChip,
   nodeWords,
+  type TreeAsk,
   type TreeNode,
+  TreeRecall,
 } from "./issue-tree";
 import { useNodeLine } from "./node-line";
-import { NODE_TYPE_NAMES, nodeStateWord, PRESET_NAMES } from "./page-words";
+import { NODE_TYPE_NAMES, nodeStateWord, PRESET_NAMES, type Preset } from "./page-words";
 import { filterSignals, presetView } from "./presets";
 import {
   nameOf,
@@ -61,7 +67,7 @@ import { knownIssueKeys, rowReferences, rowReferenceWords } from "./row-referenc
 import { SENTENCE_TABLE } from "./sentence-table";
 import { blockNodeId, checkStanding, nodeIdOf } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";
-import { treeRows } from "./tree-fold";
+import { frontier, treeRows } from "./tree-fold";
 import { decisionBehind, nodesInOrder } from "./tree-keys";
 import {
   statementCounts,
@@ -1837,16 +1843,17 @@ test("a document chip names a part only where the issue read names that document
   const cited = ["old-spec-md", "decisions-md", "plan-md"].map(
     (slug) => `dispatch://${KEY}/artifact/${slug}`
   );
+  const issue: IssueDetails = {
+    ...issueDetails([flagged, made, plan]),
+    decisions_artifact_id: made.id,
+    plan_artifact_id: plan.id,
+    primary_artifact_id: "",
+  };
   const root = buildIssueTree({
     comments: [
       { ...comment("c1", "2026-11-04T09:00:00Z"), body: `Read ${cited.join(", ")} first.` },
     ],
-    issue: {
-      ...issueDetails([flagged, made, plan]),
-      decisions_artifact_id: made.id,
-      plan_artifact_id: plan.id,
-      primary_artifact_id: "",
-    },
+    issue,
   });
 
   expect(nodeOf(root, "c1")?.chips.map((chip) => ({ name: nameOf(chip), ref: chip.ref }))).toEqual([
@@ -4357,4 +4364,528 @@ test("a result node holds the server's reading of its observed text where the re
   const stored = nodeOf(root, "res-stored");
   expect(stored?.tree).toBeUndefined();
   expect(stored === undefined ? "" : nodeLineOf(stored)).toBe("Stored words only.");
+});
+
+// The page builds its tree again as each read answers and makes only what that answer changed
+// (`IssueTreeBuilder`), and the tree it then holds is the whole build of the same reads
+// (`buildIssueTree`): the same nodes, in the same order, under the same parents, in the same
+// states and folded alike (`frontier`). Each sequence below is answers the page meets, given to
+// two builders as the page gives them - one for the tree before its names and one for the tree
+// with them, which share what they keep (`TreeRecall`) - and each answer's tree is held to the
+// whole build of its reads: a difference fails naming the sequence, the answer and the first
+// node, in the order the rows draw them, where the two trees differ.
+
+/** A read the tree is built from, as it answers: each document's blocks answer on their own, and
+ *  the reader's login answers as `login`. */
+type Answer =
+  | "asks"
+  | "comments"
+  | "coverage"
+  | "decisions"
+  | "login"
+  | "messages"
+  | "plan blocks"
+  | "results"
+  | "spec blocks"
+  | "verification blocks";
+
+/** Every read the tree is built from, in the order the page sends them (`useIssueTree`). */
+const EVERY_ANSWER: readonly Answer[] = [
+  "coverage",
+  "decisions",
+  "results",
+  "asks",
+  "comments",
+  "messages",
+  "spec blocks",
+  "plan blocks",
+  "verification blocks",
+  "login",
+];
+
+/** The documents' blocks, each at the place of its document among the issue's three. */
+const DOCUMENT_ANSWERS: readonly Answer[] = ["spec blocks", "plan blocks", "verification blocks"];
+
+/** The reads each view's own body reads beside the tree, which a first load of that view hears
+ *  answer first: every view sends the tree's reads at once, and what its body reads itself is
+ *  what it waits on before anything else. */
+const OWN_READS: Readonly<Record<Preset, readonly Answer[]>> = {
+  conversation: ["comments", "messages", "asks", "login"],
+  dashboard: ["asks", "decisions", "login"],
+  decisions: ["decisions", "comments", "asks", "spec blocks"],
+  plan: ["plan blocks", "coverage", "results"],
+  spec: ["spec blocks", "coverage", "decisions", "results"],
+  threads: ["messages", "comments", "login"],
+  verification: ["verification blocks", "results", "coverage", "spec blocks"],
+};
+
+/** What each read answers for the issue the equivalence rows build. */
+interface Answers {
+  readonly asks: readonly TreeAsk[];
+  readonly comments: readonly Comment[];
+  readonly coverage: IssueCoverage;
+  readonly decisions: IssueDecisions;
+  /** The spec's, the plan's and the Verification document's blocks, in that order. */
+  readonly documents: readonly DocumentBlocks[];
+  readonly issue: IssueDetails;
+  readonly messages: readonly MessageRead[];
+  readonly results: IssueCheckResults;
+  readonly viewer: string;
+}
+
+/** The slug of the plan of the issue the equivalence rows build. */
+const ROWS_PLAN = "plan-md";
+
+/** The agents' decisions of the rows' issue: one that settles the question in the spec and
+ *  shaped the first statement, and one waiting for review that shaped the second. */
+function rowsDecisions(): Decision[] {
+  return [
+    { ...decision("d1", "Keep the model pure.", ["r1"]), asks: ["ask-block"] },
+    { ...decision("d2", "Draw it once.", ["r2"]), waiting_review: true },
+  ];
+}
+
+/** Every answer of the rows' issue: its spec, plan and Verification documents with a typed block
+ *  of each kind the tree places, a reading inside a decision among them; the coverage of three
+ *  statements; the agents' decisions (`rowsDecisions`); results of two checks; a question in the
+ *  spec, one of the issue's own waiting on the reader, a declined one and an approval request; a
+ *  thread of two comments, a reply under a question and a change a person asked of a decision; a
+ *  person's message thread and one only Threads draws; two child issues; the reader's login. */
+function everyAnswer(): Answers {
+  const spec = artifact("artifact-spec", SPEC, "spec.md", true);
+  const plan = artifact("artifact-plan", ROWS_PLAN, "plan.md");
+  const checks = artifact("artifact-verification", VERIFICATION, "verification.md");
+  const agents = thread("m-2", "2026-11-05T06:00:00Z");
+  return {
+    asks: [
+      question("ask-block", {
+        block_artifact: { id: spec.id, primary: true, slug: SPEC },
+        block_id: "q1",
+      }),
+      question("ask-own", { waiting_on: "human", waiting_on_person: "alice" }),
+      question("ask-declined", {
+        resolution: {
+          actor: { id: "alice", kind: "user" },
+          at: "2026-11-06T00:00:00Z",
+          kind: "declined",
+          reason: "Not now.",
+        },
+        state: "resolved",
+      }),
+      question("ask-approval", { kind: "approval" }),
+    ],
+    comments: [
+      comment("c-1", "2026-11-05T01:00:00Z"),
+      { ...comment("c-2", "2026-11-05T02:00:00Z"), answers: "c-1", reply_to: "c-1" },
+      { ...comment("c-3", "2026-11-05T03:00:00Z"), ask_id: "ask-own" },
+      {
+        ...comment("c-4", "2026-11-05T04:00:00Z"),
+        anchor: {
+          artifact_id: spec.id,
+          block_id: "d2",
+          mark_id: "c-4",
+          orphaned: false,
+          quote: "Draw it once.",
+          version: 1,
+        },
+      },
+    ],
+    coverage: coverage([
+      requirement("r1", "The first."),
+      requirement("r2", "The second."),
+      requirement("r3", "The third."),
+    ]),
+    decisions: decisions(rowsDecisions()),
+    documents: [
+      {
+        artifactId: spec.id,
+        blocks: [
+          block("r1", "requirement"),
+          block("r2", "requirement"),
+          block("r3", "requirement"),
+          { ...block("d1", "decision"), from: 10, to: 20 },
+          { ...block("g1", "reading"), from: 12, to: 14 },
+          { ...block("q1", "ask"), from: 30, to: 31 },
+          { ...block("d2", "decision"), from: 40, to: 50 },
+          block("p1", "paragraph"),
+        ],
+      },
+      {
+        artifactId: plan.id,
+        blocks: [
+          block("t1", "plan_task", {
+            needs: `dispatch://${KEY}/artifact/${ROWS_PLAN}#b-t2`,
+            serves: `dispatch://${KEY}/spec#b-r1`,
+          }),
+          block("t2", "plan_task", { serves: `dispatch://${KEY}/spec#b-r2` }),
+          block("t3", "plan_task"),
+        ],
+      },
+      {
+        artifactId: checks.id,
+        blocks: [
+          block("c1", "check", {
+            serves: `dispatch://${KEY}/spec#b-r1 dispatch://${KEY}/spec#b-r2`,
+          }),
+          block("c2", "check", { serves: `dispatch://${KEY}/spec#b-r3` }),
+          block("c3", "check"),
+        ],
+      },
+    ],
+    issue: {
+      ...issueDetails([spec, plan, checks]),
+      children: [
+        childIssue("CORE-2", "The first child of the issue."),
+        childIssue("CORE-3", "The second child of the issue."),
+      ],
+      open_asks: [{ ...question("ask-open"), last_reply: null }],
+      plan_artifact_id: plan.id,
+      verification_artifact_id: checks.id,
+    },
+    messages: [
+      thread("m-1", "2026-11-05T05:00:00Z"),
+      { ...agents, message: { ...agents.message, author: { id: "planner", kind: "session" } } },
+    ],
+    results: checkedResults([
+      { blockId: "c1", results: [recorded("res-1", "")] },
+      { blockId: "c2", results: [recorded("res-2", "")] },
+    ]),
+    viewer: "alice",
+  };
+}
+
+/** The reads the page holds before any of the tree's reads answers: the issue, which the page
+ *  holds before the tree mounts, and each document the tree reads with no blocks yet. */
+function unanswered(answers: Answers): IssueTreeReads {
+  return {
+    documents: answers.documents.map((one) => ({ artifactId: one.artifactId, blocks: [] })),
+    issue: answers.issue,
+  };
+}
+
+/** `reads` once `read` answered what `answers` holds. The documents come in a new list of new
+ *  entries on each answer of one of them, as the page's one read of their blocks hands them in. */
+function withAnswer(reads: IssueTreeReads, answers: Answers, read: Answer): IssueTreeReads {
+  switch (read) {
+    case "asks":
+      return { ...reads, asks: answers.asks };
+    case "comments":
+      return { ...reads, comments: answers.comments };
+    case "coverage":
+      return { ...reads, coverage: answers.coverage };
+    case "decisions":
+      return { ...reads, decisions: answers.decisions };
+    case "login":
+      return { ...reads, viewer: answers.viewer };
+    case "messages":
+      return { ...reads, messages: answers.messages };
+    case "results":
+      return { ...reads, results: answers.results };
+    default: {
+      const answered = answers.documents[DOCUMENT_ANSWERS.indexOf(read)];
+      if (answered === undefined) return reads;
+      return {
+        ...reads,
+        documents: (reads.documents ?? []).map((one) => ({
+          artifactId: one.artifactId,
+          blocks: one.artifactId === answered.artifactId ? answered.blocks : one.blocks,
+        })),
+      };
+    }
+  }
+}
+
+/** Every address the tree `root` holds - each node's own and each chip's - as the names read
+ *  answers it: a block by words of its own and the server's reading of them, and every other
+ *  target as what its address names. */
+function answeredNames(root: TreeNode): ReferenceTarget[] {
+  const refs = new Set<string>();
+  for (const node of nodesInOrder(root)) {
+    if (node.reference !== undefined) refs.add(node.reference);
+    for (const chip of [...node.chips, ...node.alsoUnder]) refs.add(chip.ref);
+  }
+  return [...refs].map((ref): ReferenceTarget => {
+    const route = parseNodeReference(ref);
+    const name = `Words of ${ref}.`;
+    if (
+      route?.kind === "ask" ||
+      route?.kind === "comment" ||
+      route?.kind === "message" ||
+      route?.kind === "issue"
+    ) {
+      return { gone: false, kind: route.kind, name, ref };
+    }
+    return { gone: false, kind: "block", name, ref, text_tree: readingOf(name) };
+  });
+}
+
+/** `names` as a names read of another set of addresses answers them: each target a new object,
+ *  and the plan's first task with other words. */
+function renamed(names: readonly ReferenceTarget[]): ReferenceTarget[] {
+  return structuredClone(names).map((target) =>
+    target.ref.endsWith("#b-t1")
+      ? { ...target, name: "Other words.", text_tree: readingOf("Other words.") }
+      : target
+  );
+}
+
+/** One answer of a sequence: what answered, the reads the page then holds, and the names it
+ *  holds where the names read has answered. */
+interface Step {
+  readonly names?: readonly ReferenceTarget[];
+  readonly reads: IssueTreeReads;
+  readonly step: string;
+}
+
+/** The first node, in the order the rows draw them, where `built` and `whole` differ: the ids
+ *  down to it and what differs there; undefined where the two trees are the same. How many nodes
+ *  a node holds (`held`) is counted from its children, so a node whose count alone differs is
+ *  passed by for the node below it that differs, and the whole tree's equality checks the counts
+ *  (`expectWholeBuild`). */
+function firstDifference(built: TreeNode, whole: TreeNode, above = ""): string | undefined {
+  const path = above === "" ? whole.id : `${above} > ${whole.id}`;
+  const differs = [...new Set([...Object.keys(built), ...Object.keys(whole)])].filter(
+    (field) =>
+      field !== "children" &&
+      field !== "held" &&
+      !Bun.deepEquals(built[field as keyof TreeNode], whole[field as keyof TreeNode])
+  );
+  const builtChildren = built.children.map((child) => child.id).join(", ");
+  const wholeChildren = whole.children.map((child) => child.id).join(", ");
+  if (builtChildren !== wholeChildren) {
+    differs.push(`children [${builtChildren}] where the whole build has [${wholeChildren}]`);
+  }
+  if (differs.length > 0) return `${path}: ${differs.join("; ")}`;
+  for (const [index, child] of whole.children.entries()) {
+    const own = built.children[index];
+    const below = own === undefined ? `${path}: no ${child.id}` : firstDifference(own, child, path);
+    if (below !== undefined) return below;
+  }
+  return undefined;
+}
+
+/** Fails where `built` is not `whole`, naming `at` and the first node where they differ, and
+ *  where the two fold apart. */
+function expectWholeBuild(at: string, built: TreeNode, whole: TreeNode): void {
+  expect(firstDifference(built, whole), at).toBeUndefined();
+  expect([...frontier(built)], at).toEqual([...frontier(whole)]);
+  expect(built, at).toEqual(whole);
+}
+
+/** Builds the tree of each of `steps` one after another as the page builds them, and holds each
+ *  to the whole build of the same reads (`expectWholeBuild`), naming `sequence` and the step. */
+function expectEachAnswerWhole(sequence: string, steps: readonly Step[]): void {
+  const recall = new TreeRecall(true);
+  const unnamed = new IssueTreeBuilder(recall);
+  const named = new IssueTreeBuilder(recall);
+  steps.forEach(({ names, reads, step }, index) => {
+    const at = `${sequence}, answer ${index + 1}: ${step}`;
+    expectWholeBuild(at, unnamed.tree(reads), buildIssueTree(reads));
+    if (names === undefined) return;
+    const withNames: IssueTreeReads = { ...reads, targets: names };
+    expectWholeBuild(`${at}, with its names`, named.tree(withNames), buildIssueTree(withNames));
+  });
+}
+
+/** A first load that hears the tree's reads answer in `order`, then the names, then a names read
+ *  of another set that answers every target anew and one of them with other words. */
+function firstLoad(answers: Answers, order: readonly Answer[]): Step[] {
+  let reads = unanswered(answers);
+  const steps: Step[] = [{ reads, step: "the issue alone" }];
+  for (const read of order) {
+    reads = withAnswer(reads, answers, read);
+    steps.push({ reads, step: `the ${read} answer` });
+  }
+  const names = answeredNames(buildIssueTree(reads));
+  steps.push({ names, reads, step: "the names answer" });
+  steps.push({ names: renamed(names), reads, step: "the names of another set answer" });
+  return steps;
+}
+
+/** The page once every read has answered, in the order it sends them, with the names. */
+function loaded(answers: Answers): Step {
+  let reads = unanswered(answers);
+  for (const read of EVERY_ANSWER) reads = withAnswer(reads, answers, read);
+  return { names: answeredNames(buildIssueTree(reads)), reads, step: "every read answered" };
+}
+
+/** `start`, then each of `again` answering what `answers` holds, one after another. */
+function answeringAgain(start: Step, answers: Answers, again: readonly Answer[]): Step[] {
+  const steps: Step[] = [start];
+  let reads = start.reads;
+  for (const read of again) {
+    reads = withAnswer(reads, answers, read);
+    steps.push({ names: start.names, reads, step: `the ${read} answer again` });
+  }
+  return steps;
+}
+
+for (const [view, own] of Object.entries(OWN_READS)) {
+  test(`a first load of ${view} builds each answer's tree as the whole build does`, () => {
+    const order = [...own, ...EVERY_ANSWER.filter((read) => !own.includes(read))];
+    expectEachAnswerWhole(`a first load of ${view}`, firstLoad(everyAnswer(), order));
+  });
+}
+
+// A press of a view mounts its slot again, and the reads its body reads answer again: each with
+// what it held, in new objects, as a read of the same key answers again.
+test("the tree built as each view's own reads answer again after a press of it is the whole build", () => {
+  const answers = everyAnswer();
+  const again = structuredClone(answers);
+  for (const [view, own] of Object.entries(OWN_READS)) {
+    expectEachAnswerWhole(`a press of ${view}`, answeringAgain(loaded(answers), again, own));
+  }
+});
+
+// An unfold sends no read: the page holds the answers it held and builds the tree they make.
+test("the tree built as an unfold answers nothing new is the whole build", () => {
+  const start = loaded(everyAnswer());
+  expectEachAnswerWhole("an unfold", [
+    start,
+    { ...start, reads: { ...start.reads }, step: "an unfold" },
+  ]);
+});
+
+// Refetches that take nodes out: the head of a thread whose reply stays, a plan task, and a
+// check's one result.
+test("the tree built as refetches take nodes out is the whole build", () => {
+  const answers = everyAnswer();
+  const [spec, plan, checks] = answers.documents;
+  const fewer: Answers = {
+    ...answers,
+    comments: answers.comments.filter((one) => one.id !== "c-1"),
+    documents: [spec, { ...plan, blocks: plan.blocks.filter((one) => one.id !== "t3") }, checks],
+    results: checkedResults([
+      { blockId: "c1", results: [recorded("res-1", "")] },
+      { blockId: "c2", results: [] },
+    ]),
+  };
+  expectEachAnswerWhole(
+    "refetches that take a node out",
+    answeringAgain(loaded(answers), fewer, ["comments", "plan blocks", "results"])
+  );
+});
+
+// Refetches that change how nodes stand: a check whose pass a failure overtook, and the
+// question that waited on the reader, answered.
+test("the tree built as refetches change how nodes stand is the whole build", () => {
+  const answers = everyAnswer();
+  const answer = { at: "2026-11-06T00:00:00Z", selected: [], text: "One read.", user: "alice" };
+  const changed: Answers = {
+    ...answers,
+    asks: answers.asks.map((ask) =>
+      ask.id === "ask-own" ? { ...ask, answer, state: "answered" } : ask
+    ),
+    results: checkedResults([
+      {
+        blockId: "c1",
+        payload: { pass_stands: { answer: "no" } },
+        results: [recorded("res-1", "", { failed: 1, verdict: "fail" })],
+      },
+      { blockId: "c2", results: [recorded("res-2", "")] },
+    ]),
+  };
+  expectEachAnswerWhole(
+    "refetches that change how a node stands",
+    answeringAgain(loaded(answers), changed, ["results", "asks"])
+  );
+});
+
+// Answers that close what a newer one overtook: an agent's decision replaced by a newer one that
+// settles the same question, which folds its branch, and an open question of the issue
+// withdrawn.
+test("the tree built as answers close what a newer one overtook is the whole build", () => {
+  const answers = everyAnswer();
+  const [settles, review] = rowsDecisions();
+  const overtaken: Answers = {
+    ...answers,
+    asks: [
+      ...answers.asks,
+      question("ask-open", {
+        resolution: {
+          actor: { id: "planner", kind: "session" },
+          at: "2026-11-07T00:00:00Z",
+          kind: "withdrawn",
+          reason: "Overtaken.",
+        },
+        state: "resolved",
+      }),
+    ],
+    decisions: decisions([
+      { ...settles, replaced: true },
+      review,
+      { ...decision("d3", "Keep it, and read it once.", ["r1"]), asks: ["ask-block"] },
+    ]),
+  };
+  expectEachAnswerWhole(
+    "answers that close an overtaken item",
+    answeringAgain(loaded(answers), overtaken, ["decisions", "asks"])
+  );
+});
+
+// The issue read answers again on each event of the issue: once with no field the tree reads
+// changed, and once with a new title.
+test("the tree built as the issue read answers again is the whole build", () => {
+  const answers = everyAnswer();
+  const start = loaded(answers);
+  const moved: IssueDetails = { ...answers.issue, last_seq: 2, status: "in_progress" };
+  const retitled: IssueDetails = { ...moved, title: "The issue page draws one tree." };
+  expectEachAnswerWhole("the issue read again", [
+    start,
+    { ...start, reads: { ...start.reads, issue: moved }, step: "no field the tree reads" },
+    { ...start, reads: { ...start.reads, issue: retitled }, step: "its title" },
+  ]);
+});
+
+// One answer on a tree of many nodes drafts again only the items it changed: a comment that
+// answers drafts no check, a check whose words change is the one check drafted again
+// (`checkFacts`, which drafts each check's facts), and every other node is the one the build
+// before made. The same reads again build nothing.
+test("one answer on a tree of many nodes drafts again only what it changed", () => {
+  const many = Array.from({ length: 80 }, (_, index) => `many-${index}`);
+  const results = checkedResults(
+    many.map((blockId) => ({ blockId, results: [recorded(`${blockId}-result`, "")] }))
+  );
+  const reads: IssueTreeReads = {
+    ...loaded(everyAnswer()).reads,
+    comments: many.map((id, index) => {
+      const minute = String(index % 60).padStart(2, "0");
+      return comment(id, `2026-11-06T0${Math.floor(index / 60)}:${minute}:00Z`);
+    }),
+    results,
+  };
+  const kept = blockNodeId(VERIFICATION, "many-3");
+  const builder = new IssueTreeBuilder(new TreeRecall(true));
+  const drafted = spyOn(nodeFacts, "checkFacts");
+  try {
+    const before = builder.tree(reads);
+    expect(builder.tree({ ...reads })).toBe(before);
+    drafted.mockClear();
+
+    const late = comment("many-late", "2026-11-07T00:00:00Z");
+    const commented: IssueTreeReads = { ...reads, comments: [...(reads.comments ?? []), late] };
+    const afterComment = builder.tree(commented);
+    expect(drafted).not.toHaveBeenCalled();
+    expect(nodeOf(afterComment, kept)).toBe(nodeOf(before, kept));
+    expect(afterComment).toEqual(buildIssueTree(commented));
+
+    drafted.mockClear();
+    const words = "Check many-7, in other words.";
+    const reworded: IssueTreeReads = {
+      ...commented,
+      results: {
+        ...results,
+        checks: (results.checks ?? []).map((one) =>
+          one.block_id === "many-7" ? { ...one, text: words } : one
+        ),
+      },
+    };
+    const afterCheck = builder.tree(reworded);
+    expect(drafted.mock.calls.map(([one]) => one.block_id)).toEqual(["many-7"]);
+    expect(nodeOf(afterCheck, blockNodeId(VERIFICATION, "many-7"))?.text).toBe(words);
+    expect(nodeOf(afterCheck, kept)).toBe(nodeOf(before, kept));
+    expect(afterCheck).toEqual(buildIssueTree(reworded));
+  } finally {
+    drafted.mockRestore();
+  }
 });

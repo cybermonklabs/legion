@@ -19,6 +19,7 @@ import type {
   DisplayTree,
   EventType,
   IssueAskRow,
+  IssueCheckResults,
   IssueDetails,
   ReferenceTarget,
 } from "../../api/types";
@@ -33,11 +34,14 @@ import {
   useKnownEditedReferences,
   useKnownReferences,
 } from "../refs/reference-names";
+import * as nodeFacts from "./check-node-facts";
 import type { TreeNode } from "./issue-tree";
+import * as issueTreeModel from "./issue-tree";
 import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { nodesInOrder } from "./tree-keys";
 import { useIssueTree } from "./useIssueTree";
+import { check, result } from "./verification-filter/verification-fixtures";
 
 /** The name the page published for `reference`, as a surface under the store reads it, or
  *  `undefined` where it published none. */
@@ -178,8 +182,8 @@ type TreeRead =
   | "results";
 
 /** Every read the hook makes, answered empty but for the plan's one task block, the reader's
- *  login and `comments`. The `held` read stays out until its `until` settles, and then answers
- *  as it would have. */
+ *  login, `comments` and `results`. The `held` read stays out until its `until` settles, and
+ *  then answers as it would have. */
 function stubTreeReads(
   answerNames: (refs: readonly string[]) => Promise<{
     targets: ReferenceTarget[];
@@ -188,10 +192,12 @@ function stubTreeReads(
     asks = [],
     comments = [],
     held,
+    results = { checks: [], issue: KEY, verification_artifact_id: "" },
   }: {
     readonly asks?: readonly IssueAskRow[];
     readonly comments?: readonly Comment[];
     readonly held?: { readonly read: TreeRead; readonly until: Promise<void> };
+    readonly results?: IssueCheckResults;
   } = {}
 ) {
   const answered = (read: TreeRead): Promise<void> =>
@@ -207,7 +213,7 @@ function stubTreeReads(
     }),
     spyOn(api, "getIssueResults").mockImplementation(async () => {
       await answered("results");
-      return { checks: [], issue: KEY, verification_artifact_id: "" };
+      return results;
     }),
     spyOn(api, "getIssueReferences").mockResolvedValue({
       linked_from: [],
@@ -243,6 +249,99 @@ function stubTreeReads(
 function taskWords(root: TreeNode): string | undefined {
   return nodesInOrder(root).find((node) => node.id === `${PLAN}#b-t1`)?.text;
 }
+
+/** The node `id` of the tree under `root`, wherever it sits. */
+function nodeAt(root: TreeNode, id: string): TreeNode | undefined {
+  return nodesInOrder(root).find((node) => node.id === id);
+}
+
+// One read's answer on a tree of many nodes has the page compute what that answer changed and
+// nothing else, once for every surface that draws from the tree. No render builds the whole tree
+// (`buildIssueTree`); every surface holds the one tree the first of them to render built; and the
+// check whose words the answer changed is the one check drafted again (`checkFacts`, which drafts
+// a check's facts), once in the tree before its names and once in the tree with them, and never
+// once more for another surface. Every other check's node is the node it was.
+test("one answer on a tree of many nodes drafts again only what it changed, once for every surface", async () => {
+  const checks = Array.from({ length: 40 }, (_, index) =>
+    check({ artifact_id: plan.id, block_id: `c${index}`, results: [result({ id: `r${index}` })] })
+  );
+  const stubs = stubTreeReads(async (refs) => namedTargets(refs), {
+    results: { checks, issue: KEY, verification_artifact_id: "" },
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const whole = spyOn(issueTreeModel, "buildIssueTree");
+  const drafted = spyOn(nodeFacts, "checkFacts");
+  try {
+    const view = renderHook(
+      () => ({ body: useIssueTree(issue).root, row: useIssueTree(issue).root }),
+      { wrapper }
+    );
+    await waitFor(() => expect(taskWords(view.result.current.row)).toBe(TASK_WORDS));
+    expect(view.result.current.body).toBe(view.result.current.row);
+    const untouched = nodeAt(view.result.current.row, `${PLAN}#b-c3`);
+    expect(untouched).toBeDefined();
+    whole.mockClear();
+    drafted.mockClear();
+
+    // The results read answers again, with the words of one check of the forty changed.
+    const words = "The page draws c7 once more.";
+    await act(async () => {
+      client.setQueryData(["issue", KEY, "results"], {
+        checks: checks.map((one) => (one.block_id === "c7" ? { ...one, text: words } : one)),
+        issue: KEY,
+        verification_artifact_id: "",
+      });
+    });
+    await waitFor(() => expect(nodeAt(view.result.current.row, `${PLAN}#b-c7`)?.text).toBe(words));
+    expect(view.result.current.body).toBe(view.result.current.row);
+    expect(whole).not.toHaveBeenCalled();
+    expect(new Set(drafted.mock.calls.map(([one]) => one.block_id))).toEqual(new Set(["c7"]));
+    expect(drafted.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(nodeAt(view.result.current.row, `${PLAN}#b-c3`)).toBe(untouched);
+    view.unmount();
+  } finally {
+    whole.mockRestore();
+    drafted.mockRestore();
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
+// The tree an issue's surfaces share is kept with the query client that holds its reads: an
+// outline mounted again under the same client is handed the tree the one before it built, and
+// one under another client builds its own from that client's reads, equal to it and no part of
+// it the same object.
+test("an outline mounted again shares its client's tree, and another client builds its own", async () => {
+  const stubs = stubTreeReads(async (refs) => namedTargets(refs));
+  const mount = (client: QueryClient) =>
+    renderHook(() => useIssueTree(issue).root, {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+  const options = { defaultOptions: { queries: { retry: false } } };
+  const client = new QueryClient(options);
+  try {
+    const first = mount(client);
+    await waitFor(() => expect(taskWords(first.result.current)).toBe(TASK_WORDS));
+    const built = first.result.current;
+    first.unmount();
+
+    const again = mount(client);
+    await waitFor(() => expect(again.result.current).toBe(built));
+    again.unmount();
+
+    const other = mount(new QueryClient(options));
+    await waitFor(() => expect(other.result.current).toEqual(built));
+    expect(other.result.current).not.toBe(built);
+    expect(nodeAt(other.result.current, `${PLAN}#b-t1`)).not.toBe(nodeAt(built, `${PLAN}#b-t1`));
+    other.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
 
 test("the names already in hand stand while a tree that grew reads the new set", async () => {
   // Every read after the first is held open: that window, where the page is drawn and the
