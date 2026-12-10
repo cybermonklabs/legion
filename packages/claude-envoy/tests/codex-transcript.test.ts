@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import {
   type CodexTranscriptEvent,
   findTranscript,
@@ -112,7 +113,7 @@ describe("followTranscript", () => {
       writeFileSync(path, '{"a":1}\n{"b":')
       const caughtUp = Promise.withResolvers<void>()
       follower.onCaughtUp(caughtUp.resolve)
-      await caughtUp.promise
+      await settled("the follower catching up once the file appeared", caughtUp.promise)
       await Bun.sleep(60)
       expect(lines).toEqual(['{"a":1}'])
       appendFileSync(path, '2}\n{"c":3}\n')
@@ -130,7 +131,7 @@ describe("followTranscript", () => {
     const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
     const caughtUp = Promise.withResolvers<void>()
     follower.onCaughtUp(caughtUp.resolve)
-    await caughtUp.promise
+    await settled("the follower's initial replay catching up", caughtUp.promise)
     follower.stop()
     appendFileSync(path, '{"b":2}\n')
     await Bun.sleep(80)
@@ -152,7 +153,7 @@ describe("followTranscript", () => {
       writeFileSync(path, "first\nsecond\n")
       const caughtUp = Promise.withResolvers<void>()
       follower.onCaughtUp(caughtUp.resolve)
-      await caughtUp.promise
+      await settled("the follower's readiness observer that was not cancelled", caughtUp.promise)
       expect(events).toEqual(["first", "second", "ready"])
       expect(follower.caughtUp).toBe(true)
 
@@ -192,7 +193,7 @@ describe("followTranscript", () => {
     try {
       const caughtUp = Promise.withResolvers<void>()
       follower.onCaughtUp(caughtUp.resolve)
-      await caughtUp.promise
+      await settled("the stop during replay releasing the readiness observers", caughtUp.promise)
       expect(lines).toEqual(["first"])
     } finally {
       follower.stop()

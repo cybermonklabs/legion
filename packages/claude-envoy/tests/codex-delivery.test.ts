@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { mkdirSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { settled as waitSettled } from "@legion/test-fixtures/wait"
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
 import * as codexInbox from "../src/codex/codex-inbox"
 import {
@@ -320,7 +321,7 @@ describe("createCodexDelivery", () => {
     const ran = duringPut(true, () => delivery.turnEnded())
     const outcomes: string[] = []
     const frames = twoFrames(delivery, outcomes)
-    await ran
+    await waitSettled("the inbox write placing its line and running its step", ran)
     await settled()
     expect(outcomes[0]).toBe("first resolved")
     await frames
@@ -343,7 +344,7 @@ describe("createCodexDelivery", () => {
     })
     const outcomes: string[] = []
     const frames = twoFrames(delivery, outcomes)
-    await ran
+    await waitSettled("the inbox write placing its line and running its step", ran)
     await settled()
     expect(outcomes[0]).toBe("first refused: Error: codex queue exited 1")
     await frames
@@ -365,7 +366,7 @@ describe("createCodexDelivery", () => {
       })
       const outcomes: string[] = []
       const frames = twoFrames(delivery, outcomes)
-      await ran
+      await waitSettled("the inbox write placing its line and running its step", ran)
       await stopping
       await settled()
       expect(outcomes).toEqual([
@@ -421,7 +422,7 @@ describe("createCodexDelivery", () => {
     })
     const outcomes: string[] = []
     const frames = twoFrames(delivery, outcomes)
-    await ran
+    await waitSettled("the inbox write placing its line and running its step", ran)
     await stopping
     await settled()
     expect(sweptAfterStop).toEqual([])
@@ -463,7 +464,7 @@ describe("createCodexDelivery", () => {
     const ran = duringPut(true, () => delivery.sessionEnded())
     const outcomes: string[] = []
     const frames = twoFrames(delivery, outcomes)
-    await ran
+    await waitSettled("the inbox write placing its line and running its step", ran)
     await settled()
     expect(swept).toEqual([])
     expect(outcomes).toEqual([])

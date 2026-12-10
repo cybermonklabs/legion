@@ -10,6 +10,7 @@ import {
 } from "@legion/envoy-client/nats-credential"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import {
   type Authenticator,
   type ConnectionOptions,
@@ -137,7 +138,7 @@ test("dialChannelNats keeps the broker token renewed until it is stopped", async
   expect(opened.followSession).toBeDefined()
   // The keeper renews 1 s before the 2 s token lapses and reconnects with the next one. It is
   // stopped the moment it does, so no renewal is in flight at the stop.
-  await fake.reconnected
+  await settled("the credential keeper's first reconnect", fake.reconnected)
   opened.stop()
   expect(fake.reconnects()).toBe(1)
   expect(fake.presented.at(-1)).not.toBe(first)

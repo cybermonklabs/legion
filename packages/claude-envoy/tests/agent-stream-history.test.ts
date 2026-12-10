@@ -9,6 +9,7 @@ import {
   agentStreamControlSubject,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import { TRANSCRIPT_READ_FAILED } from "../src/claude-transcript"
 import { controlSubscription } from "../src/control-subscription"
 import {
@@ -421,7 +422,7 @@ test("a replay waiting on an old native restore cannot answer after a clear on a
   })
   try {
     await live.control(route, watchRequest)
-    await openingOld.promise
+    await settled("the native restore opening the old transcript", openingOld.promise)
     await live.control(route, replayRequest, "_INBOX.stale")
     live.mod.moveSession(CLEARED)
     await live.control(route, replayRequest, "_INBOX.new")
@@ -500,7 +501,7 @@ test.each(["clear", "handoff"])(
     try {
       const subject = agentStreamControlSubject(SESSION)
       original.emit(subject, JSON.stringify(historyRequest("a-cursor")), "_INBOX.old")
-      await reading.promise
+      await settled("the history page's callback starting", reading.promise)
       original.emit(subject, JSON.stringify(watchRequest))
       original.emit(subject, JSON.stringify(replayRequest), "_INBOX.quick")
       await settle()

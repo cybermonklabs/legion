@@ -7,6 +7,7 @@ import { dirname, join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { settled } from "@legion/test-fixtures/wait"
 import {
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
@@ -116,7 +117,10 @@ function polled(answer: Answer): readonly ModRequest[] {
 async function readEvents(link: ModLink, count: number): Promise<ModEvent[]> {
   const read: ModEvent[] = []
   while (read.length < count) {
-    const next = await link.events.next()
+    const next = await settled(
+      `event ${read.length + 1} of ${count} from the mod`,
+      link.events.next(),
+    )
     if (next.done === true) break
     read.push(next.value)
   }

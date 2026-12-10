@@ -3,6 +3,7 @@ import { mkdir, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { EnvoyApiError, type Interest, type SubscribeResult } from "@legion/envoy-client/transport"
+import { settled } from "@legion/test-fixtures/wait"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -124,7 +125,7 @@ test("reasserts a restored role after a successful registration heartbeat loses 
   })
 
   try {
-    await reasserted.promise
+    await settled("a second role claim after the restored-role start", reasserted.promise)
     expect(setRoles).toEqual([
       {
         sessionID: "ses_current",
@@ -180,7 +181,7 @@ test("runs the regain hook once a heartbeat's soft claim takes the held role bac
 
   try {
     await session.rememberRole("legion-claim")
-    await regained.promise
+    await settled("the regain hook after the reclaim", regained.promise)
     expect(regains).toEqual(["legion-claim reclaimed"])
   } finally {
     await session.shutdown()
@@ -240,7 +241,7 @@ test("the role read's 404 still means no live holder: the kept lane changed only
 
   try {
     await session.rememberRole("legion-claim")
-    await regained.promise
+    await settled("the regain hook after the role read's 404", regained.promise)
     expect(regains).toEqual(["legion-claim reclaimed"])
     // The role is this session's again, so its record stays where `claude --resume` finds it.
     expect(await readPersistedRole(roleStateFile(stateDirectory, "ses_current"))).toEqual({
@@ -296,7 +297,7 @@ test("a soft claim a different live session refuses removes the role record, whi
 
   try {
     await session.rememberRole("legion-claim")
-    await removed.promise
+    await settled("the soft claim another holder refuses reaching the listener", removed.promise)
     await waitFor(
       async () =>
         (await readPersistedRole(roleStateFile(stateDirectory, "ses_current"))) === undefined,
@@ -373,7 +374,7 @@ test("a refusal naming this session under another process keeps the record, asks
 
     staleClaimLive = false
 
-    await regained.promise
+    await settled("the later reclaim's regain hook", regained.promise)
     expect(regains).toEqual(["legion-claim reclaimed"])
     expect(await readPersistedRole(roleFile)).toEqual({
       session_id: "ses_current",
@@ -577,7 +578,7 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
   try {
     // 1. The session holds the old role, and a heartbeat's claim of it is out, unanswered.
     await session.rememberRole(OLD)
-    await oldClaimAsked.promise
+    await settled("the heartbeat's claim of the old role", oldClaimAsked.promise)
 
     // 2. The session takes the new role meanwhile. A write made at once lands now; one made in
     //    order waits behind the heartbeat. Either way the claim is answered next: at once once
@@ -660,7 +661,7 @@ test("a heartbeat body past its stop check when the shutdown begins makes no rol
 
   try {
     await session.rememberRole("legion-claim")
-    await readOut.promise
+    await settled("the heartbeat's role read on the wire before shutdown", readOut.promise)
 
     shutdownBegan = true
     const stopping = session.shutdown()

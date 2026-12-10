@@ -15,6 +15,7 @@ import * as fsPromises from "node:fs/promises"
 import { readdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { settled as waitSettled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import {
   acceptingCodexOwner,
@@ -211,7 +212,7 @@ describe("the owner of a codex process's Envoy session", () => {
     // with its temporary file written before that read.
     const stalled = heldListing()
     const placing = registerServer(directory, 301, "s301", stalled.list)
-    await stalled.reached
+    await waitSettled("the stalled registration holding after its directory read", stalled.reached)
     const first = await registerServer(directory, 302, "s302")
     const second = await registerServer(directory, 303, "s303")
     await unregisterServer(directory, first)
@@ -229,7 +230,7 @@ describe("the owner of a codex process's Envoy session", () => {
     await registerServer(directory, 2 ** 22 + 17, "dead")
     const stalled = heldListing()
     const placing = registerServer(directory, 301, "s301", stalled.list)
-    await stalled.reached
+    await waitSettled("the stalled registration holding after its directory read", stalled.reached)
     const first = await registerServer(directory, 302, "s302") // 2, the owner
     const second = await registerServer(directory, 303, "s303") // 3
     // 303 looks. The look reads 302's entry; then 302 stops, removing its entry and exiting, before
@@ -847,7 +848,7 @@ describe("the shared Codex mutation gate", () => {
       },
     )
     try {
-      await publishing.reached
+      await waitSettled("the publication holding after its directory read", publishing.reached)
       abort.abort()
       await Promise.resolve()
       expect(settled).toBe(false)
@@ -951,7 +952,7 @@ describe("the shared Codex mutation gate", () => {
           undefined,
           publishing.list,
         )
-        await publishing.reached
+        await waitSettled("the publication holding after its directory read", publishing.reached)
         publishing.release()
         await waitFor(
           async () =>

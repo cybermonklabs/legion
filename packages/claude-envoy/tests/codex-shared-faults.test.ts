@@ -24,6 +24,7 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
+import { settled as waitSettled } from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import {
   codexServersDirectory,
@@ -319,10 +320,13 @@ describe("the standby a shared app server's owner or hook starts", () => {
       expect({ code, error }).toEqual({ code: 0, error: "" })
       pid = Number(readFileSync(pidFile, "utf8"))
       // Only now may the detached child write: its parent no longer exists.
-      const socket = await connected.promise
+      const socket = await waitSettled(
+        "the detached standby's control connection",
+        connected.promise,
+      )
       const observed = once(socket, "data")
       socket.write("go")
-      await observed
+      await waitSettled("the standby child's observed message", observed)
       const seen = z
         .object({
           largest: z.number(),

@@ -25,6 +25,7 @@ import {
   phaseStallFile,
 } from "../src/legion-phase-hook"
 import { markUpdateAnswered, updateAnsweredMarked } from "../src/update-answered-marker"
+import { beforeTheRowsDeadline } from "./before-the-rows-deadline"
 import { waitFor } from "./channel-session-harness"
 
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
@@ -782,7 +783,10 @@ test("a stop that ends a worker's turn reports its activity and arms the reminde
     jest.useFakeTimers()
     const stoppedAt = Date.now()
     expect(endpoint.bridgeStopSettled("stopped")).toBeUndefined()
-    await reportStarted.promise
+    await beforeTheRowsDeadline(
+      "the stop-settled activity report reaching the fake daemon",
+      reportStarted.promise,
+    )
     const wake = Date.parse(reports[0]?.activity.phase.nextReminderAt ?? "")
     const pace = Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"])
     expect(wake).toBe(stoppedAt + pace)

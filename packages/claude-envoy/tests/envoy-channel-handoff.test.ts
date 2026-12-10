@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test"
 import { mkdir, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
+import { settled as waitSettled } from "@legion/test-fixtures/wait"
 import {
   type ChannelNotifier,
   executeEnvoyTool,
@@ -377,10 +378,10 @@ test("two channel servers under different Claude processes rebind independently"
     callsA.length = 0
     callsB.length = 0
     await writeSessionHandoff(sessionHandoffFile(stateDirectory, 1001), "ses_a2")
-    await rebound.promise
+    await waitSettled("server A deregistering its old id", rebound.promise)
     // B must get a heartbeat of its own after A rebound to prove it read its file and stayed.
     afterRebind = Promise.withResolvers<void>()
-    await afterRebind.promise
+    await waitSettled("server B's heartbeat after A rebound", afterRebind.promise)
 
     expect(identityA.id).toBe("ses_a2")
     expect(identityB.id).toBe("ses_b")

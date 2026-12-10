@@ -18,6 +18,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { SubscribeInput } from "@legion/envoy-client/transport"
+import { settled } from "@legion/test-fixtures/wait"
 import { startChannelSession } from "../src/envoy-channel-server"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -402,7 +403,7 @@ test(
       await first.closeForGood(
         serverRefusal("AUTHORIZATION_VIOLATION", "'Authorization Violation'"),
       )
-      await reopenAsked.promise
+      await settled("the replacement connection's reopen callback", reopenAsked.promise)
       await writeSessionHandoff(handoff, NEXT)
       // A heartbeat in the outage fails, as the registration has no relay, and arms its one retry.
       await waitFor(
@@ -415,7 +416,7 @@ test(
       // behind that write too.
       held = Promise.withResolvers<void>()
       const unfollowed = session.unfollow([TOPIC])
-      await heldAsked.promise
+      await settled("the unsubscribe entering the held registry callback", heldAsked.promise)
       retries.at(-1)?.()
       registeredAtReopen = registered.length
       reopened.resolve()
@@ -558,7 +559,7 @@ test("a registration queued behind a held listener call as the session shuts dow
     }),
   )
   try {
-    await heldAsked.promise
+    await settled("the heartbeat's registration entering the held callback", heldAsked.promise)
     // The relay subscription ends with the server's refusal: a registration is queued behind the
     // held one, and would refuse itself and name the outage.
     nats.failSubscription(

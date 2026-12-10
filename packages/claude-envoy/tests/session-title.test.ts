@@ -6,6 +6,7 @@ import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { skipWithout } from "@legion/test-fixtures/host-tools"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import {
   queryTmux,
   sessionTitle,
@@ -822,7 +823,7 @@ test.each(["stale", "abort"] as const)(
       ),
       abort.signal,
     )
-    await checking.promise
+    await settled("the foreground lookup reaching the held verification", checking.promise)
     if (change === "stale") current = false
     else abort.abort()
     resume.resolve()
