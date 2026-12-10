@@ -3,6 +3,22 @@
 package natscallout
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +32,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
@@ -206,4 +224,121 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 		require.NoError(t, err)
 		check(t, grant, false)
 	})
+}
+
+// kindConversion is the one place config makes a NATSServiceKind from a string at run time: the
+// parser's reading of an entry's first field, which its switch then holds to the constants.
+const kindConversion = "parseNATSService: NATSServiceKind(parts[0])"
+
+// noConversion says a package makes no value of a type from a string at run time. natsgrant makes
+// no OperatorPhase so: the hold row's reader makes one (HoldView.verified), and its switch holds it
+// to natsgrant's constants.
+const noConversion = ""
+
+// declaredValues is every value of T, a named string type, that the source of T's package holds as
+// a constant, in any of its files and in any spelling: a typed constant, a conversion of a literal,
+// or an untyped constant a switch case or a composite literal gives the type. It type-checks the
+// package from its source and its imports from their export data, so a value added there is read
+// here with no list of this test's own. A T made from a string at run time anywhere in the package
+// but conversion fails the test, since the value it holds cannot be read.
+func declaredValues[T ~string](t *testing.T, conversion string) []T {
+	t.Helper()
+	named := reflect.TypeFor[T]()
+	path, typeName := named.PkgPath(), named.Name()
+	module, err := filepath.Abs(testcheckout.In(t, "../../.."))
+	require.NoError(t, err)
+	list := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export", path)
+	list.Dir = module
+	output, err := testgo.Output(list)
+	require.NoError(t, err, "go list %s's packages", path)
+	type listedPackage struct {
+		ImportPath, Dir, Export string
+		GoFiles                 []string
+	}
+	listed := map[string]listedPackage{}
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	for {
+		var pkg listedPackage
+		err := decoder.Decode(&pkg)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		listed[pkg.ImportPath] = pkg
+	}
+	source, ok := listed[path]
+	require.True(t, ok, "go list named no %s", path)
+
+	fset := token.NewFileSet()
+	var files []*ast.File
+	for _, name := range source.GoFiles {
+		file, err := parser.ParseFile(fset, filepath.Join(source.Dir, name), nil, 0)
+		require.NoError(t, err)
+		files = append(files, file)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
+	check := types.Config{Importer: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		pkg, ok := listed[path]
+		if !ok || pkg.Export == "" {
+			return nil, fmt.Errorf("no export data for %s", path)
+		}
+		return os.Open(pkg.Export)
+	})}
+	checked, err := check.Check(path, fset, files, info)
+	require.NoError(t, err)
+	typeObject := checked.Scope().Lookup(typeName)
+	require.NotNil(t, typeObject, "%s declares no %s", path, typeName)
+	valueType := typeObject.Type()
+
+	seen := map[T]bool{}
+	for expr, value := range info.Types {
+		if value.Value == nil || !types.Identical(value.Type, valueType) {
+			continue
+		}
+		require.Equal(t, constant.String, value.Value.Kind(), "a constant of %s's type %s is no string: %s", path, typeName, types.ExprString(expr))
+		seen[T(constant.StringVal(value.Value))] = true
+	}
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			ast.Inspect(decl, func(node ast.Node) bool {
+				call, ok := node.(*ast.CallExpr)
+				if !ok || len(call.Args) != 1 || !info.Types[call.Fun].IsType() || !types.Identical(info.Types[call.Fun].Type, valueType) || info.Types[call.Args[0]].Value != nil {
+					return true
+				}
+				site := "a declaration outside any function: " + types.ExprString(call)
+				if function, ok := decl.(*ast.FuncDecl); ok {
+					site = function.Name.Name + ": " + types.ExprString(call)
+				}
+				require.Equal(t, conversion, site, "%s makes a value of its type %s from a string at run time at %s, so the values it holds cannot be read from its source", path, typeName, fset.Position(call.Pos()))
+				return true
+			})
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
+
+// admittedServiceGrants are the grants this service answers a connection of an entry of kind with,
+// as decideService builds them for the widest entry of that kind (every project, or, for an edge
+// listener, one project it lists), less those scopeGrant and guard refuse: the kind's one grant
+// (serviceGrant), or, for the operator, natsgrant.Operator of each of phases (decideOperator),
+// since one operator entry is answered under whichever phase the hold row holds when it connects.
+func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
+	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
+	if kind == config.NATSEdgeListener {
+		entry.AllProjects, entry.Projects = false, []string{"PRIV"}
+	}
+	grants := []natsgrant.Permissions{serviceGrant(entry)}
+	if kind == config.NATSOperator {
+		grants = nil
+		for _, phase := range phases {
+			grants = append(grants, natsgrant.Operator(phase))
+		}
+	}
+	var admitted []natsgrant.Permissions
+	for _, grant := range grants {
+		if scoped, err := scopeGrant(entry, grant); err == nil && guard(scoped) == nil {
+			admitted = append(admitted, scoped)
+		}
+	}
+	return admitted
 }

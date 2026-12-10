@@ -173,6 +173,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/testparallel",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",

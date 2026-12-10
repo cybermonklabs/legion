@@ -332,6 +332,7 @@ packages/envoy:
       - testparallel
       - testpool
       - testexec
+      - testgo
       - programfile
       - lockwaittest
       - fileerr

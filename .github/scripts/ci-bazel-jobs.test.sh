@@ -795,7 +795,6 @@ def pin_inputs():
 # unit needs to.
 ALWAYS_RUN_STEPS = {
     "//.github/scripts:ci_citations_test": ("lint", ".github/scripts/ci-citations.test.sh"),
-    "//scripts/e2e/lib:bun_test_nats_image": ("lint", "scripts/e2e/lib/nats-image.test.ts"),
     "//scripts/e2e/lib:bun_test_worker_tar": ("lint", "scripts/e2e/lib/worker-tar.test.ts"),
 }
 

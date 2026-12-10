@@ -2,9 +2,9 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 
 # Job test (unit test/test): the live proofs' libraries, the root manifest's test:e2e-lib script
 # (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without
-# nats-image.test.ts and worker-tar.test.ts, which are lint's (bun_test_nats_image,
-# bun_test_worker_tar). Eight workers. tar-pin-verdict.test.ts parses the worker image's
-# Dockerfile; claude-backend-choices.test.ts reads testnats.HubImage from nats.go.
+# worker-tar.test.ts, which is lint's (bun_test_worker_tar). Eight workers.
+# tar-pin-verdict.test.ts parses the worker image's Dockerfile;
+# claude-backend-choices.test.ts reads testnats.HubImage from nats.go.
 # unread-proc.test.ts uses sudo to make mount and PID namespaces, so the target stays outside the
 # sandbox.
 # dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
@@ -16,13 +16,11 @@ bun_test(
     srcs = glob(
         ["**/*.test.ts"],
         exclude = [
-            "nats-image.test.ts",
             "worker-tar.test.ts",
         ],
     ),
     before = GEN_API,
     bun_args = [
-        "--path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts",
         "--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts",
     ],
     data = glob(
@@ -47,26 +45,6 @@ bun_test(
     script = "test:e2e-lib",
     tags = [
         "cpu:8",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# Job lint: "Check every NATS server a script starts or installs is one the floor takes" (`bun
-# test scripts/e2e/lib/nats-image.test.ts` from the root). The test scans every tracked shell
-# script and text file (git ls-files) and builds natsversion's natsfloor with the host go, so it
-# runs in the checkout itself, outside the sandbox, and reads the whole tree, on every change, as
-# lint's own step runs the file. It imports node: and bun: alone.
-bun_test(
-    name = "bun_test_nats_image",
-    srcs = ["nats-image.test.ts"],
-    bun_args = ["scripts/e2e/lib/nats-image.test.ts"],
-    checkout = True,
-    data = ["//:tree"],
-    directory = "",
-    install = False,
-    script = None,
-    tags = [
         "no-sandbox",
         "requires-network",
     ],

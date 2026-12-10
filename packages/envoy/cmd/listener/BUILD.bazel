@@ -529,6 +529,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
         "//packages/envoy/testparallel",
         "@com_authelia_provider_oauth2//handler/rfc9449",
         "@com_github_google_uuid//:uuid",

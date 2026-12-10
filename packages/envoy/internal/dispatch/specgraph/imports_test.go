@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // specgraph is logic over bytes: it reaches no store, no route and no database, so Dispatch's
@@ -16,7 +17,7 @@ func TestSpecgraphReachesNoStore(t *testing.T) {
 	t.Parallel()
 	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".")
 	list.Dir = testcheckout.Dir(t)
-	out, err := list.CombinedOutput()
+	out, err := testgo.Output(list)
 	if err != nil {
 		t.Fatalf("go list -deps: %v\n%s", err, out)
 	}

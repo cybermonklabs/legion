@@ -494,7 +494,7 @@ def daemon_dispatch: durable_name | .logical // "" | test("^legion-go-.+-dispatc
 # user of its auth.conf and, behind its auth callout, each entry of the auth service whose kind's
 # grant publishes one, runs a listener pin the release gate's census passed, by the operator's map
 # (--publisher <identity>=<pin key>). Whether a kind's grant publishes one is the gate's list
-# (lib/legacy-subjects-gate-callout-publishers.json, which natscallout's test holds to the grants),
+# (lib/legacy-subjects-gate-callout-publishers.json),
 # and an entry of a kind the list does not classify, which a broker newer than this checkout can
 # admit, is unknown. It is read beside the facts so the record keeps the map it judged: each entry
 # as the operator gave it, with its key's verdict.

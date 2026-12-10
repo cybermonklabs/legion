@@ -59,6 +59,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
         "@com_github_reearth_ygo//crdt",
     ],
 )

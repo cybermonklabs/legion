@@ -459,11 +459,9 @@ exports_files(
     [
         "fixtures/pg-url.json",
         "lib/ca-policy.jq",
-        "lib/legacy-subjects-gate-callout-publishers.json",
     ],
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
-        "//packages/envoy/internal/cipher/natscallout:__pkg__",
         "//packages/envoy/pgdsn:__pkg__",
     ],
 )

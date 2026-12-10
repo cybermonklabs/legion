@@ -1144,6 +1144,7 @@ filegroup(
         "//packages/envoy/subjectforms:all_files",
         "//packages/envoy/testcheckout:all_files",
         "//packages/envoy/testexec:all_files",
+        "//packages/envoy/testgo:all_files",
         "//packages/envoy/testnatscallout:all_files",
         "//packages/envoy/testnatsimages:all_files",
         "//packages/envoy/testnatsinprocess:all_files",

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/envoy/testparallel"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -832,7 +833,7 @@ func TestVersionPrintsTheReleaseTheLinkerSets(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "legion")
 	build := exec.Command("go", "build", "-ldflags", "-X main.revision="+commit+" -X main.release=v9.9.9", "-o", binary, ".")
 	build.Dir = testcheckout.Dir(t)
-	if out, err := build.CombinedOutput(); err != nil {
+	if out, err := testgo.Output(build); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
 	out, err := exec.Command(binary, "version").Output()
@@ -915,7 +916,7 @@ func TestVersionContractsPrintsTheBuildsEntriesAndItsOrder(t *testing.T) {
 	for binary, linked := range map[string]string{stamped: stamp, refused: strayStamp} {
 		build := exec.Command("go", "build", "-ldflags", "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder="+linked, "-o", binary, ".")
 		build.Dir = testcheckout.Dir(t)
-		if built, err := build.CombinedOutput(); err != nil {
+		if built, err := testgo.Output(build); err != nil {
 			t.Fatalf("go build stamped %q: %v\n%s", linked, err, built)
 		}
 	}

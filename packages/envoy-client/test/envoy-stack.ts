@@ -1,6 +1,7 @@
 import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { goOutput } from "@legion/test-fixtures/go-command";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
@@ -137,22 +138,21 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
   const module = build.module ?? ENVOY_MODULE;
   // An -o ending in a separator names a directory: each main package's binary goes in it, named
   // after the package's directory.
-  const spawned = Bun.spawn(["go", "build", "-o", `${build.bin}${path.sep}`, ...build.packages], {
-    cwd: module,
-    ...(build.env === undefined ? {} : { env: { ...build.env } }),
-    stdout: "pipe",
-    stderr: "pipe",
-    // Left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
-    // SIGINT, not SIGTERM: cmd/go handles it, waiting for its compile and link and removing $WORK.
-    ...(build.signal === undefined ? {} : { signal: build.signal, killSignal: "SIGINT" }),
-  });
-  const [stderr, code] = await Promise.all([new Response(spawned.stderr).text(), spawned.exited]);
+  let failure: unknown;
+  try {
+    await goOutput(["build", "-o", `${build.bin}${path.sep}`, ...build.packages], {
+      cwd: module,
+      // Each left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
+      ...(build.env === undefined ? {} : { env: build.env }),
+      ...(build.signal === undefined ? {} : { signal: build.signal }),
+    });
+  } catch (error) {
+    failure = error;
+  }
   if (build.signal?.aborted === true) {
     throw new Error(`go build ${build.packages.join(" ")} was stopped: its start was stopped`);
   }
-  if (code !== 0) {
-    throw new Error(`go build ${build.packages.join(" ")} in ${module} exited ${code}: ${stderr}`);
-  }
+  if (failure !== undefined) throw failure;
 }
 
 /** How a stack starts one of its servers. */

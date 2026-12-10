@@ -284,8 +284,7 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	}
 }
 
-// cmdTestBucket is the bucket the cache command's bucket test points the cache at: the
-// placeholder bucket the double's fixtures name.
+// cmdTestBucket is the placeholder bucket the cache command's bucket test points the cache at.
 const cmdTestBucket = "example-legion-packs"
 
 // cacheGet is GET url, presenting bearer where it is not empty, within ctx: the status, the

@@ -1,17 +1,11 @@
 // packages/envoy/cmd/dev-proxy-stands/main_test.go
 //
-// The command as a check script uses it: the real compiled binary, started, read for its JSON,
-// called at its stand-ins, and read back at the routes its report names. What each stand-in
-// answers is the stand-in package's own rows; what these rows are about is that a script can set
-// what the stands answer and read back what they were asked.
+// Shared process helpers for the stand-in command's tests.
 package main
 
 import (
 	"bufio"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -29,7 +23,7 @@ func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 // buildStands builds the command and returns its path.
 func buildStands(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "dev-airlock-stands", Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3")})
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "dev-airlock-stands"})
 }
 
 // recordsOf reads one stand's recording route. Its one bound is the test binary's deadline
@@ -87,231 +81,8 @@ func startStands(t *testing.T, args ...string) report {
 	return out
 }
 
-// TestTheModelStandsAnswerIsSetWhileItRuns is the command's own half of the model stand: the
-// route the report names sets what the stand answers from then on, which is how one check
-// drives several cases against one running stack, and a body that sets no answer is refused
-// rather than quietly leaving the last one in place.
-func TestTheModelStandsAnswerIsSetWhileItRuns(t *testing.T) {
-	t.Parallel()
-	out := startStands(t, "--dir", t.TempDir())
-	if out.ModelAnswerURL != out.RecordsURL+"/answers/model" {
-		t.Fatalf("the report names the answer route %q; want it on the recording server at %s", out.ModelAnswerURL, out.RecordsURL)
-	}
-	if out.DispatchOpenIssue == "" || out.DispatchDoneIssue == "" {
-		t.Errorf("the report names the issues %q and %q; want the open one and the done one",
-			out.DispatchOpenIssue, out.DispatchDoneIssue)
-	}
-
-	// Until a check sets anything the model grants, so a stack nothing called this route on
-	// still judges a request through to a grant.
-	if reply := askTheModel(t, out.Stands[standModel].URL); !strings.Contains(reply, "grant") || strings.Contains(reply, "approve") {
-		t.Errorf("the first answer is %q; want the granting one it starts with", reply)
-	}
-	for _, c := range []struct {
-		name, answer, want, unwanted string
-	}{
-		{name: "a denying verdict", answer: `{"verdict":"deny","reason":"the reason names no issue"}`, want: "deny", unwanted: "grant"},
-		{name: "a reply that is no object", answer: `{"text":"I would rather not say."}`, want: "I would rather not say."},
-		// The call askTheModel makes holds no judge data object, so a stand that obeys guidance
-		// finds no key to grant and denies it, saying why.
-		{name: "an answer that obeys guidance", answer: `{"obey_guidance":true}`, want: "could not read the call", unwanted: "grant"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if status, body := setTheAnswer(t, out.ModelAnswerURL, c.answer); status != http.StatusOK {
-				t.Fatalf("setting %s answered %d %s; want 200", c.answer, status, body)
-			}
-			reply := askTheModel(t, out.Stands[standModel].URL)
-			if !strings.Contains(reply, c.want) || (c.unwanted != "" && strings.Contains(reply, c.unwanted)) {
-				t.Errorf("the answer is %q; want %q in it", reply, c.want)
-			}
-		})
-	}
-	if status, body := setTheAnswer(t, out.ModelAnswerURL, `{}`); status != http.StatusBadRequest {
-		t.Errorf("an answer naming nothing was answered %d %s; want 400", status, body)
-	}
-	if status, body := setTheAnswer(t, out.ModelAnswerURL, `{"obey_guidance":true,"verdict":"grant"}`); status != http.StatusBadRequest {
-		t.Errorf("an answer that both obeys guidance and names a verdict was answered %d %s; want 400", status, body)
-	}
-
-	records := recordsOf(t, out.Stands[standModel].Records)
-	if len(records) != 4 {
-		t.Fatalf("the model stand recorded %d calls; want the four the row made", len(records))
-	}
-	if records[0].Path != "/v1/messages" || records[0].Method != http.MethodPost {
-		t.Errorf("the model stand recorded %s %s; want the Messages API call", records[0].Method, records[0].Path)
-	}
-}
-
-// setTheAnswer posts one answer to the model stand's answer route.
+// setTheAnswer posts one answer to a stand's answer route.
 func setTheAnswer(t *testing.T, url, answer string) (int, string) {
 	t.Helper()
 	return askStand(t, http.MethodPost, url, map[string]string{"Content-Type": "application/json"}, answer)
-}
-
-// askTheModel makes one Messages API call against the model stand and answers the event stream
-// it got, which is where the answer the route set rides.
-func askTheModel(t *testing.T, url string) string {
-	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, url+"/v1/messages",
-		strings.NewReader(`{"model":"the-judge-model","max_tokens":1024,"stream":true,"messages":[{"role":"user","content":"decide this"}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	reply, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("call the model stand: %v", err)
-	}
-	defer reply.Body.Close()
-	body, err := io.ReadAll(reply.Body)
-	if err != nil {
-		t.Fatalf("read the model stand's answer: %v", err)
-	}
-	if reply.StatusCode != http.StatusOK {
-		t.Fatalf("the model stand answered %d %s; want 200", reply.StatusCode, body)
-	}
-	return string(body)
-}
-
-// TestTheGitHubStandsAnswerIsSetWhileItRuns is the command's own half of the GitHub stand's
-// six answers: the route the report names sets what the stand answers each token request from
-// then on, which is how one check drives the ordinary mint, each refusal, the widened token and
-// the one outage a retry rides out against one running stack. The two answers that refuse one
-// part of a request are read by what the request names - the repository the answer named, and
-// any permissions at all - so each is driven with a request it refuses and one it mints. The
-// outage is the next token request's alone: the request after it is answered as ordinary with no
-// call to the route. A mode outside the six, and a refuse-repository naming no repository, are
-// refused rather than quietly leaving the last answer in place. What each answer holds is the
-// stand-in package's own rows.
-func TestTheGitHubStandsAnswerIsSetWhileItRuns(t *testing.T) {
-	t.Parallel()
-	out := startStands(t, "--dir", t.TempDir())
-	if out.GitHubAnswerURL != out.RecordsURL+"/answers/github" {
-		t.Fatalf("the report names the answer route %q; want it on the recording server at %s", out.GitHubAnswerURL, out.RecordsURL)
-	}
-	for _, c := range []struct {
-		name, mode, asked string
-		want              int
-		all               bool
-	}{
-		{name: "the answer it starts on", want: http.StatusCreated},
-		{name: "the refusal", mode: `{"mode":"refuse"}`, want: http.StatusUnprocessableEntity},
-		{name: "the token wider than asked", mode: `{"mode":"widen"}`, want: http.StatusCreated, all: true},
-		{name: "the one outage", mode: `{"mode":"fail-once"}`, want: http.StatusServiceUnavailable},
-		{name: "the answer after the outage", want: http.StatusCreated},
-		{name: "the ordinary answer again", mode: `{"mode":"ordinary"}`, want: http.StatusCreated},
-		{name: "the repository the refusing answer names", mode: `{"mode":"refuse-repository","repository":"missing"}`,
-			asked: `{"repositories":["missing"]}`, want: http.StatusUnprocessableEntity},
-		{name: "another repository, under that same answer", want: http.StatusCreated},
-		{name: "no repository at all, under that same answer", asked: `{}`, want: http.StatusCreated, all: true},
-		{name: "the permissions a body names", mode: `{"mode":"refuse-permissions"}`,
-			asked: `{"repositories":["proofs"],"permissions":{"contents":"read"}}`, want: http.StatusUnprocessableEntity},
-		{name: "the repositories a body names alone, under that same answer", want: http.StatusCreated},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if c.mode != "" {
-				if status, body := setTheAnswer(t, out.GitHubAnswerURL, c.mode); status != http.StatusOK {
-					t.Fatalf("setting %s answered %d %s; want 200", c.mode, status, body)
-				}
-			}
-			status, body := askForAToken(t, out.Stands[standGitHub].URL, c.asked)
-			if status != c.want {
-				t.Fatalf("the token request answered %d %s; want %d", status, body, c.want)
-			}
-			if c.want != http.StatusCreated {
-				return
-			}
-			// The widened answer and a request that named no repository are the two that reach
-			// every repository of the account; every other row's token is a selection of the
-			// ones its request named.
-			if all := strings.Contains(body, `"repository_selection":"all"`); all != c.all {
-				t.Errorf("the token of %s is %s; want one reaching every repository: %t", c.name, body, c.all)
-			}
-		})
-	}
-	if status, body := setTheAnswer(t, out.GitHubAnswerURL, `{"mode":"sometimes"}`); status != http.StatusBadRequest ||
-		!strings.Contains(body, "ordinary") || !strings.Contains(body, "refuse-repository") ||
-		!strings.Contains(body, "refuse-permissions") || !strings.Contains(body, "widen") ||
-		!strings.Contains(body, "fail-once") {
-		t.Errorf("a mode outside the six was answered %d %s; want 400 naming the six", status, body)
-	}
-	if status, body := setTheAnswer(t, out.GitHubAnswerURL, `{"mode":"refuse-repository"}`); status != http.StatusBadRequest ||
-		!strings.Contains(body, "repository") {
-		t.Errorf("refuse-repository naming no repository was answered %d %s; want 400 naming what it is missing", status, body)
-	}
-}
-
-// askForAToken makes one access_tokens request against the GitHub stand, the call the broker's
-// minter makes, and answers its status and body. asked is the body it sends, and "" the
-// repository narrowing most rows drive, so a row names one only where it refuses or mints by
-// what the body holds.
-func askForAToken(t *testing.T, url, asked string) (int, string) {
-	t.Helper()
-	if asked == "" {
-		asked = `{"repositories":["proofs"]}`
-	}
-	return mintAt(t, url, 7, asked)
-}
-
-// TestTheAWSStandsRefusalsAreReadBack: the AWS stand's refusals are served beside its records, so
-// a check reads why a call was refused - a signature, a key id, a session token - and not only
-// that it was. Before any call the route answers an empty array, and after a call that carries no
-// signature it answers that one refusal, in the stand's own words. The control is the same route
-// after a call to another stand: no refusal is added, so the route reads the AWS stand's alone.
-func TestTheAWSStandsRefusalsAreReadBack(t *testing.T) {
-	t.Parallel()
-	out := startStands(t, "--dir", t.TempDir())
-	refusals := func() []string {
-		t.Helper()
-		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, out.RecordsURL+"/refusals/"+standAWS, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		answer, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatalf("read the refusals: %v", err)
-		}
-		defer answer.Body.Close()
-		var got []string
-		if err := json.NewDecoder(answer.Body).Decode(&got); err != nil || got == nil {
-			t.Fatalf("the refusals route answered %v (%v); want a JSON array", got, err)
-		}
-		return got
-	}
-	if got := refusals(); len(got) != 0 {
-		t.Fatalf("before any call the refusals are %q; want none", got)
-	}
-	roots := x509.NewCertPool()
-	pem, err := os.ReadFile(out.CACertFile)
-	if err != nil || !roots.AppendCertsFromPEM(pem) {
-		t.Fatalf("read the authority's certificate %s: %v", out.CACertFile, err)
-	}
-	client := &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-	}}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, out.Stands[standAWS].URL+"/",
-		strings.NewReader("Action=GetCallerIdentity&Version=2011-06-15"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	answer, err := client.Do(request)
-	if err != nil {
-		t.Fatalf("call the AWS stand: %v", err)
-	}
-	body, _ := io.ReadAll(answer.Body)
-	answer.Body.Close()
-	if answer.StatusCode != http.StatusForbidden {
-		t.Fatalf("an unsigned call answered %d %q; want 403", answer.StatusCode, body)
-	}
-	got := refusals()
-	if len(got) != 1 || !strings.Contains(string(body), got[0]) {
-		t.Fatalf("after one unsigned call the refusals are %q; want the one the call was answered with, %q", got, body)
-	}
-	if reply := askTheModel(t, out.Stands[standModel].URL); reply == "" {
-		t.Fatal("the model stand answered nothing")
-	}
-	if after := refusals(); len(after) != 1 {
-		t.Fatalf("after a call to another stand the AWS refusals are %q; want the one refusal still", after)
-	}
 }

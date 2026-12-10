@@ -108,5 +108,6 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
     ],
 )

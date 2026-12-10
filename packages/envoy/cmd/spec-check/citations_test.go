@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The check of every citations row, whose document opens at citedCheckLine of spec.yaml, and its
@@ -583,7 +584,7 @@ func TestCitationsStatedLimitAForgedRun(t *testing.T) {
 	build := exec.Command("go", "test", "-count=1", "-run", "^$", "./a")
 	build.Dir = shared.repo
 	build.Env = append(build.Environ(), "GOWORK=off", "GOFLAGS=")
-	if out, err := build.CombinedOutput(); err != nil {
+	if out, err := testgo.Output(build); err != nil {
 		t.Fatalf("go %s: %v\n%s", strings.Join(build.Args[1:], " "), err, out)
 	}
 	for _, row := range []struct {
@@ -606,11 +607,9 @@ func TestCitationsStatedLimitAForgedRun(t *testing.T) {
 			cmd := exec.Command("go", append(args, row.binFlag...)...)
 			cmd.Dir = f.repo
 			cmd.Env = append(cmd.Environ(), "GOWORK=off", "GOFLAGS=", "PRINT_TESTA="+row.print)
-			var stderr strings.Builder
-			cmd.Stderr = &stderr
-			report, err := cmd.Output()
+			report, err := testgo.Output(cmd)
 			if err != nil {
-				t.Fatalf("go %s: %v\n%s%s", strings.Join(cmd.Args[1:], " "), err, report, stderr.String())
+				t.Fatalf("go %s: %v", strings.Join(cmd.Args[1:], " "), err)
 			}
 			const pass = `"Action":"pass","Package":"example.com/citations/a","Test":"TestA"`
 			if forged := strings.Contains(string(report), pass); forged != (row.detail == "") {

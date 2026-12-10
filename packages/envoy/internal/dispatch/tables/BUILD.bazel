@@ -22,17 +22,16 @@ go_test(
         "order_test.go",
         "tables_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    data = [
         # The tests of the repository (-dispatch-root) read the module notes, walk packages/envoy
         # through Set.Packages, reading packages/envoy/go.mod's ignore lines and each Go file's
-        # name, build constraint and imports, and run go list there, in the root Go workspace.
+        # name, build constraint and imports.
         "//:dispatch_architecture",  # keep
         "//:go_work",  # keep
         "//packages/envoy:tree",  # keep
     ],
     embed = [":tables"],
-    # Its tests read the checkout (testcheckout), and run the host go (go list) there and over
-    # fixture trees outside the runfiles, with the runner's module cache.
+    # Its tests read the checkout (testcheckout) and run the host go tool dist list.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -40,6 +39,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

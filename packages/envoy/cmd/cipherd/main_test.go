@@ -574,7 +574,7 @@ func noAWSEnv(t *testing.T) []string {
 // buildBroker builds cmd/cipherd into a temporary directory and returns its path.
 func buildBroker(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker", Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3")})
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker"})
 }
 
 // buildBrokerWithTestTimeUnit builds cmd/cipherd with the cipher_test_time_unit tag so tests that
@@ -584,7 +584,6 @@ func buildBrokerWithTestTimeUnit(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:  "cipherd-test-time-unit",
 		Flags: []string{"-tags", "cipher_test_time_unit"},
-		Env:   append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
 	})
 }
 

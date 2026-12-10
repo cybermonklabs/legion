@@ -53,10 +53,9 @@ type object struct {
 	path        string
 }
 
-// objectResource is Cloud Storage's JSON object resource, in the fields and the order
-// testdata/object.json holds, all of them strings as Cloud Storage writes them, generation and size
-// included, and the custom metadata an upload carried (Metadata), which that fixture's object had
-// none of: Cloud Storage leaves the field out where there is none, and so does the double.
+// objectResource is Cloud Storage's JSON object resource: its fields are strings as Cloud Storage
+// writes them, generation and size included, with the custom metadata an upload carried (Metadata).
+// Cloud Storage leaves Metadata out where there is none, and so does the double.
 type objectResource struct {
 	Kind           string            `json:"kind"`
 	ID             string            `json:"id"`
@@ -75,9 +74,8 @@ type objectResource struct {
 	Metadata       map[string]string `json:"metadata,omitempty"`
 }
 
-// objectList is Cloud Storage's JSON answer to a list, as testdata/list-next.json and
-// list-final.json hold it: no items where none matched, and a nextPageToken only where a page
-// follows.
+// objectList is Cloud Storage's JSON answer to a list: no items where none matched, and a
+// nextPageToken only where a page follows.
 type objectList struct {
 	Kind          string           `json:"kind"`
 	Items         []objectResource `json:"items,omitempty"`
@@ -369,8 +367,7 @@ func (s *Server) install(attrs uploadAttrs, got received) (*object, error) {
 	return o, nil
 }
 
-// storageError is Cloud Storage's JSON error answer, as testdata/object-not-found.json and
-// object-precondition.json hold it.
+// storageError is Cloud Storage's JSON error answer.
 type storageError struct {
 	Error storageErrorBody `json:"error"`
 }
@@ -394,8 +391,7 @@ type storageErrorItem struct {
 	Location     string `json:"location,omitempty"`
 }
 
-// conditionNotMet is Cloud Storage's refusal of a generation precondition that does not hold,
-// word for word as testdata/object-precondition.json holds it.
+// conditionNotMet is Cloud Storage's refusal of a generation precondition that does not hold.
 var conditionNotMet = storageErrorItem{
 	Message:      "At least one of the pre-conditions you specified did not hold.",
 	Reason:       "conditionNotMet",
@@ -403,8 +399,7 @@ var conditionNotMet = storageErrorItem{
 	Location:     "If-Match",
 }
 
-// noSuchObject is Cloud Storage's answer for an object that does not exist, as
-// testdata/object-not-found.json holds it.
+// noSuchObject is Cloud Storage's answer for an object that does not exist.
 func noSuchObject(bucket, name string) storageErrorItem {
 	return storageErrorItem{Message: "No such object: " + bucket + "/" + name, Reason: "notFound"}
 }

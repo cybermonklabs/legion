@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
@@ -57,7 +58,7 @@ var legionBuild = sync.OnceValues(func() (string, error) {
 	}
 	build := exec.Command("go", "build", "-ldflags", ldflags, "-o", binary, ".")
 	build.Dir = dir
-	if out, err := build.CombinedOutput(); err != nil {
+	if out, err := testgo.Output(build); err != nil {
 		return "", fmt.Errorf("go build: %v\n%s", err, out)
 	}
 	return binary, nil

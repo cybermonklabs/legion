@@ -29,9 +29,6 @@ It replaces `{port}` in each `--env` value and in CMD and its arguments, sets ea
 A failure before CMD runs exits 1 and names what failed on stderr; a CMD that cannot be executed exits 127 (not found) or 126, after F was written.
 Either way the socket closes with the process and the port is free again.
 
-`held-port.test.ts` runs `exec --pass` with `env` and asserts that the command's environment contains exactly the named variables, the `--env` pairs and the descriptor's name, with no unlisted variable.
-It needs Python and `env`, not the Go listener or `/proc`.
-
 `keep [--host H] --port-file F --socket SOCKPATH` holds one listening socket for its whole life and serves the unix socket `SOCKPATH`, answering each connection with a copy of the held socket (SCM_RIGHTS).
 It writes F only once `SOCKPATH` listens, so a reader of F can start an `exec --from` at once.
 Every server started from it serves the same port, and a restart cannot lose the port to another process.

@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -472,7 +473,7 @@ func buildLegion(t *testing.T) string {
 	legion := filepath.Join(t.TempDir(), "legion")
 	build := exec.Command("go", "build", "-o", legion, "github.com/sjawhar/legion/daemon/cmd/legion")
 	build.Dir = testcheckout.Dir(t)
-	if output, err := build.CombinedOutput(); err != nil {
+	if output, err := testgo.Output(build); err != nil {
 		t.Fatalf("build the Go legion: %v\n%s", err, output)
 	}
 	return legion

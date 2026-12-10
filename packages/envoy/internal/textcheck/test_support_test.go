@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // supportEntryKind names the role of an entry in the committed support list.
@@ -376,14 +377,9 @@ func runGoList(cfg testSupportConfig) ([]goListPackage, []string, error) {
 		"GOFLAGS=",
 	}, cfg.listEnv...)
 	cmd.Env = append(os.Environ(), overrides...)
-	out, err := cmd.Output()
+	out, err := testgo.Output(cmd)
 	if err != nil {
-		var stderr string
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			stderr = strings.TrimSpace(string(exitErr.Stderr))
-		}
-		return nil, nil, fmt.Errorf("go %s in %s: %v: %s", strings.Join(args, " "), cfg.moduleDir, err, stderr)
+		return nil, nil, fmt.Errorf("go %s in %s: %w", strings.Join(args, " "), cfg.moduleDir, err)
 	}
 
 	var pkgs []goListPackage

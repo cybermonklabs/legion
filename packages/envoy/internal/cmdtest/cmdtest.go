@@ -9,7 +9,6 @@
 package cmdtest
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // builds is the directory Run made for this test process's binaries, empty outside Run.
@@ -257,23 +257,20 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 	cmd.Dir, cmd.Env = c.Dir, c.Env
 	procgroup.Prepare(cmd)
 	cmd.WaitDelay = testwait.CleanupShare
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
 	// A parent-death signal follows the thread that starts the child. Keep it until Wait
 	// returns, then end any compiler or linker left in the owned process group.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	err := cmd.Start()
-	if err == nil {
-		pid := cmd.Process.Pid
-		err = cmd.Wait()
-		procgroup.KillLeft(pid)
+	_, err := testgo.Output(cmd)
+	// Output starts the child and waits for it on this goroutine: a set cmd.Process was waited for.
+	if cmd.Process != nil {
+		procgroup.KillLeft(cmd.Process.Pid)
 	}
 	if err != nil && ctx.Err() != nil {
 		err = fmt.Errorf("build canceled: %w", ctx.Err())
 	}
 	if err != nil {
-		return "", fmt.Sprintf("%v (go build in %s)\n%s", err, cmd.Dir, out.Bytes())
+		return "", fmt.Sprintf("%v (go build in %s)", err, cmd.Dir)
 	}
 	return binary, ""
 }

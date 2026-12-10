@@ -46,6 +46,7 @@ go_test(
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/testgo",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
         "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",

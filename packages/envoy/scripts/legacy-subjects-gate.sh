@@ -48,10 +48,9 @@
 #        which allows every subject, unless one deny entry matches every notification subject.
 #        Behind an auth callout, each entry of the auth service's BROKER_NATS_SERVICES, read from
 #        the Deployment --broker names, whose kind lib/legacy-subjects-gate-callout-publishers.json
-#        lists is one too, by the name the service's answer gives its user (<kind>/<machine id>);
-#        the natscallout test TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject
-#        holds that list to the grants the service answers. Nothing the gate reads links a user to
-#        the stack that runs it, so the operator maps each with --publisher <identity>=<pin key>,
+#        lists is one too, by the name the service's answer gives its user (<kind>/<machine id>).
+#        Nothing the gate reads links a user to the stack that runs it, so the operator maps each
+#        with --publisher <identity>=<pin key>,
 #        repeated for a user more than one process runs, to a pin key of daemon-release-gate.sh
 #        --listeners, run beside this script: envoy, envoy-cluster, dispatch or dispatch-server.
 #        It is true when every such user is mapped and every key it maps to passed; a key that
@@ -326,9 +325,7 @@ readonly cutover_inbox=_INBOX_legacy_cutover
 # in its --clients and its --listeners mode.
 readonly release_gate="$here/daemon-release-gate.sh"
 # (a3)'s list of the auth service's kinds of entry, each with whether its grant may publish a
-# notification subject, and whether a session's grant may, which the natscallout test
-# TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject holds to the kinds config
-# declares and the grants the auth service answers.
+# notification subject, and whether a session's grant may.
 readonly callout_publishers="$here/lib/legacy-subjects-gate-callout-publishers.json"
 # The nats-box image the deployment pins for its own NATS Jobs (envoy-cluster/Pulumi.prod.yaml
 # moveImage), by digest, so the Job runs the nats CLI the reads were measured with.

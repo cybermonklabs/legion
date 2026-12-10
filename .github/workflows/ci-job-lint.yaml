@@ -455,15 +455,6 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: .github/scripts/harness-pool.sh start check-legion-release-paths .github/scripts/check-legion-release-paths.sh
 
-      # The listener and the Legion daemon refuse a nats-server below packages/envoy/natsversion's
-      # floor, so a live proof that starts one, and a script or page that installs one, must name
-      # one the floor takes. The test scans every tracked shell script and every tracked text file
-      # for those, so it runs here, on every change, and only here: the test job's bun test of
-      # scripts/e2e/lib leaves this file out. It runs `go build` of natsversion's natsfloor
-      # (nats-image.test.ts), so it stays after the go-notices restore above.
-      - name: Check every NATS server a script starts or installs is one the floor takes
-        run: .github/scripts/harness-pool.sh start nats-image-test .github/scripts/bun_test_run.py scripts-e2e-lib-nats-image bun test scripts/e2e/lib/nats-image.test.ts
-
       # The skill-scenario rig's daemon-pane.go and daemon-pane_test.go belong to no module (they
       # run with `go run -overlay` and `go test -c -overlay` inside packages/daemon), so they are
       # formatted here with the daemon, and so is the citation check's Go scanner,

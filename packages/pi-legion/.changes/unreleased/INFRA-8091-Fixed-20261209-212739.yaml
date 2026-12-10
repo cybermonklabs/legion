@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Go commands run by the skill-scenario daemon-pane helper now use `goOutputSync` from `@legion/test-fixtures/go-command` to stream Go's stderr as it is written while stdout stays the returned data.
+  Both its `go run` and `go test -c` commands use the shared helper.
+time: 2026-12-09T21:27:39Z
+custom:
+    Issue: INFRA-8091

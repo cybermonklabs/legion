@@ -19,6 +19,7 @@ import type { LegionRole } from "@legion/contracts";
 import { DEFAULT_ENVOY_URL } from "@legion/envoy-client/envoy-settings";
 import { sessionConfigFile, sessionEnvoySettings } from "@legion/envoy-client/session-settings";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { goOutputSync } from "@legion/test-fixtures/go-command";
 import { RIG_WORLD } from "./rig-world";
 
 /** This checkout's daemon module, the one the rig reads unless a run names another checkout's. */
@@ -51,16 +52,15 @@ export function goInDaemonModule(
     );
     writeFileSync(overlay, JSON.stringify({ Replace: replace }));
     if (command === "run") {
-      return spawnOrThrow(
-        ["go", "run", "-overlay", overlay, "./cmd/daemon-pane", ...args],
-        module,
-        input
-      );
+      return goOutputSync(["run", "-overlay", overlay, "./cmd/daemon-pane", ...args], {
+        cwd: module,
+        ...(input === undefined ? {} : { stdin: new TextEncoder().encode(input) }),
+      });
     }
     const binary = path.join(scratch, "daemon-pane.test");
-    const built = spawnOrThrow(
-      ["go", "test", "-c", "-vet=off", "-o", binary, "-overlay", overlay, "./cmd/daemon-pane"],
-      module
+    const built = goOutputSync(
+      ["test", "-c", "-vet=off", "-o", binary, "-overlay", overlay, "./cmd/daemon-pane"],
+      { cwd: module }
     );
     // `go test -c` exits 0 and writes no binary for a package with no test file.
     if (!existsSync(binary)) {

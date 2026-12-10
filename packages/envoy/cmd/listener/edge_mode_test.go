@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The admission: an edge listener admits a broker token alone, and only one whose projects are
@@ -544,7 +545,7 @@ func TestEdgeListenerLinksNoDispatchStore(t *testing.T) {
 	const self = "github.com/sjawhar/envoy/cmd/listener"
 	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".")
 	list.Dir = testcheckout.Dir(t)
-	out, err := list.Output()
+	out, err := testgo.Output(list)
 	if err != nil {
 		t.Fatalf("go list -deps: %v", err)
 	}

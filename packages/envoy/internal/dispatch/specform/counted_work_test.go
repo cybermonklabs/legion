@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The work table (work_test.go) counts the work of a judgment with Go's coverage counters, as
@@ -94,24 +95,28 @@ func countedPackages(t *testing.T) []string {
 	return packages
 }
 
-// countedCommand runs name with args, and env added to the test's own, and returns what it wrote.
-// A run that does not end before the shared wait's end (testwait.Context), or that ends with an
-// error, fails t with what it wrote. At the shared wait's end the context kills the run, and
-// CombinedOutput returns once its output closes: the go command's own steps write to pipes of the
-// go command, and the counted build starts no process, so no other process holds that output
-// open, and nothing bounds the wait for it but the run's end.
+// countedCommand runs name with args and env added to the test's own. Go commands stream stderr
+// and return stdout alone, so download diagnostics never become -coverpkg patterns. Measured
+// child binaries keep combined capture. A run that does not end before the shared wait's end
+// (testwait.Context), or that ends with an error, fails t with what it wrote.
+// Go's steps use its own pipes and the counted child starts no process, so no other process
+// holds this output open.
 func countedCommand(t *testing.T, what string, env []string, name string, args ...string) string {
 	t.Helper()
 	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), env...)
+	var out []byte
+	var err error
 	if name == "go" {
 		cmd.Dir = testcheckout.Dir(t)
+		out, err = testgo.Output(cmd)
+	} else {
+		out, err = cmd.CombinedOutput()
 	}
-	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
-		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline; its output:\n%s",
-			t.Name(), what, out)
+		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline: %v; its output:\n%s",
+			t.Name(), what, err, out)
 	}
 	if err != nil {
 		t.Fatalf("%s: %v; its output:\n%s", what, err, out)

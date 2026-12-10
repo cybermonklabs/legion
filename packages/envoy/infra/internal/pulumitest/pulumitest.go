@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // localRun is how to run the live tests by hand, from the repository root.
@@ -176,7 +177,7 @@ func buildPlugin() (string, error) {
 	if build.Dir, err = testcheckout.Find(); err != nil {
 		return dir, fmt.Errorf("build the plugin: %w", err)
 	}
-	if out, err := build.CombinedOutput(); err != nil {
+	if out, err := testgo.Output(build); err != nil {
 		return dir, fmt.Errorf("build the plugin: %v\n%s", err, out)
 	}
 	return dir, nil

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/testcheckout"
@@ -32,7 +33,7 @@ func moduleDeps(t *testing.T, pattern string) []string {
 	t.Helper()
 	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", pattern)
 	list.Dir = testcheckout.In(t, filepath.Join("..", ".."))
-	out, err := list.CombinedOutput()
+	out, err := testgo.Output(list)
 	require.NoError(t, err, string(out))
 	return strings.Fields(string(out))
 }

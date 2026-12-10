@@ -41,6 +41,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { goOutput } from "@legion/test-fixtures/go-command";
 
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
 import { Interrupted } from "./local-instance-support";
@@ -96,10 +97,10 @@ async function readMaxConnections(env: NodeJS.ProcessEnv): Promise<number> {
   const named = `\`go ${connectionsArgs.join(" ")}\` in ${envoyDirectory}`;
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync("go", connectionsArgs, { cwd: envoyDirectory }));
+    stdout = await goOutput(connectionsArgs, { cwd: envoyDirectory });
   } catch (error) {
     throw new Error(
-      `The Dispatch e2e harness cannot start: ${named} failed: ` +
+      "The Dispatch e2e harness cannot start: " +
         `${error instanceof Error ? error.message : String(error)}`
     );
   }

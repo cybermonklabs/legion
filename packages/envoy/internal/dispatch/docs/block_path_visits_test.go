@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 const (
@@ -51,8 +52,8 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-o", binary,
 		"-covermode=atomic", "-coverpkg=./internal/dispatch/pmdoc,./internal/dispatch/docs", "./internal/dispatch/docs")
 	build.Dir = module
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build counted docs tests: %v\n%s", err, out)
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build counted docs tests: %v", err)
 	}
 	sites := findBlockPathVisitSites(t, module)
 
