@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
@@ -169,9 +170,16 @@ func TestReportReadsTheBaseFromTheMergeCommit(t *testing.T) {
 func TestReportRefusesAHeadWithOneParentWithoutBase(t *testing.T) {
 	useTools(t, &fakeTool{name: census.ShellCheck})
 	repo := testgit.Init(t, map[string]string{".gitattributes": testCensus, "a.sh": "echo\n"})
-	_, _, _, err := reportIn(t, repo, reportFlags{}, noEnv, nil)
+	out := t.TempDir()
+	_, _, _, err := reportIn(t, repo, reportFlags{out: out}, noEnv, nil)
 	if err == nil || !strings.Contains(err.Error(), "--base") {
 		t.Fatalf("err = %v, want a refusal that names --base", err)
+	}
+	for _, name := range []string{"summary.md", "check-summary.md"} {
+		got, err := os.ReadFile(filepath.Join(out, name))
+		if err != nil || string(got) != placeholder {
+			t.Fatalf("after the early failure, %s held %q (%v), want %q", name, got, err, placeholder)
+		}
 	}
 }
 
@@ -190,7 +198,7 @@ func TestReportExitsOneOnAFailedRow(t *testing.T) {
 	}
 }
 
-// TestReportWritesTheChecksConclusion: the post step reads conclusion beside summary.md. A
+// TestReportWritesTheChecksConclusion: the post step reads conclusion beside check-summary.md. A
 // PARTIAL row is neutral and exits 0; a FAILED row, a tool that could not read its input, is
 // failure and exits 1, and so is a path with no class.
 func TestReportWritesTheChecksConclusion(t *testing.T) {
@@ -256,12 +264,95 @@ func TestReportWritesJSONAndSummary(t *testing.T) {
 	}
 }
 
+// TestReportWritesBoundedCheckSummaryAndFullStepSummary: summary.md, the job summary, keeps every
+// finding, and check-summary.md, the check run's, fits GitHub's limit: the same text for a report
+// that fits it, and for one that does not the findings that fit and how many it left out.
+// TestSummaryTruncatesAtTheLimitAndSaysHowMany holds the whole lines and the closed <details>.
+func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
+	// GitHub refuses a check run's summary longer than this many characters; a summary of no more
+	// bytes is within it.
+	const githubCheckSummaryChars = 65_535
+	const message = "グロブと単語分割を防ぐため、変数を二重引用符で囲んでください。"
+	for _, c := range []struct {
+		name     string
+		findings int
+		cut      bool
+	}{
+		{"fits", 3, false},
+		{"truncates", 2000, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			findings := make([]diag.Finding, c.findings)
+			for i := range findings {
+				findings[i] = diag.Finding{Tool: census.ShellCheck, Rule: "SC2086", Path: "a.sh", Line: i + 1, Message: message, Anchor: fmt.Sprintf("finding %d", i)}
+			}
+			useTools(t, &fakeTool{name: census.ShellCheck, run: func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+				result := run.Result{Version: "1.0.0", Inputs: len(side.Files)}
+				if side.Name == "head" {
+					result.Findings = findings
+				}
+				return result, nil
+			}})
+			repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+			out := t.TempDir()
+			summaryFile := filepath.Join(t.TempDir(), "step-summary.md")
+			failedRow, stdout, r, err := reportIn(t, repo, reportFlags{out: out, summary: summaryFile}, noEnv, nil)
+			if err != nil || failedRow {
+				t.Fatalf("failed %v, err %v", failedRow, err)
+			}
+			read := func(path string) string {
+				t.Helper()
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+			step, check := read(filepath.Join(out, "summary.md")), read(filepath.Join(out, "check-summary.md"))
+			if appended := read(summaryFile); appended != step || stdout != "" {
+				t.Fatalf("the step summary appended %d bytes and stdout %q; want summary.md's %d bytes and nothing", len(appended), stdout, len(step))
+			}
+			// Each finding's line, its message whole: neither summary is the placeholder.
+			shown := func(s string) int { return strings.Count(s, " SC2086 "+message+"\n") }
+			if shown(step) != c.findings {
+				t.Fatalf("summary.md shows %d findings, want all %d", shown(step), c.findings)
+			}
+			if len(check) > githubCheckSummaryChars || !utf8.ValidString(check) {
+				t.Fatalf("check-summary.md is %d bytes, valid UTF-8 %v; want valid text within GitHub's %d characters", len(check), utf8.ValidString(check), githubCheckSummaryChars)
+			}
+			if !c.cut {
+				if check != step {
+					t.Fatalf("check-summary.md %q differs from summary.md %q, which fits GitHub's limit", check, step)
+				}
+			} else {
+				if len(step) <= githubCheckSummaryChars {
+					t.Fatalf("summary.md is %d bytes, too few to exceed GitHub's %d characters", len(step), githubCheckSummaryChars)
+				}
+				lines := strings.Split(strings.TrimSuffix(check, "\n"), "\n")
+				var more int
+				if _, err := fmt.Sscanf(lines[len(lines)-1], "%d more findings are in the artifact quality-report.", &more); err != nil || shown(check) == 0 || shown(check)+more != c.findings {
+					t.Fatalf("check-summary.md shows %d findings and ends %q (%v); want some shown and the rest of %d counted", shown(check), lines[len(lines)-1], err, c.findings)
+				}
+			}
+			row := rowOf(t, r, census.ShellCheck)
+			if len(row.Delta.New) != c.findings || row.Delta.New[c.findings-1].Message != message {
+				t.Fatalf("report.json kept %d findings; want all %d with the whole message", len(row.Delta.New), c.findings)
+			}
+		})
+	}
+}
+
 func TestReportWritesThePlaceholderSummaryFirst(t *testing.T) {
 	out := t.TempDir()
-	var seen string
+	seen := map[string]string{}
 	look := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
-		data, _ := os.ReadFile(filepath.Join(out, "summary.md"))
-		seen = string(data)
+		for _, name := range []string{"summary.md", "check-summary.md"} {
+			data, err := os.ReadFile(filepath.Join(out, name))
+			if err != nil {
+				return run.Result{}, fmt.Errorf("read %s: %w", name, err)
+			}
+			seen[name] = string(data)
+		}
 		return run.Result{Version: "1.0.0", Inputs: len(side.Files)}, nil
 	}
 	useTools(t, &fakeTool{name: census.ShellCheck, run: look})
@@ -269,8 +360,10 @@ func TestReportWritesThePlaceholderSummaryFirst(t *testing.T) {
 	if _, _, _, err := reportIn(t, repo, reportFlags{out: out}, noEnv, nil); err != nil {
 		t.Fatal(err)
 	}
-	if seen != placeholder {
-		t.Fatalf("while the tool ran, summary.md held %q, want %q", seen, placeholder)
+	for _, name := range []string{"summary.md", "check-summary.md"} {
+		if seen[name] != placeholder {
+			t.Fatalf("while the tool ran, %s held %q, want %q", name, seen[name], placeholder)
+		}
 	}
 }
 
