@@ -851,7 +851,10 @@ export function createChannelDelivery(input: {
    *  message names, or "" once frames of two attempts came, in either order (`enqueue`). A line
    *  the bridge withdrew can then be the other attempt's, so a moved Send's reply covers its
    *  message only while the entry is still the marked attempt (`finish`). Bounded as the
-   *  handled-key history: a dropped entry only takes that cover away. */
+   *  handled-key history: an evicted entry takes that cover away until a later frame of the
+   *  message records its attempt again, which can bring back the cover of a "" entry only after
+   *  `HANDLED_ATTEMPTS_MAX` newer messages, while the other attempt's line still waits at the
+   *  bridge. */
   const framedAttempt = new Map<string, string>()
   let readingUnread:
     | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
