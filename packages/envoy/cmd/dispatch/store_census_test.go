@@ -1498,11 +1498,12 @@ func readOnlySession(t *testing.T, ctx context.Context, databaseURL string) stri
 //
 // decodeRead drops `as_of` from both answers (withoutTheMomentOfTheRead). GET
 // /api/v1/issues/{key}/references, the one read here that answers graph nodes and closure members,
-// answers four fields beside the older build's: each node's state and visibility, and each
-// member's address and kind, which the model marks optional (`omitempty`) for the release before.
-// withoutTheAddedFields removes those four from this build's answer, and one that is missing or
-// holds another value than this build's rule gives fails the run. Every other difference fails,
-// printing both answers.
+// answers four fields that a build of the release before them answers without: each node's state
+// and visibility, and each member's address and kind, which the model marks optional (`omitempty`)
+// for that release. withoutTheAddedFields removes each of the four from this build's answer only
+// where the older build's answer does not hold it, and one it removes that is missing or holds
+// another value than this build's rule gives fails the run; one the older build's answer holds
+// stays, and is compared. Every other difference fails, printing both answers.
 //
 // A read counts as compared only where the older build's answer holds something
 // (answerElements): two empty lists agree field for field and prove nothing, so each read that
@@ -1556,7 +1557,7 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 			compared++
 		}
 		if read.issueReferences {
-			withoutTheAddedFields(t, read.path, is)
+			withoutTheAddedFields(t, read.path, was, is)
 		}
 		if !reflect.DeepEqual(was, is) {
 			differing++
@@ -1613,8 +1614,9 @@ func decodeRead(t *testing.T, body []byte) any {
 
 // withoutTheMomentOfTheRead drops `as_of` wherever an answer carries it. It is the clock of the
 // read and no answer about the data: two reads of one database a millisecond apart carry
-// different ones, and nothing of this child moves it. Every other field is compared, but the four
-// that withoutTheAddedFields removes from this build's answer.
+// different ones, and nothing of this child moves it. Every other field is compared, but each of
+// the four that withoutTheAddedFields removes from this build's answer where the older build's
+// answer does not hold it.
 func withoutTheMomentOfTheRead(answer any) any {
 	switch held := answer.(type) {
 	case map[string]any:
@@ -1644,12 +1646,17 @@ func mustEncode(t *testing.T, answer any) string {
 
 // withoutTheAddedFields removes from answer, this build's decoded answer to path, GET
 // /api/v1/issues/{key}/references (model.IssueReferences), the four fields this build adds beside
-// the older build's answer, and no field of those names elsewhere: the state and the visibility
-// of the node of each item of links and of linked_from (model.ReferenceLink, model.GraphNode), and
-// the address and the kind of each item of members (model.ReferenceMember). It logs how many of
-// each it removed. Each must be present and hold the value this build's rule gives: one absent or
-// holding another, a list or an item of another shape, and a member whose document node the answer
-// does not hold each fail the run, naming the place and what was found there.
+// a build of the release before them, and no field of those names elsewhere: the state and the
+// visibility of the node of each item of links and of linked_from (model.ReferenceLink,
+// model.GraphNode), and the address and the kind of each item of members (model.ReferenceMember).
+// It removes each only where was, the older build's decoded answer to the same read, does not
+// hold it on the same object: the node of the same kind and id in its links or linked_from, or
+// the member whose artifact has the same id. One that was holds there stays in answer, so the
+// comparison reads it field for field, and no field a build serves is dropped. It logs how many
+// of each it removed and how many it left. Each it removes must be present and hold the value
+// this build's rule gives: one absent or holding another, a list or an item of another shape, and
+// a member whose document node the answer does not hold each fail the run, naming the place and
+// what was found there.
 //
 // The rule is the census rows': every node this read answers over them is live and reaches the
 // project (graphstore.StateLive, graphstore.VisibilityProject), since the census moves the state of
@@ -1658,7 +1665,7 @@ func mustEncode(t *testing.T, answer any) string {
 // kind that node's kind, artifact (getIssueReferences). So a member is held to the artifact node
 // of the answer whose id is its artifact's id. The census moves no document's address to a lens,
 // so a member of kind lens, or of no such node, is another value.
-func withoutTheAddedFields(t *testing.T, path string, answer any) {
+func withoutTheAddedFields(t *testing.T, path string, was, answer any) {
 	t.Helper()
 	read := "GET " + path + ": this build's answer"
 	references, isObject := answer.(map[string]any)
@@ -1686,10 +1693,41 @@ func withoutTheAddedFields(t *testing.T, path string, answer any) {
 		}
 		return items
 	}
-	removed := map[string]int{}
-	// take deletes field from the object at place, counted, and answers what it held; one the
-	// object does not hold fails the run.
-	take := func(place string, from map[string]any, field string) (any, bool) {
+	// identity is what a node is matched by across the two answers: its kind and its id.
+	identity := func(node map[string]any) [2]string {
+		kind, _ := node["kind"].(string)
+		id, _ := node["id"].(string)
+		return [2]string{kind, id}
+	}
+	// olderNodes is each node of the older build's links and linked_from, by its identity, and
+	// olderMembers each of its members, by its artifact's id: the object of the older build's
+	// answer that each node and each member of this build's is matched with.
+	olderNodes, olderMembers := map[[2]string]map[string]any{}, map[string]map[string]any{}
+	olderReferences, _ := was.(map[string]any)
+	for _, name := range []string{"links", "linked_from"} {
+		items, _ := olderReferences[name].([]any)
+		for _, item := range items {
+			link, _ := item.(map[string]any)
+			node, _ := link["node"].(map[string]any)
+			olderNodes[identity(node)] = node
+		}
+	}
+	olderMemberItems, _ := olderReferences["members"].([]any)
+	for _, item := range olderMemberItems {
+		member, _ := item.(map[string]any)
+		artifact, _ := member["artifact"].(map[string]any)
+		id, _ := artifact["id"].(string)
+		olderMembers[id] = member
+	}
+	removed, left := map[string]int{}, map[string]int{}
+	// take deletes field from the object at place, counted, and answers what it held, where older,
+	// the older build's object matched with it, does not hold it; one older holds stays, counted,
+	// for the comparison to read field for field. One that neither object holds fails the run.
+	take := func(place string, from, older map[string]any, field string) (any, bool) {
+		if _, served := older[field]; served {
+			left[field]++
+			return nil, false
+		}
 		value, held := from[field]
 		if !held {
 			t.Errorf("%s: %s holds no %q", read, place, field)
@@ -1699,9 +1737,10 @@ func withoutTheAddedFields(t *testing.T, path string, answer any) {
 		removed[field]++
 		return value, true
 	}
-	// hold takes field from the object at place, and fails the run unless it held want.
-	hold := func(place string, from map[string]any, field, want string) {
-		if value, held := take(place, from, field); held && value != want {
+	// hold takes field from the object at place where older does not hold it, and fails the run
+	// unless it held want.
+	hold := func(place string, from, older map[string]any, field, want string) {
+		if value, taken := take(place, from, older, field); taken && value != want {
 			t.Errorf("%s: %s.%s holds %s, where this build's rule gives %q", read, place, field, mustEncode(t, value), want)
 		}
 	}
@@ -1723,8 +1762,9 @@ func withoutTheAddedFields(t *testing.T, path string, answer any) {
 			if !isObject {
 				continue
 			}
-			hold(place, node, "state", graphstore.StateLive)
-			hold(place, node, "visibility", graphstore.VisibilityProject)
+			older := olderNodes[identity(node)]
+			hold(place, node, older, "state", graphstore.StateLive)
+			hold(place, node, older, "visibility", graphstore.VisibilityProject)
 			if id, named := node["id"].(string); named && node["kind"] == graphstore.KindArtifact {
 				documents[id] = artifactNode{place, node["ref"]}
 			}
@@ -1738,12 +1778,13 @@ func withoutTheAddedFields(t *testing.T, path string, answer any) {
 		}
 		artifact, _ := member["artifact"].(map[string]any)
 		id, _ := artifact["id"].(string)
+		older := olderMembers[id]
 		document, found := documents[id]
 		if !found {
 			t.Errorf("%s: %s stands for the document %s, and the answer holds no artifact node of that id, so its address and its kind have no node to be held to",
 				read, place, mustEncode(t, artifact["id"]))
-			take(place, member, "address")
-			take(place, member, "kind")
+			take(place, member, older, "address")
+			take(place, member, older, "kind")
 			continue
 		}
 		address, _ := document.ref.(string)
@@ -1751,11 +1792,12 @@ func withoutTheAddedFields(t *testing.T, path string, answer any) {
 			t.Errorf("%s: %s, the node %s stands for, holds the ref %s, which is no dispatch:// address",
 				read, document.place, place, mustEncode(t, document.ref))
 		}
-		hold(place, member, "address", address)
-		hold(place, member, "kind", graphstore.KindArtifact)
+		hold(place, member, older, "address", address)
+		hold(place, member, older, "kind", graphstore.KindArtifact)
 	}
-	t.Logf("GET %s: removed from this build's answer %d \"state\" and %d \"visibility\" field(s) of the nodes of links and linked_from, and %d \"address\" and %d \"kind\" field(s) of members",
-		path, removed["state"], removed["visibility"], removed["address"], removed["kind"])
+	t.Logf("GET %s: removed from this build's answer %d \"state\" and %d \"visibility\" field(s) of the nodes of links and linked_from, and %d \"address\" and %d \"kind\" field(s) of members, each where the older build's answer does not hold it; and left %d \"state\", %d \"visibility\", %d \"address\" and %d \"kind\" field(s), each where it does, for the comparison field for field",
+		path, removed["state"], removed["visibility"], removed["address"], removed["kind"],
+		left["state"], left["visibility"], left["address"], left["kind"])
 }
 
 // ───── running a subcommand of a build ────────────────────────────────────
