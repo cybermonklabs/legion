@@ -4,7 +4,8 @@ import { TextSelection } from "@milkdown/kit/prose/state";
 import { Transform } from "@milkdown/kit/prose/transform";
 
 import type { DocumentJSON } from "../src/document-json";
-import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
+import { BLOCK_ID_ATTR, createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
+import { serverBlockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 
 type Json = { readonly attrs?: Readonly<Record<string, unknown>>; readonly content?: Json[] };
@@ -269,6 +270,169 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
       { proofMarks: false }
     );
   });
+}
+
+// An emptied task followed by a code block, a quote or a footnote definition is written as the
+// preset writes it, though no Markdown reads the emptied task back as a task:
+// `nonInterruptingSublistJoin` and `withSpreadSubItemsOnMarkerLine` (src/empty-list-paragraph.ts)
+// both leave a task as the preset writes it, so each writer gives the preset's exact bytes. The
+// first six rows are the six tight documents of compare-writers.ts's
+// `emptied-task-items-before-a-block` entry: three tasks as a task list's second item and three as
+// the first sub-item under words. The last three rows leave the nested task spread, so they also
+// fail if a writer drops the task's empty paragraph. In them the preset puts a blank line after
+// that paragraph, then inserts the task box after the marker's newline: the box's line ends in a
+// space, and the block starts on the following line.
+const emptiedTaskBlockRows: readonly (readonly [
+  markdown: string,
+  written: string,
+  spread?: boolean,
+])[] = [
+  ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "* [ ] A\n*\n[ ]   ```\n  x\n  ```\n"],
+  ["- [ ] B\n- [ ] X\n  > q\n", "* [ ] B\n*\n[ ]   > q\n"],
+  ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "* [ ] C[^n]\n*\n[ ]   [^n]: note\n"],
+  ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "* P\n  *\n  [ ]   ```\n    x\n    ```\n"],
+  ["- P\n  - [ ] X\n    > q\n", "* P\n  *\n  [ ]   > q\n"],
+  ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "* P[^m]\n  *\n  [ ]   [^m]: note\n"],
+  [
+    "- P\n  - [ ] X\n\n    ```\n    x\n    ```\n",
+    "* P\n  *\n  [ ] \n    ```\n    x\n    ```\n",
+    true,
+  ],
+  ["- P\n  - [ ] X\n\n    > q\n", "* P\n  *\n  [ ] \n    > q\n", true],
+  ["- P[^m]\n  - [ ] X\n\n    [^m]: note\n", "* P[^m]\n  *\n  [ ] \n    [^m]: note\n", true],
+];
+for (const [markdown, written, spread = false] of emptiedTaskBlockRows) {
+  test(`an emptied ${spread ? "spread " : "tight "}task before a block keeps its writing: ${JSON.stringify(markdown)}`, async () => {
+    const engine = await createHeadlessProof();
+    const parsed = engine.parseMarkdown(markdown).toJSON() as Json;
+    const read = engine.schema.nodeFromJSON(spread ? parsed : tight(parsed));
+    const [doc] = emptyTask(read, "X");
+    const item = doc.firstChild?.lastChild;
+    const sublist = item?.lastChild;
+    const task = sublist?.type.name === "bullet_list" ? sublist.firstChild : item;
+    expect(task?.attrs.checked).toBe(false);
+    expect(task?.attrs.spread).toBe(spread);
+    expect(task?.firstChild?.content.size).toBe(0);
+    expect(engine.serializeMarkdown(doc)).toBe(written);
+    await withMarksEditor(
+      "",
+      ({ handle }) => {
+        handle.setDocumentJSON(doc.toJSON());
+        expect(handle.getMarkdown()).toBe(written);
+      },
+      { proofMarks: false }
+    );
+  });
+}
+
+// An item with words whose sublist's first item holds an empty paragraph and then another block: a
+// code block, a footnote definition, a quote, a heading, a rule, a table or a typed block, in a
+// bullet and in an ordered list. In the tight rows every list is tight, as the editor's Enter and
+// Tab make it. A bare marker interrupts no paragraph, so the sub-item's marker written alone on
+// the line after the item's words would read back as more of those words, and the sublist would be
+// lost: each writer puts a blank line before that marker. A heading is the exception: each writer
+// writes it on the sub-item's marker line, as Go does, and needs no blank line. In the spread rows
+// the sub-item also holds a paragraph `y` after the block, so it is spread. A blank line after its bare marker would
+// end it there, so each writer writes the block on its marker line, as Go does, and a list whose
+// item opens with a rule with `-`, since `*` would make that line a rule. Each writer gives the
+// exact Markdown `written` builds, and the engine reads it back as the exact tree, block ids left
+// out, and spread too in a tight row (a blank line before the marker spreads the item). The table
+// is left-aligned: the live editor holds a cell it reads from a Y.Doc without an alignment as
+// left-aligned, whatever list it stands in. pmdoc's sublist_opening_with_a_block_test.go reads the
+// same bytes back in Go.
+const sublistBlocks: readonly (readonly [
+  name: string,
+  node: string,
+  lines: readonly string[],
+  writtenLines?: readonly string[],
+  next?: string,
+])[] = [
+  ["code block", "code_block", ["```", "x", "```"]],
+  ["footnote definition", "footnote_definition", ["[^n]: note"], undefined, "Q[^n]"],
+  ["quote", "blockquote", ["> q"]],
+  ["heading", "heading", ["# h"]],
+  ["rule", "hr", ["***"]],
+  [
+    "table",
+    "table",
+    ["| a | b |", "| :- | :- |", "| c | d |"],
+    ["| a  | b  |", "| :- | :- |", "| c  | d  |"],
+  ],
+  ["callout", "callout", [':::callout{#c1 kind="note" title="T"}', "Body.", ":::"]],
+];
+
+/** `node`'s JSON as the rows below compare it: block ids left out, and spread too unless
+ *  `withSpread`. */
+const exactTree = ({ attrs, content, ...rest }: Json, withSpread: boolean): Json => ({
+  ...rest,
+  ...(attrs === undefined
+    ? {}
+    : {
+        attrs: Object.fromEntries(
+          Object.entries(attrs).filter(
+            ([key]) => key !== BLOCK_ID_ATTR && (withSpread || key !== "spread")
+          )
+        ),
+      }),
+  ...(content === undefined
+    ? {}
+    : { content: content.map((child) => exactTree(child, withSpread)) }),
+});
+
+for (const spread of [false, true]) {
+  for (const ordered of [false, true]) {
+    for (const [name, node, lines, writtenLines = lines, next = "Q"] of sublistBlocks) {
+      const [parent, second] = ordered ? ["1. ", "2. "] : ["- ", "- "];
+      const [proofParent, proofSecond] = ordered ? ["1. ", "2. "] : ["* ", "* "];
+      const proofSub = !ordered && spread && node === "hr" ? "- " : proofParent;
+      const indent = " ".repeat(parent.length);
+      const under = (blockLines: readonly string[]) =>
+        blockLines.map((line) => `${indent}${indent}${line}\n`).join("");
+      const y = spread ? `\n${indent}${indent}y\n` : "";
+      // The input writes the block's first line on the sub-item's marker line, as Go does.
+      const markdown = `${parent}P\n${indent}${parent}${lines[0]}\n${under(lines.slice(1))}${y}${second}${next}\n`;
+      // A heading goes on the sub-item's marker line in a tight row too: each writer writes an
+      // empty first paragraph before a heading as nothing (`writesSecondBlockOnMarkerLine`).
+      const onMarkerLine = spread || node === "heading";
+      const written = onMarkerLine
+        ? `${proofParent}P\n${indent}${proofSub}${writtenLines[0]}\n${under(writtenLines.slice(1))}${y}${proofSecond}${next}\n`
+        : `${proofParent}P\n\n${indent}${proofParent.trimEnd()}\n${under(writtenLines)}${proofSecond}${next}\n`;
+      test(`an item with words keeps a ${spread ? "spread " : ""}sublist item that opens with a ${name}: ${JSON.stringify(markdown)}`, async () => {
+        const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+        const read = engine.parseMarkdown(markdown).toJSON() as Json;
+        const doc = engine.schema.nodeFromJSON(spread ? read : tight(read));
+        // The input holds the shape: an item with the words `P` whose sublist's first item holds an
+        // empty paragraph and then the block, and in a spread row the paragraph `y` after it.
+        const item = doc.firstChild?.firstChild;
+        expect(item?.content.content.map((block) => block.type.name)).toEqual([
+          "paragraph",
+          ordered ? "ordered_list" : "bullet_list",
+        ]);
+        expect(item?.firstChild?.textContent).toBe("P");
+        const sub = item?.lastChild?.firstChild;
+        expect(sub?.content.content.map((block) => block.type.name)).toEqual(
+          spread ? ["paragraph", node, "paragraph"] : ["paragraph", node]
+        );
+        expect(sub?.firstChild?.content.size).toBe(0);
+        expect(sub?.attrs.spread).toBe(spread);
+        const want = exactTree(doc.toJSON() as Json, spread);
+        // The headless engine's writer, then the live editor's.
+        const saved = engine.serializeMarkdown(doc);
+        expect(saved).toBe(written);
+        expect(exactTree(engine.parseMarkdown(saved).toJSON() as Json, spread)).toEqual(want);
+        await withMarksEditor(
+          "",
+          ({ handle }) => {
+            handle.setDocumentJSON(doc.toJSON());
+            const live = handle.getMarkdown();
+            expect(live).toBe(written);
+            expect(exactTree(engine.parseMarkdown(live).toJSON() as Json, spread)).toEqual(want);
+          },
+          { blockSchema: serverBlockSchema, proofMarks: false }
+        );
+      });
+    }
+  }
 }
 
 // An item whose content is a heading holds an empty paragraph first, since the schema requires a

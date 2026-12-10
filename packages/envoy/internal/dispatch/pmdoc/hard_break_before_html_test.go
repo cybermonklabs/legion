@@ -104,7 +104,7 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 		}
 		trees[index], docs[index], goWritings[index] = tree, string(encoded), rendered
 	}
-	editorWritings := proofEditorWritings(t, docs)
+	editorWritings := liveProofWritings(t, docs)
 	// The engine reads the bytes each row pins for each writer, so a writer that writes other
 	// bytes fails on them below, with Go's reading of them, rather than on an engine question
 	// testdata/engine-answers.json does not hold.
@@ -250,7 +250,7 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph
 		}
 		trees[index], docs[index] = tree, string(encoded)
 	}
-	editorWritings := proofEditorWritings(t, docs)
+	editorWritings := liveProofWritings(t, docs)
 	for index, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			goWriting, err := Render(trees[index])
