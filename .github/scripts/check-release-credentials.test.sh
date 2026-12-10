@@ -628,6 +628,25 @@ check "exits 1" "$(is "$status" 1)"
 check "names the job, the step and the command at the step's line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Install the publish dependencies$'): job 'pi_envoy_publish' holds a credential, but step 'Install the publish dependencies' runs 'bun'")"
 
+# The check reads every here-document body and every array's values as commands (commands_of's
+# every_body), so it refuses a dependency command in a here-document that cat writes to a file bash
+# then runs, and in an array run through a slice.
+echo "case: a credentialed job runs bun install from a here-document body"
+root=$(fixture heredoc-bun-install)
+add_publish_step "$root" $'      - name: Install through a here-document file\n        run: |\n          cat > "$RUNNER_TEMP/s.sh" <<\'EOF\'\n          bun install\n          EOF\n          bash "$RUNNER_TEMP/s.sh"\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the here-document file bash runs at the step's line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Install through a here-document file$'): job 'pi_envoy_publish' holds a credential, but step 'Install through a here-document file' runs 'bun'")"
+
+echo "case: a credentialed job runs bun install from an array's values"
+root=$(fixture array-bun-install)
+add_publish_step "$root" $'      - name: Install through an array slice\n        run: |\n          a=(bun install)\n          "${a[@]:0}"\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the array run through a slice at the step's line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Install through an array slice$'): job 'pi_envoy_publish' holds a credential, but step 'Install through an array slice' runs 'bun'")"
+
 echo "case: go behind && in a credentialed job"
 root=$(fixture go-after-and)
 add_publish_step "$root" $'      - name: Build the daemon\n        run: cd packages/daemon && go build ./cmd/legion\n'
@@ -791,6 +810,25 @@ check "names the first step at its line" \
 check "names the second step at its line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Read the other tag$'): job 'pi_envoy_publish' step 'Read the other tag' runs .github/scripts/release-push.sh, but no actions/checkout")"
 check "reports both" "$(contains "$out" '^2 release credential problem(s)$')"
+
+# Rule 6 reads every here-document body and every array's values too (commands_of's every_body).
+echo "case: a step runs release-push.sh from a here-document body before its job's checkout"
+root=$(fixture heredoc-release-push-before-checkout)
+mutate "$root/$RELEASE" "      - uses: actions/checkout@$SHA"$'\n' $'      - name: Read the tag through a here-document file\n        run: |\n          cat > "$RUNNER_TEMP/s.sh" <<\'EOF\'\n          ./release-push.sh tagged pi-envoy-v\n          EOF\n          bash "$RUNNER_TEMP/s.sh"\n'"      - uses: actions/checkout@$SHA"$'\n' 2
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the here-document file bash runs at its line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Read the tag through a here-document file$'): job 'pi_envoy_publish' step 'Read the tag through a here-document file' runs .github/scripts/release-push.sh, but no actions/checkout before it puts the script in the workspace, so the step would exit 127 and the job would carry on\$")"
+check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
+
+echo "case: a step runs release-push.sh from an array's values before its job's checkout"
+root=$(fixture array-release-push-before-checkout)
+mutate "$root/$RELEASE" "      - uses: actions/checkout@$SHA"$'\n' $'      - name: Read the tag through an array slice\n        run: |\n          a=(./release-push.sh tagged pi-envoy-v)\n          "${a[@]:0}"\n'"      - uses: actions/checkout@$SHA"$'\n' 2
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the array run through a slice at its line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Read the tag through an array slice$'): job 'pi_envoy_publish' step 'Read the tag through an array slice' runs .github/scripts/release-push.sh, but no actions/checkout before it puts the script in the workspace, so the step would exit 127 and the job would carry on\$")"
+check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 
 echo "case: the deploy key as a checkout's ssh-key"
 root=$(fixture ssh-key)
