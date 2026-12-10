@@ -126,9 +126,14 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 		return err
 	}
 	for i, target := range targets {
+		p, present := data.Repository.Pulls["p"+strconv.Itoa(i)]
+		// Absence is no observation. An explicit null retains the UNKNOWN handling below.
+		if !present {
+			cost.missingPullAliases++
+			continue
+		}
 		answer := ""
-		if p := data.Repository.Pulls["p"+strconv.Itoa(i)]; p != nil &&
-			p.Number == target.number && p.State == "OPEN" && p.Head == target.head && p.BaseRef == target.base {
+		if p != nil && p.Number == target.number && p.State == "OPEN" && p.Head == target.head && p.BaseRef == target.base {
 			answer = p.Mergeable
 		}
 		if err := r.writeMergeableTarget(ctx, target, answer, started); err != nil {

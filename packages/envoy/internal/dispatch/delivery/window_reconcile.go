@@ -201,6 +201,7 @@ func (repo windowRepo) spelledAs(nameWithOwner string) (windowRepo, error) {
 // windowPassCost is what a pass spent, and what it could not read, for its log line.
 type windowPassCost struct {
 	queries, checksUnread, queueEntriesUnread int
+	missingPullAliases                        int
 	points                                    int64
 	// openPages counts answered pages of GitHub's list of open pull requests.
 	openPages int
@@ -438,7 +439,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 		r.logger.Info("dispatch: merge window refresh", "failed", len(errs), "queries", cost.queries, "points", cost.points,
 			"github_time", cost.github, "wait", cost.wait, "checks_unread", cost.checksUnread,
 			"queue_entries_unread", cost.queueEntriesUnread, "heads_written", cost.headsWritten,
-			"heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "requests", requests)
+			"heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases, "requests", requests)
 	}
 	return errors.Join(errs...)
 }
@@ -599,7 +600,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "failed", len(errs),
 		"queries", cost.queries, "points", cost.points, "open_pages", cost.openPages, "github_time", cost.github, "wait", cost.wait,
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
-		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead,
+		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
 		"wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts())
 	return errors.Join(errs...)
 }
@@ -1270,7 +1271,12 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 		}
 		for i, number := range batch {
 			left := numbers[start+i:]
-			pull := data.Repository.Pulls["p"+strconv.Itoa(i)]
+			pull, present := data.Repository.Pulls["p"+strconv.Itoa(i)]
+			// Absence says nothing about this target; an explicit null follows the refusal path.
+			if !present {
+				cost.missingPullAliases++
+				continue
+			}
 			if pull == nil {
 				if err := r.markUnread(ctx, repo, number, started, mergewindow.UnreadState, mergewindow.UnreadReviews); err != nil {
 					return errors.Join(err, r.markReviewsUnread(ctx, repo, left...))

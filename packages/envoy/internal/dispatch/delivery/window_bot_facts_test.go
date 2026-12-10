@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // The merge bot takes a pull request into a group only where strict successes stand at its current
@@ -349,4 +351,103 @@ func TestMergeableRefreshCountsOnlyLivePrintBarriers(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireReads(1)
+}
+
+func TestMergeabilityAliasPresenceControlsFreshness(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []bool{true, false} {
+		name := "present null with error"
+		if missing {
+			name = "missing alias"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			var oldRead time.Time
+			if err := r.pool.QueryRow(t.Context(), `select clock_timestamp() - interval '1 hour'`).Scan(&oldRead); err != nil {
+				t.Fatal(err)
+			}
+			for _, number := range []int{7, 8, 9} {
+				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", number, "main")
+				if _, err := r.pool.Exec(t.Context(), `
+					insert into pull_request_window_facts (repo, number, head_sha, mergeable_head, mergeable_base_ref, mergeable_read_at)
+					values ('acme/widgets', $1, $2, $2, 'main', $3)
+					on conflict (repo, number) do update set head_sha = excluded.head_sha,
+						mergeable_head = excluded.mergeable_head, mergeable_base_ref = excluded.mergeable_base_ref,
+						mergeable_read_at = excluded.mergeable_read_at`, number, fmt.Sprintf("head-%d", number), oldRead); err != nil {
+					t.Fatal(err)
+				}
+				pull := windowTestPull(number, "main")
+				pull["mergeable"] = "MERGEABLE"
+				fake.mu.Lock()
+				fake.direct[number] = pull
+				fake.mu.Unlock()
+			}
+			fake.mu.Lock()
+			if missing {
+				fake.omitDirect = map[int]bool{8: true}
+			} else {
+				delete(fake.direct, 8) // The fake answers p1:null with a NOT_FOUND GraphQL error.
+			}
+			fake.mu.Unlock()
+			var started time.Time
+			if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&started); err != nil {
+				t.Fatal(err)
+			}
+			r.WithMergeableReadSince(started, 15*time.Second)
+			var logs logtest.Buffer
+			r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			if err := r.Refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			readPair := func(number int) (time.Time, *string) {
+				t.Helper()
+				var at time.Time
+				var head *string
+				if err := r.pool.QueryRow(t.Context(), `
+					select mergeable_read_at, mergeable_head from pull_request_window_facts
+					where repo = 'acme/widgets' and number = $1`, number).Scan(&at, &head); err != nil {
+					t.Fatal(err)
+				}
+				return at, head
+			}
+			first7, head7 := readPair(7)
+			first9, head9 := readPair(9)
+			at8, head8 := readPair(8)
+			if first7.Before(started) || first9.Before(started) || head7 == nil || head9 == nil {
+				t.Fatalf("answered aliases were not stamped: #7=%v/%v #9=%v/%v", first7, head7, first9, head9)
+			}
+			wantMissing := float64(0)
+			if missing {
+				wantMissing = 1
+				if !at8.Equal(oldRead) || head8 == nil || *head8 != "head-8" {
+					t.Fatalf("missing alias was treated as a fresh UNKNOWN: read=%v pair=%v, want old read %v and head-8", at8, head8, oldRead)
+				}
+			} else if at8.Before(started) || head8 != nil {
+				t.Fatalf("present null/error must keep the existing UNKNOWN read handling: read=%v pair=%v", at8, head8)
+			}
+			lines := logtest.JSONLines(t, logs.Lines("dispatch: merge window refresh"))
+			if len(lines) != 1 || lines[0]["missing_pull_aliases"] != wantMissing {
+				t.Fatalf("one summary must log missing aliases=%v: %s", wantMissing, logs.String())
+			}
+			if !missing {
+				return
+			}
+			fake.mu.Lock()
+			fake.omitDirect = nil
+			fake.mu.Unlock()
+			if err := r.Refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			after8, restored8 := readPair(8)
+			after7, _ := readPair(7)
+			after9, _ := readPair(9)
+			if after8.Before(started) || restored8 == nil || *restored8 != "head-8" || !after7.Equal(first7) || !after9.Equal(first9) {
+				t.Fatalf("next pass did not select only the unanswered alias: #7=%v #8=%v/%v #9=%v", after7, after8, restored8, after9)
+			}
+			lines = logtest.JSONLines(t, logs.Lines("dispatch: merge window refresh"))
+			if len(lines) != 2 || lines[1]["missing_pull_aliases"] != float64(0) {
+				t.Fatalf("next summary must have no missing aliases: %s", logs.String())
+			}
+		})
+	}
 }
