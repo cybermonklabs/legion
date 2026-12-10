@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// CheckRun is one check run as GitHub names it: its id, its name and the commit it was made for.
+// CheckRun is one check run as GitHub names it: its id, posting App, name and commit.
 // GitHub names the check run of a job after the job's name, the check run of each leg of a matrix
 // job after the job's name with the leg's matrix values in parentheses, and the check run of a
 // job of a called (reusable) workflow after the calling job's name, " / " and the name the called
@@ -21,6 +21,7 @@ import (
 // so the name alone does not say which job ran, whether it is a leg or whether it was called.
 type CheckRun struct {
 	ID                 int64
+	AppID              int64
 	Name               string
 	HeadSHA            string
 	ExternalID         string
@@ -45,6 +46,9 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 		ID      int64  `json:"id"`
 		Name    string `json:"name"`
 		HeadSHA string `json:"head_sha"`
+		App     struct {
+			ID int64 `json:"id"`
+		} `json:"app"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return CheckRun{}, fmt.Errorf("decode check run %d of %s: %w", id, repoFull, err)
@@ -53,7 +57,7 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 		return CheckRun{}, fmt.Errorf("check run %d of %s: GitHub answered the run %d named %q at %q, not the run asked for with a name and a whole commit",
 			id, repoFull, answer.ID, answer.Name, answer.HeadSHA)
 	}
-	return CheckRun{ID: answer.ID, Name: answer.Name, HeadSHA: answer.HeadSHA}, nil
+	return CheckRun{ID: answer.ID, AppID: answer.App.ID, Name: answer.Name, HeadSHA: answer.HeadSHA}, nil
 }
 
 // CheckRunPost is a check run's commit, external identity, output and status. An empty status
@@ -148,6 +152,9 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 				ExternalID string `json:"external_id"`
 				Status     string `json:"status"`
 				Conclusion string `json:"conclusion"`
+				App        struct {
+					ID int64 `json:"id"`
+				} `json:"app"`
 			} `json:"check_runs"`
 		}
 		if err := json.Unmarshal(body, &answer); err != nil {
@@ -157,7 +164,7 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 			if run.ID <= 0 || run.HeadSHA != sha || run.Name != name {
 				return nil, fmt.Errorf("check runs at %s: GitHub answered another check or commit", sha)
 			}
-			runs = append(runs, CheckRun{ID: run.ID, Name: run.Name, HeadSHA: run.HeadSHA, ExternalID: run.ExternalID, Status: run.Status, Conclusion: run.Conclusion})
+			runs = append(runs, CheckRun{ID: run.ID, AppID: run.App.ID, Name: run.Name, HeadSHA: run.HeadSHA, ExternalID: run.ExternalID, Status: run.Status, Conclusion: run.Conclusion})
 		}
 		if len(runs) >= answer.Total {
 			return runs, nil
