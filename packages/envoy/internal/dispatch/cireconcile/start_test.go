@@ -494,3 +494,44 @@ func TestARollupQueryThatFailsLeavesTheFirstPassInTheStartOrderAndDropsNoHead(t 
 		})
 	}
 }
+
+// A new process's first pass reads a lone carried head whose record waits on an end GitHub's CI
+// rollup says has come, rather than stamping it. Beside a listener that marks records, the only
+// head an event left unread has a marked record that holds its run in progress, which carries the
+// head, and GitHub lists that run completed. The restarted process's first pass asks GitHub in one
+// query for the rollup of that head alone, reads the head's check runs once, writes the run
+// completed and logs a repair line for it. The control is a first pass that asks for no rollup
+// where it has fewer than two heads to ask about, which stamps the carried head with no read and
+// leaves its run in progress.
+func TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPass(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.besideAListenerThatMarksRecords()
+
+	h.restart()
+	h.logs = &syncBuffer{}
+	h.reconciler.Logger = slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	carried := head(301)
+	h.staleHead(carried, longAgo, h.marked(h.runningRecord()))
+
+	from := h.github.count()
+	h.pass()
+
+	if queried := len(h.github.sincePath(from, graphQLPath)); queried != 1 {
+		t.Errorf("the new process's first pass sent GitHub %d GraphQL queries, want one for its one carried head whose record waits on an end", queried)
+	}
+	if asked := len(h.github.sincePath(from, runsOf(carried))); asked != 1 {
+		t.Errorf("the new process's first pass read the check runs of the head whose marked record held its run in progress %d times, want once rather than stamping it", asked)
+	}
+	wantRunCompleted(t, h.stateAt(gitHubRepository, carried.number, carried.sha),
+		"after the new process's first pass the head whose marked record held its run in progress")
+	wantRepairs(t, h, carried)
+	// The start read finds the head's record, which carries it.
+	wantStartMissing(t, h)
+	wantStartCounts(t, startSummary(t, h), 1, 0, 0, true)
+	rollups := startRollups(t, h)
+	wantRollups(t, rollups, rollupCounts{heads: 1, queries: 1, concluded: 1})
+	if failure, named := rollups["error"]; named {
+		t.Errorf("the rollups line names the error %v, want none: GitHub answered the query", failure)
+	}
+}

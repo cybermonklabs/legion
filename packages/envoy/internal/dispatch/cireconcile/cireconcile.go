@@ -67,11 +67,11 @@
 // Dispatch process obeys (githubapp/ratelimit) are read before the pass starts and before each
 // head it reads, with a limit in force ending the pass where it stands and leaving the heads it did
 // not reach for the pass after it. A process's first pass also asks GitHub's GraphQL API for the
-// CI rollups of the heads it takes up, in a query for each installation's heads, a hundred at most
-// to a query, at the same pace and under the same limits, each followed by a wait that holds those
-// queries to RollupGraphQLTimePerMinute of GitHub's GraphQL time; no later pass sends a GraphQL
-// query. Once an hour a pass also compares the repositories projects default to with the App's
-// installations, and names at WARN each one the App is missing from (checkApp).
+// CI rollups of the heads it takes up, in one query for each 100 heads, or fewer, of each
+// installation, at the same pace and under the same limits, each query after the first preceded by
+// a wait that holds those queries to RollupGraphQLTimePerMinute of GitHub's GraphQL time; no later
+// pass sends a GraphQL query. Once an hour a pass also compares the repositories projects default
+// to with the App's installations, and names at WARN each one the App is missing from (checkApp).
 //
 // After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
 // repository a project defaults to, it lists the runs of the two CI-results workflows
@@ -315,8 +315,9 @@ type Reconciler struct {
 	readRequestCalls atomic.Int64
 }
 
-// stop is the rate limit that ended a pass: the scope it was found or answered under, and when
-// GitHub will take a request under it again.
+// stop is the rate limit that ended a pass, or a process's first read of the CI rollups
+// (readRollups): the scope it was found or answered under, and when GitHub will take a request
+// under it again.
 type stop struct {
 	scope string
 	until time.Time
@@ -325,8 +326,13 @@ type stop struct {
 // ended is the failure a pass notes on its attempt (githubreads) when this limit ended it: the
 // limit's scope and end, and where, which says how far the pass had read.
 func (s *stop) ended(where string) error {
-	return fmt.Errorf("a GitHub rate limit on %s in force until %s ended the CI reconcile pass %s",
-		s.scope, s.until.UTC().Format(time.RFC3339), where)
+	return s.endedThe("CI reconcile pass " + where)
+}
+
+// endedThe is the failure of what this limit ended: the limit's scope and end, and what.
+func (s *stop) endedThe(what string) error {
+	return fmt.Errorf("a GitHub rate limit on %s in force until %s ended the %s",
+		s.scope, s.until.UTC().Format(time.RFC3339), what)
 }
 
 // limited reads the shared GitHub rate limits and reports the limit in force on the scopes it is

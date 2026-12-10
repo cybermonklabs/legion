@@ -22,8 +22,8 @@ const RequestPace = 500 * time.Millisecond
 // count with no pace, the verify loop's, leaves none. A pass leaves it before each page of a
 // listing of CI-results runs and each read of one as well (counts.runCalls), a read sending its
 // own requests one after another, and before each GraphQL query of the CI rollups a process's
-// first pass reads (counts.queries, readRollups), which waits its own share of GitHub's GraphQL
-// time after it as well (RollupGraphQLTimePerMinute).
+// first pass reads (counts.queries, readRollups), each of which after the first waits the share
+// of GitHub's GraphQL time the query before it leaves too (RollupGraphQLTimePerMinute).
 func (r *Reconciler) pace(ctx context.Context, c *counts) {
 	if r.Pace <= 0 || c.restRequests+c.runCalls+c.queries == 0 || !c.paced {
 		return
