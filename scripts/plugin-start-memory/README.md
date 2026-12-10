@@ -182,13 +182,14 @@ pair --plugins <dir> --order none-first|both-first --out <file.json>
 Runs two measured starts, one after the other: the no-plugin arm and the plugin arm, the no-plugin arm first with `--order none-first` and the plugin arm first with `--order both-first`.
 `--plugin-arm` names the plugins the plugin arm loads, default `both`; `both-first` means the plugin arm first, whichever it is.
 `<file.json>` must not exist, and its directory must.
+It is never overwritten, even if another process creates it while the starts run.
 
 With `--parse-cache <cache dir>`, each start's fresh HOME first gets a copy of the cache's files at `.omp/cache/`, the no-plugin arm's included.
 `<cache dir>` is refused unless it holds `legacy-pi-extension-cache.db` and the `primed.json` that `prime` writes after its check, and unless its cache holds a key for each file the plugin arm parses at start, checked again against `<dir>` as `prime` checks it.
 So a cache primed from other plugin files is refused before any start.
 Without `--parse-cache` each start's HOME stays empty: the cold variant.
 
-Each start fails, and `pair` stops there with exit 1 and writes no file, naming the arm and the reason with the last 20 lines of `omp`'s stderr, when:
+Each start fails, and `pair` stops there with exit 1, naming the arm and the reason with the last 20 lines of `omp`'s stderr, when:
 
 - `omp`'s stderr has a line with `Failed to load extension`, which it prints for an extension it could not import or start: a plugin that did not load measures nothing.
   The program prints that line.
@@ -196,6 +197,9 @@ Each start fails, and `pair` stops there with exit 1 and writes no file, naming 
 - No reading comes within 60 000 ms of the spawn, or `omp` exits first.
 
 - The reading is late: taken more than 1 000 ms after the 25 000 ms mark, because `omp`'s load ran past it.
+
+`pair` still writes `<file.json>` with every accepted reading before the failure and the failure itself.
+No later arm starts, and `combine` refuses that file.
 
 `pair` does not retry.
 The protocol below says when to run a failed pair again.
@@ -223,9 +227,12 @@ difference (both - none): <n> MiB
 
 - `conditions`: `omp` and `ompSha256`, `plugins` (the plugins directory), `versions` (each plugin's `name@version`), `packedCommit` (from `packed.json`, or `null`), `pluginArm`, `parseCache` (`{ dir, primed }` with the content of `primed.json`, or `null` when cold), `order`, `argv` (each arm's `omp` command line), `env` (the names of the variables `omp` got), `readingAtMs`, `lateMs` and `time`.
 
-- `readings`: each start's `arm` and the probe's whole `reading`, in the order the starts ran.
+- `readings`: each accepted start's `arm` and the probe's whole `reading`, in the order the starts ran.
 
-- `differenceMiB`: the plugin arm's `anonKiB` less the no-plugin arm's, in MiB.
+- `differenceMiB`: the plugin arm's `anonKiB` less the no-plugin arm's, in MiB, or `null` when a start failed.
+
+- `failure`: `null` when both starts gave an accepted reading.
+  Otherwise the failed start's `arm`, `spawnedAtMs` (`null` when the harness itself failed before the start ended, such as a cache copy that failed), `reason` (the message `pair` printed) and `reading` (what the probe wrote, such as a late reading or one beside a load failure, or `null`).
 
 ### combine
 
@@ -236,6 +243,8 @@ combine [--bound-mib <n>] <pair1.json> <pair2.json> … <pair13.json> [--out <su
 Takes the files of thirteen pairs, pair 1 first, and refuses them, before it prints anything, unless:
 
 - there are exactly thirteen, and each holds what `pair` writes;
+
+- no pair failed: a file that holds a failure is refused, even if it holds both readings, naming the arm and the first line of the reason;
 
 - their orders alternate in the order given: `none-first` in the odd pairs (1, 3 … 13), `both-first` in the even pairs (2, 4 … 12);
 
@@ -412,7 +421,7 @@ It writes `<summary.json>`, one object: `conditions` (`ompSha256`, `argv`, `vers
   A `--parse-cache` that lacks a file the plugin arm parses, or for `round` a file the `both` arm parses, is refused this way.
 
 - 1: a build step failed, a start measured nothing, or the cache `prime` filled lacks a file.
-  `round` exits 1 after it has written its file with the failure.
+  `pair` and `round` exit 1 after writing their files with the failure.
 
 ## Worked example: the warm-cache measurement
 
@@ -442,7 +451,7 @@ bun "$H" combine "$W"/pair{1..13}.json --out "$W/summary.json"
 4. `combine` checks the thirteen files and prints the twenty-six readings, the two medians and the bound line.
 
 Keep every sample.
-When a start fails, `pair` reports it and writes no file: run that pair's command once more, and report the failure with the result.
+When a start fails, `pair` reports it and writes its file with the failure: run that pair's command once more into a new file, such as `pair3-again.json`, give that file to `combine` in that pair's place, and report the failure with the result.
 Never run a set again to get a better median.
 
 The measurement passes when `combine` prints `bound 40 MiB: pass`: the median of the thirteen plugin-arm readings exceeds the median of the thirteen no-plugin readings by at most 40 MiB.

@@ -171,7 +171,7 @@ interface Primed {
   time: string;
 }
 
-/** What pair writes. */
+/** What pair writes, a pair that a failed start ended included. */
 interface PairResult {
   conditions: {
     omp: string;
@@ -188,10 +188,19 @@ interface PairResult {
     lateMs: number;
     time: string;
   };
-  /** The two readings in the order the starts ran. */
+  /** Each accepted reading in the order the starts ran. */
   readings: Array<{ arm: Arm; reading: Reading }>;
-  /** The plugin arm's anonKiB less the no-plugin arm's, in MiB. */
-  differenceMiB: number;
+  /** The plugin arm's anonKiB less the no-plugin arm's, in MiB, or null when a start failed. */
+  differenceMiB: number | null;
+  /** The start that failed and ended the pair, or null when both gave a reading. */
+  failure: {
+    arm: Arm;
+    /** null when the harness itself failed before the start ended, such as a failed cache copy. */
+    spawnedAtMs: number | null;
+    reason: string;
+    /** What the probe wrote, if anything: a late reading, or one beside a load failure. */
+    reading: Reading | null;
+  } | null;
 }
 
 /** What round writes, a round that a failed start ended included. */
@@ -870,39 +879,66 @@ async function pair(argv: string[]): Promise<void> {
   );
   console.log(row(READING_COLUMNS, READING_COLUMNS));
 
+  const conditions: Omit<PairResult["conditions"], "time"> = {
+    omp,
+    ompSha256,
+    plugins: plugins.dir,
+    versions: plugins.versions,
+    packedCommit: plugins.packedCommit,
+    pluginArm,
+    parseCache,
+    order,
+    argv: argvs,
+    env: ENV_NAMES,
+    readingAtMs: READING_AT_MS,
+    lateMs: LATE_MS,
+  };
   const readings: PairResult["readings"] = [];
+  const write = (failure: PairResult["failure"], differenceMiB: number | null) => {
+    const result: PairResult = {
+      conditions: { ...conditions, time: now() },
+      readings,
+      differenceMiB,
+      failure,
+    };
+    // "wx" refuses a file that appeared while the starts ran.
+    writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`, { flag: "wx" });
+    progress(
+      failure === null
+        ? `wrote ${out}`
+        : `wrote ${out}: the ${readings.length} readings before arm ${failure.arm} failed, and its failure`
+    );
+  };
   for (const arm of arms) {
     const label = `arm ${arm}`;
-    const reading = accept(label, await measure(label, argvs[arm], parseCache?.dir ?? null), true);
-    readings.push({ arm, reading });
-    console.log(readingRow(arm, reading));
+    let launched: Launch | null = null;
+    try {
+      launched = await measure(label, argvs[arm], parseCache?.dir ?? null);
+      const reading = accept(label, launched, true);
+      readings.push({ arm, reading });
+      console.log(readingRow(arm, reading));
+    } catch (error) {
+      // Keep the accepted readings and the failed start without retrying; combine refuses it.
+      try {
+        write(
+          {
+            arm,
+            spawnedAtMs: launched?.spawnedAtMs ?? null,
+            reason: error instanceof Error ? error.message : String(error),
+            reading: launched?.reading ?? null,
+          },
+          null
+        );
+      } catch (writeError) {
+        progress(`${out} was not written: ${(writeError as Error).message}`);
+      }
+      throw error;
+    }
   }
   const anonKiB = Object.fromEntries(readings.map(({ arm, reading }) => [arm, reading.anonKiB]));
   const differenceMiB = (anonKiB[pluginArm] - anonKiB.none) / 1024;
   console.log(`difference (${pluginArm} - none): ${differenceMiB.toFixed(1)} MiB`);
-
-  const result: PairResult = {
-    conditions: {
-      omp,
-      ompSha256,
-      plugins: plugins.dir,
-      versions: plugins.versions,
-      packedCommit: plugins.packedCommit,
-      pluginArm,
-      parseCache,
-      order,
-      argv: argvs,
-      env: ENV_NAMES,
-      readingAtMs: READING_AT_MS,
-      lateMs: LATE_MS,
-      time: now(),
-    },
-    readings,
-    differenceMiB,
-  };
-  // "wx" refuses a file that appeared while the starts ran.
-  writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`, { flag: "wx" });
-  progress(`wrote ${out}`);
+  write(null, differenceMiB);
 }
 
 /** The pair file at `path`, refused unless it holds what pair writes. */
@@ -912,6 +948,11 @@ function readPair(path: string): PairResult {
     result = JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
     throw new UsageError(`${path} cannot be read as JSON: ${(error as Error).message}`);
+  }
+  if (result?.failure) {
+    throw new UsageError(
+      `${path} ended when its start of arm ${result.failure.arm} failed; run that pair again into a new file. The failure: ${String(result.failure.reason).split("\n")[0]}`
+    );
   }
   const conditions = result?.conditions;
   const anonKiB = new Map(
