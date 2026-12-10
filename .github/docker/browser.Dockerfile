@@ -168,8 +168,9 @@ RUN set -eux; \
       # extractZip execs `unzip` on Linux (dist/setup/index.js, extractZipNix). Without it
       # ./.github/actions/setup-bun fails in a container before anything else runs.
       unzip \
-      # A C and C++ toolchain. The `shard` and `alone` jobs run `bun install` with
-      # --ignore-scripts, so their installs build no dependency from source.
+      # build-essential supplies C and C++ tools for Bazel's `rules_cc` toolchain, used by the
+      # `shard` and `alone` jobs of .github/workflows/dispatch-browser.yaml to build and test.
+      # Their `bun install` steps use --ignore-scripts, so installs build no dependency from source.
       #
       # build-essential and not a hand-picked `make gcc g++`: gcc pulls libc6-dev and g++
       # pulls libstdc++-13-dev either way, so the trio is 41 new packages and 236 MiB
@@ -216,8 +217,8 @@ RUN set -eux; \
         || { echo "::error::the GStreamer registry holds no $element"; exit 1; }; \
       echo "gst-inspect-1.0 --exists $element: present"; \
     done; \
-    # Every tool the Dispatch end-to-end harness and run-server.sh reach for, and the make, gcc,
-    # g++, cc and c++ that build-essential installs, must be on PATH, or the build fails here.
+    # The Dispatch end-to-end harness, run-server.sh and Bazel's `rules_cc` toolchain need these
+    # tools on PATH. A missing tool fails the image build here.
     for tool in psql initdb pg_ctl pg_config python3 flock jq weed git openssl unzip tar curl \
       node fc-match make gcc g++ cc c++; do \
       command -v "$tool" >/dev/null || { echo "::error::the image holds no $tool"; exit 1; }; \
