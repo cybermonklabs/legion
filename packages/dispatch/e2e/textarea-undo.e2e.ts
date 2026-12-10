@@ -707,6 +707,103 @@ test("agent live composer: a typed run through the / list as it narrows and clos
   expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
 });
 
+// The live view draws its session's turn state beside the composer only while each part applies:
+// the note that the session reports no turns, the Stop control, and an answer's `writing…` line.
+// The turn's start and end took those nodes off the page, and Chromium ended the run of typing in
+// the composer at the key after each. The frames are the session's own, published between keys.
+// SLOW(>=2s): opens the session's live view, starts and ends a turn between keys, undoes twice.
+test("agent live composer: a typed run while the agent's turn starts and ends is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  await seedWritingBoxes();
+  const answer = (seq: number, id: string, text: string, streaming: boolean) => ({
+    kind: "message",
+    message: { at: 1_000 * seq, id, parts: [{ text, type: "text" }], role: "assistant", streaming },
+    seq,
+    v: 1,
+  });
+  // The session's conversation so far, which the live view replays before it draws its state.
+  await publishAgentStreamFrame(
+    SESSION.session_id,
+    {
+      frames: [
+        {
+          kind: "message",
+          message: {
+            at: 1_000,
+            id: "turn-ask",
+            parts: [{ text: "Run the builds.", type: "text" }],
+            role: "user",
+            streaming: false,
+          },
+          seq: 1,
+          v: 1,
+        },
+        answer(2, "turn-first", "Starting them now.", false),
+      ],
+      session_id: SESSION.session_id,
+      v: 1,
+    },
+    "replay"
+  );
+  await page.goto(`/agents/${SESSION.session_id}/live`);
+  const field = liveComposer(page);
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  const composer = page.getByTestId("agent-composer");
+  const stop = composer.getByRole("button", { exact: true, name: "Stop" });
+  const writing = page.getByTestId("agent-message-running");
+  const last = page.getByTestId("agent-message-assistant").last();
+  await expect(last).toContainText("Starting them now.");
+  // Before any turn frame, the composer says that the session reports no turns.
+  await expect(page.getByTestId("agent-stop-unavailable")).toBeVisible();
+  const steps: ListStep[] = [
+    {
+      keys: "abc",
+      until: async () => {
+        await publishAgentStreamFrame(SESSION.session_id, {
+          kind: "turn",
+          running: true,
+          seq: 10,
+          stoppable: true,
+          turnId: "turn-1",
+          v: 1,
+        });
+        await publishAgentStreamFrame(
+          SESSION.session_id,
+          answer(11, "turn-answer", "Checking", true)
+        );
+        await expect(stop).toBeVisible();
+        await expect(writing).toBeVisible();
+      },
+    },
+    {
+      keys: "d",
+      until: async () => {
+        await publishAgentStreamFrame(
+          SESSION.session_id,
+          answer(12, "turn-answer", "Both pass.", false)
+        );
+        await publishAgentStreamFrame(SESSION.session_id, {
+          kind: "turn",
+          reason: "No turn is running.",
+          running: false,
+          seq: 13,
+          stoppable: false,
+          v: 1,
+        });
+        await expect(last).toContainText("Both pass.");
+        await expect(stop).toBeHidden();
+        await expect(writing).toBeHidden();
+      },
+    },
+    { keys: "e" },
+  ];
+  const run = await typeThroughList(field, steps, 2);
+  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses, 2));
+});
+
 // Removing the last written mention took its target list off the page and split the native
 // replacement group between the deletion and the next typed key.
 // SLOW(>=2s): opens the issue's Conversation, replaces a written mention and undoes once.
