@@ -1,0 +1,183 @@
+--- a/server/consumer.go
++++ b/server/consumer.go
+@@ -3253,10 +3253,12 @@
+ 
+ 	// Check for out of range.
+ 	if dseq <= o.adflr || dseq > o.dseq {
++		o.measureQueues("nak.dropped", _EMPTY_, sseq, "delivery sequence out of range", true)
+ 		return
+ 	}
+ 	// If we are explicit ack make sure this is still on our pending list.
+ 	if _, ok := o.pending[sseq]; !ok {
++		o.measureQueues("nak.dropped", _EMPTY_, sseq, "not pending", true)
+ 		return
+ 	}
+ 
+@@ -3310,15 +3312,20 @@
+ 					}
+ 				}
+ 				// Nothing else for use to do now so return.
++				o.measureQueues("nak.delayed", _EMPTY_, sseq, d.String(), true)
+ 				return
+ 			}
+ 		}
+ 	}
+ 
+ 	// If already queued up also ignore.
++	what := "queued"
+ 	if !o.onRedeliverQueue(sseq) {
+ 		o.addToRedeliverQueue(sseq)
++	} else {
++		what = "already queued"
+ 	}
++	o.measureQueues("nak.queued", _EMPTY_, sseq, what, true)
+ 
+ 	o.signalNewMessages()
+ }
+@@ -4543,6 +4550,7 @@
+ 			if wr.expires.After(o.waiting.last) {
+ 				o.waiting.last = wr.expires
+ 			}
++			o.measureQueues("waiting.dropped", wr.reply, 0, "expired (nextWaiting)", true)
+ 			o.waiting.removeCurrent()
+ 			if o.node != nil {
+ 				o.removeClusterPendingRequest(wr.reply)
+@@ -4557,6 +4565,7 @@
+ 			o.outq.send(newJSPubMsg(wr.reply, _EMPTY_, _EMPTY_, hdr, nil, nil, 0))
+ 		}
+ 		// Remove the current one, no longer valid.
++		o.measureQueues("waiting.dropped", wr.reply, 0, "no interest (nextWaiting)", true)
+ 		o.waiting.removeCurrent()
+ 		if o.node != nil {
+ 			o.removeClusterPendingRequest(wr.reply)
+@@ -4812,6 +4821,7 @@
+ 			return
+ 		}
+ 	}
++	o.measureQueues("pull.waiting", reply, uint64(o.waiting.len()), _EMPTY_, true)
+ 	o.signalNewMessages()
+ 	// If we are clustered update our followers about this request.
+ 	if o.node != nil {
+@@ -5126,6 +5136,7 @@
+ 				if wr.expires.After(wq.last) {
+ 					wq.last = wr.expires
+ 				}
++				o.measureQueues("waiting.dropped", wr.reply, 0, "expired (processWaiting)", true)
+ 				wr = remove(pre, wr)
+ 				continue
+ 			} else if wr.expires.IsZero() || wr.d > 0 {
+@@ -5154,6 +5165,7 @@
+ 		// Check if we have interest.
+ 		if !interest {
+ 			// No more interest here so go ahead and remove this one from our list.
++			o.measureQueues("waiting.dropped", wr.reply, 0, "no interest (processWaiting)", true)
+ 			wr = remove(pre, wr)
+ 			continue
+ 		}
+@@ -5352,6 +5364,15 @@
+ 		case <-o.nextMsgReqs.ch:
+ 			reqs := o.nextMsgReqs.pop()
+ 			for _, req := range reqs {
++				// The request is reported with no lock held, so a hold here parks only this
++				// consumer's pull requests.
++				if MeasureHook.Load() != nil {
++					o.mu.RLock()
++					queues := o.queuesLocked()
++					o.mu.RUnlock()
++					measure(&MeasureEvent{Point: "pull.request", Name: o.name, Stream: o.stream, Account: o.acc.Name,
++						Server: s.Name(), Store: s.getOpts().StoreDir, Subject: req.reply, Path: queues})
++				}
+ 				o.processNextMsgRequest(req.reply, req.msg)
+ 				req.returnToPool()
+ 			}
+@@ -5520,6 +5541,7 @@
+ 		} else if wr := o.nextWaiting(sz); wr != nil {
+ 			wrn, wrb = wr.n, wr.b
+ 			dsubj = wr.reply
++			o.measureQueues("delivery.attempt", dsubj, pmsg.seq, "delivered dc="+strconv.FormatUint(dc, 10), true)
+ 			if o.cfg.PriorityPolicy == PriorityPinnedClient {
+ 				pmsg.hdr = genHeader(pmsg.hdr, JSPullRequestNatsPinId, o.currentPinId)
+ 				pmsg.buf = append(pmsg.hdr, pmsg.msg...)
+@@ -5535,15 +5557,18 @@
+ 			// Need to also test that this is not going backwards since if
+ 			// we fail to deliver we can end up here from rdq but we do not
+ 			// want to decrement o.sseq if that is the case.
++			outcome := "no waiting request, back on the redelivery queue's tail dc="
+ 			if dc == 1 && pmsg.seq == o.sseq-1 {
+ 				o.sseq--
+ 				o.npc++
++				outcome = "no waiting request, left for the next first delivery dc="
+ 			} else if !o.onRedeliverQueue(pmsg.seq) {
+ 				// We are not on the rdq so decrement the delivery count
+ 				// and add it back.
+ 				o.decDeliveryCount(pmsg.seq)
+ 				o.addToRedeliverQueue(pmsg.seq)
+ 			}
++			o.measureQueues("delivery.attempt", _EMPTY_, pmsg.seq, outcome+strconv.FormatUint(dc, 10), true)
+ 			pmsg.returnToPool()
+ 			pmsg = nil
+ 			goto waitForMsgs
+--- a/server/zz_handover_measure.go
++++ b/server/zz_handover_measure.go
+@@ -0,0 +1,61 @@
++// The hand-over order hooks of cmd/listener's cause read (handover_cause_test.go): a pull
++// consumer's pull requests, naks and redelivery attempts, each reported with the consumer's
++// redelivery queue and waiting requests as they stand at that point. Not part of nats-server:
++// MeasureHook is nil unless a test of internal/testnats's hooks.go sets it, and every call below
++// then returns at once.
++package server
++
++import (
++	"strconv"
++	"strings"
++)
++
++// measureQueues reports point of consumer o with subject (a pull request's reply subject, or ""),
++// seq (a stream sequence, or 0) and what (the point's own detail). With queues set it adds o's
++// redelivery queue and waiting requests to the event's Path, which needs o.mu held.
++func (o *consumer) measureQueues(point, subject string, seq uint64, what string, queues bool) {
++	if MeasureHook.Load() == nil {
++		return
++	}
++	ev := &MeasureEvent{Point: point, Name: o.name, Stream: o.stream, Subject: subject, Seq: seq, Kind: what}
++	if o.srv != nil {
++		ev.Server, ev.Store = o.srv.Name(), o.srv.getOpts().StoreDir
++	}
++	if o.acc != nil {
++		ev.Account = o.acc.Name
++	}
++	if queues {
++		ev.Path = o.queuesLocked()
++	}
++	measure(ev)
++}
++
++// queuesLocked is o's redelivery queue, in the order it redelivers, and its waiting requests, in
++// the order it serves them, each with whether its reply subject has a subscriber. o.mu is held.
++func (o *consumer) queuesLocked() string {
++	var b strings.Builder
++	b.WriteString("rdq=[")
++	for i, seq := range o.rdq {
++		if i > 0 {
++			b.WriteByte(' ')
++		}
++		b.WriteString(strconv.FormatUint(seq, 10))
++	}
++	b.WriteString("] waiting=[")
++	if o.waiting != nil {
++		i := 0
++		for wr := o.waiting.head; wr != nil; wr = wr.next {
++			if i > 0 {
++				b.WriteByte(' ')
++			}
++			i++
++			interest := wr.acc != nil && wr.acc.sl.HasInterest(wr.interest)
++			b.WriteString(wr.reply)
++			b.WriteString("(interest=")
++			b.WriteString(strconv.FormatBool(interest))
++			b.WriteString(")")
++		}
++	}
++	b.WriteString("]")
++	return b.String()
++}
