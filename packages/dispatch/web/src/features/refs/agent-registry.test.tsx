@@ -9,7 +9,7 @@ import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, NetworkError } from "../../api/client";
 import type { Agent, AgentStateRow } from "../../api/types";
 import { CachedAuthor } from "../conversation/CachedAuthor";
-import { useAgentText, useCachedAgentText } from "./AgentName";
+import { actorLabelText, useAgentText, useCachedAgentText } from "./AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
   CachedNaming,
@@ -20,6 +20,7 @@ import {
   useAgentRows,
 } from "./agent-registry";
 import { mentionOptions } from "./party-options";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { roleHolders } from "./role-holders";
 
 function Reader({
@@ -323,6 +324,67 @@ test("text-only names resolve and refresh through scoped reads, release polling 
     await view.navigate("/issues/CORE-2");
     await tick(0);
     expect(view.reads.at(-1)?.sessions).toEqual(["s-2"]);
+    expect(view.fullReads).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
+// A reader under a hold (`ReferenceReadsHeld`: a card far off the screen in a long list) names
+// nothing and counts with no poll, so the page's reads name only what the readers outside it
+// draw, and no route change waits for it. It draws what the client holds as it renders - a
+// session another reader's read answered in its state, one no read answered as unknown and by no
+// title - and follows no answer after. Once the hold ends it names, reads and polls as a mount
+// does.
+test("a reader under a hold names nothing and follows no answer, and names, reads and polls as a mount does once the hold ends", async () => {
+  let listed = [session("s-1"), session("s-2", { title: "Planner" }), session("s-3")];
+  const view = page(() => listed);
+  const near = <Reader name="near" sessions={["s-1"]} />;
+  const far = (held: boolean) => (
+    <ReferenceReadsHeld.Provider value={held}>
+      <Reader name="far" sessions={["s-1", "s-2"]} />
+      <Citation name="far-cite" sessions={["s-2"]} />
+    </ReferenceReadsHeld.Provider>
+  );
+  try {
+    await view.show(
+      <>
+        {near}
+        <Reader name="gone" sessions={["s-3"]} />
+      </>
+    );
+    await view.show(
+      <>
+        {near}
+        {far(true)}
+      </>
+    );
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1", "s-3"]]);
+    expect(text("far")).toBe("s-1:running:- s-2:unknown:-");
+    expect(text("far-cite")).toBe(actorLabelText({ id: "s-2", kind: "session" }));
+
+    listed = [session("s-2", { title: "Planner" }), session("s-3")];
+    await view.navigate("/issues/CORE-2");
+    await tick(0);
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1", "s-3"], ["s-1"]]);
+    expect(text("near")).toBe("s-1:not-running:-");
+    expect(text("far")).toBe("s-1:running:- s-2:unknown:-");
+
+    await view.show(
+      <>
+        {near}
+        {far(false)}
+      </>
+    );
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([
+      ["s-1", "s-3"],
+      ["s-1"],
+      ["s-1", "s-2"],
+    ]);
+    expect(text("far")).toBe("s-1:not-running:- s-2:running:-");
+    expect(text("far-cite")).toBe("Planner");
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-2"]);
     expect(view.fullReads).toEqual([]);
   } finally {
     view.end();

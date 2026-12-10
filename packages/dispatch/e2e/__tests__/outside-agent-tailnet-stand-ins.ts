@@ -3,9 +3,8 @@
  *  `agent-secrets` and an `agent-secrets-helper` that act as the broker would, a Dispatch that
  *  names its serving build and answers the full member's browser session, a read sweep and a public
  *  leg. `prepareStandIn` makes one run ready; it starts no leg. The test file runs each leg itself,
- *  through `runBounded`, so `e2e/row-limits.ts` reads every row that waits for one. Each helper that
- *  makes a directory takes the test file's own `scratch`, whose directories that file's hooks
- *  remove. */
+ *  through `runBounded`. Each helper that makes a directory takes the test file's own `scratch`,
+ *  whose directories that file's hooks remove. */
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";

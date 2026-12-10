@@ -191,7 +191,8 @@ type SessionConsumers struct {
 	// own where that was nil (sessionConsumersOn): where create and recordResumeFloorAt write
 	// their lines.
 	logger *slog.Logger
-	// pendingMu guards pending, createFault, deleteAnswerFault and infoFault.
+	// pendingMu guards pending, createFault, deleteAnswerFault, deleteSendFault, infoFault,
+	// flushEnded and drainBegun.
 	pendingMu sync.Mutex
 	// pending holds, by consumer name, the start of each consumer a restart (RestartAtFloor) read
 	// the floor of and may have deleted, until a create at that start is confirmed: the position
@@ -210,6 +211,12 @@ type SessionConsumers struct {
 	deleteAnswerFault func(consumer string) error
 	deleteSendFault   func(consumer string) error
 	infoFault         func(consumer string) error
+	// flushEnded, when not nil, is told how each pull started after it was set ended the flush
+	// its Detach sends. drainBegun, when not nil, is called by each pull started after it was set
+	// once its Detach has begun the drain and before it waits for it. Both are nil outside tests
+	// (SetFlushObserver, SetDrainObserver).
+	flushEnded func(SessionPullFlushEnd)
+	drainBegun func()
 	// narrowed, when not nil, hears each change of a consumer's filter that drops a subject the
 	// new filter does not contain while the stream holds messages on it from the consumer's
 	// position on (SetNarrowed), with the count of them read on each such subject just before the
@@ -341,6 +348,26 @@ func (s *SessionConsumers) SetInfoFault(fault func(consumer string) error) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	s.infoFault = fault
+}
+
+// SetFlushObserver has every pull started after it tell observe how the flush its Detach sends
+// after the drain's UNSUB ended (SessionPullFlushEnd); nil removes it. It is a seam for tests,
+// which observe how each flush ended and coordinate on it; nothing else sets it.
+func (s *SessionConsumers) SetFlushObserver(observe func(SessionPullFlushEnd)) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.flushEnded = observe
+}
+
+// SetDrainObserver has every pull started after it call observe once, when its Detach has begun
+// the drain of the pull's inbox subscription and before it waits for that drain under its
+// caller's context (the flush that confirms it, and the drain's own end); nil removes it. It is a
+// seam for tests, which end a first Detach's context once its drain has begun on a link they hold;
+// nothing else sets it.
+func (s *SessionConsumers) SetDrainObserver(observe func()) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.drainBegun = observe
 }
 
 // SetMaxAckPending makes every consumer this handle creates or updates deliver at most n of its

@@ -1,4 +1,10 @@
-import { type RefetchOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  type RefetchOptions,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   createContext,
   useContext,
@@ -31,6 +37,7 @@ import {
   statesRegistry,
   TextNames,
 } from "./agent-registry-store";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 
 export {
   type AgentRegistry,
@@ -68,6 +75,11 @@ export { readAgentStates } from "./agent-registry-store";
  * open. While one is, no chunk is read, and every states reader reads its state from the full list
  * once it has answered, so no page sends both reads.
  *
+ * A reader under a hold (`ReferenceReadsHeld`: a card far off the screen in a long list) names
+ * nothing, counts with no poll and asks no read, and reads what the client holds as it renders
+ * without following it; once the hold ends it names, reads and follows as a mount does
+ * (`useAgentRegistry`).
+ *
  * `AgentRegistryPoller`, mounted once in the app shell, refreshes each chunk every 15 s while a
  * states reader is mounted, and the full list instead while a full-list reader is. A reader never
  * polls on its own: TanStack runs one interval per observer, so N readers mounted at different
@@ -104,6 +116,16 @@ function useNamedValues(names: RegistryNames): readonly string[] {
   return kept.current;
 }
 
+/** The names a held reader puts in the page's set: none. */
+const NO_VALUES: readonly string[] = [];
+
+/** What a held reader (`ReferenceReadsHeld`) subscribes to a store with: nothing, so it reads the
+ *  store as it renders and follows none of its changes. When the hold ends React subscribes it with
+ *  the store's own subscribe, and draws it again where the store changed meanwhile. */
+function followNothing(): () => void {
+  return () => {};
+}
+
 // Register after commit so all readers mounted by that commit join before the first chunk read.
 function useRegistryPolling(
   page: RegistryPage,
@@ -126,10 +148,16 @@ function useRegistryPolling(
  *  refetches on mount or retries a failed read on mount - the shell's poller refreshes them, and
  *  a page draws an agent's name in many places, each of which would otherwise ask a failed chunk
  *  again. What they answer is read from the client's `StatesLedger`, not from these observers, so
- *  they draw nothing themselves. */
-function useStatesReads(page: RegistryPage, values: readonly string[], enabled: boolean): void {
+ *  they draw nothing themselves. A `held` reader's observers stay unsubscribed and ask nothing;
+ *  they subscribe as the hold ends, which asks what a mount asks. */
+function useStatesReads(
+  page: RegistryPage,
+  values: readonly string[],
+  enabled: boolean,
+  held: boolean
+): void {
   const chunksOf = () => page.chunksOf(values);
-  const chunks = useSyncExternalStore(page.subscribe, chunksOf, chunksOf);
+  const chunks = useSyncExternalStore(held ? followNothing : page.subscribe, chunksOf, chunksOf);
   useQueries({
     queries: chunks.map((chunk) => ({
       ...agentStatesQuery(chunk),
@@ -138,6 +166,7 @@ function useStatesReads(page: RegistryPage, values: readonly string[], enabled: 
       refetchOnMount: false,
       retryOnMount: false,
     })),
+    subscribed: !held,
   });
 }
 
@@ -165,6 +194,15 @@ export interface Naming {
  * reader; disabled, it reads only what the client already holds, so its states stay `unknown`
  * until a read naming them lands. While a full-list reader is open, every state comes from the
  * full list once it has answered.
+ *
+ * Under a hold (`ReferenceReadsHeld`: a card far off the screen in a long list) the reader names
+ * nothing - its sessions and roles stay out of the page's set - counts with no poll and asks no
+ * read. It reads the states and the full list the client holds as it renders and follows neither,
+ * so a session a read has answered is named and drawn in its state, and one no read has answered
+ * stays `unknown`, never missing. Once the hold ends it names, counts, reads and follows as a
+ * mount does. Every byline's `AgentName` and every `useAgentText` of a card reads the registry,
+ * so on the largest issue's Conversation every name of a thousand cards would enter the page's
+ * set as the cards are drawn, and each answer would draw them all again, in one task.
  */
 export function useAgentRegistry(
   names: RegistryNames,
@@ -173,18 +211,28 @@ export function useAgentRegistry(
 ): AgentRegistry {
   const client = useQueryClient();
   const { ledger, page } = registryOf(client);
+  const held = useContext(ReferenceReadsHeld);
   const values = useNamedValues(names);
   const draft = useContext(DraftNaming);
-  useRegistryPolling(page, values, enabled, naming.keep ?? draft === undefined);
-  const full = useSyncExternalStore(page.full.subscribe, page.full.any, page.full.any);
-  useStatesReads(page, values, enabled && !full);
+  useRegistryPolling(page, held ? NO_VALUES : values, enabled, naming.keep ?? draft === undefined);
+  const full = useSyncExternalStore(
+    held ? followNothing : page.full.subscribe,
+    page.full.any,
+    page.full.any
+  );
+  useStatesReads(page, values, enabled && !full, held);
   const { data, error, errorUpdateCount, status } = useQuery({
     ...agentsQuery(),
     enabled: enabled && full,
     refetchOnMount: false,
     retryOnMount: false,
+    subscribed: !held,
   });
-  const states = useSyncExternalStore(ledger.subscribe, ledger.snapshot, ledger.snapshot);
+  const states = useSyncExternalStore(
+    held ? followNothing : ledger.subscribe,
+    ledger.snapshot,
+    ledger.snapshot
+  );
   const settled = listSettled(client, { error, errorUpdateCount, status });
   const fromList = full && (data !== undefined || settled.isError);
   const { current, failure, isError, refilling } = settled;
@@ -241,6 +289,24 @@ export function useAgentStates(
   );
 }
 
+/** The rows of the sessions and roles `names` draws as the client holds them now, where the read
+ *  they come from is current, else undefined: the `agents` `useAgentStates` gives while it calls
+ *  them `current`, for a store seeded before that reader mounts (`tab-values.ts`). They are the
+ *  full list's while a full-list reader is open and the list's latest read succeeded, else the
+ *  states reads'. It reads nothing and holds no name. */
+export function cachedAgentStates(
+  client: QueryClient,
+  names: RegistryNames
+): readonly AgentRow[] | undefined {
+  const { ledger, page } = registryOf(client);
+  if (page.full.any()) {
+    const listed = client.getQueryState<readonly Agent[]>(agentsQuery().queryKey);
+    if (listed?.status === "success") return listed.data;
+  }
+  const registry = statesRegistry(ledger.snapshot(), namesValues(names));
+  return registry.known ? (registry.rows ?? EMPTY_AGENTS) : undefined;
+}
+
 /**
  * The full list, for a reader of every session, and only while it is mounted and `enabled`: the
  * Agents page, a machine's page and the machines list, the pickers and the mention options while
@@ -283,14 +349,24 @@ export function useAgentRows(
  * The titles the page's source holds: the full list while a full-list reader is open and it has
  * answered, else what the states reads last listed for each session named by id. It reads nothing
  * and holds no name, so a title it gives stays current only while another reader holds that
- * session in the page's set.
+ * session in the page's set. Under a hold (`ReferenceReadsHeld`) it reads that source as it
+ * renders and follows none of its changes until the hold ends.
  */
 export function useRegistryTitles(): Pick<AgentRegistry, "title" | "titles"> {
   const client = useQueryClient();
   const { ledger, page } = registryOf(client);
-  const full = useSyncExternalStore(page.full.subscribe, page.full.any, page.full.any);
-  const listed = useQuery({ ...agentsQuery(), enabled: false }).data;
-  const states = useSyncExternalStore(ledger.subscribe, ledger.snapshot, ledger.snapshot);
+  const held = useContext(ReferenceReadsHeld);
+  const full = useSyncExternalStore(
+    held ? followNothing : page.full.subscribe,
+    page.full.any,
+    page.full.any
+  );
+  const listed = useQuery({ ...agentsQuery(), enabled: false, subscribed: !held }).data;
+  const states = useSyncExternalStore(
+    held ? followNothing : ledger.subscribe,
+    ledger.snapshot,
+    ledger.snapshot
+  );
   return useMemo(
     () =>
       full && listed !== undefined
@@ -318,6 +394,10 @@ export function useRegistryTitles(): Pick<AgentRegistry, "title" | "titles"> {
  * even where nothing else on the page draws a state, and reads no chunk while a full-list reader
  * is open. `CachedNaming` keeps explicit cache-only consumers passive. `name` is a new function at
  * each naming generation: a change of `sources` or of `DraftNaming`, and a route change.
+ *
+ * Under a hold (`ReferenceReadsHeld`) it holds no name and counts with no poll, and no route
+ * change waits for it (`TextNames.restart`): what a render resolves is collected and held once the
+ * hold ends, as a mount holds it, and the titles meanwhile are those the client already holds.
  */
 export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
   readonly name: (sessionId: string) => void;
@@ -325,20 +405,22 @@ export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
 } {
   const client = useQueryClient();
   const { page } = registryOf(client);
+  const held = useContext(ReferenceReadsHeld);
   const draft = useContext(DraftNaming);
   const names = useMemo(() => new TextNames(page, draft === undefined), [draft, page, ...sources]);
   const name = useSyncExternalStore(names.subscribe, names.snapshot, names.snapshot);
   const counted = !useContext(CachedNaming);
   useEffect(() => {
-    names.hold(name, counted);
+    if (!held) names.hold(name, counted);
   });
   useEffect(() => {
+    if (held) return;
     const unsubscribe = page.onRestart(names.restart);
     return () => {
       unsubscribe();
       names.release();
     };
-  }, [names, page]);
+  }, [held, names, page]);
   const registry = useRegistryTitles();
   return useMemo(() => ({ name, registry }), [name, registry]);
 }

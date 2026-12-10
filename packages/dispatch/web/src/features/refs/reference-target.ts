@@ -40,6 +40,7 @@ import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
 import { linkTitleMax } from "./reference-names";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { RecordIssue, recordedRoles, roleHolders } from "./role-holders";
 import {
   buildDispatchReference,
@@ -234,7 +235,8 @@ export const REFERENCE_READ = {
  * `REFERENCE_READ` says (`shouldFetchOptionally`). So the read is a list of zero or one read
  * (`useQueries`): a read that arrives later is a new observer, which subscribes enabled and
  * holds to `REFERENCE_READ` as a read made at mount does. A read that says otherwise for itself
- * keeps what it says. Undefined while there is no read.
+ * keeps what it says. Under a hold (`ReferenceReadsHeld`) the observer stays unsubscribed, and
+ * subscribes when the hold ends, under the same rule. Undefined while there is no read.
  */
 export function useReferenceQuery<
   TQueryFnData,
@@ -243,9 +245,10 @@ export function useReferenceQuery<
 >(
   options: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey> | undefined
 ): UseQueryResult<TData, Error> | undefined {
+  const held = useContext(ReferenceReadsHeld);
   const queries: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey>[] =
     options === undefined ? [] : [{ ...REFERENCE_READ, ...options }];
-  const [result] = useQueries({ queries });
+  const [result] = useQueries({ queries, subscribed: !held });
   return result as UseQueryResult<TData, Error> | undefined;
 }
 
@@ -651,7 +654,8 @@ export interface WholeRouteRead {
  * The read itself is returned beside it, for the surfaces that show an ambiguous prefix's
  * matches (`ArtifactDocument`, `useItemLanding`); a caller that wants the route alone reads
  * `.route`. `observer` is the caller's own options for that read: a drawn reference passes
- * `REFERENCE_READ`, and a page of its own leaves TanStack's defaults.
+ * `REFERENCE_READ`, and a page of its own leaves TanStack's defaults. Under a hold
+ * (`ReferenceReadsHeld`) the read's observer stays unsubscribed until the hold ends.
  */
 export function useWholeRouteRead(
   route: DispatchReferenceRoute | undefined,
@@ -662,6 +666,7 @@ export function useWholeRouteRead(
     ...referencesQuery(prefix),
     ...observer,
     enabled: prefix !== undefined,
+    subscribed: !useContext(ReferenceReadsHeld),
   });
   return {
     prefix,
@@ -794,10 +799,17 @@ export function useReferenceData(
   const component = (architecture?.data?.components ?? []).find(
     (candidate) => candidate.id === componentRoute?.id
   );
-  // An ended session keeps its conversation and remains a target. A session no registry row
-  // lists needs the batched known-session read before it can be called missing. Named sessions
-  // and roles keep the shared poller reading their states, so renames and changed role holders
-  // reach reference labels without reading the full roster.
+  // A session is a target while Dispatch holds any record of it: listed by the registry's read of
+  // its state, or, for one no registry row lists, answered by the one batched read of the page's
+  // unlisted sessions. An ended session keeps its conversation, so it stays a link; an id no agent
+  // ever held does not (R8). While a session reference is drawn it names its session in the page's
+  // set, so the shell's one registry poll reads its state and a session renamed since the page
+  // loaded reads as it is called now (R4) - in a draft's pill as in the record - without reading
+  // the full roster. A role reference names its role the same way and reads its holders by the
+  // one rule of what a known role is (`role-holders.ts`), which the picker's role rows follow too,
+  // so a role a session takes up while the page is open comes to be named. A reference that holds
+  // its reads (`ReferenceReadsHeld`) names neither and keeps no poll running until the hold ends
+  // (`useAgentRegistry`).
   const sessionRoute = route?.kind === "agent-session" ? route : undefined;
   const roleRoute = route?.kind === "role" ? route : undefined;
   const registry = useAgentRegistry(
@@ -1341,14 +1353,16 @@ export function needsSpecSlug(
  *  that opens no page of it - a person, whom nothing shows (R5), and any path the gate refuses.
  *  A block of an issue's spec pinned to a version opens that version under the spec's own slug,
  *  so its path reads the issue's summary (the query an issue reference's title and the block's
- *  card already share); until it is read it is the live spec at the block. No other reference's
- *  path reads anything. */
+ *  card already share); until it is read, and while a reference that holds its reads
+ *  (`ReferenceReadsHeld`) finds no summary in the cache, it is the live spec at the block. No
+ *  other reference's path reads anything. */
 export function useReferenceHref(route: DispatchReferenceRoute | undefined): string | undefined {
   const specKey = route !== undefined && needsSpecSlug(route) ? route.key : undefined;
   const issue = useQuery({
     ...issueSummaryQuery(specKey),
     ...REFERENCE_READ,
     enabled: specKey !== undefined,
+    subscribed: !useContext(ReferenceReadsHeld),
   });
   return route === undefined ? undefined : referenceHref(route, summarySpec(issue.data)?.slug);
 }

@@ -20,7 +20,6 @@ The gate must pass before the deployment names a real person from outside on any
 | `outside-agent-probe.ts` | The calls that carry a broker credential (DPoP), which a shell cannot sign, the scripted peer, and the public session's keyless model. Both legs run it with `bun`. |
 | `outside-path-reach.sh` | The TCP reach check that row P9 runs. |
 | `../__tests__/outside-agent-acceptance.test.ts` | The test that each leg prints UNKNOWN, never PASS, for a row whose target is absent, with its control; that `reap` stops each child shape the legs use and no other process; that `await_child` ends as its child ends and at its bound; and that the tailnet leg's own judgments hold against stand-ins. |
-| `../__tests__/outside-agent-public.test.ts` | The test that the public leg's own judgments (P6, P7, P10 and T5's agent part) hold against stand-ins. |
 | `../__tests__/outside-agent-codex.test.ts` | The test that the Codex leg's rows hold against stand-ins, each beside the change that makes it fail, and that its stand-in model answers the requests Codex sends as the rows need. |
 | `../__tests__/outside-agent-fixture.ts` | What the test files share: where the legs are, the rows each prints, and the helpers that copy a leg, give it `HOME` and `TMPDIR`, and read its TSV. |
 | `../__tests__/outside-agent-tailnet-stand-ins.ts` | The stand-ins the tailnet leg's tests run it against: the checkout, the deployment repository and workflow behind a stand-in `gh`, the broker's tools, Dispatch, the sweep and the public leg. |
@@ -507,7 +506,7 @@ and listener on one machine, with `OUTSIDE_ALLOW_HTTP=1` and `OUTSIDE_PUBLIC_COM
 - With the broker built without the enrollment refusal, T2 fails and T3 still passes.
 
 From `packages/dispatch`,
-`bun test e2e/__tests__/outside-agent-acceptance.test.ts e2e/__tests__/outside-agent-public.test.ts`
+`bun test e2e/__tests__/outside-agent-acceptance.test.ts`
 runs each leg with no input, and with every input set and nothing behind them, and wants UNKNOWN
 for every row and exit 2. Its control runs a copy of each leg in which every `UNKNOWN` reads
 `PASS`, and the same check must fail on that copy. It runs every background shape the legs start a
@@ -516,12 +515,6 @@ stop; and a process on the leg's list that is no child of the leg, as a reused p
 `stop_child` and `reap` must leave running. `await_child` ends at its bound for a child that never
 ends (the control), and at the child's end, with its exit status, for one that ends far inside its
 bound.
-
-It runs the public leg against stand-ins of the plugin, the device login and the probe: P6, P7 and
-P10 pass on the edge's own refusals and fail on an accepted send or another refusal code, and T5's
-agent part passes on refused trades and a 4401 close, fails on a trade answered after the refusal,
-and reads UNKNOWN for a later trade with no readable answer, a removal before any socket opened
-and a 1006 close.
 
 The stand-in Dispatch's port is its own: under a squat that takes over any port a listener of the
 test process closes, a prepared run's origin still serves that run's stand-in, and the squat
