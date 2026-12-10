@@ -269,7 +269,7 @@ that message has you push, let your subagents and background jobs finish or stop
 The merger pushes only a merge of the base forward, and makes this read after that push as any role does;
 the results at the new head are the implementer's, and the tester's where the task has a tester step, to record, so it asks them as its part says, and it merges nothing until the pull request names its commit.
 
-A file-backed phase (planning, implementing, testing, reviewing) ends with a handoff record on the Dispatch issue, under the phase's word (`plan`, `implement`, `test` or `review`).
+To complete a file-backed phase (planning, implementing, testing, reviewing), write a handoff record on the Dispatch issue, under the phase's word (`plan`, `implement`, `test` or `review`).
 Pass its body on standard input, never as a file in the workspace, which jj snapshots into the working-copy commit, and never with the `write` tool to a path that starts with `$`, since that tool expands no variable and makes a directory of that name in the workspace.
 The body is a JSON object of `head` and, where you have one, `note`, and of no other key but those your role part adds:
 the record already carries the issue, the phase, the version, the writer and the time, so the body repeats none of them.
@@ -284,11 +284,17 @@ The implementer's implementing completion is refused when its record names no he
 The daemon reads the record back from Dispatch and refuses `HANDOFF_RECORD_REQUIRED` (the completion names no record), `HANDOFF_RECORD_NOT_FOUND` (Dispatch has no such record), `DISPATCH_READ_FAILED` (Dispatch did not answer:
 complete again once it does), `HANDOFF_RECORD_MISMATCH` (the record is another issue's, another phase's or another version), `HANDOFF_SESSION_MISMATCH` (a session other than your claim's wrote the record;
 a record carried from before handoffs moved to the Dispatch issue is under the daemon's own session, so write your own handoff from your session with `dispatch handoff-write`, in the shape your role part gives, then complete), `HANDOFF_NOT_NEW` (the record is the one you named for your previous phase:
-write this phase's handoff before completing), and the implementer's completion of implementing with no open pull request on the issue branch, or with the open one at another head than its commit (`HANDOFF_NO_PULL_REQUEST`:
-open the pull request and complete again at the same commit;
-for one at another head, which the refusal names beside your commit:
+write this phase's handoff before completing), and the implementer's completion of implementing with no open or eligible merged pull request of its own, or with the open one at another head than its commit (`HANDOFF_NO_PULL_REQUEST`).
+
+For a next change after a retained predecessor merge, with no own PR and only an external record corrected, follow `skill://legion-worker/references/next-change-with-no-pull-request.md`.
+Send the architect the exact changed record, its version and evidence, then stop.
+Create no empty commit or PR and claim no completion.
+For repository work with no own pull request, open a new one and complete there.
+A change's own PR already merged before `merging` keeps ordinary task steps.
+For an open pull request at another head, which the refusal names beside your commit:
 when that head holds your commit, stand on it, `jj -R "$LEGION_WORKSPACE" git fetch` then `jj -R "$LEGION_WORKSPACE" new legion/<issue>@origin`, record the handoff again with `head` set to it and complete again;
-when your commit is newer, GitHub did not move the pull request onto your push, so carry it with an empty commit of your own as the carry step above says, push it, record the handoff at that new `@-` and complete there).
+when your commit is newer, GitHub did not move the pull request onto your push, so carry it with an empty commit of your own as the carry step above says, push it, record the handoff at that new `@-` and complete there.
+
 A refusal moves nothing.
 The daemon keeps a refusal its workflow writes under that call's key, other than one of the plan's rating, so the same call again is answered `HANDOFF_ALREADY_RECORDED`;
 a call corrected to name a new handoff record, or in retro and merging, which write none, a new commit, is a new key and is applied.
