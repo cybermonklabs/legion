@@ -3,23 +3,23 @@
 // The basebuild tag holds per-change tools, not standing tests. Each is run at a child's head
 // against a base its Verification document names, never on its own as a check of main: this
 // file's TestTheStoreCensusReadsZeroDifferences, and the predicate-and-lens read cost of the
-// INFRA-1098 tree's branches (predicate_lens_read_cost_test.go, which only those branches carry).
+// branches that carry predicate_lens_read_cost_test.go.
 // That read cost runs only where LEGION_SCALE_TEST=1 is set.
 // Each builds the server at the commit BASELINE_SHA names (baseBuild, testbaseline.Commit) and
 // compares it with this build, so it needs a checkout that holds that commit, and takes from 2 to
 // 45 minutes on an issue pod. graph_cost_test.go holds the two arms, the clock and the order
 // statistic a cost tool builds on, and read_cost_test.go and write_cost_test.go the corpora and
-// readers; the cost tests of #3178 that drove them are gone from main (no Verification of an open
-// child names them), and the helpers stay for the INFRA-1098 tree's branches.
+// readers, which stay for the branches that carry predicate_lens_read_cost_test.go.
 //
 // The census needs a base that lacks at least one migration of the build under test:
 // requireTheSizingRunsBeforeTheMigration requires the census to say the store is absent over the
 // database the base leaves, and graphcensus.storeAbsence says so only where a migration this
-// build embeds is not applied. A branch that adds a migration uses its fork point with main. A
-// branch that adds none uses the first parent of the newest commit that adds a migration on its
-// fork point's first-parent history; this command names that commit, from any directory:
+// build embeds is not applied. A branch that adds a migration uses the base baseBuild names for
+// it: its fork point with main, or its parent's head where it is stacked. A branch that adds none
+// uses the first parent of the newest commit that adds a migration on its fork point's
+// first-parent history; this command prints that base, from any directory:
 //
-//	git log --first-parent --diff-filter=A -1 <fork point> -- ':/packages/envoy/internal/dispatch/store/migrations/*.up.sql'
+//	git rev-parse "$(git log --first-parent --diff-filter=A -1 --format=%H <fork point> -- ':/packages/envoy/internal/dispatch/store/migrations/*.up.sql')^"
 //
 // They carry a build tag of their own and no CI job runs it: each is run on the pod, one at a
 // time and by name, as
@@ -28,7 +28,7 @@
 
 package main
 
-// The store census end to end, from before the migration that made the store
+// The store census end to end, from before this build's migrations
 // (the check c-census). The test is TestTheStoreCensusReadsZeroDifferences below,
 // and everything else in this file is what it drives.
 
