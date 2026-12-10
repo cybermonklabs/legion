@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lockTimeoutSetting is the zero Locking's lock_timeout as Postgres takes it, production's 5000ms.
-var lockTimeoutSetting = Locking{}.timeoutSetting()
-
 // Configured locking serializes millisecond bounds, caps the first lock's wait, selects ordinary
 // and index-build timeouts independently, and scales its watch interval with the bound.
 //

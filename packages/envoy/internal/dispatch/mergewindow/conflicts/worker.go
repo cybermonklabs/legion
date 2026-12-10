@@ -178,9 +178,9 @@ type handler struct {
 	observePut func(k int, kept bool)
 }
 
-// deadlineClock is the part of internal/clock's Clock, with the same signatures, that forwardBy
-// reads (handler.clock), so clock.Real and a clocktest.Fake fit it. The worker builds from the
-// standard library alone (docker/merge-window.Dockerfile), so it imports no clock package.
+// deadlineClock is the part of clock.Clock, with the same signatures, that forwardBy reads
+// (handler.clock), so clock.Real and a clocktest.Fake fit it. The worker builds from the standard
+// library alone (docker/merge-window.Dockerfile), so it imports no clock package.
 type deadlineClock interface {
 	Now() time.Time
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
