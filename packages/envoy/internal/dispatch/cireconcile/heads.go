@@ -57,6 +57,111 @@ func streamChanged(err error) bool {
 	return cistore.IsStreamChanged(err)
 }
 
+// coverageGate is a Writer that sends a write of a head, or a delete of a request, only where its
+// repository is not covered at that moment, and refuses it with ErrCovered otherwise (gated). Its
+// listings of the verify and read requests leave out each request of a covered repository, so the
+// verify loop answers and deletes none of them; its other reads (CarriesHead, ReadMarks) are the
+// writer's own. It is here, beside Writer, for the same reason as the helpers above.
+type coverageGate struct {
+	Writer
+	covers func(owner, repo string) bool
+}
+
+// refuse is ErrCovered for the head owner/repo#number, or nil where the processor does not cover
+// owner/repo.
+func (g coverageGate) refuse(owner, repo, number string) error {
+	if !g.covers(owner, repo) {
+		return nil
+	}
+	return fmt.Errorf("%s/%s#%s: %w", owner, repo, number, ErrCovered)
+}
+
+func (g coverageGate) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
+	for _, observation := range observations {
+		if err := g.refuse(observation.Owner, observation.Repo, observation.Number); err != nil {
+			return false, err
+		}
+	}
+	return g.Writer.RecordRuns(ctx, observations)
+}
+
+func (g coverageGate) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
+	if err := g.refuse(observation.Owner, observation.Repo, observation.Number); err != nil {
+		return false, err
+	}
+	return g.Writer.RecordSuite(ctx, observation)
+}
+
+func (g coverageGate) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
+	if err := g.refuse(observation.Owner, observation.Repo, observation.Number); err != nil {
+		return false, err
+	}
+	return g.Writer.RecordStatus(ctx, observation)
+}
+
+func (g coverageGate) MarkVerified(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
+	if err := g.refuse(head.Owner, head.Repo, head.Number); err != nil {
+		return false, err
+	}
+	return g.Writer.MarkVerified(ctx, head, revision, stream)
+}
+
+func (g coverageGate) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
+	if err := g.refuse(head.Owner, head.Repo, head.Number); err != nil {
+		return err
+	}
+	return g.Writer.DoneVerifying(ctx, head, revision)
+}
+
+func (g coverageGate) RetireVerify(ctx context.Context, request contracts.CIVerifyRequest) (cistore.Retirement, uint64, error) {
+	if err := g.refuse(request.Head.Owner, request.Head.Repo, request.Head.Number); err != nil {
+		return cistore.RetirementRefused, 0, err
+	}
+	return g.Writer.RetireVerify(ctx, request)
+}
+
+func (g coverageGate) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop cistore.VerifyStop, stream int64) (bool, error) {
+	if err := g.refuse(head.Owner, head.Repo, head.Number); err != nil {
+		return false, err
+	}
+	return g.Writer.ClearVerifyStop(ctx, head, stop, stream)
+}
+
+func (g coverageGate) DoneReading(ctx context.Context, head contracts.CIHead, revision uint64) error {
+	if err := g.refuse(head.Owner, head.Repo, head.Number); err != nil {
+		return err
+	}
+	return g.Writer.DoneReading(ctx, head, revision)
+}
+
+func (g coverageGate) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
+	listed, err := g.Writer.VerifyRequests(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var uncovered []contracts.CIVerifyRequest
+	for _, request := range listed {
+		if !g.covers(request.Head.Owner, request.Head.Repo) {
+			uncovered = append(uncovered, request)
+		}
+	}
+	return uncovered, nil
+}
+
+func (g coverageGate) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
+	listed, err := g.Writer.ReadRequests(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var uncovered []contracts.CIReadRequest
+	for _, request := range listed {
+		if !g.covers(request.Head.Owner, request.Head.Repo) {
+			uncovered = append(uncovered, request)
+		}
+	}
+	return uncovered, nil
+}
+
 // object is one GitHub check run, check suite or commit status as its listing answers it, the
 // shape contracts.GithubCIObservation or contracts.GithubStatusObservation maps.
 type object = map[string]any

@@ -23,14 +23,21 @@ import (
 const WriterHeader = "Envoy-Writer"
 
 // WriterMark is the writer a marked handle names in WriterHeader on each write it makes
-// (MarkedBy). The zero WriterMark marks nothing: MarkedBy with it is the handle unmarked. The one
-// mark this module writes is IntakeProcessorMark.
+// (MarkedBy). The zero WriterMark marks nothing: MarkedBy with it is the handle unmarked. The two
+// marks this module writes are IntakeProcessorMark and DispatchFallbackMark.
 type WriterMark struct{ writer string }
 
 // IntakeProcessorMark is the intake processor's mark, `Envoy-Writer: intake-processor`: the
 // hand-over's reader counts each change of envoy_ci_state and envoy_webhook_redelivery whose
-// message carries no such mark as a change the processor did not make.
+// message carries neither this mark nor DispatchFallbackMark as a change of a writer that runs a
+// CI loop it should not.
 var IntakeProcessorMark = WriterMark{writer: "intake-processor"}
+
+// DispatchFallbackMark is the mark of a Dispatch replica under DISPATCH_CI_LOOPS=intake,
+// `Envoy-Writer: dispatch-fallback`, on each write and delete of envoy_ci_state it makes for a
+// repository the processor does not cover: the hand-over's reader counts no change that carries
+// it, a fallback write delayed past the moment coverage began among them.
+var DispatchFallbackMark = WriterMark{writer: "dispatch-fallback"}
 
 // String is the mark as WriterHeader carries it, and "" for the zero WriterMark.
 func (m WriterMark) String() string { return m.writer }

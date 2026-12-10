@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -62,11 +63,18 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	if boot.RedeliveryInterval > 0 {
 		redeliveryInterval = boot.RedeliveryInterval
 	}
-	if sweeper != nil {
+	// Under DISPATCH_CI_LOOPS=intake the replica runs no redelivery sweep: it holds the sweep's
+	// lock for as long as it runs (ciLoopsHold, below), and the intake processor's App-hook sweep
+	// takes the sweep over once it reads the stopped marker.
+	intake := boot.CILoops == processes.CILoopsIntake
+	switch {
+	case intake:
+		slog.Info("dispatch: webhook redelivery off under DISPATCH_CI_LOOPS=intake: the intake processor's App-hook sweep runs it")
+	case sweeper != nil:
 		sweeper.GitHubReads = recordGitHubRead
 		slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval)
 		go sweeper.Run(ctx, redeliveryInterval, redeliverLeases)
-	} else {
+	default:
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
 	}
 
@@ -116,12 +124,43 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 		os.Exit(1)
 	}
 	if reconciler != nil {
-		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
 		if boot.VerdictAppID == "" {
 			slog.Info("dispatch: CI reconcile trusts no tester or architect runs and leaves out no verdict App's check suites: both verdict App settings are unset; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID. It still records only the suites of GitHub Actions or of no App")
 		}
 		reconciler.GitHubReads = recordGitHubRead
 		reconciler.PassDeadline = boot.CIReconcilePassDeadline
+	}
+	switch {
+	case intake:
+		// The replica holds the three loops' locks in place of the loops (ciLoopsHold), and under
+		// them reconciles and answers the repositories the intake processor does not cover, as the
+		// processor's answers to its coverage asks say (coverageView), through a writer whose
+		// every write is marked dispatch-fallback. It takes no lease of its own for the pass or
+		// the verify answers: it holds both.
+		view := coverageAsks(natsClient, boot.NATSMachineID)
+		if reconciler != nil {
+			reconciler.Covered = view.Covered
+			reconciler.Open = fallbackOpen(natsClient, ciVerifyWatch)
+			slog.Info("dispatch: CI reconcile and verify of the repositories the intake processor does not cover, under DISPATCH_CI_LOOPS=intake", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
+		}
+		if view != nil {
+			go view.Run(ctx)
+		}
+		markerInterval := cmp.Or(boot.CILoopsMarkerInterval, stoppedMarkerInterval)
+		hold := &ciLoopsHold{
+			leases:            [3]duty.Leases{ciReconcileLeases, ciVerifyLeases, redeliverLeases},
+			pool:              database.Pool,
+			instance:          ciInstance.get,
+			writeMarker:       stoppedMarkerWriter(natsClient, boot.NATSReplicas),
+			reconciler:        reconciler,
+			reconcileInterval: ciReconcileInterval,
+			reconcileAtStart:  boot.CIReconcileAtStart,
+			markerInterval:    markerInterval,
+			logger:            slog.Default(),
+		}
+		go hold.run(ctx)
+	case reconciler != nil:
+		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
 		// ciReconcileFirstTick selects when the loop first tries to run a leased pass.
 		ciReconcileFirstTick := duty.TickAfterInterval
 		if boot.CIReconcileAtStart {
@@ -142,7 +181,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 			MinGap: cireconcile.VerifyInterval,
 			Pass:   reconciler.Verify,
 		})
-	} else {
+	default:
 		slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
 	}
 	switch {

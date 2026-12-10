@@ -780,6 +780,9 @@ Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_
 It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names and runs no `!` command, so it never reads `envoy.natsSeed`:
 a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.
 
+`redeliver-webhooks` refuses to run, exit 1, while the bucket holds the stopped marker `stopped` that a replica under `DISPATCH_CI_LOOPS=intake` writes (CI reconcile, "The hand-over to intake"), naming the marker and the replica that wrote it, before it asks GitHub anything: from then on the intake processor's App-hook sweep keeps the bucket's records, and the command would write them with no lock.
+The running sweep reads and writes no key but its records (`guid.`), its index (`pending.`), `cursor` and `index`, so it skips the marker.
+
 ## Closing stale pull requests
 
 Set `DISPATCH_CLOSE_PULL_REQUESTS=on` to let the delivery reconcile close stale pull requests after refreshing their heads, whether or not delivery settings are saved.
@@ -1861,6 +1864,27 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 - Two builds at once: the listener deploys before Dispatch.
   A Dispatch of the release before read requests lists the verify requests alone (`verify.*.*.*.*`), so it never sees a read request, which waits in the bucket for this release or its seven-day TTL; a listener of the release before decodes a read request as a record stored under another key than its own and keeps none of it (`decodeState`).
   A listener of the release before publishes no workflow run that names a pull request, a CI-results run's included, so until the listener deploys, a push run of a branch an open pull request has as its head reaches Dispatch only by the pass's listing.
+
+### The hand-over to intake (`DISPATCH_CI_LOOPS`)
+
+`DISPATCH_CI_LOOPS` names which program runs the CI reconcile pass, the CI verify loop and the webhook redelivery sweep: `dispatch` (the default, every behaviour above) or `intake`.
+Any other value refuses startup, and `intake` needs `ENVOY_MACHINE_ID`, the machine id Dispatch's NATS user is granted under (`natsgrant.Dispatch`, the id of the listener beside it), which an unset or refused value (`bus.CheckListenerMachineID`) refuses startup naming.
+
+- A replica under `intake` starts none of the three loops.
+  It takes their three session advisory locks, `ci-reconcile`, `ci-verify` and `webhook-redelivery`, all three or none in that order, each on the lease pool connection its loop reserves in every configuration (`startupState.reserveLeases`), so it takes no connection more than today (`store.LeasePoolSize` 33, `store.ConnectionsPerProcess` 124).
+  Where one is held it gives back those it took and tries again five seconds later, so of two such replicas one holds all three, and it holds them for as long as it runs: a replica of the default setting beside it finds each held and skips its passes.
+  Its duty lines carry `ci_loops=intake`.
+- It registers `intake` in `server_process_ci_loops` beside its `server_processes` row ("Two builds at once").
+  Once it holds the three locks and the registry shows no live process that runs the loops (a row of `dispatch`, or no row at all, which is a build before this one), it writes the key `stopped` of `envoy_webhook_redelivery`, `{"replica": <its registry id>, "at": <RFC 3339>}`, and again every 10 minutes while it holds the locks (`DISPATCH_TEST_CI_LOOPS_MARKER_INTERVAL` in a test), since the bucket's keys expire 72 hours after their last write.
+  The intake processor starts its reconcile, its verify and read answers and its App-hook sweep once it reads the marker, writes `handover.taken` of `envoy_intake_state`, and never waits for the marker again.
+- Under the locks it holds, and taking neither again, it runs the pass on its interval and the verify loop with no lease of their own, for each tracked repository the intake processor does not cover.
+  It asks the processor which repositories it covers at least every 15 seconds: a core NATS publish on `envoy.intake.coverage.ask` whose reply subject is `envoy.intake.coverage.reply.<ENVOY_MACHINE_ID>.<nonce>`, a nonce of 128 random bits for each ask, collecting every answer of the ask's window.
+  A repository is covered for 2 minutes of the replica's own clock after the newest ask an answer names it covered in, until an answer to a later ask names it ended with no answer of that ask naming it covered; a foreign answer, or one to an ask older than 2 minutes, counts nothing, and no answer is no coverage.
+  The pass takes up no head of a covered repository, the verify loop lists no request of one, and each write of a head and each delete of a request asks again just before it is sent and is not sent where the repository has come to be covered (`cireconcile.ErrCovered`).
+  Each write and delete it does make is marked `Envoy-Writer: dispatch-fallback`, with the expected-revision header, which the processor's hand-over reader counts as no conflict.
+  The pass line then carries `heads_covered`, the heads it left to the processor.
+- The pass's repair of missed CI-results runs still runs, under the `ci-reconcile` lock it holds, and with no CI record writer bound it runs alone: it writes Dispatch's spec-check results and nothing of `envoy_ci_state`.
+- `/healthz`'s `ci_loops` member names the setting and each loop `off` (`on` under `dispatch` where the loop runs); its `github.webhook_redelivery` entry is `off`.
 
 ## Moving uploaded files to the bucket
 
@@ -2950,6 +2974,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Each process registers the owner lock protocol it serialises those writers by (`server_processes.owner_lock_protocol`, migration `20261115100924_server_processes_owner_lock_protocol`): a build that takes the owner's row first and holds it to its commit, as every build before that migration does, reads the column's default 0, and a build that takes the owner's advisory lock first (`store.LockOwner`) registers 1.
   A build at 1 names 1 in the `dashboard_builds` row its boot publishes too (migration `20261115200014_owner_lock_legacy_gate`), and an earlier build's row reads 0.
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take, the same way.
+
+- **The CI loops' program.**
+  Each process registers which program runs Dispatch's three CI loops in `server_process_ci_loops`, keyed by its instance (migration `20261210111937_server_process_ci_loops`): `dispatch` or `intake`, as its `DISPATCH_CI_LOOPS` names it (CI reconcile, "The hand-over to intake").
+  A live process with no row there is a build before this one, which runs the loops, so a replica under `intake` writes no stopped marker while one is in the fleet's live window (`processes.CILoopRunners`); it holds the loops' locks all the same, so that build's passes skip.
 
 - **An earlier build in the fleet.**
   An earlier build is in the fleet while a row of it in `server_processes` has heartbeated within the last 10 minutes (`store.OwnerLockLegacyWindow`, the registry's prune age, `processes.PruneAge`), so until it is deregistered or pruned, or for an hour after it last arrived (`store.OwnerLockMarkWindow`).
@@ -5406,6 +5434,9 @@ The release before it names neither new table nor the new column.
 Databases that ran the original `20261202072449` text keep its unused keyword column.
 Migration `20261206134926_server_process_registrations` supplies both registration tables where either original column-adding migration ran, with no backfill and no lock on `server_processes`.
 Readers ignore orphan registrations because every read starts from live `server_processes` rows.
+Migration `20261210111937_server_process_ci_loops` creates `server_process_ci_loops`, keyed by the process's `instance` with `ci_loops text not null` checked to `dispatch` or `intake`, which admission writes in the same statement as `server_processes` and deregistration and prune delete with it ("Two builds at once", above).
+The table has no foreign key and no statement names an existing table, so the migration takes no lock on `server_processes`; the release before it neither reads nor writes the table, and its process, with no row, reads as one that runs the loops, which it does.
+Its census answers `0`.
 
 Before rolling back past migration `20261202072449_search_text_versions_spec` to a build before it, run `envoy-dispatch keyword-versions-restore`, and roll back only once it reports none left:
 the keyword fill's pass of this build stores a replaced issue version's spec vector once (`search_text_versions_spec` marks such a row `'version'`), and a build before the migration reads that stored vector as the version's whole one ("Two builds at once", above).

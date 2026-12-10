@@ -52,6 +52,26 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 	return &redeliver.Sweeper{GitHub: github, Open: open, Limits: limits, Logger: slog.Default(), Pace: redeliveryPace}, nil
 }
 
+// stoppedMarkerWriter writes the stopped marker of a replica under DISPATCH_CI_LOOPS=intake to the
+// sweep's bucket, made with replicas copies where it is absent (redeliver.OpenState), through the
+// client's connection at the moment of each write, so a write after a reconnect goes through the
+// connection the client holds then. It answers nil without NATS, which writes no marker.
+func stoppedMarkerWriter(natsClient *bus.Client, replicas int) func(ctx context.Context, replica string, at time.Time) (uint64, error) {
+	if natsClient == nil {
+		return nil
+	}
+	return func(ctx context.Context, replica string, at time.Time) (uint64, error) {
+		if !natsClient.Connected() {
+			return 0, errors.New("NATS is not connected, so the stopped marker cannot be written yet")
+		}
+		kv, err := redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), replicas)
+		if err != nil {
+			return 0, err
+		}
+		return redeliver.WriteStopped(kv, replica, at)
+	}
+}
+
 // redeliverWebhooks is the operator command over the same sweep: it lists the App webhook's
 // failed deliveries since --since and, unless --dry-run, redelivers them under the running
 // sweep's rules and records. It leaves the running sweep's cursor alone. It opens the database
@@ -113,6 +133,13 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		return 1
 	}
 	defer natsClient.Close()
+	// The App-hook sweep is the intake processor's once a replica under DISPATCH_CI_LOOPS=intake
+	// writes the stopped marker, and this command writes the sweep's records with no lock, so it
+	// refuses to run beside the marker, before it asks GitHub anything.
+	if refusal := refuseBesideStoppedMarker(ctx, natsClient, replicas); refusal != "" {
+		fmt.Fprintln(out, "redeliver-webhooks: "+refusal)
+		return 1
+	}
 	dataDir, err := defaultDataDir()
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: resolve data dir: %v\n", err)
@@ -144,6 +171,25 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		return 1
 	}
 	return 0
+}
+
+// refuseBesideStoppedMarker is why redeliver-webhooks refuses to run, "" where it may: the sweep's
+// bucket holds the stopped marker (redeliver.StoppedKey), or the marker could not be read, which
+// is refused too, since a run beside it would write the processor's records with no lock.
+func refuseBesideStoppedMarker(ctx context.Context, natsClient *bus.Client, replicas int) string {
+	kv, err := redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), replicas)
+	if err != nil {
+		return fmt.Sprintf("read the stopped marker: %v", err)
+	}
+	stopped, held, err := redeliver.ReadStopped(kv)
+	switch {
+	case err != nil:
+		return err.Error()
+	case held:
+		return fmt.Sprintf("%s holds the stopped marker %q (written by %q at %s): the intake processor runs the App-hook sweep, so this command writes no record beside it",
+			bus.WebhookRedeliveryBucket, redeliver.StoppedKey, stopped.Replica, stopped.At.Format(time.RFC3339))
+	}
+	return ""
 }
 
 // writeRedeliveryReport writes report to out: a table of its decisions, then one summary line. A

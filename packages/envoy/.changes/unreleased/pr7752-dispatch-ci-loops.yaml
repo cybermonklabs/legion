@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `DISPATCH_CI_LOOPS` (`dispatch`, the default, or `intake`) hands Dispatch's three CI loops to
+  the intake processor. A replica under `intake` needs `ENVOY_MACHINE_ID`, starts none of the CI
+  reconcile pass, the CI verify loop and the webhook redelivery sweep, and holds their three
+  locks (`ci-reconcile`, `ci-verify`, `webhook-redelivery`) all three or none, on the lease
+  connections the loops already reserve. It registers `intake` in the new
+  `server_process_ci_loops` table (migration `20261210111937_server_process_ci_loops`, which takes
+  no lock on `server_processes`; its census answers `0`). Once no live process runs the loops it
+  writes the key `stopped` of `envoy_webhook_redelivery`, and again every 10 minutes. Under those
+  locks it keeps reconciling and answering the repositories the processor does not cover, which
+  it asks on `envoy.intake.coverage.ask`, each write marked `Envoy-Writer: dispatch-fallback`
+  (`bus.DispatchFallbackMark`), and keeps the repair of missed CI-results runs. `/healthz` gains
+  `ci_loops`. `envoy-dispatch redeliver-webhooks` refuses to run while the marker exists.
+  `internal/intake/handover` gains the processor's hand-over gate, its reader of unmarked changes
+  (`envoy_intake_handover_conflicts_total`, `envoy_intake_handover_blind_starts_total`) and its
+  answerer of the coverage asks.
+custom:
+  Issue: pr7752

@@ -139,6 +139,18 @@ type bootConfig struct {
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
 	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
 	RedeliveryInterval time.Duration
+	// CILoops is DISPATCH_CI_LOOPS: processes.CILoopsDispatch (the default) or
+	// processes.CILoopsIntake, under which the replica holds the three CI loops' locks and runs
+	// them only for the repositories the intake processor does not cover (ciLoopsHold).
+	CILoops string
+	// NATSMachineID is ENVOY_MACHINE_ID, the machine id Dispatch's NATS user is granted under,
+	// which names the coverage asks' reply family (bus.IntakeCoverageReplyPrefix): required under
+	// CILoopsIntake, and "" where unset in dispatch mode, which reads it nowhere else.
+	NATSMachineID string
+	// CILoopsMarkerInterval is how often a replica under CILoopsIntake writes the stopped marker
+	// again, zero for stoppedMarkerInterval's ten minutes; only
+	// DISPATCH_TEST_CI_LOOPS_MARKER_INTERVAL, under the test hooks, sets it.
+	CILoopsMarkerInterval time.Duration
 	// DeliveryReconcileInterval is how often the delivery reconcile pass runs, zero for
 	// delivery.ReconcileInterval's five minutes; only DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
 	// under the test hooks, sets it, since no end-to-end test can wait five minutes for a pass.

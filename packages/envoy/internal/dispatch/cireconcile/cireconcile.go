@@ -211,6 +211,15 @@ type Reconciler struct {
 	// the pairs it reads each run under. Nil reads no run, which is a test's Reconciler that is not
 	// about those runs.
 	CIResults *delivery.CIResults
+	// Covered answers whether the intake processor covers repository, owner/name as GitHub names
+	// it, which a replica under DISPATCH_CI_LOOPS=intake learns from the processor's answers to
+	// its coverage asks (cmd/dispatch's coverageView). Under it a pass takes up no head of a
+	// covered repository, the verify loop answers no request of one and deletes none, and every
+	// write of a head and delete of a request asks again just before it is sent and is not sent
+	// where the repository has come to be covered (gated). A pass that binds no writer still reads
+	// the CI-results runs an event missed, which write nothing of the CI bucket (Pass). Nil covers
+	// none and changes nothing, which is every Reconciler of a replica in dispatch mode.
+	Covered func(repository string) bool
 	// now is the Reconciler's clock (clock), and time.Now when it is nil, which is every Reconciler
 	// but a test's. Every wait, retry, interval and window the Reconciler keeps reads it, the end
 	// of a rate-limit stop (stopAt) included. A pass's deadline and pacing gaps are passClock's, and

@@ -30,6 +30,7 @@ go_test(
         "index_test.go",
         "main_test.go",
         "parallel_rule_test.go",
+        "stopped_test.go",
         "sweep_lease_test.go",
         "sweep_test.go",
         "sweep_wait_test.go",

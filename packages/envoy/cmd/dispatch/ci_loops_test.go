@@ -39,6 +39,10 @@ const (
 // the setting a test gives in place of the 10 minutes production waits.
 const ciLoopsMarkerInterval = "DISPATCH_TEST_CI_LOOPS_MARKER_INTERVAL"
 
+// ciLoopsMachineID is ENVOY_MACHINE_ID of a replica under DISPATCH_CI_LOOPS=intake, which requires
+// it: the machine id its NATS user is granted under, which names its coverage asks' replies.
+const ciLoopsMachineID = "example-dispatch"
+
 // ciLoopsClientID is the GitHub App the replicas sign in as, and the fake webhook's.
 const ciLoopsClientID = "Iv1.ciloops"
 
@@ -46,8 +50,8 @@ const ciLoopsClientID = "Iv1.ciloops"
 // as every process serving one database must.
 const ciLoopsSigningKey = "ci-loops-signing-key"
 
-// webhookRedeliveryLease is the webhook redelivery sweep's lock (internal/dispatch/redeliver,
-// whose name for it is unexported).
+// webhookRedeliveryLease is the webhook redelivery sweep's lock (redeliver.Lease), written here as
+// the string: the name is the contract between two envoy-dispatch processes of two builds.
 const webhookRedeliveryLease = "webhook-redelivery"
 
 // ciLoopLeases are the three loops' locks, in the order a stopped replica takes them.
@@ -89,6 +93,9 @@ func (r *ciLoopsRig) replica(t *testing.T, loops string, env map[string]string) 
 	}
 	if loops != "" {
 		settings[ciLoopsSetting] = loops
+	}
+	if loops == ciLoopsIntake {
+		settings["ENVOY_MACHINE_ID"] = ciLoopsMachineID
 	}
 	for name, value := range env {
 		settings[name] = value
@@ -175,6 +182,29 @@ func TestAStoppedReplicaHoldsEachLoopsLock(t *testing.T) {
 	stopped := rig.replica(t, ciLoopsIntake, nil)
 	stopped.waitHealthy(t)
 	testwait.WithinPolling(t, ciLoopsBound, 200*time.Millisecond, "the stopped replica to hold the three loops' locks", func() bool { return rig.held(t) })
+	t.Run("each lock on its loop's reservation", func(t *testing.T) {
+		// The replica started, so leaseCallers.Complete counted no fourth caller beside the
+		// reservations it had in every configuration (store.LeasePoolSize stays 33); and its three
+		// locks are held by three sessions, one connection of the lease pool each, the reservations
+		// "CI reconcile", "CI verify" and "webhook redelivery" its loops hold in dispatch mode.
+		if strings.Contains(stopped.Output.String(), "the lease pool's callers are not its connections") {
+			t.Fatalf("the stopped replica's lease pool callers are not its connections:\n%s", stopped.Output.String())
+		}
+		var sessions int
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select count(distinct pid) from pg_locks
+			where locktype = 'advisory' and granted and objsubid = 2
+			  and database = (select oid from pg_database where datname = current_database())
+			  and objid = any (select hashtext(name)::oid from unnest($1::text[]) name)`, ciLoopLeases).Scan(&sessions); err != nil {
+			t.Fatalf("read the sessions that hold the three locks: %v", err)
+		}
+		if sessions != len(ciLoopLeases) {
+			t.Errorf("the three locks are held by %d sessions, want one connection each (%d)", sessions, len(ciLoopLeases))
+		}
+		if store.LeasePoolSize != 33 || store.ConnectionsPerProcess != 124 {
+			t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want 33 and 124: the holds take no reservation of their own", store.LeasePoolSize, store.ConnectionsPerProcess)
+		}
+	})
 	old := rig.replica(t, "", nil)
 	old.waitHealthy(t)
 	old.WaitForOutput(t, skippedLine(cireconcile.Lease), skippedLine(webhookRedeliveryLease))

@@ -254,13 +254,15 @@ type Sweeper struct {
 	state bus.KeyValue
 }
 
-// webhookRedeliveryLease names the lease one sweep of Run's loop runs under. It is not what makes
-// the sweep safe to run twice: every redelivery is already claimed by a compare-and-set on the
-// delivery's record in the sweep's NATS KV bucket, so two processes sweeping at once ask GitHub
-// for no delivery twice. It is the GitHub rate limit: each sweep lists every failed attempt in
-// its window, page by page, against one installation's limit, and N processes sweeping is N
-// times those list calls for one result.
-const webhookRedeliveryLease = "webhook-redelivery"
+// Lease names the lease one sweep of Run's loop runs under. It is not what makes the sweep safe to
+// run twice: every redelivery is already claimed by a compare-and-set on the delivery's record in
+// the sweep's NATS KV bucket, so two processes sweeping at once ask GitHub for no delivery twice.
+// It is the GitHub rate limit: each sweep lists every failed attempt in its window, page by page,
+// against one installation's limit, and N processes sweeping is N times those list calls for one
+// result. A Dispatch replica under DISPATCH_CI_LOOPS=intake holds it for as long as it runs, beside
+// cireconcile.Lease and cireconcile.VerifyLease, so no replica of an earlier build sweeps while the
+// processor's sweep runs (cmd/dispatch's ciLoopsHold).
+const Lease = "webhook-redelivery"
 
 // jittered is the wait Run leaves after each sweep (duty.JitteredWithin). It is a variable only so
 // a test can fix the draw.
@@ -273,7 +275,7 @@ var jittered = duty.JitteredWithin
 // processes started together drift apart rather than reaching the lease in step every interval
 // for the life of both. The first sweep is not delayed: a process that starts sweeps at once.
 //
-// Each sweep runs under webhookRedeliveryLease for one period of duty.LeasePeriod(interval), 0.9
+// Each sweep runs under Lease for one period of duty.LeasePeriod(interval), 0.9
 // of the interval, so one sweep's listings are what the installation's rate limit pays for that
 // period however many processes sweep - a process that starts in the middle of another's period,
 // which is what a rolling update makes, finds that period swept and skips. The period follows
@@ -297,7 +299,7 @@ func (s *Sweeper) run(ctx context.Context, interval time.Duration, leases duty.L
 	c := s.clock()
 	due := c.Now()
 	for {
-		exclusive(ctx, nil, leases, webhookRedeliveryLease, due, duty.LeasePeriod(interval), s.sweepAndReport)
+		exclusive(ctx, nil, leases, Lease, due, duty.LeasePeriod(interval), s.sweepAndReport)
 		timer := c.NewTimer(jittered(interval))
 		select {
 		case <-ctx.Done():

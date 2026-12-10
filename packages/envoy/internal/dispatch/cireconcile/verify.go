@@ -166,6 +166,10 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 		// read, and the next pass binds the writer again.
 		return next
 	}
+	// Under DISPATCH_CI_LOOPS=intake the requests of a repository the processor covers are not
+	// listed, so none is answered or deleted here, and each write and delete asks again just
+	// before it is sent (gated).
+	writer = r.gated(writer)
 	requests, err := writer.VerifyRequests(ctx)
 	if err != nil {
 		r.Logger.Warn("ci verify did not list the verify requests", "error", err)

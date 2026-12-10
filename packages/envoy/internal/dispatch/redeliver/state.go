@@ -19,8 +19,9 @@ import (
 // The sweep's state is the NATS KV bucket OpenState opens, and this file is the layer that reads
 // and writes it: the record one delivery's memory is kept as and what a sweeper asks of it, the
 // cursor record, the read and the write of each, the scan of every record the bucket holds, and
-// what tells a lost compare-and-set from a refusal. It decides nothing about a delivery -- that is
-// sweep.go -- and keys no entry by the minute it is next due, which is index.go.
+// what tells a lost compare-and-set from a refusal; and the stopped marker of the hand-over, which
+// no sweep reads or writes (StoppedKey). It decides nothing about a delivery -- that is sweep.go --
+// and keys no entry by the minute it is next due, which is index.go.
 
 type record struct {
 	Attempts int `json:"attempts"`
@@ -246,4 +247,64 @@ func (s *Sweeper) putRecord(guid string, next record, revision uint64) (uint64, 
 // answered, which this package wrote and bounded itself (scanOpenRecords).
 func bucketErr(err error) error {
 	return githubapp.ShownErr(err)
+}
+
+// StoppedKey is the stopped marker's key in the sweep's bucket, envoy_webhook_redelivery. A
+// Dispatch replica under DISPATCH_CI_LOOPS=intake writes it once it holds the three CI loops'
+// locks (cireconcile.Lease, cireconcile.VerifyLease and Lease) and the registry of live server
+// processes shows no live process that runs the loops, and again every 10 minutes while it holds
+// them, since the bucket's keys expire retention after their last write. The intake processor
+// starts its reconcile, its verify and read answers and its App-hook sweep once it reads the key,
+// whatever its value (internal/intake/handover's MarkerKey, which imports no Dispatch package to
+// name it), and envoy-dispatch redeliver-webhooks refuses to run while it exists.
+//
+// No key the sweep reads or writes is this one: the records are recordPrefix's, the index entries
+// pendingPrefix's, and the cursor and the index's back-fill marker are cursorKey and indexKey, and
+// every scan of the bucket filters by one of those prefixes (scanOpenRecords, openDue), so the
+// sweep neither reads the marker as a delivery nor writes over it.
+const StoppedKey = "stopped"
+
+// Stopped is the stopped marker's value: the registry instance id of the replica that wrote it
+// (processes.Registration.ID) and when it wrote it, on that replica's clock, as JSON
+// {"replica": ..., "at": ...}.
+type Stopped struct {
+	Replica string    `json:"replica"`
+	At      time.Time `json:"at"`
+}
+
+// WriteStopped writes the stopped marker to kv, the sweep's bucket (OpenState), as replica's at
+// at, over whatever the key holds, and answers the revision it was written at. The write carries no
+// writer mark: the hand-over's reader counts no change of StoppedKey, whoever writes it.
+func WriteStopped(kv bus.KeyValue, replica string, at time.Time) (uint64, error) {
+	value, err := json.Marshal(Stopped{Replica: replica, At: at.UTC()})
+	if err != nil {
+		return 0, fmt.Errorf("encode the stopped marker: %w", err)
+	}
+	revision, err := kv.Put(StoppedKey, value)
+	if err != nil {
+		return 0, fmt.Errorf("write the stopped marker %s of %s: %w", StoppedKey, bus.WebhookRedeliveryBucket, err)
+	}
+	return revision, nil
+}
+
+// ReadStopped reads the stopped marker through kv, a handle of the sweep's bucket (a bus.KeyValue
+// or a nats.KeyValue), and reports whether the bucket holds it. A value that does not decode is the
+// marker all the same, since the key alone is the marker: the processor reads the key whatever its
+// value, so a caller that refuses to run beside the marker refuses beside it too, and the value
+// answered is the zero Stopped.
+func ReadStopped(kv interface {
+	Get(key string) (nats.KeyValueEntry, error)
+}) (Stopped, bool, error) {
+	entry, err := kv.Get(StoppedKey)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return Stopped{}, false, nil
+	}
+	if err != nil {
+		return Stopped{}, false, fmt.Errorf("read the stopped marker %s of %s: %w", StoppedKey, bus.WebhookRedeliveryBucket, err)
+	}
+	var stopped Stopped
+	if err := json.Unmarshal(entry.Value(), &stopped); err != nil {
+		return Stopped{}, true, nil
+	}
+	return stopped, true, nil
 }

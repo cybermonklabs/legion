@@ -166,14 +166,17 @@ func (state *startupState) serve() {
 	// /healthz names each GitHub read this process runs, from the copy of the record
 	// startGitHubLoops keeps. A loop this process did not start, for want of NATS or of the App's
 	// private key, is a read it does not run.
+	// Under DISPATCH_CI_LOOPS=intake the redelivery sweep is not run at all, and /healthz names the
+	// three CI loops off (ciLoops).
+	intake := boot.CILoops == processes.CILoopsIntake
 	var reads *gitHubReads
 	if appCfg != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
-			githubreads.WebhookRedelivery:  sweeper != nil,
+			githubreads.WebhookRedelivery:  sweeper != nil && !intake,
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
 			githubreads.DeliveryReconcile:  reconcile.HasApp(),
 			githubreads.CIReconcile:        reconciler != nil,
-		}}
+		}, loops: ciLoopsOf(boot.CILoops, reconciler != nil, sweeper != nil)}
 	}
 	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
@@ -212,6 +215,7 @@ func (state *startupState) serve() {
 		SchemaCreatable:  pmdoc.SchemaCreatable(),
 		EmbedderIdentity: embedderIdentity,
 		FileStore:        fileStore != nil,
+		CILoops:          boot.CILoops,
 	}, registryPruneLeases, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's

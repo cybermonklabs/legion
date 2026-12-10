@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -76,6 +77,40 @@ type gitHubReads struct {
 	runs map[githubreads.Read]bool
 	// recordCopy is the copy githubreads.Copy.Run keeps, which a write by any process refreshes.
 	recordCopy *githubreads.Copy
+	// loops is the ci_loops member: which of the three CI loops this process runs (ciLoopsOf).
+	loops ciLoopsMember
+}
+
+// ciLoopsMember is /healthz's ci_loops member: DISPATCH_CI_LOOPS (setting), and for each of the
+// three CI loops whether this process runs it, "on" or "off". Under intake each is "off": the
+// replica holds their locks and runs none of them for a repository the intake processor covers,
+// whatever fallback it still runs for one it does not. A loop this process did not start for want
+// of NATS or the App's private key is "off" too.
+type ciLoopsMember struct {
+	Setting           string `json:"setting"`
+	CIReconcile       string `json:"ci_reconcile"`
+	CIVerify          string `json:"ci_verify"`
+	WebhookRedelivery string `json:"webhook_redelivery"`
+}
+
+// ciLoopsOf is the ci_loops member of a process under setting that built the CI reconcile pass
+// (reconciles) and the redelivery sweep (sweeps).
+func ciLoopsOf(setting string, reconciles, sweeps bool) ciLoopsMember {
+	state := func(runs bool) string {
+		if runs && setting != processes.CILoopsIntake {
+			return "on"
+		}
+		return "off"
+	}
+	return ciLoopsMember{Setting: setting, CIReconcile: state(reconciles), CIVerify: state(reconciles), WebhookRedelivery: state(sweeps)}
+}
+
+// ciLoops is the ci_loops member of one answer, nil where no App is configured, as github is.
+func (g *gitHubReads) ciLoops() *ciLoopsMember {
+	if g == nil {
+		return nil
+	}
+	return &g.loops
 }
 
 // gitHubReadState is the state /healthz names for one GitHub read.
@@ -304,6 +339,7 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 			SignIn          *bool              `json:"signin"`
 			ServiceTokens   *bool              `json:"service_tokens"`
 			GitHub          *gitHubReadsMember `json:"github"`
+			CILoops         *ciLoopsMember     `json:"ci_loops"`
 			Commit          *string            `json:"commit"`
 			FleetCommit     *string            `json:"fleet_commit"`
 			SchemaVersion   *int               `json:"schema_version"`
@@ -313,7 +349,7 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
-			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
+			GitHub: reads.member(), CILoops: reads.ciLoops(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
 			// kept for one release: decisions-step
 			DecisionsStepOwed: decisions.OwedTotal(),

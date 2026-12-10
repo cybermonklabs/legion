@@ -21,6 +21,26 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	// ENVOY_MACHINE_ID is required under DISPATCH_CI_LOOPS=intake and held to the listener's rule
+	// wherever it is set, and it reaches the coverage view, whose replies come on its family.
+	"ENVOY_MACHINE_ID": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.NATSMachineID != "" {
+			t.Errorf("ENVOY_MACHINE_ID unset in dispatch mode: NATSMachineID = %q, want empty", boot.NATSMachineID)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_CI_LOOPS": "intake"}, "ENVOY_MACHINE_ID is required with DISPATCH_CI_LOOPS=intake")
+		for _, loops := range []string{"intake", ""} {
+			for _, invalid := range []string{"bad id", "a*b", "a>b", "a%2Eb"} {
+				refusedWith(t, map[string]string{"DISPATCH_CI_LOOPS": loops, "ENVOY_MACHINE_ID": invalid}, fmt.Sprintf("ENVOY_MACHINE_ID %q", invalid))
+			}
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_CI_LOOPS": "intake", "ENVOY_MACHINE_ID": " dispatch.example.internal "})
+		if boot.NATSMachineID != "dispatch.example.internal" {
+			t.Fatalf("ENVOY_MACHINE_ID: NATSMachineID = %q, want dispatch.example.internal", boot.NATSMachineID)
+		}
+		if view := coverageAsks(&bus.Client{}, boot.NATSMachineID); view.replyPrefix != bus.IntakeCoverageReplyPrefix("dispatch.example.internal") || view.askSubject != bus.IntakeCoverageAskSubject {
+			t.Errorf("the coverage view asks on %q with replies under %q, want %q and %q", view.askSubject, view.replyPrefix, bus.IntakeCoverageAskSubject, bus.IntakeCoverageReplyPrefix("dispatch.example.internal"))
+		}
+	},
 	"NATS_URLS": func(t *testing.T) {
 		if cfg, err := envoyJSON(t, map[string]string{"NATS_URLS": "nats://one:4222, nats://two:4222"}); err != nil || !slices.Equal(cfg.Envoy.NatsURLs, []string{"nats://one:4222", "nats://two:4222"}) {
 			t.Errorf("set: %+v, %v; want the variable over envoy.json", cfg, err)

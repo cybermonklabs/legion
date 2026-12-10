@@ -39,6 +39,9 @@ type counts struct {
 	// still.
 	waiting int
 	held    int
+	// covered counts the heads the pass took up and left to the intake processor, which covers
+	// their repository (Reconciler.Covered): it read and wrote nothing of them.
+	covered int
 	// deadline says the pass's own bound ended it, so the heads it did not reach are the next
 	// pass's to take up.
 	deadline bool
@@ -156,5 +159,10 @@ func (r *Reconciler) report(c *counts, at *stop, took time.Duration) {
 		"ci_results_runs_capped", c.runsCapped,
 		"read_requests_read", r.readRequestsRead.Swap(0),
 		"read_request_requests", r.readRequestCalls.Swap(0))
+	if r.Covered != nil {
+		// Under DISPATCH_CI_LOOPS=intake alone, so the line of a pass in dispatch mode is the line
+		// it has always been.
+		attrs = append(attrs, "heads_covered", c.covered)
+	}
 	r.Logger.Info("ci reconcile pass", attrs...)
 }

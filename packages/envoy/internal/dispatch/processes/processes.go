@@ -23,14 +23,17 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake). Two registration tables hold
+// before it takes a project's starting point (EarlierLegionIntake). Three registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
 // one (EarlierKeywordSpecVectors) or restores one whole (NarrowingKeywordVersions);
 // server_process_excerpts_owed_by_document records whether it reads the excerpts a document owes
 // from the document's owed row (Process.ExcerptsOwedByDocument, migration 20261205112557), which a
-// version write that owes its document reads (ExcerptsOwedByRow).
+// version write that owes its document reads (ExcerptsOwedByRow); and server_process_ci_loops
+// records which program runs Dispatch's three CI loops for it (Instance.CILoops, migration
+// 20261210111937), which a replica under DISPATCH_CI_LOOPS=intake reads before it writes the
+// stopped marker (CILoopRunners).
 package processes
 
 import (
@@ -123,6 +126,11 @@ type Instance struct {
 	EmbedderIdentity string
 	// FileStore is whether the process stores uploaded files in a bucket.
 	FileStore bool
+	// CILoops is which program runs Dispatch's three CI loops for this process, as its
+	// DISPATCH_CI_LOOPS names it: CILoopsDispatch, which the empty value means too, or
+	// CILoopsIntake. admit writes it in server_process_ci_loops, and a heartbeat that rejoins
+	// writes it again from here (Registration.renew), so the fact lasts as long as the process.
+	CILoops string
 	// Clock is the clock Register's wait between two admissions and the heartbeat's ticks run on;
 	// nil means clock.Real(). Which rows are live is measured on the database's clock whatever it
 	// is, so a test hands a clocktest.Fake and moves it past Register's give-up while a live peer
@@ -340,6 +348,50 @@ func ExcerptsOwedByRow(ctx context.Context, db store.Queryer) (bool, error) {
 	return byRow, nil
 }
 
+// The two programs that can run Dispatch's three CI loops for a process, as it registers them in
+// server_process_ci_loops (Instance.CILoops, migration 20261210111937): CILoopsDispatch, a process
+// that runs the CI reconcile pass, the CI verify loop and the webhook redelivery sweep as every
+// build before this one does, and CILoopsIntake, a process started with DISPATCH_CI_LOOPS=intake,
+// which runs none of them for the repositories the intake processor covers and holds their three
+// locks for as long as it runs.
+const (
+	CILoopsDispatch = "dispatch"
+	CILoopsIntake   = "intake"
+)
+
+// selectCILoopRunners is CILoopRunners' read: each server_processes row whose heartbeat is within
+// $1 seconds of the database's now(), the live window Live reads, whose CI loops registration is
+// not CILoopsIntake, either because it has no row in server_process_ci_loops or because that row
+// names CILoopsDispatch, the oldest first.
+const selectCILoopRunners = `
+	select instance::text
+	from server_processes
+	where heartbeat_at > now() - make_interval(secs => $1)
+		and coalesce((select c.ci_loops from server_process_ci_loops c where c.instance = server_processes.instance), 'dispatch') <> 'intake'
+	order by started_at, instance`
+
+// CILoopRunners returns the instance ids of the live processes (those Live returns) that run
+// Dispatch's three CI loops, the oldest first: each one that registered CILoopsDispatch, and each
+// one with no row in server_process_ci_loops, which is a process of a build before migration
+// 20261210111937 and runs them. A replica under DISPATCH_CI_LOOPS=intake writes the stopped marker
+// only while this answers none (cmd/dispatch's ciLoopsHold).
+func CILoopRunners(ctx context.Context, db store.Queryer) ([]string, error) {
+	rows, err := db.Query(ctx, selectCILoopRunners, LiveWindow.Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("read the live server processes that run the CI loops: %w", err)
+	}
+	runners, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the live server processes that run the CI loops: %w", err)
+	}
+	return runners, nil
+}
+
+// ciLoops is the value admit registers for instance: CILoopsDispatch where the instance names none.
+func ciLoops(instance Instance) string {
+	return cmp.Or(instance.CILoops, CILoopsDispatch)
+}
+
 // Registration is this process's row in the registry, kept live by a heartbeat until Deregister.
 type Registration struct {
 	// ID is the row's instance id.
@@ -499,12 +551,15 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
 // (EarlierLegionIntake). In the same statement, fed by the server_processes row, it writes id's
-// rows in server_process_keyword_spec_vectors, with KeywordSpecVectors, and
-// server_process_excerpts_owed_by_document where they are not there already. A process with no
-// keyword row reads as 0 (EarlierKeywordSpecVectors); one with no excerpt row reads owed excerpts
-// from refs alone (ExcerptsOwedByRow). Neither fact is carried by Instance. Their tables, not
-// columns of server_processes, hold them so their migrations take no lock on server_processes,
-// which every page reads (migrations 20261202072449 and 20261205112557).
+// rows in server_process_keyword_spec_vectors, with KeywordSpecVectors,
+// server_process_excerpts_owed_by_document and server_process_ci_loops, with instance's CILoops
+// (ciLoops), where they are not there already. A process with no keyword row reads as 0
+// (EarlierKeywordSpecVectors); one with no excerpt row reads owed excerpts from refs alone
+// (ExcerptsOwedByRow); one with no CI loops row runs the CI loops (CILoopRunners). Only the last of
+// the three facts is carried by Instance, so a heartbeat that rejoins writes it as the process
+// registered it. Their tables, not columns of server_processes, hold them so their migrations take
+// no lock on server_processes, which every page reads (migrations 20261202072449, 20261205112557
+// and 20261210111937).
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -531,13 +586,17 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $11::integer from registered
 			on conflict (instance) do nothing
+		), loops as (
+			insert into server_process_ci_loops (instance, ci_loops)
+			select instance, $12::text from registered
+			on conflict (instance) do nothing
 		)
 		insert into server_process_excerpts_owed_by_document (instance)
 		select instance from registered
 		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, ciLoops(instance)); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -723,7 +782,7 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the process's row and both registration rows
+// Deregister stops the heartbeat, deletes the process's row and its three registration rows
 // (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
 // ended, and at most once.
 func (r *Registration) Deregister(ctx context.Context) error {
@@ -741,28 +800,31 @@ type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// deregister deletes process id's server_processes row and its rows in both registration tables
-// in one statement (deregisterStatement).
+// deregister deletes process id's server_processes row and its rows in the three registration
+// tables in one statement (deregisterStatement).
 func deregister(ctx context.Context, db execer, id string) error {
 	_, err := db.Exec(ctx, deregisterStatement, id)
 	return err
 }
 
 // deregisterStatement deletes process $1's server_processes row first, then its rows in
-// server_process_keyword_spec_vectors and server_process_excerpts_owed_by_document through the
-// returning CTE, in one statement and so one transaction. This matches admit's and
-// pruneStatement's lock order: server_processes before either registration table.
+// server_process_keyword_spec_vectors, server_process_ci_loops and
+// server_process_excerpts_owed_by_document through the returning CTE, in one statement and so one
+// transaction. This matches admit's and pruneStatement's lock order: server_processes before any
+// registration table.
 const deregisterStatement = `
 	with removed as (
 		delete from server_processes where instance = $1
 		returning instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+	), loops as (
+		delete from server_process_ci_loops c using removed where c.instance = removed.instance
 	)
 	delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`
 
 // RunPrune deletes, every PruneInterval until ctx ends, the rows whose heartbeat is older than
-// PruneAge by the database's clock, each with both registration rows (pruneStatement): what
+// PruneAge by the database's clock, each with its three registration rows (pruneStatement): what
 // processes that died without deregistering left behind.
 // Each pass runs under pruneLease, so one process prunes per period however many serve the
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
@@ -780,7 +842,7 @@ func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 }
 
 // pruneStatement is one pass of RunPrune: it deletes each server_processes row whose heartbeat is
-// older than $1 seconds of the database's now(), and each pruned process's rows in both
+// older than $1 seconds of the database's now(), and each pruned process's rows in the three
 // registration tables, in one statement and so one transaction (deregisterStatement says why),
 // and answers how many processes it pruned.
 const pruneStatement = `
@@ -789,6 +851,8 @@ const pruneStatement = `
 		returning instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
+	), loops as (
+		delete from server_process_ci_loops c using pruned where c.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
 	)
