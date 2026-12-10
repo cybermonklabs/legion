@@ -2713,7 +2713,6 @@
         "commit": "1111111111111111111111111111111111111111",
         "issue": "DSP-1",
         "negative_control": "Removed the guard and the test failed.",
-        "role": "implementer",
         "verdict": "pass"
       },
       "requests": [
@@ -2740,7 +2739,6 @@
             "check": "k1",
             "commit": "1111111111111111111111111111111111111111",
             "negative_control": "Removed the guard and the test failed.",
-            "role": "implementer",
             "verdict": "pass"
           }
         }
