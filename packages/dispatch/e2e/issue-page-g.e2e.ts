@@ -287,8 +287,13 @@ test("a node draws its kind at the right of its row and every node starts at one
     await expect(linked.locator("a", { hasText: "UTF-16" })).toHaveCount(0);
     await expect(rowWords(linked)).toContainText("in UTF-16.");
 
-    // A picture is 84 px tall, and a press opens it whole (R4).
-    const picture = nodeRow(page, seeded.pictured).first().locator("[data-node-words] img");
+    // A picture is 84 px tall, and a press opens it whole (R4). The picture is the one a reader
+    // sees: the reference it reads as in its place is kept beside it, hidden, with that
+    // reference's own thumbnail (`DispatchPicture`).
+    const picture = nodeRow(page, seeded.pictured)
+      .first()
+      .locator("[data-node-words] img")
+      .filter({ visible: true });
     await expect(picture).toBeVisible();
     expect(
       Math.round((await picture.boundingBox())?.height ?? 0),

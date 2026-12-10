@@ -213,8 +213,9 @@ test("a reference whose issue's status moved since it was drawn is copied with t
     await waitFor(() =>
       expect(link()?.getAttribute("aria-label")).toBe("CORE-1, Done, Replay the mirror")
     );
-    // The page keeps the mark of the status the issue had, hidden.
-    expect(link()?.querySelectorAll("svg[data-status-glyph]")).toHaveLength(2);
+    // The page keeps the mark of the status the issue had, hidden, with no `data-status-glyph`.
+    expect(link()?.querySelectorAll("svg")).toHaveLength(2);
+    expect(link()?.querySelectorAll("svg[data-status-glyph]")).toHaveLength(1);
 
     const copied = copy(whole(paragraph(view.container)));
     expect(copied.prevented).toBe(true);

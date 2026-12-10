@@ -287,6 +287,17 @@ function ReplyThread({
   );
 }
 
+/** What `ThreadItem` hands a comment's or a message's thread (`CommentThread`, `MessageThread`):
+ *  its own props, `hidden` and `palette` given, as `ThreadItem`'s say each. */
+interface ReplyThreadItemProps {
+  closed: boolean;
+  hidden: boolean;
+  issueKey: string;
+  palette: AskPalette;
+  row: MyReplyRow;
+  viewer: string | undefined;
+}
+
 function CommentThread({
   closed,
   hidden,
@@ -294,14 +305,7 @@ function CommentThread({
   palette,
   row,
   viewer,
-}: {
-  closed: boolean;
-  hidden: boolean;
-  issueKey: string;
-  palette: AskPalette;
-  row: MyReplyRow;
-  viewer: string | undefined;
-}): ReactNode {
+}: ReplyThreadItemProps): ReactNode {
   const read = useQuery({
     ...commentQuery(row.thread_id),
     ...EVENT_FRESH,
@@ -329,14 +333,7 @@ function MessageThread({
   palette,
   row,
   viewer,
-}: {
-  closed: boolean;
-  hidden: boolean;
-  issueKey: string;
-  palette: AskPalette;
-  row: MyReplyRow;
-  viewer: string | undefined;
-}): ReactNode {
+}: ReplyThreadItemProps): ReactNode {
   const read = useQuery({
     ...messageQuery(issueKey, row.thread_id),
     ...EVENT_FRESH,

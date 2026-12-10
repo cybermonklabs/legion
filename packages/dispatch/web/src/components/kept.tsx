@@ -31,11 +31,11 @@ import {
  * Code that walks the rendered DOM rather than the data it was drawn from gets this wrong, so every
  * walk that can reach a kept node skips a hidden one: a node under a `hidden` element
  * (`closest("[hidden]")`), a picture `hidden` itself (`img:not([hidden])`), and a status mark,
- * which takes no `hidden` and is hidden by its own inline `display: none` (`StatusGlyph`,
- * `svg[data-status-glyph]:not([style*="display: none"])`). A kept node in last place among a
- * `space-y-*` or `divide-*` list's children still makes the child before it take the gap, so such
- * a list gives that child none while every child after it is hidden (a `space-y-*` list by
- * `noGapAfterLastShown`).
+ * which takes no `hidden`, is hidden by its own inline `display: none`, and holds no
+ * `data-status-glyph` while hidden, so `svg[data-status-glyph]` finds the shown marks alone
+ * (`StatusGlyph`). A kept node in last place among a `space-y-*` or `divide-*` list's children
+ * still makes the child before it take the gap, so such a list gives that child none while every
+ * child after it is hidden (a `space-y-*` list by `noGapAfterLastShown`).
  *
  * HOW.
  * - A node drawn only for a value - a count, a mark, a refusal, an agent, a list's item - is

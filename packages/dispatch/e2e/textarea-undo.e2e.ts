@@ -1470,6 +1470,8 @@ async function typeAcrossRead(browser: Browser, scene: ReadScene): Promise<void>
   await expect(field).toBeFocused();
   await expect(field).toHaveValue("");
   await expect(target.first(), "the node is not in view before the keys").toBeVisible();
+  // The wait above found the node in view, so the handle taken is of that node, which the read's
+  // landing then asks whether it is still on the page.
   const node = await target.first().elementHandle();
   if (node === null) throw new Error("the node is not in the page before the keys");
   const steps: ListStep[] = [

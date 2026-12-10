@@ -302,6 +302,8 @@ function restoreGeometry({
 }: Held): void {
   field.style.minHeight = minHeight;
   field.style.maxHeight = maxHeight;
+  // The textarea's own scroll box, given back where it stood before the deletion emptied it: a
+  // box no place-keeping of the page watches, whose text alone it moves.
   field.scrollTop = scrollTop;
   field.scrollLeft = scrollLeft;
 }

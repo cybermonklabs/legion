@@ -683,7 +683,11 @@ export function ControlRow<TData = unknown>({
     const target = event.target;
     focusedAction.current =
       target instanceof Element && target.closest("[data-bar-actions]") !== null ? target : null;
-    setMoreFocused(target.getAttribute("data-control") === CONTROL.moreMenu);
+    // Whether **More**'s trigger holds the focus, written only when that changes, so a focus
+    // elsewhere in the row starts no render. It also clears a stale `true` left where React took
+    // the focused trigger out of the page itself, which fires no blur (`onBlur`).
+    const onMore = target.getAttribute("data-control") === CONTROL.moreMenu;
+    if (onMore !== moreFocused) setMoreFocused(onMore);
   };
   // **More**'s trigger losing the focus, to anything inside the row or out of it.
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {

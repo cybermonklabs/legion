@@ -34,11 +34,12 @@ const HIDDEN_MARK = { display: "none" } as const;
 /** A status's shape (`status-glyph.ts`), one em square. Given a `status`, the mark a reference to
  *  an issue draws: its group's shape in its group's colour, an image named by the status's words,
  *  the same markup, attribute for attribute, as `statusGlyphElement` builds. `hidden` takes that
- *  mark off the page and out of the accessibility tree, naming nothing, and keeps its shapes, for
- *  a host that keeps each shape's mark while its issue's status takes another (`RefLink`,
- *  `components/kept.tsx`). Given a `glyph` alone, the shape it names in its slot's colour, hidden
- *  from assistive technology, for a place whose words beside it say the status already: the issue
- *  page's status pill, and the icon of its Status row. */
+ *  mark off the page and out of the accessibility tree, naming nothing and holding no
+ *  `data-status-glyph`, as a hidden kept node holds no mark (`whileShown`), and keeps its
+ *  shapes, for a host that keeps each shape's mark while its issue's status takes another
+ *  (`RefLink`, `components/kept.tsx`). Given a `glyph` alone, the shape it names in its slot's
+ *  colour, hidden from assistive technology, for a place whose words beside it say the status
+ *  already: the issue page's status pill, and the icon of its Status row. */
 export function StatusGlyph(
   props:
     | { readonly status: string; readonly hidden?: boolean }
@@ -64,7 +65,7 @@ export function StatusGlyph(
       aria-hidden={hidden ? "true" : undefined}
       aria-label={hidden ? undefined : statusText(props.status)}
       className={statusGlyphClassName(props.status)}
-      data-status-glyph={glyph}
+      data-status-glyph={hidden ? undefined : glyph}
       role={hidden ? undefined : "img"}
       style={hidden ? HIDDEN_MARK : undefined}
       viewBox={GLYPH_VIEW_BOX}

@@ -433,16 +433,13 @@ export function RefRowDetail({
   const seenWords = seen === undefined ? "" : (relativeTimeLabel(new Date(seen), now) ?? seen);
   const title = [detail, seenWords].filter((part) => part !== "").join(" · ");
   return (
-    // The wrapper only hides the line: `contents` leaves the line itself the column's item, where
-    // it is cut to the row's width.
-    <span className="contents" hidden={drawn.hidden}>
-      <TruncatedText
-        className={className === undefined ? look : `${className} ${look}`}
-        {...whileShown(drawn, { title })}
-      >
-        {words}
-      </TruncatedText>
-    </span>
+    <TruncatedText
+      className={className === undefined ? look : `${className} ${look}`}
+      hidden={drawn.hidden}
+      {...whileShown(drawn, { title })}
+    >
+      {words}
+    </TruncatedText>
   );
 }
 

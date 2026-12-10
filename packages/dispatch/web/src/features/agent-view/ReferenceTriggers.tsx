@@ -201,13 +201,12 @@ function RefSlot({
   const highlightedId = items[highlightedIndex]?.id;
   const element = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    // The highlighted row is brought into view whenever this slot comes to draw it, a row a
+    // rerank moved here included, and whenever the highlighted row this slot draws is another one.
+    if (!highlighted || highlightedId === undefined) return;
     // The picker is a popover with a scroll box of its own: this brings its highlighted row into
-    // that box, and moves no box the page's place-keeping watches. It runs whenever this slot
-    // comes to draw the highlighted row, a row a rerank moved here included, and whenever the
-    // highlighted row this slot draws is another one.
-    if (highlighted && highlightedId !== undefined) {
-      element.current?.scrollIntoView?.({ block: "nearest" });
-    }
+    // that box, and moves no box the page's place-keeping watches.
+    element.current?.scrollIntoView?.({ block: "nearest" });
   }, [highlighted, highlightedId]);
   // A slot is first drawn for an item (`PositionalSlots`), so it always keeps one, and draws
   // nothing until the picker has drawn a row for it.

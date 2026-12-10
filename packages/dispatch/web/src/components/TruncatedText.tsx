@@ -13,6 +13,7 @@ export function TruncatedText({
   children,
   className = "",
   elementTiming,
+  hidden,
   title,
 }: {
   children: ReactNode;
@@ -21,10 +22,18 @@ export function TruncatedText({
    *  paint entry: this span inside a flex control, the control itself where the control is a
    *  block. */
   elementTiming?: string | undefined;
+  /** Whether a host that keeps the text on the page shows none of it now (`components/kept.tsx`):
+   *  the span stays, `hidden`. */
+  hidden?: boolean;
   title?: string;
 }): ReactNode {
   return (
-    <span className={`truncate ${className}`} title={title} {...{ elementtiming: elementTiming }}>
+    <span
+      className={`truncate ${className}`}
+      hidden={hidden}
+      title={title}
+      {...{ elementtiming: elementTiming }}
+    >
       {children}
     </span>
   );

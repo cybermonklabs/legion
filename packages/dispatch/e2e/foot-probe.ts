@@ -473,6 +473,8 @@ export async function readFootEnds(names: FootNames): Promise<FootEnds> {
         ? [...document.querySelectorAll<HTMLElement>(`[${names.documentScroll}]`)]
             .filter((element) => element.hasAttribute(names.mark))
             .map((element) => {
+              // In the page, where this function runs: the DOM's own read of the mark at the
+              // instant of this reading, which only says where the room it reports is written.
               const held = element.getAttribute(names.mark);
               const room =
                 held === "after"
