@@ -310,6 +310,7 @@ var rebuildFields = map[string]string{
 	"turnsEnded":             "kept: a count the daemon reads across decisions",
 	"seq":                    "kept: a timer armed before the rebuild stays fenced out by its sequence",
 	"goroutines":             "kept: sends and revocations still running report to it",
+	"registrationEvents":     "kept: Taken callbacks of the registration still running report to it",
 	"startMu":                "kept: a start's cancel belongs to the decision that holds mu",
 	"cancelStart":            "kept: a start's cancel belongs to the decision that holds mu",
 	"startStopped":           "kept: a start's cancel belongs to the decision that holds mu",
