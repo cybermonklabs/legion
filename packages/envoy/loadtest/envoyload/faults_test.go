@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
@@ -150,4 +152,84 @@ func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 			t.Fatalf("disagreement was not failed: %+v %v", record, err)
 		}
 	})
+}
+
+// The count_at_send maker compares the listener's delivered count with the successful receipts of
+// its own deliveries alone, as the listener counts them (cmd/listener/delivery_identity.go,
+// replyCountedLocked): each delivery with a received or a done that went out counts once, however
+// many of its frames do. A frame of an earlier event's message counts none, and so do a progress,
+// a nak, a silent session's frame and an answer that did not go out.
+func TestTheCountAtSendFaultCountsEachOfItsDeliveriesSuccessfulReceiptOnce(t *testing.T) {
+	t.Parallel()
+	type frameAnswer struct{ word, err string }
+	received, done, nak := frameAnswer{word: bus.RelayReplyReceived}, frameAnswer{word: bus.RelayReplyDone}, frameAnswer{word: bus.RelayReplyNak}
+	// The answers of the frames of each of s1's messages, by stream sequence, in order. Four of
+	// them hold a receipt: 2, 3, 4 and 5.
+	s1 := [][]frameAnswer{
+		2: {received},
+		3: {received, done},
+		4: {done},
+		5: {nak, received},
+		6: {{word: bus.RelayReplyProgress}},
+		7: {nak},
+		8: {{}},
+		9: {{word: bus.RelayReplyReceived, err: "nats: connection closed"}},
+	}
+	for _, row := range []struct {
+		name string
+		// delta is the listener's delivered count's rise across the deliveries.
+		delta, excess float64
+		observed      bool
+	}{
+		// A listener built without the fault counts the four receipts.
+		{"a listener that counts each receipt", 4, 0, false},
+		// A listener built with it counts each of the 11 frames its relay sent: absent s0's one
+		// and s1's ten.
+		{"a listener that counts each frame it sends", 11, 7, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e, sessions, _ := newEventTestContext(t, 2)
+			// Frames of an earlier event's messages, none of them a delivery of the fault.
+			for i, word := range []string{bus.RelayReplyReceived, bus.RelayReplyDone, bus.RelayReplyReceived} {
+				sessions.frames = append(sessions.frames, FrameTranscript{SessionID: fmt.Sprintf("s%d", i%2), StreamSeq: uint64(100 + i), ReceivedAt: e.now(), AnswerWord: word})
+			}
+			metricReads := 0
+			e.Faults = &FaultContext{
+				EnableCountAtSend: func(context.Context) (func() error, error) { return func() error { return nil }, nil },
+				DeliveredMetric: func(context.Context) (float64, error) {
+					metricReads++
+					if metricReads == 1 {
+						return 10, nil
+					}
+					return 10 + row.delta, nil
+				},
+				// The absent_recipients share 0.5 makes s0 absent: its delivery gets no frame.
+				RunDeliveries: func(context.Context) ([]FaultDelivery, error) {
+					deliveries := []FaultDelivery{{Stored: StoredMessage{StreamSeq: 1, Subject: "notifications.agent.s0", StoredAt: e.now()}, SessionID: "s0"}}
+					for seq, answers := range s1 {
+						if len(answers) == 0 {
+							continue
+						}
+						deliveries = append(deliveries, FaultDelivery{Stored: StoredMessage{StreamSeq: uint64(seq), Subject: "notifications.agent.s1", StoredAt: e.now()}, SessionID: "s1"})
+						for _, a := range answers {
+							sessions.frames = append(sessions.frames, FrameTranscript{SessionID: "s1", StreamSeq: uint64(seq), ReceivedAt: e.now(), AnswerWord: a.word, AnswerErr: a.err})
+						}
+					}
+					return deliveries, nil
+				},
+			}
+			record, err := RunEvent(context.Background(), e, ScheduledEvent{Name: "count_at_send", Params: map[string]any{"absent_share": 0.5}})
+			if row.observed != (err == nil) {
+				t.Fatalf("observed=%t, error=%v, fields=%v", row.observed, err, record.Fields)
+			}
+			if !sessions.specs["s0"].Policy.Absent || sessions.specs["s1"].Policy.Absent {
+				t.Fatalf("the fault made the sessions %+v absent; want s0 alone", sessions.specs)
+			}
+			if record.Fields["distinct_receipts"] != 4 || record.Fields["excess"] != row.excess || record.Fields["fault_seen"] != row.observed {
+				t.Errorf("the comparison reads %v distinct receipts, an excess of %v and fault_seen %v; want 4, %v and %t",
+					record.Fields["distinct_receipts"], record.Fields["excess"], record.Fields["fault_seen"], row.excess, row.observed)
+			}
+		})
+	}
 }

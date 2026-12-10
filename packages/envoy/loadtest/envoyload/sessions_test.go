@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
@@ -478,11 +479,11 @@ func latencyText(s LatencySummary) string {
 	return "count " + strconv.Itoa(s.Count) + ", p50 " + text(s.P50MS) + ", p99 " + text(s.P99MS) + ", max " + text(s.MaxMS)
 }
 
-// sessionsTestServer is a NATS server in this process on a free loopback port, shut down when the
-// test ends.
+// sessionsTestServer is a NATS server in this process on a port it picks at a loopback address of
+// its own (testport.LoopbackIP), shut down when the test ends.
 func sessionsTestServer(t *testing.T) *natsserver.Server {
 	t.Helper()
-	srv, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: natsserver.RANDOM_PORT, NoSigs: true, NoLog: true})
+	srv, err := natsserver.NewServer(&natsserver.Options{Host: testport.LoopbackIP().String(), Port: natsserver.RANDOM_PORT, NoSigs: true, NoLog: true})
 	if err != nil {
 		t.Fatal(err)
 	}

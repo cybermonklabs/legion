@@ -13,7 +13,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -28,9 +27,6 @@ const (
 	// prometheusRow is the row whose tarball holds the prometheus server beside promtool.
 	prometheusRow = "promtool"
 )
-
-// sha256Hex64 is a SHA-256 written as the manifest writes a digest: 64 lowercase hex digits.
-var sha256Hex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // PrometheusPin is the `promtool` row of .github/ci-tools.yaml: the release's version, the
 // SHA-256 of its whole linux-amd64 tarball, and the URL the tarball is fetched from.
@@ -80,7 +76,7 @@ func ReadPrometheusPin(checkout string) (PrometheusPin, error) {
 	if pin.Version == "" {
 		problems = append(problems, errors.New("no version"))
 	}
-	if !sha256Hex64.MatchString(pin.Digest) {
+	if !sha256Pattern.MatchString(pin.Digest) {
 		problems = append(problems, fmt.Errorf("the digest %q is not a SHA-256 of 64 lowercase hex digits", pin.Digest))
 	}
 	if want := "/prometheus-" + pin.Version + ".linux-amd64.tar.gz"; !strings.HasPrefix(pin.URL, "https://") || !strings.HasSuffix(pin.URL, want) {

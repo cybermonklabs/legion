@@ -1,8 +1,6 @@
 package envoyload
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -85,10 +83,9 @@ func ObserveCountAtSend(beforeMetrics, afterMetrics []byte, transcripts []FrameT
 	if after < before {
 		return CountAtSendObservation{}, fmt.Errorf("count_at_send: the delivered count went back from %d to %d: the listener restarted between the two /metrics answers, or they are out of order", before, after)
 	}
-	beforeSum, afterSum := sha256.Sum256(beforeMetrics), sha256.Sum256(afterMetrics)
 	o := CountAtSendObservation{
-		BeforeMetricsSHA256: hex.EncodeToString(beforeSum[:]),
-		AfterMetricsSHA256:  hex.EncodeToString(afterSum[:]),
+		BeforeMetricsSHA256: sha256Hex(beforeMetrics),
+		AfterMetricsSHA256:  sha256Hex(afterMetrics),
 		BeforeDelivered:     before,
 		AfterDelivered:      after,
 		DeliveredDelta:      after - before,
@@ -124,21 +121,26 @@ func ParseDeliveredCounter(metricsBody []byte) (int64, bool, error) {
 }
 
 // CountDistinctReceipts counts the distinct frames the sessions received: one for each session and
-// stream sequence among the transcripts whose answer was bus.RelayReplyReceived and went out
-// (AnswerErr ""). A frame received again on a redelivery counts once, as the listener counts a
-// message's first receipt only.
+// stream sequence among the transcripts that are a successful receipt (successfulReceipt). A
+// message received again on a redelivery, or answered received and then done, counts once, as the
+// listener counts a message's first receipt only.
 func CountDistinctReceipts(transcripts []FrameTranscript) int64 {
-	type frame struct {
-		session string
-		seq     uint64
-	}
-	seen := make(map[frame]struct{}, len(transcripts))
+	seen := make(map[faultDeliveryKey]struct{}, len(transcripts))
 	for _, tr := range transcripts {
-		if tr.AnswerWord == bus.RelayReplyReceived && tr.AnswerErr == "" {
-			seen[frame{tr.SessionID, tr.StreamSeq}] = struct{}{}
+		if successfulReceipt(tr) {
+			seen[faultDeliveryKey{tr.SessionID, tr.StreamSeq}] = struct{}{}
 		}
 	}
 	return int64(len(seen))
+}
+
+// successfulReceipt is whether frame is a receipt the listener counts: an answer of
+// bus.RelayReplyReceived or bus.RelayReplyDone that went out (AnswerErr ""), since the listener
+// counts a message's receipt at its first received or done (cmd/listener/delivery_identity.go,
+// replyCountedLocked). A progress, a nak, a silent session's frame (no answer) and an answer that
+// did not go out are none.
+func successfulReceipt(frame FrameTranscript) bool {
+	return (frame.AnswerWord == bus.RelayReplyReceived || frame.AnswerWord == bus.RelayReplyDone) && frame.AnswerErr == ""
 }
 
 // exposition is what parseExposition read from a raw Prometheus text exposition: each metric's

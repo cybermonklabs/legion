@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // TestTheCountAtSendFaultHasIndependentEvidence reads the evaluator's captures
@@ -74,6 +76,42 @@ func TestTheCountAtSendFaultHasIndependentEvidence(t *testing.T) {
 			t.Errorf("%d distinct receipts in the transcripts; the capture recorded %d", o.DistinctReceipts, recorded)
 		}
 		requireRawMetricsKept(t, o, before, after)
+	})
+
+	// The listener counts a message's receipt at its first received or done that went out
+	// (cmd/listener/delivery_identity.go, replyCountedLocked), so the normal build's 27 receipts
+	// read as no excess whether its sessions answered received or done, and however many answers
+	// each message got. A progress, a nak, a silent frame and an answer that did not go out are no
+	// receipt, so messages answered only so add none.
+	t.Run("normal build has zero excess whichever receipt its sessions answer", func(t *testing.T) {
+		t.Parallel()
+		before, after := capturedBytes(t, normal.before), capturedBytes(t, normal.after)
+		captured, _ := capturedFrameTranscripts(t, normal.transcript)
+		// answered is the captured frames, each answered word with answerErr, their stream
+		// sequences moved up by shift.
+		answered := func(word, answerErr string, shift uint64) []FrameTranscript {
+			frames := slices.Clone(captured)
+			for i := range frames {
+				frames[i].AnswerWord, frames[i].AnswerErr = word, answerErr
+				frames[i].StreamSeq += shift
+			}
+			return frames
+		}
+		for _, c := range []struct {
+			name        string
+			transcripts []FrameTranscript
+		}{
+			{"each message answered done alone", answered(bus.RelayReplyDone, "", 0)},
+			{"each message answered received, then done", slices.Concat(captured, answered(bus.RelayReplyDone, "", 0))},
+			{"other messages answered progress, nak, nothing or with an answer that did not go out", slices.Concat(captured,
+				answered(bus.RelayReplyProgress, "", 1000), answered(bus.RelayReplyNak, "", 2000), answered("", "", 3000),
+				answered(bus.RelayReplyReceived, "nats: connection closed", 4000))},
+		} {
+			o, err := ObserveCountAtSend(before, after, c.transcripts)
+			if err != nil || o.DeliveredDelta != 27 || o.DistinctReceipts != 27 || o.Excess != 0 || o.PositiveExcess {
+				t.Errorf("%s: the normal build reads %s, err %v; want a delta of 27, 27 distinct receipts and no excess", c.name, countAtSendJSON(t, o), err)
+			}
+		}
 	})
 
 	t.Run("missing raw evidence fails", func(t *testing.T) {

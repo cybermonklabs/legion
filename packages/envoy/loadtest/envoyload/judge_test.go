@@ -713,6 +713,26 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		if _, err := withB(ClausePass).judge(context.Background(), "h-v-events", judgeRecordOf(t, unknown), JudgeOptions{}); err == nil {
 			t.Error("the judge takes an expect_fail clause of a check the run does not serve")
 		}
+		// events.drop is a clause of h-v-event-faults and of h-v-events, h-v-event-faults first in
+		// the manifest. A run that serves h-v-events and h-v-job but not h-v-event-faults expects it
+		// of h-v-events: h-v-job's judge takes it as h-v-events' and expects no failure of its own,
+		// and h-v-events' judge expects it. A clause of no check the run serves is still refused.
+		shared := func(expect ...string) jobj {
+			m := base()
+			drop(m)
+			run := m["run"].(jobj)
+			run["checks"], run["expect_fail"] = jlist("h-v-events", "h-v-job"), jlist(expect...)
+			return m
+		}
+		if r := judgeOK(t, sideAJudges(), "h-v-job", shared("events.drop"), JudgeOptions{}); !r.Passed || len(r.ExpectFail) != 0 {
+			t.Errorf("h-v-job of a run that expects h-v-events' events.drop reads %s (%s), expect_fail %v\n%s", r.Status, r.Error, r.ExpectFail, verdictText(r))
+		}
+		if r := judgeOK(t, withB(ClausePass), "h-v-events", shared("events.drop"), JudgeOptions{}); !r.Passed || !slices.Equal(r.ExpectFail, []string{"events.drop"}) {
+			t.Errorf("h-v-events of a run that serves h-v-job too reads %s (%s), expect_fail %v", r.Status, r.Error, r.ExpectFail)
+		}
+		if _, err := sideAJudges().judge(context.Background(), "h-v-job", judgeRecordOf(t, shared("events.drop", "counters.delivered")), JudgeOptions{}); err == nil || !strings.Contains(err.Error(), `"counters.delivered"`) {
+			t.Errorf("h-v-job of a run that serves h-v-events and h-v-job takes an expect_fail of h-v-counters, which the run does not serve: %v", err)
+		}
 
 		// not_available: no pass in a normal run; on a pre_counter_baseline run side B's receipt and
 		// move comparisons read it, and the record is never a pass.

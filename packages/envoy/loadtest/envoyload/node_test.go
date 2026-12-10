@@ -1,7 +1,6 @@
 package envoyload
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,11 +8,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -24,21 +23,11 @@ echo ready
 while :; do sleep 0.05; done`
 
 // nodeTestOutput is a stand-in server's output, safe to read while the server writes it.
-type nodeTestOutput struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
+type nodeTestOutput struct{ logtest.Buffer }
 
-func (o *nodeTestOutput) Write(p []byte) (int, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.buf.Write(p)
-}
-
+// lines is how many times word ends a line of the output.
 func (o *nodeTestOutput) lines(word string) int {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return strings.Count(o.buf.String(), word+"\n")
+	return strings.Count(o.String(), word+"\n")
 }
 
 // nodeProcState is the state letter of /proc/<pid>/stat, or "" once the process is gone.

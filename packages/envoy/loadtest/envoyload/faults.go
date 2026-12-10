@@ -164,7 +164,10 @@ func makeSideAFault(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		if readErr != nil {
 			return record, readErr
 		}
-		_, receipts := faultDeliveryCounts(deliveries, e.Sessions.Transcripts())
+		// The listener counts a receipt at a message's first received or done, so the comparison
+		// counts each of this fault's own deliveries with a successful receipt once: an earlier
+		// event's frame, and a frame answered progress or nak, unanswered or failed, count none.
+		_, receipts := faultDeliveryCounts(deliveries, e.Sessions.Transcripts(), successfulReceipt)
 		delta := after - before
 		excess := delta - float64(receipts)
 		record.Fields["absent_share"], record.Fields["distinct_receipts"], record.Fields["excess"] = share, receipts, excess
@@ -270,8 +273,8 @@ func compareStoreFault(name string, o StoreFaultObservations) (agree, seen bool)
 }
 
 func missingFaultDeliveries(deliveries []FaultDelivery, frames []FrameTranscript) int {
-	eligible, received := faultDeliveryCounts(deliveries, frames)
-	return eligible - received
+	eligible, arrived := faultDeliveryCounts(deliveries, frames, frameArrived)
+	return eligible - arrived
 }
 
 type faultDeliveryKey struct {
@@ -286,15 +289,23 @@ func distinctFaultDeliveries(deliveries []FaultDelivery) map[faultDeliveryKey]bo
 	}
 	return out
 }
-func faultDeliveryCounts(deliveries []FaultDelivery, frames []FrameTranscript) (eligible, received int) {
+
+// frameArrived is whether frame reached its session, whatever the session answered: a stored
+// delivery that drop_after_storage loses is one no frame of reached its recipient.
+func frameArrived(FrameTranscript) bool { return true }
+
+// faultDeliveryCounts is the number of distinct deliveries (session and stream sequence), and how
+// many of them have a frame among frames that counts holds for. A delivery counts once however
+// many of its frames do; a frame of no delivery counts nothing.
+func faultDeliveryCounts(deliveries []FaultDelivery, frames []FrameTranscript, counts func(FrameTranscript) bool) (eligible, counted int) {
 	remaining := distinctFaultDeliveries(deliveries)
 	eligible = len(remaining)
 	for _, frame := range frames {
 		key := faultDeliveryKey{frame.SessionID, frame.StreamSeq}
-		if remaining[key] {
-			received++
+		if remaining[key] && counts(frame) {
+			counted++
 			delete(remaining, key)
 		}
 	}
-	return eligible, received
+	return eligible, counted
 }

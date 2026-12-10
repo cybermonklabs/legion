@@ -296,13 +296,3 @@ var checkManifests = []CheckManifest{
 		Clauses: clauseIDs(SideA, "production", "merge-build", "cluster", "durable-results", "counts", "profile"),
 	},
 }
-
-// checkOfClause is the check of the manifest that holds clause id, if any.
-func checkOfClause(id string) (string, bool) {
-	for _, m := range checkManifests {
-		if _, ok := m.Clause(id); ok {
-			return m.Check, true
-		}
-	}
-	return "", false
-}

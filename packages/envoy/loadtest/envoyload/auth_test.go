@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -514,16 +515,11 @@ func authStartServer(t *testing.T, confPath string) (*natsserver.Server, *authSe
 	return srv, logs
 }
 
-// authServerLog keeps an in-process server's log lines.
-type authServerLog struct {
-	mu    sync.Mutex
-	lines strings.Builder
-}
+// authServerLog keeps an in-process server's log lines, one line a call.
+type authServerLog struct{ logtest.Buffer }
 
 func (l *authServerLog) logf(level, format string, v ...any) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	fmt.Fprintf(&l.lines, level+" "+format+"\n", v...)
+	fmt.Fprintf(&l.Buffer, level+" "+format+"\n", v...)
 }
 
 func (l *authServerLog) Noticef(format string, v ...any) { l.logf("INF", format, v...) }
@@ -532,12 +528,6 @@ func (l *authServerLog) Fatalf(format string, v ...any)  { l.logf("FTL", format,
 func (l *authServerLog) Errorf(format string, v ...any)  { l.logf("ERR", format, v...) }
 func (l *authServerLog) Debugf(format string, v ...any)  { l.logf("DBG", format, v...) }
 func (l *authServerLog) Tracef(format string, v ...any)  { l.logf("TRC", format, v...) }
-
-func (l *authServerLog) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.lines.String()
-}
 
 // authConnect connects to url as user, with the fixture password, named for the user, and never
 // reconnects.

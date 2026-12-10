@@ -593,8 +593,8 @@ func missingVerdictDetail(check string, clause ManifestClause, contributors []ch
 }
 
 // expectedFailures is the run's expect_fail ids of this check, expanded through its aggregates. An
-// id of another check the run serves belongs to that check; an id of no check the run serves is
-// refused.
+// id of another check the run serves belongs to that check, even where a check the run does not
+// serve holds it too; an id of no check the run serves is refused.
 func expectedFailures(m CheckManifest, run RunMeta) ([]string, error) {
 	var leaves []string
 	for _, id := range run.ExpectFail {
@@ -602,7 +602,11 @@ func expectedFailures(m CheckManifest, run RunMeta) ([]string, error) {
 			leaves = append(leaves, id)
 			continue
 		}
-		if other, ok := checkOfClause(id); ok && slices.Contains(run.Checks, other) {
+		if slices.ContainsFunc(run.Checks, func(check string) bool {
+			other, ok := CheckClauseManifest(check)
+			_, holds := other.Clause(id)
+			return ok && holds
+		}) {
 			continue
 		}
 		return nil, fmt.Errorf("expect_fail names %q, which is no clause of the checks %v the run serves", id, run.Checks)

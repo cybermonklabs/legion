@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -112,7 +113,7 @@ func TestTheAuditTallyParsesEachCapturedAdvisory(t *testing.T) {
 	if counts.advisories != 3066 || tally.ByAccount[AccountENVOY] != 3066 || len(tally.ByAccount) != 1 {
 		t.Errorf("the tally counts %d advisories by account %v, want ENVOY's 3,066 and no marker", counts.advisories, tally.ByAccount)
 	}
-	if !auditCountsEqual(tally.NoJetStreamAccounts, map[string]int64{AccountNOJS: 3}) {
+	if !maps.Equal(tally.NoJetStreamAccounts, map[string]int64{AccountNOJS: 3}) {
 		t.Errorf("the tally holds %v apart, want NOJS's 3", tally.NoJetStreamAccounts)
 	}
 	if tally.NoClient != 1 {
@@ -157,18 +158,6 @@ func TestTheAuditTallyParsesEachCapturedAdvisory(t *testing.T) {
 			t.Errorf("advisory %s reads as %+v (%v), want no-client", c.id, adv, err)
 		}
 	}
-}
-
-func auditCountsEqual(a, b map[string]int64) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if b[k] != v {
-			return false
-		}
-	}
-	return true
 }
 
 // A malformed frame after payloads of several lines names its own line of the capture: each line
@@ -425,7 +414,7 @@ func TestTheAuditTallyCountsEachStepBetweenTwoVarzReads(t *testing.T) {
 		t.Errorf("step 0 by client: %v, no-client %d", tally.ByClient, tally.NoClient)
 	case tally.ByServer["nats-0"] != 2002 || tally.ByServer["nats-1"] != 0:
 		t.Errorf("step 0 by server: %v; another server's advisory on nats-0's connection must count for neither", tally.ByServer)
-	case !auditCountsEqual(tally.ByAccount, map[string]int64{AccountENVOY: 2002}) || !auditCountsEqual(tally.NoJetStreamAccounts, map[string]int64{AccountNOJS: 1}):
+	case !maps.Equal(tally.ByAccount, map[string]int64{AccountENVOY: 2002}) || !maps.Equal(tally.NoJetStreamAccounts, map[string]int64{AccountNOJS: 1}):
 		t.Errorf("step 0 by account %v, apart %v", tally.ByAccount, tally.NoJetStreamAccounts)
 	case tally.NextPulls != 1 || !slices.Equal(tally.UnknownClients, []string{"mystery"}):
 		t.Errorf("step 0 pulls %d, unknown clients %v", tally.NextPulls, tally.UnknownClients)
