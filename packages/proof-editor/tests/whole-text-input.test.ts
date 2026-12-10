@@ -15,11 +15,12 @@
 import { expect, test } from "bun:test";
 import { customInputRulesKey } from "@milkdown/kit/prose";
 import type { Node } from "@milkdown/kit/prose/model";
+import { AllSelection, TextSelection } from "@milkdown/kit/prose/state";
 import { canSplit } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 import { endOfTask } from "../src/progressive-build";
-import { typeText, withMarksEditor } from "./marks-editor";
+import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret } from "./paste";
 
 /** The position before the first occurrence of `quote` in the document's text. */
@@ -121,9 +122,11 @@ for (const place of PLACES) {
   });
 
   // The other shapes the browser rows put in whole (`SHAPES` in
-  // packages/dispatch/e2e/whole-text-input.e2e.ts), and `**Zed**More`, which no rule matches
-  // whole: the text stays as it came, as the editor puts it in with no input rule. A rule run on
-  // each character instead would make `- Zed` and `1. Zed` lists and `**Zed**More` bold.
+  // packages/dispatch/e2e/whole-text-input.e2e.ts), `**Zed**More`, which no rule matches whole,
+  // and `x **Zed**`, which the strong rule's match `**Zed**` does not cover: the text stays as it
+  // came, as the editor puts it in with no input rule. A rule run on each character instead would
+  // make `- Zed` and `1. Zed` lists and `**Zed**More` bold, and a rule applied where its match
+  // covers only the end of the text would make `Zed` bold in `x **Zed**`.
   for (const words of [
     "Zed",
     " Zed",
@@ -134,6 +137,7 @@ for (const place of PLACES) {
     "1. Zed",
     "*Zed",
     "**Zed**More",
+    "x **Zed**",
   ]) {
     test(`${JSON.stringify(words)} put in whole ${place.name} stays as it came`, async () => {
       const plain = await after(place, (view) => typeText(view, words, inputRulesOf(view)));
@@ -177,6 +181,31 @@ function insertText(view: EditorView, data: string): InputEvent {
 function compose(view: EditorView, type: "compositionend" | "compositionstart", data = ""): void {
   const event = Object.assign(new window.CompositionEvent(type), { data });
   view.someProp("handleDOMEvents", (handlers) => handlers[type]?.(view, event));
+}
+
+/**
+ * A composition's end runs the input rules at the caret, a task later, and a rule applies only
+ * where its match covers all of the composition's text, as for a text inserted in one piece: a
+ * composed `x **Zed**`, which the strong rule's match `**Zed**` does not cover, stays as it came,
+ * and a composed `**Zed**` makes `Zed` bold. The composition's one read is a transaction carrying
+ * ProseMirror's `"composition"` meta, as each of its reads does.
+ */
+for (const [words, kept] of [
+  ["x **Zed**", "x **Zed**"],
+  ["**Zed**", "Zed"],
+] as const) {
+  test(`a composition of ${JSON.stringify(words)} inside a paragraph runs a rule only where its match covers all of the composed text`, async () => {
+    await withMarksEditor("Alpha Bravo", async ({ view }) => {
+      const caret = before(view.state.doc, "Bravo");
+      placeCaret(view, caret);
+      compose(view, "compositionstart");
+      view.dispatch(view.state.tr.insertText(words, caret).setMeta("composition", 1));
+      compose(view, "compositionend", words);
+      // Waits for the input rules' run, which the `compositionend` handler sets in a `setTimeout`.
+      await endOfTask();
+      expect(view.state.doc.textContent).toBe(`Alpha ${kept}Bravo`);
+    });
+  });
 }
 
 /** Each text block of `doc`, in order, as its type and its words: a hard break that stores a line
@@ -278,6 +307,14 @@ const OTHER_BLOCKS = [
     seed: "# Alpha",
   },
   {
+    name: "in the middle of a heading",
+    put: [
+      ["heading", "AlphaZed"],
+      ["heading", "MoreBravo"],
+    ],
+    seed: "# AlphaBravo",
+  },
+  {
     name: "at the end of a table cell's text",
     put: [
       ["paragraph", "Head"],
@@ -303,6 +340,69 @@ for (const block of OTHER_BLOCKS) {
       placeCaret(view, afterAlpha(view.state.doc));
       expect(insertText(view, "Zed\nMore").defaultPrevented).toBe(true);
       expect(blocks(view.state.doc)).toEqual(block.put);
+    });
+  });
+}
+
+/**
+ * A line break with nothing of its paragraph after it does what Enter does there, since CommonMark
+ * reads a hard break at the end of a paragraph as no break: in a paragraph a new paragraph, and in
+ * a list item a new item. Each run reads the text blocks, the list items and the Markdown the
+ * editor writes, with no authorship spans.
+ */
+for (const [name, seed] of [
+  ["at the end of a paragraph", "Alpha\n\nOther"],
+  ["at the end of a list item", "- Alpha\n- Other"],
+] as const) {
+  test(`"Zed\\n" put in as one inserted text ${name} gives the document the keys Zed and Enter give`, async () => {
+    const read = async (put: (editor: MarksEditor) => void) => {
+      let read: unknown;
+      await withMarksEditor(seed, (editor) => {
+        const { handle, view } = editor;
+        placeCaret(view, afterAlpha(view.state.doc));
+        put(editor);
+        let items = 0;
+        view.state.doc.descendants((node) => {
+          if (node.type.name === "list_item") items += 1;
+        });
+        const markdown = handle
+          .getMarkdown()
+          .replace(/<span data-proof="authored"[^>]*>|<\/span>/g, "");
+        read = { blocks: blocks(view.state.doc), items, markdown };
+      });
+      return read;
+    };
+    const keys = await read(({ press, view }) => {
+      typeText(view, "Zed");
+      press("Enter");
+    });
+    const whole = await read(({ view }) => {
+      expect(insertText(view, "Zed\n").defaultPrevented).toBe(true);
+    });
+    expect(whole).toEqual(keys);
+  });
+}
+
+/**
+ * A selection that runs across text blocks, from a paragraph into the next or over the whole
+ * document (the editor's select-all), is deleted as the browser deletes it, and the text goes in
+ * where the deletion leaves the caret, its line break a hard break in the one paragraph it lands
+ * in. Left to the browser, Chromium and WebKit split the paragraph at the line break, and Firefox
+ * makes it a space over the whole document.
+ */
+for (const [name, select, put] of [
+  [
+    "over a selection from Al|pha into Bra|vo",
+    (doc: Node) => TextSelection.create(doc, before(doc, "pha"), before(doc, "vo")),
+    "AlZed⏎Morevo",
+  ],
+  ["over the whole document", (doc: Node) => new AllSelection(doc), "Zed⏎More"],
+] as const) {
+  test(`"Zed\\nMore" put in as one inserted text ${name} is the words with a hard break in one paragraph`, async () => {
+    await withMarksEditor("Alpha\n\nBravo", ({ view }) => {
+      view.dispatch(view.state.tr.setSelection(select(view.state.doc)));
+      expect(insertText(view, "Zed\nMore").defaultPrevented).toBe(true);
+      expect(blocks(view.state.doc)).toEqual([["paragraph", put]]);
     });
   });
 }
@@ -391,6 +491,61 @@ for (const place of PLACES) {
     });
   });
 }
+
+/**
+ * Chromium starts a growing composition of `Zed\nMore` again, with no `compositionend` for the one
+ * before, once ProseMirror draws again the block the read of `Zed\nM` split; ProseMirror still
+ * composes, and the new composition puts `Zed\nMore` in after the `M` the first one left. Both
+ * compositions start through ProseMirror's own listener, as a page's do.
+ */
+for (const place of PLACES) {
+  test(`a composition of "Zed\\nMore" ${place.name} that Chromium starts again as it grows is the words with a hard break, and one undo takes it back`, async () => {
+    await withMarksEditor(place.seed, async ({ press, view }) => {
+      const caret = place.caret(view.state.doc);
+      placeCaret(view, caret);
+      const seed = view.state.doc;
+      view.dom.dispatchEvent(new window.CompositionEvent("compositionstart"));
+      const first = view.state.tr.insertText("Zed", caret).split(caret + 3);
+      view.dispatch(first.insertText("M", caret + 5).setMeta("composition", 1));
+      view.dom.dispatchEvent(new window.CompositionEvent("compositionstart"));
+      expect(view.composing).toBe(true);
+      const second = view.state.tr.insertText("Zed", caret + 6).split(caret + 9);
+      view.dispatch(second.insertText("More", caret + 11).setMeta("composition", 2));
+      view.dom.dispatchEvent(
+        Object.assign(new window.CompositionEvent("compositionend"), { data: "Zed\nMore" })
+      );
+      // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+      await endOfTask();
+      expect(blocks(view.state.doc)).toEqual(blocksWith(seed, caret, "Zed\nMore"));
+      press("Mod-z");
+      expect(view.state.doc.toJSON()).toEqual(seed.toJSON());
+    });
+  });
+}
+
+/**
+ * ProseMirror reads a block split that a composition makes as Enter, through the Enter key's
+ * handlers, with no `"composition"` meta: a composition of `\nZed` in growing steps starts with such
+ * a read of its line break, and its later reads carry the meta.
+ */
+test("a composition of \\nZed whose first read is a block split with no composition meta is the words with a hard break, and one undo takes it back", async () => {
+  await withMarksEditor("Alpha Bravo", async ({ press, view }) => {
+    const caret = before(view.state.doc, "Bravo");
+    placeCaret(view, caret);
+    const seed = view.state.doc;
+    view.dom.dispatchEvent(new window.CompositionEvent("compositionstart"));
+    view.dispatch(view.state.tr.split(caret));
+    view.dispatch(view.state.tr.insertText("Zed", caret + 2).setMeta("composition", 1));
+    view.dom.dispatchEvent(
+      Object.assign(new window.CompositionEvent("compositionend"), { data: "\nZed" })
+    );
+    // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+    await endOfTask();
+    expect(blocks(view.state.doc)).toEqual(blocksWith(seed, caret, "\nZed"));
+    press("Mod-z");
+    expect(view.state.doc.toJSON()).toEqual(seed.toJSON());
+  });
+});
 
 /** Another person's change to `view` as y-prosemirror applies it: one step that replaces the whole
  *  document with `doc`, marked as the binding's own and kept out of the undo history. */

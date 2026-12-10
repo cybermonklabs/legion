@@ -1,14 +1,18 @@
 import { customInputRulesKey } from "@milkdown/kit/prose";
-import { Mark, type Node, type Schema } from "@milkdown/kit/prose/model";
+import { splitBlock } from "@milkdown/kit/prose/commands";
+import { Mark, type Node } from "@milkdown/kit/prose/model";
+import { splitListItem } from "@milkdown/kit/prose/schema-list";
 import {
-  type EditorState,
+  AllSelection,
+  EditorState,
   Plugin,
   PluginKey,
+  type Selection,
   TextSelection,
   type Transaction,
 } from "@milkdown/kit/prose/state";
 import { cellAround } from "@milkdown/kit/prose/tables";
-import { canSplit, Mapping, ReplaceStep, type Step } from "@milkdown/kit/prose/transform";
+import { Mapping, ReplaceStep, type Step } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { diffSpans } from "./editor/schema/block-ids-plugin";
@@ -17,8 +21,11 @@ import { docViewOf, isTheDocumentsOwn } from "./progressive-build";
 
 /**
  * Puts in, itself, a text that arrives in one piece and holds a line break, so that every
- * character of it stays and each engine stores the same document; `putWholeText` says what each
- * line break becomes in each text block.
+ * character of it stays and each engine stores the same document; `putWholeText` and
+ * `putLineBreak` say what each line break becomes where it lands: a hard break in a paragraph
+ * where words of that paragraph follow it, a line feed in a code block, a space in a table cell,
+ * and what Enter does where Markdown holds no line break, in a heading and at the end of a
+ * paragraph.
  *
  * An input method's commit, autocorrect, dictation or a browser's insert hands the editor such a
  * text as one `beforeinput` of `insertText`. Left to the browser, each engine edits the page its
@@ -27,56 +34,89 @@ import { docViewOf, isTheDocumentsOwn } from "./progressive-build";
  * `./trailing-newline-input.ts` takes another: it offers the text to the `handleTextInput` props,
  * as ProseMirror's own typing does, all but the input rules', since no rule runs on a text that
  * holds a line break (the patch of `@milkdown/prose`, `docs/upstream.md`); when none takes it, it
- * dispatches one transaction that puts the text in, and it prevents the browser's edit.
+ * dispatches one transaction that puts the text in, and it prevents the browser's edit. Over a
+ * selection that runs across text blocks, or over the whole document, that transaction deletes the
+ * selection first and puts the text in where the deletion leaves the caret.
  *
  * A Chromium input method's composition cannot be prevented: the browser edits the page while it
  * composes, and ProseMirror reads each edit back. A composition whose text holds a line break
  * splits the block there, and those reads can double the words or lose the block after them. So
- * the plugin records every step from the composition's first read, and once ProseMirror has read
- * the commit it takes back the editor's own steps and puts the committed text in, joined to the
- * composition's undo event. A collaborator's change that came in meanwhile stays: the steps taken
+ * the plugin records every step from the first change after `compositionstart`, and once
+ * ProseMirror has read the commit it takes back the editor's own steps and puts the committed
+ * text in, joined to the composition's undo event. A collaborator's change that came in meanwhile stays: the steps taken
  * back are mapped over it, as prosemirror-history maps an undo over remote changes. Where a step
  * taken back no longer applies, the plugin leaves the document as it stands. Chromium can lose
- * such a composition when ProseMirror draws its blocks again, and then commits the text as a plain
- * `insertText` with no `compositionend`; the plugin takes that insert as the commit.
+ * such a composition when ProseMirror draws its blocks again. It then commits the text as a plain
+ * `insertText` with no `compositionend`, which the plugin takes as the commit; or, while the
+ * composition still grows, it starts the composition again with no `compositionend` for the one
+ * it lost, and the plugin's recording goes on through it.
  */
 
 /** A line break as a text holds it: CR LF, CR or LF. Each is one line break. */
 const LINE_BREAK = /\r\n|\r|\n/;
 
-/** `lines`, each with `marks`, joined by `lineBreak`, or by a space where it is null. */
-function joinedLines(
-  schema: Schema,
-  lines: readonly string[],
-  marks: readonly Mark[],
-  lineBreak: Node | null
-): Node[] {
-  if (lineBreak === null) {
-    const text = lines.join(" ");
-    return text ? [schema.text(text, marks)] : [];
+/**
+ * Enter at `pos`, a position in a text block of `tr`'s document, as the editor's own Enter there
+ * makes it: in a block whose parent is a list item, `splitListItem`, which `./list-tab.ts` runs for
+ * Enter there; elsewhere `splitBlock`, the base keymap's Enter in a text block, which splits a
+ * heading into two headings and starts a paragraph after a block's end. Appends its steps to `tr`
+ * and answers the caret after it, or null where it declines.
+ */
+function enterAt(tr: Transaction, pos: number): number | null {
+  const state = EditorState.create({ doc: tr.doc, selection: TextSelection.create(tr.doc, pos) });
+  const $pos = state.selection.$from;
+  const itemType = state.schema.nodes.list_item;
+  const inItem = itemType !== undefined && $pos.depth > 0 && $pos.node(-1).type === itemType;
+  let made: Transaction | null = null;
+  const enter = inItem ? splitListItem(itemType) : splitBlock;
+  if (!enter(state, (entered) => (made = entered)) || made === null) return null;
+  const { steps, selection } = made as Transaction;
+  for (const step of steps) tr.step(step);
+  return selection.from;
+}
+
+/**
+ * Puts one line break at `pos`, a position in a text block of `tr`'s document, as that place can
+ * hold one, and answers the caret after it. `wordsFollow` says whether more words of the text come
+ * after this line break.
+ * - In a text block inside a table cell, a space, since a cell holds one line.
+ * - In a heading, Enter, since Markdown holds no line break in a heading.
+ * - In any other text block, a hard break (`isInline: false`) where words of the block follow it,
+ *   from the text or after `pos`; a hard break carries no mark, as no inline leaf does
+ *   (`./editor/schema/leaf-marks.ts`). Where nothing of the block follows it, Enter, since
+ *   CommonMark reads a hard break at the end of a paragraph as no break. Where the block holds no
+ *   hard break, a space.
+ */
+function putLineBreak(
+  tr: Transaction,
+  pos: number,
+  wordsFollow: boolean,
+  marks: readonly Mark[]
+): number {
+  const $pos = tr.doc.resolve(pos);
+  const block = $pos.parent;
+  const { hardbreak } = tr.doc.type.schema.nodes;
+  const space = (): number => {
+    tr.insert(pos, tr.doc.type.schema.text(" ", marks));
+    return pos + 1;
+  };
+  if (cellAround($pos) !== null) return space();
+  const follows = wordsFollow || $pos.parentOffset < block.content.size;
+  if (block.type.name !== "heading" && follows) {
+    const index = $pos.index();
+    if (!block.canReplaceWith(index, index, hardbreak)) return space();
+    tr.insert(pos, hardbreak.create({ isInline: false }));
+    return pos + 1;
   }
-  const nodes: Node[] = [];
-  lines.forEach((line, index) => {
-    if (index > 0) nodes.push(lineBreak);
-    if (line) nodes.push(schema.text(line, marks));
-  });
-  return nodes;
+  return enterAt(tr, pos) ?? space();
 }
 
 /**
  * Replaces `from`-`to` of `tr`'s document, two positions in one text block, with `text`, and puts
- * the caret after it. Each line break of `text` (CR LF, CR or LF) becomes what that text block
- * can hold of one:
- * - in a code block, a line feed of the code text;
- * - in a heading, the end of the heading, as Enter ends it: the words after the first line break
- *   go into a new paragraph after the heading, which also takes the heading's words after `to`,
- *   and each later line break is a hard break there;
- * - in a text block inside a table cell, a space, since a cell holds one line;
- * - in any other text block that can hold a hard break, a hard break (`isInline: false`), which
- *   carries no mark, as no inline leaf does (`./editor/schema/leaf-marks.ts`);
- * - in any other text block, a space.
- * Its words take the marks an insert there gives a text: `storedMarks`, else the marks at `from`,
- * or those across the range.
+ * the caret after it. In a code block each line break of `text` (CR LF, CR or LF) is a line feed of
+ * the code text; elsewhere each is what `putLineBreak` makes of it where it lands. Its words take
+ * the marks an insert there gives a text: `storedMarks`, else the marks at `from`, or those across
+ * the range.
  */
 function putWholeText(
   tr: Transaction,
@@ -85,37 +125,60 @@ function putWholeText(
   text: string,
   storedMarks: readonly Mark[] | null
 ): Transaction {
-  const steps = tr.steps.length;
   const { doc } = tr;
   const { schema } = doc.type;
-  const { hardbreak, paragraph } = schema.nodes;
   const $from = doc.resolve(from);
-  const block = $from.parent;
   const lines = text.split(LINE_BREAK);
   const marks =
     storedMarks ?? (from === to ? $from.marks() : $from.marksAcross(doc.resolve(to))) ?? Mark.none;
-  const newParagraph = [{ type: paragraph }];
-  if (block.type.spec.code) {
-    tr.insertText(lines.join("\n"), from, to);
-  } else if (
-    block.type.name === "heading" &&
-    lines.length > 1 &&
-    canSplit(doc, from, 1, newParagraph)
-  ) {
-    const [first, ...rest] = lines;
-    tr.replaceWith(from, to, first ? schema.text(first, marks) : []);
-    const end = from + first.length;
-    tr.split(end, 1, newParagraph);
-    tr.insert(end + 2, joinedLines(schema, rest, marks, hardbreak.create({ isInline: false })));
-  } else {
-    const index = $from.index();
-    const lineBreak =
-      cellAround($from) === null && block.canReplaceWith(index, index, hardbreak)
-        ? hardbreak.create({ isInline: false })
-        : null;
-    tr.replaceWith(from, to, joinedLines(schema, lines, marks, lineBreak));
+  if ($from.parent.type.spec.code) {
+    const code = lines.join("\n");
+    tr.insertText(code, from, to);
+    return tr.setSelection(TextSelection.create(tr.doc, from + code.length));
   }
-  return tr.setSelection(TextSelection.create(tr.doc, tr.mapping.slice(steps).map(to)));
+  const [first, ...rest] = lines;
+  tr.replaceWith(from, to, first ? schema.text(first, marks) : []);
+  let caret = from + first.length;
+  rest.forEach((line, index) => {
+    caret = putLineBreak(tr, caret, rest.slice(index).some(Boolean), marks);
+    if (!line) return;
+    tr.insert(caret, schema.text(line, marks));
+    caret += line.length;
+  });
+  return tr.setSelection(TextSelection.create(tr.doc, caret));
+}
+
+/**
+ * Whether `putOver` takes the place of `selection`: one inside a text block, a text selection that
+ * runs across text blocks, or the whole document (`AllSelection`, the editor's select-all).
+ */
+function canPutOver(selection: Selection): boolean {
+  const { $from, $to } = selection;
+  if (selection instanceof AllSelection) return true;
+  if ($from.sameParent($to)) return $from.parent.isTextblock;
+  return selection instanceof TextSelection;
+}
+
+/**
+ * Puts `text` in place of `from`-`to` of `tr`'s document, as `putWholeText` does. A range that runs
+ * across text blocks, or the whole document (`all`), is deleted first, as the browser's own edit
+ * deletes a selection, and the text goes in where the deletion leaves the caret: the blocks the
+ * range ran across become one, which holds the text.
+ */
+function putOver(
+  tr: Transaction,
+  from: number,
+  to: number,
+  all: boolean,
+  text: string,
+  storedMarks: readonly Mark[] | null
+): Transaction {
+  if (!all && tr.doc.resolve(from).sameParent(tr.doc.resolve(to)))
+    return putWholeText(tr, from, to, text, storedMarks);
+  tr.setSelection(all ? new AllSelection(tr.doc) : TextSelection.create(tr.doc, from, to));
+  tr.deleteSelection();
+  const at = tr.selection.from;
+  return putWholeText(tr, at, at, text, storedMarks);
 }
 
 /** A step applied during a composition. */
@@ -126,15 +189,16 @@ interface RecordedStep {
   readonly doc: Node | null;
 }
 
-/** Every step applied from a composition's first read on. */
+/** Every step applied from the first change after a composition's `compositionstart` on. */
 interface Recording {
   /** The composition it belongs to: the token that composition's `compositionstart` made. */
   readonly composition: object;
-  /** The value of ProseMirror's `"composition"` meta on that first read. */
+  /** The value of ProseMirror's `"composition"` meta on the first recorded transaction that
+   *  carries it, which joins the repair to the composition's undo event; undefined until one does. */
   readonly meta: unknown;
-  /** The state before that first read. */
+  /** The state before the first transaction that changed the document after `compositionstart`. */
   readonly before: Pick<EditorState, "doc" | "selection" | "storedMarks">;
-  /** The steps of the first read and of every transaction applied after it, in order. */
+  /** The steps of that transaction and of every transaction applied after it, in order. */
   readonly steps: readonly RecordedStep[];
 }
 
@@ -168,10 +232,10 @@ function recordedSteps(tr: Transaction): RecordedStep[] {
 /**
  * Takes back the editor's own steps of `recording`, newest first, each inverted and mapped over
  * every step after it, and puts `text` in place of the selection from before the composition,
- * mapped the same way. The text joins the composition's undo event through its `"composition"`
- * meta. Does nothing where a step taken back maps to nothing or no longer applies, where the
- * selection lands across text blocks, or where, with no collaborator's change among the steps,
- * taking them back does not give the document from before the composition.
+ * mapped the same way (`putOver`). The text joins the composition's undo event through its
+ * `"composition"` meta. Does nothing where a step taken back maps to nothing or no longer applies,
+ * where `putOver` takes no such selection, or where, with no collaborator's change among the
+ * steps, taking them back does not give the document from before the composition.
  *
  * Where no collaborator's change came in, one transaction takes the steps back and puts the text
  * in, and Undo takes back the composition and the repair together. Where one did, the steps go
@@ -194,10 +258,12 @@ function repair(view: EditorView, recording: Recording, text: string): void {
   }
   const theirs = steps.some(({ doc }) => doc === null);
   if (!theirs && !tr.doc.eq(before.doc)) return;
+  if (!canPutOver(before.selection)) return;
+  const all = before.selection instanceof AllSelection;
   let from = mapping.map(before.selection.from);
   let to = Math.max(from, mapping.map(before.selection.to, -1));
   const $from = tr.doc.resolve(from);
-  if (!$from.parent.isTextblock || !$from.sameParent(tr.doc.resolve(to))) return;
+  if (!all && $from.sameParent(tr.doc.resolve(to)) && !$from.parent.isTextblock) return;
   // Chromium's edits of such a composition can take out of the page a text node ProseMirror still
   // takes as drawn, so a repair written into it would show nowhere and the browser's own text
   // would stay in sight. ProseMirror draws again what lies in the range the composition changed.
@@ -220,7 +286,7 @@ function repair(view: EditorView, recording: Recording, text: string): void {
     }
     insert = view.state.tr;
   }
-  putWholeText(insert, from, to, text, before.storedMarks);
+  putOver(insert, from, to, all, text, before.storedMarks);
   // ProseMirror's own transaction flag, as the insert of the `beforeinput` path below sets it: the
   // editor keeps the caret in sight on the text the reader has just composed, as a typed key does.
   view.dispatch(insert.setMeta("composition", meta).scrollIntoView());
@@ -250,15 +316,22 @@ export const wholeTextInputPlugin = $prose(() => {
     state: {
       init: () => null,
       apply(tr, recording, before) {
-        if (composition === null) return null;
-        if (recording?.composition === composition) {
-          if (!tr.docChanged) return recording;
-          return { ...recording, steps: [...recording.steps, ...recordedSteps(tr)] };
+        if (composition === null || !tr.docChanged) {
+          return recording?.composition === composition ? recording : null;
         }
+        // ProseMirror reads a block split the composition made as Enter, through the Enter key's
+        // handlers, with no `"composition"` meta, so the recording starts at the first change
+        // after `compositionstart`, whichever transaction makes it.
         const meta: unknown = tr.getMeta("composition");
-        if (meta === undefined) return null;
-        const { doc, selection, storedMarks } = before;
         const steps = recordedSteps(tr);
+        if (recording?.composition === composition) {
+          return {
+            ...recording,
+            meta: recording.meta ?? meta,
+            steps: [...recording.steps, ...steps],
+          };
+        }
+        const { doc, selection, storedMarks } = before;
         return { before: { doc, selection, storedMarks }, composition, meta, steps };
       },
     },
@@ -290,10 +363,12 @@ export const wholeTextInputPlugin = $prose(() => {
             }
             return true;
           }
-          const { $from, $to, from, to } = view.state.selection;
-          if (!$from.parent.isTextblock || !$from.sameParent($to)) return false;
+          const { selection } = view.state;
+          if (!canPutOver(selection)) return false;
+          const { from, to } = selection;
+          const all = selection instanceof AllSelection;
           const { text } = lineFeedText(data);
-          const insert = () => putWholeText(view.state.tr, from, to, text, view.state.storedMarks);
+          const insert = () => putOver(view.state.tr, from, to, all, text, view.state.storedMarks);
           const inputRules = customInputRulesKey.get(view.state)?.props.handleTextInput;
           const handled = view.someProp("handleTextInput", (handle) =>
             handle === inputRules ? undefined : handle(view, from, to, text, insert)
@@ -305,8 +380,12 @@ export const wholeTextInputPlugin = $prose(() => {
           event.preventDefault();
           return true;
         },
-        compositionstart() {
-          composition = {};
+        compositionstart(view) {
+          // Chromium starts a composition again, with no `compositionend` for the one it lost, once
+          // ProseMirror draws again the blocks a growing composition split: ProseMirror still
+          // composes, and the new composition goes on with the same words. The recording goes on
+          // too, so that the repair takes back every read of those words.
+          if (composition === null || !view.composing) composition = {};
           return false;
         },
         compositionend(view, event) {
