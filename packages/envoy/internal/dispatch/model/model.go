@@ -5201,6 +5201,11 @@ type ReferenceTarget struct {
 	// issue's documents included, on a gone member and on every other kind.
 	DocumentName string      `json:"document_name,omitempty"`
 	TextTree     DisplayTree `json:"text_tree,omitempty"`
+	// NameTree is Name as the tree a reader is shown, on a member naming an interaction, a lens,
+	// a risk, a constraint or a lens kind that is not gone, whose name is the head of its stored
+	// text, and only for a caller that sent `Dispatch-Trees: 1`. A member of any other kind
+	// carries none: a block's whole text is its TextTree.
+	NameTree DisplayTree `json:"name_tree,omitempty"`
 }
 
 // ReferenceTargets is GET /api/v1/reference-targets: one member per ?ref= the request named, in
