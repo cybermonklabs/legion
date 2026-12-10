@@ -51,6 +51,26 @@ func newLabelSet(name string, labels []Label) labelSet {
 // prefix before its own in its label text: one tuple of whole values of a metric whose leading
 // labels are kept whole (whole.go). A series' values stay its own labels' values alone.
 func newLabelSetAfter(name string, prefix [][2]string, labels []Label) labelSet {
+	s, size := newLabelLists(name, labels)
+	s.values, s.formatted, s.order = make([][]string, size), make([]string, size), make([]int, size)
+	for n := range size {
+		values, pairs := make([]string, len(s.labels)), make([][2]string, len(prefix)+len(s.labels))
+		copy(pairs, prefix)
+		for i, l := range s.labels {
+			values[i] = l.Values[n/s.strides[i]%len(l.Values)]
+			pairs[len(prefix)+i] = [2]string{l.Name, values[i]}
+		}
+		s.values[n], s.formatted[n], s.order[n] = values, labelFormat(pairs), n
+	}
+	sort.Slice(s.order, func(a, b int) bool { return s.formatted[s.order[a]] < s.formatted[s.order[b]] })
+	return s
+}
+
+// newLabelLists is the label set of the metric name over labels with no series made: each label's
+// list, with Other added where it lacks it, the position of each of its values and its stride,
+// and the number of series the lists cross into. A label named twice, or a value its list names
+// twice, panics, as newLabelSet says.
+func newLabelLists(name string, labels []Label) (labelSet, int) {
 	s := labelSet{labels: make([]Label, len(labels)), index: make([]map[string]int, len(labels)), strides: make([]int, len(labels))}
 	size := 1
 	for i, l := range labels {
@@ -76,19 +96,7 @@ func newLabelSetAfter(name string, prefix [][2]string, labels []Label) labelSet 
 		s.strides[i] = stride
 		stride *= len(s.labels[i].Values)
 	}
-
-	s.values, s.formatted, s.order = make([][]string, size), make([]string, size), make([]int, size)
-	for n := range size {
-		values, pairs := make([]string, len(s.labels)), make([][2]string, len(prefix)+len(s.labels))
-		copy(pairs, prefix)
-		for i, l := range s.labels {
-			values[i] = l.Values[n/s.strides[i]%len(l.Values)]
-			pairs[len(prefix)+i] = [2]string{l.Name, values[i]}
-		}
-		s.values[n], s.formatted[n], s.order[n] = values, labelFormat(pairs), n
-	}
-	sort.Slice(s.order, func(a, b int) bool { return s.formatted[s.order[a]] < s.formatted[s.order[b]] })
-	return s
+	return s, size
 }
 
 // at is the number of the series values name: the i-th value is the i-th label's, and a value
@@ -107,6 +115,16 @@ func (s *labelSet) at(values []string) int {
 		n += position * s.strides[i]
 	}
 	return n
+}
+
+// format is the label text of the series numbered n, as at numbers it, for a set that keeps no
+// label text of its series (newLabelLists).
+func (s *labelSet) format(n int) string {
+	pairs := make([][2]string, len(s.labels))
+	for i, l := range s.labels {
+		pairs[i] = [2]string{l.Name, l.Values[n/s.strides[i]%len(l.Values)]}
+	}
+	return labelFormat(pairs)
 }
 
 // series is the metric name of type typ over the set's labels, as Registry.Series lists it.
