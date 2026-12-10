@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -611,7 +612,7 @@ type graphEdgeRead struct {
 // leaves out of its tree the task-form comments at the Starts it lists (graph_excerpt_comments.go):
 // its tree is read where it stands with those nodes taken out (excerptTreeWithout), and its text
 // keeps every byte.
-func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockTreeSource, hidden map[int][]int) []graphEdgeRead {
+func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]blockTreeSource, hidden map[int][]int) []graphEdgeRead {
 	if edges == nil {
 		return nil
 	}

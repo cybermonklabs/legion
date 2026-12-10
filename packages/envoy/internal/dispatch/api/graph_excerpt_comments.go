@@ -79,13 +79,12 @@ var graphExcerptMissCauses = []string{graphExcerptMissNoProof, graphExcerptMissG
 // one; past the bound each of those excerpts keeps its comments as they stand.
 const graphExcerptTextsTimeout = time.Second
 
-// graphEdgeList is what the references list read answers (inReferencesListRead): its edges, what
-// each edge's excerpt was cut from under the same index (refs.EdgesAndSources), and the whole texts
-// its one statement of whole texts read (graphExcerptBlockTexts).
+// graphEdgeList is what the references list read answers (inReferencesListRead): its edges, each
+// with what its excerpt was cut from (refs.Edge.Source), and the whole texts its one statement of
+// whole texts read (graphExcerptBlockTexts).
 type graphEdgeList struct {
-	edges   []model.GraphEdge
-	sources []refs.ExcerptSource
-	texts   graphExcerptTexts
+	edges []refs.Edge
+	texts graphExcerptTexts
 }
 
 // graphExcerptTexts is what the statement of whole texts read: the blocks it was asked for, by
@@ -105,10 +104,10 @@ type graphExcerptTexts struct {
 // is a scan of its bytes: every parse, of a cut and of a text, runs once the transaction is over
 // (graphExcerptsHidden), and a cut whose comment the parse then reads as no task's paragraph leaves
 // its text unused.
-func graphExcerptBlockTexts(ctx context.Context, tx pgx.Tx, who model.Actor, edges []model.GraphEdge, sources []refs.ExcerptSource) (graphExcerptTexts, error) {
+func graphExcerptBlockTexts(ctx context.Context, tx pgx.Tx, who model.Actor, edges []refs.Edge) (graphExcerptTexts, error) {
 	var asked []refs.Target
-	for index, edge := range edges {
-		if sources[index].BlockSum == "" || edge.Excerpt == nil || graphTextMode(edge.Node) == pmdoc.DisplayBody ||
+	for _, edge := range edges {
+		if edge.Source().BlockSum == "" || edge.Excerpt == nil || graphTextMode(edge.Node) == pmdoc.DisplayBody ||
 			!commentEndsTheCut(edge.Excerpt.Text) {
 			continue
 		}
@@ -161,14 +160,15 @@ func commentEndsTheCut(cut string) bool {
 // cannot decide them (excerptWhole): the head's own text, the block's text with the sum it must
 // have, or the cause of the miss where no whole text is at hand.
 func (list graphEdgeList) wholeTextOf(index int) excerptWhole {
-	source := list.sources[index]
+	edge := &list.edges[index]
+	source := edge.Source()
 	switch {
 	case source.Head != "":
 		return excerptWhole{text: source.Head}
 	case source.BlockSum == "":
 		return excerptWhole{cause: graphExcerptMissNoProof}
 	}
-	target := refs.Target{Kind: "block", ID: list.edges[index].Node.ID}
+	target := refs.Target{Kind: "block", ID: edge.Node.ID}
 	if list.texts.timedOut || !slices.Contains(list.texts.asked, target) {
 		return excerptWhole{cause: graphExcerptMissNoProof}
 	}
@@ -269,7 +269,7 @@ func (s *server) graphExcerptsHidden(list graphEdgeList, trees bool) map[int][]i
 			continue
 		}
 		drawing := drawExcerptComments(edge.Excerpt.Text, list.wholeTextOf(index))
-		logExcerptComments(s.graphExcerptLog(), edge, drawing)
+		logExcerptComments(s.graphExcerptLog(), edge.GraphEdge, drawing)
 		if len(drawing.hidden) > 0 {
 			if hidden == nil {
 				hidden = map[int][]int{}

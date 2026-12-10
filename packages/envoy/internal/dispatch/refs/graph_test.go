@@ -2073,3 +2073,42 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 	}
 	return members
 }
+
+func TestEdgesKeepTheirExcerptSourcesOffTheWire(t *testing.T) {
+	t.Parallel()
+	edge := Edge{GraphEdge: model.GraphEdge{Kind: "mentions", Direction: "in",
+		Node: model.GraphNode{Kind: "artifact", ID: "origin"}}}
+	head := model.GraphExcerpt{Text: "The document name"}
+	edge.ReplaceExcerpt(&head, ExcerptSource{Head: head.Text})
+	if edge.Excerpt != &head || edge.Source().Head != head.Text {
+		t.Fatalf("the edge lost its head or source: %+v, %+v", edge.GraphEdge, edge.Source())
+	}
+	held := edge
+	stored := model.GraphExcerpt{BlockID: "task", Text: "- [ ] <!-- -->"}
+	edge.ReplaceExcerpt(&stored, ExcerptSource{})
+	if edge.Excerpt != &stored || edge.Source() != (ExcerptSource{}) {
+		t.Fatalf("replacing the excerpt retained its head's proof: %+v, %+v", edge.GraphEdge, edge.Source())
+	}
+	if held.Excerpt != &head || held.Source().Head != head.Text {
+		t.Fatalf("replacing one edge changed a copy's excerpt or proof: %+v, %+v", held.GraphEdge, held.Source())
+	}
+	written := held
+	other := model.GraphExcerpt{Text: "Another head"}
+	written.Excerpt = &other
+	if written.Source() != (ExcerptSource{}) {
+		t.Fatalf("an excerpt written without ReplaceExcerpt kept the earlier excerpt's proof: %+v", written.Source())
+	}
+	for _, read := range []Edge{held, edge} {
+		got, err := json.Marshal(read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(read.GraphEdge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Fatalf("the edge's source changed its JSON:\n%s\nwant model.GraphEdge's JSON:\n%s", got, want)
+		}
+	}
+}

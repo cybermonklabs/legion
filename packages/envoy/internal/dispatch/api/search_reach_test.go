@@ -61,7 +61,7 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 				parameters := searchParameters{text: "unmatchedlexeme", project: shape.project, status: shape.status,
 					limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << index)}
 				vector := fixture.embedder.vectors[kind.word]
-				arguments := searchMeaningQueryArguments(parameters, vector, fixture.embedder.Identity())
+				arguments := searchMeaningQueryArguments(ctx, parameters, vector, fixture.embedder.Identity())
 				selectText := func(s *searchStatements) string {
 					switch shape.field {
 					case "meaningScoped":
@@ -93,7 +93,7 @@ select count(*) from ` + source
 				}
 				// Simple protocol substitutes all parameters before planning, including ones only
 				// the removed page tail used. The candidate SQL itself is the production text.
-				countArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, arguments...)
+				countArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, searchArgumentsWithoutOrigins(arguments)...)
 				liveCount, mainCount := countQuery(live, candidates), countQuery(main, "meaning_"+kind.kind+"_candidates")
 				indexName := searchMeaningArmIndexes[kind.kind]
 				requireWalk(t, liveCount, countArguments, indexName)
@@ -111,7 +111,7 @@ select count(*) from ` + source
 				if got != want {
 					t.Errorf("%s reaches %d candidates, want exact sort's %d", indexName, got, want)
 				}
-				wantAnswer := readStatementAnswer(t, ctx, fixture.database, main, arguments, exactSettings)
+				wantAnswer := readStatementAnswer(t, ctx, fixture.database, main, searchArgumentsWithoutOrigins(arguments), exactSettings)
 				gotAnswer := readStatementAnswer(t, ctx, fixture.database, live, arguments, walkSettings)
 				if gotAnswer.reachable != wantAnswer.reachable {
 					t.Errorf("reachable = %d, want exact sort's %d", gotAnswer.reachable, wantAnswer.reachable)
@@ -123,7 +123,7 @@ select count(*) from ` + source
 
 	t.Run("full walk skips the exact read", func(t *testing.T) {
 		parameters := searchParameters{text: "unmatchedlexeme", limit: searchDefaultLimit, kinds: searchNoKind &^ 1}
-		arguments := searchMeaningQueryArguments(parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity())
+		arguments := searchMeaningQueryArguments(ctx, parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity())
 		arguments[6] = 10 // Below this graph's short walk, so the candidate walk is full.
 		statement := parameters.kinds.statements().meaningEvery
 		var raw []byte
@@ -162,7 +162,7 @@ select count(*) from ` + source
 	t.Run("short exact scope reads distance once", func(t *testing.T) {
 		parameters := searchParameters{text: "unmatchedlexeme", project: fixture.projects[0], status: "todo",
 			limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << 3)} // Ask windows only.
-		arguments := searchMeaningQueryArguments(parameters, fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
+		arguments := searchMeaningQueryArguments(ctx, parameters, fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
 		statement := parameters.kinds.statements().meaningScoped
 		var raw []byte
 		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, exactSettings,

@@ -354,7 +354,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		t.Fatalf("read alice's ?to= of her person node: %v", err)
 	}
 	t.Logf("alice's ?to= of her person node answers %d edge(s)", len(into))
-	byAuthor := slices.DeleteFunc(into, func(edge model.GraphEdge) bool {
+	byAuthor := slices.DeleteFunc(into, func(edge refs.Edge) bool {
 		return edge.Kind != graphstore.TupleAuthoredBy || edge.Node.Kind != graphstore.KindInteraction || edge.Node.ID != run.ID
 	})
 	if len(byAuthor) != 1 {

@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // The SQL statement, scanner and display builder all run on the fixture database. The pinned
@@ -135,8 +137,8 @@ func TestSearchTaskCommentWireIsOptionalAndAdditive(t *testing.T) {
 	})
 }
 
-func TestSearchTaskCommentOriginFailureIsASearchError(t *testing.T) {
-	t.Parallel()
+func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	database := storetest.Open(t)
 	// The window and the headline PostgreSQL wrote for this source on pinned main. ts_headline
 	// writes the comment as a space, so the scanner sets the headline back into the window and
@@ -165,9 +167,47 @@ func TestSearchTaskCommentOriginFailureIsASearchError(t *testing.T) {
 	if broken == searchRowShape {
 		t.Fatal("the scanner fixture has no origin column to corrupt")
 	}
-	answer, err := scan(broken)
-	if err == nil || !strings.Contains(err.Error(), "origin") || len(answer.Results) != 0 {
-		t.Fatalf("broken provenance returned a successful page or the wrong error: %+v, %v", answer, err)
+	// Keep an intact hit beside the broken one so a miss cannot clear the whole page's ordinals.
+	broken = strings.Replace(broken, "'0f3b7c1e-8f0a-4a2b-9c6d-2b1f5a7e4c10'::text", "'broken-origin'::text", 1)
+	logged := captureLog(t)
+	answer, err := scan(broken + " union all " + searchRowShape)
+	if err != nil || len(answer.Results) != 2 {
+		t.Fatalf("broken provenance failed the page: %+v, %v", answer, err)
+	}
+	var brokenHits, intactHits int
+	for _, hit := range answer.Results {
+		if hit.ID != "broken-origin" {
+			intactHits++
+			if !slices.Equal(hit.SnippetTreeTaskComments, []int{0}) {
+				t.Errorf("the intact hit lost its ordinals: %+v", hit)
+			}
+			continue
+		}
+		brokenHits++
+		mode := texttrees.ModeOfKind(hit.Kind)
+		snippet := pmdoc.SearchSnippet(record.Headline, record.NormalizedWindow, record.StartSel, record.StopSel, mode)
+		want := pmdoc.DisplaySnippetJSON(snippet.Markdown, record.StartSel, record.StopSel, mode)
+		if len(want) == 0 || !bytes.Equal(hit.SnippetTree, want) || len(hit.SnippetTreeTaskComments) != 0 {
+			t.Errorf("broken hit draws %s with ordinals %v, want main's tree %s with no ordinals",
+				hit.SnippetTree, hit.SnippetTreeTaskComments, want)
+		}
+		if hit.Snippet != intact.Results[0].Snippet {
+			t.Errorf("the broken hit's snippet = %q, want %q", hit.Snippet, intact.Results[0].Snippet)
+		}
+	}
+	if brokenHits != 1 || intactHits != 1 {
+		t.Fatalf("read %d broken hits and %d intact hits, want one each", brokenHits, intactHits)
+	}
+	var warnings []string
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, searchSnippetOriginMissEvent) {
+			warnings = append(warnings, line)
+		}
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "level=WARN") ||
+		!strings.Contains(warnings[0], "kind=document ") || !strings.Contains(warnings[0], "id=broken-origin ") ||
+		!strings.Contains(warnings[0], "error=") {
+		t.Fatalf("logged %q, want one warning naming the broken hit, kind and error", warnings)
 	}
 }
 

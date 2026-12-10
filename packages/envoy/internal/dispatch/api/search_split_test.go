@@ -351,7 +351,7 @@ func searchSplitPrepared(side, shape string, rankFree bool) string {
 func searchSplitBound(t *testing.T, subjects searchSplitSubjects, word searchSplitWord, form searchSplitForm,
 	statement string) (literals, values []string) {
 	t.Helper()
-	arguments := searchQueryArguments(searchParameters{text: word.lexeme, project: form.project, limit: searchDefaultLimit})
+	arguments := searchQueryArguments(t.Context(), searchParameters{text: word.lexeme, project: form.project, limit: searchDefaultLimit})
 	if statement == searchSplitMeaning {
 		arguments = slices.Concat(arguments[:8], []any{subjects.QueryVector, searchMeaningFloor, subjects.Model}, arguments[8:])
 	}
@@ -379,6 +379,11 @@ func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, setti
 				literals, values := searchSplitBound(t, subjects, word, form, statement.name)
 				for run := 1; run <= runs; run++ {
 					for _, side := range searchSplitSides {
+						sideLiterals, sideValues := literals, values
+						if side == searchSplitMain {
+							sideLiterals = searchArgumentsWithoutOrigins(literals)
+							sideValues = searchArgumentsWithoutOrigins(values)
+						}
 						for _, rankFree := range []bool{false, true} {
 							sql, fileSuffix := statements[side][statement.shape].ranked, ""
 							if rankFree {
@@ -390,7 +395,7 @@ func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, setti
 								word: word, side: side, run: run, form: form.name, statement: statement.name,
 								shape: statement.shape, rankFree: rankFree,
 								name: searchSplitPrepared(side, statement.shape, rankFree), sql: sql,
-								settings: settings, literals: literals, values: values})
+								settings: settings, literals: sideLiterals, values: sideValues})
 						}
 					}
 				}
@@ -570,7 +575,7 @@ func TestSearchReadSplitScript(t *testing.T) {
 		subjects.Model, subjects.Rare, subjects.Medium, subjects.Common, subjects.Filled)
 	t.Logf("the acting credential ($%d of the keyword statement, $%d of the meaning statement) binds %s: refs.VisibilityArg of a reader who proves no author, as TestStatementTimings binds it",
 		searchSeenParam, searchMeaningSeenParam,
-		searchSplitLiteral(t, searchQueryArguments(searchParameters{})[searchSeenParam-1], subjects.QueryVector))
+		searchSplitLiteral(t, searchQueryArguments(t.Context(), searchParameters{})[searchSeenParam-1], subjects.QueryVector))
 	t.Logf("wrote %s (%d plans); run it against the database measured:\n  psql \"$URL\" -X -q -v ON_ERROR_STOP=1 -f %s",
 		filepath.Join(out, "split.sql"), len(manifest.Plans), filepath.Join(out, "split.sql"))
 	t.Logf("or, on production, its production form %s: %d files, the split's %d runs and then %d plans of the joined statement beside the split, each file one run of the read login's command in the order %s names them (packages/envoy/scripts/README.md, \"The split of search's buffer reads\")",
@@ -616,6 +621,8 @@ func searchSplitLiteral(t *testing.T, value any, vector string) string {
 	switch v := value.(type) {
 	case nil:
 		return "null"
+	case bool:
+		return strconv.FormatBool(v)
 	case string:
 		if v == vector {
 			return searchSplitVectorVariable

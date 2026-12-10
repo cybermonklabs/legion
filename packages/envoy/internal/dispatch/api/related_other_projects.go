@@ -110,7 +110,7 @@ func (s *server) relatedOtherProjects(
 			return nil, err
 		}
 	}
-	tx, err := s.beginMeaningScan(ctx, false)
+	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return nil, err
 	}

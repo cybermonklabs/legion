@@ -453,13 +453,6 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 				_, err := Edges(ctx, recorder, who, query)
 				return err
 			})
-			// EdgesAndSources reads the edges Edges reads, with each excerpt's source beside it, and
-			// is held to the registry on its own, so a statement it came to issue apart from Edges
-			// would be checked too.
-			record("EdgesAndSources", fmt.Sprintf("EdgesAndSources %s of %s %s (whole documents %t)", query.Direction, query.Kind, query.ID, query.WholeDocuments), func() error {
-				_, _, err := EdgesAndSources(ctx, recorder, who, query)
-				return err
-			})
 		}
 	})
 	// TargetNames, TargetNodes, Node and both halves of BacklinkCounts are each called once for each

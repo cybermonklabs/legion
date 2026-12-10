@@ -79,6 +79,12 @@ const mainHeadlineColumns = `ts_headline('english', src.text, q.tsq,
             then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500) else 1 end,
        null::text, null::text[]`
 
+// searchArgumentsWithoutOrigins removes the two trailing snippet-origin arguments for frozen
+// statements that predate those inputs. The ranking, filters and credential stay unchanged.
+func searchArgumentsWithoutOrigins[T any](arguments []T) []T {
+	return arguments[:len(arguments)-2]
+}
+
 // mainAt4975VisibilityHead is the opening of refs' visibility predicate as main rendered it, up
 // to its comparison with the acting credential: the read of the node's graph_nodes row and the
 // case that names the node's author. Each statement follows it with the comparison over its own
@@ -2324,9 +2330,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								if filter.narrow != nil {
 									filter.narrow(&parameters)
 								}
-								arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
+								arguments, settings := searchQueryArguments(ctx, parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
 								if statement.meaning {
-									arguments = searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
+									arguments = searchMeaningQueryArguments(ctx, parameters, vectors[0], fixture.embedder.Identity())
 									settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 								}
 								if statement.generic && project != every {
@@ -2349,7 +2355,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 										"set local enable_bitmapscan = off",
 										searchWithoutUnindexedWindows)
 								}
-								want := readStatementAnswer(t, ctx, fixture.database, main, arguments, referenceSettings)
+								want := readStatementAnswer(t, ctx, fixture.database, main, searchArgumentsWithoutOrigins(arguments), referenceSettings)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 								if !slices.Equal(got.rows, want.rows) {
 									t.Fatalf("this build's statement answered\n%s\nwant main's\n%s",
@@ -2497,10 +2503,10 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				if statement.scoped && parameters.project == "" {
 					continue
 				}
-				arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
+				arguments, settings := searchQueryArguments(ctx, parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
 				live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds)
 				if statement.meaning {
-					arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
+					arguments = searchMeaningQueryArguments(ctx, parameters, vectors[0], w.embedder.Identity())
 					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
 				}
@@ -2514,7 +2520,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					live:       live,
 					arguments:  arguments,
 					settings:   settings,
-					main:       readStatementAnswer(t, ctx, w.database, main, arguments, settings),
+					main:       readStatementAnswer(t, ctx, w.database, main, searchArgumentsWithoutOrigins(arguments), settings),
 				})
 			}
 		}

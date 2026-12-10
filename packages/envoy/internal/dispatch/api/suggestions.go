@@ -749,7 +749,7 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []di
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string,
 ) (displaymodel.SearchResponse, error) {
-	tx, err := s.beginMeaningScan(ctx, false)
+	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
@@ -793,9 +793,9 @@ func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
 // ranks by meaning alone.
 //
 // excluded is the owners the check leaves out (relatedInput.excluded). With any, the statement
-// is the one whose kinds CTE filters them (relatedStatement.excluding) and they are its last
-// parameter, which is why that filter reads $11 of the keyword statement and $14 of the meaning
-// one; with none, the statement is the one without the filter.
+// is the one whose kinds CTE filters them (relatedStatement.excluding) and they follow the
+// lexemes' weights, which is why that filter reads $11 of the keyword statement and $14 of the
+// meaning one; with none, the statement is the one without the filter.
 func (s *server) relatedSearch(
 	ctx context.Context, q queryer, statement relatedStatement, project string, picked relatedTerms,
 	excluded []string, meaning ...any,
@@ -816,12 +816,13 @@ func (s *server) relatedSearch(
 	if len(excluded) > 0 {
 		query, args = statement.excluding, append(args, excluded)
 	}
-	// The acting credential, last of the parameters each statement declares. The check runs off
-	// the write that triggered it, on a context of its own and with no credential of that
-	// writer's to hand, so it reads as one that proves no author (graphstore.ProvesAuthor): a
-	// node reserved for its author is suggested to nobody, which is the answer that can mislead
-	// no reader.
-	args = append(args, refs.VisibilityArg(model.Actor{}))
+	// The acting credential follows every parameter of the check's own. The check runs off the
+	// write that triggered it, on a context of its own and with no credential of that writer's to
+	// hand, so it reads as one that proves no author (graphstore.ProvesAuthor): a node reserved
+	// for its author is suggested to nobody, which is the answer that can mislead no reader.
+	// searchOriginLateral's two come last, as a search of the present that draws no tree binds
+	// them: the check draws no tree, so its statements select no snippet's source.
+	args = appendSearchOrigins(ctx, append(args, refs.VisibilityArg(model.Actor{})), false)
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err

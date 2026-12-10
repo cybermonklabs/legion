@@ -133,8 +133,8 @@ The captured harness used no task-origin producer or stored-version-hook symbol.
 `TestSearchTaskCommentsSurviveBothSourceCuts` seeds the same named files on real PostgreSQL, checks source/window/headline/snippet/tree equality with the baseline, checks the optional ordinals, and reads each result again without `Dispatch-Trees`.
 The unknown-ask control requires the context field to be absent and named in the past-time absent-fields header.
 
-Search enables the extra statement columns with transaction-local `dispatch.search_snippet_sources`.
-It uses the existing scan setup and bounds: one setup statement list at the present, one extra `SET LOCAL` at a cut, and a second setting there for the validated cut timestamp.
+Search binds two statement parameters after the acting credential for the extra statement columns: whether the request reads display trees, and the request's as-of cut, null at the present.
+The statement's text is the same whatever their values, and the scan setup and bounds are unchanged.
 No extra source-reading statement is sent.
 The statement selects its full source and authored ask pieces only for tree requests whose window contains the exact comment, outside body mode.
 At a cut it applies the existing unknown-wording predicate before selecting an ask's origin inputs.

@@ -62,16 +62,42 @@ type Query struct {
 // the ask's own text. The count on a card and the rows its panel opens read the same exclusion.
 var AskBacklinkExclusions = []string{"replies_to", "part_of"}
 
-// resolvedEdge is a graph edge plus the ref_key of an artifact node, which the legacy
-// referenced-by shape still reports, and what its excerpt was cut from (ExcerptSource).
+// resolvedEdge is an edge a read answers plus the ref_key of an artifact node, which the legacy
+// referenced-by shape still reports.
 type resolvedEdge struct {
-	model.GraphEdge
+	Edge
 	refKey string
-	source ExcerptSource
+}
+
+// Edge carries a graph edge and the source its excerpt was cut from. The unexported source stays
+// off the wire; JSON has exactly model.GraphEdge's fields. ReplaceExcerpt changes the excerpt
+// and its source together, and the source names the excerpt it was recorded for, so an excerpt
+// written to the embedded field any other way carries no source.
+type Edge struct {
+	model.GraphEdge
+	source   ExcerptSource
+	sourceOf *model.GraphExcerpt
+}
+
+// Source is what the edge's excerpt was cut from: none for an edge with no excerpt, none for an
+// excerpt cut from a text the read does not hold, and none for an excerpt that ReplaceExcerpt did
+// not set.
+func (e *Edge) Source() ExcerptSource {
+	if e.Excerpt == nil || e.Excerpt != e.sourceOf {
+		return ExcerptSource{}
+	}
+	return e.source
+}
+
+// ReplaceExcerpt sets the edge's excerpt to excerpt, which was cut from source: the zero
+// ExcerptSource where the read holds no text the excerpt was cut from, as for a stored cut
+// (StoredExcerpts).
+func (e *Edge) ReplaceExcerpt(excerpt *model.GraphExcerpt, source ExcerptSource) {
+	e.Excerpt, e.source, e.sourceOf = excerpt, source, excerpt
 }
 
 // ExcerptSource is what an edge's excerpt was cut from, as the read that answers the edge knows
-// it (EdgesAndSources): a reader that draws the excerpt reads the excerpt's text against it.
+// it (Edge.Source): a reader that draws the excerpt reads the excerpt's text against it.
 type ExcerptSource struct {
 	// Head is the text the read cut the excerpt from: the string the node's loader scanned - an
 	// issue's title, a document's name, an ask's question, a comment's or a message's body, a
@@ -418,35 +444,19 @@ func blockKindAt(kind string) string {
 //
 // who is the person or session the read acts for, which decides which nodes it answers at all:
 // an edge whose other end is reserved for its author is absent for every other reader, and so
-// is one at a block that is (visibility.go). EdgesAndSources reads the same edges with what each
-// excerpt was cut from.
-func Edges(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]model.GraphEdge, error) {
+// is one at a block that is (visibility.go). Each edge carries what its excerpt was cut from
+// (Edge.Source): the string the node's loader scanned where the read cut the excerpt from it, and
+// a document block's text_sha256 where the excerpt is the block's stored one.
+func Edges(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]Edge, error) {
 	resolved, err := resolveEdges(ctx, q, who, query)
 	if err != nil {
 		return nil, err
 	}
-	edges := make([]model.GraphEdge, len(resolved))
-	for index, edge := range resolved {
-		edges[index] = edge.GraphEdge
+	edges := make([]Edge, len(resolved))
+	for index := range resolved {
+		edges[index] = resolved[index].Edge
 	}
 	return edges, nil
-}
-
-// EdgesAndSources is Edges, with what each edge's excerpt was cut from under the edge's index
-// (ExcerptSource): the string the node's loader scanned where the read cut the excerpt from it,
-// and a document block's text_sha256 where the excerpt is the block's stored one. It reads
-// nothing more than Edges does.
-func EdgesAndSources(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]model.GraphEdge, []ExcerptSource, error) {
-	resolved, err := resolveEdges(ctx, q, who, query)
-	if err != nil {
-		return nil, nil, err
-	}
-	edges := make([]model.GraphEdge, len(resolved))
-	sources := make([]ExcerptSource, len(resolved))
-	for index, edge := range resolved {
-		edges[index], sources[index] = edge.GraphEdge, edge.source
-	}
-	return edges, sources, nil
 }
 
 func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]resolvedEdge, error) {
@@ -472,13 +482,13 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 			continue
 		}
 		edge := resolvedEdge{
-			GraphEdge: model.GraphEdge{
+			Edge: Edge{GraphEdge: model.GraphEdge{
 				Kind:      row.kind,
 				Direction: query.Direction,
 				Node:      node.GraphNode,
 				CreatedAt: row.createdAt,
 				SourceSeq: row.sourceSeq,
-			},
+			}},
 			refKey: node.refKey,
 		}
 		if row.atBlock != nil {
@@ -488,9 +498,8 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 			}
 			edge.Block = &block.GraphNode
 		}
-		edge.Excerpt = excerptOf(node, query.Origins)
-		if edge.Excerpt != nil {
-			edge.source = excerptSourceOf(node)
+		if excerpt := excerptOf(node, query.Origins); excerpt != nil {
+			edge.ReplaceExcerpt(excerpt, excerptSourceOf(node))
 		}
 		edges = append(edges, edge)
 	}

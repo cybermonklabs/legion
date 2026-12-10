@@ -202,7 +202,7 @@ func (s *server) readReferences(
 		query.Through = &safe
 	}
 	trees := wantsDisplayTrees(r)
-	edges := []model.GraphEdge{}
+	edges := []refs.Edge{}
 	var listed graphEdgeList
 	if readEdges {
 		read, err := s.inReferencesListRead(r.Context(), who, query, trees)
@@ -301,7 +301,7 @@ type graphFootnotes struct {
 // request answers the same trees. A request that leaves a document unread logs one line with the
 // count of them, and of the ambiguous and the unplaced texts they hold, once the pin's call is
 // done, or once the first call is done where it reads no pin (footnoteDocuments.warnUnread).
-func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, edges []model.GraphEdge, trees bool, prefixes *graphPrefixes) graphFootnotes {
+func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) graphFootnotes {
 	var footnotes graphFootnotes
 	if !trees {
 		return footnotes
@@ -1272,8 +1272,8 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 	return query, ref, unknownKinds, nil
 }
 
-// inReferencesListRead is getReferences's list: query's edges with what each excerpt was cut from
-// (refs.EdgesAndSources), with, on an inbound read, the excerpts stored on the document mentions
+// inReferencesListRead is getReferences's list: query's edges, each with what its excerpt was cut
+// from (refs.Edges), with, on an inbound read, the excerpts stored on the document mentions
 // among them (documentMentionExcerpts), and, for a caller given trees, the whole texts of the
 // document blocks whose stored cuts may need one to draw their task-form comments
 // (graphExcerptBlockTexts), all read in a read transaction of its own whose first statement sets
@@ -1290,19 +1290,19 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 // (graphExcerptTextsTimeout). TestTheReferencesListReadRunsWithJITOff holds the route's read to
 // it on a session that starts at jit = on.
 func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query, trees bool) (graphEdgeList, error) {
-	list := graphEdgeList{edges: []model.GraphEdge{}}
+	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		if list.edges, list.sources, err = refs.EdgesAndSources(ctx, tx, who, query); err != nil {
+		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
 			return err
 		}
 		if query.Direction == "in" {
-			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges, list.sources); err != nil {
+			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
 				return err
 			}
 		}
 		if trees {
-			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges, list.sources)
+			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
 		}
 		return err
 	})
@@ -1317,10 +1317,10 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 // only after it records a non-null excerpt_version. During the deploy that ships migration 0092, a
 // stale excerpt whose version is still set is served until the reconciliation marks it owed
 // (refs.StoredExcerpts). The excerpts are read for who, so one whose document or block who may
-// not see is none. Each excerpt it replaces is cut from a text the read does not hold, so its
-// source under the edge's index becomes none (refs.ExcerptSource): the stored cut carries no proof
-// of the text it was cut from, which can be live text no version holds.
-func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []model.GraphEdge, sources []refs.ExcerptSource) error {
+// not see is none. Each excerpt it replaces is cut from a text the read does not hold, so it
+// replaces the edge's source with none in the same call (refs.Edge.ReplaceExcerpt): the stored cut
+// carries no proof of the text it was cut from, which can be live text no version holds.
+func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []refs.Edge) error {
 	stored, err := refs.StoredExcerpts(ctx, q, who, query.Kind, query.ID)
 	if err != nil {
 		return err
@@ -1331,8 +1331,7 @@ func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Act
 			continue
 		}
 		if excerpt, found := stored[edge.Node.ID]; found {
-			edge.Excerpt = &excerpt
-			sources[index] = refs.ExcerptSource{}
+			edge.ReplaceExcerpt(&excerpt, refs.ExcerptSource{})
 		}
 	}
 	return nil

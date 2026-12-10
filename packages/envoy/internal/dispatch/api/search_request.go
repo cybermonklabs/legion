@@ -44,10 +44,11 @@ import (
 // -word in $1 itself. keywordsOnly is the request's own ?keywords_only=true: the search runs the
 // keyword statement and makes no embedding call, whatever embedder the deployment configured
 // (runSearch). trees is whether the caller reads display trees (wantsDisplayTrees), which each
-// hit's snippet is cut and marked into beside its text (scanSearchRows); the answerer's own
-// search reads a hit's title and href alone and asks for none.
+// hit's snippet is cut and marked into beside its text (scanSearchRows), and which every statement
+// binds (appendSearchOrigins) so that only a search drawing trees selects the texts its snippets
+// were cut from; the answerer's own search reads a hit's title and href alone and asks for none.
 //
-// who is the credential the search acts for, which every statement binds last
+// who is the credential the search acts for, which every statement binds after its filters
 // (searchQueryArguments) so that no read answers a node that credential may not see
 // (refs.VisibilityArg). The zero actor proves no author, which is what the answerer's own
 // search and the package's tests read as.
@@ -342,23 +343,23 @@ func searchQOpenerArguments(parameters searchParameters) []any {
 
 // searchQueryArguments binds searchQuery's parameters, in the order its own comment names them:
 // the base eight, then searchQOpener's own from $9, then the acting credential at
-// searchSeenParam. searchQueryMeaning takes the same values with the meaning leg's three between
-// them (searchMeaningQueryArguments), so this pair is the one place that knows what a search
-// binds.
-func searchQueryArguments(parameters searchParameters) []any {
+// searchSeenParam, then searchOriginLateral's two (appendSearchOrigins). searchQueryMeaning takes
+// the same values with the meaning leg's three between them (searchMeaningQueryArguments), so
+// this pair is the one place that knows what a search binds.
+func searchQueryArguments(ctx context.Context, parameters searchParameters) []any {
 	arguments := append(searchQueryBase(parameters), searchQOpenerArguments(parameters)...)
-	return append(arguments, refs.VisibilityArg(parameters.who))
+	return appendSearchOrigins(ctx, append(arguments, refs.VisibilityArg(parameters.who)), parameters.trees)
 }
 
 // searchMeaningQueryArguments binds searchQueryMeaning's: the base eight, the meaning leg's
 // three at $9-$11, the opener's own from $12, then the acting credential at
-// searchMeaningSeenParam, each appended to the one before it as relatedSearch appends the
-// check's own, so that a parameter added to the base moves the opener's own along with them
-// rather than being bound in their place.
-func searchMeaningQueryArguments(parameters searchParameters, vector []float32, identity string) []any {
+// searchMeaningSeenParam and searchOriginLateral's two, each appended to the one before it as
+// relatedSearch appends the check's own, so that a parameter added to the base moves the opener's
+// own along with them rather than being bound in their place.
+func searchMeaningQueryArguments(ctx context.Context, parameters searchParameters, vector []float32, identity string) []any {
 	arguments := append(searchQueryBase(parameters), embed.Literal(vector), searchMeaningFloor, identity)
 	arguments = append(arguments, searchQOpenerArguments(parameters)...)
-	return append(arguments, refs.VisibilityArg(parameters.who))
+	return appendSearchOrigins(ctx, append(arguments, refs.VisibilityArg(parameters.who)), parameters.trees)
 }
 
 // searchRarestWordsSQL is the fallback's choice of words: the words of $1 ordered rarest first,

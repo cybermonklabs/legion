@@ -335,7 +335,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	} else if authored[held.last] == 0 || authored[held.private] == 0 {
 		t.Errorf("the author counts %v, want a backlink of the last block from the private one and of the private one from the chain", authored)
 	}
-	var parts []model.GraphEdge
+	var parts []refs.Edge
 	recordReader("the walk down the document", func(ctx context.Context) {
 		var err error
 		if parts, err = refs.Edges(ctx, pool, reader, refs.Query{Direction: "in", Kind: "artifact", ID: held.refKey}); err != nil {
@@ -349,24 +349,24 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	}
 	if authored, err := refs.Edges(t.Context(), pool, author, refs.Query{Direction: "in", Kind: "artifact", ID: held.refKey}); err != nil {
 		t.Fatalf("walk down the document's part_of tuples as its author: %v", err)
-	} else if !privateNodeAmong(authored, held.private) {
+	} else if !privateNodeAmong(graphEdgesOf(authored), held.private) {
 		t.Errorf("the author's walk down the document does not answer the private node")
 	}
 
 	// 6. The walk up from the public comment: its replies_to edge names the block it answers.
-	var up []model.GraphEdge
+	var up []refs.Edge
 	recordReader("the walk up from the public comment", func(ctx context.Context) {
 		var err error
 		if up, err = refs.Edges(ctx, pool, reader, refs.Query{Direction: "out", Kind: "comment", ID: held.comment}); err != nil {
 			t.Fatalf("walk up from the public comment: %v", err)
 		}
 	})
-	if privateNodeAmong(up, held.private) {
+	if privateNodeAmong(graphEdgesOf(up), held.private) {
 		t.Errorf("the walk up from the public comment answers the private node")
 	}
 	if authored, err := refs.Edges(t.Context(), pool, author, refs.Query{Direction: "out", Kind: "comment", ID: held.comment}); err != nil {
 		t.Fatalf("walk up from the public comment as the author: %v", err)
-	} else if !privateNodeAmong(authored, held.private) {
+	} else if !privateNodeAmong(graphEdgesOf(authored), held.private) {
 		t.Errorf("the author's walk up from the public comment does not answer the private node")
 	}
 

@@ -604,7 +604,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
      limit 1
   ) hit on true
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
-`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL, searchOriginLateralSQL)
+`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL, searchOriginLateral(seen))
 }
 
 // searchQuery scores every kind of content on one list, so a page holds the query's best matches
@@ -632,10 +632,12 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // $5 headlineOptions, $6 offset, $7 contracts.SearchKindDepth, $8 searchFusionK, then
 // searchQOpener's own six from $9: $9 the fallback's rarest words, $10 the words it excludes,
 // $11 the issues the query names by key, $12 status, $13 author, $14 updated_since
-// (searchQueryArguments), and $15 the acting credential (refs.VisibilityArg). searchQuerySeveral
-// is the same statement over several projects, $2 their list (searchProjectScope), and the
-// Until forms each of them with the date window's end at $15, updated_to (searchWindow), and the
-// acting credential at $16.
+// (searchQueryArguments), $15 the acting credential (refs.VisibilityArg), and then
+// searchOriginLateral's two, $16 whether the search reads display trees and $17 its cut.
+// searchQuerySeveral is the same statement over several projects, $2 their list
+// (searchProjectScope), and the Until forms each of them with the date window's end at $15,
+// updated_to (searchWindow), the acting credential at $16 and searchOriginLateral's two at $17 and
+// $18.
 var (
 	searchQuery             = searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam)
 	searchQuerySeveral      = searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSeveralSQL, searchFusedSQL, "", searchSeenParam)
@@ -647,8 +649,9 @@ var (
 // the acting credential: after every parameter the query already had, the opener's own six
 // included, so neither query's numbering moved. An Until form's opener binds a seventh, the date
 // window's end, and the credential comes after it (searchSeenParamUntil,
-// searchMeaningSeenParamUntil), as searchQueryArguments appends it. The related-item check numbers
-// its own (related_statements.go).
+// searchMeaningSeenParamUntil), as searchQueryArguments appends it. searchOriginLateral's two
+// parameters follow the credential in every one of them. The related-item check numbers its own
+// (related_statements.go).
 const (
 	searchSeenParam             = 15
 	searchSeenParamUntil        = searchSeenParam + 1
@@ -1190,14 +1193,14 @@ func searchFailed(ctx context.Context, err error) error {
 // other settings than the other, and neither can outlive the bound. At a cut the bound is the
 // meaning statement's share of it (searchBounds), which leaves the keyword fallback its
 // time; only a search runs at a cut, since the related-item check's routes hold no history.
-func (s *server) beginMeaningScan(ctx context.Context, trees bool) (pgx.Tx, error) {
+func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
 	bound, _ := s.searchBounds(ctx)
-	return s.beginSnippetScan(ctx, searchMeaningScan, bound, trees)
+	return s.beginSearchScan(ctx, searchMeaningScan, bound)
 }
 
 // beginKeywordScan opens a transaction with the bound for this keyword read.
-func (s *server) beginKeywordScan(ctx context.Context, bound time.Duration, trees bool) (pgx.Tx, error) {
-	return s.beginSnippetScan(ctx, searchKeywordScan, bound, trees)
+func (s *server) beginKeywordScan(ctx context.Context, bound time.Duration) (pgx.Tx, error) {
+	return s.beginSearchScan(ctx, searchKeywordScan, bound)
 }
 
 // searchScanSettings puts the timeout before the other transaction settings.
@@ -1317,7 +1320,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // can lose the good plan of either: measured on the load-test deployment, the scoped form
 // takes a small project's windows through embeddings_kind_project (800 of 800 rows, 13.7 ms)
 // and the unscoped form takes every project's through embeddings_cosine (INFRA-988, migration
-// 20261109120000's header holds the four measured plans). All three take the same eighteen
+// 20261109120000's header holds the four measured plans). All three take the same twenty
 // parameters with the same meanings; in the unscoped one $2 is read by the keyword
 // legs alone, which keep the project predicate they share with searchQuery.
 //
@@ -1340,12 +1343,14 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // $7 contracts.SearchKindDepth, $8 searchFusionK, $9 the query's embedding (a vector literal),
 // $10 searchMeaningFloor, $11 the query embedder's identity, then searchQOpener's own six from
 // $12: $12 the fallback's rarest words, $13 the words it excludes, $14 the issues the query names
-// by key, $15 status, $16 author, $17 updated_since (searchMeaningQueryArguments), and $18 the
-// acting credential. All three shapes take all eighteen; searchQueryMeaning reads $2 in its
-// keyword legs alone. The shapes over several projects take the same eighteen, $2 their list
+// by key, $15 status, $16 author, $17 updated_since (searchMeaningQueryArguments), $18 the
+// acting credential, and searchOriginLateral's two, $19 whether the search reads display trees and
+// $20 its cut. All three shapes take all twenty; searchQueryMeaning reads $2 in its keyword legs
+// alone. The shapes over several projects take the same twenty, $2 their list
 // (searchProjectScope): on the candidate row's own column, and on the owner each arm joins. The
 // Until forms, the joined shapes a search naming the date window's end runs
-// (meaningStatementFor), take $18 updated_to (searchWindow) and the acting credential at $19.
+// (meaningStatementFor), take $18 updated_to (searchWindow), the acting credential at $19 and
+// searchOriginLateral's two at $20 and $21.
 var (
 	searchQueryMeaning       = searchQOpener(12, true) + searchQueryMeaningBody(searchKeywordLegsSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningEveryProject)
 	searchQueryMeaningScoped = searchQOpener(12, true) + searchQueryMeaningBody(searchKeywordLegsSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningOneProject)
@@ -2627,7 +2632,7 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 // Rollback releases the connection even when the caller has left.
 func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
 	started := time.Now()
-	tx, err := s.beginKeywordScan(ctx, bound, parameters.trees)
+	tx, err := s.beginKeywordScan(ctx, bound)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2645,7 +2650,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	case until:
 		statement = statements.keywordUntil
 	}
-	rows, err := tx.Query(ctx, statement, searchQueryArguments(parameters)...)
+	rows, err := tx.Query(ctx, statement, searchQueryArguments(ctx, parameters)...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2666,9 +2671,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // row that says whether the fill has labelled the corpus (embeddingProjectKeysFilled), and
 // meaningStatementForSeveral's for a search naming several projects; meaningProjectScope says
 // why the choice is made here, in Go, rather than written as one "$2 is empty, or it matches"
-// predicate the planner would have to serve all three ways. The arguments are the same seventeen
+// predicate the planner would have to serve all three ways. The arguments are the same twenty
 // whichever it is, $2 among them: the keyword legs read it in all three. A search naming the date
-// window's end is filtered, and runs the joined shape's Until form with an eighteenth (searchWindow).
+// window's end is filtered, and runs the joined shape's Until form with a twenty-first (searchWindow).
 // Each of them is held to the kinds this search ranks, so the choice of scope and the kind
 // parameter compose. A search at a cut runs meaningStatementAtACut's statement, of one shape for
 // each answer of searchParameters.ranksFirstAtACut and held to those same kinds, with the same
@@ -2681,7 +2686,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (displaymodel.SearchResponse, error) {
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
-	tx, err := s.beginMeaningScan(ctx, parameters.trees)
+	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2717,7 +2722,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	parameters.noteShape(ctx, shape)
 	rows, err := tx.Query(ctx, statement,
-		searchMeaningQueryArguments(parameters, vector, s.deps.Embedder.Identity())...)
+		searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3020,13 +3025,19 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		// (pmdoc.DisplaySnippetJSON), so there is nothing two readers would share. A null
 		// headline is the empty snippet here too, for the reason above: the tree of no text.
 		if trees {
+			var tree json.RawMessage
+			var eligible []int
+			var err error
 			if result.Kind == "ask" && originText != nil && originPieces == nil {
-				return displaymodel.SearchResponse{}, fmt.Errorf("search snippet origin: ask source has no authored pieces")
+				err = errors.New("search snippet origin: ask source has no authored pieces")
+			} else {
+				tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(snippet, deref(source), start, stop, mode,
+					pmdoc.SearchSource{Text: deref(originText), WindowStart: windowStart, Pieces: originPieces})
 			}
-			tree, eligible, err := pmdoc.DisplaySearchSnippetJSON(snippet, deref(source), start, stop, mode,
-				pmdoc.SearchSource{Text: deref(originText), WindowStart: windowStart, Pieces: originPieces})
 			if err != nil {
-				return displaymodel.SearchResponse{}, err
+				// A failed trace keeps this hit's comments visible without failing the page.
+				slog.Warn(searchSnippetOriginMissEvent, "kind", result.Kind, "id", result.ID, "error", err)
+				tree, eligible = pmdoc.DisplaySnippetJSON(snippet.Markdown, start, stop, mode), nil
 			}
 			result.SnippetTree = displaymodel.DisplayTree(tree)
 			result.SnippetTreeTaskComments = eligible
