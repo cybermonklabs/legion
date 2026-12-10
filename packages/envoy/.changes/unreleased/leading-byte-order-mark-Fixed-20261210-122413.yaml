@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch reads a text that starts with U+FEFF, a byte order mark, as the browser does: it drops
+  that one mark before the first line, so `\ufeff- [x] done` is a checked task on the server too,
+  its task counts and drawing agree with the page's, front matter behind the mark is front matter,
+  and an ask block behind one mark is refused in a comment as it is without the mark. A second
+  mark, a mark written as a character reference and a mark after the first character stay text.
+  Every byte position the server answers, a block's start, a typed block's range, a search
+  snippet's cut and a code range, still points into the text as it is stored. A document whose
+  rendering would start with a U+FEFF that is content is written with `&#xFEFF;` in its place, so
+  the next read keeps that character. A stored text that starts with the mark keeps it until a
+  write replaces that text.
+time: 2026-12-10T12:24:13Z
+custom:
+    Issue: leading-byte-order-mark
