@@ -1084,6 +1084,7 @@ harness_test(
         "//.github/actions/bazel-test:all_files",
         "//:github_workflows",
         "//bazel:bazel-select.sh",
+        "//bazel:event-outputs.jq",
     ],
 )
 

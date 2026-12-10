@@ -21,9 +21,10 @@ description: >-
   (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken). A leg
   handed a `changes` that succeeded, whose download of bazel-reached failed, fails instead: the
   other legs run their files, and its share of the unit whole could leave out a target its own
-  file named. The `resolve-leg` verb of bazel/bazel-select.sh is that whole rule, from these
-  reasons to the file the leg reads (the leg's own, or a `whole.txt` of the unit's patterns it
-  writes beside its targets), and its `effective` verb reads each leg's targets through it too.
+  file named. The `resolve-leg` verb of bazel/bazel-select.sh is that whole rule, from the
+  `changes` input and the download's outcome to the file the leg reads (its own, or a `whole.txt`
+  of the unit's patterns that the verb writes beside its targets), and its `effective` verb reads
+  each leg's targets through it too.
   Then,
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
@@ -153,31 +154,23 @@ runs:
         esac
         out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
         mkdir -p "$out"
-        result=
-        if [ -n "$CHANGES" ] && ! result=$(jq -er '.result | strings' <<<"$CHANGES" 2>/dev/null); then
-          echo "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result, so this leg cannot tell whether the first job succeeded" >&2
-          exit 1
-        fi
         listed="$out/listed.txt"
-        if [ "$LIST_ONLY" != true ] && [ -f "$listed" ]; then
+        # The file the leg reads: the targets its list-only step read, where one did and this step
+        # is not list-only; else its file in bazel-reached, or its share of the unit whole where
+        # changes did not succeed, where no changes was handed in and the download failed, or where
+        # the artifact holds no file for the leg, from a whole.txt resolve-leg writes into the leg's
+        # directory. resolve-leg is that one rule, and it refuses changes that hold no result and a
+        # leg whose download failed while changes succeeded.
+        resolved=$("$select" resolve-leg "$RUNNER_TEMP/bazel-reached" "$JOB" "$UNIT" "$LEG" "$CHANGES" "$DOWNLOAD" "$out" "$LIST_ONLY")
+        legs=$(jq -r .legs <<<"$resolved")
+        file=$(jq -r .file <<<"$resolved")
+        if [ "$(jq -r .source <<<"$resolved")" = list-only ]; then
           # A list-only step of this leg read its targets, and the job decided from them: run those.
-          cp "$listed" "$out/targets.txt"
-          legs=$(cat "$out/listed-legs.txt")
+          cp "$file" "$out/targets.txt"
           echo "bazel-test: $JOB/$UNIT leg $LEG runs the targets its list-only step read"
         else
-          # The leg's file in bazel-reached, or its share of the unit whole where changes did not
-          # succeed, where no changes was handed in and the download failed, or where the artifact
-          # holds no file for the leg. resolve-leg is that one rule, and it refuses a leg whose
-          # download failed while changes succeeded.
-          resolved=$("$select" resolve-leg "$RUNNER_TEMP/bazel-reached" "$JOB" "$UNIT" "$LEG" "$result" "$DOWNLOAD")
-          legs=$(jq -r .legs <<<"$resolved")
           whole=$(jq -r '.why // empty' <<<"$resolved")
-          file="$RUNNER_TEMP/bazel-reached/$JOB/$UNIT.$LEG.txt"
           if [ -n "$whole" ]; then
-            # Fail-open: the unit whole, as the first job writes a whole unit's file (the line
-            # `whole` and the unit's patterns) over the unit's legs, both as the workflows write them.
-            file="$out/whole.txt"
-            jq -r '"whole", .patterns[]' <<<"$resolved" > "$file"
             echo "::warning::bazel-test: $whole, so $JOB/$UNIT runs whole: leg $LEG takes its share of the unit's $legs leg(s)"
           fi
           "$select" leg "$file" "$legs" "$LEG" "$COMMAND" > "$out/targets.txt"
@@ -205,6 +198,7 @@ runs:
         # evidence is written or Bazel runs.
         argv_file="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG.argv"
         "$select" invocation --workspace "$GITHUB_WORKSPACE" --go-cpu-dir "$cpu" \
+          --command="$COMMAND" --startup-flags="$STARTUP_FLAGS" --flags="$FLAGS" --go-cpu-exec="$GO_CPU_EXEC" \
           --bep-file "$out/bep.json" --target-pattern-file "$out/targets.txt" > "$argv_file"
         mapfile -d '' -t argv < "$argv_file"
         export LEGION_TEST_RUNTIME_ID

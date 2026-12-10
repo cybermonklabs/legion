@@ -138,6 +138,7 @@ cat > "$work/bin/uname" <<'SH'
 #!/usr/bin/env bash
 case "$1" in
   -m) printf '%s\n' "$FIXTURE_MACHINE" ;;
+  -s) printf '%s\n' "${FIXTURE_KERNEL:-Linux}" ;;
   *) exit 1 ;;
 esac
 SH
@@ -209,7 +210,8 @@ primary_rows() {
 # Each invocation has no inherited CI variables, manifest, launcher environment or proxy.
 # Its cwd has the wrong pin, to prove the checkout argument decides both pin and rows.
 # run_install [machine] [with bazel-diff] [strict|plain] [reuse]: a local caller, which reuses a
-# verified cache unless reuse is false, the action's mode.
+# verified cache unless reuse is false, the action's mode; on a Linux host unless fixture_kernel
+# names another kernel.
 run_install() {
   local machine=${1:-x86_64} with_diff=${2:-true} mode=${3:-strict} reuse=${4:-true}
   local expected=$bazel_digest
@@ -221,7 +223,7 @@ run_install() {
   out=$(
     cd -- "$work/other-checkout" &&
       env -i PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" \
-        FIXTURE_MACHINE="$machine" BOOTSTRAP_EXECUTIONS="$work/executions" \
+        FIXTURE_MACHINE="$machine" FIXTURE_KERNEL="${fixture_kernel:-Linux}" BOOTSTRAP_EXECUTIONS="$work/executions" \
         CI_TOOLS_GITHUB_BASE="$base/github" CI_TOOLS_GHCR_BASE="$base/ghcr" \
         METADATA_PUBLICATION_MODE="${metadata_publication_mode:-}" \
         METADATA_OBSERVATION="$dest/metadata-observation.json" \
@@ -276,6 +278,8 @@ check_install
 check 'optional bazel-diff has the selected bytes and is executable' \
   "$(cmp -s "$work/payloads/bazel-diff" "$dest/private bin/bazel-diff" && [ -x "$dest/private bin/bazel-diff" ] && echo true || echo false)"
 check 'the primary served the pinned fixture bytes' "$(contains "$out" 'bazel: github-release served the bytes')"
+check 'the published metadata file is 0644, as a plain write under the umask made it' \
+  "$(is "$(stat -c %a "$dest/bazelisk/downloads/metadata/bazelbuild/bazel-9.9.9-linux-x86_64")" 644)"
 
 # Keep the same cache, remove an executable bit, and make every network request fail.
 echo 'case: warm verified artifacts need no network, also without errexit'
@@ -338,6 +342,38 @@ check 'every row is fetched from its release asset although each is cached' \
   "$(is "$(primary_rows)/$(grep -c 'github-release served the bytes' <<< "$out")" 'bazel bazel-diff bazelisk/3')"
 check 'a cached executable that changed is overwritten with the row bytes, not refused' \
   "$(cmp -s "$work/payloads/bazel-diff" "$dest/private bin/bazel-diff" && [ -x "$dest/private bin/bazel-diff" ] && echo true || echo false)"
+
+# The two parts a caller may run in place of setup_bazel_install: the diff part takes its bin dir
+# and reuse, and installs the row the bazel part published, which it refuses to run without.
+begin_case parts
+status=0
+out=$(
+  cd -- "$work/other-checkout" &&
+    env -i PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" FIXTURE_MACHINE=x86_64 \
+      BOOTSTRAP_EXECUTIONS="$work/executions" CI_TOOLS_GITHUB_BASE="$base/github" CI_TOOLS_GHCR_BASE="$base/ghcr" \
+      bash -c '
+        source "$1"
+        early=0
+        setup_bazel_install_diff "$3" false || early=$?
+        setup_bazel_install_bazel "$2" "$3" "$4" false || exit 1
+        bare=0
+        setup_bazel_install_diff || bare=$?
+        setup_bazel_install_diff "$3" false || exit 1
+        echo "early=$early bare=$bare row=$setup_bazel_diff_row"
+      ' _ "$bootstrap" "$checkout" "$dest/private bin" "$dest/bazelisk" 2>&1
+) || status=$?
+check 'the diff part refuses to run before the bazel part or without its two arguments, and then installs the published row' \
+  "$(is "$status/$(tail -n 1 <<< "$out")" '0/early=2 bare=2 row=bazel-diff')"
+check '  whose bytes it installs, executable, in the bin dir it is given' \
+  "$(cmp -s "$work/payloads/bazel-diff" "$dest/private bin/bazel-diff" && [ -x "$dest/private bin/bazel-diff" ] && echo true || echo false)"
+
+begin_case non-linux-host
+fixture_kernel=Darwin
+run_install arm64
+unset fixture_kernel
+check 'a host whose kernel is not Linux is refused before installing or fetching' \
+  "$([ "$status" -eq 1 ] && [ ! -e "$dest/private bin" ] && [ ! -s "$work/requests" ] && echo true || echo false)"
+check 'refusal names the kernel' "$(contains "$out" "Linux binaries, and this host's kernel is Darwin")"
 
 begin_case without-diff
 run_install x86_64 false

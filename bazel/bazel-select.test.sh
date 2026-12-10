@@ -1057,13 +1057,14 @@ echo "case: invocation gives the entire Bazel argv, without shell expansion or f
 invocation_dir="$work/invocation"
 mkdir -p "$invocation_dir"
 invocation_paths=(--workspace "/checkout root" --bep-file "/out dir/bep.json" --target-pattern-file "/out dir/targets.txt")
-# run_invocation <command> <startup flags> <flags> <CPU wrapper> [path/host/evidence options].
+# run_invocation <command> <startup flags> <flags> <CPU wrapper> [path/host/evidence options]: the
+# four inputs as the action passes them, each --<input>=<value>.
 run_invocation() {
   local command=$1 startup=$2 flags=$3 wrapper=$4
   shift 4
   invocation_status=0
-  env COMMAND="$command" STARTUP_FLAGS="$startup" FLAGS="$flags" GO_CPU_EXEC="$wrapper" \
-    "$select_script" invocation "${invocation_paths[@]}" "$@" \
+  "$select_script" invocation "${invocation_paths[@]}" --command="$command" --startup-flags="$startup" \
+    --flags="$flags" --go-cpu-exec="$wrapper" "$@" \
     > "$invocation_dir/argv" 2> "$invocation_dir/stderr" || invocation_status=$?
   invocation_out=$(python3 - "$invocation_dir/argv" <<'PY'
 import json
@@ -1078,8 +1079,8 @@ PY
 }
 refused_invocation() {
   check "refuses $1 with exit 1 and no argv" "$(is "$invocation_status/$invocation_out" '1/[]')"
-  check "  one stderr line names $1" \
-    "$(is "$(wc -l < "$invocation_dir/stderr")/$(contains "$invocation_err" "^bazel-select invocation: .*$2")" '1/true')"
+  check "  one ::error:: line names $1" \
+    "$(is "$(wc -l < "$invocation_dir/stderr")/$(contains "$invocation_err" "^::error::bazel-select invocation: .*$2")" '1/true')"
 }
 run_invocation test "" $' \t--test_timeout=60  --test_env=EXAMPLE=value\t' ""
 check "plain test exits 0, without stderr" "$(is "$invocation_status/$invocation_err" '0/')"
@@ -1097,9 +1098,10 @@ check "flag quotes, globs and backslashes are literal, with whitespace alone spl
 run_invocation test "" "" ""
 cp "$invocation_dir/argv" "$invocation_dir/default.argv"
 defaults_status=0
-env -u COMMAND -u STARTUP_FLAGS -u FLAGS -u GO_CPU_EXEC "$select_script" invocation "${invocation_paths[@]}" \
+env COMMAND=build STARTUP_FLAGS=--batch FLAGS=--config=other GO_CPU_EXEC=.github/scripts/go-cpu-exec.py \
+  "$select_script" invocation "${invocation_paths[@]}" \
   > "$invocation_dir/argv" 2> "$invocation_dir/stderr" || defaults_status=$?
-check "absent environment inputs use exactly the action's declared defaults" \
+check "absent options take exactly the action's declared defaults, and a caller's COMMAND, STARTUP_FLAGS, FLAGS and GO_CPU_EXEC are not read" \
   "$(is "$defaults_status/$(cmp -s "$invocation_dir/default.argv" "$invocation_dir/argv" && echo true || echo false)/$(cat "$invocation_dir/stderr")" '0/true/')"
 run_invocation test "" "" ".github/scripts/go-cpu-exec.py" --go-cpu-dir "/cpu dir"
 check "CPU wrapper and its environment/sandbox arguments are separate argv elements, with run_under kept whole" \
@@ -1110,28 +1112,28 @@ run_invocation test "--host_jvm_args=-Xmx1g" "--config=race" "" \
 check "closed host/evidence options use startup and command segments without changing the unit flags" \
   "$(is "$invocation_out" '["--host_jvm_args=-Xmx1g","--output_base=/output base","--batch","test","--config=ci","--config=race","--nozip_undeclared_test_outputs","--keep_going","--execution_log_compact_file=/out dir/execution.log","--profile=/out dir/profile.json","--build_event_json_file=/out dir/bep.json","--target_pattern_file=/out dir/targets.txt"]')"
 run_invocation run "" "" ""
-refused_invocation "another command" "COMMAND.*expected test or build"
+refused_invocation "another command" "command is run, and a unit is run with test or build"
 run_invocation "" "" "" ""
-refused_invocation "an explicitly empty command" "COMMAND.*expected test or build"
-for field in COMMAND STARTUP_FLAGS FLAGS GO_CPU_EXEC; do
+refused_invocation "an explicitly empty command" "command is , and a unit is run with test or build"
+for field in command startup-flags flags go-cpu-exec; do
   values=(test "" "" "")
   case "$field" in
-    COMMAND) values[0]='${{ steps.mode.outputs.command }}' ;;
-    STARTUP_FLAGS) values[1]='--host_jvm_args=${{ steps.jvm.outputs.heap }}' ;;
-    FLAGS) values[2]='--test_filter=${{ steps.tagged-tests.outputs.filter }}' ;;
-    GO_CPU_EXEC) values[3]='${{ steps.cpu.outputs.wrapper }}' ;;
+    command) values[0]='${{ steps.mode.outputs.command }}' ;;
+    startup-flags) values[1]='--host_jvm_args=${{ steps.jvm.outputs.heap }}' ;;
+    flags) values[2]='--test_filter=${{ steps.tagged-tests.outputs.filter }}' ;;
+    go-cpu-exec) values[3]='${{ steps.cpu.outputs.wrapper }}' ;;
   esac
   run_invocation "${values[@]}" --go-cpu-dir "/cpu dir"
-  refused_invocation "unresolved $field" "$field contains an unresolved expression"
+  refused_invocation "unresolved --$field" "${field//-/_} contains an unresolved expression"
 done
 for option in workspace go-cpu-dir bep-file target-pattern-file output_base execution_log_compact_file profile; do
   run_invocation test "" "" "" "--$option" '${{ steps.path.outputs.file }}'
   refused_invocation "unresolved --$option" "${option//-/_} contains an unresolved expression"
 done
 run_invocation test "" "" ".github/scripts/go-cpu-exec.py"
-refused_invocation "CPU wrapper without a directory" "GO_CPU_EXEC requires --go-cpu-dir"
+refused_invocation "CPU wrapper without a directory" "--go-cpu-exec requires --go-cpu-dir"
 run_invocation test "" "" ".github/scripts/go-cpu-exec.py" --go-cpu-dir ""
-refused_invocation "CPU wrapper with an empty directory" "GO_CPU_EXEC requires --go-cpu-dir"
+refused_invocation "CPU wrapper with an empty directory" "--go-cpu-exec requires --go-cpu-dir"
 run_invocation test "" "" "" --config=other
 refused_invocation "an unlisted configuration option" "unrecognized arguments: --config=other"
 run_invocation test "" "" "" -- --config=other //extra:target
@@ -1594,12 +1596,6 @@ check "daemon-go, whose legs matrix reads bazel_units, which lists no leg of it:
 check "the decision holds the plan's base, the answer and the changes outputs" \
   "$(is "$(jq -c '.decision | [.event, .selects_as_pull_request, .labels, .mode, .selector_failed, .base == .plan.base, .base_fact, .changes_outputs.text_checks, .changes_unresolved]' "$effective")" \
     '["local",true,[],"query",false,true,null,"false",null]')"
-: > "$work/dispatch-event.out"
-GITHUB_EVENT_NAME=workflow_dispatch GITHUB_EVENT_PATH="$work/local-dispatch.json" GITHUB_REF=refs/heads/x GITHUB_SHA=abc \
-  GITHUB_OUTPUT="$work/dispatch-event.out" "$select_script" event-fields > /dev/null
-check "  its event step's outputs are those event-fields writes for a dispatch selecting as a pull request with no labels" \
-  "$(is "$(jq -cS .decision.event_outputs "$effective")" \
-    "$(jq -cSRn '[inputs | capture("^(?<k>[^=]*)=(?<v>.*)$") | {(.k): .v}] | add' < "$work/dispatch-event.out")")"
 check "always_run holds lint and conflicts, the jobs ci-ok's classes put there, and neither changes nor a gated job" \
   "$(is "$(jq -c '.always_run | keys' "$effective")" '["conflicts","lint"]')"
 check "  lint's steps, each admitted on the run's facts: a plain step yes, the merge group's and the answer's gated ones no" \
@@ -1619,6 +1615,24 @@ check "with another unit's file in bazel-reached, lint's pair reads none of its 
   "$(is "$(pair lint | jq -c '[.source, .why, .legs, .unresolved, .complete]')" '["whole-unlisted","the artifact bazel-reached holds no lint/lint.1.txt",1,[],true]')"
 check "  its labels are every test of the unit's patterns" \
   "$(is "$(pair lint | jq -r '.labels[]')" "$(grep '^//tools[/:]' "$testdata/tests.txt" | LC_ALL=C sort)")"
+# A second answer and a second plan into the same directories, as two local runs on the default
+# ones make: the answer empties bazel-reached before it writes, and a plan that fails leaves no
+# record of the run before it.
+(cd "$root" && env OUTCOMES="plan=success setup=success affected=success" BAZEL="$work/bazel" \
+  STUB_LOG="$root.run/queries.log" STUB_TESTS="$testdata/tests.txt" BAZEL_SELECT_DIR="$root.run/select" \
+  BAZEL_REACHED_DIR="$root.run/reached" BAZEL_AFFECTED_DIR="$root.run/affected" \
+  GITHUB_OUTPUT="$root.run/answer-second.out" "$select_script" answer > "$root.run/answer-second.log" 2>&1)
+check "a second answer into the same bazel-reached empties it first: the file put there before is gone" \
+  "$([ -d "$root.run/reached" ] && [ -z "$(find "$root.run/reached" -type f)" ] && echo true || echo false)"
+run_effective "$root"
+check "  so effective reads this answer's bazel-reached, and lint's download fails again" \
+  "$(is "$(pair lint | jq -c '[.source, .legs]')" '[null,null]')"
+second_plan_status=0
+(cd "$root" && env -u NO_BASE_REASON EVENT_FIELDS="$root.run/event-fields.json" BASE= HEAD="$(git rev-parse head)" \
+  BAZEL_SELECT_DIR="$root.run/select" GITHUB_OUTPUT="$root.run/plan-second.out" \
+  "$select_script" plan > "$root.run/plan-second.log" 2>&1) || second_plan_status=$?
+check "a later plan that fails (a local run that names no base and no NO_BASE_REASON) leaves no plan.json, answer.json or effective.json of the run before" \
+  "$(is "$second_plan_status/$(for name in plan answer effective; do [ ! -e "$root.run/select/$name.json" ] || echo "$name"; done)" 1/)"
 
 echo "case: effective on a held-back lane: a pull request without its label does not admit it, one with the label does, and a local run, a pull request with no labels, does not"
 root=$(effective_repo effective-lane)
@@ -1812,33 +1826,57 @@ check "a step handed changes that are no toJSON(needs.changes): exit 1" "$(is "$
 check "  naming the input, and running nothing" \
   "$(is "$(contains "$action_out" "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result")/$ran" true/)"
 
-echo "case: resolve-leg is the action's rule: for a leg file, a whole file and no file, the source, reason, legs and patterns it gives"
+echo "case: resolve-leg is the action's rule: from the changes input, the download, bazel-reached and the leg's directory, the source, reason, legs and file the leg reads"
 run="$work/resolve-leg"
-mkdir -p "$run/bazel-reached/daemon-go"
-# resolved_leg <leg> [<changes result> <download outcome>]: the resolver's answer for that leg of
-# daemon-go/legs, over this run's bazel-reached, changes and the download succeeded unless given.
+mkdir -p "$run/bazel-reached/daemon-go" "$run/out"
+# resolved_leg <leg> [<changes> <download outcome> <list-only>]: the resolver's answer for that leg
+# of daemon-go/legs, over this run's bazel-reached, with this run's out as the leg's directory; the
+# changes are $SUCCEEDED unless given ("" for none), the download succeeded unless given, and the
+# step is not list-only unless given.
 resolved_leg() {
-  (cd "$action_root" && "$select_script" resolve-leg "$run/bazel-reached" daemon-go legs "$1" "${2:-success}" "${3:-success}")
+  (cd "$action_root" && "$select_script" resolve-leg "$run/bazel-reached" daemon-go legs "$1" "${2-$SUCCEEDED}" \
+    "${3:-success}" "$run/out" "${4:-false}")
 }
 printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$run/bazel-reached/daemon-go/legs.1.txt"
-check "a leg file: listed, no reason, over the unit's one leg file, and no patterns" \
-  "$(is "$(resolved_leg 1)" '{"source":"listed","why":null,"legs":1,"patterns":null}')"
+check "a leg file: listed, no reason, over the unit's one leg file, read where it is" \
+  "$(is "$(resolved_leg 1)" "{\"source\":\"listed\",\"why\":null,\"legs\":1,\"file\":\"$run/bazel-reached/daemon-go/legs.1.txt\"}")"
 for n in 1 2 3; do printf '%s\n' "$DAEMON_LEGS_WHOLE" > "$run/bazel-reached/daemon-go/legs.$n.txt"; done
-check "a whole file: whole, no reason, over the unit's 3 leg files, and no patterns" \
-  "$(is "$(resolved_leg 2)" '{"source":"whole","why":null,"legs":3,"patterns":null}')"
+check "a whole file: whole, no reason, over the unit's 3 leg files, read where it is" \
+  "$(is "$(resolved_leg 2)" "{\"source\":\"whole\",\"why\":null,\"legs\":3,\"file\":\"$run/bazel-reached/daemon-go/legs.2.txt\"}")"
 rm "$run/bazel-reached/daemon-go/legs.3.txt"
-check "no file for the leg: whole-unlisted, with its reason, over the unit's 3 legs, with the unit's patterns" \
-  "$(is "$(resolved_leg 3)" '{"source":"whole-unlisted","why":"the artifact bazel-reached holds no daemon-go/legs.3.txt","legs":3,"patterns":["//packages/daemon/...","-//packages/daemon/internal/daemon:all","-//packages/daemon/cmd/legion:all"]}')"
+check "no file for the leg: whole-unlisted, with its reason, over the unit's 3 legs, from the whole.txt it writes into the leg's directory" \
+  "$(is "$(resolved_leg 3)" "{\"source\":\"whole-unlisted\",\"why\":\"the artifact bazel-reached holds no daemon-go/legs.3.txt\",\"legs\":3,\"file\":\"$run/out/whole.txt\"}")"
+check "  which holds the line whole and the unit's patterns, as the first job writes a whole unit's file" \
+  "$(printf '%s\n' "$DAEMON_LEGS_WHOLE" | cmp -s - "$run/out/whole.txt" && echo true || echo false)"
+check "changes that failed: the unit whole, for that reason" \
+  "$(is "$(resolved_leg 1 "$FAILED" | jq -c '[.source, .why]')" "[\"whole-unlisted\",\"ci.yaml's first job (changes) ended failure\"]")"
+check "no changes handed in and the download failed: the unit whole, for that reason" \
+  "$(is "$(resolved_leg 1 "" failure | jq -c '[.source, .why]')" '["whole-unlisted","no changes was handed in and the artifact bazel-reached did not download"]')"
 resolved_status=0
-resolved_err=$(resolved_leg 1 success failure 2>&1 >/dev/null) || resolved_status=$?
+resolved_err=$(resolved_leg 1 "$SUCCEEDED" failure 2>&1 >/dev/null) || resolved_status=$?
 check "a failed download while changes succeeded: the resolver refuses, exit 1, with the action's error line" \
   "$(is "$resolved_status/$resolved_err" "1/::error::bazel-test: the download of the artifact bazel-reached ended failure while ci.yaml's first job succeeded, so this leg cannot read its targets, and its share of daemon-go/legs whole could leave out a target another leg does not run")"
+resolved_status=0
+resolved_err=$(resolved_leg 1 failure 2>&1 >/dev/null) || resolved_status=$?
+check "changes that hold no toJSON(needs.changes): the resolver refuses, exit 1, with the action's error line" \
+  "$(is "$resolved_status/$resolved_err" "1/::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result, so this leg cannot tell whether the first job succeeded")"
+# The step after a list-only step of the leg, which read its targets into the leg's directory.
+printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$run/out/listed.txt"
+printf '3\n' > "$run/out/listed-legs.txt"
+check "a leg whose list-only step read its targets, in a step that is not list-only: those targets, over the legs that step wrote" \
+  "$(is "$(resolved_leg 1 "$SUCCEEDED" failure)" "{\"source\":\"list-only\",\"why\":null,\"legs\":\"3\",\"file\":\"$run/out/listed.txt\"}")"
+check "  while a list-only step reads the leg again" \
+  "$(is "$(resolved_leg 1 "$SUCCEEDED" success true | jq -c '[.source, .file]')" "[\"whole\",\"$run/bazel-reached/daemon-go/legs.1.txt\"]")"
+resolved_status=0
+resolved_err=$(resolved_leg 1 failure 2>&1 >/dev/null) || resolved_status=$?
+check "  and changes that hold no toJSON(needs.changes) are refused before those targets are read" \
+  "$(is "$resolved_status/$resolved_err" "1/::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result, so this leg cannot tell whether the first job succeeded")"
 
 echo "case: the step gives what the step with its rule written inline gives: the same targets, argv, runtime identity, outputs, annotations and artifact, on every way a leg is read"
 # inline_step: the action's step with the runtime identity, the leg's file and Bazel's argv
-# computed in shell, not by the runtime-id, resolve-leg and invocation verbs. Each row below runs it
-# (with main's leg verb, main_select below) and the step on the same inputs, each in its own copy of
-# one RUNNER_TEMP, and holds the two to one record (step_record).
+# computed in shell, not by the runtime-id, resolve-leg and invocation verbs. Its `leg` and `units`
+# calls run this checkout's verbs, not main's. Each row below runs it and the step on the same
+# inputs, each in its own copy of one RUNNER_TEMP, and holds the two to one record (step_record).
 inline_step="$work/inline-step.sh"
 cat > "$inline_step" <<'STEP'
 set -euo pipefail
@@ -1988,20 +2026,6 @@ step_record() {
     fi
   } | sed "s|$run|RUN|g"
 }
-# main_select: the bazel-select.sh inline_step runs (GITHUB_ACTION_PATH under it), which is this
-# checkout's but for main's leg verb (592edeaf) on a leg file of no label: that verb printed the
-# file's labels joined by newlines and a newline, so one empty line, and the step ran Bazel on it.
-main_select="$work/main-select"
-mkdir -p "$main_select/.github/actions/bazel-test" "$main_select/bazel"
-cat > "$main_select/bazel/bazel-select.sh" <<SH
-#!/usr/bin/env bash
-if [ "\$1" = leg ] && [ -f "\$2" ] && ! grep -q '[^[:space:]]' "\$2"; then
-  echo
-  exit 0
-fi
-exec "$select_script" "\$@"
-SH
-chmod +x "$main_select/bazel/bazel-select.sh"
 parity_root="$work/step-parity"
 # parity_fresh <template dir>: two copies of a RUNNER_TEMP, one for the step and one for inline_step.
 parity_fresh() {
@@ -2010,11 +2034,10 @@ parity_fresh() {
   cp -R "$1" "$parity_root.inline"
 }
 # parity_run <changes JSON> <leg> <list-only> <download> [env...]: both steps on those inputs, each in
-# its own copy, inline_step with main_select; sets now_record and inline_record.
+# its own copy; sets now_record and inline_record.
 parity_run() {
   now_record=$(step_record "$action_step" "$parity_root.now" "$@")
-  inline_record=$(step_record "$inline_step" "$parity_root.inline" "$@" \
-    GITHUB_ACTION_PATH="$main_select/.github/actions/bazel-test")
+  inline_record=$(step_record "$inline_step" "$parity_root.inline" "$@")
 }
 # same_as_inline <description>: the check that the two records are one; their difference goes to
 # stderr where they are not.
@@ -2085,6 +2108,8 @@ same_as_inline "list-only on a listed leg: the same labels output, and no Bazel"
 rm "$parity_root.now/bazel-reached/daemon-go/legs.1.txt" "$parity_root.inline/bazel-reached/daemon-go/legs.1.txt"
 parity_run "$SUCCEEDED" 1 false failure
 same_as_inline "  the run after it, its artifact gone and its download failed: the targets the list-only step read"
+parity_run "failure" 1 false success
+same_as_inline "  a run after it handed changes that are no toJSON(needs.changes): the same refusal, before the targets that step read"
 parity_fresh "$templates/whole"
 parity_run "$SUCCEEDED" 2 false success
 same_as_inline "a whole file over the unit's three leg files, others beside them: leg 2's share, as inline"
