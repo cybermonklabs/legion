@@ -70,16 +70,23 @@ export function expandedState(what: string, control: Locator): Promise<"open" | 
 
 const preflightWindowMs = 1_000;
 // A busy renderer is not a stopped renderer. Each probe and real click is capped by the suite's
-// expect timeout and, after the trial, the shared deadline. The click watchdog adds at most 250 ms.
+// expect timeout and, after the trial, the shared deadline. The click watchdog always leaves
+// Playwright 250 ms to report its own timeout, a click capped by the deadline included.
+const clickWatchdogMarginMs = 250;
 const clickActionTimeoutMs = expectTimeout;
-const clickCompletionTimeoutMs = clickActionTimeoutMs + 250;
+const clickCompletionTimeoutMs = clickActionTimeoutMs + clickWatchdogMarginMs;
 const rendererProbeTimeoutMs = expectTimeout;
 const landingTimeoutMs = 1_000;
 const landingCompletionTimeoutMs = landingTimeoutMs + 250;
 const postTrialTimeoutMs = 40_000;
 
+/** How long a wait after the trial may take: its own bound, capped by the time left before
+ *  `deadline`. Less than one probe window counts as none. A watchdog capped to the deadline can
+ *  fire a few milliseconds before `performance.now()` reaches it, and a probe given that
+ *  remainder measures no silence, so it may not name a stopped renderer. */
 function remainingTime(deadline: number, timeoutMs: number): number {
-  return Math.max(0, Math.min(timeoutMs, Math.floor(deadline - performance.now())));
+  const left = Math.floor(deadline - performance.now());
+  return left < preflightWindowMs ? 0 : Math.min(timeoutMs, left);
 }
 
 type Bounded<Value> =
@@ -158,15 +165,16 @@ function endedBeforeDispatch(click: Bounded<void>): boolean {
   );
 }
 
+/** Clicks `control` within `completionTimeoutMs`, a budget the caller read from the deadline and
+ *  found above one probe window, so every attempt it starts is a real click. */
 async function boundedClick(
   what: string,
   control: Locator,
-  deadline: number
+  deadline: number,
+  completionTimeoutMs: number
 ): Promise<Bounded<void>> {
   const page = control.page();
-  const actionTimeoutMs = remainingTime(deadline, clickActionTimeoutMs);
-  if (actionTimeoutMs === 0) return { state: "timed-out" };
-  const completionTimeoutMs = remainingTime(deadline, clickCompletionTimeoutMs);
+  const actionTimeoutMs = completionTimeoutMs - clickWatchdogMarginMs;
   const click = await settlesWithin(
     control.click({ timeout: actionTimeoutMs }),
     completionTimeoutMs
@@ -204,10 +212,12 @@ async function boundedClick(
 export async function clickWithRendererDiagnosis(what: string, control: Locator): Promise<void> {
   await waitBeforeClick(what, control.page(), control.click({ trial: true }));
   const deadline = performance.now() + postTrialTimeoutMs;
+  let clickBudgetMs = remainingTime(deadline, clickCompletionTimeoutMs);
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const click = await boundedClick(what, control, deadline);
+    const click = await boundedClick(what, control, deadline, clickBudgetMs);
     if (click.state === "finished") return;
-    if (attempt === 0 && endedBeforeDispatch(click) && performance.now() < deadline) continue;
+    clickBudgetMs = remainingTime(deadline, clickCompletionTimeoutMs);
+    if (attempt === 0 && endedBeforeDispatch(click) && clickBudgetMs > 0) continue;
     const reason =
       click.state === "failed" && click.error instanceof Error
         ? ` Playwright said: ${click.error.message}`
@@ -238,8 +248,9 @@ export async function clickExpandedControl(
   const expectedAttribute = expected === "open" ? "true" : "false";
   await waitBeforeClick(what, control.page(), control.click({ trial: true }));
   const deadline = performance.now() + postTrialTimeoutMs;
+  let clickBudgetMs = remainingTime(deadline, clickCompletionTimeoutMs);
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const click = await boundedClick(what, control, deadline);
+    const click = await boundedClick(what, control, deadline, clickBudgetMs);
     const beforeDispatch = endedBeforeDispatch(click);
     // A click that Playwright ended before its input gets one window, then its retry.
     const judgedUntil = Math.min(
@@ -278,7 +289,8 @@ export async function clickExpandedControl(
       }
     } while (performance.now() < judgedUntil);
 
-    if (beforeDispatch && attempt === 0 && performance.now() < deadline) continue;
+    clickBudgetMs = remainingTime(deadline, clickCompletionTimeoutMs);
+    if (beforeDispatch && attempt === 0 && clickBudgetMs > 0) continue;
 
     if (click.state === "finished") {
       throw new Error(
