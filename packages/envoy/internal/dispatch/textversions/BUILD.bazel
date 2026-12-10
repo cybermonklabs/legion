@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
 ALONE = [
     "TestAStandbyTakesAFreeHoldWithNoNotification",
@@ -51,7 +51,10 @@ go_test(
         "reread_bench_test.go",
         "reread_plan_test.go",
         "reread_test.go",
+        "restore_test.go",
+        "rollback_cancellation_test.go",
         "specvectors_test.go",
+        "templates_test.go",
     ],
     args = [
         "-test.skip",

@@ -7,9 +7,9 @@
 # of its own header. The bytes are the file's own, so that scan finds in a section what it found
 # in the file.
 #
-# The check is in two halves, because a test that reads a shipped text puts that text in its
-# job's filter - a declared read applies to every compiled source file of a run - and an edit of
-# a guide page or a changelog fragment would then start the whole daemon Go lane. The product
+# The check is in two halves, because a test that reads a shipped text needs that text in its
+# Bazel target's data, and an edit of a guide page or a changelog fragment would then rerun every
+# test of that target. The product
 # half scans the files of packages/daemon that name the contract and this one beside them, and
 # holds each number it finds to the constant the sentence it stands in states: waitingLineContract
 # for a window of the field itself, and whyAndLineFieldsContract for one naming `partPlace`, which
@@ -17,8 +17,8 @@
 # packages/daemon/internal/textcheck's
 # TestTheWaitingLineContractExtractIsEveryWindowOfTheShippedTexts recomputes these windows from
 # the seven files themselves and fails when a text and this copy have drifted apart, printing
-# what it computed. Neither half alone is the guarantee: together they are the one the single
-# test used to give.
+# what it computed. Neither half alone is the guarantee: together they hold every number the
+# shipped texts state to the contract it names.
 #
 # So this file changes in the same commit as the passage it quotes. A window here that no file
 # yields, or a renumbered sentence whose window here is still the old one, fails the text-check

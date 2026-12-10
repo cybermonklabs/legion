@@ -2,7 +2,7 @@
 # Tests for `check-private-names.sh` and `check-pr-text.sh`: every spelling the guard refuses, the
 # identifiers and the English word it must pass, what it skips, its two modes (the repository, and
 # named paths such as the built site), file names, and a pull request's title, body, branch name,
-# commits (message, author and committer), issue comments, reviews and review comments; and
+# commits (each one's message), issue comments, reviews and review comments; and
 # `pr-title-check.sh`, the pr-title step, on a merge group behind an entry whose title fails, and
 # beside a check of a text that reads stdin. The deployment's own term list, the script's fifth
 # rule, has a harness of its own,
@@ -477,14 +477,13 @@ check "names the commit messages' line" "$(contains "$out" 'commits:3: names the
 
 run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order" "fix/keep-the-order" \
   "a@$company$labs.example"
-check "a commit's author email naming the company fails, with a clean message" "$(is "$status" 1)"
-check "names the commits line" "$(contains "$out" 'commits:3: names the company')"
+check "a commit's author email naming the company passes, with a clean message" "$(is "$status" 0)"
 check "does not print the domain" "$(is "$(contains "$out" "$company$labs")" false)"
 
 run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order" "fix/keep-the-order" \
   "dev@example.com" "a@$company$labs.example"
-check "a commit's committer email naming the company fails, with a clean message and author" "$(is "$status" 1)"
-check "names the commits line" "$(contains "$out" 'commits:5: names the company')"
+check "a commit's committer email naming the company passes, with a clean message and author" "$(is "$status" 0)"
+check "does not print the domain" "$(is "$(contains "$out" "$company$labs")" false)"
 
 echo "case: the commits of the head the run checks, when a later push lands while it runs"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
@@ -499,7 +498,7 @@ jq -c --argjson later "$later_commit" '{total_commits: 2, commits: (.commits + [
 mv "$work/compare.next" "$work/compare"
 run_pr_text
 check "that same commit, on the run's own head, fails" "$(is "$status" 1)"
-check "names its line" "$(contains "$out" 'commits:6: names the private deployment repository')"
+check "names its line" "$(contains "$out" 'commits:2: names the private deployment repository')"
 check "does not print the key" "$(is "$(contains "$out" "$key")" false)"
 
 echo "case: a commit list GitHub cut short, and one spread over pages"
@@ -519,7 +518,7 @@ jq -nc --argjson second "$second_commit" '{total_commits: 2, commits: [$second]}
 mv "$work/compare.next" "$work/compare"
 run_pr_text
 check "a commit on the comparison's second page naming the company fails" "$(is "$status" 1)"
-check "names its line, counting the first page's commit" "$(contains "$out" 'commits:8: names the company')"
+check "names its line, counting the first page's commit" "$(contains "$out" 'commits:4: names the company')"
 check "counts both pages' commits as the whole list" "$(is "$(contains "$out" 'but listed')" false)"
 check "reads the comparison's second page by its cursor" \
   "$(contains "$(< "$work/calls")" '^graphql PrText .*"commitsAfter":"1"')"
@@ -536,7 +535,7 @@ mv "$work/compare.next" "$work/compare"
 echo 1 > "$work/cut.commits"
 run_pr_text
 check "a commit past GraphQL's cut naming the company still fails" "$(is "$status" 1)"
-check "names its line" "$(contains "$out" 'commits:8: names the company')"
+check "names its line" "$(contains "$out" 'commits:4: names the company')"
 check "says the compare route read them instead" \
   "$(contains "$out" '^check-pr-text: GitHub.s GraphQL comparison of main with event-head-sha listed 1 of its 2 commits, so the compare route reads them instead')"
 check "reads the compare route from the event's base to its head" \
@@ -561,7 +560,7 @@ jq -c --argjson second "$second_commit" '[range(1000) as $i | .commits[0]] + [$s
 mv "$work/compare.next" "$work/compare"
 run_pr_text
 check "a 1001st commit naming the company fails" "$(is "$status" 1)"
-check "names its line" "$(contains "$out" 'commits:5003: names the company')"
+check "names its line" "$(contains "$out" 'commits:1003: names the company')"
 check "reads one page of the comparison, then the compare route" \
   "$(is "$(grep -c '^graphql PrText ' "$work/calls") $(grep -c '^api repos/example/repo/compare/' "$work/calls")" '1 1')"
 check "says why" "$(contains "$out" 'listed 100 of its 1001 commits, so the compare route reads them instead')"

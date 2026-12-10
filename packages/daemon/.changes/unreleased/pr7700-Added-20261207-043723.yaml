@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Added pod release confirmations, `workspace-no-reader` notices and `podReleaseRecords`.
+  The confirmation routes are `POST /legion/v1/issues/pod-release-confirmation` for the controller and `POST /legion/v1/operator/issues/pod-release-confirmation` for an operator.
+  The CLI adds `legion issue confirm-pod-release` and `legion issue pod-release-records`.
+  [A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#a-pod-no-reader-can-read) holds the rules for operators.
+  Each copy of the notice, the architect's and the controller's, ends with its reader's steps for the case that the read's evidence shows.
+  These are the daemon API contract entry `20261207043452_workspace-release-confirmation`.
+  Migration `20261207034849_workspace_no_reader` adds the decline reason `workspace_no_reader` and the tables `workspace_no_reader_observations` and `workspace_release_confirmations`.
+  Its way back, in `docs/rollbacks/20261207034849_workspace_no_reader.md`, drops both tables, so copy them out first, deletes each unsent `workspace-no-reader` notice, and writes each `workspace_no_reader` decline as `workspace_unread`.
+time: 2026-12-07T04:37:23Z
+custom:
+    Issue: pr7700

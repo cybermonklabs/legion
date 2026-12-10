@@ -1,0 +1,62 @@
+{
+  "get": {
+    "description": "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes. The answer is plain JSON or gzip, each with its own strong ETag and Cache-Control: max-age=300. If-None-Match for the chosen representation answers 304 without a body.",
+    "operationId": "getApiV2Openapi",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "the pre-rendered OpenAPI document is written as JSON bytes",
+        "content": {
+          "application/json": {}
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "public",
+    "x-refusal-codes": {
+      "INTERNAL": 500,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NUL_CHARACTER": 400,
+      "QUERY_KEY_UNKNOWN": 400
+    }
+  }
+}

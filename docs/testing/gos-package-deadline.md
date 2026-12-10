@@ -83,22 +83,38 @@ go test -timeout 20m ./internal/dispatch/legion/
 
 A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
 
-Every package of `packages/daemon` and of `packages/envoy` runs in CI in exactly one leg that `.github/go-legs.yaml` names for it, or, as `internal/daemon` and `cmd/listener` do, in a group of its tests in each of several legs of one job (or under `elsewhere`, with the job that runs it).
-A package the module's `twice` names, as envoy's `internal/cipher/natscallout` is, runs once in a leg of each of two jobs, a plain one and a race one, each in a mode of its own.
-When you add, remove, rename or move a package of either module, change its line there in the same change.
-A package `go list ./...` prints and the file does not name still runs, in exactly one leg:
-the last leg of the job the module's `unlisted` names (daemon-go, envoy-go), and every leg of the module warns, naming it, until the file does.
-A package under one of envoy's race trees (`internal/dispatch/delivery`, `internal/dispatch/store`, `internal/kvwatch`) must be listed in the race leg of its tree:
-the import of `.github/scripts/ci_job_reads.py` refuses it unlisted, so the ci-filters job fails naming it, and the changes job's filter generation falls open and selects every job, which the lint job then fails on (its checks refuse the fall-open filters file, without naming the package), since the last plain leg would run it without the race detector.
-A line that names a directory that is no package, or a package in two places (but the two legs of a package `twice` names), fails every leg of the module.
-Put a new package in the leg its measured time fits, longest first;
-`.github/ci-notes/ci-job-daemon-go.md` and `.github/ci-notes/ci.md`, "Why envoy's Go tests run in legs", say how the legs are balanced.
+When you add, remove, rename or move a package of `packages/daemon` or `packages/envoy`, run `bazel run //:gazelle` in the same change to update its `BUILD.bazel`.
+
+Daemon packages run in CI as the `go_test` targets Gazelle writes, in each unit whose `BAZEL_TARGETS` patterns hold them (`.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with Bazel").
+A new daemon package needs no native partition edit:
+`daemon-go/legs` holds `//packages/daemon/...`, less what it subtracts with a `-` pattern, and `bazel/bazel-select.sh` spreads the unit's reached targets over its legs.
+A daemon package you rename or move changes each pattern that names it by its label in the same change.
+`.github/ci-notes/ci-job-daemon-go.md` says why the daemon units have their legs.
+
+Envoy's five unit legs are native, not an `envoy-go/legs` Bazel unit.
+Their package assignments are the `packages/envoy` entry of `.github/go-legs.yaml`.
+When you add, remove, rename or move an Envoy package, update that entry in the same change, keeping each package in one place or documenting its two jobs under `twice`.
+A package not yet listed runs in leg 5 with a warning through `unlisted: envoy-go`; that fallback does not replace choosing its assignment.
+Keep the Envoy race and API entries used by native placement validation even though those jobs run through Bazel.
+The document-service race job also uses native assignments: its three groups are `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml`.
+Update the group file's path and manifest assignment if you move or rename the split package.
+`.github/ci-notes/ci-job-envoy-go.md`, "How the native package assignments are validated", and `.github/ci-notes/ci-job-envoy-go-race-docs.md`, "How the native test groups are validated", give the native errors and warnings.
+
+For Envoy's modelled jobs, keep each moved package in the appropriate `BAZEL_TARGETS` patterns as well.
+A package under `internal/dispatch/delivery` or `internal/dispatch/store` runs under the race detector alone: `envoy-go-race/packages` holds both trees with `/...`, and the native plain partition leaves them out.
+`internal/cipher/natscallout` runs in a native plain leg and in `envoy-go-race/packages` under the detector.
+The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` (its case `every-test-target-in-a-unit`) checks test-target coverage, and `bazel/bazel-select.sh units` prints the Bazel units with their patterns and sub-jobs, not the native assignments.
+`.github/ci-notes/ci.md`, "Why envoy's Go tests run in legs", describes the Envoy runner shapes.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
-CI runs it only under the race detector, once per run, split by test name over the three race legs `.github/go-legs.yaml` gives it, a group of `.github/go-legs/packages/daemon/internal/daemon.yaml` each, whose step is "Test the concurrent packages under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`, job `daemon-go-race-legs`), beside the plain legs;
-the plain step ("Test the Go daemon") leaves it out, and `go vet -tags e2e ./...` in the `typecheck` job still compiles it without the detector.
-A test you add, rename or delete needs no edit of that file to keep CI green:
-a test no group names runs in the group `.github/scripts/go_legs.py` places it in, the same in every leg, and a name the package no longer declares matches nothing, each with a warning on the legs' logs for the next rebalance.
+CI runs it only under the race detector, once per run, over the three legs of the `daemon-go/race-daemon` unit, whose step is "Test internal/daemon under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`, job `daemon-go-race-legs`).
+The plain unit `daemon-go/legs` ("Test the Go daemon") subtracts the package, and `go vet -tags e2e ./...` in the `typecheck` job (`//packages/daemon:go_vet_e2e`) still compiles it without the detector.
+The unit's three targets split the package's tests by name:
+`daemon_group1_test` and `daemon_group2_test` each run one group of `packages/daemon/internal/daemon/test_groups.bzl` by its `-test.run`, and `daemon_test` skips those two groups, so it runs the last group and every test no group names.
+A test you add needs no edit of that file, since `daemon_test` runs it.
+A test you rename or delete that a group names needs the same edit in `test_groups.bzl`:
+rule 1 of `.github/scripts/go_name_lists.py`, which the `lint` job runs, fails on a name the package does not declare.
+`.github/ci-notes/ci-job-daemon-go.md`, "Why internal/daemon's tests run in three legs", says how the groups are balanced.
 The figures below were measured while these steps were the `test` job's.
 On CI's runners, while the plain step still ran it, it took at most 625 s there over the 49 green main `test` jobs of 2026-11-01 to 2026-11-03, and up to 733.581 s in the jobs whose race step timed out (job 125688799071).
 Under `-race` it took up to 570 s over the 51 green `test` jobs of 2026-11-02 and 2026-11-03 that sjawhar/legion#2709 measured, on main and on pull requests, and ran go test's own ten minutes out on main at job 125691048644 of run 41562777668; the race step gives it 30 minutes.

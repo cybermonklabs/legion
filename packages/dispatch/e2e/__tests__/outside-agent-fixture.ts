@@ -1,21 +1,20 @@
-/** What the outside agent's acceptance test files share: where the legs are, the rows each prints,
- *  and the helpers that copy a leg, make a PATH of text tools, give a leg its HOME and TMPDIR,
- *  and read a TSV. It runs no leg and imports no `bounded-subprocess.ts`: each test file runs its
- *  legs itself, through `runBounded`, so `e2e/row-limits.ts` reads every row that waits for one.
- *  `textToolPath` can still run `mise which` through `hostTool`. Each helper that makes a
- *  directory takes the test file's own `scratch`, whose directories that file's hooks remove. */
+/** What the credential-protection test (`outside-agent-acceptance.test.ts`) and its stand-ins
+ *  share: where the tailnet leg is, the public leg's P and C rows, and the helpers that copy a
+ *  leg, make a PATH of text tools, give a leg its HOME and TMPDIR, and read a TSV. It runs no leg
+ *  and imports no `bounded-subprocess.ts`: the test runs the tailnet leg itself, through
+ *  `runBounded`. `textToolPath` can still run `mise which` through `hostTool`. Each helper that
+ *  makes a directory takes the test file's own `scratch`, whose directories that file's hooks
+ *  remove. */
 
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 
-export const acceptance = fileURLToPath(new URL("../acceptance/", import.meta.url));
-export const publicLeg = join(acceptance, "outside-agent-public.sh");
+const acceptance = fileURLToPath(new URL("../acceptance/", import.meta.url));
 export const tailnetLeg = join(acceptance, "outside-agent-tailnet.sh");
-export const codexLeg = join(acceptance, "outside-agent-codex.sh");
 /** The support files the legs source from beside them: a leg copied elsewhere takes them along. */
-export const supportFiles = [
+const supportFiles = [
   "outside-agent-lib.sh",
   "outside-agent-peer.sh",
   "outside-agent-sweep.sh",
@@ -24,7 +23,7 @@ export const supportFiles = [
 ];
 
 /** The Codex leg's rows, in order, which the public leg prints after P10. */
-export const codexRows = ["C0", "C1", "C2", "C3", "C4", "C5", "C6", "C7"];
+const codexRows = ["C0", "C1", "C2", "C3", "C4", "C5", "C6", "C7"];
 /** The public leg's P rows and its Codex leg's C rows, in order. */
 export const publicRows = [
   "P1",
@@ -62,9 +61,7 @@ export function legDirectories(scratch: Scratch): { HOME: string; TMPDIR: string
 }
 
 /** The shell tools the legs read text and lay out their scratch with: `ln` makes the links of
- *  real_tools, which the legs' children find their programs through. PATH holds these alone in the
- *  absent-target runs, so no tool the legs drive (`omp`, `tmux`, `bun`, `gh`, `git`, `crane`,
- *  `agent-secrets`, `agent-secrets-helper`) is there. */
+ *  real_tools, which the legs' children find their programs through. */
 const textTools = [
   "bash",
   "curl",

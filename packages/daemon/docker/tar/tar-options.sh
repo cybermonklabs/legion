@@ -5,11 +5,12 @@
 # The worker image's gate runs it as the image's user, under `openat2-enosys run`, with the
 # image's /usr/bin/tar; it needs the image's gzip, xz, bzip2, zstd and sha256sum. It runs in a
 # new directory under TMPDIR, which it removes at the end.
+# It clears the setgid bit that a setgid TMPDIR gives that directory, before it makes any fixture.
 #
 # Each case starts with one `option '<option>'` line for each option it checks, and then runs the
 # check of its row. The script prints each tar command, then `tar-options: case <options> pass`;
 # at the first case that fails it prints `tar-options: case <options> FAIL: <why>` and exits 1.
-# It exits 0 when every case passes, and 2 for a wrong argument.
+# It exits 0 when every case passes, and 2 for a wrong argument or a failed setup step.
 #
 # The inventory test (scripts/e2e/lib/worker-tar.test.ts) reads this file's lines of four fixed
 # forms, each at the start of a line:
@@ -41,6 +42,10 @@ tar_bin=$1
 work=$(mktemp -d "${TMPDIR:-/tmp}/tar-options.XXXXXX") || exit 2
 trap 'cd / && rm -rf "$work"' EXIT
 cd "$work" || exit 2
+# A setgid TMPDIR gives mktemp's directory its setgid bit, which the umask does not clear and every
+# directory made under it inherits. Clear it on this private fixture root alone, so the cases'
+# directories have the modes their checks expect.
+chmod g-s "$work" || exit 2
 
 # The commands go to the script's stderr through descriptor 3, which a case's own redirect of
 # stderr does not catch.
@@ -179,6 +184,7 @@ option '-m'
 # shellcheck disable=SC3044 # caller is this script's function, not bash's builtin
 caller 'kubectl cp' '-xmf - -C DIR' 'packages/daemon/internal/runtime/sandbox/live_lifecycle_test.go'
 elsewhere 'packages/envoy/loadtest/cluster/cluster.sh' 'the tar of its runner pod, which runs debian:bookworm-slim'
+elsewhere '.github/workflows/ci-job-daemon-go.yaml' 'the tar of the GitHub runner host, through dpkg-deb --extract'
 mkdir old
 printf 'old\n' > old/f
 touch -t 200109090146.40 old/f

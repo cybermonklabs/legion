@@ -65,6 +65,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/delivery/citebody",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -214,6 +215,7 @@ go_test(
         "window_link_test.go",
         "window_live_test.go",
         "window_mergeable_test.go",
+        "window_native_cost_test.go",
         "window_new_subject_test.go",
         "window_pace_test.go",
         "window_precedence_test.go",
@@ -238,6 +240,7 @@ go_test(
     ],
     embed = [":delivery"],
     deps = [
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",
@@ -247,6 +250,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery/citebody",
         "//packages/envoy/internal/dispatch/delivery/measures",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -284,7 +288,7 @@ go_test(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone on a runner (the envoy-go-alone job), by
+# The xid window rows the race build cannot judge, alone on a runner (envoy-go's alone unit), by
 # their prefix, so a row added later lands here.
 # keep
 go_test_part(

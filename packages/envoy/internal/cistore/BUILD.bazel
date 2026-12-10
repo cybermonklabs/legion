@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The row whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# The row whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
 ALONE = ["TestADeletedBucketFailsAWriteWithinTheBudget"]
 
@@ -53,6 +53,7 @@ go_test(
         "record_bound_test.go",
         "record_fields_test.go",
         "record_runs_test.go",
+        "record_wait_bound_test.go",
         "render_test.go",
         "rewatch_bench_test.go",
         "settlement_fixture_test.go",
@@ -73,7 +74,8 @@ go_test(
         "whole_reads_test.go",
         "writer_test.go",
     ],
-    # The skip takes only the untagged alone row.
+    # dispatch-memory's cistore unit passes its tests as --test_filter; the skip takes only the
+    # untagged alone row.
     args = [
         "-test.skip",
         anchored(ALONE),

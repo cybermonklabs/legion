@@ -1,0 +1,59 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "branch": {
+      "type": "string"
+    },
+    "components": {
+      "type": "integer"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "created_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "last_commit": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_error": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_sync_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "repo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "repo",
+    "branch",
+    "enabled",
+    "created_by",
+    "created_at",
+    "last_sync_at",
+    "last_commit",
+    "last_error",
+    "components"
+  ],
+  "type": "object"
+}

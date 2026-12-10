@@ -1,0 +1,39 @@
+{
+  "properties": {
+    "agents": {
+      "items": {
+        "$ref": "#/components/schemas/IssueCollaboratorAgent"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "legion_registry": {
+      "enum": [
+        "ok",
+        "unavailable"
+      ],
+      "type": "string"
+    },
+    "people": {
+      "items": {
+        "$ref": "#/components/schemas/IssueCollaboratorPerson"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "issue_key",
+    "people",
+    "agents",
+    "legion_registry"
+  ],
+  "type": "object"
+}

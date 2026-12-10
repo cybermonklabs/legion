@@ -668,3 +668,35 @@ if ((rc != 0)) || [[ ! -f "${relay_root}/loadgen-run-args" ]] || [[ ! -f "${rela
   exit 1
 fi
 printf 'PASS: a --before-window script exiting 0 runs after reset with the step directory and lets loadgen run follow\n'
+
+# A root from an older Postgres must be refused without changing its data. A stale pidfile
+# must not make stop signal a different root's process using the same native executable.
+native_root="${temporary_dir}/native-pg/root"
+native_bin="${temporary_dir}/native-pg/install/bin"
+mkdir -p "$native_bin" "$native_root/pg/data"
+printf '16\n' >"$native_root/pg/data/PG_VERSION"
+jq -n --arg b "$native_bin" '{pg_bindir: $b, postgres_version: "postgres (PostgreSQL) 18.1", ports: {postgres: 15432}}' >"$native_root/stack.json"
+before=$(sha256sum "$native_root/pg/data/PG_VERSION" "$native_root/stack.json")
+rc=0
+out=$(timeout 5 env -u LOADTEST_PG_BINDIR LOADTEST_ROOT="$native_root" bash "$here/stack.sh" start 2>&1) || rc=$?
+if ((rc == 0 || rc == 124)) || [[ $out != *"holds PostgreSQL 16 data"* || $out != *"fresh LOADTEST_ROOT"* ]] ||
+  [[ $before != "$(sha256sum "$native_root/pg/data/PG_VERSION" "$native_root/stack.json")" ]]; then
+  printf 'FAIL: a mismatched root was not refused unchanged: %s\n' "$out" >&2
+  exit 1
+fi
+ln -s "$(type -P bash)" "$native_bin/postgres"
+mkfifo "${temporary_dir}/native-pg/hold"
+"$native_bin/postgres" -c 'read -r _ <"$1"' _ "${temporary_dir}/native-pg/hold" -D "${temporary_dir}/native-pg/other-data" &
+foreign_pid=$!
+mkdir -p "$native_root/run"
+printf '%s\n' "$foreign_pid" >"$native_root/run/postgres.pid"
+rc=0
+out=$(timeout 5 env -u LOADTEST_PG_BINDIR LOADTEST_ROOT="$native_root" bash "$here/stack.sh" stop postgres 2>&1) || rc=$?
+alive_exe=$(readlink "/proc/$foreign_pid/exe" 2>/dev/null || true)
+kill -TERM "$foreign_pid" 2>/dev/null || true
+wait "$foreign_pid" 2>/dev/null || true
+if ((rc != 0)) || [[ $alive_exe != "$(readlink -f "$native_bin/postgres")" ]]; then
+  printf 'FAIL: stop touched another root using the same native executable: %s\n' "$out" >&2
+  exit 1
+fi
+printf 'PASS: old Postgres data is refused unchanged and stop leaves another root alone\n'
