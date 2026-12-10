@@ -516,18 +516,19 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 // already resumed what it suspended, and one that finished, whose pod is gone.
 //
 // It cancels the release — the pod stays and the claims it suspended are resumed — when the run
-// it released has moved on, the issue has left the workflow or its
-// tree lingers (each of which is a close's business, not a release's), when the tree's cleanup is
-// reserved, which deletes the Sandbox this release would, or when the pod went on working after
-// the mark: a claim started, resumed or holding a process now. A wake of a role this release has
-// recorded as `released`, and the start that wake queued, are not such work: the teardown runs to
-// its end, and the start waits for it (releaseOvertaken). It waits while the release's own
-// workspace check or one of its role stops is unfinished, or a stored claim of the issue may still
-// hold a process. outOfWorkflow is the workflow's rule for a status that takes an issue out of it
-// (record.OutOfWorkflow), which the store does not restate; the gate itself is the one every
-// other path that acts on a released pod reads (pods.InWorkflowNotLingering), down to the
-// issue's own linger, which this read missed, and to a pod a retro after a close holds
-// (retroHoldsPod), whose release the gate takes as it takes an issue's in the workflow.
+// it released has moved on, when the issue has left the workflow or its tree lingers and no open
+// production check or retro after a close uses its pod (a close's business, not a release's), when
+// the tree's cleanup is reserved, which deletes the Sandbox this release would, or when the pod went
+// on working after the mark: a claim started, resumed or holding a process now. A wake of a role
+// this release has recorded as `released`, and the start that wake queued, are not such work: the
+// teardown runs to its end, and the start waits for it (releaseOvertaken). It waits while the
+// release's own workspace check or one of its role stops is unfinished, or a stored claim of the
+// issue may still hold a process. outOfWorkflow is the workflow's rule for a status that takes an
+// issue out of it (record.OutOfWorkflow), which the store does not restate; the gate itself is the
+// one every other path that acts on a released pod reads (pods.InWorkflowNotLingering), down to
+// the issue's own linger, which this read missed, and to a pod an open production check or a retro
+// after a close holds (checkHoldsPod, retroHoldsPod), whose release the gate takes as it takes an
+// issue's in the workflow.
 //
 // The decision carries the cause of a cancel, because a pod taken up again reads the same here
 // as it does at a role stop and a deployment's records must say so once, and the roles whose
@@ -544,8 +545,9 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 //
 // This is IssueSuspension's shape with its authorization inverted: a close acts only once its
 // issue has left the workflow or its tree lingers, and a release acts only while the issue is
-// still in the workflow and its tree is live. The two order against each other because each
-// waits on the other's role stops: both read the same `suspend`, `issue_close` and `release` ops.
+// still in the workflow and its tree is live, or while an open production check or a retro after a
+// close uses its pod. The two order against each other because each waits on the other's role
+// stops: both read the same `suspend`, `issue_close` and `release` ops.
 func (s *Store) IssueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
 	return s.issueRelease(ctx, project, release, outOfWorkflow, false)
 }

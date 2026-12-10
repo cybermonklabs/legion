@@ -294,8 +294,9 @@ func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
 // is what tells a reader of the daemon's log that this rule ran on a day it released nothing,
 // which a release line alone cannot say, and it is what a production check of this rule reads.
 // Nothing takes a released issue back out of the candidate answer, since this release changes
-// no claim: an issue whose pod it took stands there until a start makes a claim of it live or
-// the issue closes, and every later pass reads it again and holds it as unowned_sandbox_gone.
+// no claim: an issue whose pod it took stands there until a start makes a claim of it live, or the
+// issue closes with no open production check or retro after the close using its pod, and every
+// later pass reads it again and holds it as unowned_sandbox_gone.
 // So a deployment holding released issues pays one line a minute, reading released=0 and those
 // holds, and that is what is wanted: the line is the one per-pass record that this rule ran on
 // a day it released nothing, which is what its production check reads. Only a pass with no
