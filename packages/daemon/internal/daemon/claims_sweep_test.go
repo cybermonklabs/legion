@@ -78,13 +78,13 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	machine.Wait()
 
 	live := slices.DeleteFunc(slices.Clone(claims), func(c supervise.Claim) bool { return c.Token == token })
-	s.refreshStalePlugins(live, "sweep")
+	s.refreshStalePlugins(ctx, live, "sweep")
 	mu.Lock()
 	if len(admitted) != 0 {
 		t.Errorf("a refresh handed the live claims alone admitted %v, want nothing: this case proves nothing", admitted)
 	}
 	mu.Unlock()
-	s.refreshStalePlugins(claims, "sweep")
+	s.refreshStalePlugins(ctx, claims, "sweep")
 	mu.Lock()
 	defer mu.Unlock()
 	if !slices.Equal(admitted, []claim.Token{token}) {

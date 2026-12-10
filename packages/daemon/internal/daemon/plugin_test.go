@@ -607,7 +607,7 @@ func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	claims, err := st.Claims(context.Background())
+	claims, err := st.EveryClaimOfProject(context.Background(), project)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
