@@ -19,19 +19,19 @@ import (
 )
 
 // TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts checks the build's lock_timeout
-// (testdb.LockTimeoutUntil): a lock held longer than production's attempts and pauses, but less
-// than the give-up, is waited out in one wait, and the build passes; at production's value the runner
-// gives up after three waits. A holder that never lets go fails the build at the give-up, with an
-// error that names it. The test cannot wait for its own binary's give-up, so that case gives the
-// clock and the lock_timeout one give-up a few seconds ahead, as the build gives both the binary's.
+// (testdb.LockTimeoutUntil): a lock held past production's lock_timeout, but less than the give-up,
+// is waited out in one wait, and the build passes; at production's value the runner ends each wait
+// after 5 s and waits again, within its retry budget. A holder that never lets go fails the build
+// at the give-up, with an error that names it. The test cannot wait for its own binary's give-up,
+// so that case gives the clock, the lock_timeout and the retry budget one give-up a few seconds
+// ahead, as the build gives them the binary's.
 func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 	t.Parallel()
 	t.Run("one wait outlasts production attempts", func(t *testing.T) {
 		t.Parallel()
 		const hold = 23 * time.Second
-		production := pgmigrate.LockTimeoutAttempts*pgmigrate.LockTimeout + ((1<<(pgmigrate.LockTimeoutAttempts-1))-1)*pgmigrate.LockTimeoutRetryPause
-		if hold <= production {
-			t.Fatalf("the holder releases after %s of waiting, which does not outlast production's %s of attempts and pauses", hold, production)
+		if hold <= pgmigrate.LockTimeout {
+			t.Fatalf("the holder releases after %s of waiting, which does not outlast production's lock_timeout of %s", hold, pgmigrate.LockTimeout)
 		}
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
@@ -90,12 +90,12 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 		giveUp := time.Now().Add(pgmigrate.LockTimeout + pgmigrate.LockTimeoutRetryPause)
 		c, lockTimeout := templateClock(giveUp, true), testdb.LockTimeoutUntil(giveUp, true)
 		err := migrateTemplate(ctx, database, c, lockTimeout)
-		// Postgres's lock_timeout holds the build until the give-up; the runner's own error says
-		// that no retry ran after it.
+		// Postgres's lock_timeout, or the run's cut at the same moment (store.Store.MigrateOn), holds
+		// the build until the give-up; the runner's own error says that no retry ran after it.
 		if returned := time.Now(); returned.Before(giveUp) {
 			t.Errorf("template build returned %v before the give-up; want once its one wait ended there", giveUp.Sub(returned))
 		}
-		if err == nil || !strings.Contains(err.Error(), "after 1 attempts:") {
+		if err == nil || !strings.Contains(err.Error(), "after 1 attempt:") {
 			t.Errorf("template build with asks still locked returned %v; want its error after one attempt", err)
 		}
 		var timeout *pgmigrate.LockTimeoutError

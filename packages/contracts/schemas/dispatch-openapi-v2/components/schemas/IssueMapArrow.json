@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "from": {
+      "type": "string"
+    },
+    "links": {
+      "type": "integer"
+    },
+    "to": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "from",
+    "to",
+    "links"
+  ],
+  "type": "object"
+}

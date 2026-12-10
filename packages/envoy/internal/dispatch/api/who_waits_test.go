@@ -58,10 +58,8 @@ func authorOpenAsks(t *testing.T, handler http.Handler, sessionID string) map[st
 	return rows
 }
 
-// specIssue creates an issue nobody holds, with a spec of its own. A create always lands on a
-// person (defaultAssignee, api/issue_assignee.go), so the issue is created and then its assignee
-// cleared (unassignIssue), and the question the spec opens stands on an issue that holds nobody.
-// It answers the issue the clear wrote.
+// specIssue creates an issue and then clears its assignee, leaving the spec's question on an
+// unassigned issue. It answers the issue the clear wrote.
 func specIssue(t *testing.T, handler http.Handler, project, title, spec string) model.Issue {
 	t.Helper()
 	response := agentRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -176,8 +174,7 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 		return decodeBody[model.Issue](t, response).Key
 	}
 	alicesIssue := createIssue("Alice's issue", map[string]any{"assignee": "alice"})
-	// An issue nobody holds: a create always lands on a person, so the issue is created and then
-	// its assignee cleared.
+	// Create an issue and clear its assignee.
 	nobodysIssue := createIssue("Nobody's issue", map[string]any{"actor": sessionActor()})
 	unassignIssue(t, handler, nobodysIssue)
 	// The assignee the API was given in mixed case, stored as the canonical login both sides of
@@ -220,7 +217,7 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 	documentAsk := createSnoozeAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "Handed to alice on a document")
 	writeInThread("/api/v1/artifacts/"+document.ID, documentAsk)
 	handAskOn(t, handler, documentAsk, "alice", "alice")
-	documentUnhanded := createSnoozeAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "On a document nobody was handed")
+	documentUnhanded := createSnoozeAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "On a document without an explicit recipient")
 	// A question on an issue nobody holds, handed to the very person that issue's project
 	// defaults to: the hand-on stores the login instead of emptying the field, since only the
 	// issue's own assignee empties it (putAskAskedOf), so the question stops following the
@@ -317,8 +314,8 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 	})
 
 	// Every read resolves the person itself, and the author's read names the same person the
-	// Inbox row does. No row waits on nobody: a question on an issue nobody holds and one on a
-	// project document both name the person their project defaults to.
+	// Inbox row does. No row waits on nobody: the unaddressed question on an unassigned issue and
+	// the one on a project document both name the person their project defaults to.
 	t.Run("each row carries the person the server resolved", func(t *testing.T) {
 		waiting := map[string]string{
 			handedToAlice:      "alice",
@@ -395,8 +392,8 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 		}
 	})
 
-	// Writing an assignee onto an issue nobody held moves every question standing on it off the
-	// project's default, and moves no question somebody was handed: that one names its person
+	// Writing an assignee onto an issue nobody held moves questions without explicit recipients
+	// off the project's default, and moves no explicitly addressed question: that one names its person
 	// outright.
 	t.Run("an assignee written onto the issue moves the questions standing on it", func(t *testing.T) {
 		if moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+nobodysIssue,
@@ -418,7 +415,7 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 			t.Fatalf("move WAITS's default to bob: status=%d body=%s", moved.Code, moved.Body.String())
 		}
 		if named := personTheInboxNames(t, handler, documentUnhanded); named != "bob" {
-			t.Fatalf("the document question nobody was handed waits on %q, want WAITS's new default bob", named)
+			t.Fatalf("the document question without an explicit recipient waits on %q, want WAITS's new default bob", named)
 		}
 		if named := personTheInboxNames(t, handler, documentAsk); named != "alice" {
 			t.Fatalf("the document question handed to alice waits on %q once the default moved, want alice", named)

@@ -40,8 +40,8 @@ const shortLockTimeout = 100 * time.Millisecond
 
 // underLocking gives store the lock discipline a test runs it under (Store.locking): timeout as its
 // Timeout, zero for production's, and a clocktest.Fake as its Clock, on which every timer
-// Store.locking's doc lists runs. It keeps the IndexBuildTimeout the test set. It returns the fake,
-// which moves only where the test moves it.
+// Store.locking's doc lists runs. It keeps the IndexBuildTimeout and the RetryBudget the test set,
+// such as threeAttempts'. It returns the fake, which moves only where the test moves it.
 func underLocking(store *Store, timeout time.Duration) *clocktest.Fake {
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	store.locking.Clock = fake
@@ -50,11 +50,11 @@ func underLocking(store *Store, timeout time.Duration) *clocktest.Fake {
 }
 
 // retryPause is the pause the runner arms after its attempt numbered attempt, from 1, has timed
-// out: pgmigrate.LockTimeoutRetryPause, doubled after each attempt before it
-// (pgmigrate.LockTimeoutRetryPause << (attempt-1)), 2 s after the first attempt and 4 s after the
-// second.
+// out: pgmigrate.LockTimeoutRetryPause, doubled after each attempt before it up to
+// pgmigrate.LockTimeoutRetryPauseMax, 2 s after the first attempt, 4 s after the second, 8 s after
+// the third and 10 s after each one after it.
 func retryPause(attempt int) time.Duration {
-	return pgmigrate.LockTimeoutRetryPause << (attempt - 1)
+	return min(pgmigrate.LockTimeoutRetryPause<<(attempt-1), pgmigrate.LockTimeoutRetryPauseMax)
 }
 
 // awaitThePause waits until the runner, whose clock is fake, has armed its pause after attempt:
@@ -77,10 +77,11 @@ func movePastThePause(t *testing.T, fake *clocktest.Fake, attempt int) {
 }
 
 // movePastEveryPause moves fake past the runner's pause after each attempt but the last
-// (movePastThePause), so the runner makes every attempt pgmigrate.LockTimeoutAttempts allows.
+// (movePastThePause), so the runner makes every attempt threeAttempts allows on the store, whose
+// clock is fake: threeAttemptCount.
 func movePastEveryPause(t *testing.T, fake *clocktest.Fake) {
 	t.Helper()
-	for attempt := 1; attempt < pgmigrate.LockTimeoutAttempts; attempt++ {
+	for attempt := 1; attempt < threeAttemptCount; attempt++ {
 		movePastThePause(t, fake, attempt)
 	}
 }
@@ -101,16 +102,16 @@ func watchReadsTheWait(t *testing.T, store *Store, fake *clocktest.Fake, relatio
 	fake.Set(armed[0])
 }
 
-// everyAttemptTimesOut drives the runner, under production's Timeout on fake, through each of its
-// attempts at a migration that waits for mode on relation until Postgres's lock_timeout ends the
-// wait: in each, the lock watch reads the wait (watchReadsTheWait), and after each but the last the
-// test moves the clock past the runner's pause (movePastThePause). The runner's error after the
-// last attempt is the caller's to read.
+// everyAttemptTimesOut drives the runner, under production's Timeout and threeAttempts' budget on
+// fake, through each of its attempts at a migration that waits for mode on relation until
+// Postgres's lock_timeout ends the wait: in each, the lock watch reads the wait
+// (watchReadsTheWait), and after each but the last the test moves the clock past the runner's
+// pause (movePastThePause). The runner's error after the last attempt is the caller's to read.
 func everyAttemptTimesOut(t *testing.T, store *Store, fake *clocktest.Fake, relation, mode string) {
 	t.Helper()
-	for attempt := 1; attempt <= pgmigrate.LockTimeoutAttempts; attempt++ {
+	for attempt := 1; attempt <= threeAttemptCount; attempt++ {
 		watchReadsTheWait(t, store, fake, relation, mode)
-		if attempt < pgmigrate.LockTimeoutAttempts {
+		if attempt < threeAttemptCount {
 			movePastThePause(t, fake, attempt)
 		}
 	}
@@ -305,18 +306,20 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 	})
 }
 
-// A Store Open returns runs production's lock discipline, the zero pgmigrate.Locking: its Timeout
-// and its IndexBuildTimeout are zero, which pgmigrate reads as LockTimeout and
-// IndexBuildLockTimeout, and its Clock is nil, which pgmigrate reads as clock.Real(), the clock of
-// the runner's pauses and lock watch, and which clk reads the same way for lockMigrations' pause
-// and the held time a search items fill batch answers (fillSearchItemsBatch) alone. They are read
-// from the store (locking) and from Postgres: a
+// A Store Open returns runs production's lock discipline, the zero pgmigrate.Locking: its Timeout,
+// its IndexBuildTimeout and its RetryBudget are zero, which pgmigrate reads as LockTimeout,
+// IndexBuildLockTimeout and LockTimeoutRetryBudget, and its Clock is nil, which pgmigrate reads as
+// clock.Real(), the clock of the runner's pauses and lock watch, and which clk reads the same way
+// for lockMigrations' pause and the held time a search items fill batch answers
+// (fillSearchItemsBatch) alone. They are read from the store (locking) and from Postgres: a
 // migration the store applies records the lock_timeout it ran under, 5s, and a census of the same
 // database, the store's census under the zero Locking, counts a row wherever its own lock_timeout is
 // not the one the migration recorded, so the runner and the census wait under one bound. The
-// attempts and the pauses between them are pgmigrate's, the same for every Locking: three
-// attempts, with pauses of 2 s then 4 s between them, doubling from LockTimeoutRetryPause. The row
-// fails if Open gave the store another Timeout, another IndexBuildTimeout or another clock.
+// pauses between attempts are pgmigrate's, the same for every Locking: 2 s, doubling from
+// LockTimeoutRetryPause up to LockTimeoutRetryPauseMax, 10 s, and the runner tries a step again
+// only while what is left of the run's retry budget, LockTimeoutRetryBudget (3 min) at production,
+// holds the next pause. The row fails if Open gave the store another Timeout, another
+// IndexBuildTimeout, another RetryBudget or another clock.
 func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -330,8 +333,11 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	if store.locking.Clock != nil || store.clk() != clock.Real() {
 		t.Errorf("the lock discipline of a Store Open returned runs on %T, from a Clock of %T, want clock.Real() from a nil Clock", store.clk(), store.locking.Clock)
 	}
-	if pgmigrate.LockTimeout != 5*time.Second || pgmigrate.LockTimeoutAttempts != 3 || pgmigrate.LockTimeoutRetryPause != 2*time.Second {
-		t.Errorf("the runner's discipline is LockTimeout %v, %d attempts and a first pause of %v that doubles, want production's 5s, 3 and 2s", pgmigrate.LockTimeout, pgmigrate.LockTimeoutAttempts, pgmigrate.LockTimeoutRetryPause)
+	if store.locking.RetryBudget != 0 {
+		t.Errorf("the RetryBudget of a Store Open returned = %v, want zero, which pgmigrate reads as LockTimeoutRetryBudget (%v)", store.locking.RetryBudget, pgmigrate.LockTimeoutRetryBudget)
+	}
+	if pgmigrate.LockTimeout != 5*time.Second || pgmigrate.LockTimeoutRetryBudget != 3*time.Minute || pgmigrate.LockTimeoutRetryPause != 2*time.Second || pgmigrate.LockTimeoutRetryPauseMax != 10*time.Second {
+		t.Errorf("the runner's discipline is LockTimeout %v, a retry budget of %v and a first pause of %v that doubles up to %v, want production's 5s, 3m0s, 2s and 10s", pgmigrate.LockTimeout, pgmigrate.LockTimeoutRetryBudget, pgmigrate.LockTimeoutRetryPause, pgmigrate.LockTimeoutRetryPauseMax)
 	}
 	set := fstest.MapFS{
 		"migrations/0001_seen.up.sql":     {Data: []byte("create table seen as select current_setting('lock_timeout') as lock_timeout")},

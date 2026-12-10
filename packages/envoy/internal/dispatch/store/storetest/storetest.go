@@ -135,22 +135,23 @@ func Open(t testing.TB) *store.Store {
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
 // embedded set, and then runs each of templateSteps on it, in order (migrateTemplate): a build of
 // Open's template. The runner runs on a clock whose bounds end at the test binary's give-up
-// (testwait.MainGiveUpAt, templateClock; its lock_timeout ends there too,
-// testdb.LockTimeoutUntil). It closes its pool before it returns, so the build is left with no
-// connection.
+// (testwait.MainGiveUpAt, templateClock; its lock_timeout and its retry budget end there too,
+// testdb.LockTimeoutUntil, store.Store.MigrateOn). It closes its pool before it returns, so the
+// build is left with no connection.
 //
-// With production's 5 s lock_timeout, the runner gives up after three waits, with pauses of 2 s
-// and then 4 s between them, about 21 s. A holder slowed by load can outlast that, and a failed
-// template build fails every Postgres-backed test of the binary. The span to the give-up is read
-// once as the migration begins: a lock wait that starts later ends later by as much. It still ends
-// within the 30 s the binary keeps past the give-up if it starts within 30 s of the migration
-// starting. A retry pause past the give-up ends at once (templateMigrationClock.Sleep). The
-// runner's first lock on a transactional migration's tables (pgmigrate.FirstLockTimeout) waits at
-// most 2 s an attempt in the build too, and in a build only an autovacuum can hold a lock it waits
-// for, since each build migrates a database of its own name under the build lock
-// (server_template.go). Postgres cancels a routine autovacuum after deadlock_timeout (1 s), and
-// the first lock waits for an anti-wraparound one, which Postgres does not cancel, up to its 2 s
-// an attempt, then times out as any wait does.
+// With production's discipline, each lock wait ends after 5 s and the run tries again within its
+// three-minute retry budget (pgmigrate.LockTimeoutRetryBudget), whose cut also ends a wait that
+// holds readers. A holder slowed by load can outlast a 5 s wait, and a failed template build fails
+// every Postgres-backed test of the binary. The span to the give-up is read once as the migration
+// begins: a lock wait that starts later ends later by as much. It still ends within the 30 s the
+// binary keeps past the give-up if it starts within 30 s of the migration starting. A retry pause
+// past the give-up ends at once (templateMigrationClock.Sleep). The runner's first lock on a
+// transactional migration's tables (pgmigrate.FirstLockTimeout) waits at most 2 s an attempt in
+// the build too, and in a build only an autovacuum can hold a lock it waits for, since each build
+// migrates a database of its own name under the build lock (server_template.go). Postgres cancels
+// a routine autovacuum after deadlock_timeout (1 s), and the first lock waits for an
+// anti-wraparound one, which Postgres does not cancel, up to its 2 s an attempt, then times out as
+// any wait does.
 func migrateWithThisTree(databaseURL string) error {
 	end, bounded := testwait.MainGiveUpAt()
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
@@ -385,14 +386,9 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 // analyzes a clone when its own schedule reaches it, which it did inside one unloaded run of a
 // test a few seconds long. An analyze that lands after a test has written its windows and before
 // their vectors reads every row as holding none, and the planner then takes every meaning arm
-// through embeddings_cosine, pgvector's approximate HNSW index, where at any other moment it takes
-// an exact scan and sort of a table this small. Measured on
-// TestMeaningSearchFindsOtherItemsPastOneLongDocumentsWindows (INFRA-3149), whose long document
-// holds a hundred identical vectors: with that analyze planted, 6 of 12 searches lost the short
-// document and 1 lost the comment; analyzed once every vector was in, 12 of 12 found all three;
-// and the document arm alone, forced onto the HNSW index, missed the short document in 13 of 33
-// runs. A test whose subject is the planner's choice analyzes the table itself
-// (search_index_test.go, docs' block_index_test.go).
+// through embeddings_cosine, pgvector's approximate HNSW index, which can miss an item an exact
+// scan and sort of a table this small finds. A test whose subject is the planner's choice
+// analyzes the table itself (search_index_test.go, docs' block_index_test.go).
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
 // templateSteps are the statements storetest runs, each in turn and in this order, on each
