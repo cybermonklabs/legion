@@ -555,14 +555,14 @@ for (const path of ["the address box", "a pasted address"] as const) {
     await withMarksEditor(
       "Link me $y_2$ here.\n",
       ({ view, handle }) => {
-        const selectFrom = (from: number) => {
+        const select = (anchor: number, head: number) => {
           view.dispatch(
-            view.state.tr.setSelection(
-              TextSelection.create(view.state.doc, from, view.state.doc.content.size - 1)
-            )
+            view.state.tr.setSelection(TextSelection.create(view.state.doc, anchor, head))
           );
           view.focus();
         };
+        // The end of the paragraph's text, which a link's mark leaves where it is.
+        const end = view.state.doc.content.size - 1;
         const openBox = () => {
           expect(press(view, "k", { ctrlKey: true })).toBe(true);
           const form = document.querySelector<HTMLFormElement>(".proof-link-box");
@@ -570,22 +570,54 @@ for (const path of ["the address box", "a pasted address"] as const) {
           if (!form || !input) throw new Error("Missing link address box");
           return { form, input };
         };
-        selectFrom(1);
+        // Pastes `address` as plain text, and answers whether the editor took the paste and
+        // whether it prevented the browser's own.
+        const paste = () => {
+          let prevented = false;
+          const event = {
+            clipboardData: {
+              getData: (type: string) => (type === "text/plain" ? address : ""),
+            },
+            preventDefault() {
+              prevented = true;
+            },
+          } as unknown as ClipboardEvent;
+          const taken = view.someProp("handleDOMEvents", (handlers) =>
+            handlers.paste?.(view, event)
+          );
+          return { taken, prevented };
+        };
+        const formulas: number[] = [];
+        view.state.doc.descendants((node, pos) => {
+          if (node.type.name === "math_inline") formulas.push(pos);
+        });
+        expect(formulas).toHaveLength(1);
+        const sourceStart = formulas[0] + 1;
+        // A selection inside the formula's source is no link range: the source takes no mark, so
+        // the editor leaves Mod+K and the paste alone. A selection from the words into a formula's
+        // source is held to the formula's edge (`holdWholeFormulas` in `../src/math-view.ts`), so
+        // only one wholly inside the source overlaps a formula without covering it.
+        select(sourceStart, sourceStart + "y_2".length);
+        expect([view.state.selection.from, view.state.selection.to]).toEqual([
+          sourceStart,
+          sourceStart + "y_2".length,
+        ]);
+        if (path === "the address box") {
+          expect(press(view, "k", { ctrlKey: true })).toBe(false);
+          expect(document.querySelector(".proof-link-box")).toBeNull();
+        } else {
+          const { taken, prevented } = paste();
+          expect(taken).not.toBe(true);
+          expect(prevented).toBe(false);
+        }
+        expect(handle.getMarkdown()).toBe("Link me $y_2$ here.\n");
+        select(1, end);
         if (path === "the address box") {
           const { form, input } = openBox();
           input.value = address;
           form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
         } else {
-          const event = {
-            clipboardData: {
-              getData: (type: string) => (type === "text/plain" ? address : ""),
-            },
-            preventDefault() {},
-          } as unknown as ClipboardEvent;
-          const taken = view.someProp("handleDOMEvents", (handlers) =>
-            handlers.paste?.(view, event)
-          );
-          expect(taken).toBe(true);
+          expect(paste()).toEqual({ taken: true, prevented: true });
         }
         const formula = view.state.doc.firstChild?.child(1);
         expect(formula?.type.name).toBe("math_inline");
@@ -594,7 +626,7 @@ for (const path of ["the address box", "a pasted address"] as const) {
         expect(view.dom.querySelectorAll(`a[href="${address}"]`)).toHaveLength(1);
         expect(handle.getMarkdown()).toBe(`[Link me $y_2$ here.](${address})\n`);
         // The box shows the link of a selection that starts at the formula.
-        selectFrom(1 + "Link me ".length);
+        select(1 + "Link me ".length, end);
         expect(openBox().input.value).toBe(address);
       },
       { blockSchema: stagedSchema }

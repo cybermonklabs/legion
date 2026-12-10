@@ -55,15 +55,16 @@ function selectedText(view: EditorView): LinkRange | undefined {
   ) {
     return undefined;
   }
+  const range = { from: selection.from, to: selection.to };
   let text = false;
   let allowed = true;
-  doc.nodesBetween(selection.from, selection.to, (node, _pos, parent) => {
-    if (!takesLink(node)) return true;
+  doc.nodesBetween(range.from, range.to, (node, pos, parent) => {
+    if (!takesLink(node, pos, range)) return true;
     if (!parent?.type.allowsMarkType(schema.marks.link)) allowed = false;
     else text = true;
     return false;
   });
-  return text && allowed ? { from: selection.from, to: selection.to } : undefined;
+  return text && allowed ? range : undefined;
 }
 
 /** The task that a box, `[ ]` or `[x]`, at the start of a list item's first paragraph and ending

@@ -32,10 +32,15 @@ function mayLink(state: EditorState): boolean {
   return (linkBoxKey.get(state)?.spec as LinkBoxSpec | undefined)?.canLink() === true;
 }
 
-/** Whether `node` is a run a link covers: text, or an inline formula, which carries its
- *  surrounding marks itself while its source takes none (`./math.ts`). */
-export function takesLink(node: ProseMirrorNode): boolean {
-  return node.isText || node.type.name === "math_inline";
+/** Whether a link over `range` goes on `node`, which starts at `pos`, as one run: text, or an
+ *  inline formula that `range` covers whole, which carries its surrounding marks itself while its
+ *  source takes none (`./math.ts`). A walk goes into a formula that `range` only overlaps, and so
+ *  reaches its source text, whose formula refuses the mark. */
+export function takesLink(node: ProseMirrorNode, pos: number, range: LinkRange): boolean {
+  if (node.type.name === "math_inline") {
+    return pos >= range.from && pos + node.nodeSize <= range.to;
+  }
+  return node.isText;
 }
 
 /** Matches the existing link renderer's schemes, plus Dispatch's own routed links. */
@@ -86,7 +91,7 @@ export function writeLink(view: EditorView, range: LinkRange, address: string): 
   // Dispatch stores marks on text and inline formulas alone, never on images, breaks or other
   // inline leaves. A step over a whole formula marks the formula (`mathInputPlugin`).
   view.state.doc.nodesBetween(range.from, range.to, (node, pos) => {
-    if (!takesLink(node)) return true;
+    if (!takesLink(node, pos, range)) return true;
     tr.addMark(Math.max(range.from, pos), Math.min(range.to, pos + node.nodeSize), mark);
     return false;
   });
@@ -182,8 +187,8 @@ function linkBox(view: EditorView) {
       // A caret has no text yet: its link is a new one.
       let address: string | undefined;
       let foundText = range.from === range.to;
-      view.state.doc.nodesBetween(range.from, range.to, (node) => {
-        if (!foundText && takesLink(node)) {
+      view.state.doc.nodesBetween(range.from, range.to, (node, pos) => {
+        if (!foundText && takesLink(node, pos, range)) {
           foundText = true;
           address = node.marks.find((mark) => mark.type.name === "link")?.attrs.href;
         }
