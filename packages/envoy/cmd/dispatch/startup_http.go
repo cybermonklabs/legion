@@ -154,7 +154,7 @@ func (state *startupState) serve() {
 	announcer, signIn, serviceTokens := state.announcer, state.signIn, state.serviceTokens
 	exitAfterIntakes, embedder := state.exitAfterIntakes, state.embedder
 	dashboardBuild, signingKey := state.dashboardBuild, state.signingKey
-	registryPruneLeases := state.leases.registryPrune
+	registryPruneLeases, ciHeadBackfill := state.leases.registryPrune, state.ciHeadBackfill
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
@@ -212,7 +212,7 @@ func (state *startupState) serve() {
 		SchemaCreatable:  pmdoc.SchemaCreatable(),
 		EmbedderIdentity: embedderIdentity,
 		FileStore:        fileStore != nil,
-	}, registryPruneLeases, announcer)
+	}, registryPruneLeases, ciHeadBackfill, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's
 		// heartbeat to lapse (processes.Register's wait, up to a live window and a heartbeat) stops

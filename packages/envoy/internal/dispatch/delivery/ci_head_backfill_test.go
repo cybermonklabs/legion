@@ -11,17 +11,24 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ci_head_backfill_test.go holds the copy of intake's CI evidence to its backfill and its
-// retention (ci_head_backfill.go, ci_head_retention.go): each pass of the loop asks intake for at
-// most 50 enrolled heads that hold no revision, none asked in the hour before, under a lease one
-// process holds at a time, and logs its counts in one line; the copy keeps the rows of every head
+// retention (ci_head_backfill.go, ci_head_retention.go) and to the one sender of intake's read
+// request (ci_head_ask.go): each pass of the loop asks intake for at most 50 enrolled heads that
+// hold no revision, none asked in the hour before, under a lease one process holds at a time, on
+// the goroutine and the lease connection of another loop's pass, and logs its counts in one line;
+// each ask puts the contract's read request in the CI store; the copy keeps the rows of every head
 // the results read can read, at any age, and deletes the rows of each other head
 // CIHeadRetainedFor after its newest revision, in all three tables together.
 
@@ -208,17 +215,17 @@ func enrollCIHeads(t *testing.T, ctx context.Context, pool *store.Pool, enrolled
 type ciHeadAsks struct {
 	mu     sync.Mutex
 	heads  []CIHead
-	answer func(ctx context.Context, head CIHead) error
+	answer CIHeadAsk
 }
 
-func (a *ciHeadAsks) ask(ctx context.Context, head CIHead) error {
+func (a *ciHeadAsks) ask(ctx context.Context, head CIHead, now time.Time) error {
 	a.mu.Lock()
 	a.heads = append(a.heads, head)
 	a.mu.Unlock()
 	if a.answer == nil {
 		return nil
 	}
-	return a.answer(ctx, head)
+	return a.answer(ctx, head, now)
 }
 
 // handed is every head the ask has been handed so far, in order.
@@ -240,9 +247,24 @@ type ciBackfillRun struct {
 	seen  int
 }
 
+// ciBackfillBesideLease is the lease of the pass a test's loop runs the backfill beside, and
+// ciBackfillBesideInterval its period: the registry prune's minute (processes.PruneInterval), the
+// pass the server runs the backfill beside.
+const (
+	ciBackfillBesideLease    = "ci-head-backfill-test-beside"
+	ciBackfillBesideInterval = time.Minute
+)
+
 // startCIBackfill starts the backfill loop of pool, of no rename pairs, asking through asks, at
-// start on a fake clock, and stops it when the test ends.
+// start on a fake clock, beside a pass that does nothing, and stops it when the test ends.
 func startCIBackfill(t *testing.T, pool *store.Pool, start time.Time, asks *ciHeadAsks) *ciBackfillRun {
+	t.Helper()
+	return startCIBackfillBeside(t, pool, start, asks, func(context.Context) {})
+}
+
+// startCIBackfillBeside is startCIBackfill with beside the pass the loop runs every
+// ciBackfillBesideInterval under ciBackfillBesideLease, on its goroutine and lease connection.
+func startCIBackfillBeside(t *testing.T, pool *store.Pool, start time.Time, asks *ciHeadAsks, beside func(context.Context)) *ciBackfillRun {
 	t.Helper()
 	run := &ciBackfillRun{clock: clocktest.New(start), asks: asks, logs: &logtest.Buffer{}}
 	backfill := NewCIHeadBackfill(pool, unrenamed(), asks.ask, run.clock, slog.New(slog.NewJSONHandler(run.logs, nil)))
@@ -251,7 +273,7 @@ func startCIBackfill(t *testing.T, pool *store.Pool, start time.Time, asks *ciHe
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		backfill.Run(ctx, leases)
+		backfill.Run(ctx, leases, LeasedPass{Lease: ciBackfillBesideLease, Interval: ciBackfillBesideInterval, Pass: beside})
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -422,7 +444,7 @@ func TestAFailedAskIsLoggedAndAskedAgainAtTheNextPass(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	failing, sent := ciBackfillHead(1), ciBackfillHead(2)
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), failing, sent)
-	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{answer: func(_ context.Context, head CIHead) error {
+	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{answer: func(_ context.Context, head CIHead, _ time.Time) error {
 		if head == failing {
 			return errors.New("intake's bucket refused the read request")
 		}
@@ -465,7 +487,7 @@ func TestTheBackfillRunsInOneProcessAtATime(t *testing.T) {
 	// Registered before any wait below, so a failure there still lets the first process's ask go.
 	letGo := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(letGo)
-	first := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{answer: func(ctx context.Context, _ CIHead) error {
+	first := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{answer: func(ctx context.Context, _ CIHead, _ time.Time) error {
 		enter()
 		select {
 		case <-release:
@@ -543,5 +565,227 @@ func TestEachPassLogsItsHeadCounts(t *testing.T) {
 	}
 	if lines != 1 {
 		t.Errorf("one pass logged %d lines %s, want one: %s", lines, ciHeadBackfillPassLine, run.logs.String())
+	}
+}
+
+// The heads of TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge: an issue's open pull request head, and
+// another issue's newest head, of a pull request merged 30 days before the pass.
+const (
+	ciAskedOpenHead   = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+	ciAskedMergedHead = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+)
+
+// TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge: R2. Two heads hold no revision: an issue's open pull
+// request head, enrolled at the pass, and the newest head of another issue, whose pull request
+// merged 30 days before the pass and which a results read enrolled at its merge. One pass of the
+// loop, asking through Dispatch's one sender of intake's read request (CIHeadReads) on a
+// connection made as the server makes the revisions reader's (CIRevisionsInbox), puts the read
+// request of each head in the CI store, a bucket the test makes as intake does (the server makes
+// none): at the head's key (cievidence.AskKey), naming the head, the backfill's reason and the
+// pass's moment. The copy records that moment as each head's last ask.
+func TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	url := testnats.URL(t)
+	intake := testnats.Connect(t, url)
+	t.Cleanup(intake.Close)
+	js, err := jetstream.New(intake, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	bucket, err := js.CreateKeyValue(testnats.Context(t), jetstream.KeyValueConfig{Bucket: cievidence.BucketName, History: 1, Storage: jetstream.FileStorage})
+	if err != nil {
+		t.Fatalf("make the CI store %s: %v", cievidence.BucketName, err)
+	}
+	conn, err := natsgo.Connect(url, natsgo.Name(t.Name()+"/ci-reads"), natsgo.CustomInboxPrefix(CIRevisionsInbox))
+	if err != nil {
+		t.Fatalf("connect the sender: %v", err)
+	}
+	t.Cleanup(conn.Close)
+
+	openIssue, mergedIssue := seedHeadIssue(t, ctx, pool, 95), seedHeadIssue(t, ctx, pool, 96)
+	mergedAt := ciBackfillStart.Add(-30 * 24 * time.Hour)
+	for _, row := range []PullRequestHead{
+		{Repo: "acme/widgets", Number: 95, HeadSHA: ciAskedOpenHead, HeadRef: "legion/" + openIssue, BaseRef: "main",
+			State: "open", IssueKey: &openIssue, AttributionSource: "branch", AttributionComplete: true},
+		{Repo: "acme/widgets", Number: 96, HeadSHA: ciAskedMergedHead, HeadRef: "legion/" + mergedIssue, BaseRef: "main",
+			State: "merged", IssueKey: &mergedIssue, AttributionSource: "branch", AttributionComplete: true,
+			EventAt: &mergedAt, MergedAt: &mergedAt},
+	} {
+		if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {
+			t.Fatalf("store %s#%d: %v", row.Repo, row.Number, err)
+		}
+	}
+	open, merged := CIHeadOf("acme/widgets", ciAskedOpenHead), CIHeadOf("acme/widgets", ciAskedMergedHead)
+	enrollCIHeads(t, ctx, pool, ciBackfillStart, open)
+	enrollCIHeads(t, ctx, pool, mergedAt, merged)
+	reads := NewCIHeadReads(conn)
+	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{answer: reads.AskForBackfill})
+
+	pass := run.passAt(t, ciBackfillStart)
+	wantCIBackfillLine(t, pass, map[string]int{"asked": 2})
+	for _, head := range []CIHead{open, merged} {
+		want := cievidence.ReadRequest{Head: cievidence.Head{Owner: "acme", Repo: "widgets", SHA: head.HeadSHA},
+			Reason: ciHeadBackfillReason, AskedAt: ciBackfillStart}
+		key := cievidence.AskKey(want.Head)
+		entry, err := bucket.Get(ctx, key)
+		if err != nil {
+			t.Errorf("the CI store holds no read request at %s, the key of %s@%s: %v", key, head.Repo, head.HeadSHA, err)
+			continue
+		}
+		var got cievidence.ReadRequest
+		if err := json.Unmarshal(entry.Value(), &got); err != nil {
+			t.Errorf("the value at %s is %s, no read request: %v", key, entry.Value(), err)
+			continue
+		}
+		if got.Head != want.Head || got.Reason != want.Reason || !got.AskedAt.Equal(want.AskedAt) {
+			t.Errorf("the read request at %s is %+v, want %+v: the head, the backfill's reason and the pass's moment", key, got, want)
+		}
+		var askedAt *time.Time
+		if err := pool.QueryRow(ctx, `select asked_at from ci_heads where repo = $1 and head_sha = $2`, head.Repo, head.HeadSHA).Scan(&askedAt); err != nil {
+			t.Fatalf("read the last ask of %s@%s: %v", head.Repo, head.HeadSHA, err)
+		}
+		if askedAt == nil || !askedAt.Equal(ciBackfillStart) {
+			t.Errorf("the copy records the last ask of %s@%s at %v, want the pass's moment %s", head.Repo, head.HeadSHA, askedAt, ciBackfillStart)
+		}
+	}
+}
+
+// TestADueBackfillPassRunsAfterASlowPassBesideIt: R2. The loop runs the backfill beside another
+// loop's pass, on one goroutine. Its first pass at the start asks for the one enrolled head. The
+// pass beside it, ticking when the backfill's next pass falls due, holds the goroutine for three
+// minutes; a head enrolled meanwhile waits. Once that pass returns, the backfill's due pass runs
+// at once, within the period it fell due in, and asks for that head.
+func TestADueBackfillPassRunsAfterASlowPassBesideIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	first, later := ciBackfillHead(1), ciBackfillHead(2)
+	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), first)
+	due := ciBackfillStart.Add(ciHeadBackfillInterval)
+	entered, release := make(chan struct{}), make(chan struct{})
+	enter := sync.OnceFunc(func() { close(entered) })
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	// Only the first pass beside the backfill is slow: it begins at the first tick, which comes
+	// once the clock reaches the backfill's next due moment.
+	var slowOnce sync.Once
+	run := startCIBackfillBeside(t, pool, ciBackfillStart, &ciHeadAsks{}, func(ctx context.Context) {
+		slow := false
+		slowOnce.Do(func() { slow = true })
+		if !slow {
+			return
+		}
+		enter()
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	})
+	if pass := run.passAt(t, ciBackfillStart); !slices.Equal(pass.handed, []CIHead{first}) {
+		t.Fatalf("the first pass asked intake for %v, want the enrolled head %v", pass.handed, first)
+	}
+
+	run.clock.Set(due)
+	testwait.Receive(t, "the pass beside the backfill to begin at the backfill's next due moment", entered)
+	enrollCIHeads(t, ctx, pool, due, later)
+	slow := due.Add(3 * time.Minute)
+	run.clock.Set(slow)
+	if handed := run.asks.handed(); len(handed) != 1 {
+		t.Errorf("the backfill asked intake for %v while the pass beside it held their goroutine, want only the first pass's ask", handed)
+	}
+	letGo()
+	pass := run.passAt(t, slow)
+	if !slices.Equal(pass.handed, []CIHead{later}) {
+		t.Errorf("the pass after the slow one asked intake for %v, want the head enrolled meanwhile %v", pass.handed, later)
+	}
+	wantCIBackfillLine(t, pass, map[string]int{"asked": 1})
+	var askedAt time.Time
+	if err := pool.QueryRow(ctx, `select asked_at from ci_heads where repo = $1 and head_sha = $2`, later.Repo, later.HeadSHA).Scan(&askedAt); err != nil {
+		t.Fatalf("read the last ask of %s@%s: %v", later.Repo, later.HeadSHA, err)
+	}
+	if end := due.Add(ciHeadBackfillInterval); askedAt.Before(due) || !askedAt.Before(end) {
+		t.Errorf("the pass due at %s asked at %s, want within its period, before %s", due, askedAt, end)
+	}
+}
+
+// TestAnAskThatRunsOutOfTimeEndsThePassesAsks: R2. Of three enrolled heads, the first ask runs out
+// of its time, as an ask does where the CI store does not answer. The pass logs that head at WARN
+// and asks for no other head, so a store that answers nothing holds the goroutine the backfill
+// shares for one ask's bound and not for one per head; the pass a period later asks for all three.
+func TestAnAskThatRunsOutOfTimeEndsThePassesAsks(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	heads := []CIHead{ciBackfillHead(1), ciBackfillHead(2), ciBackfillHead(3)}
+	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), heads...)
+	var timedOut sync.Once
+	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{answer: func(context.Context, CIHead, time.Time) error {
+		err := error(nil)
+		timedOut.Do(func() { err = fmt.Errorf("open the CI store: %w", context.DeadlineExceeded) })
+		return err
+	}})
+
+	first := run.passAt(t, ciBackfillStart)
+	if len(first.handed) != 1 {
+		t.Fatalf("the first pass asked intake for %v, want one head: its first ask ran out of time", first.handed)
+	}
+	wantCIBackfillLine(t, first, map[string]int{"asked": 0})
+	timed := first.handed[0]
+	if _, ok := logtest.LineWhere(logtest.JSONLines(t, run.logs.String()), func(line map[string]any) bool {
+		return line["level"] == "WARN" && line["repo"] == timed.Repo && line["head"] == timed.HeadSHA
+	}); !ok {
+		t.Errorf("no WARN line names the head whose ask ran out of time, %s@%s: %s", timed.Repo, timed.HeadSHA, run.logs.String())
+	}
+	second := run.passAt(t, ciBackfillStart.Add(ciHeadBackfillInterval))
+	handed := slices.Clone(second.handed)
+	slices.SortFunc(handed, compareCIHeads)
+	if !slices.Equal(handed, heads) {
+		t.Errorf("the second pass asked intake for %v, want all three heads %v: none was asked", second.handed, heads)
+	}
+}
+
+// TestTheCIHeadReadSenderKeepsAPendingRequestAndOpensAMissingBucketAgain: R2. The sender's first
+// ask finds no CI store, returns that failure and creates nothing. After intake makes its store,
+// the same sender opens it and puts a request; a second ask for that head keeps the waiting
+// request, answers false and is no error.
+func TestTheCIHeadReadSenderKeepsAPendingRequestAndOpensAMissingBucketAgain(t *testing.T) {
+	t.Parallel()
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	ctx := testnats.Context(t)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	reads := NewCIHeadReads(conn)
+	head := ciBackfillHead(1)
+
+	if put, err := reads.Ask(ctx, head, ciHeadBackfillReason, ciBackfillStart); put || !errors.Is(err, jetstream.ErrBucketNotFound) {
+		t.Fatalf("an ask without the CI store put %t, error %v; want the missing store's error", put, err)
+	}
+	if _, err := js.KeyValue(ctx, cievidence.BucketName); !errors.Is(err, jetstream.ErrBucketNotFound) {
+		t.Fatalf("the store after its failed open: %v; want it still absent, not created by the sender", err)
+	}
+	bucket, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: cievidence.BucketName, History: 1, Storage: jetstream.FileStorage})
+	if err != nil {
+		t.Fatalf("make the CI store: %v", err)
+	}
+	if put, err := reads.Ask(ctx, head, ciHeadBackfillReason, ciBackfillStart); err != nil || !put {
+		t.Fatalf("an ask after intake made its store put %t, error %v; want a request put", put, err)
+	}
+	key := cievidence.AskKey(cievidence.Head{Owner: "acme", Repo: "widgets", SHA: head.HeadSHA})
+	first, err := bucket.Get(ctx, key)
+	if err != nil {
+		t.Fatalf("read the first request at %s: %v", key, err)
+	}
+	if put, err := reads.Ask(ctx, head, "a later results read", ciBackfillStart.Add(time.Minute)); err != nil || put {
+		t.Fatalf("an ask while one waits put %t, error %v; want no new request and no error", put, err)
+	}
+	waiting, err := bucket.Get(ctx, key)
+	if err != nil {
+		t.Fatalf("read the waiting request at %s: %v", key, err)
+	}
+	if string(waiting.Value()) != string(first.Value()) || waiting.Revision() != first.Revision() {
+		t.Errorf("the waiting request at %s changed from %s (revision %d) to %s (revision %d)",
+			key, first.Value(), first.Revision(), waiting.Value(), waiting.Revision())
 	}
 }

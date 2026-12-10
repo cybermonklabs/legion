@@ -67,8 +67,11 @@ func (startup *startupState) openLeasePool() {
 	//     batch is full), the reference forms drain (docs.Service.RunRefsFormsReconciliation, at
 	//     the same pace under a lease of its own), the repair of closed and reopened issues' asks
 	//     (api.RunIssueAskRepair, every 10 minutes on a plain ticker, after the boot's own
-	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
-	//     minute, which joinRegistry starts in serve), the keyed writes' maintenance sweep
+	//     unleased pass), the prune of the server process registry (processes.PrunePass, every
+	//     minute, which joinRegistry starts in serve), with the CI head backfill on its ticker,
+	//     its goroutine and its lease connection where the process has NATS
+	//     (delivery.CIHeadBackfill.Run: a pass at start and every 5 minutes under a lease and a
+	//     period of its own, ci-head-backfill), the keyed writes' maintenance sweep
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
 	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
 	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
@@ -189,8 +192,12 @@ func (startup *startupState) reserveLeases() {
 	leases.architectureImport = reserve("architecture import")
 	leases.deliveryReconcile = reserve("delivery reconcile")
 	leases.maintenanceSweep = reserve("maintenance sweep")
-	// The registry's prune (processes.RunPrune), which the registration in serve starts: reserved
-	// here so that this process's count is the same whether or not the registry admits it.
+	// The registry's prune (processes.PrunePass), which the registration in serve starts: reserved
+	// here so that this process's count is the same whether or not the registry admits it. It is
+	// one caller with two leases: where the process has NATS the CI head backfill runs on the same
+	// goroutine and connection (delivery.CIHeadBackfill.Run), each tick taking the prune's lease and
+	// then, where a backfill pass is due, the backfill's, one after the other, so the backfill needs
+	// no connection of its own and the pool's size stays what it was.
 	leases.registryPrune = reserve("process registry prune")
 	// The embeddings project_key fill (api.RunEmbeddingProjectKeyFill): it is leased like any
 	// loop, and it holds its connection for the one pass of one to two hours it makes, so it
