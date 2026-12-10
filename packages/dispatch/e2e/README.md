@@ -88,6 +88,16 @@ switch).
 It starts `e2e/fake-model.ts`, the stand-in model, which the server's model groups call through `DISPATCH_TEST_MODEL_URL`, and tests script its answers and read the requests it got with `setModelRules` and `modelRequests` from `e2e/fake-model-helpers.ts`.
 The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-define`), so a person's Rewrite and Define answer; a caller that sets its own `DISPATCH_REWRITE_DEFINE_MODEL_KIND` gives the server its own `DISPATCH_REWRITE_DEFINE_MODEL_*` group in place of the stand-in's, which works for an `anthropic` group: an `azure` group also needs the keyless Azure sign-in, which `e2e/run-server.sh` removes, so the server refuses it.
 It also starts `e2e/plain-http-proxy.ts` for the plain-HTTP project.
+Beside the fake broker, a one-process run that can reach `e2e/broker-approval.e2e.ts` also
+starts the real secrets broker and its dev OIDC issuer (`e2e/run-broker.sh`), which builds
+them unless `DISPATCH_E2E_BROKER_BIN_DIR` names the directory of their prebuilt binaries. A
+Playwright run whose file filters all miss that spec, or whose every `--project` is a wall-clock,
+bus or stub project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts` alone builds no
+broker. The runner decides once, from its own command line, and hands the answer to its workers
+and listeners as `DISPATCH_E2E_REAL_BROKER` (`e2e/harness-real-broker.ts`). A start with no
+`playwright test` command line, such as `e2e/harness-up.ts` or `bun run dispatch:local`, starts
+both unless `DISPATCH_E2E_REAL_BROKER` is `0`. `e2e/visual-run.sh` starts its harness with it at
+`0`, since the `visual` and `visual-phone` projects it runs select `e2e/visual.e2e.ts` alone.
 
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
@@ -489,8 +499,8 @@ Run wall-clock tests with one worker so that other rows do not affect the readin
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
 `e2e/agent-workspace-timing.e2e.ts`, `e2e/agent-workspace-budget.e2e.ts`,
-`e2e/inbox-dismissed-timing.e2e.ts` and `e2e/tab-work-task-time.e2e.ts` read their own clocks and
-take the one worker from the command.
+`e2e/inbox-dismissed-timing.e2e.ts`, `e2e/priority-page-lab.e2e.ts` and `e2e/tab-work-task-time.e2e.ts` read their
+own clocks and take the one worker from the command.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
@@ -1067,8 +1077,8 @@ worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row
 the run to that: its guard fails a measuring row in a run of more than one worker rather than
 letting it report a reading of what the other workers were running, so such a reading survives
 only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`,
-`agent-workspace-budget.e2e.ts`, `inbox-dismissed-timing.e2e.ts` and `tab-work-task-time.e2e.ts`
-read their own clocks rather than using that guard.
+`agent-workspace-budget.e2e.ts`, `inbox-dismissed-timing.e2e.ts`, `priority-page-lab.e2e.ts` and
+`tab-work-task-time.e2e.ts` read their own clocks rather than using that guard.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`clockFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time

@@ -43,6 +43,7 @@ go_library(
         "broadcasts.go",
         "broker_token.go",
         "ci_reconcile_passes.go",
+        "cli_metadata.go",
         "comment_actions.go",
         "comment_body.go",
         "comment_create.go",
@@ -157,6 +158,7 @@ go_library(
         "node_state.go",
         "openapi.go",
         "openapi_document.go",
+        "openapi_serve.go",
         "openapi_tables.go",
         "own_dismiss.go",
         "owner.go",
@@ -171,6 +173,7 @@ go_library(
         "premortem_convert.go",
         "priorities.go",
         "priority_members_fill.go",
+        "priority_page.go",
         "priority_queries.go",
         "project_artifacts.go",
         "project_controller.go",
@@ -611,6 +614,7 @@ go_library(
         "route_api_v2_messages_{id}_replies+post.go",
         "route_api_v2_near-copy-checks_{id}+get.go",
         "route_api_v2_nodes+get.go",
+        "route_api_v2_openapi+get.go",
         "route_api_v2_priorities+get.go",
         "route_api_v2_priorities+post.go",
         "route_api_v2_priorities_{id}+delete.go",
@@ -985,11 +989,13 @@ go_test(
         "broker_token_approve_test.go",
         "broker_token_test.go",
         "browser_peer_test.go",
+        "caller_introspection_test.go",
         "caller_kind_checks_test.go",
         "check_constraints_test.go",
         "chosen_label_trees_test.go",
         "ci_check_test.go",
         "ci_reconcile_passes_test.go",
+        "cli_metadata_test.go",
         "client_closed_routes_test.go",
         "closed_issue_writes_test.go",
         "closed_settlement_reopen_approval_test.go",
@@ -1243,6 +1249,7 @@ go_test(
         "item_blocks_test.go",
         "item_row_owner_lock_test.go",
         "item_writer_census_test.go",
+        "keyed_bookkeeping_test.go",
         "keyed_delivery_repeat_test.go",
         "keyed_detached_test.go",
         "keyed_write_guard_test.go",
@@ -1314,6 +1321,7 @@ go_test(
         "node_address_test.go",
         "node_facts_test.go",
         "node_facts_version_test.go",
+        "node_model_display_trees_test.go",
         "node_state_ask_block_test.go",
         "node_state_enums_test.go",
         "node_state_settle_test.go",
@@ -1332,6 +1340,7 @@ go_test(
         "one_expression_guard_test.go",
         "openapi_layer_codes_test.go",
         "openapi_project_scope_codes_test.go",
+        "openapi_serve_test.go",
         "openapi_test.go",
         "own_agent_reply_dismissed_page_test.go",
         "own_dismiss_rule_test.go",
@@ -1383,6 +1392,7 @@ go_test(
         "priority_id_length_test.go",
         "priority_in_flight_index_test.go",
         "priority_list_bound_test.go",
+        "priority_list_corpus_browser_test.go",
         "priority_list_corpus_test.go",
         "priority_list_equality_test.go",
         "priority_list_harness_test.go",
@@ -1391,6 +1401,7 @@ go_test(
         "priority_members_fill_test.go",
         "priority_newest_event_test.go",
         "priority_node_test.go",
+        "priority_page_test.go",
         "priority_plans_test.go",
         "priority_read_bound_test.go",
         "priority_read_corpus_test.go",
@@ -1442,6 +1453,7 @@ go_test(
         "readers_first_test.go",
         "reading_approval_test.go",
         "reasoning_attribution_test.go",
+        "reasoning_display_trees_test.go",
         "reasoning_routes_test.go",
         "reasoning_write_test.go",
         "rebuild_test.go",
@@ -1458,6 +1470,7 @@ go_test(
         "rejection_writes_test.go",
         "related_check_test.go",
         "related_cross_project_test.go",
+        "related_other_projects_reach_test.go",
         "related_recall_test.go",
         "related_routes_test.go",
         "related_terms_oracle_test.go",
@@ -1591,6 +1604,7 @@ go_test(
         "search_headline_test.go",
         "search_index_test.go",
         "search_items_test.go",
+        "search_joined_plan_test.go",
         "search_keywords_only_test.go",
         "search_kind_test.go",
         "search_meaning_bound_test.go",
@@ -1672,6 +1686,7 @@ go_test(
         "sweep_runners_test.go",
         "test_hooks_fanout_test.go",
         "test_model_test.go",
+        "test_server_release_test.go",
         "text_trees_test.go",
         "the_write_names_the_person_test.go",
         "thread_followers_test.go",
@@ -1722,6 +1737,7 @@ go_test(
         "whoami_origins_test.go",
         "whole_text_row_rollout_test.go",
         "write_advice_approval_test.go",
+        "write_advice_count_test.go",
         "write_advice_declined_asks_test.go",
         "write_advice_moved_approval_test.go",
         "write_advice_test.go",
@@ -1752,6 +1768,7 @@ go_test(
         "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
         "//packages/contracts:fixtures/ask-reply-recipients.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
+        "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
         "//packages/contracts:fixtures/event-payloads.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
@@ -1920,6 +1937,7 @@ go_test(
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testbaseline",
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
@@ -2143,4 +2161,18 @@ go_srcs(
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/dispatch",
     ],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//packages/envoy/internal/dispatch/api/apicode:all_files",
+        "//packages/envoy/internal/dispatch/api/apitest:all_files",
+    ],
+    visibility = ["//visibility:public"],
 )
