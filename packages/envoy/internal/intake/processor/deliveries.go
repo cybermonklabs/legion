@@ -288,8 +288,10 @@ func (p *Processor) judgeHook(d delivery.Delivery) {
 // github maps a GitHub delivery as the listener's GitHub route does (webhook.GitHubHandler):
 // where the delivery carries CI observations it records each, a check suite's with RecordSuite
 // and a check run's with Record once the verdict App's rule keeps it, and publishes nothing;
-// otherwise it publishes each envelope of contracts.GithubEnvelopes. It answers the refusal of an
-// envelope NATS refuses for good, or the error of a step that failed, each logged.
+// otherwise it publishes each envelope of contracts.GithubEnvelopes, and a pull_request delivery
+// once published names its pull request's state and head in the processor's record of pull
+// requests (reads.Pulls), which orders the reads. It answers the refusal of an envelope NATS
+// refuses for good, or the error of a step that failed, each logged.
 func (h *handling) github(ctx context.Context, d delivery.Delivery, payload map[string]any) (refusal, err error) {
 	p := h.p
 	verdictApp := p.config.VerdictAppID
@@ -357,6 +359,9 @@ func (h *handling) github(ctx context.Context, d delivery.Delivery, payload map[
 			}
 			return nil, err
 		}
+	}
+	if d.Event == "pull_request" && p.pulls != nil {
+		p.pulls.DeliveredPayload(payload)
 	}
 	return nil, nil
 }

@@ -20,6 +20,19 @@ filegroup(
     visibility = ["//packages/envoy/internal/intake/sweep:__pkg__"],
 )
 
+# The captured answers of GitHub that proctest's fake GitHub serves (proctest.GitHubCapture) to the
+# tests of the reads, the reconcile and the processor, named in the data of each.
+# keep
+filegroup(
+    name = "captured_answers",
+    srcs = glob(["testdata/*.txt"]),
+    visibility = [
+        "//packages/envoy/internal/intake/processor:__pkg__",
+        "//packages/envoy/internal/intake/reads:__pkg__",
+        "//packages/envoy/internal/intake/reconcile:__pkg__",
+    ],
+)
+
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
 

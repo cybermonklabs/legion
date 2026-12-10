@@ -1,5 +1,5 @@
-// Package processor is webhook intake's private processor (R5, R6, R7, R8, R9, R12 and R20 of
-// dispatch://INFRA-8421): it pulls the stored deliveries of envoy-intake-github and
+// Package processor is webhook intake's private processor (R5, R6, R7, R8, R9, R10, R12 and R20
+// of dispatch://INFRA-8421): it pulls the stored deliveries of envoy-intake-github and
 // envoy-intake-slack apart, so a GitHub backlog never delays a Slack event, maps each with the
 // listener's own mappers, publishes each envelope with a publication id keyed on the sender's id
 // and the topic, records each CI observation, publishes each GitHub delivery's CI-lane observation
@@ -11,7 +11,9 @@
 // first listed it. It hosts the CI fold and its summary loop. It refuses a hook list with a hook no
 // sweep is built for or a second App (sweep.Plan), counts each stored delivery whose hook is not
 // on the list, and, once the hand-over lets it (internal/intake/handover), runs the sweep of each
-// hook on the list (internal/intake/sweep).
+// hook on the list (internal/intake/sweep), the reconcile of the repositories Dispatch covers
+// (internal/intake/reconcile), and the answers to the CI store's verify and read requests of the
+// repositories it covers (internal/intake/reads).
 package processor
 
 import (
@@ -35,6 +37,8 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/held"
 	"github.com/sjawhar/envoy/internal/intake/hooks"
 	"github.com/sjawhar/envoy/internal/intake/pending"
+	"github.com/sjawhar/envoy/internal/intake/reads"
+	"github.com/sjawhar/envoy/internal/intake/reconcile"
 	"github.com/sjawhar/envoy/internal/intake/sweep"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -144,12 +148,25 @@ type Config struct {
 	// Installations is the configured App's installations, from each account's login to its
 	// installation id: an installation token's call names the installation of the account its
 	// path names, and a covered repository of an account they do not name gets no read grant.
+	// Where it is empty, New takes them from the App entry of the hook list (hooks.Hook's
+	// Installations).
 	Installations map[string]string
 	// ReadProfile is the Cipher profile entry of the read grants (ENVOY_INTAKE_GITHUB_READ_PROFILE),
-	// and Covered reads Dispatch's covered-repositories list they are asked for; with Cipher and
-	// both, the processor keeps its read grants (ReadGrants).
+	// and Covered reads Dispatch's covered-repositories list they are asked for and the reconcile
+	// reconciles; with Cipher and both, the processor keeps its read grants (ReadGrants). Where
+	// Covered is nil, New reads it from Dispatch's route at DispatchURL (DISPATCH_URL) through
+	// Dispatch, the transport that presents the processor's Dispatch credential
+	// (github.DispatchTransport).
 	ReadProfile string
 	Covered     func(ctx context.Context) ([]string, error)
+	DispatchURL string
+	Dispatch    http.RoundTripper
+	// ReadGitHub carries each call of the reconcile and the reads to GitHub's API at GitHubAPI
+	// where the processor has no Cipher: a stand-in a test gives for the read grants, which names
+	// every repository, each call recorded as Cipher's would be. With Cipher the read grants carry
+	// them (ReadGrants). The processor runs its reconcile and its reads only with one of them and
+	// Covered.
+	ReadGitHub http.RoundTripper
 	// Holder names this process in the leases it takes, the held records' timer's among them.
 	Holder string
 	// VerdictAppID and MentionTrigger are the listener's ENVOY_VERDICT_APP_ID and
@@ -187,17 +204,28 @@ type Processor struct {
 	processed, lateCopies, unlistedHooks, storeFull *metrics.Counter
 	legacyHeld                                      *metrics.Gauge
 	// github counts the GitHub calls and the grants, recorder records each GitHub call, live reads
-	// the live grants, appGrant is the App entry's grant the sweep waits on and reads the read
-	// grants; live, appGrant and reads are nil without Config.Cipher.
-	github   *github.Metrics
-	recorder *github.Recorder
-	live     *github.Live
-	appGrant *github.Keeper
-	reads    *github.ReadGrants
+	// the live grants, appGrant is the App entry's grant the sweep waits on and readGrants the read
+	// grants; live, appGrant and readGrants are nil without Config.Cipher.
+	github     *github.Metrics
+	recorder   *github.Recorder
+	live       *github.Live
+	appGrant   *github.Keeper
+	readGrants *github.ReadGrants
 	// sweeps is the sweep of each hook on the list (sweep.Plan), none where the processor has no
-	// transport to GitHub; handover is the hand-over they wait for.
+	// transport to GitHub; handover is the hand-over they, the reconcile and the reads wait for.
 	sweeps   []*sweep.Sweeper
 	handover *handover.Handover
+	// pulls is the processor's record of pull requests, from the reconcile's listings and the
+	// pull_request deliveries it processed since; answers answers the CI store's reads, reconciler
+	// reconciles the covered repositories, and answerer answers Dispatch's coverage asks. Each is nil
+	// where the processor runs no reconcile (openReads).
+	pulls      *reads.Pulls
+	answers    *reads.Reads
+	reconciler *reconcile.Reconciler
+	answerer   *handover.Answerer
+	// verifyWatch is the process's one watch of the verify requests, which every writer of the
+	// reads and the reconcile lists them from (cistore.NewVerifyWatch).
+	verifyWatch *cistore.VerifyWatch
 	// failures remembers the failures this process has logged at ERROR (failureLines).
 	failures *failureLines
 	// fullStores remembers the stores this process has logged full (storeFull).
@@ -254,6 +282,12 @@ func New(config Config) (*Processor, error) {
 	}
 	if config.Metrics == nil {
 		config.Metrics = metrics.New()
+	}
+	if len(config.Installations) == 0 {
+		config.Installations = installationsOf(planned)
+	}
+	if config.Covered == nil && config.DispatchURL != "" && config.Dispatch != nil {
+		config.Covered = reconcile.Dispatch{URL: config.DispatchURL, Transport: config.Dispatch}.Covered
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), openWait)
 	defer cancel()
@@ -317,6 +351,9 @@ func New(config Config) (*Processor, error) {
 	if err := p.openSweeps(planned, sweepTransport); err != nil {
 		return nil, err
 	}
+	if err := p.openReads(); err != nil {
+		return nil, err
+	}
 	if p.lane, err = pending.New(pending.Config{
 		Bus: config.Bus, Publisher: config.CIPublisher, Bodies: pendingStore, Hooks: config.Hooks,
 		Clock: config.Clock, Logger: config.Logger, Metrics: config.Metrics, Full: p.full,
@@ -328,11 +365,12 @@ func New(config Config) (*Processor, error) {
 
 // Run hosts the fold on envoy_ci_state and its summary loop, and takes the stored deliveries of
 // both durables and processes each, until ctx ends or Drain stops it; once the hand-over lets it,
-// it runs the sweep of each hook too (runSweeps). An end of ctx is a kill: it returns once its
-// pulls, its sweeps, the deliveries in hand and the summary loop have stopped, and a delivery in
-// hand is not acknowledged, so its durable gives it again after its acknowledgement wait. Drain
-// stops the pulls and the sweeps alone, and Run returns once each delivery in hand is processed to
-// its end.
+// it runs the sweep of each hook too (runSweeps), and the reconcile and the reads (runReads). An
+// end of ctx is a kill: it returns once its pulls, its sweeps, its reconcile and its reads, the
+// deliveries in hand and the summary loop have stopped, and a delivery in hand is not
+// acknowledged, so its durable gives it again after its acknowledgement wait. Drain stops the
+// pulls, the sweeps, the reconcile and the reads alone, and Run returns once each delivery in hand
+// is processed to its end.
 func (p *Processor) Run(ctx context.Context) error {
 	p.running.Store(true)
 	defer close(p.done)
@@ -367,6 +405,7 @@ func (p *Processor) Run(ctx context.Context) error {
 	pulls.Go(func() { p.runReclaim(pulling) })
 	pulls.Go(func() { p.lane.Run(pulling, ctx) })
 	pulls.Go(func() { p.runSweeps(pulling) })
+	pulls.Go(func() { p.runReads(pulling) })
 	pulls.Go(func() { p.runGrants(pulling) })
 	for _, route := range delivery.Routes() {
 		pulls.Go(func() { p.pull(pulling, ctx, route, ci, &handling) })

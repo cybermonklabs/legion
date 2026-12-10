@@ -16,20 +16,14 @@ import (
 
 // openSweeps makes the sweep of each hook planned (sweep.Plan), each under a lease of its own on
 // envoy_intake_state, writing envoy_webhook_redelivery through the processor's marked handle so
-// the hand-over's reader counts none of its writes, and the hand-over they wait for, each calling
-// GitHub through transport (openGitHub). With no transport it makes none.
+// the hand-over's reader counts none of its writes, and the hand-over they wait for (gate), each
+// calling GitHub through transport (openGitHub). With no transport it makes none.
 func (p *Processor) openSweeps(planned []hooks.Hook, transport http.RoundTripper) error {
 	if transport == nil || len(planned) == 0 {
 		return nil
 	}
-	gate, err := handover.New(handover.Config{
-		Redelivery: p.buckets.redelivery.Legacy(),
-		State:      p.buckets.state.Legacy(),
-		Clock:      p.config.Clock,
-		Logger:     p.config.Logger.Slog(),
-	})
-	if err != nil {
-		return fmt.Errorf("intake processor: %w", err)
+	if err := p.gate(); err != nil {
+		return err
 	}
 	records := p.buckets.redelivery.MarkedBy(bus.IntakeProcessorMark)
 	for _, hook := range planned {
@@ -51,6 +45,24 @@ func (p *Processor) openSweeps(planned []hooks.Hook, transport http.RoundTripper
 			return fmt.Errorf("intake processor: %w", err)
 		}
 		p.sweeps = append(p.sweeps, swept)
+	}
+	return nil
+}
+
+// gate makes the hand-over the sweeps, the reconcile and the reads wait for (handover.Await),
+// once.
+func (p *Processor) gate() error {
+	if p.handover != nil {
+		return nil
+	}
+	gate, err := handover.New(handover.Config{
+		Redelivery: p.buckets.redelivery.Legacy(),
+		State:      p.buckets.state.Legacy(),
+		Clock:      p.config.Clock,
+		Logger:     p.config.Logger.Slog(),
+	})
+	if err != nil {
+		return fmt.Errorf("intake processor: %w", err)
 	}
 	p.handover = gate
 	return nil

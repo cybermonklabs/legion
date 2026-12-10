@@ -127,11 +127,16 @@ type ProcessorSetup struct {
 	GitHubAPI string
 	// Cipher, Installations, ReadProfile and Covered are the processor's grants: its route to
 	// Cipher, the App's installations, the read entry and the covered list it asks read grants of
-	// (processor.Config).
+	// (processor.Config). DispatchURL and Dispatch are Dispatch's covered-repositories route the
+	// processor reads where Covered is nil, and ReadGitHub the stand-in a test gives for the read
+	// grants of the reconcile and the reads, which names every repository.
 	Cipher        *github.Cipher
 	Installations map[string]string
 	ReadProfile   string
 	Covered       func(ctx context.Context) ([]string, error)
+	DispatchURL   string
+	Dispatch      http.RoundTripper
+	ReadGitHub    http.RoundTripper
 }
 
 // Processor is a processor the rig runs, on a NATS client of its own.
@@ -199,6 +204,9 @@ func (r *Rig) NewProcessor(t *testing.T, setup ProcessorSetup) *Processor {
 		Installations:  setup.Installations,
 		ReadProfile:    setup.ReadProfile,
 		Covered:        setup.Covered,
+		DispatchURL:    setup.DispatchURL,
+		Dispatch:       setup.Dispatch,
+		ReadGitHub:     setup.ReadGitHub,
 		Logger:         logger,
 		Metrics:        registry,
 	})

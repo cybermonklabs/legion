@@ -47,6 +47,12 @@ type Hook struct {
 	AppID string `json:"app_id,omitempty"`
 	// Profile is the Cipher profile entry whose grant sweeps the hook.
 	Profile string `json:"profile"`
+	// Installations is an App's installations, from each account's login, as GitHub spells it, to
+	// its installation id: the installation an installation token's call goes under, whose calls
+	// and backoff the processor keeps (the keys calls.<installation>.<loop> and
+	// backoff.<installation> of envoy_intake_state), and the accounts whose covered repositories
+	// get a read grant. Empty for a repository's or an organization's hook.
+	Installations map[string]int64 `json:"installations,omitempty"`
 }
 
 // String names the entry in a refusal: its owner, its kind and its webhook id.
@@ -80,7 +86,7 @@ func Parse(data []byte) (List, error) {
 		Hooks List `json:"hooks"`
 	}
 	if err := decoder.Decode(&file); err != nil {
-		return nil, fmt.Errorf("intake hooks: the hook list does not read as {\"hooks\": [{kind, owner, id, app_id, profile}, ...]}: %w", err)
+		return nil, fmt.Errorf("intake hooks: the hook list does not read as {\"hooks\": [{kind, owner, id, app_id, profile, installations}, ...]}: %w", err)
 	}
 	// The decoder stops at the end of the object, before the white space after it, so whatever
 	// follows that white space is a second value, a stray bracket or a word alike, as the broker's

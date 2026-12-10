@@ -56,14 +56,14 @@ func (p *Processor) openGitHub(planned []hooks.Hook) (http.RoundTripper, error) 
 		transport = p.recorder.Transport(keeper.Transport(), github.CallSweep, github.AuthAppJWT)
 	}
 	if p.config.ReadProfile != "" && p.config.Covered != nil {
-		reads, err := github.NewReadGrants(github.ReadGrantsConfig{
+		grants, err := github.NewReadGrants(github.ReadGrantsConfig{
 			Cipher: p.config.Cipher, Entry: p.config.ReadProfile, Installations: p.config.Installations, Covered: p.config.Covered,
 			Live: p.live, Clock: p.config.Clock, Logger: p.config.Logger.Slog(), Metrics: p.github,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("intake processor: %w", err)
 		}
-		p.reads = reads
+		p.readGrants = grants
 	}
 	return transport, nil
 }
@@ -79,8 +79,8 @@ func (p *Processor) runGrants(ctx context.Context) {
 	if p.appGrant != nil {
 		running.Go(func() { p.appGrant.Run(ctx) })
 	}
-	if p.reads != nil {
-		running.Go(func() { p.reads.Run(ctx) })
+	if p.readGrants != nil {
+		running.Go(func() { p.readGrants.Run(ctx) })
 	}
 	running.Wait()
 }
@@ -88,4 +88,4 @@ func (p *Processor) runGrants(ctx context.Context) {
 // ReadGrants is the processor's read grants, nil where it asks for none: the reconcile and the
 // reads call each repository through the transport of the grant that names it, and cover a
 // repository only while that grant is live.
-func (p *Processor) ReadGrants() *github.ReadGrants { return p.reads }
+func (p *Processor) ReadGrants() *github.ReadGrants { return p.readGrants }

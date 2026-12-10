@@ -258,7 +258,9 @@ packages/envoy:
       - internal/intake/pending
       - internal/intake/processor
       - internal/intake/proctest
+      - internal/intake/reads
       - internal/intake/receiver
+      - internal/intake/reconcile
       - internal/intake/stores
       - cmd/intake-receiver
       - cmd/intake-processor
