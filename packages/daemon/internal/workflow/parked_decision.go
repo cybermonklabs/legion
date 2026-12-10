@@ -475,7 +475,11 @@ func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now ti
 // hand-over to a session the owner-step did not reach queues one owner-step with the whole task,
 // and none while an owner-step of the run is queued.
 func (e *Engine) CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, trees []string, now time.Time) error {
-	launches, err := e.store.ArchitectLaunches(ctx, tx, trees)
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return err
+	}
+	launches, err := e.store.ArchitectLaunches(ctx, tx, project, trees)
 	if err != nil {
 		return err
 	}

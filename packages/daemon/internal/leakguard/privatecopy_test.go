@@ -14,6 +14,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"golang.org/x/sys/unix"
@@ -56,7 +57,7 @@ func swapInstall(t *testing.T, launcher, program string) (string, string) {
 		"README.md":           "# the check's readme\n",
 		"must-pass-lines.txt": "a line the self-test must pass\n",
 	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+		if err := testexec.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -72,7 +73,7 @@ func swapInstall(t *testing.T, launcher, program string) (string, string) {
 // a new file beside it, renamed over it.
 func swapPlace(t *testing.T, dir, name, body string) {
 	next := filepath.Join(dir, ".next")
-	if err := os.WriteFile(next, []byte(body), 0o755); err != nil {
+	if err := testexec.WriteFile(next, []byte(body), 0o755); err != nil {
 		t.Error(err)
 		return
 	}
