@@ -20,7 +20,7 @@ import { DeletedBody, EditedMark } from "./PostMarks";
 import { ReferenceHostIs } from "./reference-host";
 import { useReferenceHref, useReferenceTarget } from "./reference-target";
 import { buildDispatchReference, type DispatchReferenceRoute, referenceHref } from "./routes";
-import { referenceTargetKind } from "./target-id";
+import { targetTextIsWhole } from "./target-text-extent";
 import {
   readTextReferences,
   type TextReading,
@@ -113,8 +113,9 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
               <EditedMark at={edited} className={`font-normal ${textMutedOnSurfaceMuted}`} />
             </span>
             {description === undefined ? null : (
-              // A block's text is a piece cut from its document or its post, whose leading
-              // U+FEFF is its first character; every other target's text is a whole stored text.
+              // A block of a document, a comment or a message is a piece cut from inside a whole
+              // text; every other target's text, a part of an ask's among them, is a whole
+              // stored text (`targetTextIsWhole`).
               <MarkdownPreview
                 className={CARD_BODY_CLASS}
                 lines={2}
@@ -122,7 +123,7 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
                 source={cardRecord(card.route)}
                 surface="dispatch-reference-card"
                 tree={descriptionTree}
-                wholeText={referenceTargetKind(card.route) !== "block"}
+                wholeText={targetTextIsWhole(card.route)}
               />
             )}
           </>

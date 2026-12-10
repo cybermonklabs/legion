@@ -23,6 +23,7 @@ import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
+import { snippetTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import {
   COMPOSING,
@@ -341,6 +342,59 @@ test("a deleted post's hit draws the deleted line where its snippet would be", a
     expect(option(standing)?.querySelector("[data-post-deleted]")).toBeNull();
     expect(option(standing)?.textContent).toContain("Discuss the astrolabe diagram.");
   } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// The server spells a snippet to be read whole: one that starts at its source's start keeps the
+// U+FEFF the source opens with, its byte order mark, and one cut from later that opens with the
+// character has a line feed in front of it (`pieceSpelled` in `pmdoc`). It reads the snippet's
+// tree as a whole text (`DisplaySnippetJSON`), past the mark. So the key right after the mark of
+// a snippet from its source's start starts the text and is cited.
+test("a hit's snippet that opens with its source's byte order mark links the key after it", async () => {
+  // The snippet is Markdown (`MarkdownPreview`), empty until the lazy engine loads, and a wait on
+  // this row's held clock can spend its budget in fake time before the engine has loaded.
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const keyed: SearchResult = {
+    href: "/issues/LEGION-2/comments/comment-5",
+    id: "comment-5",
+    kind: "comment",
+    owner: { key: "LEGION-2", kind: "issue", status: "todo", title: "Navigation instruments" },
+    rank: 1,
+    snippet: "\ufeffCORE-1 needs <mark>review</mark>",
+    // The server's reading of the snippet, read whole, starts past the mark.
+    snippet_tree: snippetTree("CORE-1 needs <mark>review</mark>"),
+  };
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([keyed]));
+  // The palette reads the projects for its filters, and a key whose prefix is no project the
+  // page holds names nothing (`keyMayNameIssue`), so CORE is one of them.
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([
+    {
+      created_at: "2026-09-01T00:00:00Z",
+      gated_steps: [],
+      key: "CORE",
+      name: "Core",
+      open_asks: 0,
+      proven_sessions: false,
+    },
+  ]);
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "review");
+    await waitFor(() =>
+      expect(
+        [
+          ...(document.getElementById(optionId(keyed))?.querySelectorAll("[data-dispatch-ref]") ??
+            []),
+        ].map((reference) => reference.getAttribute("data-dispatch-ref"))
+      ).toEqual(["dispatch://CORE-1"])
+    );
+  } finally {
+    listProjects.mockRestore();
     search.mockRestore();
     view.unmount();
     view.queryClient.clear();

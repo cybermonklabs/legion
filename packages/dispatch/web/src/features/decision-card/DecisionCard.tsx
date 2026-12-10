@@ -34,6 +34,7 @@ import {
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
+import type { TextExtent } from "../refs/code-ranges";
 import { usePlainHeadline } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";
 import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -162,10 +163,17 @@ export interface CardDecision {
   /** Whether its maker was unsure. */
   readonly unsure: boolean;
   readonly waiting_review: boolean;
+  /** Whether the decision's words - `text`, or a person's `answer` - are a whole stored text read
+   *  from its start (`TextExtent.wholeText`), as an ask's answer is, whose one leading U+FEFF the
+   *  server drops as a byte order mark. Absent or false, they are a piece, as an agent's decision
+   *  is: its block's own content, cut from inside its document, whose leading U+FEFF is its first
+   *  character. */
+  readonly whole_text?: boolean;
 }
 
-/** The text the card hands its caller's renderer: the decision's text, or a person's answer. */
-export interface DecisionText {
+/** The text the card hands its caller's renderer: the decision's text, or a person's answer, and
+ *  whether it is a whole stored text (`CardDecision.whole_text`). */
+export interface DecisionText extends TextExtent {
   readonly markdown: string;
   readonly tree?: DisplayTree;
 }
@@ -372,8 +380,8 @@ export function DecisionCard({
           : { name: agentText.author(decision.kept_by), words: DECISION_STATE_WORDS.kept_by };
   const text: DecisionText =
     decision.kind === "person" && decision.answer !== undefined
-      ? { markdown: decision.answer }
-      : { markdown: decision.text, tree: decision.text_tree };
+      ? { markdown: decision.answer, wholeText: decision.whole_text }
+      : { markdown: decision.text, tree: decision.text_tree, wholeText: decision.whole_text };
   const acts = decision.waiting_review && !decision.replaced;
   // The dot between two parts of the line is the card's own mark, which `Dot` takes none of: a
   // host that hands `marks` gets it inside the mark of the card's words, in an element that

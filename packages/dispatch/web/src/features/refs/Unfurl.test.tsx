@@ -9,6 +9,7 @@ import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -393,6 +394,66 @@ test("a comment card's title reads each dispatch:// reference in it as its short
     }
   } finally {
     getComment.mockRestore();
+  }
+});
+
+// A part of an ask - its question, an option or its answer - is a whole stored text, which the
+// server reads past the one byte order mark it starts with, so the key right after the mark
+// starts the text and is cited. A block of a comment is cut from inside the comment's body: a
+// piece, where a U+FEFF it starts with is its first character and the key against it cites
+// nothing (`blockTextIsAPiece`). A card draws a block's text under its title only where the
+// title had to cut it, so the text runs past the title's length.
+test("an ask part's card links the key after the byte order mark its text opens with, and a comment block's card of the same text links nothing", async () => {
+  const ask = "22222222-2222-4222-8222-222222222222";
+  const comment = "11111111-1111-4111-8111-111111111111";
+  const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference) => {
+    const [holder, id] = reference.includes("/ask/")
+      ? (["ask", ask] as const)
+      : (["comment", comment] as const);
+    return {
+      edges: [],
+      node: graphNode({
+        block_id: "b1",
+        id: `${holder}/${id}#b1`,
+        issue_key: "CORE-1",
+        kind: "block",
+        parent: { id, kind: holder, ref: `dispatch://CORE-1/${holder}/${id}` },
+        project: "CORE",
+        ref: reference,
+        text: "\ufeffCORE-1 needs review before the release goes out to every region on Friday.",
+      }),
+    };
+  });
+  // The cache says CORE-1 exists, so a bare `CORE-1` a card's text cites links. The row names
+  // what a text links, never what a title says, so the summary's own read stays out and reaches
+  // no network when the cached answer goes stale.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issue-summary", "CORE-1"], coreSummary);
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <Unfurl body={`dispatch://CORE-1/ask/${ask}#b-b1`} />
+      <Unfurl body={`dispatch://CORE-1/comment/${comment}#b-b1`} />
+    </QueryClientProvider>
+  );
+  try {
+    const [part, block] = within(view.container).getAllByRole("link");
+    if (part === undefined || block === undefined) throw new Error("the two cards were not drawn");
+    await waitFor(() =>
+      expect(
+        [...part.querySelectorAll("[data-dispatch-ref]")].map((reference) =>
+          reference.getAttribute("data-dispatch-ref")
+        )
+      ).toEqual(["dispatch://CORE-1"])
+    );
+    await waitFor(() => expect(block.textContent).toContain("to every region on Friday."));
+    expect(block.querySelector("[data-dispatch-ref]")).toBeNull();
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+    getReferences.mockRestore();
   }
 });
 

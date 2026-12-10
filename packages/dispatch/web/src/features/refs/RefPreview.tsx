@@ -46,6 +46,7 @@ import {
   shortForm,
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
+import { targetTextIsWhole } from "./target-text-extent";
 import { type TextSource, textSourceOf } from "./text-references";
 import { WorkspaceLink } from "./WorkspaceLink";
 
@@ -378,8 +379,9 @@ function HeadingEdited({
 /** The card's body: three rendered lines of what the target says, formatted, then cut, or the
  *  deleted line where the target is a post its author withdrew. A `#id` in it names a question
  *  block of `source`, the document the target's own text belongs to. `wholeText` says the text is
- *  a whole stored text - a document's, a comment's or a message's own - where a block's text is
- *  a piece cut from the text it stands in (`MarkdownPreview`'s `wholeText`). */
+ *  a whole stored text - a document's, a comment's or a message's own, or a part of an ask -
+ *  where a block of a document, a comment or a message is a piece cut from the text it stands in
+ *  (`MarkdownPreview`'s `wholeText`, `targetTextIsWhole`). */
 function Body({
   deleted = null,
   markdown,
@@ -609,6 +611,7 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           markdown={text}
           source={textSourceOf("artifact", artifact?.id, "key" in route ? route.key : undefined)}
           tree={textTree}
+          wholeText={targetTextIsWhole(route)}
         />
       )}
     </>

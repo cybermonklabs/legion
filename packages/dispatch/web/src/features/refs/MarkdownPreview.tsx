@@ -104,9 +104,10 @@ export function MarkdownPreview({
    *  Dispatch does not store (`MarkdownBody`). */
   tree?: DisplayTree;
   /** Whether `markdown` is a whole stored text read from its start (`TextExtent.wholeText`):
-   *  a record's own body or field, or a write the server has not stored yet, whose one leading
-   *  U+FEFF is a byte order mark. Left out for a piece of a text - a search snippet, a quoted
-   *  excerpt - in which a leading U+FEFF is its first character (`MarkdownBody`'s `wholeText`). */
+   *  a record's own body or field, a search snippet as the server spells it, or a write the
+   *  server has not stored yet, whose one leading U+FEFF is a byte order mark. Left out for a
+   *  piece of a text - a quoted excerpt, a block of a document - in which a leading U+FEFF is its
+   *  first character (`MarkdownBody`'s `wholeText`). */
   wholeText?: boolean;
 }): ReactNode {
   const root = useRef<HTMLSpanElement>(null);

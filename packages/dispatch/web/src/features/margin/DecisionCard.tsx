@@ -29,10 +29,13 @@ import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
  *  the heading the card draws, so neither a heading of the text nor the plain block that names
  *  it is drawn again (`textBelowHeading`, as the Dashboard's renderer reads it). The passage is a
- *  record of the document the decision is written in (`source`). The card hands its renderer a
- *  new text object on each of its renders - a placement the margin moved, a hover, the card
- *  selected - so the body is made again only when the words, their reading or the name change:
- *  a body made from a reading holds a new copy of it (`tree`), which paints the passage again. */
+ *  record of the document the decision is written in (`source`), read with the text's own extent
+ *  (`DecisionText.wholeText`): below a reading its references are read from the decision's whole
+ *  markdown, and with none from its blocks, which `blocksBelowHeading` trims of a leading U+FEFF.
+ *  The card hands its renderer a new text object on each of its renders - a placement the margin
+ *  moved, a hover, the card selected - so the body is made again only when the words, their
+ *  reading or the name change: a body made from a reading holds a new copy of it (`tree`), which
+ *  paints the passage again. */
 function MarginDecisionText({
   name,
   source,
@@ -49,6 +52,7 @@ function MarginDecisionText({
       source={source}
       surface="margin-decision-passage"
       tree={body.tree}
+      wholeText={text.wholeText}
     />
   );
 }
@@ -109,6 +113,8 @@ export function DecisionCard({
     authorLine: false,
     decision: shown,
     heading: {
+      // An ask's question is a whole stored text; a decision's name is cut from its words, a
+      // piece of its document.
       node: (
         <MarkdownBody
           markdown={decisionHeading(decision)}
@@ -116,6 +122,7 @@ export function DecisionCard({
           surface="margin-decision-passage"
           tree={headingTree}
           variant="inline"
+          wholeText={decision.question !== null}
         />
       ),
       words: heading,

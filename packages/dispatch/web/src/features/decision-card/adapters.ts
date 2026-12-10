@@ -34,7 +34,10 @@ function deciderOf(decider: NonNullable<DecisionEntry["decided_by"]>): Actor {
  * its reason are its node's (`decided_by`, `uncertainty`, `uncertainty_reason`), and the reason is
  * left to the text where the text still holds its `Unsure:` paragraph, so a doubt is never drawn
  * twice. A Keep names its person by login. Only a tie to a block is a statement it shaped, and
- * whether its statement changed since the tie is the read's own word (`changed_since_tie`).
+ * whether its statement changed since the tie is the read's own word (`changed_since_tie`). An
+ * ask's text, its answer or the labels chosen, is read as a whole stored text, as the server reads
+ * an ask's parts, and an agent's decision's own content as a piece cut from inside its document
+ * (`whole_text`).
  */
 export function fromEntry(entry: DecisionEntry): CardDecision {
   const ask = entry.node.kind === "ask";
@@ -72,6 +75,7 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
       : { uncertainty_reason: reason }),
     unsure: entry.uncertainty === "high",
     waiting_review: entry.waiting_review,
+    whole_text: ask,
   };
 }
 

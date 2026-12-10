@@ -57,14 +57,23 @@ interface DecisionBlock {
   readonly references: string;
   readonly tree: DisplayTree | undefined;
   readonly unsure: boolean;
+  /** Whether `references` is read as a whole stored text (`MarkdownBody`'s `wholeText`). Only the
+   *  first block can carry the text's own byte order mark, so it is read with the decision's
+   *  extent and every later block as a piece, whose leading U+FEFF is its first character. */
+  readonly wholeText: boolean;
 }
 
 /** The blocks of a decision whose answer carried no reading of its text: a pod of the build
  *  before this one serves none during a rolling deploy, and the markdown split the browser has
  *  always made is what draws the decision then, as every other view falls back to parsing. The
- *  blocks are those `blocksBelowHeading` keeps of the markdown. */
-function markdownBlocks(text: string, name: string | undefined): DecisionBlock[] {
-  return blocksBelowHeading(text, name).map((markdown) => ({
+ *  blocks are those `blocksBelowHeading` keeps of the markdown, the first read with the
+ *  decision's extent (`wholeText`). */
+function markdownBlocks(
+  text: string,
+  name: string | undefined,
+  wholeText: boolean
+): DecisionBlock[] {
+  return blocksBelowHeading(text, name).map((markdown, index) => ({
     // The block's own markdown is its text here: with no reading there is nothing to flatten. It
     // is what the references are read from as well, because it is what the browser parsed to
     // draw this block: a reference some other block of the decision cites is no reference of
@@ -73,23 +82,26 @@ function markdownBlocks(text: string, name: string | undefined): DecisionBlock[]
     references: markdown,
     tree: undefined,
     unsure: markdown.startsWith(UNSURE_PREFIX),
+    wholeText: wholeText && index === 0,
   }));
 }
 
 /** The blocks of a decision's text, each marked unsure or not, taken from the tree Go read its
  *  text into: the top-level blocks of that tree are the paragraphs the markdown would have been
  *  split into, already divided, so the browser splits nothing and parses nothing. The blocks are
- *  those `blocksBelowHeading` keeps of the tree. */
+ *  those `blocksBelowHeading` keeps of the tree, the first read with the decision's extent
+ *  (`wholeText`). */
 function readDecisionBlocks(
   markdown: string,
   tree: DisplayTree | undefined,
-  name: string | undefined
+  name: string | undefined,
+  wholeText: boolean
 ): readonly DecisionBlock[] {
   const content = tree?.content;
   if (tree === undefined || !Array.isArray(content)) {
-    return markdownBlocks(markdown, name);
+    return markdownBlocks(markdown, name, wholeText);
   }
-  return blocksBelowHeading(content as DisplayTree[], name).map((node) => ({
+  return blocksBelowHeading(content as DisplayTree[], name).map((node, index) => ({
     // What this block draws is the block alone, so its text is the words that block holds and
     // never the whole field's markdown: the field is passed beside it as the text the
     // references are read from (`MarkdownBody`'s `referenceText`), since a link's target and
@@ -98,6 +110,7 @@ function readDecisionBlocks(
     references: markdown,
     tree: { ...tree, content: [node] },
     unsure: isUnsureBlock(node),
+    wholeText: wholeText && index === 0,
   }));
 }
 
@@ -138,16 +151,16 @@ function Section({
  *  in full, and drawing an `Unsure:` doubt paragraph in the unsure accent. An ask answered by its
  *  chosen options alone holds plain labels with no stored text, so it is drawn from a single
  *  plain-text reading rather than parsed. The blocks are read once per answer of the decisions
- *  read, so a repaint of the tab repaints no body it already drew. Each block's references are
- *  read as a whole text (`MarkdownBody`'s `wholeText`): where the answer carried a reading they
- *  are the whole decision's markdown, and where it carried none the block's own markdown, which
- *  `blocksBelowHeading` trimmed of any U+FEFF it started with. */
+ *  read, so a repaint of the tab repaints no body it already drew. The first block's references
+ *  are read with the decision's extent and every later block's as a piece
+ *  (`DecisionBlock.wholeText`). */
 function DecisionBlocks({
   markdown,
   name,
   plainOptions,
   source,
   tree,
+  wholeText,
 }: {
   markdown: string;
   /** The decision's own heading where the card's title is the decision's words rather than an
@@ -158,6 +171,8 @@ function DecisionBlocks({
   plainOptions: boolean;
   source: TextSource | undefined;
   tree: DisplayTree | undefined;
+  /** Whether `markdown` is a whole stored text (`CardDecision.whole_text`). */
+  wholeText: boolean;
 }): ReactNode {
   const blocks = useMemo((): readonly DecisionBlock[] => {
     if (plainOptions) {
@@ -168,11 +183,12 @@ function DecisionBlocks({
           text: markdown,
           tree: { content: [plainParagraph(markdown)], type: "doc" },
           unsure: false,
+          wholeText,
         },
       ];
     }
-    return readDecisionBlocks(markdown, tree, name);
-  }, [markdown, name, plainOptions, tree]);
+    return readDecisionBlocks(markdown, tree, name, wholeText);
+  }, [markdown, name, plainOptions, tree, wholeText]);
   return blocks.map((block, index) => {
     return block.unsure ? (
       <div
@@ -187,7 +203,7 @@ function DecisionBlocks({
           source={source}
           surface="issue-decision"
           tree={block.tree}
-          wholeText
+          wholeText={block.wholeText}
         />
       </div>
     ) : (
@@ -199,7 +215,7 @@ function DecisionBlocks({
         source={source}
         surface="issue-decision"
         tree={block.tree}
-        wholeText
+        wholeText={block.wholeText}
       />
     );
   });
@@ -241,6 +257,8 @@ function TabDecision({
     authorLine: false,
     decision: shown,
     heading: {
+      // An ask's question is a whole stored text; a decision's name is cut from its words, a
+      // piece of its document.
       node: (
         <MarkdownBody
           markdown={shown.heading}
@@ -248,6 +266,7 @@ function TabDecision({
           surface="issue-decision"
           tree={headingTree}
           variant="inline"
+          wholeText={decision.question !== null}
         />
       ),
       words: heading,
@@ -260,6 +279,7 @@ function TabDecision({
         plainOptions={plainOptions}
         source={source}
         tree={text.tree}
+        wholeText={text.wholeText === true}
       />
     ),
   };

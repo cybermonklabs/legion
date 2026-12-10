@@ -362,6 +362,82 @@ test("a `#id` in the passage names the question of the decision's document", asy
   }
 });
 
+// An ask's answer is a whole stored text, which the server reads past the one byte order mark it
+// starts with, so the key right after the mark starts the text and is cited, as the Decisions tab
+// links it. An agent's decision is its block's own content, cut from inside its document, where a
+// U+FEFF it starts with is its first character and the key against it cites nothing
+// (`blockTextIsAPiece`). Both are drawn from one reading, whose text is the key and its words, so
+// what links is what each text cites.
+test("a passage of an ask's answer that opens with a byte order mark links the key after it, and an agent's decision that does links nothing", async () => {
+  const reading = displayTree("CORE-1 confirmed");
+  const askId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const answered = item({
+    answer: "\ufeffCORE-1 confirmed",
+    answer_state: "answered",
+    answer_tree: reading,
+    answered_at: "2026-10-02T00:00:00Z",
+    answered_by: "bob",
+    kind: "person",
+    node: { id: askId, kind: "ask" },
+    question: "Name them notices",
+    ref: `dispatch://CORE-1/ask/${askId}`,
+    selected: [],
+    text: "Name them notices",
+  });
+  const decided = item({ text: "\ufeffCORE-1 confirmed" });
+  // The cache says CORE-1 exists, so a bare `CORE-1` a text cites links. The row names what a
+  // text links, never what a title says, so the summary's own read stays out and reaches no
+  // network when the cached answer goes stale.
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Cut the release",
+  });
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const view = renderPlain(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        {[answered, { ...decided, decision: { ...decided.decision, text_tree: reading } }].map(
+          (shown) => (
+            <DecisionCard
+              isClosed={false}
+              issueKey="CORE-1"
+              item={shown}
+              key={shown.id}
+              onSelect={() => {}}
+              selected={false}
+              statementExcerpt={NO_EXCERPT}
+            />
+          )
+        )}
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const [ask, agent] = screen.getAllByRole("article");
+    if (ask === undefined || agent === undefined) throw new Error("the two cards were not drawn");
+    await waitFor(() =>
+      expect(
+        [...ask.querySelectorAll("[data-decision-text] [data-dispatch-ref]")].map((reference) =>
+          reference.getAttribute("data-dispatch-ref")
+        )
+      ).toEqual(["dispatch://CORE-1"])
+    );
+    await waitFor(() =>
+      expect(agent.querySelector("[data-decision-text]")?.textContent).toContain("confirmed")
+    );
+    expect(agent.querySelector("[data-decision-text] [data-dispatch-ref]")).toBeNull();
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+});
+
 // The name is a record of that document too, so the card's name reads a `#id` in it as the
 // question it names in that document. Handed no record, the name keeps `#q2`.
 test("a #id in the heading names the question of the decision's document in the card's name", async () => {

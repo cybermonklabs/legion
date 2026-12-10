@@ -1386,6 +1386,65 @@ test("a block of an answer with no reading cites its own markdown, not the decis
   }
 });
 
+// An ask's answer is a whole stored text, which the server reads past the one byte order mark it
+// starts with, so the key right after the mark starts the text and is cited. An agent's decision
+// is its block's own content, cut from inside its document, where a U+FEFF it starts with is its
+// first character and the key against it cites nothing (`blockTextIsAPiece`). Both are drawn from
+// one reading, whose text is the key and its words, so what links is what each text cites.
+test("an ask's answer that opens with a byte order mark links the key after it, and an agent's decision that does links nothing", async () => {
+  const reading = displayTree("CORE-1 confirmed");
+  const answered = answeredView({
+    answer: "\ufeffCORE-1 confirmed",
+    answer_tree: reading,
+    selected: [],
+  });
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue({
+    ...answered,
+    entries: [
+      ...answered.entries,
+      entry({
+        block: "only",
+        text: "\ufeffCORE-1 confirmed",
+        text_tree: reading,
+        waiting_review: true,
+      }),
+    ],
+  });
+  // The cache says CORE-1 exists, so a bare `CORE-1` a text cites links. The row names what a
+  // text links, never what a title says, so the summary's own read stays out and reaches no
+  // network when the cached answer goes stale.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Cut the release",
+  });
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  try {
+    renderPanel(queryClient);
+    const mine = await screen.findByRole("region", { name: "Your decisions" });
+    await waitFor(() =>
+      expect(
+        [...mine.querySelectorAll("[data-decision-text] [data-dispatch-ref]")].map((reference) =>
+          reference.getAttribute("data-dispatch-ref")
+        )
+      ).toEqual(["dispatch://CORE-1"])
+    );
+    const waiting = list("Waiting for your review");
+    await waitFor(() =>
+      expect(waiting.querySelector("[data-decision-text]")?.textContent).toContain("confirmed")
+    );
+    expect(waiting.querySelector("[data-decision-text] [data-dispatch-ref]")).toBeNull();
+  } finally {
+    summary.mockRestore();
+    read.mockRestore();
+  }
+});
+
 /** The reading of `text` with a mark no schema of this build carries over each of its blocks,
  *  which `engine.draw` refuses as it refuses any tree its schema does not fit
  *  (`markdown-serializer.ts`): a pod of a later build reads a text under its own schema, and a
