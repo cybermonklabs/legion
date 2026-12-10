@@ -61,7 +61,7 @@ Read it before you run a build or tests in your pod or reach for a tool the imag
 
 ## What the image carries
 
-- `command -v psql redis-cli sqlite3 nc dig unzip xz bzip2 pigz zstd yq legion-testpg` shows which your digest has.
+- `command -v psql redis-cli sqlite3 nc dig unzip zip xz bzip2 pigz zstd yq legion-testpg` shows which your digest has.
   `yq` is mikefarah's v4, not Debian's Python `yq`.
 
 - `command -v gcloud bq az mise tmux busybox` shows the cloud CLIs and rig tools.

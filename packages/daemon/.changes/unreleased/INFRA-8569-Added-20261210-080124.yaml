@@ -1,0 +1,11 @@
+kind: Added
+body: >-
+  The worker image now carries Debian trixie's `zip` at `/usr/bin/zip`, and its toolchain step
+  runs `zip -v`, so a build that lacks it fails. The cybermonklabs/oh-my-pi fork's
+  `packages/browser-relay/scripts/build-extension.ts` packs the relay extension's release with
+  `zip`, and stops before it writes any of the embedded CLI assets where `zip` is missing; no
+  package runner in the image reaches a `zip` command, and a role cannot install it in its pod,
+  whose `/usr/local/bin` and `/opt` are read-only and whose `apt-get` cannot take dpkg's lock.
+time: 2026-12-10T08:01:24Z
+custom:
+    Issue: INFRA-8569
