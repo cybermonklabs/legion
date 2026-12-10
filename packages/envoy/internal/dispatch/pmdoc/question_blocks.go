@@ -51,10 +51,14 @@ type QuestionBlock struct {
 //   - No line of the front matter the document opens with opens a block (frontMatterEnd). After a
 //     front-matter opener that no later line closes, no quote, list, footnote definition or typed
 //     block opens at the document's level (frontmatterAttempt).
+//   - A byte order mark the document starts with is dropped before its first line is read
+//     (withoutLeadingMark), as the parser drops it, so front matter behind it is front matter and
+//     an `ask` opened behind it opens; a second mark after it is the first line's first character.
 //
 // HTML blocks, which the server refuses in a write, are not read.
 func QuestionBlocks(markdown string) []QuestionBlock {
-	lines := strings.Split(markdown, "\n")
+	text, _ := withoutLeadingMark(markdown)
+	lines := strings.Split(text, "\n")
 	for index, line := range lines {
 		lines[index] = strings.TrimSuffix(line, "\r")
 	}

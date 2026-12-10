@@ -200,11 +200,17 @@ func containmentCycles(ids []string, components map[string]Component, firstFile 
 // the first line after the opener that is exactly `---` (CR-trimmed) — a
 // `---foo` line or a horizontal rule inside the body is not one. Front-matter
 // keys are checked against the known set, so a typo (`depends-on`,
-// `parents`) is a named problem rather than a silently dropped edge.
+// `parents`) is a named problem rather than a silently dropped edge. A byte
+// order mark the file starts with is passed over before the opener is looked
+// for, as a reader of markdown drops it before the first line, so a file that
+// starts with one reads its front matter as the file without it would; a file
+// with no front matter is all body, its mark included, and a second mark is
+// the first line's text, so the line behind two opens no front matter.
 func splitFrontMatter(content []byte) (frontMatter, string, error) {
 	text := string(content)
 	var matter frontMatter
-	opener, rest, found := strings.Cut(text, "\n")
+	withoutMark, _ := strings.CutPrefix(text, "\ufeff")
+	opener, rest, found := strings.Cut(withoutMark, "\n")
 	if strings.TrimSuffix(opener, "\r") != "---" {
 		return matter, text, nil
 	}

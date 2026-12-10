@@ -313,10 +313,13 @@ func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDoc
 // next to nothing - measures as markdown past the element limit: a 101-column header over 200
 // one-cell rows measured 407 elements where it weighs 82,111 written whole. The renderer refuses a
 // tree nested that deep, and writes such short rows only where it leaves browser-made spans
-// unwritten.
+// unwritten. A byte order mark the markdown starts with is dropped before the front matter and
+// the blocks are read (withoutLeadingMark), as the upload's parse drops it, so the elements are
+// those of the markdown without it; Bytes counts the markdown as given, the mark included.
 func MeasureDocument(markdown string) DocumentSize {
 	size := DocumentSize{Bytes: len(markdown)}
-	source := []byte(markdown)
+	text, _ := withoutLeadingMark(markdown)
+	source := []byte(text)
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, NewWriteBudget(), 0)
 	if err != nil || count.passed() {

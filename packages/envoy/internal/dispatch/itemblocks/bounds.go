@@ -85,16 +85,17 @@ func (e *DecisionBlock) Error() string {
 // from.
 //
 // A body the browser's own reader reads differently from this parser is read for an ask block
-// a second time, over the copy that reader reads: one leading byte-order mark dropped and every
-// lone carriage return written as a line feed. That reader drops one U+FEFF before it reads a
-// line, where this parser reads the mark as the first character of a paragraph, and it ends a
-// line at a lone carriage return, where this parser ends none; so a body written either way
-// reaches the parse here as text holding no block while the reader reads the ask block
-// standing in it and draws its card. The copy is this rule's own reading and reaches nothing
-// else: the bounds above are measured on the body as written, Split's blocks are the body as
-// written, and the body a caller goes on to store is the one it passed in, byte for byte. The
-// position named from that reading is the reader's own top-level index, which is the one the
-// card stands at.
+// a second time, over the copy that reader reads: every lone carriage return written as a line
+// feed. That reader ends a line at a lone carriage return, where this parser ends none; so a body
+// written that way reaches the parse here as text holding no block while the reader reads the ask
+// block standing in it and draws its card. A leading byte-order mark needs no copy: the parser
+// drops one U+FEFF before it reads the first line and reads a second as text, as that reader does
+// (pmdoc.ParseWithSourceStarts, pmdoc.FindDecisionCard), so an ask block behind one mark is read
+// by the first parse, and a body that differs from the reader's reading by its mark alone is not
+// read again. The copy is this rule's own reading and reaches nothing else: the bounds above are
+// measured on the body as written, Split's blocks are the body as written, and the body a caller
+// goes on to store is the one it passed in, byte for byte. The position named from that reading
+// is the reader's own top-level index, which is the one the card stands at.
 func Check(field, body string) error {
 	blocks, doc := split(body)
 	if len(blocks) > contracts.DispatchItemBlocks {
@@ -146,21 +147,21 @@ func decisionCard(body string, doc *pmdoc.Node) (pmdoc.DecisionCard, bool) {
 	return pmdoc.DecisionCard{}, false
 }
 
-// readerCopy is body as the browser's own reader reads it, and whether that reading differs from
-// the body at all: one leading U+FEFF dropped, since that reader drops one byte-order mark before
-// it reads a line and reads a second as the text it is, and every line ending written as a line
-// feed (pmdoc.LineFeeds), since it ends a line at a lone carriage return where this parser ends
-// none. A body the reader reads as it stands is answered as it came, unread and uncopied, so an
-// ordinary body pays one scan for its carriage returns and nothing more.
+// readerCopy is body as the browser's own reader reads it where that reading differs from this
+// parser's, and whether it differs at all: every line ending written as a line feed
+// (pmdoc.LineFeeds), since that reader ends a line at a lone carriage return where this parser
+// ends none. The byte-order mark the body may start with is left in the copy, since the parser
+// drops it as that reader does. A body the reader reads as it stands is answered as it came,
+// unread and uncopied, so an ordinary body pays one scan for its carriage returns and nothing
+// more.
 func readerCopy(body string) (string, bool) {
-	withoutTheMark := strings.TrimPrefix(body, "\ufeff")
 	// pmdoc.LineFeeds writes a CR LF pair as one line feed, as both parsers end one line there,
 	// so a body whose every carriage return is half of a pair is read alike by both and is left
 	// uncopied rather than parsed a second time for a reading that cannot differ.
-	if firstLoneCarriageReturn(withoutTheMark) < 0 {
-		return withoutTheMark, len(withoutTheMark) != len(body)
+	if firstLoneCarriageReturn(body) < 0 {
+		return body, false
 	}
-	return pmdoc.LineFeeds(withoutTheMark), true
+	return pmdoc.LineFeeds(body), true
 }
 
 func firstLoneCarriageReturn(body string) int {

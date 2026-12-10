@@ -51,6 +51,33 @@ func TestParseFrontMatterDelimiters(t *testing.T) {
 	}
 }
 
+// A note that starts with a byte order mark reads its front matter as the
+// note without the mark would, LF or CRLF, and its prose is what follows the
+// front matter. A note with no front matter is all prose, its mark included,
+// and so is one whose opener stands behind two marks, the second being the
+// first line's text.
+func TestParseFrontMatterBehindAByteOrderMark(t *testing.T) {
+	t.Parallel()
+	model, err := Parse(map[string][]byte{
+		"api.md":    []byte("\ufeff---\ntitle: HTTP API\nparent: server\n---\nThe API surface.\n"),
+		"crlf.md":   []byte("\ufeff---\r\ntitle: Windows\r\n---\r\nbody\r\n"),
+		"server.md": []byte("\ufeffThe server.\n"),
+		"twice.md":  []byte("\ufeff\ufeff---\ntitle: Twice\n---\nbody\n"),
+	})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	want := []Component{
+		{ID: "api", Title: "HTTP API", Prose: "The API surface.\n", Parent: "server"},
+		{ID: "crlf", Title: "Windows", Prose: "body\r\n"},
+		{ID: "server", Title: "server", Prose: "\ufeffThe server.\n"},
+		{ID: "twice", Title: "twice", Prose: "\ufeff\ufeff---\ntitle: Twice\n---\nbody\n"},
+	}
+	if !reflect.DeepEqual(model.Components, want) {
+		t.Fatalf("components = %#v\nwant %#v", model.Components, want)
+	}
+}
+
 func TestParseEmptySetIsValid(t *testing.T) {
 	t.Parallel()
 	model, err := Parse(map[string][]byte{})

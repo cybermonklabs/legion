@@ -104,6 +104,13 @@ const longestWholeReferenceRunes = 1024
 // to that edge, or that the window opens and does not close in the paragraph it ends in, may close
 // past it, so it counts as crossing the cut (windowSpans).
 //
+// value is read from the start of the text it opens: a byte order mark it starts with is dropped
+// before its links, its code and its bare candidates are read (linkRanges, codeRanges,
+// mentionStart), as the browser's reader drops it, so the cut keeps whole what that reader draws.
+// The head is still a cut of value, the mark's bytes included, and a head of the mark alone is a
+// head of nothing, which the cut by length stands in for as it does at the start of a text without
+// the mark.
+//
 // The dashboard's headRefs (`packages/dispatch/web/src/features/refs/head-refs.ts`) cuts the
 // same way, and `testdata/head-refs.json` is the table both copies are held to.
 func HeadRefs(value string, limit int, ellipsis string, origins Origins) string {
@@ -128,7 +135,8 @@ func HeadRefs(value string, limit int, ellipsis string, origins Origins) string 
 	if !over {
 		return value
 	}
-	return headOf(value[:window], window < len(value), cut, 0, ellipsis, origins) + ellipsis
+	_, mark := withoutLeadingMark(value)
+	return headOf(value[:window], window < len(value), cut, mark, ellipsis, origins) + ellipsis
 }
 
 // headBytes counts what headWork answers.
@@ -143,8 +151,9 @@ func headWork() uint64 { return headBytes.Load() }
 
 // headOf is the head of window, value's first runes, cut at cut (HeadRefs), without its ellipsis:
 // window up to where the walk back ends (headEnd), or, where that leaves nothing past floor, the
-// cut by length with what it leaves open closed (closeCut). Floor is 0 for a whole head, and the
-// first byte of a link's words where those words are cut to leave room for the rest of the link.
+// cut by length with what it leaves open closed (closeCut). Floor is where a whole head's text
+// starts, past the byte order mark value may start with (withoutLeadingMark), and the first byte
+// of a link's words where those words are cut to leave room for the rest of the link.
 func headOf(window string, truncated bool, cut, floor int, ellipsis string, origins Origins) string {
 	headBytes.Add(uint64(len(window)))
 	written := cutReferences(window, origins)
@@ -401,16 +410,29 @@ type linkRange struct {
 // reads CommonMark's links: a title, an address in angle brackets, balanced brackets in the words,
 // words over a line break, a backslash escape and no link inside another, all of it the parser's.
 // goldmark records where a link opens (ast.Node.Pos) but not where it closes, so its link parser
-// is wrapped to note where the reader stands once it has read one (rangedLinkParser).
+// is wrapped to note where the reader stands once it has read one (rangedLinkParser). body is
+// read from the start of the text it opens, as the browser's reader reads that text: the byte
+// order mark it may start with is dropped before the parse (withoutLeadingMark), which goldmark
+// would read as the first line's first character, so the line behind it opens the block it opens
+// at the text's start - indented code holding no link, a reference definition a later `[words]`
+// links to - and each range is an offset into body as given, the mark's three bytes on.
 func linkRanges(body string) []linkRange {
 	if !strings.Contains(body, "[") {
 		return nil
 	}
+	text, mark := withoutLeadingMark(body)
 	var ranges []linkRange
 	context := parser.NewContext()
 	context.Set(linkRangesKey, &ranges)
-	linkReader.Parse(markdowntext.NewReader([]byte(body)), parser.WithContext(context))
+	linkReader.Parse(markdowntext.NewReader([]byte(text)), parser.WithContext(context))
 	slices.SortFunc(ranges, func(left, right linkRange) int { return left.open - right.open })
+	if mark > 0 {
+		for index := range ranges {
+			ranges[index].open += mark
+			ranges[index].words += mark
+			ranges[index].close += mark
+		}
+	}
 	return ranges
 }
 

@@ -70,6 +70,12 @@ const (
 // delivered to for it (Located.InCode). It is computed once per body, by the one walk every
 // extraction goes through (extractSpans), and read with inCode.
 //
+// body is read as a whole text from its start, as the browser's reader reads it: the byte order
+// mark it may start with is dropped before its first line is read (withoutLeadingMark), so a
+// fence, an indented line or a container's marker on the line behind the mark opens what it
+// opens at the text's start, and each range is an offset into body as given, the mark's three
+// bytes past where it stands in the text without it.
+//
 // Every line is read through the containers open at it - a block quote's `>` with the one space
 // after it, a list item's own content indentation, a footnote definition's four columns - so a
 // block begins and ends where CommonMark begins and ends it inside the container holding it: a
@@ -174,10 +180,24 @@ const (
 //     or a block of HTML ends carries on for this reader, so a run opened before one can be
 //     closed by a run after it.
 func codeRanges(body string) []codeRange {
-	blocks, breaks, quoted := codeBlocks(body)
-	html := newHTMLReader(body, quoted)
+	text, mark := withoutLeadingMark(body)
+	ranges := readCodeRanges(text)
+	if mark > 0 {
+		for index := range ranges {
+			ranges[index].start += mark
+			ranges[index].end += mark
+		}
+	}
+	return ranges
+}
+
+// readCodeRanges is codeRanges of text, a whole text that starts with no byte order mark, each
+// range an offset into text.
+func readCodeRanges(text string) []codeRange {
+	blocks, breaks, quoted := codeBlocks(text)
+	html := newHTMLReader(text, quoted)
 	if len(blocks) == 0 {
-		return appendCodeSpans(nil, &html, 0, len(body), breaks)
+		return appendCodeSpans(nil, &html, 0, len(text), breaks)
 	}
 	ranges := make([]codeRange, 0, 2*len(blocks)+1)
 	at := 0
@@ -187,7 +207,23 @@ func codeRanges(body string) []codeRange {
 		ranges = append(ranges, block)
 		at = block.end
 	}
-	return appendCodeSpans(ranges, &html, at, len(body), breaks)
+	return appendCodeSpans(ranges, &html, at, len(text), breaks)
+}
+
+// byteOrderMark is U+FEFF, which a reader of a whole text drops where the text starts with it, as
+// the browser's reader does (micromark's preprocess) and pmdoc's parse does: one, before the
+// text's first line. A second after it, and one anywhere else, is text.
+const byteOrderMark = "\ufeff"
+
+// withoutLeadingMark is text without the one byte order mark it may start with, and mark, how many
+// bytes that dropped: 3, or 0 where text does not start with it. It reads text's first bytes alone
+// and answers a slice of text, so a text without the mark costs nothing.
+func withoutLeadingMark(text string) (rest string, mark int) {
+	rest, found := strings.CutPrefix(text, byteOrderMark)
+	if found {
+		mark = len(byteOrderMark)
+	}
+	return rest, mark
 }
 
 // CodeRange is one code context of a body, the half-open byte range [Start, End) codeRanges

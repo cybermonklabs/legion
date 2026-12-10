@@ -349,6 +349,29 @@ func TestATableThePaddingRefusesMeasuresPastTheLimit(t *testing.T) {
 	}
 }
 
+// A document that starts with a byte order mark measures the elements of the document without
+// it, as the upload's parse reads it past the mark: front matter behind the mark weighs nothing,
+// and the blocks behind it weigh what they weigh at the start. Its bytes are its own, the mark's
+// three among them. A second mark is text, so the front matter behind two marks is a heading and
+// its text, which weigh more.
+func TestMeasureDocumentDropsOneLeadingByteOrderMark(t *testing.T) {
+	t.Parallel()
+	const frontMatter = "---\ntitle: x\n---\n\n# a\n"
+	for _, text := range []string{frontMatter, "# a\n\n- [x] b\n\n| h |\n| - |\n| c |\n"} {
+		plain := MeasureDocument(text)
+		markdown := "\ufeff" + text
+		want := DocumentSize{Bytes: len(text) + 3, Elements: plain.Elements, Counted: true}
+		if size := MeasureDocument(markdown); !plain.Counted || size != want {
+			t.Errorf("MeasureDocument(%q) = %+v, want %+v, the elements of %q (%+v) and the mark's bytes", markdown, size, want, text, plain)
+		}
+	}
+	plain := MeasureDocument(frontMatter)
+	twice := "\ufeff\ufeff" + frontMatter
+	if size := MeasureDocument(twice); !size.Counted || size.Elements <= plain.Elements || size.Bytes != len(twice) {
+		t.Errorf("MeasureDocument(%q) = %+v, want more elements than the %d of %q, the second mark's line no front matter", twice, size, plain.Elements, frontMatter)
+	}
+}
+
 // Every node the Proof tree makes is an element of the live document or a text in one, and costs
 // the server memory in each stage of a write and in every load of the document it stores. An
 // element costs about what two inline nodes do: a hard line break, a piece of inline HTML, an

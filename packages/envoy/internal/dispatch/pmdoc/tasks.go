@@ -19,13 +19,16 @@ type TaskProgress struct {
 // without converting the tree. A document the schema refuses still has its checkboxes read as
 // Parse reads them, since the task-list extension sets each item's checkbox on the goldmark tree
 // and conversion only copies it (taskCheckbox, which parseListItem reads too). Front matter is
-// read as Parse reads it, an unclosed opener included, so the two agree on every document both
-// can read; a task item emptied of its text is skipped as CountTasks skips it. What is still an
-// error is what the reader itself refuses: markdown nested past its bounds (parseSource). A
-// read-back's budget counts no elements and this read checks no table padding, so neither refuses.
+// read as Parse reads it, an unclosed opener included, and so is a byte order mark the markdown
+// starts with, dropped before the first line (withoutLeadingMark), so the two agree on every
+// document both can read; a task item emptied of its text is skipped as CountTasks skips it. What
+// is still an error is what the reader itself refuses: markdown nested past its bounds
+// (parseSource). A read-back's budget counts no elements and this read checks no table padding,
+// so neither refuses.
 func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 	defer recoverPanic(&progress, &err, "counting task items")
-	source := []byte(LineFeeds(markdown))
+	text, _ := withoutLeadingMark(markdown)
+	source := []byte(LineFeeds(text))
 	_, rest, unclosed := parseFrontmatterBlock(source)
 	root, _, _, err := blockReader.read(source[rest:], unclosed, readBackBudget(), 0)
 	if err != nil {

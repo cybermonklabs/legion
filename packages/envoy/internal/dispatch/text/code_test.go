@@ -92,6 +92,44 @@ func TestCodeRangesTellABlockFromASpan(t *testing.T) {
 	}
 }
 
+// A body that starts with a byte order mark is read as the browser's reader reads it, past the
+// mark: a fence, an indented line or a quote's marker on the line behind it opens the block it
+// opens at a body's start, and every range is the range of the body without the mark three bytes
+// on, a block's and a span's alike, so the fenced block behind the mark starts at 3 and the address
+// in it is in code. A second mark is text: the line behind two marks is a paragraph's, so its
+// backticks open no block and the address under them is no code.
+func TestCodeRangesDropOneLeadingByteOrderMark(t *testing.T) {
+	for _, body := range []string{
+		"```\nhttps://x\n```",
+		"    indented `y`\n\nlast `z`",
+		"> ```\n> dispatch://CORE-1\n> ```\n\n`span`",
+	} {
+		plain := CodeRanges(body)
+		want := make([]CodeRange, len(plain))
+		for index, code := range plain {
+			want[index] = CodeRange{Start: code.Start + 3, End: code.End + 3, Block: code.Block}
+		}
+		marked := "\ufeff" + body
+		if got := CodeRanges(marked); len(plain) == 0 || !plain[0].Block || !reflect.DeepEqual(got, want) {
+			t.Errorf("CodeRanges(%q) = %+v, want %+v, the ranges of %q (%+v) three bytes on", marked, got, want, body, plain)
+		}
+	}
+	const marked = "\ufeff```\nhttps://x\n```"
+	if located := ExtractAt(marked, Origins{}); len(located) != 1 || located[0].Offset != 7 || !located[0].InCode {
+		t.Errorf("ExtractAt(%q) = %+v, want the address at 7, in code", marked, located)
+	}
+	const twice = "\ufeff\ufeff```\nhttps://x\n```"
+	located := ExtractAt(twice, Origins{})
+	if len(located) != 1 || located[0].Offset != 10 || located[0].InCode {
+		t.Fatalf("ExtractAt(%q) = %+v, want the address at 10, in no code", twice, located)
+	}
+	for _, code := range CodeRanges(twice) {
+		if code.Start <= located[0].Offset {
+			t.Errorf("CodeRanges(%q) holds %+v, which starts at or before the address at %d", twice, code, located[0].Offset)
+		}
+	}
+}
+
 // The Go reader's half of the shared code range table: in each body, whose inline raw HTML or
 // autolinks decide where a code span opens, codeRanges reads the code its row lists, which is what
 // pmdoc.ReadForDisplay and the browser editor's parse draw as code there. The table is generated

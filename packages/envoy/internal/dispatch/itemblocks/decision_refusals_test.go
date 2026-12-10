@@ -489,12 +489,12 @@ func TestCheckReadsTheLineEndingsTheReaderReads(t *testing.T) {
 
 // byteOrderMarkRows are the bodies of the refusal's third measurement: an ask block whose
 // opening line stands behind a byte-order mark, which the browser's own reader drops before it
-// reads the line and this parser reads as the line's first character, so the body reaches the
-// parse here as a paragraph holding no block while the dashboard draws its decision card for it.
-// The reader drops one mark and one alone, so a body written with two is read by it as the text
-// that second mark makes of the line, and is stored: the rows measure that, each against the
-// same body with one mark. The last row is a body behind one mark holding no ask block,
-// which is stored as it was written.
+// reads the line, and so does this parser (pmdoc.ParseWithSourceStarts), so the body's first parse
+// reads the ask block the dashboard draws its decision card for, whatever its line endings. Both
+// drop one mark and one alone, so a body written with two is read by each as the text that second
+// mark makes of the line, and is stored: the rows measure that, each against the same body with
+// one mark. The last row is a body behind one mark holding no ask block, which is stored as it was
+// written.
 var byteOrderMarkRows = []struct {
 	name string
 	body string
@@ -516,10 +516,16 @@ var byteOrderMarkRows = []struct {
 		blockType: "ask",
 	},
 	{
-		// readerCopy drops the mark and then reads the lone carriage returns as line endings,
-		// so a body written with both is refused as either on its own is.
+		// The parser drops the mark and readerCopy reads the lone carriage returns as line
+		// endings, so a body written with both is refused as either on its own is.
 		name:      "an ask block behind one byte-order mark whose line endings are lone carriage returns",
 		body:      "\ufeff:::ask\rWhich?\r:::",
+		position:  1,
+		blockType: "ask",
+	},
+	{
+		name:      "an ask block behind one byte-order mark whose line endings are CR LF pairs",
+		body:      "\ufeff:::ask{#q urgency=\"med\"}\r\nWhich?\r\n\r\n- A: one\r\n:::\r\n",
 		position:  1,
 		blockType: "ask",
 	},
@@ -535,10 +541,11 @@ var byteOrderMarkRows = []struct {
 
 // A body the browser reader reads a byte-order mark off is read as that reader reads it: an
 // ask block behind one mark is refused, naming the block the reader draws its card in, and
-// so is one behind one mark carrying no attributes, while the same body behind two marks is
-// stored, since the reader drops one mark alone and the second leaves it reading a paragraph.
-// The reading is the rule's own: every row's blocks are still the body as it was written, marks
-// and all, which is what Split hands the indexer and what a write path stores.
+// so is one behind one mark carrying no attributes, or written with lone carriage returns or CR LF
+// pairs, while the same body behind two marks is stored, since the reader and the parser drop one
+// mark alone and the second leaves them reading a paragraph. Every row's blocks are still the body
+// as it was written, marks and all, which is what Split hands the indexer and what a write path
+// stores.
 func TestCheckReadsTheByteOrderMarkTheReaderDrops(t *testing.T) {
 	for _, test := range byteOrderMarkRows {
 		t.Run(test.name, func(t *testing.T) {
@@ -564,5 +571,21 @@ func TestCheckReadsTheByteOrderMarkTheReaderDrops(t *testing.T) {
 					marks, want)
 			}
 		})
+	}
+}
+
+// readerCopy copies a body only for the lone carriage returns this parser ends no line at: a body
+// that starts with one byte-order mark or two and holds none of them is answered as it came and
+// is not read a second time, since the parser drops the mark as the reader does; one that holds
+// them is copied with its lines ended by line feeds and its marks kept, for the parse to drop one.
+func TestReaderCopyLeavesTheByteOrderMarkToTheParser(t *testing.T) {
+	for _, body := range []string{"\ufeff:::ask\nWhich?\n:::", "\ufeff\ufeff:::ask\r\nWhich?\r\n:::\r\n"} {
+		if copied, differs := readerCopy(body); differs || copied != body {
+			t.Errorf("readerCopy(%q) = %q, %v, want the body as it came and no second reading", body, copied, differs)
+		}
+	}
+	const lone, want = "\ufeff\ufeff:::ask\rWhich?\r:::", "\ufeff\ufeff:::ask\nWhich?\n:::"
+	if copied, differs := readerCopy(lone); !differs || copied != want {
+		t.Errorf("readerCopy(%q) = %q, %v, want %q, the marks kept", lone, copied, differs, want)
 	}
 }

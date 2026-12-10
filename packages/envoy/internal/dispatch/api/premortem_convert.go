@@ -296,10 +296,14 @@ func markdownHeading(line string) (int, string) {
 // each under its level-2 heading. A section runs to the next heading of its level or above, and its
 // text is its lines word for word, without the blank lines around them. Headings and fenced code
 // blocks are read line by line (markdownHeading, fenceAfter), so a heading inside a fenced code
-// block is the code's own text. A section missing, a risk numbered twice, and a risk without its
-// early warning or its prevention are refused, naming what is wrong.
+// block is the code's own text. A byte order mark the markdown starts with is dropped before its
+// first line is read, as the browser's reader drops it, so a heading or a fence on that line opens
+// what it opens without the mark; a second mark is that line's first character. A section
+// missing, a risk numbered twice, and a risk without its early warning or its prevention are
+// refused, naming what is wrong.
 func parsePremortem(markdown string) (premortem, error) {
-	lines := strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n")
+	text, _ := strings.CutPrefix(markdown, "\ufeff")
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	var headings []documentHeading
 	fenced := ""
 	for index, line := range lines {

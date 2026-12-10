@@ -158,6 +158,35 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 	}
 }
 
+// A stored version that starts with a byte order mark has its task items counted as Parse counts
+// them, past the mark: `\ufeff- [x] x` holds one task, done, and front matter behind the mark is
+// front matter, so the count is that of the version without the mark. A second mark is the first
+// character of a paragraph, which holds no task, to both reads.
+func TestCountTasksMarkdownDropsOneLeadingByteOrderMark(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		markdown string
+		want     TaskProgress
+	}{
+		{"- [x] x", TaskProgress{Done: 1, Total: 1}},
+		{"---\ntitle: Spec\n---\n\n- [x] after front matter\n- [ ] two\n", TaskProgress{Done: 1, Total: 2}},
+		{"\ufeff- [x] x", TaskProgress{}},
+	} {
+		markdown := "\ufeff" + test.markdown
+		got, err := CountTasksMarkdown(markdown)
+		if err != nil || got != test.want {
+			t.Errorf("CountTasksMarkdown(%q) = %+v, %v, want %+v", markdown, got, err, test.want)
+		}
+		doc, err := Parse(markdown)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", markdown, err)
+		}
+		if fromTree := CountTasks(doc); fromTree != got {
+			t.Errorf("CountTasksMarkdown(%q) = %+v, CountTasks of Parse's tree = %+v", markdown, got, fromTree)
+		}
+	}
+}
+
 // A document the Proof schema refuses for a block beside the list - an html block, an unknown
 // typed block - still has its task items counted, as the wide-row table is.
 func TestCountTasksMarkdownCountsPastOtherSchemaRefusals(t *testing.T) {

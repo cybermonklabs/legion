@@ -372,3 +372,43 @@ func TestARewriteKeepsEachFenceLine(t *testing.T) {
 		}
 	}
 }
+
+// A text that starts with a byte order mark is read past it, as its reader reads it: a fence on
+// its first line is a fence line, and the rewrite keeps that line byte for byte, the mark
+// included, so a rewrite that turns the block into prose, or drops the mark before the fence, is
+// not applied, while one that changes only the words in the block is. A second mark is the first
+// line's text, so the line behind two is no fence line and only the block's close is kept; the
+// kinds are those that keep no first line, which would weigh that line by a rule of its own. An
+// ask's one line behind the mark is a `Ref: ` line, kept byte for byte too.
+func TestARewriteKeepsAFenceLineBehindAByteOrderMark(t *testing.T) {
+	block := ":::check{#c1 kind=\"ci\"}\nThe server builds at the head.\n:::\n"
+	text := "\ufeff" + block
+	const reason = `the rewrite drops or changes the line "\ufeff:::check{#c1 kind=\"ci\"}"`
+	for _, test := range []struct {
+		name, text, rewrite, reason string
+	}{
+		{"the words in the block", text, strings.Replace(text, "builds at the head.", "builds at each head of the branch.", 1), ""},
+		{"the block as prose", text, "\ufeffCheck c1: the server builds at the head.\n:::\n", reason},
+		{"the mark before the fence", text, strings.Replace(block, "builds at the head.", "builds at each head.", 1), reason},
+		{"the block behind two marks as prose", "\ufeff" + text, "Check c1: the server builds at the head.\n:::\n", ""},
+	} {
+		for _, kind := range []Kind{KindIssue, KindMessage, KindDocument} {
+			got := Preserve(Record{Text: Text{Kind: kind, Body: test.text}}, "", Text{Kind: kind, Body: test.rewrite})
+			if test.reason == "" {
+				if got != nil {
+					t.Errorf("%s, %s: Preserve = %v, want applied", test.name, kind, got)
+				}
+				continue
+			}
+			if got == nil || got.Rule != KeepFenceLines || got.Reason != test.reason {
+				t.Errorf("%s, %s: Preserve = %+v, want not applied: %s", test.name, kind, got, test.reason)
+			}
+		}
+	}
+	ask := Text{Kind: KindAsk, Body: "\ufeffRef: dispatch://PRJ-1/comment/c1"}
+	rewrite := Text{Kind: KindAsk, Body: "\ufeffRef: dispatch://PRJ-1/comment/c1 (the finding)"}
+	if got := Preserve(Record{Text: ask}, "", rewrite); got == nil || got.Rule != KeepRefLine ||
+		got.Reason != `the rewrite drops or changes the line "\ufeffRef: dispatch://PRJ-1/comment/c1"` {
+		t.Errorf("a rewrite of the Ref: line behind a byte order mark: Preserve = %+v, want not applied", got)
+	}
+}

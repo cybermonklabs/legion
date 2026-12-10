@@ -3,6 +3,7 @@ package text
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -79,6 +80,54 @@ func TestHeadRefsReadsAWindowOfTheText(t *testing.T) {
 			t.Errorf("%s: HeadRefs(%.80q, %d, %q, %q) = %.200q, want %.200q",
 				row.Name, row.Text, row.Limit, row.Ellipsis, row.Origin, got, row.Head)
 		}
+	}
+}
+
+// A text that starts with a byte order mark is cut as the text without it, its head the same cut
+// behind the mark: a link on an indented line behind the mark is indented code, which holds no
+// link, so the cut in its address moves back to the address alone, as at the start of a text; a
+// reference that opens the text and runs past the bound is cut by length, since a head of the mark
+// alone tells a reader nothing; and a key right after the mark is a reference the cut keeps whole.
+// The texts are this reader's own: the shared table (`testdata/head-refs.json`) holds the rows the
+// dashboard's headRefs cuts too.
+func TestHeadRefsCutsATextBehindAByteOrderMarkAsTheTextWithoutIt(t *testing.T) {
+	origins := NewOrigins("https://dispatch.example")
+	for _, row := range []struct {
+		text  string
+		limit int
+	}{
+		{"    [a](dispatch://CORE-1234) and more words follow here", 20},
+		{"dispatch://CORE-1/artifact/" + strings.Repeat("x", 40) + " rest", 20},
+		{"CORE-12 CORE-1234 more words to fill", 12},
+	} {
+		want := "\ufeff" + HeadRefs(row.text, row.limit, "…", origins)
+		marked := "\ufeff" + row.text
+		if got := HeadRefs(marked, row.limit+1, "…", origins); got != want {
+			t.Errorf("HeadRefs(%q, %d) = %q, want %q, the cut of %q behind the mark", marked, row.limit+1, got, want, row.text)
+		}
+	}
+}
+
+// linkRanges reads a text behind a byte order mark as the text without it, each link three bytes
+// on: the reference definition on the line behind the mark defines `[w]`, so `[w]` below it is a
+// link. Behind two marks the line is a paragraph, which defines nothing, so `[w]` is text and the
+// one link is the inline one, six bytes on.
+func TestLinkRangesDropOneLeadingByteOrderMark(t *testing.T) {
+	const text = "[w]: https://x\n\n[w] and [v](dispatch://CORE-1)"
+	plain := linkRanges(text)
+	if len(plain) != 2 {
+		t.Fatalf("linkRanges(%q) = %+v, want the reference link and the inline link", text, plain)
+	}
+	want := make([]linkRange, len(plain))
+	for index, link := range plain {
+		want[index] = linkRange{open: link.open + 3, words: link.words + 3, close: link.close + 3}
+	}
+	if got := linkRanges("\ufeff" + text); !slices.Equal(got, want) {
+		t.Errorf("linkRanges(%q) = %+v, want %+v", "\ufeff"+text, got, want)
+	}
+	inline := linkRange{open: plain[1].open + 6, words: plain[1].words + 6, close: plain[1].close + 6}
+	if got := linkRanges("\ufeff\ufeff" + text); !slices.Equal(got, []linkRange{inline}) {
+		t.Errorf("linkRanges(%q) = %+v, want %+v alone", "\ufeff\ufeff"+text, got, inline)
 	}
 }
 

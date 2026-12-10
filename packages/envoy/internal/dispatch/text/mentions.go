@@ -44,14 +44,14 @@ type Prefix struct {
 // anything) is part of that address, never a mention of its own. A nil resolver reads no key, no
 // `#id` and no short id, so Mentions is then ExtractAt. Every resolver error is returned.
 //
-// A bare candidate stands alone (mentionStart): at the start of the text, after whitespace or a
-// numeric character reference to whitespace (`&#32;`, as stored markdown writes the space at a
-// mark's edge), or after one of ( [ " ' * _ > ` ~ |. A key is an uppercase project key of 2 to 10
-// characters, `-` and a number from 1 up, ending as keyEnds says. A `#id` is `#` and the longest
-// run of the block-id characters [A-Za-z0-9_-], read as questionRef reads it. There is no
-// markdown parse here, so a candidate in code is read, as a reference in code is, and is marked
-// as written there (Located.InCode) by the one reading of the body's code contexts extractSpans
-// makes.
+// A bare candidate stands alone (mentionStart): at the start of the text, past the byte order mark
+// it may start with, after whitespace or a numeric character reference to whitespace (`&#32;`, as
+// stored markdown writes the space at a mark's edge), or after one of ( [ " ' * _ > ` ~ |. A key
+// is an uppercase project key of 2 to 10 characters, `-` and a number from 1 up, ending as keyEnds
+// says. A `#id` is `#` and the longest run of the block-id characters [A-Za-z0-9_-], read as
+// questionRef reads it. There is no markdown parse here, so a candidate in code is read, as a
+// reference in code is, and is marked as written there (Located.InCode) by the one reading of the
+// body's code contexts extractSpans makes.
 func Mentions(body string, origins Origins, r Resolver) ([]Located, error) {
 	spans := referencePattern.FindAllStringIndex(body, -1)
 	located, code := extractSpans(body, origins, spans, true)
@@ -349,9 +349,12 @@ func keyEnds(body string, end int) bool {
 // mentionStart reports whether a bare key or `#id` may start at offset: the start of the text,
 // whitespace as referenceEnd spells it, a numeric character reference to such whitespace, or one
 // of ( [ " ' * _ > ` ~ |, the characters that open a parenthesis, a link's text, a quote,
-// emphasis, a quote block, a code span, strikethrough or a table cell.
+// emphasis, a quote block, a code span, strikethrough or a table cell. A text that starts with a
+// byte order mark starts past it, as a reader of the whole text drops the mark
+// (withoutLeadingMark), so a candidate right after the mark stands at the start; a second mark is
+// text, and no candidate starts after it.
 func mentionStart(body string, offset int) bool {
-	if offset == 0 {
+	if offset == 0 || offset == len(byteOrderMark) && strings.HasPrefix(body, byteOrderMark) {
 		return true
 	}
 	before, _ := utf8.DecodeLastRuneInString(body[:offset])
