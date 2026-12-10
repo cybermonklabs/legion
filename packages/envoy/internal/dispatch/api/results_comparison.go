@@ -239,7 +239,7 @@ const noCommitNamed = ""
 //
 // mergeUnread is set, beside the bases and reasons the comparison names anyway, for a branch
 // check of an issue Dispatch knows no merge of in any repository where this read's discovery of a
-// result commit's pull requests failed in any repository (branchBases, linkedBranchBases): the
+// result commit's pull requests failed in any repository (branchBases): the
 // pull request the discovery missed may be the issue's first merge, which would give every basis
 // a merge requirement and an `after_merge` check a branch to compare with. So every result is
 // unknown for that reason (commitStands), and so is the gate's answer, also where the check holds
