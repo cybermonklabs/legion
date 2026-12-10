@@ -127,8 +127,8 @@ type BlockIndexTick struct {
 	// itself: an `owed_at timestamptz not null default now()` column on
 	// document_block_versions, written wherever the version goes back to null, with a partial
 	// index on it where version is null, which would also make the oldest debt one index
-	// lookup instead of a probe for each owed row. That needs a migration and its census file
-	// (store/README.md), which this change does not.
+	// lookup instead of a probe for each owed row. That needs a migration (store/README.md),
+	// which this change does not add.
 	//
 	// A document that holds no markdown version is owed an index for ever: indexOwedDocument
 	// passes over it, so nothing settles its mark. Its age is therefore true and keeps

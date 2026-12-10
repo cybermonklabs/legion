@@ -15,11 +15,7 @@ lock table public.server_processes, public.dashboard_builds in share row exclusi
 -- registration fails. Wait out processes still in the registry for the prune age (10 minutes)
 -- plus the old mark window (1 hour). A late prune or deregistration stamps the dashboard build
 -- when the row is actually deleted (20261130115613), so wait an hour after that as well.
--- Keep the predicates in the census in step with these.
--- The guard is a function the migration selects and drops, not a DO block: a DO block takes the
--- table-size exemption and the bounded-write admission from every later migration pending in the
--- same deploy (pgmigrate's takesLaterExemptions), a type migration among them.
-create function public.owner_lock_gate_retirement_refuse() returns void language plpgsql as $guard$
+do $guard$
 declare
   blockers text;
 begin
@@ -44,10 +40,6 @@ begin
         E'\nStop those processes and boot again after the latest window end shown above.';
   end if;
 end $guard$;
-
-select public.owner_lock_gate_retirement_refuse();
-
-drop function public.owner_lock_gate_retirement_refuse();
 
 -- Keep both BEFORE INSERT ... WHEN (new.owner_lock_protocol = 0) triggers permanently: replacing
 -- their functions needs no stronger table lock. Default 0 still catches an earlier build that

@@ -281,6 +281,7 @@ go_test(
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/daemon",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/envlisting",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
@@ -344,6 +345,8 @@ go_test(
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@org_golang_x_net//http2",
+        "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
     ],
 )

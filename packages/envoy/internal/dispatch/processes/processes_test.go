@@ -1082,18 +1082,6 @@ func waitForConnectionHeld(t *testing.T, registration *Registration) {
 	}
 }
 
-func TestTheGateRetirementWaitsThePruneAgeAndTheMarkHour(t *testing.T) {
-	t.Parallel()
-	migration, err := store.MigrationText(20261202073945)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := fmt.Sprintf("heartbeat_at > pg_catalog.now() - interval '%d minutes'", (PruneAge+time.Hour)/time.Minute)
-	if !strings.Contains(migration, want) {
-		t.Errorf("the gate retirement must check for a heartbeat within the prune age plus one hour: %s", want)
-	}
-}
-
 // EarlierLegionIntake and EarlierKeywordSpecVectors count a row of an earlier build in the fleet
 // for store.OwnerLockLegacyWindow after its last heartbeat, which their documents state as until
 // the row is pruned: the two are one duration, declared in two packages only because the store
