@@ -5,19 +5,15 @@ package main
 // The live proof of a deploy's generation surface: the real envoy-dispatch process, on
 // a Postgres database of its own and with a local NATS server, records the deploys of one program
 // by generation through POST /api/v2/deploys, proving each commit through a GitHub stand-in
-// (DISPATCH_GITHUB_API_BASE), and the dispatch command (packages/envoy-client/bin/dispatch.ts,
-// run with bun) reads the program's current deploy after each post.
+// (DISPATCH_GITHUB_API_BASE), and the dispatch command (runDispatchCLI) reads the program's current
+// deploy after each post.
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,9 +31,6 @@ const (
 	generationBuild    = "1111111111111111111111111111111111111111"
 	generationRollback = "2222222222222222222222222222222222222222"
 )
-
-// generationSession is the agent session the dispatch command runs as (DISPATCH_SESSION_ID).
-const generationSession = "0195d1a0-7389-7000-8000-00000000e2e0"
 
 // listedDeploy is one row of `dispatch deploys --json`.
 type listedDeploy struct {
@@ -106,40 +99,21 @@ func TestDeploysByGeneration(t *testing.T) {
 		}
 	})
 
-	cli, err := filepath.Abs("../../../envoy-client/bin/dispatch.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bun, err := exec.LookPath("bun")
-	if err != nil {
-		t.Fatalf("bun runs the dispatch command: %v", err)
-	}
 	current := func(t *testing.T) listedDeploy {
 		t.Helper()
-		home := t.TempDir()
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, bun, cli, "deploys", "--repo", "acme/widgets", "--json")
-		cmd.Dir = home
-		cmd.Env = []string{
-			"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "TMPDIR=" + home,
-			"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=" + generationSession,
-			"DISPATCH_URL=" + process.url(""), "DISPATCH_TOKEN=" + dispatchTestAgentToken,
-		}
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("dispatch deploys --repo acme/widgets --json: %v\n%s%s", err, stdout.String(), stderr.String())
+		read := runDispatchCLI(t, process, 90*time.Second, "deploys", "--repo", "acme/widgets", "--json")
+		if read.code != 0 {
+			t.Fatalf("dispatch deploys --repo acme/widgets --json: %s", read)
 		}
 		var listed struct {
 			Repo    string         `json:"repo"`
 			Deploys []listedDeploy `json:"deploys"`
 		}
-		if err := json.Unmarshal(stdout.Bytes(), &listed); err != nil {
-			t.Fatalf("decode dispatch deploys: %v\n%s", err, stdout.String())
+		if err := json.Unmarshal([]byte(read.stdout), &listed); err != nil {
+			t.Fatalf("decode dispatch deploys: %v\n%s", err, read.stdout)
 		}
 		if len(listed.Deploys) != 1 {
-			t.Fatalf("dispatch deploys lists %d deploys of acme/widgets, want the one program's: %s", len(listed.Deploys), stdout.String())
+			t.Fatalf("dispatch deploys lists %d deploys of acme/widgets, want the one program's: %s", len(listed.Deploys), read.stdout)
 		}
 		t.Logf("dispatch deploys --repo acme/widgets: %s", listed.Deploys[0])
 		return listed.Deploys[0]
