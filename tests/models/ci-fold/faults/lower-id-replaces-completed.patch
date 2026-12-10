@@ -1,0 +1,12 @@
+# lower-id-replaces-completed: a later observation of a lower check-run id replaces the name's completed run, which violates neverBackward.
+--- a/tests/models/ci-fold/ci_fold.qnt
++++ b/tests/models/ci-fold/ci_fold.qnt
+@@ -175,7 +175,7 @@ module ci_fold {
+ 
+   // The name's run after a state of run id: the higher check-run id is the newer run of the name.
+   pure def namedRun(r: Record, id: int): int =
+-    if (id > r.named) id else r.named
++    if (id > r.named or namedRunOf(r).status == COMPLETED) id else r.named
+ 
+   pure def anyUnresolved(runs: int -> Run): bool = IDS.exists(id => runs.get(id).unresolved)
+ 
