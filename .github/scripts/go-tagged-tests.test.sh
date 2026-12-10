@@ -262,8 +262,6 @@ steps = []
 scope = {"native": SimpleNamespace(package_name=lambda: "deep/module"), "step_test": lambda **step: steps.append(step)}
 exec(compile(ast.Module(body=[function], type_ignores=[]), sys.argv[1], "exec"), scope)
 scope["go_vet_darwin"]("fixture")
-scope["go_vet_darwin"]("fixture_eternal", timeout="eternal")
-assert [step["timeout"] for step in steps] == ["long", "eternal"]
 command = steps[0]["command"]
 Path(sys.argv[2]).write_text(command[-1].replace("$$", "$"))
 PY

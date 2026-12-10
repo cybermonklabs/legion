@@ -23,8 +23,10 @@ name: CI job envoy-go-build
 # their verdict, with each command's log, exit status and wall and CPU seconds in its log and the
 # job summary (.github/ci-notes/ci.md#the-harness-pool; this job's steps,
 # .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order). Its
-# tests, its builds and its darwin vet are targets of its two units, which bazel test and bazel
-# build run beside each other. What stays synchronous: the checkout, the architecture-check and
+# tests, its builds and its darwin vet are targets of its two units: bazel test runs the first
+# unit and bazel build runs the second, one after the other. The targets of the test unit run
+# beside each other, and the pooled script commands still run beside the Bazel steps.
+# What stays synchronous: the checkout, the architecture-check and
 # spec-check composite actions and their count steps (both run before setup-go and fail the job
 # early on a refused tree, and their count steps read their outputs), setup-bun, bun install,
 # setup-go and the two cache restores (every pooled command inherits the PATH, installed tools and

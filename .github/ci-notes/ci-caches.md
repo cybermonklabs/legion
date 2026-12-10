@@ -105,8 +105,8 @@ envoy-infra's host live tests and plugin; .github/ci-notes/ci-caches.md#the-envo
 go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane),
 go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directory of its own,
-the GOCACHE of that step's env) and go-envoy-infra (envoy-infra-build and envoy-infra-go, and the
-build job of release-envoy-infra.yaml).
+the GO_VET_DARWIN_GOCACHE of the step that runs the job's first Bazel unit) and go-envoy-infra
+(envoy-infra-build and envoy-infra-go, and the build job of release-envoy-infra.yaml).
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
