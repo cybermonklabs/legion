@@ -1,0 +1,29 @@
+kind: Changed
+body: |-
+    While a tree waits on a person, the daemon sends no push request to the roles that push to the
+    tree's pull requests: the planner, the implementer, the tester, the merger and a step role of the
+    deployment. A tree waits on a person while its root holds an open question on the person's turn,
+    or its standing gate's approval request waiting on the person: the same wait the root's own
+    admission reads. A merge-forward ask, a conflict notice, a merge-forward hold, a CI message and a
+    CI settlement's wake of such a role are each held, and the daemon logs one line for each
+    (`workflow: push held, tree waits on a person`), naming the send and the question or the
+    document and version. A merge-forward ask is still recorded on the pull request, told to no
+    launch and marked never sent, so the architect's `checks-red`, the reviewer's hold and the
+    review round read it as owed as before; a withdrawal of an ask that was never sent is recorded
+    and sent to no one. A CI settlement held from a role is marked on the pull request by its head
+    (`pull_requests.held_checks`), so a restart keeps it, and a new generation of the issue clears
+    it with the rest of the old run. A merge forward that lands during the wait is told to no worker
+    that pushes and that its ask never reached. The architect and the reviewer, which push nothing,
+    are told and woken as before. When the wait ends, by the person's answer or the approval, the
+    daemon brings each open pull request of the tree current once, each task's and each linked one
+    in any repository: it sends a merge-forward ask still owed to the asked role's current launch,
+    an undelivered conflict notice to its owner's current launch, and each held role the CI
+    settlement standing for the head the wait held one of, and clears every mark. A wait that ends
+    where no hook sees it, such as the boot's reset of the design gates after an earlier release, is
+    told at the pull request's next settlement or the next ready of a worker that pushes. The role
+    prompts and the worker and architect skill references tell each role that pushes to push nothing
+    while its tree waits on a person, except the push an update message or a phase-ended message
+    asks for, and how to read the wait.
+time: 2026-12-10T16:05:30.440400177Z
+custom:
+    Issue: pr8661
