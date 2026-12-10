@@ -190,6 +190,74 @@ func ReadsApart(markdown string, math, otherMath bool) bool {
 	return math != otherMath && !ReadsAlikeInEitherGrammar(markdown)
 }
 
+// mayHoldMathFence reports whether markdown may hold a fenced code block whose language is math:
+// where it holds the word math, as the info string of every such fence does. Markdown without the
+// word holds no such fence, so no grammar can read one in it as a formula.
+func mayHoldMathFence(markdown string) bool {
+	return strings.Contains(markdown, "math")
+}
+
+// holdsMathFence reports whether tree holds a code block whose language is math.
+func holdsMathFence(tree *Node) bool {
+	held := false
+	Walk(tree, func(node *Node) bool {
+		attrs, code := node.Attrs.Core.(CodeBlockAttrs)
+		held = code && node.Type == "code_block" && attrs.Language.Value() == "math"
+		return !held
+	})
+	return held
+}
+
+// UnheldError is InputGrammarText's refusal of a text the input grammar cannot hold as its stamp
+// reads it: Holds names what the text holds that the input grammar has no spelling for.
+type UnheldError struct{ Holds string }
+
+func (e *UnheldError) Error() string { return "it holds " + e.Holds }
+
+// InputGrammarText is text, cut from a stored rendering whose stamp reads it in the grammar
+// stampMath names (StampReadsMath), written in the input grammar inputMath names, the grammar a
+// build reads text with no stamp in (DisplayGrammarNow; this build's is WritesMath(nil)), so that
+// it reads there as its stamp read it. Where the two grammars are one, or text holds no `$`
+// (ReadsApart), that is text byte for byte. Otherwise text is read by its stamp (ParseRendered)
+// and written again by the writer (RenderWritingMath), without the line feed that ends what the
+// writer writes: a base-grammar `$x$` written for the math grammar is `\$x\$`, text in both.
+//
+// Where the input grammar cannot hold text as its stamp reads it, the refusal is an *UnheldError
+// naming what text holds. The writer writes a tree holding a formula in the math grammar, which
+// the base grammar has no spelling for. A stored rendering's read keeps a fence whose language is
+// math as code in either grammar, so where the input grammar reads that fence as a formula, a text
+// holding one has no spelling there either, whatever its stamp. Which fence the input grammar
+// reads as a formula is fenceFormula's rule (DisplayGrammar.fenceFormula, asked of the grammar of
+// text with no stamp), and text is read for such a fence only where it may hold one
+// (mayHoldMathFence). A refusal of the reader or of the writer is answered as it is.
+func InputGrammarText(text string, stampMath, inputMath bool) (string, error) {
+	apart := ReadsApart(text, stampMath, inputMath)
+	fenceFormula := DisplayGrammar{math: inputMath}.fenceFormula() && mayHoldMathFence(text)
+	if !apart && !fenceFormula {
+		return text, nil
+	}
+	tree, err := ParseRendered(text, stampMath)
+	if err != nil {
+		return "", err
+	}
+	if fenceFormula && holdsMathFence(tree) {
+		return "", &UnheldError{Holds: "a code block whose language is math, which this build cannot write as code: " +
+			"it creates math, and the input grammar reads that fence as a formula"}
+	}
+	if !apart {
+		return text, nil
+	}
+	written, wroteMath, err := RenderWritingMath(tree)
+	if err != nil {
+		return "", err
+	}
+	if wroteMath != inputMath {
+		return "", &UnheldError{Holds: "a formula, which this build cannot write: it creates no math, " +
+			"and the input grammar has no formula"}
+	}
+	return strings.TrimSuffix(written, "\n"), nil
+}
+
 // GrammarOf is the grammar that tells markdown read in the grammar math names apart from the
 // same bytes read in the other grammar: math where markdown holds a `$`, and the base grammar
 // (false) where it reads alike in either grammar (ReadsAlikeInEitherGrammar). A key of a reading

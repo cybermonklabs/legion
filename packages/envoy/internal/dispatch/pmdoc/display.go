@@ -83,7 +83,7 @@ func (g DisplayGrammar) CanStore(markdown string) bool {
 	if !ReadsAlikeInEitherGrammar(markdown) {
 		return g == now && !g.math
 	}
-	return !strings.Contains(markdown, "math") || !g.fenceFormula() && !now.fenceFormula()
+	return !mayHoldMathFence(markdown) || !g.fenceFormula() && !now.fenceFormula()
 }
 
 // ReadForDisplay reads markdown as the tree a reader is shown, and never refuses: a document the

@@ -257,6 +257,23 @@ func (r premortemRig) retirements(artifactID string) []string {
 	return reasons
 }
 
+// requireUnwritten fails r.t unless what, a conversion refused, left the store's nodes and tuples
+// at before, moved the document's address nowhere, and left the document unretired and on the
+// issue's list.
+func (r premortemRig) requireUnwritten(what string, before [2]int) {
+	r.t.Helper()
+	if after := r.storeCounts(); after != before {
+		r.t.Errorf("%s left %v nodes and tuples, want the %v it found", what, after, before)
+	}
+	if moved := r.current(graphstore.KindArtifact, r.refKey, graphstore.TupleMovedTo); len(moved) != 0 {
+		r.t.Errorf("after %s the document's address moved to %v, want nowhere", what, moved)
+	}
+	if retirements := r.retirements(r.documentID); len(retirements) != 0 ||
+		!slices.Contains(issueDocumentIDs(r.t, r.handler, r.issue), r.documentID) {
+		r.t.Errorf("after %s the document holds the document.retired events %v, or left the issue's list; want it listed and none", what, retirements)
+	}
+}
+
 // TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce converts the captured pre-mortem.
 // Every refusal of the map writes nothing; a dry run answers the lens, the eleven risks and their
 // checks and writes nothing, the retirement among it; the conversion writes one lens of kind
@@ -558,16 +575,7 @@ func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 	before := rig.storeCounts()
 	unchanged := func(name string) {
 		t.Helper()
-		if after := rig.storeCounts(); after != before {
-			t.Errorf("%s left %v nodes and tuples, want the %v it found", name, after, before)
-		}
-		if moved := rig.current(graphstore.KindArtifact, rig.refKey, graphstore.TupleMovedTo); len(moved) != 0 {
-			t.Errorf("after %s the document's address moved to %v, want nowhere", name, moved)
-		}
-		if retirements := rig.retirements(rig.documentID); len(retirements) != 0 ||
-			!slices.Contains(issueDocumentIDs(t, rig.handler, rig.issue), rig.documentID) {
-			t.Errorf("after %s the document holds the document.retired events %v, or left the issue's list; want it listed and none", name, retirements)
-		}
+		rig.requireUnwritten(name, before)
 	}
 
 	for _, dryRun := range []bool{true, false} {
@@ -595,10 +603,12 @@ func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 // text there. A formula of a math-stamped version, converted on a build that creates no math, and a
 // code block whose language is math, of a base-stamped or a math-stamped version, converted on a
 // build that creates math, which reads such a fence as a formula, are refused naming their section,
-// in a dry run as in a real one, and nothing is written. A math-stamped version converted on a
-// build that creates math keeps a display formula holding the line `## Verdict` inside its section,
-// byte for byte: inside the verdict, which the lens's verdict carries, and inside risk 0's section,
-// whose early warning and prevention follow it.
+// in a dry run as in a real one, and nothing is written and the document stays listed. A
+// math-stamped version converted on a build that creates math keeps a display formula holding the
+// line `## Verdict` inside its section, byte for byte: inside the verdict, which the lens's verdict
+// carries, and inside risk 0's section, whose early warning and prevention follow it. A display
+// formula in a list item of such a version's verdict ends inside that item, so the headings after
+// it still cut risk 0 and the closing sections.
 func TestAConversionCutsByTheStampAndWritesEachCutInTheInputGrammar(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process's creation policy.
 	rig := premortemRig{reasoningRig: newReasoningRig(t)}
@@ -631,8 +641,8 @@ func TestAConversionCutsByTheStampAndWritesEachCutInTheInputGrammar(t *testing.T
 		return converting
 	}
 	// refused converts document, in a dry run and in a real one, and fails unless each is refused
-	// with a PremortemDocumentError naming each of names, and the store, the document's address and
-	// its retirements stand as the conversion found them.
+	// with a PremortemDocumentError naming each of names, and the conversions wrote nothing and left
+	// the document listed (requireUnwritten).
 	refused := func(t *testing.T, document premortemRig, names ...string) {
 		t.Helper()
 		before := document.storeCounts()
@@ -644,15 +654,7 @@ func TestAConversionCutsByTheStampAndWritesEachCutInTheInputGrammar(t *testing.T
 				t.Errorf("the conversion with dry run %t answers %v, want a PremortemDocumentError naming %q", dryRun, err, names)
 			}
 		}
-		if after := document.storeCounts(); after != before {
-			t.Errorf("the refused conversions left %v nodes and tuples, want the %v they found", after, before)
-		}
-		if moved := document.current(graphstore.KindArtifact, document.refKey, graphstore.TupleMovedTo); len(moved) != 0 {
-			t.Errorf("after the refused conversions the document's address moved to %v, want nowhere", moved)
-		}
-		if retirements := document.retirements(document.documentID); len(retirements) != 0 {
-			t.Errorf("after the refused conversions the document holds the document.retired events %v, want none", retirements)
-		}
+		document.requireUnwritten("the refused conversions", before)
 	}
 
 	t.Run("a base-stamped $x$ converted on a build that creates math is stored escaped and reads as text", func(t *testing.T) {
@@ -717,6 +719,23 @@ func TestAConversionCutsByTheStampAndWritesEachCutInTheInputGrammar(t *testing.T
 		}
 		if len(report.Risks) != 1 || report.Risks[0].EarlyWarning != "The cost grows." || report.Risks[0].Prevention != "Price it first." {
 			t.Errorf("the conversion answers the risks %+v, want risk 0 with the early warning and the prevention after its formula", report.Risks)
+		}
+	})
+
+	t.Run("a display formula in a list item keeps the headings after it", func(t *testing.T) {
+		defer pmdoc.CreateStagedForTest()()
+		const verdict = "- $$\n  x\n  $$"
+		document := stamped(t, "listed-formula.md", premortemOf(verdict, items), pmdoc.MathRendererVersion)
+		report, err := document.convert(entries, false)
+		if err != nil {
+			t.Fatalf("convert the math-stamped pre-mortem on a build that creates math: %v", err)
+		}
+		want := premortem{verdict: verdict, worldClass: worldClass, firstSlice: firstSlice}.lensVerdict()
+		if report.Lens.Verdict == nil || *report.Lens.Verdict != want {
+			t.Fatalf("the conversion answers %+v, want the lens whose verdict is %q", report, want)
+		}
+		if len(report.Risks) != 1 || report.Risks[0].EarlyWarning != "The cost grows." || report.Risks[0].Prevention != "Price it first." {
+			t.Errorf("the conversion answers the risks %+v, want risk 0 with the early warning and the prevention under its heading", report.Risks)
 		}
 	})
 
