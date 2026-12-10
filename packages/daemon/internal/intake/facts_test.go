@@ -1,6 +1,10 @@
 package intake
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+)
 
 // Every Legion role appends a footer to a pull-request review it submits, naming the session that
 // wrote it (skills/legion-worker/SKILL.md, prompts/roles/reviewer.md). LegionSession finds the
@@ -177,29 +181,57 @@ func TestLegionEntryReadsTheEntryTheReviewSaysItIsOf(t *testing.T) {
 	}
 }
 
-// A carried approval is the review Dispatch writes in a person's name at a later version that
-// holds nothing they have not agreed to, such as one whose text is the approved version's; its
-// reason opens with CarriedApprovalReasonPrefix, mirrored from Dispatch's carried reasons
-// (packages/envoy/internal/dispatch/docs/approval_carry.go). It is not a person's new act, so the
-// workflow queues no parked root for it. An approval given with no reason, and a review with any
-// other reason, are not carries.
-func TestCarriedApprovalReadsTheReasonsPrefix(t *testing.T) {
+// The rule of who approved reads Dispatch's record of the review, never its reason: a review is
+// Dispatch's carry of an earlier approval where its `carries_version` is set, whatever its reason
+// says, so the words of a carry's reason with the key present and null, or with no key at all (a
+// review stored before Dispatch recorded carries), are no carry, and a carry whose reason says
+// anything else is one. An approval opens a gate where its actor is a
+// `user` that names an id and its kind is `person` or absent, the default of Dispatch's column;
+// any other kind, the empty one a null or no string reads as among them, opens nothing, and so does
+// a `user` with no id, which names no person. A person's own approval (PersonApproval), the one
+// that can queue a parked root, is one that opens and is no carry.
+func TestTheRuleOfWhoApprovedReadsDispatchsRecordNotTheReason(t *testing.T) {
 	t.Parallel()
+	smoke := dispatch.Actor{Kind: "user", ID: "smoke"}
+	const carryWords = "Carried forward from the approval of version 1: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it."
 	for _, tc := range []struct {
-		name   string
-		reason string
-		want   bool
+		name                    string
+		review                  DispatchArtifact
+		opens, carry, ownAndNew bool
 	}{
-		{"Dispatch's carried reason", "Carried forward from the approval of version 3: this version's text is that version's, unchanged.", true},
-		{"the prefix alone", CarriedApprovalReasonPrefix, true},
-		{"no reason", "", false},
-		{"a reviewer's own reason", "Looks right; the rollback path is named.", false},
-		{"the prefix later in the reason", "Not Carried forward from the approval of version 3", false},
+		{name: "the words of a carry with carries_version present and null are no carry",
+			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, Reason: carryWords, ReviewKind: new("person"), CarryKnown: true},
+			opens:  true, ownAndNew: true},
+		{name: "the words of a carry with no carries_version key are no carry",
+			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, Reason: carryWords, ReviewKind: new("person")},
+			opens:  true, ownAndNew: true},
+		{name: "other words with carries_version set are a carry",
+			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, Reason: "Approved", ReviewKind: new("person"), CarriesVersion: new(1), CarryKnown: true},
+			opens:  true, carry: true},
+		{name: "a user's approval with no kind key opens",
+			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, CarryKnown: true},
+			opens:  true, ownAndNew: true},
+		{name: "a user's approval of kind person opens",
+			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, ReviewKind: new("person"), CarryKnown: true},
+			opens:  true, ownAndNew: true},
+		{name: "a user's approval of a kind present and empty opens nothing",
+			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, ReviewKind: new(""), CarryKnown: true}},
+		{name: "a user's approval of kind plan_review opens nothing",
+			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, ReviewKind: new("plan_review"), CarryKnown: true}},
+		{name: "a user's approval of another kind opens nothing",
+			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, ReviewKind: new("reviewer"), CarryKnown: true}},
+		{name: "an approval by a user with an empty id opens nothing",
+			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: dispatch.Actor{Kind: "user"}, ReviewKind: new("person"), CarryKnown: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			review := DispatchArtifact{Kind: DispatchArtifactApproved, Reason: tc.reason}
-			if got := review.CarriedApproval(); got != tc.want {
-				t.Fatalf("CarriedApproval() of %q = %t, want %t", tc.reason, got, tc.want)
+			if got := tc.review.OpensGate(); got != tc.opens {
+				t.Errorf("OpensGate() = %t, want %t", got, tc.opens)
+			}
+			if got := tc.review.Carry(); got != tc.carry {
+				t.Errorf("Carry() = %t, want %t", got, tc.carry)
+			}
+			if got := tc.review.PersonApproval(); got != tc.ownAndNew {
+				t.Errorf("PersonApproval() = %t, want %t: a person's own approval is one that opens and is no carry", got, tc.ownAndNew)
 			}
 		})
 	}
