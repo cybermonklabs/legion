@@ -215,7 +215,16 @@ func (s *server) decisionBlockChecks(
 	}
 	bounded, cancel, _ := s.relatedBounds(ctx)
 	defer cancel()
-	resolveViewer := sync.OnceValues(func() (model.Viewer, error) { return viewer(bounded) })
+	// Give the shared viewer read its own connection mark before any checks or overflow
+	// records start. They run concurrently, so using bounded's mark could make one of
+	// their open cursors look like a nested acquisition by the viewer read.
+	viewerCtx, viewerCtxErr := store.ForConcurrentRead(bounded)
+	resolveViewer := sync.OnceValues(func() (model.Viewer, error) {
+		if viewerCtxErr != nil {
+			return model.Viewer{}, viewerCtxErr
+		}
+		return viewer(viewerCtx)
+	})
 	checks := make([]decisionBlockCheck, len(blocks))
 	var overflow []relatedCheckRecord
 	var running sync.WaitGroup
