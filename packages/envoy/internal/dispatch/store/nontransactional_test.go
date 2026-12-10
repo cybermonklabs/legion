@@ -126,7 +126,7 @@ func TestMigrateConcurrentIndexHoldsMigrationLockAndRetriesAnUnrecordedBuild(t *
 		create event trigger require_migration_lock on ddl_command_start when tag in ('CREATE INDEX') execute function require_migration_lock();
 		create function refuse_index_version() returns trigger language plpgsql as $$
 		begin
-			if current_setting('lock_timeout') <> '5s' then
+			if current_setting('lock_timeout') <> '6s' then
 				raise exception 'version record lost its lock_timeout';
 			end if;
 			raise exception 'version record deliberately failed';

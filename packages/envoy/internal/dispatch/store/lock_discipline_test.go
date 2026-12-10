@@ -341,8 +341,8 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	if store.locking.RetryBudget != 0 {
 		t.Errorf("the RetryBudget of a Store Open returned = %v, want zero, which pgmigrate reads as LockTimeoutRetryBudget (%v)", store.locking.RetryBudget, pgmigrate.LockTimeoutRetryBudget)
 	}
-	if pgmigrate.LockTimeout != 5*time.Second || pgmigrate.LockTimeoutRetryBudget != 3*time.Minute || pgmigrate.LockTimeoutRetryPause != 2*time.Second || pgmigrate.LockTimeoutRetryPauseMax != 10*time.Second {
-		t.Errorf("the runner's discipline is LockTimeout %v, a retry budget of %v and a first pause of %v that doubles up to %v, want production's 5s, 3m0s, 2s and 10s", pgmigrate.LockTimeout, pgmigrate.LockTimeoutRetryBudget, pgmigrate.LockTimeoutRetryPause, pgmigrate.LockTimeoutRetryPauseMax)
+	if pgmigrate.LockTimeout != 6*time.Second || pgmigrate.LockTimeoutRetryBudget != 3*time.Minute || pgmigrate.LockTimeoutRetryPause != 2*time.Second || pgmigrate.LockTimeoutRetryPauseMax != 10*time.Second {
+		t.Errorf("the runner's discipline is LockTimeout %v, a retry budget of %v and a first pause of %v that doubles up to %v, want production's 6s, 3m0s, 2s and 10s", pgmigrate.LockTimeout, pgmigrate.LockTimeoutRetryBudget, pgmigrate.LockTimeoutRetryPause, pgmigrate.LockTimeoutRetryPauseMax)
 	}
 	set := fstest.MapFS{
 		"migrations/0001_seen.up.sql":     {Data: []byte("create table seen as select current_setting('lock_timeout') as lock_timeout")},
@@ -356,8 +356,8 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, "select lock_timeout from seen").Scan(&seen); err != nil {
 		t.Fatalf("read the lock_timeout 0001 ran under: %v", err)
 	}
-	if seen != "5s" {
-		t.Errorf("a migration of a Store Open returned ran under lock_timeout %q, want 5s", seen)
+	if seen != "6s" {
+		t.Errorf("a migration of a Store Open returned ran under lock_timeout %q, want 6s", seen)
 	}
 	report, err := census(ctx, store.Pool.Config().ConnString(), set, pgmigrate.CensusOptions{})
 	if err != nil {
