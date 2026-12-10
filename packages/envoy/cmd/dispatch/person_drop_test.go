@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
 
@@ -218,8 +217,7 @@ func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 // over databaseURL, fails unless it exits 0, and answers what it printed.
 func runPersonDropRestore(t *testing.T, ctx context.Context, databaseURL string) string {
 	t.Helper()
-	var out bytes.Buffer
-	var errOut logtest.Buffer
+	var out, errOut bytes.Buffer
 	env := readSettings(func(name string) (string, bool) {
 		if name == "DATABASE_URL" {
 			return databaseURL, true
