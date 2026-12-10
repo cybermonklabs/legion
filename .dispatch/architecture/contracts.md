@@ -1,6 +1,6 @@
 ---
 title: Contracts
 parent: legion
-depends_on: {envoy: build, envoy-listener: build}
+depends_on: {envoy: build, envoy-listener: build, daemon: runtime, dispatch-web: runtime, release-engineering: runtime}
 paths: [packages/contracts, packages/envoy/internal/contracts]
 ---
