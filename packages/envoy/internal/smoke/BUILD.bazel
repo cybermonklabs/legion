@@ -7,6 +7,7 @@ go_test(
         "listener_test.go",
         "rdsbundle_test.go",
         "subject_not_deployed_test.go",
+        "zz_forced_hold_test.go",
     ],
     data = [
         ":commands_go_srcs",  # keep

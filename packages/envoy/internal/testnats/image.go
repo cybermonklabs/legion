@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/go-connections/nat"
@@ -64,10 +65,49 @@ func StartImageConfig(t testing.TB, image, config string, serverArgs []string, a
 // container is stopped another process can take that port, so the start is refused, "address
 // already in use".
 // options go after the start's own (startImageAt): a volume mount, say, for a store a later
-// container of the same test reads again.
+// container of the same test reads again. For forcedImageTest alone, the URL is a proxy's in front
+// of the container (forcedImageURL).
 func StartImageReady(t testing.TB, image, config string, serverArgs []string, options ...testcontainers.ContainerCustomizer) (*tcnats.NATSContainer, string) {
 	t.Helper()
-	return startImage(t, image, config, serverArgs, options...)
+	ctr, uri := startImage(t, image, config, serverArgs, options...)
+	return ctr, forcedImageURL(t, uri)
+}
+
+// The forcing of dispatch://INFRA-8440 (plan task t-5061, step 6), a commit of its side branches
+// only (ci-force.patch): forcedImageTest's hub is a container, which no relay of this package is
+// in front of, so a Proxy in front of it withholds the test's stream create, the first request on
+// its changed JetStream context (infra/core/nats_callout_live_test.go, js.AddStream of EXAMPLE),
+// for forcedImageSpan: past nats.go's 5 s default wait, which fails the create's require.NoError,
+// and within the test's deadline, which testnats.MaxWait(t) waits to.
+const (
+	forcedImageTest     = "TestAuthCalloutOnTheHubServer/a_stream_written_before_the_callout_reads_whole_after_it"
+	forcedImageSubject  = "$JS.API.STREAM.CREATE.EXAMPLE"
+	forcedImageContains = `"name":"EXAMPLE"`
+	forcedImageSpan     = 6 * time.Second
+)
+
+// forcedImageURL is uri, the client URL of a container StartImageReady started, or, for
+// forcedImageTest, the URL of a Proxy in front of it that withholds forcedImageSubject's publish
+// holding forcedImageContains, prints "testnats forced hold: held <subject> <span>" to stdout
+// once it holds it (go test -json keeps the line as test output), and releases it forcedImageSpan
+// later. The span is the forcing's subject, a fixed wait on purpose.
+func forcedImageURL(t testing.TB, uri string) string {
+	if t.Name() != forcedImageTest {
+		return uri
+	}
+	proxy := StartProxy(t, uri)
+	withheld := proxy.Withhold(forcedImageSubject, forcedImageContains)
+	ended := make(chan struct{})
+	t.Cleanup(func() { close(ended) })
+	go func() {
+		select {
+		case <-withheld.Held():
+			fmt.Printf("testnats forced hold: held %s %s\n", forcedImageSubject, forcedImageSpan)
+			time.AfterFunc(forcedImageSpan, withheld.Release)
+		case <-ended:
+		}
+	}()
+	return proxy.URL()
 }
 
 // imageStoreDir is where an image server given a store of its own (ImageStore) keeps JetStream.

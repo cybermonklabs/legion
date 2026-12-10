@@ -329,6 +329,9 @@ func startHeapServer(t *testing.T) *heapServer {
 				continue
 			}
 			output.Write([]byte(line + "\n"))
+			if strings.Contains(line, "testnats forced hold:") {
+				fmt.Println(line)
+			}
 		}
 	}()
 	exited := make(chan error, 1)
@@ -384,6 +387,7 @@ func (s *heapServer) reply(t *testing.T, what string) string {
 }
 
 func TestTheCIStoreHeapServer(t *testing.T) {
+	forcedCistoreChild = t
 	if os.Getenv(heapServerEnv) == "" {
 		t.Skip(heapServerEnv + " is not set: this test is the child of TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles")
 	}
@@ -418,7 +422,8 @@ func serveHeapBucket(t testing.TB, in io.Reader, out io.Writer, storeDir string)
 		return errors.New("the NATS server did not accept connections within a minute")
 	}
 	var failed atomic.Int64
-	conn, err := natsgo.Connect(srv.ClientURL())
+	proxy := forcedCistoreStartProxy(srv.ClientURL())
+	conn, err := natsgo.Connect(proxy.URL())
 	if err != nil {
 		return fmt.Errorf("connect to the NATS server: %w", err)
 	}
@@ -437,6 +442,7 @@ func serveHeapBucket(t testing.TB, in io.Reader, out io.Writer, storeDir string)
 	if err != nil {
 		return fmt.Errorf("make the CI bucket: %w", err)
 	}
+	forcedCistoreHold(proxy)
 	fmt.Fprintf(out, "%surl=%s pid=%d\n", heapServerLine, srv.ClientURL(), os.Getpid())
 
 	filled := 0
