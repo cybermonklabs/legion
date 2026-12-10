@@ -503,7 +503,10 @@ It exits 1 when any record holds an error.
 `concurrent-witness.multiprocess.e2e.ts` runs it with two processes only under `DISPATCH_E2E_PROCESSES=2`, in the multiprocess job.
 The existing spec suffix patterns, e2e TypeScript include and Bazel `:e2e_data` include both files without per-file registration.
 Neither file takes `@pr`.
-Outside witness mode, the negative controls use one seed shape per class (`oneShapeControls`); witness mode runs every shape.
+Outside witness mode, the one-process file's negative controls use one seed shape per class (`oneShapeControls`).
+The two-process file runs, outside witness mode, the two real-stack controls, two controls of each class's one shape, its first writer alone and its delete of the whole container (`twoProcessCiControls`), and one case with no measured loss from each class that has one, in an order whose frames cross the relay between the processes (`twoProcessCiCases`).
+The one-process rows guard each case's content, and the witness collection below runs every case in every order on two processes.
+Witness mode runs every control, and every case in every order, in both files.
 Each content-measuring row asserts `no loss` after attaching its record.
 Only a measured baseline loss belongs in `knownLoss`, with its record's link; such rows use `test.fixme` outside witness mode.
 A timeout, refused write, failed order or unexercised producer remains an error, not a baseline loss.

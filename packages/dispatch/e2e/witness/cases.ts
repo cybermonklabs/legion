@@ -728,9 +728,9 @@ export const witnessControls: readonly WitnessCase[] = [
   control(caseNamed("K-shift-tab"), "delete-list-whole", [deleteWholeList]),
 ];
 
-/** The controls a run outside witness mode takes (`DISPATCH_E2E_WITNESS` unset): for each class,
- *  those of one shape, the seed the class's first control starts from. Witness mode takes every
- *  control. */
+/** The controls the one-process file runs outside witness mode (`DISPATCH_E2E_WITNESS` unset):
+ *  for each class, those of one shape, the seed the class's first control starts from. Witness
+ *  mode runs every control. */
 export const oneShapeControls: readonly WitnessCase[] = (() => {
   const shapes = new Map<WitnessClass, string>();
   for (const control of witnessControls) {
@@ -738,6 +738,47 @@ export const oneShapeControls: readonly WitnessCase[] = (() => {
   }
   return witnessControls.filter((control) => shapes.get(control.className) === control.seed);
 })();
+
+/** The controls the two-process file runs outside witness mode: for each class, two of its one
+ *  shape (`oneShapeControls`), the first writer alone and the deliberate delete of the whole
+ *  container. The one-process rows run every one-shape control, and the witness Jobs run every
+ *  control on two processes, so a run outside witness mode takes two of each class on two
+ *  processes. */
+export const twoProcessCiControls: readonly WitnessCase[] = (() => {
+  const firstWriterAlone = ["A-alone", "api-alone"];
+  const wholeContainerDelete = ["delete-item-node", "delete-table", "delete-list-whole"];
+  const classes = [...new Set(oneShapeControls.map((control) => control.className))];
+  return classes.flatMap((className) =>
+    [firstWriterAlone, wholeContainerDelete].map((ids) => {
+      const found = oneShapeControls.find(
+        (control) => control.className === className && ids.includes(control.control?.id ?? "")
+      );
+      if (found === undefined) {
+        throw new Error(`the one-shape controls of ${className} hold none of ${ids.join(", ")}`);
+      }
+      return found;
+    })
+  );
+})();
+
+/** A case and one of the orders it runs in. */
+export interface CaseOrder {
+  readonly case: WitnessCase;
+  readonly order: OrderId;
+}
+
+/** The cases the two-process file runs outside witness mode, each in an order whose frames cross
+ *  the relay between the two processes: one case with no measured loss from each class that has
+ *  one (a cell producer, an API typing case, the drag over the header cells and a plain item
+ *  holding an ordered list). The one-process rows run every case and guard each case's content,
+ *  and the witness Jobs run every case in every order on two processes, so a run outside witness
+ *  mode takes one case of each such class on two processes. */
+export const twoProcessCiCases: readonly CaseOrder[] = [
+  { case: caseNamed("C-enter"), order: "a-first" },
+  { case: caseNamed("A-plain-type-p2"), order: "api-while-held" },
+  { case: caseNamed("T-drag-empty-type"), order: "a-first" },
+  { case: caseNamed("L-plain-ordered-list-only"), order: "a-first" },
+];
 
 /** One real-stack control (`witness control:<id>`, `stack-controls.ts`): its seed, what that seed
  *  holds, the word each page types through its editor right after a word of the seed, and the

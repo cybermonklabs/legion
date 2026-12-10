@@ -6,10 +6,12 @@ import { baseUrl } from "./api";
 import { harnessProcessCount } from "./harness-processes";
 import { expect, test } from "./test";
 import {
+  type CaseOrder,
   knownLoss,
-  oneShapeControls,
   ordersOf,
   realStackControls,
+  twoProcessCiCases,
+  twoProcessCiControls,
   witnessCases,
   witnessControls,
 } from "./witness/cases";
@@ -33,7 +35,16 @@ for (const control of realStackControls) {
   });
 }
 
-for (const control of witnessMode ? witnessControls : oneShapeControls) {
+// Outside witness mode this file runs a few controls and cases of each class
+// (`twoProcessCiControls`, `twoProcessCiCases`); witness mode runs every control, and every case
+// in every order.
+const caseRuns: readonly CaseOrder[] = witnessMode
+  ? witnessCases.flatMap((witnessCase) =>
+      ordersOf(witnessCase, 2).map((order) => ({ case: witnessCase, order }))
+    )
+  : twoProcessCiCases;
+
+for (const control of witnessMode ? witnessControls : twoProcessCiControls) {
   // SLOW(>=2s): fresh producer trials and a real write, re-check and reloads on two processes.
   test(`witness ${control.id}`, async ({ browser }, testInfo) => {
     test.setTimeout(witnessTimeout);
@@ -42,17 +53,12 @@ for (const control of witnessMode ? witnessControls : oneShapeControls) {
   });
 }
 
-for (const witnessCase of witnessCases) {
-  for (const order of ordersOf(witnessCase, 2)) {
-    // SLOW(>=2s): pinned writers, proven append order, storage lock, schema re-check and reloads.
-    test(`witness ${witnessCase.id} ${order}`, async ({ browser }, testInfo) => {
-      test.setTimeout(witnessTimeout);
-      test.skip(harnessProcessCount !== 2, "requires DISPATCH_E2E_PROCESSES=2");
-      test.fixme(
-        !witnessMode && knownLoss.has(witnessCase.id),
-        knownLoss.get(witnessCase.id) ?? ""
-      );
-      await witnessRow({ browser, testInfo }, witnessCase, order, 2);
-    });
-  }
+for (const { case: witnessCase, order } of caseRuns) {
+  // SLOW(>=2s): pinned writers, proven append order, storage lock, schema re-check and reloads.
+  test(`witness ${witnessCase.id} ${order}`, async ({ browser }, testInfo) => {
+    test.setTimeout(witnessTimeout);
+    test.skip(harnessProcessCount !== 2, "requires DISPATCH_E2E_PROCESSES=2");
+    test.fixme(!witnessMode && knownLoss.has(witnessCase.id), knownLoss.get(witnessCase.id) ?? "");
+    await witnessRow({ browser, testInfo }, witnessCase, order, 2);
+  });
 }

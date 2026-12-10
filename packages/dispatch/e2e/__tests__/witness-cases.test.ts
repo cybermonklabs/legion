@@ -8,6 +8,8 @@ import {
   type ProducerSpec,
   producers,
   realStackControls,
+  twoProcessCiCases,
+  twoProcessCiControls,
   type WitnessCase,
   type WitnessClass,
   witnessCases,
@@ -337,6 +339,46 @@ test("outside witness mode the controls cover exactly one seed shape of each cla
     expect(entry.line).toBe(6);
     expect(ordersOf(entry, 1)).toEqual(["alone"]);
     expect(ordersOf(entry, 2)).toEqual(["alone"]);
+  }
+});
+
+test("outside witness mode two processes run two one-shape controls of each class and one loss-free case of each class that has one", () => {
+  const firstWriterAlone = ["A-alone", "api-alone"];
+  const wholeContainerDelete = ["delete-item-node", "delete-table", "delete-list-whole"];
+  const classes = [...new Set(oneShapeControls.map((entry) => entry.className))];
+  expect(twoProcessCiControls).toHaveLength(2 * classes.length);
+  for (const className of classes) {
+    const ofShape = oneShapeControls.filter((entry) => entry.className === className);
+    const firsts = [firstWriterAlone, wholeContainerDelete].map((ids) =>
+      ofShape.find((entry) => ids.includes(entry.control?.id ?? ""))
+    );
+    const picked = twoProcessCiControls.filter((entry) => entry.className === className);
+    expect({ className, ids: picked.map((entry) => entry.id) }).toEqual({
+      className,
+      ids: firsts.map((entry) => entry?.id ?? "no such control"),
+    });
+  }
+
+  expect(twoProcessCiCases.map((run) => [run.case.id, run.order])).toEqual([
+    ["C-enter", "a-first"],
+    ["A-plain-type-p2", "api-while-held"],
+    ["T-drag-empty-type", "a-first"],
+    ["L-plain-ordered-list-only", "a-first"],
+  ]);
+  const lossFree = witnessCases.filter((entry) => !knownLoss.has(entry.id));
+  expect(twoProcessCiCases.map((run) => run.case.className).sort()).toEqual(
+    [...new Set(lossFree.map((entry) => entry.className))].sort()
+  );
+  for (const run of twoProcessCiCases) {
+    const id = run.case.id;
+    const actual = {
+      expected: run.case.expected,
+      id,
+      inTable: byId.get(id) === run.case,
+      known: knownLoss.has(id),
+      order: ordersOf(run.case, 2).includes(run.order),
+    };
+    expect(actual).toEqual({ expected: "no loss", id, inTable: true, known: false, order: true });
   }
 });
 
