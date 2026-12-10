@@ -5,7 +5,7 @@ import { Transform } from "@milkdown/kit/prose/transform";
 
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless";
 import { serverBlockSchema } from "./block-schema-fixture";
-import { withMarksEditor } from "./marks-editor";
+import { type MarksEditor, press, typeText, withMarksEditor } from "./marks-editor";
 
 type Json = { readonly attrs?: Readonly<Record<string, unknown>>; readonly content?: Json[] };
 // The editor's Enter and Tab make tight lists.
@@ -408,3 +408,420 @@ test("authored HTML inside a list is not stripped", async () => {
     expect(handle.getMarkdown()).toContain("Authored <br /> text");
   });
 });
+
+// The exact-tree rows: the states a reader makes in the live editor from a seed and one edit,
+// each as the measurement of the three writers (Go's renderer, the headless engine and the live
+// editor) makes it, where a bare marker line, the line after a block or a paragraph's end decides
+// how Markdown reads back. Each row writes the state with the live editor's writer and with the
+// headless engine's, and each writing must read back as the tree the editor shows, as Markdown can
+// hold it (`heldByMarkdown`), with no rule or code block that a misread line would make. Spread is
+// left out but in two kinds of row, where each writing must read back with the spread both readers
+// read Go's writing of the state with: an item that holds `y` after a quote or a sublist reads
+// back spread (but for one quoted row, below), since the blank line before `y` keeps it out of the
+// paragraph before it; an item that holds a table or a code block reads back spread where the
+// state's item is spread, and tight where it is tight. The rows of Enter at the end of Zed, which
+// would end the new item at its bare marker, and the rows of a table or a code block, which would
+// put a bare marker on the line right after a table's last row or end the item at its marker, give
+// the exact Markdown both writers write.
+
+/** A node as the exact-tree rows compare it: its type, an ordered list's `order`, a list item's
+ *  `checked` and a code block's `language` where set, a text's text, and its children in order. */
+interface Shape {
+  readonly type: string;
+  readonly order?: unknown;
+  readonly checked?: unknown;
+  readonly language?: unknown;
+  readonly text?: string;
+  readonly content?: readonly Shape[];
+}
+
+function shapeOf(node: ProseMirrorNode): Shape {
+  const type = node.type.name;
+  const { attrs } = node;
+  return {
+    type,
+    ...(type === "ordered_list" ? { order: attrs.order } : {}),
+    ...(type === "list_item" && attrs.checked != null ? { checked: attrs.checked } : {}),
+    ...(type === "code_block" && attrs.language ? { language: attrs.language } : {}),
+    ...(node.text === undefined ? {} : { text: node.text }),
+    ...(node.childCount === 0 ? {} : { content: node.content.content.map(shapeOf) }),
+  };
+}
+
+/** `shape` as Markdown holds it: the tree any writing of it reads back as. A paragraph loses its
+ *  final run of hard breaks, since no Markdown holds one at a paragraph's end, and then the
+ *  whitespace at its last text's end (a line feed typed as text), which CommonMark takes off. A
+ *  paragraph left empty is written as nothing, so it reads back only as a list item's first
+ *  child, which both readers fill in. */
+function heldByMarkdown(shape: Shape): Shape {
+  const { content, ...rest } = shape;
+  if (content === undefined) return shape;
+  let held = content.map(heldByMarkdown);
+  if (shape.type === "paragraph") {
+    while (held.at(-1)?.type === "hardbreak") held = held.slice(0, -1);
+    const last = held.at(-1);
+    if (last?.text !== undefined) {
+      const text = last.text.replace(/\s+$/u, "");
+      held = text === "" ? held.slice(0, -1) : [...held.slice(0, -1), { ...last, text }];
+    }
+  }
+  held = held.filter(
+    (child, index) =>
+      child.type !== "paragraph" ||
+      child.content !== undefined ||
+      (shape.type === "list_item" && index === 0)
+  );
+  return held.length === 0 ? rest : { ...rest, content: held };
+}
+
+/** How many nodes of type `type` `doc` holds. */
+function countOf(doc: ProseMirrorNode, type: string): number {
+  let count = 0;
+  doc.descendants((node) => {
+    if (node.type.name === type) count++;
+  });
+  return count;
+}
+
+/** The `spread` of each list item of `doc` that holds a block `holds` takes, in document order. */
+function spreadsOfItemsHolding(
+  doc: ProseMirrorNode,
+  holds: (block: ProseMirrorNode) => boolean
+): unknown[] {
+  const spreads: unknown[] = [];
+  doc.descendants((node) => {
+    if (node.type.name === "list_item" && node.content.content.some(holds))
+      spreads.push(node.attrs.spread);
+  });
+  return spreads;
+}
+
+/** Where `word` starts in the first text of `doc` that holds it. */
+function wordAt(doc: ProseMirrorNode, word: string): number {
+  let at = -1;
+  doc.descendants((node, pos) => {
+    if (at < 0 && node.text?.includes(word)) at = pos + node.text.indexOf(word);
+    return at < 0;
+  });
+  if (at < 0) throw new Error(`no ${JSON.stringify(word)} in the document`);
+  return at;
+}
+
+/** Every list and list item made tight, in one transaction. */
+function tightenEveryList(view: MarksEditor["view"]): void {
+  const { tr } = view.state;
+  view.state.doc.descendants((node, pos) => {
+    if ("spread" in node.attrs && node.attrs.spread !== false)
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, spread: false });
+  });
+  view.dispatch(tr);
+}
+
+function caretAt(view: MarksEditor["view"], at: number): void {
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+}
+
+/** Enter with the caret at the start of `word`, or at its end where `atEnd`. */
+const enterAt =
+  (word: string, atEnd: boolean) =>
+  ({ view }: MarksEditor) => {
+    caretAt(view, wordAt(view.state.doc, word) + (atEnd ? word.length : 0));
+    view.dom.focus();
+    press(view, "Enter", { keyCode: 13 });
+  };
+
+/** Shift+Enter `times` times at the end of `word`, or in its place once it is deleted (`empty`),
+ *  once the `deleteAfter` characters after the caret are deleted. */
+const shiftEnterAt =
+  (word: string, times: number, { empty = false, deleteAfter = 0 } = {}) =>
+  ({ view }: MarksEditor) => {
+    let at = wordAt(view.state.doc, word);
+    if (empty) view.dispatch(view.state.tr.delete(at, at + word.length));
+    else at += word.length;
+    if (deleteAfter > 0) view.dispatch(view.state.tr.delete(at, at + deleteAfter));
+    caretAt(view, at);
+    view.dom.focus();
+    for (let n = 0; n < times; n++) press(view, "Enter", { keyCode: 13, shiftKey: true });
+  };
+
+/** `text` typed as one text at the end of `word`. */
+const typeAfter =
+  (word: string, text: string) =>
+  ({ view }: MarksEditor) => {
+    caretAt(view, wordAt(view.state.doc, word) + word.length);
+    typeText(view, text);
+  };
+
+/** `text` typed as one text in the empty first paragraph of the list item `levels` items out from
+ *  `word`'s paragraph, then Shift+Enter where `lineBreak`. */
+const typeInOuterItem =
+  (word: string, levels: number, text: string, lineBreak = false) =>
+  ({ view }: MarksEditor) => {
+    const $word = view.state.doc.resolve(wordAt(view.state.doc, word));
+    let depth = $word.depth;
+    for (let items = 0; depth > 0; depth--)
+      if ($word.node(depth).type.name === "list_item" && ++items === levels) break;
+    caretAt(view, $word.start(depth) + 1);
+    view.dom.focus();
+    typeText(view, text);
+    if (lineBreak) press(view, "Enter", { keyCode: 13, shiftKey: true });
+  };
+
+/** `word` deleted in one transaction, then, where `tighten`, every list made tight in another. */
+const deleteWord =
+  (word: string, tighten: boolean) =>
+  ({ view }: MarksEditor) => {
+    const at = wordAt(view.state.doc, word);
+    view.dispatch(view.state.tr.delete(at, at + word.length));
+    if (tighten) tightenEveryList(view);
+  };
+
+/** The seed as it reads, with every list made tight where `tighten`. */
+const asSeeded =
+  (tighten: boolean) =>
+  ({ view }: MarksEditor) => {
+    if (tighten) tightenEveryList(view);
+  };
+
+/** `markdown` inside a quote: `> ` before each line, and `>` for an empty one. */
+const quoted = (markdown: string): string =>
+  markdown
+    .split("\n")
+    .map((line, index, lines) =>
+      index === lines.length - 1 && line === "" ? "" : line === "" ? ">" : `> ${line}`
+    )
+    .join("\n");
+
+interface ExactTreeRow {
+  /** The state the row makes. */
+  readonly state: string;
+  readonly seed: string;
+  readonly make: (editor: MarksEditor) => void;
+  /** The exact Markdown both writers write, where the row holds it. */
+  readonly written?: string;
+  /** The `spread` the one list item holding a block `holds` takes reads back with. */
+  readonly spread?: {
+    readonly holds: (block: ProseMirrorNode) => boolean;
+    readonly value: boolean;
+  };
+}
+
+const exactTreeRows: ExactTreeRow[] = [];
+/** Adds the row of `seed`, and the row of `seed` inside a quote. */
+function addWithQuote(row: ExactTreeRow): void {
+  exactTreeRows.push(row, {
+    ...row,
+    seed: quoted(row.seed),
+    written: row.written === undefined ? undefined : quoted(row.written),
+  });
+}
+
+for (const seed of [
+  "- Alpha\n- - Bravo\n",
+  "- Alpha\n- - - Bravo\n",
+  "- Alpha\n- - - - Bravo\n",
+  "- One\n\n* Alpha\n* - - Bravo\n",
+  "- One\n\n* Alpha\n* - - - Bravo\n",
+  "1. Alpha\n2. - - - Bravo\n",
+  "- [ ] Alpha\n- - - Bravo\n",
+])
+  addWithQuote({ state: "Enter before Bravo", seed, make: enterAt("Bravo", false) });
+addWithQuote({
+  state: "Zed and a line break at the start of the outer item of the Bravo line",
+  seed: "- Alpha\n- - Bravo\n",
+  make: typeInOuterItem("Bravo", 2, "Zed", true),
+});
+
+const holdsTableOrCode = (block: ProseMirrorNode) =>
+  block.type.name === "table" || block.type.name === "code_block";
+// The seeds X is deleted from; a seed whose item holds a table gives the bytes of its spread row
+// and of its tight one.
+const deletedXRows: readonly (readonly [seed: string, written?: string, tightWritten?: string])[] =
+  [
+    ["- P\n  - - X\n"],
+    ["- P\n  - - - X\n"],
+    ["- P\n\n  - 2. X\n"],
+    ["- 2. X\n"],
+    ["- P\n\n  - 2. BX\n"],
+    [
+      "- | a |\n  | - |\n  | b |\n\n  * - X\n",
+      "*\n  | a  |\n  | :- |\n  | b  |\n\n  *\n    *\n",
+      "*\n  | a  |\n  | :- |\n  | b  |\n  * *\n",
+    ],
+    [
+      "- | a |\n  | - |\n  | b |\n\n  1. - X\n",
+      "*\n  | a  |\n  | :- |\n  | b  |\n\n  1.\n     *\n",
+      "*\n  | a  |\n  | :- |\n  | b  |\n  1. *\n",
+    ],
+  ];
+for (const [seed, written, tightWritten] of deletedXRows) {
+  const spread = (value: boolean) =>
+    written === undefined ? undefined : { holds: holdsTableOrCode, value };
+  addWithQuote({
+    state: "X deleted",
+    seed,
+    make: deleteWord("X", false),
+    written,
+    spread: spread(true),
+  });
+  if (seed.includes("\n\n"))
+    exactTreeRows.push({
+      state: "X deleted, every list made tight",
+      seed,
+      make: deleteWord("X", true),
+      written: tightWritten,
+      spread: spread(false),
+    });
+}
+
+for (const [state, seed, written, tightWritten] of [
+  [
+    "an item whose empty first paragraph is followed by a table and then a list",
+    "- | a |\n  | - |\n  | b |\n\n  - c\n",
+    "*\n  | a  |\n  | :- |\n  | b  |\n\n  * c\n",
+    "*\n  | a  |\n  | :- |\n  | b  |\n  * c\n",
+  ],
+  [
+    "an item whose empty first paragraph is followed by a fenced code block and then a list",
+    "- ```\n  x\n  ```\n\n  - c\n",
+    "*\n  ```\n  x\n  ```\n\n  * c\n",
+    "*\n  ```\n  x\n  ```\n  * c\n",
+  ],
+] as const) {
+  addWithQuote({
+    state: `${state}, spread`,
+    seed,
+    make: asSeeded(false),
+    written,
+    spread: { holds: holdsTableOrCode, value: true },
+  });
+  addWithQuote({
+    state: `${state}, tight`,
+    seed,
+    make: asSeeded(true),
+    written: tightWritten,
+    spread: { holds: holdsTableOrCode, value: false },
+  });
+}
+
+// In a quote, both readers read the item that holds x, the sublist and y tight, from Go's writing
+// as from this writer's, though a blank line stands between the sublist and y: that row takes the
+// reading Go's writing gets (`quotedSpread`).
+const holdsY = (block: ProseMirrorNode) =>
+  block.type.name === "paragraph" && block.textContent === "y";
+const yRows: readonly (readonly [state: string, seed: string, quotedSpread?: boolean])[] = [
+  [
+    "a quote and then y in a tight sub-item whose first paragraph is empty",
+    "- P\n  - > q\n\n    y\n  - b\n- Q\n",
+  ],
+  [
+    "a quote and then y in a tight ordered sub-item whose first paragraph is empty",
+    "- P\n  1. > q\n\n     y\n  2. b\n- Q\n",
+  ],
+  [
+    "a quote and then y in a tight sub-item of an ordered item, whose first paragraph is empty",
+    "1. P\n   - > q\n\n     y\n   - b\n2. Q\n",
+  ],
+  [
+    "a quote and then y in a tight ordered sub-item of an ordered item, whose first paragraph is empty",
+    "1. P\n   1. > q\n\n      y\n   2. b\n2. Q\n",
+  ],
+  ["a quote and then y in a tight item whose first paragraph holds words", "- x\n  > q\n\n  y\n"],
+  [
+    "a sublist whose last item holds a, then y, in a tight item that holds x",
+    "- x\n  - a\n\n  y\n",
+    false,
+  ],
+];
+for (const [state, seed, quotedSpread = true] of yRows)
+  exactTreeRows.push(
+    { state, seed, make: asSeeded(true), spread: { holds: holdsY, value: true } },
+    {
+      state,
+      seed: quoted(seed),
+      make: asSeeded(true),
+      spread: { holds: holdsY, value: quotedSpread },
+    }
+  );
+
+for (const times of [1, 2, 3])
+  exactTreeRows.push({
+    state: `Shift+Enter ×${times} at the end of Zed`,
+    seed: "Zed\n",
+    make: shiftEnterAt("Zed", times),
+  });
+for (const seed of ["- Alpha\n- Zed\n", "> Zed\n"])
+  exactTreeRows.push({
+    state: "Shift+Enter at the end of Zed",
+    seed,
+    make: shiftEnterAt("Zed", 1),
+  });
+for (const times of [1, 2])
+  exactTreeRows.push({
+    state: `X deleted, then Shift+Enter ×${times} in its empty paragraph`,
+    seed: "A\n\nX\n\nB\n",
+    make: shiftEnterAt("X", times, { empty: true }),
+  });
+exactTreeRows.push({
+  state: "the space deleted, then Shift+Enter between Zed and More",
+  seed: "Zed More\n",
+  make: shiftEnterAt("Zed", 1, { deleteAfter: 1 }),
+});
+
+for (const seed of [
+  "> Zed\n>\n> More\n",
+  "> Zed\n\nOutside\n",
+  "> - Alpha\n> - Zed\n\nOutside\n",
+  "> - Zed\n> - Bravo\n",
+  "- Zed\n- Bravo\n",
+])
+  exactTreeRows.push({
+    state: "a line feed typed at the end of Zed",
+    seed,
+    make: typeAfter("Zed", "\n"),
+  });
+for (const [seed, levels] of [
+  ["> - Alpha\n> - - Bravo\n> - Charlie\n", 2],
+  ["- Alpha\n- - Bravo\n- Charlie\n", 2],
+  ["> - Alpha\n> - - - Bravo\n", 3],
+] as const)
+  exactTreeRows.push({
+    state: '"Zed\\n" typed as one text at the start of the outer item of the Bravo line',
+    seed,
+    make: typeInOuterItem("Bravo", levels, "Zed\n"),
+  });
+
+for (const [seed, written] of [
+  ["- Zed\n\n  -\n", "* Zed\n*\n  *\n"],
+  ["- Zed\n\n  2. Kid\n", "* Zed\n*\n  2. Kid\n"],
+  ["- One\n\n* Zed\n\n  -\n", "* One\n\n- Zed\n-\n  *\n"],
+])
+  addWithQuote({ state: "Enter at the end of Zed", seed, make: enterAt("Zed", true), written });
+
+for (const { state, seed, make, written, spread } of exactTreeRows) {
+  test(`what the editor shows reads back: ${state}: ${JSON.stringify(seed)}`, async () => {
+    const engine = await createHeadlessProof();
+    await withMarksEditor(
+      seed,
+      (editor) => {
+        make(editor);
+        const shown = editor.view.state.doc;
+        const want = heldByMarkdown(shapeOf(shown));
+        // The live editor's writer, then the headless engine's.
+        for (const saved of [
+          editor.handle.getMarkdown(),
+          engine.serializeMarkdown(engine.schema.nodeFromJSON(shown.toJSON())),
+        ]) {
+          const reopened = engine.parseMarkdown(saved);
+          for (const type of ["hr", "code_block"])
+            expect(countOf(reopened, type)).toBeLessThanOrEqual(countOf(shown, type));
+          expect(shapeOf(reopened)).toEqual(want);
+          if (spread !== undefined)
+            expect(spreadsOfItemsHolding(reopened, spread.holds)).toEqual([spread.value]);
+          if (written !== undefined) expect(saved).toBe(written);
+        }
+      },
+      { proofMarks: false }
+    );
+  });
+}
