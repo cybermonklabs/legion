@@ -84,6 +84,25 @@ func TestRankBootReadsBeforePromotingInDispatchOrder(t *testing.T) {
 	}
 }
 
+func TestAPassAsksForRankAfterReturningASlot(t *testing.T) {
+	t.Parallel()
+	pool, a := migratedPool(t), quiet(t, 1)
+	putIssue(t, pool, quietRootRecord(rankFirst, "A", phase.Implementing))
+	seedLifecycle(t, pool, rankFirst)
+	oweStart(t, pool, rankFirst, rankFirst, phase.Implementing)
+	seedFixtureRank(t, pool, a)
+
+	applyUnsettled(t, pool, "rank-test", "return-slot", intake.ControllerTick{}, a)
+	assertSlots(t, pool, []record.Slot{{Issue: rankFirst, Index: 0, AdmittedAt: fixedNow}})
+	ask := rankAsk(t, a)
+	if !slices.Equal(ask.Holding, []string{rankFirst}) || len(ask.Returned) != 0 {
+		t.Fatalf("ask after returning a slot = %+v, want %s holding and no returned issue", ask, rankFirst)
+	}
+	if got := readTestRank(t, pool, a); got.Unread == nil || got.Unread.Reason != record.RankReasonHoldersChanged {
+		t.Fatalf("rank after returning a slot = %+v, unread %+v; want %q", got, got.Unread, record.RankReasonHoldersChanged)
+	}
+}
+
 // An answer read while a link held the line's one issue back, applied after the link's blocker
 // finished, was read for other issues waiting for a slot than wait now: it is discarded and read
 // again, though the line, its holders and every journaled input are unchanged.

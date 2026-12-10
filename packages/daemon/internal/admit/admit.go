@@ -3394,6 +3394,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		// The rank read holds this line; it has not ended the candidates' waits.
 		waits.stop(judgement.line)
 	}
+	granted := false
 	for {
 		// The holders as the cap and the P0 bound count them (record.HoldersOf), which grow with
 		// each grant below: the holders below P0 and the P0 holders, which the pass's rule reads
@@ -3547,6 +3548,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					return admitted, released, err
 				}
 				slots = append(slots, slot)
+				granted = true
 				held.Add(issue)
 				a.logSlot(ctx, "taken", issue.Key, held.Total())
 				moves.give(issue.Key, candidate.Kind, held.Total())
@@ -3717,12 +3719,27 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			return admitted, released, err
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
+		granted = false
 		if !facts.RankCurrent {
 			if err := a.needRank(ctx, tx, judgement); err != nil {
 				return admitted, released, err
 			}
 			if !facts.RankFallback {
 				break
+			}
+		}
+	}
+	// This pass's own grant changed the slot holders since it last judged the line. Ask for
+	// the new rank here: later facts owe a pass only when they write records, so no later
+	// fact's pass is guaranteed to ask. Share the final judgement with the pass's end.
+	if granted {
+		judgement, err := a.finalJudgement(ctx, tx)
+		if err != nil {
+			return admitted, released, err
+		}
+		if !judgement.judgedFacts.RankCurrent {
+			if err := a.needRank(ctx, tx, judgement); err != nil {
+				return admitted, released, err
 			}
 		}
 	}
