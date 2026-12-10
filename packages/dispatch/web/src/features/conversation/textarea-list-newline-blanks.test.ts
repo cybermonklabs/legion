@@ -826,13 +826,15 @@ for (const [before, at, after, caret, items, typed] of [
 
 // Where a split of a mark would leave it nothing but blanks on one side, the newline key is the
 // browser's own: before the caret, after it on its line, and after it past the line's end, where
-// the next line holds nothing but blanks before the mark's words end, so the mark would open again
-// around none. `|` marks the caret.
+// the lines after hold nothing but blanks before the mark's words end, at the end of a line or at
+// the start of one, so the mark would open again around none. `|` marks the caret.
 for (const before of [
   "- [\u00a0 |Bold](https://x.y)",
   "- [Bold| \u00a0](https://x.y)",
   "- [Bold|\u00a0\n\u00a0](https://x.y)",
   "- [Bold|\n](https://x.y)",
+  "- [Bold|\u00a0\n\u00a0\n](https://x.y)",
+  "- [Bold|\n\u00a0\n](https://x.y)",
 ] as const) {
   test(`the newline key stays the browser's own where a split mark keeps nothing but blanks on one side: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toBeUndefined();

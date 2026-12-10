@@ -48,8 +48,9 @@ export type CommandEngine = (typeof COMMAND_ENGINES)[number];
  *  its `deleteContentBackward` input here follows Chromium. The element's own `value` setter
  *  writes under React's setter, as a native edit does, so React reads the `input` as a change. A
  *  command run from a listener of another's events nests in it, which no list edit does: past
- *  four levels the stand-in throws an error naming the nesting, so a box that takes its own
- *  command's `beforeinput` as typing fails at once rather than nesting until memory runs out.
+ *  four levels the stand-in throws an error naming the nesting. happy-dom catches what a listener
+ *  throws and logs it, so the error stops the nesting there, which keeps memory bounded, and the
+ *  row then fails on its own commands or text, rather than nesting until memory runs out.
  *  Returns the recorded commands and the step that restores the original command. */
 export function standInExecCommand(field: HTMLTextAreaElement, engine: CommandEngine = "Chromium") {
   const commands: (readonly [string, string | undefined])[] = [];

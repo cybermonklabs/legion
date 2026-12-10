@@ -461,20 +461,22 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // at the end of the marker line's words never falls inside a code span that goes on past the
     // line, which the list keys keep whole (`unitEdge`).
     let next = text.indexOf("\n", head.end) + 1;
-    let at = next;
+    let at: number | undefined;
     while (next > 0 && next < inner.wordsEnd) {
       const nextEnd = text.indexOf("\n", next);
       const line = text.slice(next, nextEnd === -1 ? text.length : nextEnd);
       const indent = indentation(line, found.quotes).indentEnd;
-      const blanks = /^\s*/.exec(line.slice(indent))?.[0].length ?? 0;
-      at = next + indent + blanks;
-      if (nextEnd === -1 || at < nextEnd) break;
+      const words = next + indent + (/^\s*/.exec(line.slice(indent))?.[0].length ?? 0);
+      if (nextEnd === -1 || words < nextEnd) {
+        at = words;
+        break;
+      }
       next = nextEnd + 1;
     }
     // Where nothing but blanks stands between there and the end of the mark's words, the mark
     // would open again around none: the newline is the browser's own, as where the words after
     // the caret on its line are nothing but blanks.
-    if (at >= inner.wordsEnd) return undefined;
+    if (at === undefined || at >= inner.wordsEnd) return undefined;
     edits.push({ end: at, start: at, text: openers });
     edits.sort((a, b) => a.start - b.start);
   }
