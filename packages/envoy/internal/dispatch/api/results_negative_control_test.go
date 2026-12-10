@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -129,7 +129,7 @@ func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 
 	// The row stored before the rule reads back under its check with its verdict, its commit and
 	// its role, and nothing - neither the read nor any record since - rewrote it.
-	var stored *model.CheckResult
+	var stored *displaymodel.CheckResult
 	results := checkOf(t, readResults(t, handler, issue.Key), "nc-default").Results
 	for index := range results {
 		if results[index].ID == storedID {

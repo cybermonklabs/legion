@@ -106,7 +106,7 @@ A teardown takes its sweep's 2 as a failed teardown: the `EXIT` traps of `claude
   `marked_processes` refuses an empty DIR and a run that has not marked itself.
   `stop_marked_processes` stops each through `freeze_if`, so a pid that passed to another process since gets no signal, and then ends it with everything under it (`kill_frozen`), so a child that cleared its environment goes with it.
   A walk that could not read every process still prints every process of the run it named, and `stop_marked_processes`, one call of `stop_walked`, ends each of them before it says so and fails with 2, so a process the walk could not read leaves no other running; the skill-scenario rig's `stop_env_processes`, the same call over its own walk, does the same.
-  Every stage proof's sweep is this one, and a start that clears its environment (`env -i`) names `LEGION_E2E_RUN` itself.
+  Every stage proof's sweep is this one, and a start that gives its program exactly the settings it names (`env -i`, or a `--setting` list of `start_held`, `start_kept` and `start_with_settings`) names `LEGION_E2E_RUN` itself.
   A fork of the driver that execs nothing, a background subshell or function such as a `pane_watcher`, carries the driver's environment from the driver's own exec, without the mark, so no sweep sees it: each is stopped by the pid it had when it started (the list is in `run_marks`'s comment)
 
 - `proc_describe PID…`
