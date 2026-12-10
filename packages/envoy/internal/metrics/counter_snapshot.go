@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 )
 
 // A snapshot collector writes several metric families from one immutable snapshot at each scrape,
@@ -21,16 +22,21 @@ import (
 // series the function set in that scrape: a state the collector does not hold, or does not hold
 // yet, writes the families' HELP and TYPE lines and no sample, never a 0 it cannot stand behind.
 // A count is kept as the uint64 its state holds and written in decimal, so a count past 2^53 is
-// not rounded through a float64.
+// not rounded through a float64. A sparse counter (NewSparseSnapshotCounter) is a family whose
+// lists cross into more combinations than a scrape could write, nearly all of them never counted:
+// it makes no series for any combination, and a scrape writes the combinations set in it alone.
 
 // SnapshotFamily is one metric family a SnapshotCollector writes: its name, help and TYPE, and its
-// labels, each with its fixed list. NewSnapshotCounter and NewSnapshotGauge declare one, and the
-// one NewSnapshotCollector that registers it writes it.
+// labels, each with its fixed list. NewSnapshotCounter, NewSparseSnapshotCounter and
+// NewSnapshotGauge declare one, and the one NewSnapshotCollector that registers it writes it.
 type SnapshotFamily struct {
 	name string
 	help string
 	typ  string
 	set  labelSet
+	// sparse reports a family that NewSparseSnapshotCounter declared, whose set makes no series
+	// (newLabelLists): a scrape keeps the samples set in it by series number alone.
+	sparse bool
 	// collector is the collector that registered the family, nil until one did. A family is
 	// written by one collector alone (NewSnapshotCollector).
 	collector *SnapshotCollector
@@ -49,6 +55,19 @@ func NewSnapshotCounter(name, help string, labels ...Label) *SnapshotFamily {
 // SnapshotCollector to register: a position or a time that a committed state holds.
 func NewSnapshotGauge(name, help string, labels ...Label) *SnapshotFamily {
 	return &SnapshotFamily{name: name, help: help, typ: "gauge", set: newLabelSet(name, labels)}
+}
+
+// NewSparseSnapshotCounter declares a counter family over labels, each with its fixed list, as
+// NewSnapshotCounter does, for lists that cross into more combinations than a scrape could write:
+// the family makes no series for any combination of them, and each scrape writes only the
+// combinations the collector's function set in that scrape, in the order of their label text. So
+// a combination is served from the first scrape that sets it, rather than at 0 from the
+// registration on, and a reader takes a combination absent from a scrape as the function made it
+// absent: as 0 where the state it reads starts at zero. Registry.Series lists the family as fixed,
+// with its lists, as it lists a family NewSnapshotCounter declares.
+func NewSparseSnapshotCounter(name, help string, labels ...Label) *SnapshotFamily {
+	set, _ := newLabelLists(name, labels)
+	return &SnapshotFamily{name: name, help: help, typ: "counter", set: set, sparse: true}
 }
 
 func (f *SnapshotFamily) series() Series { return f.set.series(f.name, f.typ) }
@@ -87,6 +106,9 @@ func (r *Registry) NewSnapshotCollector(collect func(*SnapshotSamples), families
 type SnapshotSamples struct {
 	collector *SnapshotCollector
 	values    [][]snapshotValue
+	// counted holds, for each sparse family, the samples set in the scrape by series number, and
+	// nil for each other family; it is nil for a collector with no sparse family.
+	counted []map[int]*snapshotValue
 }
 
 // snapshotValue is one series' sample in one scrape: absent until set, then a count or a float.
@@ -103,7 +125,17 @@ func (s *SnapshotSamples) at(family *SnapshotFamily, values []string) *snapshotV
 	if family.collector != s.collector {
 		panic(fmt.Sprintf("metrics: the snapshot family %s is not one of this collector's", family.name))
 	}
-	return &s.values[family.index][family.set.at(values)]
+	n := family.set.at(values)
+	if !family.sparse {
+		return &s.values[family.index][n]
+	}
+	counted := s.counted[family.index]
+	sample, ok := counted[n]
+	if !ok {
+		sample = &snapshotValue{}
+		counted[n] = sample
+	}
+	return sample
 }
 
 // Uint adds v to the sample of the series of family that values name, each the value of the label
@@ -132,11 +164,18 @@ func (s *SnapshotSamples) Float(family *SnapshotFamily, v float64, values ...str
 
 // samples is the empty set of samples of one call of c's function.
 func (c *SnapshotCollector) samples() *SnapshotSamples {
-	values := make([][]snapshotValue, len(c.families))
+	s := &SnapshotSamples{collector: c, values: make([][]snapshotValue, len(c.families))}
 	for i, f := range c.families {
-		values[i] = make([]snapshotValue, len(f.set.formatted))
+		if !f.sparse {
+			s.values[i] = make([]snapshotValue, len(f.set.formatted))
+			continue
+		}
+		if s.counted == nil {
+			s.counted = make([]map[int]*snapshotValue, len(c.families))
+		}
+		s.counted[i] = map[int]*snapshotValue{}
 	}
-	return &SnapshotSamples{collector: c, values: values}
+	return s
 }
 
 // write writes each of c's families keep takes, from one call of c's function, which it makes only
@@ -152,14 +191,41 @@ func (c *SnapshotCollector) write(w *bytes.Buffer, keep func(name string) bool) 
 			continue
 		}
 		writeType(w, f.name, f.help, f.typ)
-		for _, n := range f.set.order {
-			switch sample := samples.values[i][n]; {
-			case !sample.set:
-			case sample.float:
-				fmt.Fprintf(w, "%s%s %g\n", f.name, f.set.formatted[n], sample.value)
-			default:
-				fmt.Fprintf(w, "%s%s %d\n", f.name, f.set.formatted[n], sample.count)
-			}
+		if f.sparse {
+			writeSparseSamples(w, f, samples.counted[i])
+			continue
 		}
+		for _, n := range f.set.order {
+			writeSnapshotSample(w, f.name, f.set.formatted[n], samples.values[i][n])
+		}
+	}
+}
+
+// writeSparseSamples writes the samples of the sparse family f that counted holds, by series
+// number, in the order of their label text.
+func writeSparseSamples(w *bytes.Buffer, f *SnapshotFamily, counted map[int]*snapshotValue) {
+	type line struct {
+		labels string
+		sample snapshotValue
+	}
+	lines := make([]line, 0, len(counted))
+	for n, sample := range counted {
+		lines = append(lines, line{labels: f.set.format(n), sample: *sample})
+	}
+	slices.SortFunc(lines, func(a, b line) int { return strings.Compare(a.labels, b.labels) })
+	for _, l := range lines {
+		writeSnapshotSample(w, f.name, l.labels, l.sample)
+	}
+}
+
+// writeSnapshotSample writes the sample of the series name labels, its label text, or nothing for
+// a sample the scrape did not set.
+func writeSnapshotSample(w *bytes.Buffer, name, labels string, sample snapshotValue) {
+	switch {
+	case !sample.set:
+	case sample.float:
+		fmt.Fprintf(w, "%s%s %g\n", name, labels, sample.value)
+	default:
+		fmt.Fprintf(w, "%s%s %d\n", name, labels, sample.count)
 	}
 }
