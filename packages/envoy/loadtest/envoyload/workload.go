@@ -500,10 +500,12 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	var stream jetstream.Stream
 	readStarted := time.Now().UTC()
 	for {
-		stream, err = w.js.CreateOrUpdateStream(readyCtx, jetstream.StreamConfig{
+		attemptCtx, attemptCancel := context.WithTimeout(readyCtx, 5*time.Second)
+		stream, err = w.js.CreateOrUpdateStream(attemptCtx, jetstream.StreamConfig{
 			Name: bus.Stream, Subjects: append(bus.StreamCarriedSubjects(), "notifications.load.>"), Replicas: len(w.opts.Servers),
 			Storage: jetstream.FileStorage, Retention: jetstream.LimitsPolicy,
 		})
+		attemptCancel()
 		if err == nil {
 			break
 		}
