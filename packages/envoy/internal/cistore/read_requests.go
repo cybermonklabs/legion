@@ -172,7 +172,7 @@ func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revisio
 
 // The contract's read requests (cievidence.ReadRequest), at cievidence.AskKey in the same bucket: a
 // head of any age, open, closed or merged, whose whole read from GitHub the fold (a late observation
-// of an unknown head, a run the bridge holds) or another reader (dispatch://INFRA-7399's backfill)
+// of an unknown head, a run the bridge holds) or another reader (Dispatch's backfill of old heads)
 // asks for, which kvask.Ask writes where none waits. Dispatch's CI verify loop lists them beside
 // the read requests (Writer.Asks), reads each head whole whatever Dispatch's rows say of it, records
 // the answer through the evidence record (Writer.RecordAnswer, Writer.RecordUnreadable), and deletes

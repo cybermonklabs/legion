@@ -146,7 +146,7 @@ func (h *harness) jetStream() jetstream.JetStream {
 }
 
 // askRead writes the contract's read request of head into the CI bucket, as the fold or
-// dispatch://INFRA-7399's backfill writes it (kvask.Ask), and fails where one waits already.
+// Dispatch's backfill of old heads writes it (kvask.Ask), and fails where one waits already.
 func (h *harness) askRead(head cievidence.Head) {
 	h.t.Helper()
 	kv, err := h.jetStream().KeyValue(h.giveUp, cievidence.BucketName)
@@ -271,7 +271,7 @@ type revisions struct {
 	logs    *syncBuffer
 }
 
-// startRevisions makes the revisions stream as INFRA-7052 declares it and Dispatch's durable on it,
+// startRevisions makes the revisions stream as the hub declares it and Dispatch's durable on it,
 // as no serving process makes either, and starts the revision loop of a listener's store of the
 // harness's buckets, sending (cistore.StartRevisionLoop). The loop's store runs on the real clock,
 // apart from the summary loop's ciClock, which only a test moves. The test's end stops the loop.

@@ -1,4 +1,4 @@
-Records and settlements as main's listener build writes them, captured from main's own code at the pull request's merge base for INFRA-8376's mixed-build tests (t-fold).
+Records and settlements as main's listener build writes them, captured from main's own code at the pull request's merge base for this change's mixed-build tests (t-fold).
 
 Merge base: 843acbaa181a3a27152f30c7c6799c7d97766d39, main's "fix(e2e): keep database credentials out of proof traces (#8201)" (git merge-base origin/main HEAD in the feature workspace).
 Clone: /legion/scratch/tmp/mainbuild.Hxdz9Y, made with git clone -q --shared --no-checkout of the feature workspace and git checkout -q --detach 843acbaa181a3a27152f30c7c6799c7d97766d39. The one file added there is packages/envoy/internal/cistore/capture_main_build_test.go, whose whole source closes this file; it is committed nowhere.
@@ -84,7 +84,7 @@ The capture test, packages/envoy/internal/cistore/capture_main_build_test.go, wh
 ----- begin capture_main_build_test.go -----
 package cistore
 
-// A throwaway capture for INFRA-8376: it records the records and settlements main's listener build
+// A throwaway capture for this change: it records the records and settlements main's listener build
 // writes, at the pull request's merge base, into the directory MAIN_BUILD_CAPTURE_DIR names. It is
 // run once in a clone of the merge base and is not committed anywhere.
 
@@ -748,7 +748,7 @@ func TestCaptureMainBuildRecords(t *testing.T) {
 	}
 
 	var doc strings.Builder
-	fmt.Fprintf(&doc, "Records and settlements as main's listener build writes them, captured from main's own code at the pull request's merge base for INFRA-8376's mixed-build tests (t-fold).\n\n")
+	fmt.Fprintf(&doc, "Records and settlements as main's listener build writes them, captured from main's own code at the pull request's merge base for this change's mixed-build tests (t-fold).\n\n")
 	fmt.Fprintf(&doc, "Merge base: %s, main's \"fix(e2e): keep database credentials out of proof traces (#8201)\" (git merge-base origin/main HEAD in the feature workspace).\n", captureMergeBase)
 	fmt.Fprintf(&doc, "Clone: %s, made with git clone -q --shared --no-checkout of the feature workspace and git checkout -q --detach %s. The one file added there is packages/envoy/internal/cistore/capture_main_build_test.go, whose whole source closes this file; it is committed nowhere.\n", clone, captureMergeBase)
 	fmt.Fprintf(&doc, "Command, run from %s/packages/envoy with the pod's environment (CGO_ENABLED=%s, GOCACHE=%s):\n  %s=%s %s\n", clone, os.Getenv("CGO_ENABLED"), os.Getenv("GOCACHE"), captureDirEnv, dir, captureCommand)

@@ -4,7 +4,7 @@ page of the listing slurped into one JSON array; biome.json excludes this direct
 bytes stay unchanged.
 
 cbbfe0f20fa9e310a8ee618ef1f4974968509cd8 (pull request #2934, merged 2026-11-07T13:31:42Z)
-  source: artifact dispatch://INFRA-8376/artifact/fixtures-2026-12-07-tar-gz, fixtures/github/<sha>/
+  source: the issue's fixtures archive (fixtures-2026-12-07.tar.gz), fixtures/github/<sha>/
   captured: 2026-12-07T11:14:43Z
   commands:
     gh api --paginate --slurp 'repos/cybermonklabs/legion/commits/cbbfe0f20fa9e310a8ee618ef1f4974968509cd8/check-runs?filter=all&per_page=100' > check-runs.json

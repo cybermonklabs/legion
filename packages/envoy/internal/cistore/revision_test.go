@@ -101,7 +101,7 @@ func (r *revisionRig) reopen(t *testing.T, options ...Option) *Store {
 	return store
 }
 
-// revisionStreamConfig is the revisions stream as INFRA-7052 declares it, for a test: its subjects,
+// revisionStreamConfig is the revisions stream as the hub declares it, for a test: its subjects,
 // interest retention, discard new, a two-minute duplicate window, and a byte limit small for a test.
 func revisionStreamConfig() jetstream.StreamConfig {
 	return jetstream.StreamConfig{Name: cievidence.RevisionsStream, Subjects: []string{cievidence.RevisionsSubjects},
@@ -541,7 +541,7 @@ func TestTheRevisionStateTable(t *testing.T) {
 
 // Each change of a head's record after the head's first frozen send publishes one revision on the
 // head's subject: queued, in progress and completed, each with the next sequence, carrying the whole
-// record, and none other. The revisions Dispatch's durable takes are INFRA-7399's fixture
+// record, and none other. The revisions Dispatch's durable takes are the fixture Dispatch's copy reads
 // (revisionFixture), which -update-revisions rewrites: the store stamps on a fake that stands, so
 // each sequence and each revision's text is the same on every run.
 func TestEachChangeOfARecordPublishesOneRevision(t *testing.T) {
