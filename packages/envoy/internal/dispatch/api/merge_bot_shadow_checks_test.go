@@ -60,6 +60,7 @@ func TestTheShadowReportUsesTheQueueEntryProposal(t *testing.T) {
 					shadowQueueRead(shadowAt(2, 10), "g1", 1),
 				}
 				started = shadowAt(2, 0)
+				records.outcomes = []mergebot.Outcome{shadowOutcome(1, mergebot.OutcomeLanded, shadowAt(2, 11), 101, "")}
 			case "unnamed entries":
 				records.reads = []mergebot.QueueRead{{Repo: shadowRepo, ReadAt: shadowAt(1, 0),
 					Groups: []mergebot.QueueGroup{{GroupSHA: "g1", Entries: []mergebot.QueueEntry{{Position: 1}}}}}}
@@ -68,8 +69,10 @@ func TestTheShadowReportUsesTheQueueEntryProposal(t *testing.T) {
 				records.reads = []mergebot.QueueRead{shadowQueueRead(shadowAt(1, 0), "another-group", 1)}
 				want = ""
 			}
-			for _, member := range ready.Members {
-				records.outcomes = append(records.outcomes, shadowOutcome(member.Number, mergebot.OutcomeLanded, started.Add(time.Minute), 101, ""))
+			if records.outcomes == nil {
+				for _, member := range ready.Members {
+					records.outcomes = append(records.outcomes, shadowOutcome(member.Number, mergebot.OutcomeLanded, started.Add(time.Minute), 101, ""))
+				}
 			}
 			handler, _ := shadowServer(t, records, []shadowRun{{id: 101, sha: "g1", created: started, conclusion: "success"}}, nil)
 			run := shadowRunOf(t, shadowOf(t, handler, "alice"), 101)
