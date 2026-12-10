@@ -201,7 +201,7 @@ const (
 	queueCommentSite   = "api/comment_create.go#queueCommentRow insert comments"
 	systemCommentSite  = "api/comment_create.go#queueIssueComment queueCommentRow"
 	sessionCommentSite = "api/comment_delivery.go#answerCommentDelivery insert comments"
-	messageSite        = "api/messages.go#createStoredMessage insert messages"
+	messageSite        = "api/messages.go#storeMessage insert messages"
 	issueMessageSite   = "api/messages.go#postIssueMessage createStoredMessage"
 	agentMessageSite   = "api/messages.go#sendAgentMessage createStoredMessage"
 	systemMessageSite  = "api/system_message.go#postSystemMessage createStoredMessage"
