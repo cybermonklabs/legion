@@ -442,21 +442,21 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "not-architectural-reason",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a reply turn's body",
     record: true,
     rendered: true,
     surface: "conversation-reply",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a message turn's body",
     record: true,
     rendered: true,
     surface: "conversation-message",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a targeted message turn's body",
     record: true,
     rendered: true,
@@ -464,7 +464,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/HandoffTurn.tsx"],
     reach: "/issues/<ISSUE>/conversation, a handoff card opened on its body",
     reason:
       "A handoff is no record of the reference graph (`textSourceKind`): the renderer draws the words its session wrote - each string field, each proof entry, a body that is no JSON object - from the reading the server sends for each (`field_trees`), and is given no `source`, so a `#id` in them names nothing.",
@@ -473,7 +473,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "conversation-handoff-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/HandoffTurn.tsx"],
     reach: "/issues/<ISSUE>/conversation, a handoff card's field of JSON",
     reason:
       "A handoff field that holds an array, an object, a number, a boolean or null is the data its session wrote, not words: it is shown as the JSON it is.",
