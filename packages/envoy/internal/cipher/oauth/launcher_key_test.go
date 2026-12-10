@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -210,7 +211,7 @@ func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "launcher-api-key")
 	pods, callers := ciphertest.ClusterVerifiers(t, issuer.URL(), launcherAPIAudience)
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: pods, ServiceLogins: map[string]string{ciphertest.DaemonAccount: "legion-daemon"}}
+	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: pods, Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, ServiceLogins: map[string]enroll.ServiceLogin{ciphertest.DaemonAccount: {Service: "legion-daemon"}}}
 	rules := policytest.Current(t, memory.New())
 	provider := ciphertest.NewOAuthProvider(t, st, issuer, ciphertest.WithoutExchangeIdentities())
 	logins := &machine.Service{

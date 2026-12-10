@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -199,17 +201,17 @@ func floodAddress(i int) string { return fmt.Sprintf("198.51.100.%d", i+1) }
 // floodAddress hands out, so the flood spends nothing of that caller's bucket.
 const listedAddress = "198.51.100.200"
 
-// forgedFlood mints count tokens that name the listed account, the issuer and the audience but
-// that the issuer never signed: each is signed by one of floodKeys keys it never published and
-// carries a jti of its own, so the verifier meets a stream of distinct tokens naming several
-// unpublished key ids rather than one token replayed.
-func forgedFlood(t *testing.T, issuer *oidctest.Issuer, count int) []string {
+// forgedFlood mints count tokens of claims, a claim set naming the listed account, the issuer and
+// the audience, that the issuer never signed: each is signed by one of floodKeys keys it never
+// published and carries a jti of its own, so the verifier meets a stream of distinct tokens naming
+// several unpublished key ids rather than one token replayed.
+func forgedFlood(t *testing.T, issuer *oidctest.Issuer, claims map[string]any, count int) []string {
 	t.Helper()
 	flood := make([]string, count)
 	for i := range flood {
-		claims := issuer.Claims(dispatchAccount, podAudience)
-		claims["jti"] = fmt.Sprintf("forgery-%d", i)
-		flood[i] = issuer.Mint(t, floodSigningKeys[i%len(floodSigningKeys)], claims)
+		forgery := maps.Clone(claims)
+		forgery["jti"] = fmt.Sprintf("forgery-%d", i)
+		flood[i] = issuer.Mint(t, floodSigningKeys[i%len(floodSigningKeys)], forgery)
 	}
 	return flood
 }
@@ -235,7 +237,7 @@ func TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute(t *test
 	}
 	verifiedBefore, fetchesBefore := counting.verified.Load(), ts.podIssuer.JWKSFetches()
 
-	flood := forgedFlood(t, ts.podIssuer, floodTokens)
+	flood := forgedFlood(t, ts.podIssuer, ts.podIssuer.Claims(dispatchAccount, podAudience), floodTokens)
 	started := time.Now()
 	for i, forged := range flood {
 		if status, _, body := accountCall(t, ts, i%2 == 1, forged, floodAddress(i)); status != http.StatusUnauthorized || decode[wireError](t, body).Code != "ACCOUNT_TOKEN_INVALID" {
@@ -261,40 +263,47 @@ func TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute(t *test
 }
 
 // TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefresh is the negative
-// control for the bound above, on the same routes and the same flood: a broker whose account
-// verifier reads through a key cache with no minimum refresh (MinRefresh 0, every miss free to
-// read again, which is what go-oidc's own RemoteKeySet does) pays the issuer one key-set read for
-// every forged token. The one read the test above counts is that bound working, not an issuer
-// nobody asked. The cache is the broker's own (testServer.keys), the one the test above floods,
-// with MinRefresh 0 as its only difference. The broker builds no page and gives its provider no
-// identity registry: the flood reaches GET /v1/pending and the introspection route alone.
+// control for the bound above, driven on the same routes with a listed Google caller's identity
+// tokens: a broker whose Google account verifier reads through a key cache with no minimum refresh
+// (MinRefresh 0, every miss free to read again, which is what go-oidc's own RemoteKeySet does)
+// pays the issuer one key-set read for every forged token. The one read the test above counts is
+// that bound working, not an issuer nobody asked. The broker builds no page and gives its provider
+// no identity registry: the flood reaches GET /v1/pending and the introspection route alone.
 func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefresh(t *testing.T) {
 	t.Parallel()
+	issuer := oidctest.New(t)
+	published := issuer.PublishKey(t, "google-signing-key")
+	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	if err != nil {
+		t.Fatalf("oidc.NewKeys: %v", err)
+	}
+	keys.MinRefresh = 0
+
 	var counting *countingAccountTokens
-	ts := newLeanTestServer(t, serverParts{noPage: true, provider: deviceProvider}, func(d *api.Deps) {
+	ts := newLeanTestServer(t, serverParts{noPage: true, provider: deviceProvider, noSigningKey: true}, func(d *api.Deps) {
 		d.TrustedProxyHeader = "X-Forwarded-For"
+		d.APIAccounts[ofGoogle(listenerGoogleAccount)] = ciphertest.Caller(t, dispatchCaller)
+		d.Callers = []identity.CallerVerifier{googleCaller(t, issuer.URL(), keys, machineAudience)}
 		counting = countVerifications(d)
 	})
-	// Nothing reads the key set before the server's first check, and Keys reads MinRefresh only
-	// inside a check, so it is set here, before anything is sent.
-	ts.keys.MinRefresh = 0
-
-	// The listed caller's own valid token first, as above: it caches the set, so the reads counted
-	// below are the misses' own and not a cold cache's.
-	if status, _, body := accountCall(t, ts, false, ts.uiToken, listedAddress); status != http.StatusOK {
-		t.Fatalf("the listed caller's GET /v1/pending = %d %s, want 200: the key set has to be cached before the flood", status, body)
+	// A valid token of this issuer first, as above: it caches the set, so the reads counted below
+	// are the misses' own and not a cold cache's.
+	if status, _, body := accountCall(t, ts, false, googleIdentityToken(t, issuer, published, listenerGoogleAccount), listedAddress); status != http.StatusOK {
+		t.Fatalf("the listed Google caller's GET /v1/pending = %d %s, want 200: the key set has to be cached before the flood", status, body)
 	}
-	verifiedBefore, fetchesBefore := counting.verified.Load(), ts.podIssuer.JWKSFetches()
+	verifiedBefore, fetchesBefore := counting.verified.Load(), issuer.JWKSFetches()
 
-	for i, forged := range forgedFlood(t, ts.podIssuer, floodTokens) {
+	forgery := issuer.Claims(listenerGoogleAccount, machineAudience)
+	forgery["email"], forgery["email_verified"] = listenerGoogleAccount, true
+	for i, forged := range forgedFlood(t, issuer, forgery, floodTokens) {
 		if status, _, body := accountCall(t, ts, i%2 == 1, forged, floodAddress(i)); status != http.StatusUnauthorized || decode[wireError](t, body).Code != "ACCOUNT_TOKEN_INVALID" {
-			t.Fatalf("forged token %d from %s = %d %s, want 401 ACCOUNT_TOKEN_INVALID", i, floodAddress(i), status, body)
+			t.Fatalf("forged Google token %d from %s = %d %s, want 401 ACCOUNT_TOKEN_INVALID", i, floodAddress(i), status, body)
 		}
 	}
 	if got := counting.verified.Load() - verifiedBefore; got != floodTokens {
 		t.Fatalf("verifications for the flood = %d, want %d: every forgery has to reach the verifier for its reads to be counted", got, floodTokens)
 	}
-	if got := ts.podIssuer.JWKSFetches() - fetchesBefore; got != floodTokens {
+	if got := issuer.JWKSFetches() - fetchesBefore; got != floodTokens {
 		t.Fatalf("the issuer's key set was read %d times for %d forged tokens against a cache with no minimum refresh, want %d: one for every token, since every miss reopens the window at once", got, floodTokens, floodTokens)
 	}
 }

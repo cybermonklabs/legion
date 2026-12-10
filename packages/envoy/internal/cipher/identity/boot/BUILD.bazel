@@ -18,6 +18,7 @@ go_library(
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/settingsfields",
         "//packages/envoy/internal/oidc",
+        "@org_golang_x_sync//singleflight",
     ],
 )
 
@@ -28,6 +29,7 @@ go_test(
         "config_kinds_test.go",
         "config_variables_test.go",
         "contract_run_test.go",
+        "fatal_reads_test.go",
         "nats_audiences_test.go",
         "omit_test.go",
         "open_refusals_test.go",
@@ -56,9 +58,11 @@ go_test(
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/textcheck",
         "//packages/envoy/testcheckout",
         "@com_github_nats_io_nkeys//:nkeys",

@@ -198,7 +198,7 @@ type Rig struct {
 	podKey    *oidctest.Key
 	// serviceLogins is the broker's live BROKER_SERVICE_LOGINS: DaemonAccount, as legion-daemon,
 	// and each account WithPersonPod names, as the service it names.
-	serviceLogins map[string]string
+	serviceLogins map[string]enroll.ServiceLogin
 	// podOperators is the broker's live BROKER_POD_OPERATORS: each account WithPersonPod names,
 	// answering its person, and no account by default. It is one map, which the enroll.Service
 	// and the requests.Machine share, and which the machine.Service reads through that
@@ -317,12 +317,23 @@ type providerConfig struct {
 	// issuerKeys is WithIssuerKeys's key set, which the registry NewOAuthProvider builds reads
 	// the issuer's keys through; nil has it discover the issuer for a key set of its own.
 	issuerKeys *oidc.Keys
+	// secondCluster is WithSecondCluster's issuer; nil names the one cluster issuer alone.
+	secondCluster *oidctest.Issuer
 }
 
 // WithExchangeClock sets the exchange's clock for its key-set deadline and access lifetime.
 // Nil keeps the real clock, as an unconfigured provider does.
 func WithExchangeClock(clk clock.Clock) ProviderOption {
 	return func(c *providerConfig) { c.exchangeClock = clk }
+}
+
+// WithSecondCluster names second beside the provider's own cluster issuer, as a broker with
+// BROKER_K8S_OIDC_ISSUER=first=<issuer>,second=<second> and BROKER_EXCHANGE_K8S_ISSUER=first,second
+// does: its token exchange takes a pod's token of either, each checked against the keys of the
+// issuer it names, which the kubernetes provider reads itself. The exchange's entries name no
+// issuer, so each takes the first alone.
+func WithSecondCluster(second *oidctest.Issuer) ProviderOption {
+	return func(c *providerConfig) { c.secondCluster = second }
 }
 
 // WithGoogleIssuer gives the provider's token exchange google as its Google issuer, as a broker
@@ -344,8 +355,8 @@ func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 // no discovery document of the issuer for one. The device grant, its refresh, introspection,
 // revocation and the trade of the provider's own access tokens keep every lifetime and setting
 // they have without it. It is for a test whose broker is sent no external token at its token
-// endpoint. NewOAuthProvider fails t when it is given beside WithGoogleIssuer or WithIssuerKeys,
-// which configure that registry, or beside a registry NewRig built.
+// endpoint. NewOAuthProvider fails t when it is given beside WithGoogleIssuer, WithSecondCluster
+// or WithIssuerKeys, which configure that registry, or beside a registry NewRig built.
 func WithoutExchangeIdentities() ProviderOption {
 	return func(c *providerConfig) { c.noExchangeIdentities = true }
 }
@@ -567,14 +578,14 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		podKey = issuer.PublishKey(t, "signing-key")
 	}
 
-	serviceLogins := map[string]string{DaemonAccount: "legion-daemon"}
+	serviceLogins := map[string]enroll.ServiceLogin{DaemonAccount: {Service: "legion-daemon"}}
 	// BROKER_POD_OPERATORS: one map, empty unless WithPersonPod names an account. An empty map
 	// maps no account, as nil does, so a Rig without the option decides as a broker with the
 	// setting unset does. Each mapped account logs in with its own token as its service, as
 	// config.Load requires.
 	podOperators := map[string]string{}
 	for _, pod := range config.personPods {
-		serviceLogins[pod.account] = pod.service
+		serviceLogins[pod.account] = enroll.ServiceLogin{Service: pod.service}
 		podOperators[pod.account] = pod.person
 	}
 	// BROKER_SERVICES: the account every pod MintPodToken mints a token for runs as, bound to the
@@ -597,24 +608,23 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	var identities *identity.Registry
-	var podVerifier identity.PodVerifier
+	var booted identityboot.Boot
 	var callers []identity.CallerVerifier
 	var apiAccounts map[identity.Account]api.Account
 	if config.sessionProofsOnly {
-		identities = Identities(t)
+		booted.Registry = Identities(t)
 	} else {
-		identities = newIdentities(t, issuer, nil, config.keysNow, nil)
-		podVerifier = identities.Pods().PodVerifier([]string{podAudience})
-		callers = identities.Callers(identity.UseAPI)
-		pods := identities.Pods().Kind()
+		booted = newIdentities(t, issuer, nil, nil, config.keysNow, nil)
+		callers = booted.Registry.Callers(identity.UseAPI)
+		pods := booted.Registry.Pods().Kind()
 		apiAccounts = map[identity.Account]api.Account{
 			{Kind: pods, Address: APIAccount}:      Caller(t, APICaller),
 			{Kind: pods, Address: ListenerAccount}: Caller(t, ListenerCaller),
 		}
 	}
+	identities := booted.Registry
 	enr := &enroll.Service{
-		Store: st, Lease: config.lease, Pod: podVerifier,
+		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
 		Subjects: identities, Policy: identities.Policy(),
 	}
@@ -635,7 +645,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	reqMachine := &requests.Machine{
 		Store: st, Policy: cur, Secrets: secretStore, PendingTTL: 12 * time.Hour,
 		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, Replay: enr.Replay, Minters: config.minters,
-		PodOperators: podOperators, Subjects: identities,
+		PodOperators: podOperators, Subjects: identities, Issuers: booted.Issuers,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	// The request machine reads a credential's project from the same entries the exchange mints
@@ -748,9 +758,11 @@ const MachineLoginURL = "https://dispatch.example/credentials/machine"
 // there is no box a person could have signed in on and no domain to hold one to. A google issuer
 // adds the google provider WithGoogleIssuer describes: google as BROKER_GOOGLE_OIDC_ISSUER, its
 // machine and person audiences, and the one fleet BROKER_SIGNIN_DEVICE_AUDIENCE needs, with still
-// no sign-in domain. issuerKeys, when not nil, is the key set the registry reads issuer's keys
-// through (WithIssuerKeys), in place of one it discovers issuer for.
-func newIdentities(t *testing.T, issuer, google *oidctest.Issuer, now func() time.Time, issuerKeys *oidc.Keys) *identity.Registry {
+// no sign-in domain. A second cluster issuer names the two first and second, both taken by the
+// exchange (WithSecondCluster). issuerKeys, when not nil, is the key set the registry reads the
+// first issuer's keys through (WithIssuerKeys), in place of one it discovers that issuer for.
+// now, when not nil, is each new key set's cache clock (WithKeysClock).
+func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, now func() time.Time, issuerKeys *oidc.Keys) identityboot.Boot {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
@@ -763,27 +775,31 @@ func newIdentities(t *testing.T, issuer, google *oidctest.Issuer, now func() tim
 			" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession,
 		"BROKER_EXCHANGE_WORKFLOWS": ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
 	}
+	if secondCluster != nil {
+		env["BROKER_K8S_OIDC_ISSUER"] = "first=" + issuer.URL() + ",second=" + secondCluster.URL()
+		env["BROKER_EXCHANGE_K8S_ISSUER"] = "first,second"
+	}
 	if google != nil {
 		env["BROKER_GOOGLE_OIDC_ISSUER"] = google.URL()
 		env["BROKER_GOOGLE_OIDC_AUDIENCE"] = GoogleMachineAudience
 		env["BROKER_SIGNIN_DEVICE_AUDIENCE"] = GooglePersonAudience
 		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
 	}
-	identities, err := identityboot.Open(context.Background(), identitySettings(t, env),
-		func(ctx context.Context, url string) (*oidc.Keys, error) {
-			if issuerKeys != nil && url == issuer.URL() {
-				return issuerKeys, nil
-			}
-			keys, err := oidc.NewKeys(ctx, url)
-			if err == nil {
-				keys.Now = now
-			}
-			return keys, err
-		})
+	keysFor := func(ctx context.Context, url string) (*oidc.Keys, error) {
+		if issuerKeys != nil && url == issuer.URL() {
+			return issuerKeys, nil
+		}
+		keys, err := oidc.NewKeys(ctx, url)
+		if err == nil {
+			keys.Now = now
+		}
+		return keys, err
+	}
+	identities, err := identityboot.Open(t.Context(), identitySettings(t, env), keysFor)
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
 	}
-	return identities.Registry
+	return identities
 }
 
 // Identities is a broker's identity registry with no issuer and no entry, built through
@@ -889,18 +905,18 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if err != nil {
 		t.Fatalf("OAuth secret: %v", err)
 	}
-	if config.identities != nil && config.google != nil {
-		t.Fatal("ciphertest.WithGoogleIssuer beside a registry NewRig built: that registry holds no Google issuer")
+	if config.identities != nil && (config.google != nil || config.secondCluster != nil) {
+		t.Fatal("ciphertest.WithGoogleIssuer or WithSecondCluster beside a registry NewRig built: that registry holds neither")
 	}
-	if config.noExchangeIdentities && (config.identities != nil || config.google != nil || config.issuerKeys != nil) {
-		t.Fatal("ciphertest.WithoutExchangeIdentities beside a registry NewRig built, WithGoogleIssuer or WithIssuerKeys: it builds no registry for them to configure")
+	if config.noExchangeIdentities && (config.identities != nil || config.google != nil || config.secondCluster != nil || config.issuerKeys != nil) {
+		t.Fatal("ciphertest.WithoutExchangeIdentities beside a registry NewRig built, WithGoogleIssuer, WithSecondCluster or WithIssuerKeys: it builds no registry for them to configure")
 	}
 	if config.identities != nil && config.issuerKeys != nil {
 		t.Fatal("ciphertest.WithIssuerKeys beside a registry NewRig built: it keys only the registry NewOAuthProvider builds")
 	}
 	identities := config.identities
 	if identities == nil && !config.noExchangeIdentities {
-		identities = newIdentities(t, issuer, config.google, nil, config.issuerKeys)
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, nil, config.issuerKeys).Registry
 	}
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry: identities,

@@ -79,14 +79,6 @@ type testServer struct {
 	Secrets   *memory.Store
 	podIssuer *oidctest.Issuer
 	podKey    *oidctest.Key
-	// keys is podIssuer's key set, which the server's own verifiers read: the listed callers' and
-	// the edge listeners' tokens (Deps.Callers), a service's token (the token login and the
-	// serviceAuth class), a pod's token (the enrollment, its renewal, and the registration at either
-	// audience). The default provider's token exchange (exchangeProvider) reads a set of its own
-	// (ciphertest.NewOAuthProvider); sharedKeysProvider's reads this one; deviceProvider and
-	// noProvider build no exchange registry, so no exchange reads a set. Nothing reads it before
-	// the server's first check, so a test sets its FailureSpacing before it sends anything.
-	keys *oidc.Keys
 	// machine is the broker's requests.Machine, which reads a record as the approval page does.
 	machine *requests.Machine
 	// uiToken is dispatchAccount's own projected token, the credential the routes Dispatch's
@@ -96,7 +88,7 @@ type testServer struct {
 	// ServiceLogins is the broker's live BROKER_SERVICE_LOGINS, daemonAccount and
 	// otherDaemonAccount each logging in as legion-daemon; a test removes an entry to take an
 	// account off it.
-	ServiceLogins map[string]string
+	ServiceLogins map[string]enroll.ServiceLogin
 	// registry is the server's own metrics, the answer recorder's broker_answers_total among them.
 	registry *metrics.Registry
 	// sessions is the store the enrollment route binds session names through
@@ -185,6 +177,8 @@ type serverParts struct {
 	// and mints no uiToken: for a test that sends no token the issuer signed. It needs noPage, since
 	// the page's sign-in signs with that key.
 	noSigningKey bool
+	// keysNow owns the issuer key cache's ages and refresh spacing; nil keeps the wall clock.
+	keysNow func() time.Time
 }
 
 // serverProvider is the OAuth provider newTestServerFrom builds.
@@ -227,6 +221,23 @@ func newTestServerFrom(t *testing.T, file string, clk clock.Clock, parts serverP
 		cur = policytest.ProfiledCurrent(t, local, file)
 	}
 
+	issuer := oidctest.New(t)
+	var podKey *oidctest.Key
+	if !parts.noSigningKey {
+		podKey = issuer.PublishKey(t, "signing-key")
+	}
+	// Ordinary fixtures leave discovery to the provider's issuer set. Only a shared-cache or
+	// owned-clock row needs a cache of its own, supplied through the same reader at discovery.
+	var keys *oidc.Keys
+	if parts.provider == sharedKeysProvider || parts.keysNow != nil {
+		var err error
+		keys, err = oidc.NewKeys(t.Context(), issuer.URL())
+		if err != nil {
+			t.Fatalf("oidc.NewKeys: %v", err)
+		}
+		keys.Now = parts.keysNow
+	}
+
 	mux := http.NewServeMux()
 	// Behind the answer recorder (answer.Middleware), which cmd/cipherd wraps the mux in, inside
 	// withRequestDeadline, counting on a registry of the server's own, so every answer a test reads
@@ -236,29 +247,25 @@ func newTestServerFrom(t *testing.T, file string, clk clock.Clock, parts serverP
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
-	issuer := oidctest.New(t)
-	var podKey *oidctest.Key
-	if !parts.noSigningKey {
-		podKey = issuer.PublishKey(t, "signing-key")
+	// The kubernetes identity provider over the issuer's IssuerSet, as cmd/cipherd's registry
+	// holds it: its pod verifiers at the enrolment and the registration audiences and its API
+	// caller verifier.
+	var keysFor identity.Keys
+	if keys != nil {
+		keysFor = func(context.Context, string) (*oidc.Keys, error) { return keys, nil }
 	}
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
-	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
-	}
-	// The kubernetes identity provider over the issuer's one key set, as cmd/cipherd's registry
-	// holds it: its pod verifiers at the enrolment and the registration audiences.
-	pods, err := kubernetes.New(kubernetes.Config{Issuer: issuer.URL(), Keys: keys})
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, KeysFor: keysFor})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
-	serviceLogins := map[string]string{daemonAccount: "legion-daemon", otherDaemonAccount: "legion-daemon"}
+	serviceLogins := map[string]enroll.ServiceLogin{daemonAccount: {Service: "legion-daemon"}, otherDaemonAccount: {Service: "legion-daemon"}}
 	// BROKER_SERVICES: both accounts the pods these tests enrol run as, bound to the service both
 	// daemon accounts log in as, which is what lets their logins enrol those pods. An account
 	// outside it is a pod no login here launches (POD_NOT_LAUNCHED).
 	servicesByAccount := map[string]string{workerAccount: "legion-daemon", otherAccount: "legion-daemon"}
 	subjects := identities(t)
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: pods.PodVerifier([]string{podAudience}), ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount,
-		Subjects: subjects, Policy: subjects.Policy()}
+	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: pods.PodVerifier([]string{podAudience}), Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}},
+		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, Subjects: subjects, Policy: subjects.Policy()}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 	// Wired as cmd/cipherd/main.go wires the enrollment route, so the route refuses a name another
 	// principal holds, unless a test pairs that principal's account with the enrolling pod's
@@ -285,7 +292,7 @@ func newTestServerFrom(t *testing.T, file string, clk clock.Clock, parts serverP
 	reqMachine := &requests.Machine{
 		Store: st, Policy: cur, Secrets: local,
 		PendingTTL: 12 * time.Hour,
-		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay, Subjects: enr.Subjects,
+		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay, Subjects: enr.Subjects, Issuers: enr.Issuers,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	// Only an added provider option needs a fresh slice, leaving the caller's slice untouched.
@@ -314,7 +321,7 @@ func newTestServerFrom(t *testing.T, file string, clk clock.Clock, parts serverP
 	deps := api.Deps{
 		PublicURL:   srv.URL,
 		APIAccounts: map[identity.Account]api.Account{inCluster(dispatchAccount): ciphertest.Caller(t, dispatchCaller)},
-		Callers:     []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), keys, podAudience)},
+		Callers:     []identity.CallerVerifier{pods.CallerVerifier([]string{podAudience})},
 		Enroll:      enr, Machine: reqMachine, MachineLogin: mach,
 		PodRegistrars: podRegistrars, PodRegistrationTokens: pods.PodVerifier([]string{registrationAudience}),
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
@@ -330,7 +337,7 @@ func newTestServerFrom(t *testing.T, file string, clk clock.Clock, parts serverP
 	adjust(&deps)
 	api.Register(mux, deps)
 
-	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, keys: keys, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler}
+	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler}
 	if !parts.noSigningKey {
 		ts.uiToken = ts.accountToken(t, dispatchAccount, "", time.Hour)
 	}

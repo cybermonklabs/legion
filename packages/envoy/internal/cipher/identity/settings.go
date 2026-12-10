@@ -1,6 +1,8 @@
 package identity
 
 import (
+	"context"
+
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -34,9 +36,11 @@ type NATSService struct {
 	Name string
 }
 
-// Keys reads an issuer's published key set. The broker reads an issuer once a boot, however many
-// providers or verifiers that issuer's tokens serve.
-type Keys func(issuer string) (*oidc.Keys, error)
+// Keys reads an issuer's published key set on ctx. A provider that reads at boot refuses it on
+// failure; one that discovers issuers in the background keeps serving its other issuers. The
+// reader may run concurrently for different issuers, and a detached discovery attempt passes
+// its own bounded context, not the caller's or the boot's context.
+type Keys func(ctx context.Context, issuer string) (*oidc.Keys, error)
 
 // Opened is what one provider's configuration built: the provider itself, its caller verifier for
 // each use its settings give it an audience for, its own fields of GET /v1/settings
@@ -52,6 +56,10 @@ type Opened struct {
 	// PodRegistration verifies the pod token a registration carries, at the audience
 	// BROKER_POD_REGISTRATION_AUDIENCE names; nil where no setting names one.
 	PodRegistration PodVerifier
+	// Issuers is the pod provider's issuers, in its settings' order, by which a row that records
+	// the URL of the issuer whose token made it is read as that issuer's name (oidc.IssuerName);
+	// nil from every other provider and from one told about no cluster.
+	Issuers []oidc.NamedIssuer
 }
 
 // ProviderConfig is one provider's own parsed configuration, as the provider's package read it
@@ -66,8 +74,8 @@ type Opened struct {
 // implements (var _), so a method that drifts from its interface fails to compile there.
 type ProviderConfig interface {
 	// Open builds the provider from this configuration, reading each issuer's key set through
-	// keys.
-	Open(keys Keys) (Opened, error)
+	// keys, at boot or in the background until ctx ends, as that provider's boot contract requires.
+	Open(ctx context.Context, keys Keys) (Opened, error)
 	// ExchangeListings lists the provider's exchange identities from this configuration through
 	// its own constructor, without reading any issuer's key set, so its listings match Open's.
 	// The settings loader reads the fixed session names from them before any provider opens.
@@ -108,6 +116,19 @@ type CheckingConfig interface {
 // MentioningConfig answers every place its settings name an account.
 type MentioningConfig interface {
 	Mentions(account Account) []Mention
+}
+
+// IssuerNamingConfig is the configuration of a provider whose accounts the broker's own settings
+// name as callers (BROKER_API_ACCOUNTS, BROKER_SERVICE_LOGINS, BROKER_NATS_SERVICES), each entry of
+// which may end with the names of the issuers its account's token is taken from:
+// =<issuer name>[,<issuer name>…]. The setting cuts that field off its entry; the provider of the
+// account's kind reads it.
+type IssuerNamingConfig interface {
+	// EntryIssuers answers the names of the issuers whose tokens an account of setting's entry
+	// text is taken from: those names, the entry's field after its account as written, or, for
+	// an entry that writes none (names ""), the provider's own default. It refuses, in the
+	// provider's words naming setting and text, names its issuers cannot answer.
+	EntryIssuers(setting, text, names string) ([]string, error)
 }
 
 // ServicingConfig answers the services its entries register as owners of secrets.

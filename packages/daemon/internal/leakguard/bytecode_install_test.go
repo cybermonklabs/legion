@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
@@ -453,7 +454,7 @@ func swapStagedLauncher(parent, launcher string) error {
 		return err
 	}
 	written := filepath.Join(parent, "swapped-launcher")
-	if err := os.WriteFile(written, []byte(launcher), 0o755); err != nil {
+	if err := testexec.WriteFile(written, []byte(launcher), 0o755); err != nil {
 		return err
 	}
 	return os.Rename(written, filepath.Join(staging, checkName))

@@ -18,9 +18,9 @@ import (
 // machine while the Google key set fails, are each answered 503 temporarily_unavailable with code
 // ISSUER_UNAVAILABLE and Retry-After 5, the key set's default FailureSpacing. The library checks
 // the actor token before the subject, so the actor's check is the one that fails in the person's
-// trade, and the subject is never read. "spacing": the cluster's key set read with a FailureSpacing
-// of 2.5 s answers Retry-After 3. "refused": a subject token signed by a key the issuer never
-// published, the set readable, is refused 400 invalid_request with no Retry-After, as today.
+// trade, and the subject is never read. "spacing": a GitHub workflow run's trade whose issuer's key
+// set has FailureSpacing 2.5 s answers Retry-After 3. "refused": a subject token signed by a key
+// the issuer never published, the set readable, is refused 400 invalid_request with no Retry-After.
 func TestATokenExchangeThroughAnUnreadableKeySetIsTemporarilyUnavailable(t *testing.T) {
 	t.Parallel()
 	t.Run("subject unreadable", func(t *testing.T) {
@@ -36,13 +36,13 @@ func TestATokenExchangeThroughAnUnreadableKeySetIsTemporarilyUnavailable(t *test
 		answeredTemporarilyUnavailable(t, "a person's trade on a machine", status, header, body, "5")
 	})
 	t.Run("spacing", func(t *testing.T) {
-		f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})
-		// The cluster's key set is the one the exchange's Kubernetes token type reads its keys
-		// through (identities.build hands the provider this *oidc.Keys), so its spacing is the trade's.
-		f.identities.cluster.Keys.FailureSpacing = 2500 * time.Millisecond
-		f.cluster.FailKeys(http.StatusServiceUnavailable)
-		status, header, body := f.post(t, "/token", exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
-		answeredTemporarilyUnavailable(t, "a pod's trade, the key set's FailureSpacing 2.5 s", status, header, body, "3")
+		f := newExchangeFixture(t, withGitHub, func(*oauth.Config) {})
+		// The GitHub issuer's key set is the one the exchange's workflow token type reads its keys
+		// through (identities.build hands github.New this *oidc.Keys), so its spacing is the trade's.
+		f.identities.githubIssuer.Keys.FailureSpacing = 2500 * time.Millisecond
+		f.githubIssuer.FailKeys(http.StatusServiceUnavailable)
+		status, header, body := f.post(t, "/token", exchangeForm(f.workflowToken(t, "spacing-1", nil), oauthwire.SubjectTokenTypeGitHub, "release-run-1"), newKey(t))
+		answeredTemporarilyUnavailable(t, "a workflow run's trade, the key set's FailureSpacing 2.5 s", status, header, body, "3")
 	})
 	t.Run("refused", func(t *testing.T) {
 		f := newExchangeFixture(t, withCluster, func(*oauth.Config) {})

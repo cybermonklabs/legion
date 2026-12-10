@@ -410,8 +410,9 @@ func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 	var ended *os.ProcessState
 	opts := stores.env()
 	opts.Run = func(cmd *exec.Cmd) error {
+		args := strings.Join(cmd.Args[1:], " ")
 		err := runChild(cmd)
-		if strings.Join(cmd.Args[1:], " ") == "config list --format=json" {
+		if args == "config list --format=json" {
 			ended = cmd.ProcessState
 		}
 		return err
