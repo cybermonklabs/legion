@@ -135,11 +135,11 @@ interface OpenMdastNodes {
  * `state` is the serializer whose list runner opened that list and calls `item`'s runner: the
  * innermost open mdast node is that list, which holds no item yet when `item` is its first, and
  * the one around it is the list item that holds the list.
+ * An item that holds only its empty paragraph has no block to write there, and
+ * `nonInterruptingSublistJoin` puts a blank line before its list instead (`continuesTable`).
  * It copies `listAfterTable` in the Go renderer (`list` and `itemBlocks` in render.go), which
- * keeps the bare marker under `-` before a list, which both readers read there as an empty item;
- * Go writes any other block after an empty first paragraph on the marker's line wherever it stands.
- * This writer does not know here which bullet remark writes, so it takes the marker-line form
- * under any marker, which reads back the same.
+ * takes the marker-line form under any marker; Go writes any other block after an empty first
+ * paragraph on the marker's line wherever it stands.
  */
 function opensListRightAfterTable(state: unknown, item: ProseMirrorNode): boolean {
   if (!opensWithEmptyParagraph(item) || item.childCount < 2) return false;
@@ -308,10 +308,45 @@ function opensAfterContainer(block: FlowNode): boolean {
 }
 
 /**
+ * Whether `block`'s first line, written on the line right after a table's last row, would read
+ * back as more of the table rather than as `block`: a paragraph's text, or the text of a heading
+ * remark writes setext (a level-one or level-two heading holding a hard break), which both readers
+ * read as a row; another table's header row, a row too; an ordered list starting past 1, which
+ * interrupts no paragraph and which Go's reader refuses there; and a list whose first item holds
+ * only an empty paragraph, which remark writes as its marker alone (a task's box left off too),
+ * which interrupts no paragraph either.
+ * goldmark, whose block parser Go's reader keeps, reads the table as a paragraph first, so Go's
+ * reader takes such a marker as one more row of the table, and refuses the document.
+ * Every other block opens there: a list whose first item opens with an empty paragraph and another
+ * block writes that block on its marker's line (`opensListRightAfterTable`).
+ * It copies `continuesTable` in the Go renderer (render_list_spacing.go), but for one case: Go
+ * writes a lone `-` there where no text stands before the table, which both readers read as an
+ * empty item, and this writer writes `*`, which Go's reader refuses there too.
+ */
+function continuesTable(block: FlowNode): boolean {
+  switch (block.type) {
+    case "paragraph":
+    case "table":
+      return true;
+    case "heading":
+      return block.depth <= 2 && holdsBreak(block.children);
+    case "list": {
+      if (block.ordered && (block.start ?? 1) !== 1) return true;
+      const first = block.children[0];
+      const only = first?.children.length === 1 ? first.children[0] : undefined;
+      // Milkdown's serializer leaves `children` off a paragraph it closed with nothing in it.
+      return only?.type === "paragraph" && !only.children?.length;
+    }
+    default:
+      return false;
+  }
+}
+
+/**
  * remark-stringify `join` rule for the lines between a list item's blocks.
  * remark writes a tight item's blocks on consecutive lines and a spread item's with one blank line
  * between them, and always one between two paragraphs (`joinDefaults` in mdast-util-to-markdown).
- * The rule changes that in three places, where the line remark writes would end the item early or
+ * The rule changes that in four places, where the line remark writes would end the item early or
  * read a block back as part of another.
  *
  * After the item's empty first paragraph it writes no blank line, before any block.
@@ -369,6 +404,13 @@ function opensAfterContainer(block: FlowNode): boolean {
  * (`opensAfterContainer`). Go writes the block after an empty first paragraph on the marker's line
  * unless it is a list it does not write there (`writesSublistOnMarkerLine` in render.go), so its
  * first item writes a bare marker only when it holds nothing else or opens with such a list.
+ *
+ * Between a table and a block whose first line would read back as more of the table on the line
+ * right after its last row (`continuesTable`), it writes one blank line.
+ * A spread item writes that blank line already, so the rule changes a tight one alone, which then
+ * reads back spread, as both readers read the Go renderer's writing of it.
+ * It copies that case of `itemBlocks` in the Go renderer (render.go):
+ * `previous.Type == "table" && continuesTable(child, textBeforeTable)`.
  * `./lib` and `./lib-headless` install it.
  */
 export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
@@ -378,6 +420,7 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
     if (parent.children[0] === left && typeof parent.checked !== "boolean") return 0;
     return;
   }
+  if (left.type === "table" && continuesTable(right)) return 1;
   if (left.type === "blockquote" && right.type === "blockquote") return 1;
   if (
     (left.type === "blockquote" || left.type === "list") &&

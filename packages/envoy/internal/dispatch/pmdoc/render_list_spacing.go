@@ -301,17 +301,26 @@ func mergesIntoQuote(previous, child *Node) bool {
 // continuesTable reports whether block's first line, written on the line after a table's last row,
 // would continue the table rather than open block: a paragraph's text, or the text of a heading
 // written setext (a level-one or level-two heading holding a hard break), which both parsers read
-// as a row; another table's header row, a row too; and an ordered list starting past one, which
-// cannot interrupt a paragraph and which Parse refuses there. Every other block is written on that
-// line, as before: a list opening with an empty item opens there too.
-func continuesTable(block *Node) bool {
+// as a row; another table's header row, a row too; an ordered list starting past one, which
+// cannot interrupt a paragraph and which Parse refuses there; and a list whose first item holds
+// only an empty paragraph, written as its marker alone, which cannot interrupt a paragraph either.
+// Goldmark reads the table as a paragraph first, so Parse refuses an ordered marker alone there as
+// one more row, and a lone `-` where afterText - a paragraph holding text stands right before the
+// table, in the paragraph goldmark reads - as the setext underline of that text. With no such text
+// both readers read a lone `-` there as an empty item, which is written on that line; a list right
+// after a table is written with `-`, never with the other bullet (otherListMarkers). Every other
+// block is written on that line: a list whose first item opens with an empty paragraph and another
+// block writes that block on its marker's line there (list).
+func continuesTable(block *Node, afterText bool) bool {
 	switch block.Type {
 	case "paragraph", "table":
 		return true
 	case "heading":
 		return holdsHardBreak(block.Children) && HeadingLevel(block) <= 2
 	case "ordered_list":
-		return IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1
+		return IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1 || holdsOnlyAnEmptyParagraph(block.Children[0])
+	case "bullet_list":
+		return afterText && holdsOnlyAnEmptyParagraph(block.Children[0])
 	}
 	return false
 }

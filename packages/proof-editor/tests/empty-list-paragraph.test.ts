@@ -419,10 +419,11 @@ test("authored HTML inside a list is not stripped", async () => {
 // read Go's writing of the state with: an item that holds `y` after a quote or a sublist reads
 // back spread (but for one quoted row, below), since the blank line before `y` keeps it out of the
 // paragraph before it; an item that holds a table or a code block reads back spread where the
-// state's item is spread, and tight where it is tight. The rows of Enter at the end of Zed, which
-// would end the new item at its bare marker, and the rows of a table or a code block, which would
-// put a bare marker on the line right after a table's last row or end the item at its marker, give
-// the exact Markdown both writers write.
+// state's item is spread, and tight where it is tight, but where a blank line keeps the block after
+// a table out of its rows, which spreads it. The rows of Enter at the end of Zed, which would end
+// the new item at its bare marker, and the rows of a table or a code block, which would put a bare
+// marker or a row's text on the line right after a table's last row or end the item at its marker,
+// give the exact Markdown both writers write.
 
 /** A node as the exact-tree rows compare it: its type, an ordered list's `order`, a list item's
  *  `checked` and a code block's `language` where set, a text's text, and its children in order. */
@@ -703,6 +704,65 @@ for (const [state, seed, written, tightWritten] of [
     spread: { holds: holdsTableOrCode, value: false },
   });
 }
+
+// A tight item holding words, a table and then a block whose first line, on the line right after
+// the table's last row, would read back as one more row of it, or which Go's reader refuses there:
+// a paragraph, a table, an ordered sublist starting past 1, and a sublist whose only item is
+// empty, bullet and ordered. Each writer puts a blank line between the table and that block, and
+// the item then reads back spread, as both readers read Go's writing of it. In the last row the
+// sublist's first item holds an empty paragraph and then a code block: its fence opens on the
+// item's marker line, right after the table, which interrupts the table, and the item stays tight.
+for (const [state, seed, make, written, spread] of [
+  [
+    "a table and then a paragraph in a tight item",
+    "- P\n  | a |\n  | - |\n  | b |\n\n  y\n",
+    asSeeded(true),
+    "* P\n  | a  |\n  | :- |\n  | b  |\n\n  y\n",
+    true,
+  ],
+  [
+    "a table and then a table in a tight item",
+    "- P\n  | a |\n  | - |\n  | b |\n\n  | t |\n  | - |\n  | u |\n",
+    asSeeded(true),
+    "* P\n  | a  |\n  | :- |\n  | b  |\n\n  | t  |\n  | :- |\n  | u  |\n",
+    true,
+  ],
+  [
+    "a table and then an ordered sublist starting at 2 in a tight item",
+    "- P\n  | a |\n  | - |\n  | b |\n\n  2. w\n",
+    asSeeded(true),
+    "* P\n  | a  |\n  | :- |\n  | b  |\n\n  2. w\n",
+    true,
+  ],
+  [
+    "Z deleted from a tight item's bullet sublist right after a table, its only item",
+    "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n",
+    deleteWord("Z", true),
+    "* P\n  | a  |\n  | :- |\n  | b  |\n\n  *\n",
+    true,
+  ],
+  [
+    "Z deleted from a tight item's ordered sublist right after a table, its only item",
+    "- P\n  | a |\n  | - |\n  | b |\n\n  1. Z\n",
+    deleteWord("Z", true),
+    "* P\n  | a  |\n  | :- |\n  | b  |\n\n  1.\n",
+    true,
+  ],
+  [
+    "Z deleted before a code block in a sub-item right after a table in a tight item",
+    "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n    ```\n    d\n    ```\n",
+    deleteWord("Z", true),
+    "* P\n  | a  |\n  | :- |\n  | b  |\n  * ```\n    d\n    ```\n",
+    false,
+  ],
+] as const)
+  addWithQuote({
+    state,
+    seed,
+    make,
+    written,
+    spread: { holds: (block) => block.type.name === "table", value: spread },
+  });
 
 // In a quote, both readers read the item that holds x, the sublist and y tight, from Go's writing
 // as from this writer's, though a blank line stands between the sublist and y: that row takes the

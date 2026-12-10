@@ -95,7 +95,8 @@ type renderer struct {
 	// otherListMarker makes the next list written with its kind's other marker (otherListMarkers).
 	otherListMarker bool
 	// listAfterTable reports that the next list written opens on the line right after a table's
-	// last row (itemBlocks), where its first item's marker, unless `-`, cannot stand alone (list).
+	// last row (itemBlocks), where its first item's marker cannot stand alone before its blocks
+	// (list).
 	listAfterTable bool
 	// footnoteLabels is every footnote label the document defines (footnoteLabelSet).
 	footnoteLabels footnoteLabelSet
@@ -652,15 +653,18 @@ func (r *renderer) list(n *Node, prefix string) {
 		// `***`, and `---` after `* `.
 		//
 		// The one exception is the first item of a list on the line right after a table's last
-		// row, marked other than `-`: goldmark reads the table as a paragraph, which an empty item
-		// does not interrupt, so a marker alone there would be the table's row, which Parse refuses
-		// (markBlockRows), while both readers read a lone `-` there as an empty item. That item
-		// writes its list on its marker's line, as `1. - `, which both readers read there as an
-		// item holding the list: a marker with something after it interrupts the table, and the
-		// line holds two markers at most, which are no thematic break.
+		// row: goldmark reads the table as a paragraph, which an empty item does not interrupt, so
+		// a marker alone there would be the table's row, which Parse refuses (markBlockRows), and a
+		// lone `-` the setext underline of any text standing before the table in that paragraph,
+		// which Parse refuses too. That item writes its list on its marker's line, as `- - ` or
+		// `1. - `, which both readers read there as an item holding the list: a marker with
+		// something after it interrupts the table, and the line holds two markers at most, which
+		// are no thematic break. A list whose first item holds only an empty paragraph has nothing
+		// to write after its marker, and opens after a blank line where its marker alone would
+		// not read back (continuesTable).
 		children := item.Children
 		skipped := opensWithUnwrittenParagraph(item)
-		bare := skipped && firstLineHoldsMarkersAlone(item) && !(index == 0 && afterTable && marker != "- ")
+		bare := skipped && firstLineHoldsMarkersAlone(item) && !(index == 0 && afterTable)
 		if skipped {
 			children = children[1:]
 		}
@@ -771,7 +775,10 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 		if index > 0 {
 			blanks := 0
 			previous := blocks[index-1]
-			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child) ||
+			// A tight item writes a table on the line after a paragraph before it, which goldmark
+			// reads with the table as one paragraph (continuesTable).
+			textBeforeTable := index > 1 && blocks[index-2].Type == "paragraph" && len(blocks[index-2].Children) > 0
+			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child, textBeforeTable) ||
 				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
 				blanks = 1
 			}
