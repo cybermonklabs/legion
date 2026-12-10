@@ -412,12 +412,13 @@ container a pid 1 that reaps the browsers' orphans, which four stacks of them ma
 
 This job runs no `go` command, directly or through a script: the binaries job builds every binary
 the suite's scripts would have built and hands them over in one artifact. This job pins no
-`defaults.run.shell` and no step-level `shell:`. So every `run:` of this job is executed by
-`sh -e {0}`, not bash, as each step's log shows, and each
-one must stay POSIX. A script a step calls runs in the shell its own first line names, out of reach
-of that `-e`: the suite's, PostgreSQL's and the record's scripts carry `#!/usr/bin/env bash`. The
-file store's wait script and the one-collection.sh it runs carry `#!/bin/sh` and begin with
-`set -eu`.
+`defaults.run.shell`, so a `run:` that names no `shell:` is executed by `sh -e {0}`, not bash, as
+each step's log shows, and must stay POSIX. The one step that names one is the step that tests the
+leg's target by name: its `shell: bash` lets it build the label with bash's `${VAR//-/_}`, which
+`sh` refuses as a bad substitution (the alone job's step of that name does the same). A script a
+step calls runs in the shell its own first line names, out of reach of that `-e`: the suite's,
+PostgreSQL's and the record's scripts carry `#!/usr/bin/env bash`. The file store's wait script
+and the one-collection.sh it runs carry `#!/bin/sh` and begin with `set -eu`.
 
 The stacks' PostgreSQL binaries, this run's worker count, and the browser-suite script inputs are
 passed as arguments or set inside `.github/scripts/dispatch-browser-shard-suite.sh` rather than in
@@ -804,7 +805,7 @@ minutes, which is also the rule's floor. The readiness object's wait keeps its 6
 once prepare has seen the volume server registered. With prepare's own bounds
 (one-collection.sh's head says how) the script could run 11 minutes on a store that answers
 some requests and not others; the step's 3 minutes end it first, well before the job's 56. The
-script is POSIX sh, as this job's own steps are.
+script is POSIX sh, as this job's steps that name no `shell:` are.
 
 ## Shard browser budget
 

@@ -19,8 +19,8 @@ const storedTextReadRenders = 0
 
 // storedTextReadRendersUnserved is how often a read that the stored version cannot serve
 // renders the document: not at all in these tests.
-// residentRead renders the tree only when the replica has no whole rendering for that version.
-// In each of these tests, the room's last fragment commit left a whole rendering.
+// residentRead renders the tree only when the room holds no rendering of that version, and each
+// commit's note leaves the room the rendering of the state that commit left.
 const storedTextReadRendersUnserved = 0
 
 // seedSettledDocument seeds markdown as the document's text and settles it, so the document's

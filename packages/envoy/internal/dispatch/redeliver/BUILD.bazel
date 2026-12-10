@@ -18,7 +18,6 @@ go_library(
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/kvwatch",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -27,6 +26,7 @@ go_test(
     srcs = [
         "bound_test.go",
         "export_test.go",
+        "filtered_scan_stop_test.go",
         "index_test.go",
         "main_test.go",
         "sweep_lease_test.go",
@@ -53,5 +53,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
