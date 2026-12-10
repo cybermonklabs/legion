@@ -262,6 +262,7 @@ go_test(
         "operator_experiment_test.go",
         "operator_test.go",
         "own_write_asker_test.go",
+        "owner_merge_wait_refusal_test.go",
         "owner_retry_test.go",
         "p0_bound_test.go",
         "parent_waits_every_start_test.go",
