@@ -86,10 +86,11 @@ func (e capturedIssueEvent) movedStatus() bool {
 // set-back reads: both read the one rule (statusChanged). Every issue event of the captured walk
 // is read by both, and the walk holds each case the readers tell apart: the session's creation and
 // the person's rename change no status; the person's write of the status the issue already shows
-// carries no changed list and changes none; a person's and a session's status change, and the
-// person's done, an issue.closed, each change it. A listing, a detail read and a route's own write
-// carry no changed list and say false, and so does an event of a Dispatch that sent none, captured
-// before Dispatch sent the list; a close says true whatever it carries.
+// carries a changed list that names no status (today's Dispatch sends it empty) and changes none;
+// a person's and a session's status change, and the person's done, an issue.closed, each change
+// it. A listing, a detail read and a route's own write carry no changed list and say false, and
+// so does an event of a Dispatch that sent none, captured before Dispatch sent the list; a close
+// says true whatever it carries.
 func TestADispatchIssueSaysWhetherItsEventChangedTheStatus(t *testing.T) {
 	t.Parallel()
 	events, _ := capturedIssueEvents(t, scratchStatusWalk)
@@ -120,17 +121,17 @@ func TestADispatchIssueSaysWhetherItsEventChangedTheStatus(t *testing.T) {
 			seen["a creation"] = true
 		case event.typ == "issue.closed":
 			seen["a close"] = true
-		case !event.hasChanged:
-			seen["a write of the status the issue shows, with no changed list"] = true
 		case slices.Contains(event.changed, "title") && !event.movedStatus():
 			seen["a rename"] = true
+		case event.typ == "issue.updated" && event.hasChanged && !slices.Contains(event.changed, "status"):
+			seen["a write of the status the issue shows, with a changed list that names no status"] = true
 		case event.movedStatus() && event.actorKind == "user":
 			seen["a person's status change"] = true
 		case event.movedStatus() && event.actorKind == "session":
 			seen["a session's status change"] = true
 		}
 	}
-	for _, want := range []string{"a creation", "a rename", "a write of the status the issue shows, with no changed list",
+	for _, want := range []string{"a creation", "a rename", "a write of the status the issue shows, with a changed list that names no status",
 		"a person's status change", "a session's status change", "a close"} {
 		if !seen[want] {
 			t.Errorf("the captured walk %s holds no issue event of the case %q; the capture no longer covers it", scratchStatusWalk, want)
