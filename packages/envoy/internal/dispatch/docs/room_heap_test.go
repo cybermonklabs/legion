@@ -397,6 +397,8 @@ func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID
 	}
 
 	waitForLandedAppends(t, service, docID)
+	// Both edits are durable; trigger settlement without waiting for DefaultSettle.
+	service.SettleNow(docID)
 	ctx := context.Background()
 	testwait.Until(t, fmt.Sprintf("document %s to settle with no pending settlement or shadow", docID), func() (string, bool) {
 		owed, pendingErr := settlementPending(ctx, service.store.Pool, docID)
