@@ -1,0 +1,44 @@
+package mergebotstore_test
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestPassedStagingLookupFindsMembersWrittenThroughTheStore(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	st := mergebotstore.New(database.Pool)
+	members := []mergebot.Member{
+		{Number: 7, Head: "first", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "TEST-7", Project: "TEST", BoardRank: "A"}},
+		{Number: 8, Head: "second", Lower: 7},
+	}
+	staging := mergebot.Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), Group: uuid.Must(uuid.NewV7()), BaseSHA: "base", Members: members}
+	if ok, err := st.StartStaging(t.Context(), staging); err != nil || !ok {
+		t.Fatalf("start = %t, %v", ok, err)
+	}
+	if ok, err := st.RecordStagingBuild(t.Context(), staging.Repo, staging.ID, "commit", "tree", []string{"one", "commit"}); err != nil || !ok {
+		t.Fatalf("build = %t, %v", ok, err)
+	}
+	if ok, err := st.EndStaging(t.Context(), staging.Repo, staging.ID, 0, 0, mergebot.StagingPassed, nil, nil); err != nil || !ok {
+		t.Fatalf("end = %t, %v", ok, err)
+	}
+	exact, prefix, hasExact, hasPrefix, err := st.PassedStagingFor(t.Context(), staging.Repo, members)
+	if err != nil || !hasExact || hasPrefix || exact.ID != staging.ID || exact.Tree != "tree" || !reflect.DeepEqual(exact.Members, members) {
+		t.Fatalf("exact staging = %+v, found=%t prefix=%+v found=%t err=%v; want %s with full member metadata", exact, hasExact, prefix, hasPrefix, err, staging.ID)
+	}
+	_, prefix, hasExact, hasPrefix, err = st.PassedStagingFor(t.Context(), staging.Repo, members[:1])
+	if err != nil || hasExact || !hasPrefix || prefix.ID != staging.ID || !reflect.DeepEqual(prefix.Members, members) {
+		t.Fatalf("prefix staging = %+v, exact=%t prefix=%t err=%v", prefix, hasExact, hasPrefix, err)
+	}
+	read, found, err := st.LastEndedStaging(t.Context(), staging.Repo)
+	if err != nil || !found || !reflect.DeepEqual(read.Members, members) {
+		t.Fatalf("round-trip members = %+v, found=%t err=%v", read.Members, found, err)
+	}
+}
