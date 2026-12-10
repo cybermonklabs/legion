@@ -56,16 +56,17 @@ var listenerObservation = newObservation()
 // timing keep the real clock.
 var observationClock = clocktest.New(time.Now())
 
-// observedRuns is each session's latest relay run, by the run id its context carries
-// (observeRunStart) and that context, which relay-before-move-heard waits on.
+// observedRuns is each session's latest relay run: its id, context and returned boundary,
+// which relay-before-move-heard waits on.
 var observedRuns struct {
 	sync.Mutex
 	bySession map[string]observedRun
 }
 
 type observedRun struct {
-	id  string
-	ctx context.Context
+	id   string
+	ctx  context.Context
+	done <-chan struct{}
 }
 
 // heldMoves is the records of each session the session cache set aside at relay-before-move-heard,
@@ -165,17 +166,17 @@ func observedRequestOf(request bus.PullRequest, err error) *observedPullRequest 
 	return observed
 }
 
-// observeRunStart records the run whose context is ctx as sessionID's latest, by the run id ctx
-// carries (bus.WithPullOrigin, set by sessionRelays.start beside its relay's id), which the run's
-// barriers and pull requests name.
-func observeRunStart(ctx context.Context, sessionID string) {
+// observeRunStart records the run whose context is ctx as sessionID's latest, with its returned
+// boundary done and the run id ctx carries (bus.WithPullOrigin, set by sessionRelays.start beside
+// its relay's id), which the run's barriers and pull requests name.
+func observeRunStart(ctx context.Context, sessionID string, done <-chan struct{}) {
 	origin, _ := bus.PullOriginOf(ctx)
 	observedRuns.Lock()
 	defer observedRuns.Unlock()
 	if observedRuns.bySession == nil {
 		observedRuns.bySession = map[string]observedRun{}
 	}
-	observedRuns.bySession[sessionID] = observedRun{id: origin.RunID, ctx: ctx}
+	observedRuns.bySession[sessionID] = observedRun{id: origin.RunID, ctx: ctx, done: done}
 }
 
 // observeRunExit records that the run finished its relay accounting and exit bookkeeping.
@@ -296,17 +297,18 @@ func beforeMoveHeard(sessionID string, apply func()) bool {
 func awaitMoveRelease(reach *observationReach, sessionID string) bool {
 	for {
 		run, ok := latestRun(sessionID)
-		var ended <-chan struct{}
+		var canceled, returned <-chan struct{}
 		if ok {
-			ended = run.ctx.Done()
+			canceled, returned = run.ctx.Done(), run.done
 		}
 		select {
 		case <-reach.released():
 			return true
-		case <-ended:
-			if later, _ := latestRun(sessionID); later.id == run.id {
-				return false
-			}
+		case <-canceled:
+		case <-returned:
+		}
+		if later, _ := latestRun(sessionID); later.id == run.id {
+			return false
 		}
 	}
 }

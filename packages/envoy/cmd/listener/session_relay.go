@@ -373,7 +373,7 @@ type sessionRelays struct {
 	// registrations is each session's registrations under way through this listener
 	// (relayRegistrations), which the registrations begin and settle through the delivery
 	// (sessionDelivery.registrations), and the loop takes after each take of its notices.
-	registrations relayRegistrations
+	registrations *relayRegistrations
 
 	// restarts holds a token for each relay restarting its consumer, relayRestartLimit at most.
 	restarts chan struct{}
@@ -397,10 +397,10 @@ type sessionRelays struct {
 	refusedHeld     int
 	// records is every relay's identity record the finisher has not ended (relayRecord).
 	records map[*relayRecord]struct{}
-	// forgotten maps the token of a frame a restart forgot (forget) to it, for a message its
-	// relay has not settled, so a reply to it counts once in its relay's record and answers the
-	// server nothing (onReply, relayForgottenTokensKept).
-	forgotten map[string]*relayFrame
+	// forgotten maps a forgotten frame's token to its receipt metadata alone, for a message its
+	// relay has not settled. A late reply counts once and answers the server nothing
+	// (onReply, relayForgottenTokensKept).
+	forgotten map[string]relayReceipt
 	// openReceipts and awaitingReceipts are the sums over records of their open receipts and of
 	// their messages framed with no receipt yet, which the gauges read (deliveryOutcomes).
 	openReceipts, awaitingReceipts int
@@ -877,7 +877,6 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	m.gaps.delivery = delivery
 	delivery.gaps = &m.gaps
 	delivery.moves = &m.moves
-	delivery.registrations = &m.registrations
 	go m.loop()
 	return m, nil
 }
@@ -1041,8 +1040,9 @@ func (m *sessionRelays) loop() {
 		ownershipChanged, lost := m.ownershipChanged, m.ownershipLost
 		m.ownershipChanged, m.ownershipLost = false, false
 		m.events = map[string]relayNotice{}
+		registrations := m.registrations
 		m.eventsMu.Unlock()
-		m.registering = m.registrations.take()
+		m.registering = registrations.take()
 		// The loss latch is drained before ownership is read: every relay of a binding this
 		// process lost ends here, also where a gain followed the loss before this pass, so no
 		// relay of the lost binding runs on beside the gain's. A loss latched while that stopAll
@@ -1253,7 +1253,7 @@ func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayS
 	ctx = bus.WithPullOrigin(ctx, origin)
 	// The observation build records the run as its session's latest here, by the ids ctx carries;
 	// every other build records nothing.
-	observeRunStart(ctx, sessionID)
+	observeRunStart(ctx, sessionID, run.done)
 	delete(m.listed, sessionID)
 	m.relays[sessionID] = run
 	m.runs.Go(func() {
@@ -1617,7 +1617,7 @@ func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err
 		// A session id that names no consumer is no consumer lost: no registration of it is
 		// taken (refusedInvalidSessionID), so it counts in neither series.
 		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
-			m.consumerCounts().foundNone(sessionID)
+			m.consumerCounts().foundNone(ctx, sessionID)
 		}
 		m.logger.Info("session relay paused: the session has no consumer; its next registration creates one", slog.String("session_id", sessionID))
 		return bus.SessionConsumerStart{}, nil, relayEnded
@@ -1691,13 +1691,17 @@ func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
 }
 
 // foundNone counts a restart of sessionID's relay that found no consumer, and holds the session
-// as one without its consumer.
-func (c *sessionConsumerCounts) foundNone(sessionID string) {
+// as one without its consumer unless the run ended before the count could be recorded.
+func (c *sessionConsumerCounts) foundNone(ctx context.Context, sessionID string) {
 	if c == nil {
 		return
 	}
-	c.missing.Inc()
 	c.mu.Lock()
+	if ctx.Err() != nil {
+		c.mu.Unlock()
+		return
+	}
+	c.missing.Inc()
 	c.lacking[sessionID] = struct{}{}
 	c.without.Set(float64(len(c.lacking)))
 	c.mu.Unlock()
@@ -2544,15 +2548,19 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	m.framesMu.Lock()
-	frame, live := m.frames[token], true
-	if frame == nil {
-		frame, live = m.forgotten[token], false
+	frame := m.frames[token]
+	live := frame != nil
+	var receipt relayReceipt
+	if live {
+		receipt = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity}
+	} else {
+		var known bool
+		if receipt, known = m.forgotten[token]; !known {
+			m.framesMu.Unlock()
+			return
+		}
 	}
-	if frame == nil {
-		m.framesMu.Unlock()
-		return
-	}
-	if frame.run.sessionID != sessionID {
+	if receipt.sessionID != sessionID {
 		now := m.clk().Now()
 		logLine := m.refusedLoggedAt.IsZero() || now.Sub(m.refusedLoggedAt) >= relayRefusedReplyLogEvery
 		held := m.refusedHeld
@@ -2564,13 +2572,13 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		m.framesMu.Unlock()
 		if logLine {
 			m.logger.Warn("session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged",
-				slog.String("session_id", frame.run.sessionID), slog.String("reply_session_id", sessionID), slog.String("reply", reply),
+				slog.String("session_id", receipt.sessionID), slog.String("reply_session_id", sessionID), slog.String("reply", reply),
 				slog.Int("held", held))
 		}
 		return
 	}
 	withheld, reason := relayAnswerOf(msg)
-	m.replyCountedLocked(frame, reply, withheld, reason)
+	m.replyCountedLocked(receipt.relay, receipt.identity, reply, withheld, reason)
 	if !live {
 		m.framesMu.Unlock()
 		return

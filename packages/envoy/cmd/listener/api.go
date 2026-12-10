@@ -3993,6 +3993,17 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			topicRefusal.writeRegistration(w, r, refusals, cause)
 			return
 		}
+		// Keep one session's gap lifecycle whole, including a refused answer's settlement.
+		// Other sessions and the relay's consumer calls take no registration lock.
+		if d.consumers != nil {
+			unlock, err := d.consumers.registrationLocks.lockWithin(ctx, body.SessionID)
+			if err != nil {
+				d.registry.RecordRenewalFailures(body.SessionID, err)
+				refusals.writeStoreError(ctx, w, r, refusedStoreUnavailable, err, http.StatusServiceUnavailable)
+				return
+			}
+			defer unlock()
+		}
 		// A registration as another principal than the session's known-session record names is
 		// admitted only once that record names no principal, before anything of the session
 		// changes: its entry, its consumer, its relay, a role claim released or renewed. The

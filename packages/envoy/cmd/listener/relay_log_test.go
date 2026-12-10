@@ -35,7 +35,7 @@ const relayLogMachine = "relay-log-machine"
 func withRelayLog(t *testing.T, rig *outcomeRig) (*relayLog, *cmdtest.LockedBuffer) {
 	t.Helper()
 	log, lines := newTestRelayLog(t)
-	rig.relays.log = log
+	rig.relays.setLog(log)
 	return log, lines
 }
 
@@ -893,7 +893,10 @@ func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 		t.Fatalf("the setting off made a writer: %+v", log)
 	}
 	rig := newOutcomeRig(t)
-	rig.relays.log = log
+	rig.relays.setLog(log)
+	if rig.relays.registrations != nil || rig.deps.consumers.registrations != nil {
+		t.Fatal("disabled relay logging keeps start-cause registration tracking")
+	}
 	holder := &bindEvidenceHolder{log: log}
 	rig.relays.bindings = holder
 	holder.started(serverNow(t, rig.harness.client))
@@ -917,5 +920,42 @@ func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 		if records := linesIn(logs, relayLogRecord, nil); len(records) != 0 {
 			t.Fatalf("%s log holds relay log records with the setting off: %v", name, records)
 		}
+	}
+}
+
+// Empty takes retain no snapshot and allocate nothing. A completed window is consumed once;
+// registrations still open are carried to the next window.
+func TestRelayRegistrationWindowsKeepOnlyTheRegistrationsTheyNeed(t *testing.T) {
+	// Not parallel: testing.AllocsPerRun measures process-wide allocations and changes GOMAXPROCS.
+	var disabled *relayRegistrations
+	disabled.begin("disabled")
+	disabled.end("disabled")
+	if got := disabled.take(); got != nil {
+		t.Fatalf("disabled tracking answered %v, want no snapshot", got)
+	}
+	tracking := &relayRegistrations{}
+	if allocations := testing.AllocsPerRun(10, func() { tracking.take() }); allocations != 0 {
+		t.Fatalf("an empty registration take allocates %g times, want none", allocations)
+	}
+	tracking.begin("open")
+	tracking.begin("finished")
+	tracking.end("finished")
+	first := tracking.take()
+	if _, ok := first["open"]; !ok || len(first) != 2 {
+		t.Fatalf("the first window is %v, want open and finished", first)
+	}
+	second := tracking.take()
+	if _, ok := second["open"]; !ok || len(second) != 1 {
+		t.Fatalf("the next window is %v, want open alone", second)
+	}
+	tracking.end("open")
+	tracking.take()
+	if allocations := testing.AllocsPerRun(10, func() { tracking.take() }); allocations != 0 {
+		t.Fatalf("a settled registration take allocates %g times, want none", allocations)
+	}
+	tracking.begin("later")
+	tracking.end("later")
+	if got := tracking.take(); len(got) != 1 {
+		t.Fatalf("a new window after an empty take is %v, want later alone", got)
 	}
 }

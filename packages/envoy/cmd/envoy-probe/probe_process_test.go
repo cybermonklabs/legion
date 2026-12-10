@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -482,6 +483,33 @@ func TestTheNormalProbeRefusesTheControlSetting(t *testing.T) {
 	output := refused.Output.String()
 	if code := refused.Cmd.ProcessState.ExitCode(); code != exitRefused || !strings.Contains(output, probe.ControlAddrSetting) || !strings.Contains(output, observationTag) || strings.Contains(output, `"event":"listening"`) {
 		t.Fatalf("the normal probe given %s exited %d and wrote:\n%s\nwant exit %d naming the setting and the observation build, and no listening line", probe.ControlAddrSetting, code, output, exitRefused)
+	}
+}
+
+// Even an empty query or fragment delimiter changes where concatenated /v1 paths go. Refuse
+// those URLs before the process serves or dials, naming only the setting, never its userinfo.
+func TestTheProbeRefusesListenerURLQueryAndFragmentDelimiters(t *testing.T) {
+	t.Parallel()
+	for _, suffix := range []string{"?", "?query=value", "#", "#fragment"} {
+		t.Run(suffix, func(t *testing.T) {
+			t.Parallel()
+			password := id.New()
+			listener := url.URL{Scheme: "http", Host: "listener.example", User: url.UserPassword("probe", password)}
+			options := probeOptions{
+				binary: probeBinary(t, false), listenerURL: listener.String() + suffix,
+				natsURL: "nats://127.0.0.1:4222", session: "ses_probe_url", sender: "ses_probe_url_sender",
+				role: "probe-url", tokenFile: writeToken(t),
+			}
+			cmd := exec.Command(options.binary)
+			cmd.Env = probeEnvironment(options)
+			refused := cmdtest.Start(t, "the probe with a query or fragment delimiter", cmd)
+			refused.WaitExit(t, "its refusal of the listener URL")
+			output := refused.Output.String()
+			if code := refused.Cmd.ProcessState.ExitCode(); code != exitRefused || !strings.Contains(output, probe.ListenerURLSetting) ||
+				strings.Contains(output, password) || strings.Contains(output, "listener.example") || strings.Contains(output, `"event":"listening"`) {
+				t.Fatalf("the probe with delimiter %q exited %d and wrote:\n%s\nwant exit %d naming only %s, and no listening line", suffix, code, output, exitRefused, probe.ListenerURLSetting)
+			}
+		})
 	}
 }
 

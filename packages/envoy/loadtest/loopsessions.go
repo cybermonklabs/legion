@@ -748,11 +748,11 @@ func (lp *loopSessions) frames(s *loopSession) func(busMsg) {
 	agentSubject := contracts.LegacyAgentSubject(s.id)
 	return func(m busMsg) {
 		if m.header(bus.ConnectionProbeHeader) == "1" {
-			_ = m.respond([]byte(bus.RelayReplyDone))
+			_ = m.respond(relayReplyDone)
 			return
 		}
 		now := time.Now().UnixNano()
-		_ = m.respond([]byte(bus.RelayReplyReceived))
+		_ = m.respond(relayReplyReceived)
 		seq, _ := strconv.ParseUint(m.header(relayHeaderStreamSeq), 10, 64)
 		var stored int64
 		if at, err := time.Parse(time.RFC3339Nano, m.header(relayHeaderStoredAt)); err == nil {
@@ -762,7 +762,7 @@ func (lp *loopSessions) frames(s *loopSession) func(busMsg) {
 			lp.receipts.add(receipt{EventID: id, Recv: now, Published: stored, Session: s.id,
 				Agent: m.header(relayHeaderSubject) == agentSubject})
 		}
-		_ = m.respond([]byte(bus.RelayReplyDone))
+		_ = m.respond(relayReplyDone)
 		s.relay.wrote(m.header(relayHeaderStreamID), seq)
 	}
 }

@@ -2122,7 +2122,8 @@ func main() {
 	// Each gain of the binding copies the evidence of the bind it came with into the relays it
 	// starts, which judge their binding moves by it; set before the first setOwned(true) below,
 	// with the relay log the relays write their records through.
-	relays.bindings, relays.log = bindings, relayLog
+	relays.bindings = bindings
+	relays.setLog(relayLog)
 	// An edge listener serves its sessions' relay sockets on a NATS connection of the sockets'
 	// own, as the main client's but for its name, whose slow consumers stay off the main
 	// connection's last error (confirmPublished reads it); every other listener serves none.

@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -492,6 +495,105 @@ func TestARegistrationOfTwoPassesCountsOneGap(t *testing.T) {
 		t.Fatalf("UNKNOWN: the registration made %d passes, want 2", passes)
 	}
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
+}
+
+// Two requests of one session may overlap before a consumer call or after the entry write.
+// The first holds that boundary while the second either waits for its registration lock or
+// reaches the same hook. The latter is the broken path: let it answer first so duplicate
+// gaps, or two different gaps sharing one mark, are deterministic rather than scheduler-dependent.
+func TestConcurrentRegistrationsSettleEachResumeGapOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		samePoint bool
+	}{
+		{"the same point before the consumer call", true},
+		{"different points before the answer", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newOutcomeRig(t)
+			const sessionID = "ses_gap_concurrent"
+			gone := purgedSession(t, rig, sessionID)
+			freezeRegistrationBudgets(rig.deps)
+			reached, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			unhold := func() { releaseOnce.Do(func() { close(release) }) }
+			t.Cleanup(unhold)
+			passed := make(chan struct{}, 8)
+			var calls atomic.Int32
+			hook := func() {
+				if calls.Add(1) == 1 {
+					close(reached)
+					testwait.Receive(t, "the first registration's release", release)
+				} else {
+					passed <- struct{}{}
+				}
+			}
+			if row.samePoint {
+				rig.deps.consumers.beforeRegister = hook
+			} else {
+				rig.deps.consumers.beforeAnswer = hook
+			}
+			handler := subscribeHandler(rig.deps, "test-machine", rig.harness.config.logger)
+			request := func(body string) <-chan *httptest.ResponseRecorder {
+				done := make(chan *httptest.ResponseRecorder, 1)
+				go func() {
+					r := httptest.NewRequest(http.MethodPost, subscribeRoute, strings.NewReader(body)).WithContext(testwait.Context(t))
+					r.Header.Set("Content-Type", "application/json")
+					w := httptest.NewRecorder()
+					handler(w, r)
+					done <- w
+				}()
+				return done
+			}
+			first := request(resumeAt(t, rig, sessionID, gone[0]))
+			testwait.Receive(t, "the first registration's held boundary", reached)
+			nextPoint := gone[0]
+			if !row.samePoint {
+				nextPoint = gone[1]
+			}
+			second := request(resumeAt(t, rig, sessionID, nextPoint))
+			overlapped := testwait.Until(t, "the second registration to wait or reach the held boundary", func() (bool, bool) {
+				locks := &rig.deps.consumers.registrationLocks
+				locks.mu.Lock()
+				waiting := locks.locks[sessionID] != nil && locks.locks[sessionID].users == 2
+				locks.mu.Unlock()
+				return len(passed) > 0, waiting || len(passed) > 0
+			})
+			var secondAnswer *httptest.ResponseRecorder
+			if overlapped {
+				secondAnswer = testwait.Receive(t, "the overlapping registration's answer", second)
+			}
+			// No global lock may keep another session from registering while this one waits.
+			other := testwait.Receive(t, "another session's independent registration", request(consumerRegistration("ses_gap_independent", "epoch-1")))
+			if other.Code != http.StatusOK {
+				t.Fatalf("the independent registration answered %d %s", other.Code, other.Body.String())
+			}
+			unhold()
+			firstAnswer := testwait.Receive(t, "the first registration's answer", first)
+			if secondAnswer == nil {
+				secondAnswer = testwait.Receive(t, "the second registration's answer", second)
+			}
+			for i, answer := range []*httptest.ResponseRecorder{firstAnswer, secondAnswer} {
+				var body struct {
+					Delivery struct {
+						Gap *bool `json:"gap"`
+					} `json:"delivery"`
+				}
+				want := i == 0 || !row.samePoint
+				if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &body) != nil || body.Delivery.Gap == nil || *body.Delivery.Gap != want {
+					t.Errorf("registration %d answered %d %s, want 200 with gap %t", i+1, answer.Code, answer.Body.String(), want)
+				}
+			}
+			want := float64(2)
+			if row.samePoint {
+				want = 1
+			}
+			requireCounts(t, rig.met, outcomeCounts{gapSeries: want})
+			requireToldPoint(t, rig, sessionID, nextPoint)
+		})
+	}
 }
 
 // The edge withholds a GitHub event for want of a fresh repository answer, and the session's next

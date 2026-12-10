@@ -258,6 +258,7 @@ go_test(
         "new_durable_replay_test.go",
         "not_sent_answer_test.go",
         "observation_barriers_test.go",
+        "observation_hooks_control_test.go",
         "oidc_discovery_process_test.go",
         "old_plugin_registration_test.go",
         "other_sender_repeat_test.go",

@@ -48,6 +48,11 @@ const (
 	relayHeaderStreamID  = "Envoy-Stream-Id"
 )
 
+var (
+	relayReplyReceived = []byte(bus.RelayReplyReceived)
+	relayReplyDone     = []byte(bus.RelayReplyDone)
+)
+
 // relayFrameRec is one relay frame a session got, as relay-frames.csv lists it.
 type relayFrameRec struct {
 	Session   int
@@ -170,12 +175,12 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 	return func(m *nats.Msg) {
 		if m.Header.Get(bus.ConnectionProbeHeader) == "1" {
 			if m.Reply != "" {
-				_ = m.Respond([]byte(bus.RelayReplyDone))
+				_ = m.Respond(relayReplyDone)
 			}
 			return
 		}
 		now := time.Now().UnixNano()
-		r.reply(m, []byte(bus.RelayReplyReceived))
+		r.reply(m, relayReplyReceived)
 		r.frameCount.Add(1)
 		rec := relayFrameRec{Session: session, Subject: m.Header.Get(relayHeaderSubject), Recv: now}
 		rec.Seq, _ = strconv.ParseUint(m.Header.Get(relayHeaderStreamSeq), 10, 64)
@@ -217,7 +222,7 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 			ns.envelopes.offer(key, m.Data, nonce)
 			ns.receipts.add(receipt{EventID: ev.ID, Recv: now, Agent: agent, Published: rec.StoredAt})
 		}
-		rec.Done = r.reply(m, []byte(bus.RelayReplyDone))
+		rec.Done = r.reply(m, relayReplyDone)
 		r.frames.add(rec)
 		r.wrote(session, m.Header.Get(relayHeaderStreamID), rec.Seq)
 	}

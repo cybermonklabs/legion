@@ -289,3 +289,37 @@ func TestAListenerStartedWithItsPublicURLTakesATokenProvedForThatURL(t *testing.
 		t.Fatalf("the read on a token proved for %s by a listener whose public URL names another origin answered %d, want 401", other.URL, status)
 	}
 }
+
+// A probe received while silenced is not a sent done reply. A following frame on the same
+// subscription is the processing barrier, so the receipt count cannot hide an unanswered probe.
+func TestASilencedProbeCannotSubtractAFrameReceipt(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	publisher := testnats.Connect(t, url)
+	const session = "ses_standin_silent_probe"
+	standIn := listenertest.StartStandIn(t, testnats.Connect(t, url), session, listenertest.Done)
+	probe := &nats.Msg{Subject: bus.DeliverSubject(session), Header: nats.Header{bus.ConnectionProbeHeader: []string{"1"}}}
+	answer, err := publisher.RequestMsgWithContext(testwait.Context(t), probe)
+	if err != nil || string(answer.Data) != bus.RelayReplyDone {
+		t.Fatalf("the answered probe = %v, %v; want done", answer, err)
+	}
+	testwait.Eventually(t, "the successful probe done to be counted", func() bool { return standIn.Sent(bus.RelayReplyDone) == 1 })
+	standIn.Silence(true)
+	probe.Reply = nats.NewInbox()
+	if err := publisher.PublishMsg(probe); err != nil {
+		t.Fatal(err)
+	}
+	if err := publisher.PublishMsg(&nats.Msg{Subject: bus.DeliverSubject(session), Reply: nats.NewInbox(), Data: []byte("after the silent probe")}); err != nil {
+		t.Fatal(err)
+	}
+	frame := standIn.Next(t)
+	if standIn.Probes() != 2 || standIn.Receipts() != 0 || standIn.Sent(bus.RelayReplyDone) != 1 {
+		t.Fatalf("after the silent probe: %d probes, %d receipts, %d dones; want 2, 0 and the first probe's 1 done",
+			standIn.Probes(), standIn.Receipts(), standIn.Sent(bus.RelayReplyDone))
+	}
+	standIn.Reply(frame, bus.RelayReplyReceived)
+	standIn.Reply(frame, bus.RelayReplyDone)
+	if standIn.Receipts() != 2 || standIn.Sent(bus.RelayReplyDone) != 2 {
+		t.Fatalf("after answering the frame: %d receipts and %d dones; want 2 receipts and the probe's plus the frame's done", standIn.Receipts(), standIn.Sent(bus.RelayReplyDone))
+	}
+}

@@ -207,7 +207,7 @@ type sessionDelivery struct {
 	moves *relayMoveMarks
 	// registrations is the registrations under way the relay's start causes read
 	// (sessionRelays.registrations), which each registration begins and settles
-	// (registrationMove); nil, which keeps none, until startSessionRelays sets it.
+	// (registrationMove); nil while relay logging is disabled or no relay has started.
 	registrations *relayRegistrations
 	// marks is the last mark taken (mark).
 	marks atomic.Uint64
@@ -273,6 +273,10 @@ type sessionDelivery struct {
 	// deadline here (budgetsUntilTheDeadline), so the bound does not count the test's work; a test
 	// build of the listener's binary sets it from storeRequestWaitBuild.
 	registrationCallBudget time.Duration
+	// registrationLocks orders each session's registrations from planning and the cached told-gap
+	// read through the answer's gap settlement. It is separate from locks: a registration takes
+	// that consumer lock for each pass, and relay restarts never wait on its HTTP answer.
+	registrationLocks sessionLocks
 	// locks keeps the consumer calls made for one session one at a time: a registration's create or
 	// filter update, an unsubscribe's filter update, the relay's restart at the ack floor, which
 	// deletes the consumer and creates it again when a message awaits an ack, and the one delete
@@ -290,10 +294,10 @@ type sessionDelivery struct {
 	// confirmRegistered). So no call reads the row between a registration's filter and that
 	// registration's write: a restart that did would set the filter back to a row without the topic
 	// the registration is answered 200 for, and every message published on that topic until the
-	// session's next heartbeat would be skipped. The lock does not order a registration's plan,
-	// which is read before the lock is taken (registerSession, api.go): a pass whose plan predates
-	// another registration's write stores a row that is not the plan it filtered on, and that pass
-	// plans and filters again, so the filter of the pass that answers is the row it wrote. A create
+	// session's next heartbeat would be skipped. The consumer lock does not order a registration's
+	// plan, which is read before that lock is taken (registerSession, api.go). This listener's
+	// registrations also hold registrationLocks; a registration on another listener can still
+	// outrun a pass's plan, which must then plan and filter again. A create
 	// landing between that delete and create would start the consumer at that registration's own
 	// position - its resume point, or else what the stream holds for the session - rather than at
 	// the floor the restart read. Under the lock a restart that read the floor and failed after its

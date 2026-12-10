@@ -80,11 +80,12 @@ func (p *Probe) HoldNextReceipt(name string, age time.Duration) error {
 // reach no session of the probe's.
 func (p *Probe) ReleaseRole() error {
 	p.mu.Lock()
+	wantRole := p.wantRole
 	p.wantRole = false
 	p.mu.Unlock()
 	if err := p.releaseRole(p.ctx); err != nil {
 		p.mu.Lock()
-		p.wantRole = true
+		p.wantRole = wantRole
 		p.mu.Unlock()
 		return err
 	}

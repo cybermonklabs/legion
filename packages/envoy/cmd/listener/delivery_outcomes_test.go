@@ -226,8 +226,12 @@ type relayView struct {
 }
 
 func viewOf(record *relayRecord) relayView {
-	view := relayView{id: record.id, started: record.started, boundary: record.boundary, priorDelivered: record.priorDelivered,
+	view := relayView{id: record.id, started: record.started,
 		open: record.open, awaiting: record.awaiting, pending: record.pending}
+	for _, position := range record.positions {
+		view.boundary = max(view.boundary, position.boundary)
+		view.priorDelivered = max(view.priorDelivered, position.priorDelivered)
+	}
 	if record.owner != nil {
 		view.owner = record.owner.id
 	}
@@ -283,16 +287,13 @@ func (r *outcomeRig) awaitStarted(t *testing.T, sessionID string) relayView {
 	return r.awaitRelay(t, sessionID, "start its consumer", func(view relayView) bool { return view.started })
 }
 
-// runOf is the run that sent frame, from the relay's live frames or the ones a restart forgot.
+// runOf is the run of a still-live frame. A caller that needs it after a forget captures it first.
 func (r *outcomeRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
 	t.Helper()
 	token := frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	if held := r.relays.frames[token]; held != nil {
-		return held.run
-	}
-	if held := r.relays.forgotten[token]; held != nil {
 		return held.run
 	}
 	t.Fatalf("the relay holds no frame of token %s", token)
@@ -515,13 +516,14 @@ func TestANewPassOfTheSameRunCountsNoSecondReceipt(t *testing.T) {
 	rig := startOutcomeRig(t)
 	const sessionID = "ses_outcome_new_pass"
 	standIn, first := rig.openReceipt(t, sessionID)
+	firstRun := rig.runOf(t, first)
 	unanswered, _ := rig.pauseOn(t, standIn, sessionID)
 	standIn.silent.Store(false)
 
 	rig.register(t, sessionID)
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, first.item, unanswered.item)
-	if rig.runOf(t, frames[0]) != rig.runOf(t, first) {
+	if rig.runOf(t, frames[0]) != firstRun {
 		t.Fatal("the copy after the pause went out on another run, want the paused run's new pass")
 	}
 	marker, _ := storeAs(t, rig.relayRig, sessionID, "done-")
@@ -1511,7 +1513,7 @@ func (r *floorRig) reply(frame *relayFrame, replies ...string) {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	for _, reply := range replies {
-		r.relays.replyCountedLocked(frame, reply, false, "")
+		r.relays.replyCountedLocked(frame.relay, frame.identity, reply, false, "")
 	}
 }
 
@@ -1547,6 +1549,69 @@ func (r *floorRig) requireDone(t *testing.T, what, streamID string, want ...seqR
 	if done := r.done(streamID); !slices.Equal(done, want) {
 		t.Fatalf("%s the record holds done ranges %v of %s, want %v", what, done, streamID, want)
 	}
+}
+
+// Each stream has its own boundary and prior delivery position, even while receipts of the
+// old stream's forgotten frames remain outstanding. A kept start on the new stream leaves
+// that stream's first boundary, and a recreation raises it only within the same stream.
+func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
+	t.Parallel()
+	created := presenceStart.Add(-time.Hour)
+	rig := newFloorRig(created)
+	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
+		StreamID: floorStream, Created: true, LastSeq: 100, PriorDelivered: 90, ConsumerCreated: created,
+	})
+	old := rig.frame(floorStream, 80)
+	acker := &countingAcker{}
+	old.acker = acker
+	rig.run.outstanding = map[string]*relayFrame{"old": old}
+	dropped := rig.relays.forget(rig.run, relayForgetPause)
+	if dropped["old"] != old || old.acker != acker || old.run != rig.run {
+		t.Fatal("forget changed the frames release still needs to return to the server")
+	}
+	const nextStream = "stream-recreated"
+	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
+		StreamID: nextStream, Created: true, LastSeq: 2, ConsumerCreated: created.Add(time.Hour),
+	})
+	rig.complete(nextStream, 3)
+	requireCounts(t, rig.met, outcomeCounts{
+		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 0,
+		outcomeSeries(outcomeSent): 2, outcomeSeries(outcomeRedelivered): 1, outcomeSeries(outcomeDone): 1,
+	})
+	// A late old-stream receipt still uses the old boundary, and never acknowledges the
+	// forgotten frame. The subject's session binding is checked on this path too.
+	rig.relays.replyPrefix = "receipts."
+	rig.relays.onReply(&natsgo.Msg{Subject: "receipts.ses_floor.old", Data: []byte(bus.RelayReplyDone)})
+	requireCounts(t, rig.met, outcomeCounts{
+		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 1, outcomeSeries(outcomeDone): 2,
+		openReceiptsMetric: 0, awaitingReceiptMetric: 0,
+	})
+	if acker.acks.Load() != 0 || acker.naks.Load() != 0 {
+		t.Fatal("a forgotten token answered the old consumer")
+	}
+	// A higher kept start raises prior-delivered but not H; an earlier sequence already
+	// completed on the old stream is a distinct new message here.
+	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
+		StreamID: nextStream, LastSeq: 10, PriorDelivered: 4, ConsumerCreated: created.Add(time.Hour),
+	})
+	rig.complete(nextStream, 4, 80)
+	requireCounts(t, rig.met, outcomeCounts{
+		outcomeSeries(outcomeReceived): 3, handoverReceiptsMetric: 1,
+		outcomeSeries(outcomeRedelivered): 2, outcomeSeries(outcomeDone): 4,
+	})
+	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
+		StreamID: nextStream, Created: true, LastSeq: 10, ConsumerCreated: created.Add(2 * time.Hour),
+	})
+	rig.complete(nextStream, 5)
+	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
+		StreamID: nextStream, Created: true, LastSeq: 6, ConsumerCreated: created.Add(3 * time.Hour),
+	})
+	rig.complete(nextStream, 7, 11)
+	requireCounts(t, rig.met, outcomeCounts{
+		outcomeSeries(outcomeReceived): 4, handoverReceiptsMetric: 3,
+		outcomeSeries(outcomeRedelivered): 2, outcomeSeries(outcomeDone): 7,
+		openReceiptsMetric: 0, awaitingReceiptMetric: 0,
+	})
 }
 
 // A registration's floor of the consumer the relay's start left standing prunes the record only
