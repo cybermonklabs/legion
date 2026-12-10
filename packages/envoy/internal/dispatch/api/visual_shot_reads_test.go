@@ -31,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -361,7 +362,7 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 	if named.Code != http.StatusOK {
 		t.Fatalf("read the names of %s's blocks: status=%d body=%s", corpus.issue, named.Code, named.Body.String())
 	}
-	targets := decodeBody[model.ReferenceTargets](t, named).Targets
+	targets := decodeBody[displaymodel.ReferenceTargets](t, named).Targets
 	if len(targets) != len(corpus.statements) {
 		t.Fatalf("the batch of %d statements answered %d members: %#v", len(corpus.statements), len(targets), targets)
 	}
