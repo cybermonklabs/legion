@@ -46,6 +46,11 @@ const (
 	// first drops every expired answer, then one fresh answer if needed; github_snippet_refs keeps
 	// the most recently resolved. Evicting a fresh answer costs that link one more read.
 	GitHubSnippetBranchesMax = 4096
+)
+
+// The bounds of one shared read of GitHub: how long the read runs in its process, and how long its
+// claim keeps every other process from starting the same read.
+const (
 	// GitHubSnippetReadTimeout ends a shared read whatever its waiters do, since no one waiter's
 	// cancellation ends it: thirty seconds, the web app's request deadline, past the client's own
 	// bound on each GitHub call (githubapp.RequestTimeout), as the GitHub proxy's shared reads end

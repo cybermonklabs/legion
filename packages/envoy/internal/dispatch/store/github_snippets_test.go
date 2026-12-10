@@ -317,8 +317,8 @@ func TestGitHubAuthoritySharedCacheBoundsAndRefLifetime(t *testing.T) {
 	if err := database.Pool.QueryRow(t.Context(), `select coalesce(sum(charge),0) from github_snippet_files where not undrawable`).Scan(&charge); err != nil {
 		t.Fatal(err)
 	}
-	if charge > 32<<20 {
-		t.Fatalf("shared file cache charge %d exceeds 32 MiB", charge)
+	if charge > GitHubSnippetFilesBytes {
+		t.Fatalf("shared file cache charge %d exceeds GitHubSnippetFilesBytes, %d", charge, GitHubSnippetFilesBytes)
 	}
 	// Publish one retained ref after eviction so its target is definitely present.
 	claim, won, err = cache.Claim(t.Context(), repo, "ref")
@@ -328,10 +328,10 @@ func TestGitHubAuthoritySharedCacheBoundsAndRefLifetime(t *testing.T) {
 	if ok, err := cache.Publish(t.Context(), claim, GitHubPublication{Files: []GitHubFile{{Commit: strings.Repeat("b", 40), Path: "new.go", Content: "new"}}, Blob: "main/new.go", ResolvedAt: at}); err != nil || !ok {
 		t.Fatalf("publish ref: %v %v", ok, err)
 	}
-	if _, _, held, err := cache.Ref(t.Context(), repo, "main/new.go", at.Add(15*time.Second-time.Nanosecond)); err != nil || !held {
+	if _, _, held, err := cache.Ref(t.Context(), repo, "main/new.go", at.Add(GitHubSnippetBranchFresh-time.Nanosecond)); err != nil || !held {
 		t.Fatalf("fresh ref lost: %v %v", held, err)
 	}
-	if _, _, held, err := cache.Ref(t.Context(), repo, "main/new.go", at.Add(15*time.Second)); err != nil || held {
+	if _, _, held, err := cache.Ref(t.Context(), repo, "main/new.go", at.Add(GitHubSnippetBranchFresh)); err != nil || held {
 		t.Fatalf("ref valid at equality: %v %v", held, err)
 	}
 }

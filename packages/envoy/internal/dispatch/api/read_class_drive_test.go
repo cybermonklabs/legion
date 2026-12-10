@@ -50,7 +50,7 @@ type rowDrive struct {
 	credential *credentialAnswer
 	// expiredLink, for a read a person reads at a browser under the GitHub account they linked (the
 	// snippet rows, snippetReader), has driveRead send the row once more after its pairs: as P at a
-	// browser holding a verified principal (drivePrincipals) whose linked account's access token
+	// browser holding a verified principal (drivePrincipal) whose linked account's access token
 	// has expired (expireLinkedAccount), in a window of its own. The read refreshes that token, so
 	// the window must hold the refresh's claim and the pair GitHub rotated (refreshClaim,
 	// refreshedPair) beside the row's statement, and no write a read may not make.
@@ -233,8 +233,8 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/inbox": {target: "/api/v1/inbox", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`),
 		alsoStatement: gateVersionProbe},
 	"GET /api/v1/me/answers": {target: "/api/v1/me/answers", statement: statementOf(`\bwith\s+answered\s+as\b`)},
-	// Every credential the drive sends is a token, which names no verified browser principal, so
-	// the route refuses it before it reads anything of the account.
+	// Every credential this row's drive sends is a token, which names no verified browser
+	// principal, so the route refuses it before it reads anything of the account.
 	"GET /api/v1/me/github-account": {target: "/api/v1/me/github-account", status: http.StatusForbidden,
 		fromMemory: "a token names no verified browser principal, so the route refuses it 403 BROWSER_SIGN_IN_REQUIRED having read no account"},
 	"GET /api/v1/me/reviews": {target: "/api/v1/me/reviews", statement: statementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
@@ -665,7 +665,7 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // answer.
 //
 // A row whose drive names expiredLink, each snippet row, is sent once more after its pairs, in a
-// window of its own: by P at a browser holding a verified principal (drivePrincipals) whose linked
+// window of its own: by P at a browser holding a verified principal (drivePrincipal) whose linked
 // GitHub account's access token has expired (expireLinkedAccount), which the read refreshes
 // through the stand-in's token endpoint. No read-only token reaches that refresh, so the answer is
 // held to its status alone; the window must hold no write a read may not make, the statement the

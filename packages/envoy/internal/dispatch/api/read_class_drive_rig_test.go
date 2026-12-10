@@ -3,8 +3,8 @@ package api
 // read_class_drive_rig_test.go holds what the drives of read_class_drive_test.go run on: a tracer
 // on the whole pool the server and the broker-token verifier share, the window each drive reads
 // the pool's statements in, the writes a read may make, the comparison of a read-only answer with
-// its writer's, and the stand-ins of GitHub, the Envoy listener and a browser's verified sign-in
-// the seeded store is read through.
+// its writer's, the stand-ins of GitHub and the Envoy listener, and the verified principal of a
+// browser's sign-in the seeded store is read through.
 
 import (
 	"cmp"
@@ -25,7 +25,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -706,28 +705,6 @@ func driveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 	return server.URL
 }
 
-// drivePrincipal is the verified principal P's browser holds (drivePrincipals), to which P's GitHub
-// account is linked (expireLinkedAccount).
+// drivePrincipal is the verified principal P's browser holds (newDriveRig's onePrincipalIdentity),
+// to which P's GitHub account is linked (expireLinkedAccount).
 var drivePrincipal = auth.Principal{Issuer: "https://issuer.drive.example", Subject: "drive-subject-ada"}
-
-// drivePrincipals is the drive server's sign-in: the package's header identity (headerIdentity),
-// on the untraced store, so the record of the person each sign-in names is no statement of a
-// window, since it is the sign-in's and no read's; and, through the interface production's cookie
-// and IAP identities answer (identity.PrincipalIdentity), the verified principal drivePrincipal
-// for P, as a browser P signed in to holds, and none for any other person.
-type drivePrincipals struct {
-	header identity.HeaderIdentity
-}
-
-func (i drivePrincipals) Login(r *http.Request) (string, error) {
-	return i.header.Login(r)
-}
-
-func (i drivePrincipals) Principal(_ *http.Request, email string) (auth.Principal, bool, error) {
-	if email != drivePerson {
-		return auth.Principal{}, false, nil
-	}
-	return drivePrincipal, true, nil
-}
-
-var _ identity.PrincipalIdentity = drivePrincipals{}

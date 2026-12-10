@@ -84,7 +84,7 @@ func newRouteTour(t *testing.T) *routeTour {
 	)
 	agentStream := agentstream.NewMemory()
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
-	principals := &tourIdentity{}
+	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,

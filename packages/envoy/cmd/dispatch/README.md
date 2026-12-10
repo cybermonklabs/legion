@@ -3640,11 +3640,13 @@ Its pre-deploy census returns zero.
 
 - `github_repository_generations` stores each repository's invalidation counter and numeric GitHub id.
   A repository with no invalidation starts at generation zero.
+  The id is null where the last answer named none (an App's definitive absence), and an event that names repositories by id alone moves such a row.
 
 - `github_repository_visibility` stores visibility, numeric repository id, validation time and the generation at validation.
 
 - `github_reader_proofs` stores allowed and denied reader decisions.
   Its key includes the principal, GitHub user id, connection generation, token generation, repository and repository generation.
+  A proof's publication deletes the same reader's proofs of that repository at older generations, and every proof past its one-hour lifetime.
 
 - `github_snippet_files` stores immutable bytes and confirmed missing-file facts.
   Cache publication enforces a 32 MiB file budget and a separate 256 KiB negative-entry budget.

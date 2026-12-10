@@ -120,19 +120,21 @@ func (s *GitHubConnections) Unlink(ctx context.Context, principal auth.Principal
 	if err := tx.Commit(ctx); err != nil {
 		return GitHubConnection{}, fmt.Errorf("commit GitHub disconnect: %w", err)
 	}
-	if provider != nil && sealed != nil && githubUserID != nil {
-		key := githubauthority.ReaderKey{Issuer: principal.Issuer, Subject: principal.Subject, GitHubUserID: *githubUserID}
-		s.revoke(ctx, provider, key, *sealed, "an unlinked GitHub account's token")
-	}
+	s.revoke(ctx, provider, principal, githubUserID, sealed, "an unlinked GitHub account's token")
 	return s.Get(ctx, principal)
 }
 
-// revoke revokes at GitHub the access token sealed holds for key's owner, what names the token in
-// its log lines: on ctx's values with no cancellation of its own, so the request that asked for
-// it ending cannot leave the token live. It logs a token that does not open, and a revocation that
-// fails, never the token.
-func (s *GitHubConnections) revoke(ctx context.Context, provider GitHubProvider, key githubauthority.ReaderKey, sealed, what string) {
-	token, err := s.seal.open(githubConnectionOwner(key), githubAccessToken, sealed)
+// revoke revokes at GitHub the access token sealed holds for principal and the GitHub account
+// githubUserID, what names the token in its log lines: on ctx's values with no cancellation of its
+// own, so the request that asked for it ending cannot leave the token live. It logs a token that
+// does not open, and a revocation that fails, never the token. It does nothing where provider,
+// sealed or githubUserID is nil: no provider was given, or no row held a token to revoke.
+func (s *GitHubConnections) revoke(ctx context.Context, provider GitHubProvider, principal auth.Principal, githubUserID *int64, sealed *string, what string) {
+	if provider == nil || sealed == nil || githubUserID == nil {
+		return
+	}
+	key := githubauthority.ReaderKey{Issuer: principal.Issuer, Subject: principal.Subject, GitHubUserID: *githubUserID}
+	token, err := s.seal.open(githubConnectionOwner(key), githubAccessToken, *sealed)
 	if err != nil {
 		slog.Warn("dispatch: "+what+" did not open, so GitHub was not asked to revoke it", "github_user_id", key.GitHubUserID, "reason", err.Error())
 		return

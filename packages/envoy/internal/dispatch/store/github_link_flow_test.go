@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -135,5 +136,44 @@ func TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration(t *testing.T) {
 	}
 	if after, err := connections.Get(t.Context(), alice); err != nil || after.ConnectionGeneration != 2 || after.TokenGeneration != linked.TokenGeneration {
 		t.Fatalf("the connection after the defeated relink: %+v, %v", after, err)
+	}
+}
+
+// A relink revokes at GitHub the access token of the connection it replaces, opened for the GitHub
+// account it was sealed for, and never the pair it writes: a relink from one GitHub account to
+// another revokes the first account's token, and a relink under that same other account then
+// revokes the token it held.
+func TestAGitHubRelinkRevokesTheTokenItReplacesUnderTheAccountItWasSealedFor(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	connections := NewGitHubConnections(database.Pool, testSigningKey)
+	alice := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
+	link := func(nonce string, user githuboauth.User, access string, provider GitHubProvider) {
+		t.Helper()
+		if err := connections.StartLink(t.Context(), nonce, "alice@example.com", alice, githubLinkLifetime); err != nil {
+			t.Fatal(err)
+		}
+		claim, err := connections.ClaimLink(t.Context(), nonce, "alice@example.com", alice, githubLinkLifetime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens := githuboauth.Tokens{AccessToken: access, RefreshToken: access + "_refresh"}
+		if err := connections.CompleteLink(t.Context(), claim, user, tokens, provider); err != nil {
+			t.Fatalf("the link %s to %s: %v", nonce, user.Login, err)
+		}
+	}
+	first := githuboauth.User{ID: 7100001, Login: "octo-alice"}
+	other := githuboauth.User{ID: 7100002, Login: "octo-alice-work"}
+	link("first", first, "first_access_not_a_secret", nil)
+	provider := &heldProvider{}
+
+	link("to-other", other, "second_access_not_a_secret", provider)
+	if _, revoked := provider.seen(); !slices.Equal(revoked, []string{"first_access_not_a_secret"}) {
+		t.Fatalf("the relink to another GitHub account revoked %q, want the first account's access token once", revoked)
+	}
+
+	link("again", other, "third_access_not_a_secret", provider)
+	if _, revoked := provider.seen(); !slices.Equal(revoked, []string{"first_access_not_a_secret", "second_access_not_a_secret"}) {
+		t.Errorf("the relink under the same GitHub account revoked %q, want the second access token next", revoked)
 	}
 }

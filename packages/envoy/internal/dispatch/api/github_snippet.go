@@ -34,9 +34,9 @@ package api
 // (githubapp.Client.FileAtRefs), so the lines and the commit the answer names come from one
 // snapshot of a branch. What it answers of a commit is kept by repository, commit and path: each
 // file, and each path a commit holds no file at or no lines to draw in. The answer a branch or a
-// tag gave is kept for gitHubSnippetBranchFresh, and the reads a request starts are shared: every
-// request for one ref and file that comes while its read is out waits on that read rather than
-// starting another (gitHubSnippetFiles). So a page of links asks GitHub at most once for each
+// tag gave is kept for store.GitHubSnippetBranchFresh, and the reads a request starts are shared:
+// every request for one ref and file that comes while its read is out waits on that read rather
+// than starting another (gitHubSnippetFiles). So a page of links asks GitHub at most once for each
 // distinct ref and file its links write: twenty links to two files on one branch ask twice. A link
 // at a commit asks nothing where that commit's file is kept, after a second draw of it, and after
 // a branch's read that resolved to that commit, which kept the file under it.
@@ -303,17 +303,6 @@ func gitHubSnippetUnreadable(err error) bool {
 		errors.Is(err, errGitHubSnippetUndrawable)
 }
 
-// The bounds of the kept files and branch answers are the store's, which bound the copy every
-// process shares as well as this process's own; each one's comment is on its store constant.
-const (
-	gitHubSnippetFilesBytes      = store.GitHubSnippetFilesBytes
-	gitHubSnippetUndrawableBytes = store.GitHubSnippetUndrawableBytes
-	gitHubSnippetEntryBytes      = store.GitHubSnippetEntryBytes
-	gitHubSnippetBranchFresh     = store.GitHubSnippetBranchFresh
-	gitHubSnippetBranchesMax     = store.GitHubSnippetBranchesMax
-	gitHubSnippetReadTimeout     = store.GitHubSnippetReadTimeout
-)
-
 // gitHubSnippetFile is one file a snippet is read from: the commit it was read at, its path, and
 // its text, as GitHub's answer held it.
 type gitHubSnippetFile struct {
@@ -343,7 +332,7 @@ type gitHubSnippetRead struct {
 // their commit; a commit never changes, so neither goes stale, and an entry leaves to make room,
 // or when a GitHub event ends its repository's authority (evictInvalidated). branches holds, by
 // repository and blob, the commit and path a link at a branch or a tag was last read at, which
-// stands for the link for gitHubSnippetBranchFresh. One lock holds the
+// stands for the link for store.GitHubSnippetBranchFresh. One lock holds the
 // caches and the reads in flight together, so a request that finds no entry either joins the read
 // that will make it or finds the entry that read made. The zero value is ready: the first read
 // makes the caches. Nothing here decides who may read a file: the route reads the caller's access
@@ -374,8 +363,8 @@ type gitHubSnippetFiles struct {
 
 func (c *gitHubSnippetFiles) init() {
 	c.once.Do(func() {
-		c.files = bytelru.New[string, string](gitHubSnippetFilesBytes)
-		c.undrawable = bytelru.New[string, string](gitHubSnippetUndrawableBytes)
+		c.files = bytelru.New[string, string](store.GitHubSnippetFilesBytes)
+		c.undrawable = bytelru.New[string, string](store.GitHubSnippetUndrawableBytes)
 		c.branches = map[string]gitHubSnippetBranch{}
 		c.reads = map[string]*gitHubSnippetRead{}
 		c.generations = map[string]int64{}
@@ -409,14 +398,15 @@ func gitHubCommitRef(ref string) bool {
 // of every candidate the blob holds: a whole commit id and the path after it alone, or each split
 // of the blob into a ref and a path, the shortest ref first, every split tried, each a part of
 // blob. A file, and a path that holds no lines to draw at its commit, is kept under its own key; a
-// link at a branch or a tag is kept under its blob for gitHubSnippetBranchFresh, standing for the
-// commit and path it was read at. A ref that names no commit, a repository GitHub answers none of
-// and any error of GitHub's are kept nowhere, so a later request asks again. A request waits for
-// the read until its own ctx ends; the read itself runs on ctx's values without its cancellation,
-// bounded by gitHubSnippetReadTimeout, since other requests may be waiting on it. An installation
-// token is minted only for a read GitHub is asked, so a request whose file is kept asks GitHub
-// nothing at all. generation is the repository's durable invalidation generation as the request
-// read it before it called read, which an entry kept here is recorded under (generations).
+// link at a branch or a tag is kept under its blob for store.GitHubSnippetBranchFresh, standing
+// for the commit and path it was read at. A ref that names no commit, a repository GitHub answers
+// none of and any error of GitHub's are kept nowhere, so a later request asks again. A request
+// waits for the read until its own ctx ends; the read itself runs on ctx's values without its
+// cancellation, bounded by store.GitHubSnippetReadTimeout, since other requests may be waiting on
+// it. An installation token is minted only for a read GitHub is asked, so a request whose file is
+// kept asks GitHub nothing at all. generation is the repository's durable invalidation generation
+// as the request read it before it called read, which an entry kept here is recorded under
+// (generations).
 func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client, pool *store.Pool, reader githubauthority.Reader, as githubapp.Credential, generation int64, owner, name, blob string, segments []string) (gitHubSnippetFile, error) {
 	c.init()
 	repository := owner + "/" + name
@@ -442,7 +432,7 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 		commit, path := candidates[0].Ref, candidates[0].Path
 		if branchKey != "" {
 			answer, held := c.branches[branchKey]
-			if !held || !c.now().Before(answer.at.Add(gitHubSnippetBranchFresh)) {
+			if !held || !c.now().Before(answer.at.Add(store.GitHubSnippetBranchFresh)) {
 				return gitHubSnippetFile{}, false, nil
 			}
 			commit, path = answer.commit, answer.path
@@ -461,7 +451,7 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 			return
 		}
 		// Bound the repository bookkeeping as well as the byte caches.
-		if _, held := c.generations[repository]; !held && len(c.generations) >= gitHubSnippetBranchesMax {
+		if _, held := c.generations[repository]; !held && len(c.generations) >= store.GitHubSnippetBranchesMax {
 			for old := range c.generations {
 				c.evictLocked(old)
 				break
@@ -469,9 +459,9 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 		}
 		key := gitHubSnippetFileKey(owner, name, file.commit, file.path)
 		if err == nil {
-			c.files.PutSize(key, file.content, int64(len(file.content)+len(key))+gitHubSnippetEntryBytes)
+			c.files.PutSize(key, file.content, int64(len(file.content)+len(key))+store.GitHubSnippetEntryBytes)
 		} else if errors.Is(err, errGitHubSnippetUndrawable) {
-			c.undrawable.PutSize(key, "", int64(len(key))+gitHubSnippetEntryBytes)
+			c.undrawable.PutSize(key, "", int64(len(key))+store.GitHubSnippetEntryBytes)
 		} else {
 			return
 		}
@@ -589,16 +579,16 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 }
 
 // keepBranch keeps answer as what the link at a branch or a tag key was read at, within
-// gitHubSnippetBranchesMax (the constant's comment). The caller holds c.mu.
+// store.GitHubSnippetBranchesMax (the constant's comment). The caller holds c.mu.
 func (c *gitHubSnippetFiles) keepBranch(key string, answer gitHubSnippetBranch) {
-	if _, held := c.branches[key]; !held && len(c.branches) >= gitHubSnippetBranchesMax {
+	if _, held := c.branches[key]; !held && len(c.branches) >= store.GitHubSnippetBranchesMax {
 		for kept, old := range c.branches {
-			if answer.at.Sub(old.at) >= gitHubSnippetBranchFresh {
+			if answer.at.Sub(old.at) >= store.GitHubSnippetBranchFresh {
 				delete(c.branches, kept)
 			}
 		}
 		for kept := range c.branches {
-			if len(c.branches) < gitHubSnippetBranchesMax {
+			if len(c.branches) < store.GitHubSnippetBranchesMax {
 				break
 			}
 			delete(c.branches, kept)
@@ -634,7 +624,7 @@ func (c *gitHubSnippetFiles) shared(
 		read = &gitHubSnippetRead{done: make(chan struct{})}
 		c.reads[key] = read
 		go func() {
-			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitHubSnippetReadTimeout)
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
 			defer cancel()
 			file, err := fetch(readCtx)
 			c.mu.Lock()

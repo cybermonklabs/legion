@@ -511,8 +511,8 @@ func TestASnippetOfAPathThatHoldsASpaceIsRead(t *testing.T) {
 	}
 }
 
-// A link at a branch stands for the commit it was read at for gitHubSnippetBranchFresh, and is
-// read again, at the commit the branch names then, once that is past.
+// A link at a branch stands for the commit it was read at for store.GitHubSnippetBranchFresh, and
+// is read again, at the commit the branch names then, once that is past.
 func TestASnippetOfABranchIsReadAgainOnceItsAnswerIsNoLongerFresh(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
@@ -526,7 +526,7 @@ func TestASnippetOfABranchIsReadAgainOnceItsAnswerIsNoLongerFresh(t *testing.T) 
 	rig.github.mu.Lock()
 	rig.github.branches[snippetRepository+"@main"] = snippetCommit
 	rig.github.mu.Unlock()
-	clock.Add(int64(gitHubSnippetBranchFresh - time.Second))
+	clock.Add(int64(store.GitHubSnippetBranchFresh - time.Second))
 	sent := rig.github.sent()
 	answer, _ = rig.snippet(t, "alice", snippetRepository, "main", "main.go", 1, 2)
 	requireLines(t, answer, snippetBranchHead, 1, 2)

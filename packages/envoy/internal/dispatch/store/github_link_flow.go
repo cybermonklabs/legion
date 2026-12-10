@@ -160,10 +160,7 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the GitHub link completion: %w", err)
 	}
-	if provider != nil && replaced != nil && replacedUserID != nil {
-		replacedKey := githubauthority.ReaderKey{Issuer: key.Issuer, Subject: key.Subject, GitHubUserID: *replacedUserID}
-		s.revoke(ctx, provider, replacedKey, *replaced, "the token a GitHub relink replaced")
-	}
+	s.revoke(ctx, provider, claim.Principal, replacedUserID, replaced, "the token a GitHub relink replaced")
 	return nil
 }
 

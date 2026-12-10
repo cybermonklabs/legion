@@ -118,8 +118,8 @@ func newDriveWorld(t *testing.T) *driveWorld {
 
 // newDriveRig builds the server on a store of its own, traced whole, with a GitHub, a listener,
 // a merge window and the test hooks, a sign-in that holds a verified principal for P at a browser
-// (drivePrincipals) and the App's OAuth client of the account link, at the stand-in GitHub, and
-// mints the four tokens; it seeds nothing else.
+// (onePrincipalIdentity) and the App's OAuth client of the account link, at the stand-in GitHub,
+// and mints the four tokens; it seeds nothing else.
 func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
 	raw := storetest.Open(t)
@@ -136,7 +136,10 @@ func newDriveRig(t *testing.T) *driveWorld {
 		testHooks:     true,
 		app:           &auth.AppConfig{ClientID: driveAppClientID, PEM: pemText},
 		githubAPIBase: githubBase,
-		identity:      drivePrincipals{header: headerIdentity(raw)},
+		// The sign-in's header identity runs on the untraced store, so the record of the person
+		// each sign-in names is no statement of a window, since it is the sign-in's and no read's.
+		identity:    &onePrincipalIdentity{header: headerIdentity(raw), login: drivePerson, principal: drivePrincipal},
+		githubOAuth: githuboauth.New(driveAppClientID, driveAppClientSecret, githubBase, githubBase),
 		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
 			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
 		}),
@@ -144,9 +147,6 @@ func newDriveRig(t *testing.T) *driveWorld {
 		mergeWindowQueueCaps: mergewindow.QueueCaps{driveWindowRepo: driveWindowCap},
 		dashboardAssets:      holdingSourceMap(driveSourceMap),
 	})
-	// testServerOptions sets no OAuth client, and a server with none refreshes no linked account's
-	// token (snippetReader). It is set before the server serves its first request.
-	world.rig.served.deps.GitHubOAuth = githuboauth.New(driveAppClientID, driveAppClientSecret, githubBase, githubBase)
 	world.rig.served.readWorkers = &backgroundWork{}
 	world.tracer.waitWork = world.waitReadWork
 	world.caller = newBrokerCaller(t)
