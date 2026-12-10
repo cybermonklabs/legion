@@ -11,6 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
+// mergedDate is the author and committer time of a pull request's head (pushPullRequest) and of
+// its squash merge (squashMerge), and mergedCommitTime is the environment that sets both.
+const mergedDate = "2001-01-01T00:00:01+0000"
+
+var mergedCommitTime = []string{"GIT_AUTHOR_DATE=" + mergedDate, "GIT_COMMITTER_DATE=" + mergedDate}
+
 // mergedReads are the two reads the merged heads reach, by the name a failure gives: the ordinary
 // read a shim and the launcher make, and the launcher's read of a disk a pause holds unused.
 var mergedReads = []struct {
@@ -38,7 +44,7 @@ type mergedFixture struct {
 }
 
 // newMergedFixture provisions the issue's workspace on run's remote, from the issue's branch where
-// branchHead is not empty (the head pushRemoteBranch pushed there), so its working copy is an
+// branchHead is not empty (the head pushPullRequest pushed there), so its working copy is an
 // empty commit on that head, as a role leaves it after its push, and from the default branch
 // otherwise.
 func newMergedFixture(t *testing.T, run *recordingRunner, branchHead string) *mergedFixture {
@@ -56,11 +62,20 @@ func newMergedFixture(t *testing.T, run *recordingRunner, branchHead string) *me
 	return &mergedFixture{t: t, run: run, issue: issue}
 }
 
+// pushPullRequest is pushRemoteBranch on run's remote at squashMerge's author and committer time:
+// it pushes a pull request's head to branch and returns its id.
+func pushPullRequest(t *testing.T, run *recordingRunner, branch, file string) string {
+	t.Helper()
+	return pushRemoteCommit(t, run.remote, branch, file, "pushed from another clone", mergedCommitTime...)
+}
+
 // squashMerge is GitHub's squash merge of branch, whose change is file, into main: a new commit
 // on main with the same change, the branch deleted with the merge. The clone does not fetch it.
+// Its tree, parent, identity and time can equal the pull request head's, so the squash-specific
+// message keeps their commit ids distinct.
 func (f *mergedFixture) squashMerge(branch, file string) {
 	f.t.Helper()
-	pushRemoteBranch(f.t, f.run.remote, "main", file)
+	pushRemoteCommit(f.t, f.run.remote, "main", file, "squash merge of "+branch, mergedCommitTime...)
 	runSetup(f.t, filepath.Dir(f.run.remote), "git", "--git-dir="+f.run.remote, "update-ref", "-d", "refs/heads/"+branch)
 }
 
@@ -97,7 +112,7 @@ func sameCommits(got, want []string) bool {
 func TestAReadGivenThePullRequestsMergedHeadCountsNoWorkOnIt(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
-	merged := pushRemoteBranch(t, run.remote, Bookmark("WIDGETS-42"), "feature.txt")
+	merged := pushPullRequest(t, run, Bookmark("WIDGETS-42"), "feature.txt")
 	f := newMergedFixture(t, run, merged)
 	f.squashMerge(Bookmark("WIDGETS-42"), "feature.txt")
 	f.fetch()
@@ -127,7 +142,7 @@ func TestAReadGivenThePullRequestsMergedHeadCountsNoWorkOnIt(t *testing.T) {
 func TestAWorkingCopyThatIsTheMergedHeadHoldsNoChange(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
-	merged := pushRemoteBranch(t, run.remote, Bookmark("WIDGETS-42"), "feature.txt")
+	merged := pushPullRequest(t, run, Bookmark("WIDGETS-42"), "feature.txt")
 	f := newMergedFixture(t, run, merged)
 	f.squashMerge(Bookmark("WIDGETS-42"), "feature.txt")
 	f.fetch()
@@ -151,7 +166,7 @@ func TestAWorkingCopyThatIsTheMergedHeadHoldsNoChange(t *testing.T) {
 func TestAReadGivenTheMergedHeadStillCountsTheWorkOverIt(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
-	merged := pushRemoteBranch(t, run.remote, Bookmark("WIDGETS-42"), "feature.txt")
+	merged := pushPullRequest(t, run, Bookmark("WIDGETS-42"), "feature.txt")
 	f := newMergedFixture(t, run, merged)
 	f.squashMerge(Bookmark("WIDGETS-42"), "feature.txt")
 	f.fetch()
@@ -178,7 +193,7 @@ func TestAReadGivenTheMergedHeadStillCountsTheWorkOverIt(t *testing.T) {
 func TestTheAllHeadReadLeavesOutAMergedHeadOnlyGitHolds(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
-	merged := pushRemoteBranch(t, run.remote, Bookmark("WIDGETS-42"), "feature.txt")
+	merged := pushPullRequest(t, run, Bookmark("WIDGETS-42"), "feature.txt")
 	f := newMergedFixture(t, run, merged)
 	f.squashMerge(Bookmark("WIDGETS-42"), "feature.txt")
 	f.fetch()
@@ -209,7 +224,7 @@ func TestTheAllHeadReadLeavesOutAMergedHeadOnlyGitHolds(t *testing.T) {
 func TestARefNamedWithAMergedHeadsIDLeavesOutNoWork(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
-	merged := pushRemoteBranch(t, run.remote, Bookmark("WIDGETS-42"), "feature.txt")
+	merged := pushPullRequest(t, run, Bookmark("WIDGETS-42"), "feature.txt")
 	f := newMergedFixture(t, run, merged)
 	f.squashMerge(Bookmark("WIDGETS-42"), "feature.txt")
 	f.fetch()
@@ -263,7 +278,7 @@ func TestAReadGivenEachTasksMergedHeadCountsOnlyTheUnmergedTask(t *testing.T) {
 	heads := map[string]string{}
 	for _, task := range []string{"a", "b", "c"} {
 		branch := Bookmark("WIDGETS-42") + "." + task
-		heads[task] = pushRemoteBranch(t, run.remote, branch, task+".txt")
+		heads[task] = pushPullRequest(t, run, branch, task+".txt")
 		provisioned, err := ProvisionTask(ctx, ctx, run, f.issue.Dir, branch, func(line string) { t.Logf("provisioning logged: %s", line) })
 		if err != nil {
 			t.Fatalf("ProvisionTask(%s): %v", branch, err)
