@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -43,17 +44,42 @@ func unsignedToken(issued, expiry time.Time) string {
 
 // A bus connection presenting a service's token file moves to the later token the file holds,
 // natscred.ServiceRenewBefore ahead of the one it connected with, by one reconnect, and stays up.
-// The keeper first dials a throwaway connection with the later token and reconnects only once
-// that is admitted, so the auth service is presented the later token twice, by that probe and by
-// the connection's one reconnect.
-// The test moves the keeper's clock through the first renewal and any polls for the reconnect.
-// Once the keeper arms the later token's renewal, it has finished the first and waits for the
-// next; the test then checks the presentation and reconnect counts and that the connection is up.
+// The keeper first dials a throwaway connection (a probe) with the later token and reconnects only
+// once that is admitted. The test moves the keeper's clock through the first renewal and any polls
+// for the reconnect. Once the keeper arms the later token's renewal, it has finished the first and
+// waits for the next; the test then reads what the server admitted and what the auth service was
+// presented, and checks that the connection is up.
+//
+// The row counts what the server admitted, not presentations or reconnects. Two bounds on the
+// real clock can refuse a presentation of the later token on correct code, and the row can take
+// neither off: the server refuses a client whose callout the auth service has not answered within
+// its 2 s authorization timeout (testnats.CalloutAuthTimeout), and the auth service refuses a
+// decision past its own budget. A probe so refused is tried again, and so is a reconnect, which
+// nats.go counts at its dial (nats.go v1.55.0 doReconnect), so on correct code the auth service
+// can be presented the later token more than twice and nats.go can count more than one reconnect.
+// Neither bound can admit a client, so neither can add to a count of admissions. The server closes
+// each client it refuses at authorization with the reason AuthenticationViolation, whichever bound
+// refused it, so the row reads each connection whose CONNECT named the client or its probe, and
+// that the server's record lists open or closed with any other reason, as admitted
+// (serviceTokenAdmissionsOf). From that record it requires exactly one probe admitted; after
+// Dial, exactly one connection of the client's own admitted, the one whose server-assigned client
+// ID the client is on at the end; and that probe taken before every connection the client made
+// after Dial (the server numbers its connections in the order it takes them), so the keeper
+// reconnected only once its probe was admitted. It also requires that no call after Dial presented
+// the first token to the auth service: the file only ever holds the two tokens, so each client the
+// server admitted after Dial presented the later one. The first token is counted from after Dial,
+// since Dial tries its connect again after a failed try (connectTrying), which presents it once
+// more.
+//
+// After Dial the connection's handshakes wait until the test's give-up
+// (testnats.OwnConnectTimeout), not the client's 5 s connect timeout, and so do the probe's, which
+// copies the connection's timeout, so no client gives up on a handshake the server has yet to
+// answer.
 func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	t.Parallel()
 
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	server, url := testnats.StartWithCalloutServer(t, keys)
 	dir := t.TempDir()
 	write := func(name, text string) string {
 		path := filepath.Join(dir, name)
@@ -122,6 +148,10 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	require.NoError(t, err)
 	defer nc.Close()
 	require.True(t, nc.IsConnected())
+	testnats.OwnConnectTimeout(t, nc)
+	dialled, err := nc.GetClientID()
+	require.NoError(t, err)
+	presentedByDial := count(first)
 
 	firstRenewal := firstExpiry.Add(-natscred.ServiceRenewBefore)
 	fake.AwaitArmedAt(t, "the keeper's renewal of the first token", firstRenewal)
@@ -146,9 +176,70 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		return armed, false
 	})
 	testwait.Until(t, "the connection to be back up", func() (fmt.Stringer, bool) { return nc.Status(), nc.IsConnected() })
-	require.Equal(t, 2, count(later), "the later token is presented only by the probe and the reconnect")
-	require.EqualValues(t, 1, nc.Stats().Reconnects, "the client reconnected exactly once")
-	require.Equal(t, 1, count(first))
+	require.Equal(t, presentedByDial, count(first), "no call after Dial presents the first token to the auth service")
+	current, err := nc.GetClientID()
+	require.NoError(t, err)
+	admissions := serviceTokenAdmissionsOf(t, server, nc.Opts.Name, dialled, current)
+	require.Len(t, admissions.probes, 1, "the server admits exactly one probe of the keeper: %+v", admissions)
+	require.Equal(t, []uint64{current}, admissions.reconnects,
+		"after Dial the server admits exactly one connection of the client, the one it is on at the end: %+v", admissions)
+	require.Less(t, admissions.probes[0], admissions.tries[0],
+		"the server takes the probe it admitted before every connection the client makes after Dial: %+v", admissions)
+}
+
+// serviceTokenAdmissions is what a callout server's record of its connections says of a service
+// token client and its keeper's probes, each connection by the client ID the server gave it, in
+// the order the server took them. probes holds each probe the server admitted. Of the client's own
+// connections after the one its Dial ended on, tries holds each the server took, and reconnects
+// each it admitted. open holds each of those, and each probe, that the record still lists open,
+// the connection the client is on aside.
+type serviceTokenAdmissions struct {
+	probes, tries, reconnects, open []uint64
+}
+
+// serviceTokenAdmissionsOf reads server's record of every connection it took
+// (testnats.Server.Connections) for the client named name, whose Dial ended on the connection
+// dialled and which is now on current, and for the probes its keeper dialled, which natscred names
+// after the client with " probe" added. It reads that record once it lists every such probe, and
+// every connection of the client after dialled but current, as closed: a connection's reason is
+// final once it is closed, and until then a refused one can still be listed open, since nats-server
+// v2.15.1 lets the client read its refusal before it takes the connection off its list of open
+// ones (closeConnection, client.go:6296-6335). On correct code each of them closes: the server
+// closes each client it refuses at authorization itself, and the keeper closes each probe the
+// server admits, and the client its connection as it reconnects. A connection counts as admitted
+// when it is current, which the client is connected on, or closed with any reason but
+// AuthenticationViolation, the one the server closes a refused client with. The wait goes through
+// the shared wait (testwait.Until), whose one end is the give-up.
+func serviceTokenAdmissionsOf(t *testing.T, server *testnats.Server, name string, dialled, current uint64) serviceTokenAdmissions {
+	t.Helper()
+	probe := name + " probe"
+	refused := natsserver.AuthenticationViolation.String()
+	what := fmt.Sprintf("the server to list each probe of %q, and each connection of it after %d but %d, as closed", name, dialled, current)
+	return testwait.Until(t, what, func() (serviceTokenAdmissions, bool) {
+		var read serviceTokenAdmissions
+		for _, connection := range server.Connections(t) {
+			own := connection.Name == name && connection.Cid > dialled
+			if connection.Name != probe && !own {
+				continue
+			}
+			if own {
+				read.tries = append(read.tries, connection.Cid)
+			}
+			if connection.Stop == nil && connection.Cid != current {
+				read.open = append(read.open, connection.Cid)
+				continue
+			}
+			if connection.Reason == refused {
+				continue
+			}
+			if own {
+				read.reconnects = append(read.reconnects, connection.Cid)
+			} else {
+				read.probes = append(read.probes, connection.Cid)
+			}
+		}
+		return read, len(read.open) == 0
+	})
 }
 
 // natscredDump is what one dump of every goroutine says of natscred's goroutines
