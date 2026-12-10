@@ -202,7 +202,7 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 // base's rules for its required checks, which the confirming read carries
 // (intake.PullRequestMergeability.Rules), and on the head's checks the same read found
 // (record.PullRequest.HeadChecks, written on the record before the decision). A reason to act asks
-// the implementer, or in merging the merger, to merge the base forward, and the issue keeps its
+// the agent of the task's implementation step, or in merging the merger, to merge the base forward, and the issue keeps its
 // phase (mergeForward); the ask of a required check with no pass on the head
 // (record.ConflictCheckNotGreen) names each such check (classify.RequiredWithNoPass).
 // No reason leaves the conflict recorded and logged with the checks the
@@ -705,12 +705,14 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // every step of an issue whose plan holds no one task on that branch, as before tasks held branches
 // of their own. One message goes to each role told: the worker of each running step where the task
 // stands; for a stopped task, the worker of the step the stop ended (record.Store.StoppedStep);
-// the implementer, whose code the checks ran on; and the architect that owns the issue
-// (owningArchitect). Each gets its own role topic (record.RoleMessage). In merging the implementer
-// is not told: the merge and what breaks it are the merger's to decide, and the merger asks the
-// implementer when it needs it. A held task keeps the worker of its step at the phase it is held
-// from. A role named twice is told once, and a task where no step works names no worker of a step
-// (addressRoles).
+// the agent of the step of the pull request's task that does its implementation work where the
+// task stands (implementationAgent: the implementer of today's steps, or a role of the type
+// implementation under another name), whose code the checks ran on; and the architect that owns
+// the issue (owningArchitect). Each gets its own role topic (record.RoleMessage). In merging the
+// agent of the implementation step is not told: the merge and what breaks it are the merger's to
+// decide, and the merger asks the implementer when it needs it. A held task keeps the worker of
+// its step at the phase it is held from. A role named twice is told once, and a task where no step
+// works names no worker of a step (addressRoles).
 // told is what the settlement standing for the head said before this one (settledView), so a
 // second settlement of the same head that leaves the same conclusions tells nobody again, and so
 // does a settlement that stands for no head. Linger holds a member of a closed tree where it stood
@@ -762,6 +764,11 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
 // the next settlement of the head asks again.
+//
+// The plan of the issue's run is read at most once, where the first reader of it needs it: the
+// reach of a pull request on a task's branch (settlementReachOn), else the scope of the agent of
+// the implementation step outside merging (pullRequestScopeIn). The reads between the two write
+// nothing.
 func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
@@ -814,7 +821,15 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		roles = append(roles, stopped.Role)
 	}
 	if working != phase.Merging {
-		roles = append(roles, claim.RoleImplementer)
+		implementationScope := scope
+		if !selected {
+			if implementationScope, err = pullRequestScope(ctx, e.store, tx, issue, *pr); err != nil {
+				return err
+			}
+		}
+		if role, named := implementationAgent(implementationScope.walk, implementationScope.standsAt()); named {
+			roles = append(roles, role)
+		}
 	}
 	var runs []record.Run
 	if selected && len(roles) != 0 {
@@ -1213,7 +1228,9 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 				e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: "+why,
 					"issue", issue.Key, "pull_request", pr.Number, "head", decision.Head, "footer_entry", fact.LegionEntry(), "entry", entry.Entry.Entry)
 			} else {
-				reviewer.ReviewedHead = decision.Head
+				if err := recordReview(*issue, &reviewer, entry.Entry.Entry, decision.Head); err != nil {
+					return intake.Result{}, err
+				}
 			}
 		}
 		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
@@ -1817,7 +1834,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 				}
 			}
 			if classify.ReviewedConflictingHead(&row, stuckPR) {
-				if _, owed := record.OwedMergeForward(*stuckPR, at); owed {
+				if _, owed := record.OwedMergeForward(*stuckPR, issue, at); owed {
 					return false, nil
 				}
 			}
@@ -2128,7 +2145,7 @@ func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr reco
 	if !classify.ConflictRound(pr) && !classify.FirstConflictReadWaits(pr) {
 		return false
 	}
-	if _, owed := record.OwedMergeForward(pr, record.StandsAtOf(at, hold)); owed {
+	if _, owed := record.OwedMergeForward(pr, s.issue, record.StandsAtOf(at, hold)); owed {
 		return false
 	}
 	return classify.ConflictReadsHeadChecks(at, hold, s.walk.Line, reviewer, pr)
@@ -2314,15 +2331,15 @@ type capAgent struct {
 
 // capAgents is every agent the review round cap prompts on issue: the agent of each step of the
 // task of w, the walk of its run, whose role has the type implementation, testing or review, a
-// deployment's own role of one of those types included, as the plan's rows store each step's
-// type. They come in the order of the steps, once for each worker claim, each resolved at that
-// step's own place: the claim of the step's latest run at the issue's generation (record.Store.Runs,
-// record.Run.ClaimOf), and for a step no run of which has started the claim its start will run it
-// on (record.StepRunClaim, the start's own rule). Two agents of one role are both prompted; two
-// steps one claim works prompt it once. The owner's acceptance is a step of the type review whose
-// agent is the owner, which the cap's pr-blocked notice tells, so it is not prompted; a step of
-// any other type is not, and neither is the merger, which works no step of a task. An agent whose
-// claim cannot be named is logged and left out, and the move goes on (logUnnamable).
+// role of the deployment or of the issue's plan of one of those types included, as the rows store
+// each step's type. They come in the order of the steps, once for each worker claim, each resolved
+// at that step's own place: the claim of the step's latest run at the issue's generation
+// (record.Store.Runs, record.Run.ClaimOf), and for a step no run of which has started the claim its
+// start will run it on (record.StepRunClaim, the start's own rule). Two agents of one role are both
+// prompted; two steps one claim works prompt it once. The owner's acceptance is a step of the type
+// review whose agent is the owner, which the cap's pr-blocked notice tells, so it is not prompted;
+// a step of any other type is not, and neither is the merger, which works no step of a task. An
+// agent whose claim cannot be named is logged and left out, and the move goes on (logUnnamable).
 func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) ([]capAgent, error) {
 	runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
 	if err != nil {
@@ -2362,10 +2379,9 @@ func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // capPromptTypes are the types of the steps whose agents the review round cap prompts (capAgents).
 var capPromptTypes = []plan.Type{plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
-// capWriters names each agent whose step has the type implementation by its claim's agent
-// (factAgent), the role's own where the token names none, including a deployment's own role.
-// A round the cap counts returns the work to such a step (returnOf), so a task the cap prompts has one;
-// where its agent's claim could not be named (capAgents), the step is named by its type.
+// capWriters names each implementation agent by its claim's agent (factAgent), including roles of
+// the deployment and of the issue's plan. A counted round returns to an implementation step.
+// If its claim could not be named (capAgents), the step is named by its type instead.
 func capWriters(agents []capAgent) string {
 	var writers []string
 	for _, to := range agents {

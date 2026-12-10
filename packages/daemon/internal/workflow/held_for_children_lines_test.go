@@ -596,13 +596,14 @@ func heldParentReaders() []heldParentReader {
 			return fmt.Sprintf("keeps %t, needs %t, slotless %t, started parents %v", record.KeepsSlot(issue), record.NeedsSlot(issue, issue, true),
 				record.MainRule.InSlotlessPhase(issue), record.StartedParents([]record.Issue{issue}, nil))
 		}},
-		{"classify ConflictNeedsMerge, MergeComesNext, MergeForwardStands (at the place the workflow hands it, placeIn of PlacedAt) and ConflictDefersForRound on the issue's own line", func(t *testing.T, h heldParent) any {
+		{"classify ConflictNeedsMerge, MergeComesNext, MergeForwardStands (through the workflow's mergeForwardStands, at the place the workflow hands it, placeIn of PlacedAt) and ConflictDefersForRound on the issue's own line", func(t *testing.T, h heldParent) any {
 			issue, pr := h.issue(t), h.pr(t)
 			pr.ConflictingHead = pr.HeadSHA
 			rules := &record.BaseRules{Required: []string{"ci"}, Strict: true}
-			place, _ := readOnlyWalk(t, h.r.pool, h.r.engine, key).placeIn(record.PlacedAt(issue))
+			w := readOnlyWalk(t, h.r.pool, h.r.engine, key)
+			place, _ := w.placeIn(record.PlacedAt(issue))
 			return fmt.Sprintf("needs %q, comes next %t, stands %t, defers %t", classify.ConflictNeedsMerge(issue.Phase, issue.Hold, h.line, &pr, nil, rules, nil),
-				classify.MergeComesNext(issue.Phase, issue.Hold, h.line), classify.MergeForwardStands(h.line, place), classify.ConflictDefersForRound(issue.Phase, issue.Hold))
+				classify.MergeComesNext(issue.Phase, issue.Hold, h.line), mergeForwardStands(w, place), classify.ConflictDefersForRound(issue.Phase, issue.Hold))
 		}},
 		{"classify MergeStateReadOnce, and basePush's batch of reads of a push onto the held parent's base (Config.ReadBaseMergeStates), in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {
 			p := heldParentOn(t, h.onOldLine())
@@ -684,7 +685,7 @@ func heldParentReaders() []heldParentReader {
 				for _, role := range roles {
 					for _, step := range steps {
 						answers = append(answers, fmt.Sprintf("%s ask of %s, %s %s: %q", ask.Role, ask.Phase, role, step,
-							leftMergeForwardAt(issue, false, &asked, h.r.engine.Deployment(), role, step, ask.Head)))
+							leftMergeForwardAt(issue, false, &asked, h.r.engine.Deployment(), role, step, ask.Head, withdrawnAt{})))
 					}
 				}
 			}

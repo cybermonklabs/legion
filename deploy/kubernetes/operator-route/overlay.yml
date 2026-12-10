@@ -1,14 +1,17 @@
-# An example of the operator's Oh My Pi settings, which pod.yml names in PI_CONFIG_FILES after
-# Legion's pod baseline. The operator copies it into their own directory with models.yml and
-# applies both with apply.sh; to change the model a role uses, edit its line under modelRoles and
-# run apply.sh again (README.md beside this file). Those are Oh My Pi's model roles, not Legion's:
-# one of Legion's own roles gets a model of its own only from an overlay that sets its own
-# modelRoles.default, which role_config_files names for that role (README.md, "Changing a role's
-# model").
-# modelRoles.default is the model of each role whose settings name no model, a resumed one included:
-# each such launch names --model @default, Oh My Pi's own name for that role (README.md beside this
-# file, "Changing a role's model"). A settings set without that key is refused nowhere — the session
-# starts, silently, on one of Oh My Pi's built-in models, which this route does not serve.
+# An example of the operator's Oh My Pi settings, which pod.yml names in PI_CONFIG_FILES. Legion
+# writes no overlay of its own, so only a role's own overlays, an experiment arm's and a
+# memory-group tree's follow it there. The operator copies it into their own directory with
+# models.yml and applies both with apply.sh; to change the model a role uses, edit its line
+# under modelRoles and run apply.sh again (README.md beside this file). Those are Oh My Pi's model
+# roles, not Legion's: one of Legion's own roles gets a model of its own only from an overlay that
+# sets its own modelRoles.default, which role_config_files names for that role (README.md,
+# "Changing a role's model").
+# modelRoles.default is the model of every role's session that names no model of its own, a resumed
+# one included: such a launch names --model @default, Oh My Pi's own name for that role (README.md
+# beside this file, "Changing a role's model"), and a role whose legion.yaml settings
+# (roles.<name>.model) or plan block names a model is launched with --model and that model. A
+# settings set without that key is refused nowhere — the session starts, silently, on one of Oh My
+# Pi's built-in models, which this route does not serve.
 #
 # Every model turn runs on the anthropic provider models.yml routes through the gateway, including a
 # retry on another model (retry below). Oh My Pi falls back from a failing provider without a word,

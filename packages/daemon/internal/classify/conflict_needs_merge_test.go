@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -123,7 +124,11 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 				return
 			}
 			at := record.StandsAt(tc.issue)
-			ask := record.MergeForwardMessage{Role: record.MergeForwardAsker(at), Step: record.MergeForwardAsk, Head: head, Base: "main",
+			asker := claim.RoleImplementer
+			if at == phase.Merging {
+				asker = claim.RoleMerger
+			}
+			ask := record.MergeForwardMessage{Role: asker, Step: record.MergeForwardAsk, Head: head, Base: "main",
 				Phase: at, PullRequest: 42, Why: got}
 			if got == record.ConflictCheckNotGreen {
 				if ask.Checks = RequiredWithNoPass(tc.rules, contexts); len(ask.Checks) == 0 {

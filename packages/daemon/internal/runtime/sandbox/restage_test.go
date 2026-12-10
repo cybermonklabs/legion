@@ -328,7 +328,7 @@ func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T
 // runtime's making holding no such projection fails the test, there being nothing to read.
 func ghItems(t *testing.T, pod *corev1.Pod, role claim.Role) []corev1.KeyToPath {
 	t.Helper()
-	name := roleVolume(ghVolume, role)
+	name := roleVolume(claim.SlotVolumeGH, role)
 	for _, volume := range pod.Spec.Volumes {
 		if volume.Name != name {
 			continue
@@ -375,7 +375,7 @@ func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
 	g := newRig(t, nil)
 	tester := workerSpec(t)
 	testerLoc := g.spawn(tester)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	if held := ghItems(t, g.pod(testerLoc.Sandbox.Name), claim.RoleTester); !slices.Equal(held, ghItemsFor(staticDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q and nothing else", held, staticDirs)
 	}
@@ -479,7 +479,7 @@ func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev
 	project := func(spec *corev1.PodSpec) {
 		for i, volume := range spec.Volumes {
 			for _, role := range roles {
-				if volume.Name == roleVolume(ghVolume, role) && volume.Secret != nil {
+				if volume.Name == roleVolume(claim.SlotVolumeGH, role) && volume.Secret != nil {
 					spec.Volumes[i].Secret.Items = slices.Clone(items)
 				}
 			}
@@ -500,7 +500,7 @@ func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev
 	g.update(g.pod(name), func(pod *corev1.Pod) { project(&pod.Spec) })
 	holds := func(spec corev1.PodSpec) bool {
 		for _, volume := range spec.Volumes {
-			if volume.Name == roleVolume(ghVolume, claim.RoleTester) && volume.Secret != nil {
+			if volume.Name == roleVolume(claim.SlotVolumeGH, claim.RoleTester) && volume.Secret != nil {
 				return slices.Equal(volume.Secret.Items, items)
 			}
 		}
@@ -530,7 +530,7 @@ func TestAPodProjectingARepositoryDirectoryHasDrifted(t *testing.T) {
 	tester := workerSpec(t)
 	testerLoc := g.spawn(tester)
 	projectARepositoryDirectory(t, g, g.r, testerLoc.Sandbox.Name)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	projected := slices.Sorted(slices.Values(append(slices.Clone(staticDirs), repositoryDirectory)))
 	if held := ghItems(t, g.pod(testerLoc.Sandbox.Name), claim.RoleTester); !slices.Equal(held, ghItemsFor(projected...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q", held, projected)
@@ -614,9 +614,9 @@ func servedOwnerDirs(t *testing.T, repos []ghrepo.Repository) []string {
 	served := servesOneOf(listed)
 	renames := ghrepo.MustRenames(smokeRename)
 	installed := appauth.NewInstalled()
-	credential := appauth.GitHubCredential(sourceOf(&namedLeases{}, installedOnServed{repos: listed}), served, renames, installed, nil, nil, nil)
+	credential := appauth.GitHubCredential(sourceOf(&namedLeases{}, installedOnServed{repos: listed}), served, renames, installed, nil, appauth.RoleApps{}, nil)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
-		if _, err := credential(context.Background(), role, recordedSmoke); err != nil {
+		if _, err := credential(context.Background(), "", role, recordedSmoke); err != nil {
 			t.Fatalf("the %s's bundle: %v", role, err)
 		}
 	}
@@ -664,7 +664,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	spec := workerSpec(t)
 	loc := g.spawn(spec)
 	pod := g.pod(loc.Sandbox.Name)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleTester)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	if held := ghItems(t, pod, claim.RoleTester); !slices.Equal(held, ghItemsFor(renamedDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q: the directories a daemon of either state serves, and the owner predicate's own answer", held, renamedDirs)
 	}
@@ -904,7 +904,7 @@ func TestAPodEnrolledOtherwiseThanTheRuntimeIsNowHasDrifted(t *testing.T) {
 					corev1.VolumeProjection{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{
 						Path: "namespace", FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.namespace"},
 					}}}})
-			case volume.EmptyDir != nil && strings.HasPrefix(volume.Name, agentSecretsKeyVolume):
+			case volume.EmptyDir != nil && strings.HasPrefix(volume.Name, claim.SlotVolumeAgentSecretsKey):
 				volume.EmptyDir.SizeLimit = nil
 			}
 		}

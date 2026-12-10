@@ -40,25 +40,38 @@ func returnEngine() *Engine {
 // role, waiting at no act.
 func seedStepsPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, words ...string) {
 	t.Helper()
+	seedStepsPlanDefining(t, pool, key, generation, nil, words...)
+}
+
+// seedStepsPlanDefining also writes the plan's own role definitions.
+func seedStepsPlanDefining(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, defined map[string]plan.Type, words ...string) {
+	t.Helper()
 	roles := plan.BuiltinRoles()
+	var definedRows []record.PlanRole
+	for name, typ := range defined {
+		roles[name] = plan.RoleDef{Name: name, Type: typ}
+		definedRows = append(definedRows, record.PlanRole{Issue: key, Generation: generation, Role: name, PlanVersion: 2, Type: typ})
+	}
 	steps := make([]record.PlanStep, 0, len(words))
 	for i, word := range words {
 		role, agentKey, _ := strings.Cut(word, ":")
 		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "a", Position: i + 1, Role: role,
 			AgentKey: agentKey, Type: roles[role].Type})
 	}
-	seedPlanSteps(t, pool, key, generation, steps)
+	seedPlanSteps(t, pool, key, generation, steps, definedRows...)
 }
 
-// seedPlanSteps writes version 2 of key's owner plan for its run generation — one task a, waiting at
-// no act, whose steps are the ones given.
-func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, steps []record.PlanStep) {
+// seedPlanSteps writes one task and its steps, optionally with plan role definitions.
+func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, steps []record.PlanStep, definedRows ...record.PlanRole) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
 	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+		if err := record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		return record.NewStore().PutPlanRoles(t.Context(), tx, key, generation, 2, definedRows)
 	})
 }
 

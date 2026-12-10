@@ -404,13 +404,19 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	// A reviewer's task names its round from the ready's read of the rows, as the queue would name
-	// it from a read of its own (queuedRow, ReviewerTask): the phase the issue stands in, as the
-	// record holds it, the reviewer's row and the entry of its run.
-	named := role == claim.RoleReviewer
+	// The task of the reviewer, and of a review step of a role of the deployment or of the plan,
+	// names its round from the ready's read of the rows, as the queue would name it from a read of
+	// its own (queuedRow, RoundTask): the phase the issue stands in, as the record holds it, the
+	// role's row and the entry of its run, and the type the plan of the scope, the plan in force,
+	// gives that row's step.
+	named := NamesTheRound(role)
 	if named {
 		row := phaseRowIn(rows, issue, scope.walk, role)
-		resume = namingReviewRun(resume, stood, row, entry)
+		other, err := otherReviewForRound(issue, stood, scope.plan, rows, row)
+		if err != nil {
+			return err
+		}
+		resume = namingTheReviewRound(resume, role, stood, scope.plan, row, other, roundEntry(entry))
 	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {

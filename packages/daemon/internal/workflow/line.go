@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -91,6 +92,9 @@ type Walk struct {
 	// from, its document and its number, which the run's plan node names (planNode); zero where
 	// the run has no plan rows.
 	Version record.PlanVersion
+	// Roles are the roles the plan in force defines (record.StoredPlan.Roles), which a step of its
+	// task may name beside the deployment's; none where the run has no plan rows.
+	Roles []record.PlanRole
 }
 
 // todaysWalk is the walk of a run with no plan rows: the task default walking today's steps
@@ -149,7 +153,7 @@ func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, mer
 	w := Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
 		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, Wait: task.StepWait, WaitSince: task.StepWaitSince,
-		Version: stored.Version}
+		Version: stored.Version, Roles: stored.Roles}
 	w.walkLine(stored.RetroBesideMerge)
 	return w
 }
@@ -246,25 +250,58 @@ func (w Walk) planTask() record.PlanTask {
 
 // stepAt is the plan step whose agent does the work of place on w, as an issue's running steps read
 // it (pods.RunningColumn): for a step, that step, so the steps of one key are one agent; for the
-// retro, the task's last step of the type implementation, which runs it. A walk with no plan rows
-// holds none, and neither does the merge or a place the task does not hold.
+// retro, the task's last step of the type implementation (implementationPlace), which runs it. A
+// walk with no plan rows holds none, and neither does the merge or a place the task does not hold.
 func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
 	if !w.Stored {
 		return record.PlanStep{}, false
 	}
-	switch place.Kind {
-	case record.PlaceStep:
-		if place.Position >= 1 && place.Position <= len(w.Steps) {
-			return w.Steps[place.Position-1], true
+	return record.StepOfPlace(w.Steps, place)
+}
+
+// implementationPlace is the place of the step whose agent does the implementation work of w's
+// task where it stands at place, the one rule of that agent whatever its role is called: the last
+// step of the type implementation (record.PlanStep.Type) at or before place, so a step of that type
+// is its own, and every step stands before the retro and the merge; where none stands there - a
+// task sent back to a step before every step of that type, or a place its line does not hold - the
+// task's last step of that type, whose agent made the head the task stands on. That agent runs the
+// retro (stepAt), is asked to merge the base forward (mergeForward) and is told what CI said of its
+// head (tellChecks), each as the role of its step (implementationAgent). A walk with no plan
+// rows names its implementer's step. ok is false for a task with no step of that type.
+func (w Walk) implementationPlace(place record.TaskPlace) (record.TaskPlace, bool) {
+	reached := len(w.Steps)
+	if place.Kind == record.PlaceStep && place.Position >= 1 && place.Position <= len(w.Steps) {
+		reached = place.Position
+	}
+	last := 0
+	for i := len(w.Steps) - 1; i >= 0; i-- {
+		if w.Steps[i].Type != plan.TypeImplementation {
+			continue
 		}
-	case record.PlaceRetro:
-		for i := len(w.Steps) - 1; i >= 0; i-- {
-			if w.Steps[i].Type == plan.TypeImplementation {
-				return w.Steps[i], true
-			}
+		if i < reached {
+			return record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}, true
+		}
+		if last == 0 {
+			last = i + 1
 		}
 	}
-	return record.PlanStep{}, false
+	if last == 0 {
+		return record.TaskPlace{}, false
+	}
+	return record.TaskPlace{Kind: record.PlaceStep, Position: last}, true
+}
+
+// atImplementation says whether w's task, while its issue stands in at, stands at the step whose
+// agent does its implementation work there (implementationPlace from placeIn, as
+// implementationAgent reads it): implementing on today's steps, or a step of the type
+// implementation under another role's name, which runs as step. There the work a merge forward
+// needs is already where the issue stands (mergeForward), and a move in drops the merge forward
+// the record holds (mergeForwardOnEntry). The retro, which that agent also runs (stepAt), is not
+// that step: the retro is an assignment of its own.
+func (w Walk) atImplementation(at phase.Phase) bool {
+	place, _ := w.placeIn(at)
+	step, ok := w.implementationPlace(place)
+	return ok && step == place
 }
 
 // steps is the part of the line each step runs: all of it but the retro and the merge
@@ -387,6 +424,36 @@ func orderRank(p phase.Phase) int {
 		p = phase.Implementing
 	}
 	return slices.Index(phase.Order, p) + 1
+}
+
+// implementationStart is the place of the first step of w's task of the type implementation
+// (record.PlanStep.Type), from which a merge forward stands (classify.MergeForwardStands): the
+// implementer's step on today's steps and for a walk with no plan rows, or a step of that type
+// under another role's name; no place for a task with none.
+func (w Walk) implementationStart() record.TaskPlace {
+	for i, step := range w.Steps {
+		if step.Type == plan.TypeImplementation {
+			return record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}
+		}
+	}
+	return record.TaskPlace{}
+}
+
+// implements says whether role runs a step of w's task of the type implementation: a role whose
+// agent implementationPlace can name, the agent a merge forward before merging is asked of
+// (implementationAgent). An ask of a role that runs none is withdrawn (withdrawStaleAsk).
+func (w Walk) implements(role claim.Role) bool {
+	return slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
+		return step.Type == plan.TypeImplementation && claim.Role(step.Role) == role
+	})
+}
+
+// mergeForwardStands says whether a merge forward stands for w's task at place
+// (classify.MergeForwardStands): at its first implementation step (implementationStart) or a place
+// after it. A move back before that step leaves no merge forward standing, even if the task
+// started the step before the move.
+func mergeForwardStands(w Walk, place record.TaskPlace) bool {
+	return classify.MergeForwardStands(w.implementationStart(), place)
 }
 
 // moveTask is the one writer of where a task stands: it moves s's task to place in state
@@ -777,13 +844,67 @@ func (w Walk) backwardPlace(from, to phase.Phase) (record.TaskPlace, bool, []rec
 	return record.TaskPlace{}, false, nil
 }
 
-// lostAt says whether place is a step of w's task whose role d lost (lostRole): a step no role may
-// start.
+// lostAt says whether place is a step of w's task that d lost (lostWork): a step no role may start,
+// answering place where it is.
 func (w Walk) lostAt(place record.TaskPlace, d plan.Deployment) (record.TaskPlace, bool) {
-	if !w.Stored || !lostRole(record.StepRoleAt(w.Steps, place), d) {
+	if _, _, lost := w.lostWork(place, d); !lost {
 		return record.TaskPlace{}, false
 	}
 	return place, true
+}
+
+// lostWork says whether the step of w's task at place is lost to d, and why, in the words the
+// task's stop gives (lostStop), with the role the stop's notice names: a step whose role nobody
+// defines for the issue (lostRole over d and the roles the plan in force defines,
+// Walk.deployment), a role the deployment lost, whose step no role may start (stopLostRole); or a
+// step whose role the plan in force defines (plan.RoleOf) with a model d does not list
+// (plan.Deployment.Lists), a model the deployment no longer lists. Legion's own roles are in every
+// deployment (config.Config.Deployment, and New's default), and a role of the plan is kept with
+// the version that defines it, so only a role of a deployment's own can be lost. register_plan
+// judged a plan role's model against the models listed then, and the role, carried into each
+// later generation (record.Store.CarryPlan), keeps it while the settings change under it.
+func (w Walk) lostWork(place record.TaskPlace, d plan.Deployment) (why, role string, lost bool) {
+	step, ok := record.StepAt(w.Steps, place)
+	if !w.Stored || !ok {
+		return "", "", false
+	}
+	planned := w.planRole(step.Role)
+	if planned == nil && lostRole(claim.Role(step.Role), d) {
+		return fmt.Sprintf("step %d names the role %s, which the deployment no longer defines", place.Position, step.Role), step.Role, true
+	}
+	if def, source := plan.RoleOf(step.Role, planned, d); source == plan.SourcePlan && !d.Lists(def.Model) {
+		return fmt.Sprintf("step %d names the role %s, whose model %s the deployment no longer lists; %s",
+			place.Position, step.Role, def.Model, d.Listed()), step.Role, true
+	}
+	return "", "", false
+}
+
+// planRole is the role the plan in force of w's issue defines named name (Roles), as plan.RoleOf
+// reads it, and nil where it defines none of that name.
+func (w Walk) planRole(name string) *plan.PlanRole {
+	i := slices.IndexFunc(w.Roles, func(role record.PlanRole) bool { return role.Role == name })
+	if i < 0 {
+		return nil
+	}
+	defined := w.Roles[i].PlanRole()
+	return &defined
+}
+
+// deployment is d as w's issue reads it: the roles d defines and each role the plan in force of
+// the issue defines (planDeployment), so a step of a role of the plan is no step of a role the
+// deployment lost, and a message to its role reaches it (lostRole).
+func (w Walk) deployment(d plan.Deployment) plan.Deployment {
+	return planDeployment(record.PlanRoles(w.Roles), d)
+}
+
+// planDeployment is d with each role of roles, the roles a plan in force defines, as a role a step
+// can name (plan.RolesOf, which reads a role of the plan before the deployment's of its name).
+func planDeployment(roles []plan.PlanRole, d plan.Deployment) plan.Deployment {
+	if len(roles) == 0 {
+		return d
+	}
+	d.Roles = plan.RolesOf(plan.Plan{Roles: roles}, d)
+	return d
 }
 
 // lostStep is the first step w's task still has to run whose role d lost (lostAt): the step it

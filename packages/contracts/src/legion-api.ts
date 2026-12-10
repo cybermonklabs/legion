@@ -67,23 +67,24 @@ export const LegionInstant = timestamp.regex(
 );
 
 /** `api.Phase` — the state an admitted issue sits in, in the transition table's own order. Not
- * the role working it: `workers` is keyed by role, each of `LEGION_ROLES` or a role of the
- * deployment. `awaiting_person` is a root that keeps its admission slot while its architect waits
- * on a person's answer (`waitingOn` on the issue record). `awaiting_children` is a parent that an
- * open Dispatch child of it holds: no phase of a parent starts while such a child stands under it,
- * so the daemon moved it here in place of a phase start, or stopped its phase under way. It keeps
- * no slot, shows `in_progress`, and comes back to the start it held when no open child is left, a
- * held `testing`, `reviewing` or `accepting` as the first step of its walk after the implementer's
- * (`testing` on the default steps) unless its pull request merged meanwhile. `step` runs each step
- * of a role the deployment defines, which the issue names in `stepRole` (the deployment roles'
- * contract entry). `accepting` is the architect's acceptance, where the issue's task places its
- * `acceptance:owner` step (in the default steps, between the reviewer's approval and retro): no
- * worker runs it. The merger merges in `merging`, and an issue whose work merged waits in
- * `verifying` (the verifying entry) for what its close waits on (`closeWait` on the issue record):
- * its checks, its production check, the issues beneath it, its open children and its open
- * defects. The daemon closes the issue (`done`) once nothing is left; the production check it
- * waits on is no phase (`check` on the issue record). A caller whose contract is below the entry
- * is served `merging` in place of `verifying`. */
+ * the role working it: `workers` is keyed by role, each of `LEGION_ROLES`, a role of the
+ * deployment or a role of the issue's plan. `awaiting_person` is a root that keeps its admission
+ * slot while its architect waits on a person's answer (`waitingOn` on the issue record).
+ * `awaiting_children` is a parent that an open Dispatch child of it holds: no phase of a parent
+ * starts while such a child stands under it, so the daemon moved it here in place of a phase
+ * start, or stopped its phase under way. It keeps no slot, shows `in_progress`, and comes back to
+ * the start it held when no open child is left, a held `testing`, `reviewing` or `accepting` as the
+ * first step of its walk after the implementer's (`testing` on the default steps) unless its pull
+ * request merged meanwhile. `step` runs each step of a role the deployment or the issue's plan
+ * defines, which the issue names in `stepRole` (the deployment roles' contract entry). `accepting`
+ * is the architect's acceptance, where the issue's task places its `acceptance:owner` step (in the
+ * default steps, between the reviewer's approval and retro): no worker runs it. The merger merges
+ * in `merging`, and an issue whose work merged waits in `verifying` (the verifying entry) for what
+ * its close waits on (`closeWait` on the issue record): its checks, its production check, the
+ * issues beneath it, its open children and its open defects. The daemon closes the issue (`done`)
+ * once nothing is left; the production check it waits on is no phase (`check` on the issue
+ * record). A caller whose contract is below the entry is served `merging` in place of
+ * `verifying`. */
 export const LEGION_WORKFLOW_PHASES = [
   "admitted",
   "awaiting_person",
@@ -1153,11 +1154,11 @@ const legionIssue = z.object({
    * whose record says true is posted as that retro's report
    * (`packages/pi-shared/src/legion-phase-ops.ts`). */
   completionRetroReport: z.boolean().optional(),
-  /** The role of the deployment that works the issue's running step, where the issue stands at
-   * `step` or its hold took it out of `step` (the deployment roles' contract entry): no phase
-   * names such a role, so the phase alone does not say who works the issue. Absent at every other
-   * phase, whose role the phase names, and from every issue of the body the route serves a caller
-   * below that entry, which is served an issue at `step` as `implementing`. */
+  /** The role of the deployment or of the issue's plan that works the issue's running step, where
+   * the issue stands at `step` or its hold took it out of `step` (the deployment roles' contract
+   * entry): no phase names such a role, so the phase alone does not say who works the issue.
+   * Absent at every other phase, whose role the phase names, and from every issue of the body the
+   * route serves a caller below that entry, which is served an issue at `step` as `implementing`. */
   stepRole: stepRole.optional(),
   status: nonEmptyString.optional(),
   /** The key of the root of the issue's tree, equal to `key` on a root (contract 51). A child
@@ -3230,10 +3231,12 @@ export function legionPlanRatingLoneField(
  * neither commit nor record (nothing was pushed), so all three are optional here, and the daemon
  * requires each where it applies. A named check report with any of these phase fields is refused
  * (`CHECK_PHASE_FIELDS_UNEXPECTED`).
- * `verdict` is `pass`
- * or `fail` for the tester's completion, `pass`, `pending` or `fail` for a check report
- * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
- * on the wire, as the Go field is. `wakeAt` is the check report's alone (contract 54): when the
+ * `verdict` is `pass` or `fail` for the tester's completion and for the completion of a step of a
+ * role outside Legion's six, a role of the deployment or of the issue's plan
+ * (`STEP_VERDICT_REQUIRED`), which also carries the commit it read (`MISSING_FIELD`) and no
+ * handoff record; `pass`, `pending` or `fail` for a check report (`CHECK_VERDICT_REQUIRED`); and
+ * the empty string for every other completion; it stays a string on the wire, as the Go field is.
+ * `wakeAt` is the check report's alone (contract 54): when the
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
  * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase
  * completion may carry (`CHECK_WAKE_UNEXPECTED`). It is a `LegionInstant`, not a `timestamp`:

@@ -48,17 +48,107 @@
 -- then runs this file again: the columns stay, and the backfill reads the sign-offs the earlier
 -- release made. Run it with every daemon of the database stopped, before the earlier release
 -- starts, after 20261208143936_step_commits where the rollback runs that newer release's way back.
+-- Run the step-run way back after the step commits' when crossing 20261207052831_step_runs. It
+-- restores the per-place sign-off columns for the older binary. Then run the ways back of
+-- 20261205150818_merge_forward_own and 20261205150814_plan_roles, where the rollback requires
+-- them, before this one. This migration can also be reapplied with the step-run schema still
+-- present: that branch reads entries and acceptance history from actual stored runs and writes
+-- step_sign_offs, never a synthetic run with an empty claim.
 --
 -- begin;
 -- update outbox set payload = payload - 'afterSignOff' where kind = 'supervise' and payload ? 'afterSignOff';
 -- update claims set sign_off_mark_row = null, sign_off_mark_at = null, sign_off_mark_entry = null where sign_off_mark_row is not null;
--- update step_starts set sign_off_generation = null, sign_off_unproved = null where sign_off_generation is not null;
+-- do $sign_off_clear$ begin
+--   if to_regclass('step_sign_offs') is not null then delete from step_sign_offs; end if;
+--   if exists (select 1 from information_schema.columns where table_schema = current_schema()
+--       and table_name = 'step_starts' and column_name = 'sign_off_generation') then
+--     update step_starts set sign_off_generation = null, sign_off_unproved = null where sign_off_generation is not null;
+--   end if;
+-- end $sign_off_clear$;
 -- delete from schema_version where version = 20261206053940;
 -- commit;
 
 alter table claims add column if not exists sign_off_mark_row bigint, add column if not exists sign_off_mark_at timestamptz,
   add column if not exists sign_off_mark_entry bigint;
 
+do $sign_off_schema$ begin
+if exists (select 1 from information_schema.columns where table_schema = current_schema()
+    and table_name = 'step_starts' and column_name = 'claim') then
+  create table if not exists step_sign_offs (
+    issue text not null, task text not null, kind text not null check (kind = 'step'),
+    place integer not null check (place > 0), generation bigint not null,
+    unproved text check (unproved is null or unproved <> ''),
+    primary key (issue, task, kind, place)
+  );
+  -- Stored plans derive the merging task from dependencies, not the older merges flag.
+  with sinks as (
+    select t.issue, t.generation, t.task from plan_tasks t
+    where not exists (select 1 from plan_tasks dependent
+      where dependent.issue = t.issue and dependent.generation = t.generation and t.task = any(dependent.needs))
+  ), merging as (
+    select issue, generation, min(task) as task from sinks group by issue, generation having count(*) = 1
+  ), standing as (
+    select i.key as issue, i.generation, t.task, s.position as place,
+      t.running_kind = 'merge' as at_merge,
+      case when t.step_wait <> '' or t.state = 'held' and t.hold_reason = 'children' then null
+        when t.running_kind = 'retro' then 'implementer' else here.role end as worker,
+      case when t.running_kind = 'step' then t.position else 0 end as worker_place
+    from issues i
+    join merging m on m.issue = i.key and m.generation = i.generation
+    join plan_tasks t on t.issue = m.issue and t.generation = m.generation and t.task = m.task
+    join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.role = 'acceptance'
+    left join plan_steps here on here.issue = t.issue and here.generation = t.generation and here.task = t.task
+      and here.position = t.position and t.running_kind = 'step'
+    where t.state in ('running', 'held')
+      and (t.running_kind = 'step' and t.position > s.position or t.running_kind = 'retro'
+        or t.running_kind = 'merge' and t.state = 'held' and t.hold_reason = 'children')
+  ), entered as (
+    select w.issue, w.task,
+      p.entry_from = 'accepting' and not p.entry_moved_back as forward,
+      p.entry_from = 'merging' and p.entry_moved_back as back
+    from standing w
+    join lateral (
+      select r.entry_from, r.entry_moved_back from step_starts r
+      where r.issue = w.issue and r.generation = w.generation and r.task = w.task
+        and r.role = w.worker and r.entry > 0 and r.given_task <> ''
+        and (w.worker_place = 0 and r.kind = 'retro'
+          or w.worker_place > 0 and r.kind = 'step' and r.place = w.worker_place)
+      order by r.entry desc, r.starts desc limit 1
+    ) p on true
+  ), history as (
+    select exists (select 1 from schema_version f join schema_version v on v.version > f.version and v.applied_at < f.applied_at
+      where f.version = 20261117064152) as ran_again
+  ), judged as (
+    select w.issue, w.task, w.place, w.generation,
+      case
+        when a.issue is null then 'the store counted no run of the acceptance'
+        when a.run <> 'ended' or coalesce(a.record->>'role', '') <> 'acceptance' or a.record->>'generation' is null
+          then 'an earlier release may have run the acceptance again after the run the store counted'
+        when (a.record->>'generation')::bigint <> w.generation then 'none'
+        when e.forward and not e.back then 'owed'
+        when e.back and not e.forward then 'none'
+        when exists (select 1 from step_starts m where m.issue = w.issue and m.task = w.task and m.kind = 'merge' and m.place = 0
+            and m.record is null)
+          then 'an earlier release moved the merge''s start uncounted, so the store cannot order it against the sign-off'
+        when exists (select 1 from step_starts m where m.issue = w.issue and m.task = w.task and m.kind = 'merge' and m.place = 0
+            and (m.generation = w.generation or (m.record->>'generation')::bigint = w.generation))
+          then 'a merger start of this generation is recorded, and no entry of the step the issue stands at orders it against the sign-off'
+        when w.at_merge and h.ran_again or exists (select 1 from step_starts_rollback b where b.issue = w.issue)
+          then 'a rollback to a release before step_starts could have started a merger the store did not count'
+        else 'owed'
+      end as verdict
+    from standing w
+    cross join history h
+    left join lateral (
+      select r.* from step_starts r where r.issue = w.issue and r.task = w.task and r.kind = 'step' and r.place = w.place
+        and r.generation <= w.generation order by r.generation desc, r.starts desc limit 1
+    ) a on true
+    left join entered e on e.issue = w.issue and e.task = w.task
+  )
+  insert into step_sign_offs (issue, task, kind, place, generation, unproved)
+  select issue, task, 'step', place, generation, nullif(verdict, 'owed') from judged where verdict <> 'none'
+  on conflict (issue, task, kind, place) do update set generation = excluded.generation, unproved = excluded.unproved;
+else
 alter table step_starts add column if not exists sign_off_generation bigint;
 
 alter table step_starts add column if not exists sign_off_unproved text
@@ -127,3 +217,5 @@ insert into step_starts (issue, task, kind, place, starts, agent, run, sign_off_
 select issue, task, 'step', place, 0, '', 'ended', generation, nullif(verdict, 'owed') from judged where verdict <> 'none'
 on conflict (issue, task, kind, place) do update
   set sign_off_generation = excluded.sign_off_generation, sign_off_unproved = excluded.sign_off_unproved;
+end if;
+end $sign_off_schema$;

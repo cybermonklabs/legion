@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -118,6 +119,52 @@ func TestASettlementTellsTheRoleOfTheStepAStopEnded(t *testing.T) {
 		want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
 	}
 	assertRoleMessages(t, pool, key, want)
+}
+
+// The settlement's message goes to the agent of the task's step that does its implementation work
+// where the task stands (implementationAgent), whatever its role is called, as a merge forward's
+// ask does. In `coder tester`, coder a role of the plan of the type implementation, a settlement in
+// testing tells the architect, the tester and the coder, on the claim of the worker on the coder's
+// step; the role implementer, which no step names and no agent works, is told nothing. The control
+// is the same settlement on the default steps of a run with no plan rows, which tells the
+// implementer.
+func TestASettlementTellsTheAgentOfTheTasksImplementationStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		steps []string
+		roles []claim.Role
+	}{
+		{name: "coder tester", steps: []string{"coder", "tester"}, roles: []claim.Role{claim.RoleArchitect, claim.RoleTester, "coder"}},
+		{name: "control: the default steps", roles: []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+				Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}
+			seedIssue(t, pool, root)
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim"})
+			if len(tc.steps) > 0 {
+				seedStepsPlanDefining(t, pool, "LEGION-208", 1, map[string]plan.Type{"coder": plan.TypeImplementation}, tc.steps...)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					records := record.NewStore()
+					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+				})
+				standAsRows(t, pool, "LEGION-208")
+			} else {
+				seedAt(t, pool, root, phase.Testing)
+			}
+			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+
+			want := make([]record.RoleMessage, 0, len(tc.roles))
+			for _, role := range tc.roles {
+				want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
+			}
+			assertRoleMessages(t, pool, "LEGION-208", want)
+		})
+	}
 }
 
 // The message is the whole of what the daemon knows of the head's CI, so a settlement that leaves
@@ -624,8 +671,8 @@ func implementerPass(t *testing.T, pool *pgxpool.Pool) int {
 	return returnCountsOf(t, pool, "LEGION-208").Pass
 }
 
-// implementerRounds is the implementer's count of the review rounds a review ended by requesting
-// changes, which review_round_cap bounds.
+// implementerRounds is the implementer's count of the review rounds, which review_round_cap
+// bounds (recordRound).
 func implementerRounds(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	return returnCountsOf(t, pool, "LEGION-208").Rounds

@@ -30,7 +30,7 @@ func conflictNoticeOwed(issue record.Issue, pr *record.PullRequest) bool {
 	if pr == nil || pr.State != record.PullRequestOpen || !record.InWorkflow(issue) || !classify.ConflictRound(*pr) {
 		return false
 	}
-	_, asked := record.OwedMergeForward(*pr, record.StandsAt(issue))
+	_, asked := record.OwedMergeForward(*pr, issue, record.StandsAt(issue))
 	return !asked
 }
 

@@ -58,7 +58,7 @@ func TestAReviewStepOfAnOwnersPlanIsToldTheCommitTheReviewBeforeItRead(t *testin
 			apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			assertWalksAt(t, pool, engine, "LEGION-208", phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 			if tc.removed {
-				if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '' where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
+				if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
 					t.Fatalf("remove the reviewed commit: %v", err)
 				}
 			}

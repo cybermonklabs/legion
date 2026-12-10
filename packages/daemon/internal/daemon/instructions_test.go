@@ -419,7 +419,7 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 		}
 	}
 
-	s := launchSpecs(cfg, &p, log, false, nil, nil)
+	s := launchSpecs(cfg, &p, log, false, nil, nil, nil)
 	shared := func(part string) string { return filepath.Join(cfg.StateDir, "prompts", "shared", part) }
 	daemon := func(part string) string { return filepath.Join(cfg.StateDir, "prompts", "go", part) }
 	launch := func(s specs, issue string, role claim.Role, wantPaths []string) string {

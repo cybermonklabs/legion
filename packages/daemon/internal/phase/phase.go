@@ -34,8 +34,9 @@ const (
 	Implementing     Phase = "implementing"
 	Testing          Phase = "testing"
 	Reviewing        Phase = "reviewing"
-	// Step is a step of a role the deployment defines: none of Legion's own roles works it, and
-	// the role that does is the one the issue's plan names for the step it stands at.
+	// Step is a step of a role the deployment or the issue's plan defines: none of Legion's own
+	// roles works it, and the role that does is the one the issue's plan names for the step it
+	// stands at.
 	Step      Phase = "step"
 	Accepting Phase = "accepting"
 	Retro     Phase = "retro"
@@ -67,8 +68,8 @@ var All = []Phase{
 //
 // Both internal/config and internal/workflow read this set. The loader takes a hook's move as a
 // pair of MovePairs (all 42 ordered pairs of the seven, the 14 pairs of step with one of them, and
-// step-step) that some task's line makes as a move back (plan.CanMoveBack, 28 of them), since it
-// reads the file with no plan, and refuses the other 29, which would never fire. plan.CanMoveBack's
+// step-step) that some task's line makes as a move back (plan.CanMoveBack, 41 of them), since it
+// reads the file with no plan, and refuses the other 16, which would never fire. plan.CanMoveBack's
 // doc says why. The engine counts the pair of each move back the task's own line reads
 // (Walk.MovesBack), and a pass. It lives here, not in internal/workflow, because internal/config
 // cannot import internal/workflow.
@@ -200,7 +201,8 @@ func buildMovePairSet() map[string]bool {
 // role of Legion's own step that runs as the phase (the planner, the implementer, the tester and
 // the reviewer of the default steps, which plan.RunsAs reads the other way round). Retro and merging
 // write none, and report the commit they stand on; accepting is the architect's sign-off, no
-// handoff at all; and step, whose role the deployment defines, writes none either.
+// handoff at all; and step, whose role the deployment or the issue's plan defines, writes none
+// either.
 func Handoff(p Phase) (word string, writer claim.Role, ok bool) {
 	switch p {
 	case Planning:

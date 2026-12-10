@@ -1354,9 +1354,9 @@ func later(a, b time.Time) time.Time {
 // row.
 //
 // Planning, implementing, testing, reviewing, step and retro each have a worker with work: step's
-// is the role of the deployment the plan names for the step the issue's task stands at.
-// Merging has one too, and keeps it: its merger's own merge is what ends the phase, so there is
-// no armed READY waiting on a person here any more. Admitted is work only for
+// is the role of the deployment or of the issue's plan that the plan names for the step the
+// issue's task stands at. Merging has one too, and keeps it: its merger's own merge is what ends
+// the phase, so there is no armed READY waiting on a person here any more. Admitted is work only for
 // a root whose design gate has never opened at every step the deployment gates, where its
 // architect is writing the design; after that opening the root's own turns start no phase
 // worker, and its children do the work. Every other phase is a wait: a child at admitted,

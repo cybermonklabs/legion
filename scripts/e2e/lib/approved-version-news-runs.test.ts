@@ -10,8 +10,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import {
   a4,
   answers,
@@ -48,6 +49,7 @@ const scratch = temporaryDirectories("approved-version-news-run-test");
 // need them naming what it lacks, and under GITHUB_ACTIONS fails each by its own name (hostGate).
 const setsidHost = hostGate({ programs: ["setsid"] });
 const gitHost = hostGate({ programs: ["git", "tar"] });
+const gitProgram = hostTool("git");
 
 // Part one's steps and the checks each makes, read from the script's own part_one_checks, so the
 // stand-in driver below prints what the script counts.
@@ -207,11 +209,14 @@ const callerVariables = [
 ];
 
 function git(checkout: string, ...args: string[]): string {
-  const env = { ...process.env } as Record<string, string>;
-  for (const name of callerVariables) delete env[name];
+  if (gitProgram === null) throw new Error("This host has no git.");
+  const env = {
+    PATH: `${dirname(gitProgram)}:${process.env.PATH ?? ""}`,
+    ...versionControlEnvironment(join(dirname(checkout), "home")),
+  };
   const run = Bun.spawnSync(
     [
-      "git",
+      gitProgram,
       "-C",
       checkout,
       "-c",
@@ -402,6 +407,12 @@ function bothPartsRun(
   const dir = scratch();
   const env = liveDaemonStandIns(dir, { driverOutput: partOneDriver });
   for (const name of callerVariables) delete env[name];
+  for (const name of Object.keys(env)) {
+    if (/^(GIT_|JJ_)/.test(name)) delete env[name];
+  }
+  Object.assign(env, versionControlEnvironment(join(dir, "home")));
+  if (gitProgram !== null)
+    env.PATH = `${join(dir, "bin")}:${dirname(gitProgram)}:${process.env.PATH ?? ""}`;
   const { checkout, commits } = scratchCheckout(dir, history);
   writeFileSync(join(dir, "full-plan"), `${plans.full}\n`);
   writeFileSync(join(dir, "pick-plan"), `${plans.pick ?? plans.full}\n`);
@@ -871,6 +882,12 @@ function controlRun(history: History) {
   const dir = scratch();
   const env = liveDaemonStandIns(dir, { driverOutput: controlDriver });
   for (const name of callerVariables) delete env[name];
+  for (const name of Object.keys(env)) {
+    if (/^(GIT_|JJ_)/.test(name)) delete env[name];
+  }
+  Object.assign(env, versionControlEnvironment(join(dir, "home")));
+  if (gitProgram !== null)
+    env.PATH = `${join(dir, "bin")}:${dirname(gitProgram)}:${process.env.PATH ?? ""}`;
   const { checkout, commits } = scratchCheckout(dir, history);
   env.APPROVED_VERSION_NEWS_EVIDENCE_DIR = join(dir, "evidence");
   const result = Bun.spawnSync(

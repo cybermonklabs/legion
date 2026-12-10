@@ -357,11 +357,11 @@ func assertCarriedOrphan(t *testing.T, pool *pgxpool.Pool, want phase.Phase, hol
 }
 
 // carriedPlan is stored as it stands at generation 1, copied to generation 2 with each task where
-// it stood (record.Store's CarryPlan with carried), each task's id the one the plan at generation
-// 2 holds, read once.
+// it stood and each role of the plan (record.Store's CarryPlan with carried), each task's id the
+// one the plan at generation 2 holds, read once.
 func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *record.StoredPlan {
 	t.Helper()
-	carried := &record.StoredPlan{Version: stored.Version, Steps: map[string][]record.PlanStep{}}
+	carried := &record.StoredPlan{Version: stored.Version, Steps: map[string][]record.PlanStep{}, Roles: []record.PlanRole{}}
 	carried.Version.Generation = 2
 	inTx(t, pool, func(tx pgx.Tx) {
 		read, err := record.NewStore().Plan(context.Background(), tx, stored.Version.Issue, 2)
@@ -382,6 +382,10 @@ func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *r
 			step.Generation = 2
 			carried.Steps[task] = append(carried.Steps[task], step)
 		}
+	}
+	for _, role := range stored.Roles {
+		role.Generation = 2
+		carried.Roles = append(carried.Roles, role)
 	}
 	return carried
 }

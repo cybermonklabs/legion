@@ -77,6 +77,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `PLAN_RATINGS_EVIDENCE_DIR`
 
+- `PLAN_ROLES_EVIDENCE_DIR`
+
 - `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`
 
 - `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`

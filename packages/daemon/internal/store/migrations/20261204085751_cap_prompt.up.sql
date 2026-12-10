@@ -19,6 +19,8 @@
 -- each migration that the store recorded and that release does not hold, newest release first,
 -- with the blocks of 20261201223437_done_by_checks where that migration's header runs them.
 -- Run 20261208143936_step_commits first, where the rollback runs it.
+-- Next run 20261205150818_merge_forward_own, then 20261205150814_plan_roles, where the
+-- rollback runs them.
 -- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
 -- where recorded and absent from the destination release.
 -- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped

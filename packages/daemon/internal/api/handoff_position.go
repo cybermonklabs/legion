@@ -184,7 +184,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			}
 			if pr := pos.pullRequest; pr != nil {
 				// Read the open runs only when a merge forward needs its worker.
-				if _, owed := record.OwedMergeForward(*pr, pos.phase); owed {
+				if _, owed := record.OwedMergeForward(*pr, *issue, pos.phase); owed {
 					if pos.runs, err = s.records.OpenRuns(ctx, tx, []string{key}); err != nil {
 						return err
 					}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -79,12 +80,18 @@ func hookCount(hook Hook, counts map[string]int) int {
 // repeats dropped, its prompt the hook's own after the label that names s's task, whose returns
 // fired it (taskLabel), and then one message on the issue naming what fired and whom it reached,
 // and ending with the task's sentence (taskSentence). Each row is written under the key of s's
-// issue. Each prompt names the claim of the worker on its role's step of s's task as the move's
-// transaction reads it: the latest run of that role's place at the task's generation, even after
-// it ended, or the claim the selected step will start under (entryWorker). A numbered agent hears
-// the words for its round before the return starts its next run. A row naming no claim goes to
-// the role's own token (the daemon's hookPrompt, record.ClaimOrOwn). A firing that reaches none
-// of its named roles writes nothing.
+// issue. Each prompt names its task's step worker of s's task as the move's transaction reads it:
+// the latest run of that role's place at the task's generation, even after it ended, or the claim
+// the selected step will start under (entryWorker). A numbered agent hears the words for its round
+// before the return starts its next run. A row naming no claim goes to the role's own token (the
+// daemon's hookPrompt, record.ClaimOrOwn). A firing that reaches no role writes nothing: its task
+// has no step of its named roles, or the issue's plan defines every role the hook names.
+//
+// A hook names roles of the deployment. A role the plan in force of the issue defines is the
+// plan's role, even where the deployment defines a role of that name (plan.Overrides, of the one
+// rule every reader of a role asks), and it takes none of the settings the deployment keys by that
+// name, a hook's prompt among them, so the firing passes it over on that issue: s's walk holds the
+// roles of that plan (Walk.planRole). Legion's names are no plan's.
 //
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
 // the outbox's row for it waits an hour for a session to hold the role (internal/daemon's
@@ -110,7 +117,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		if slices.Contains(prompted, string(role)) {
 			continue
 		}
-		if !taskWorks(s.walk, role) {
+		if !taskWorks(s.walk, role) || plan.Overrides(string(role), s.walk.planRole(string(role)) != nil) {
 			continue
 		}
 		prompted = append(prompted, string(role))

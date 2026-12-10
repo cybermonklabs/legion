@@ -229,10 +229,14 @@ func (s rollBackStore) recordID(place string) string {
 // 20261206053940_sign_off_wake, 20261207001429_production_check_of_each_merge,
 // 20261207052802_status_write_ids and 20261208143936_step_commits.
 // The index of pod releases has no way back and stays. wayBack leaves the other ways back out;
-// after the step runs', the operator runs next change follows repo, pull requests by repository and
-// number, step commits, status write ids for each project that rolls back, sign-off wake, release
-// claims, pod-resume claim and step suspension, before production check of each merge, claim
-// launch failure times, release holds, claim start, cap prompt and the older releases.
+// the operator runs step commits before the step runs', and after them merge-forward own, plan
+// roles, next change follows repo, pull requests by repository and number, status write ids for
+// each project that rolls back, sign-off wake, release claims, pod-resume claim and step
+// suspension, before production check of each merge, claim launch failure times, release holds,
+// claim start, cap prompt and the older releases.
+// The plan roles' way back drops plan_roles, which these tests do not read or seed. The
+// merge-forward-own way back only changes merge-forward asks and queued messages these tests do
+// not seed, besides deleting its version row.
 // The step commits' takes the keys startCommit and endCommit off the queued step records and the
 // kept starts and drops step_starts.start_commit and step_starts.end_commit and its version row;
 // no test here seeds a step record or a kept start that names a commit, or reads either column,

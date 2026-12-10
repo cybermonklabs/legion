@@ -162,13 +162,17 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through 20261204000400_tree_run, and the ways back of the migrations it holds above
-// this one run first, newest release first, as a rollback past them runs them:
-// 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then
+// migrated through 20261204000400_tree_run, and the ways back of the later migrations it holds
+// run first, newest release first, as a rollback past them runs them: those whose releases reached
+// main last of those it holds first of all, 20261203182606_release_suspends_claims, then
+// 20261203182604_pod_resume_claim, then
 // 20261203131223_step_suspension_and_delivery_agent (runTheClaimTokenWaysBack), then those from
 // the tree run's down to the task copies' (runTheWaysBackFromTheTreeRunThroughTheTaskCopies).
-// So the release before done-by-checks is the database of every migration below
-// 20261201223437.
+// The store holds no migration above 20261204000400. The index of pod releases has no way back
+// and stays. An operator runs the omitted ways back in the guide's order: merge_forward_own's,
+// plan_roles', sign_off_wake's and status_write_ids' before the claim-token ways back, in that
+// order, and the others afterward and before the tree run's. So the release before done-by-checks
+// is the database of every migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.

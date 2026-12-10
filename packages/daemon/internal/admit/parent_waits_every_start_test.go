@@ -871,9 +871,12 @@ func pwDropsForward(t *testing.T, path pwPath, forward pwForward) {
 	pool := migratedPool(t)
 	admission := path.seed(t, pool)
 	asked := path.at
-	// The parent's place on today's line, which no plan rows change: the step of path.at.
+	// The parent's place on today's line, which no plan rows change: the step of path.at. The
+	// task's implementation step is the implementer's, and a merge forward stands only where the
+	// parent stands at that step or after it.
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: slices.Index(phase.Order, asked) + 1}
-	if !classify.MergeForwardStands(phase.Order, place) {
+	implementation := record.TaskPlace{Kind: record.PlaceStep, Position: slices.Index(phase.Order, phase.Implementing) + 1}
+	if !classify.MergeForwardStands(implementation, place) {
 		asked = phase.Implementing
 	}
 	pwSeedForward(t, pool, forward.asked(asked))

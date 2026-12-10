@@ -628,12 +628,12 @@ func plainStartRefusal(name string, entry, given int64) string {
 		"which its first phase start queues, raises no entry and gives none", name, entry, given)
 }
 
-// boot boots the whole daemon over the local runtime, in the base arm after writing the base
-// commit's prompt files over the snapshot the boot wrote, then runs the run's beforePanes where it
-// has one, and waits for every seeded claim's pane to report ready. The daemon's token source is
-// the run's workflowTokens where it sets one, else a workflowTokenRecorder. The seed is checked
-// before the daemon starts (standAtTheirEntries). The run's bound (sessionsLive.bound) starts at
-// the boot.
+// boot boots the whole daemon over the local runtime, plants a marker in the head's parts of the
+// snapshot the boot wrote (plantHeadMarkers), in the base arm then writes the base commit's prompt
+// files over that snapshot, then runs the run's beforePanes where it has one, and waits for every
+// seeded claim's pane to report ready. The daemon's token source is the run's workflowTokens where
+// it sets one, else a workflowTokenRecorder. The seed is checked before the daemon starts
+// (standAtTheirEntries). The run's bound (sessionsLive.bound) starts at the boot.
 func (r *sessionsRun) boot() {
 	t := r.t
 	t.Helper()
@@ -642,11 +642,14 @@ func (r *sessionsRun) boot() {
 	r.daemon = newRecordingLog(r.log())
 	o := r.rt.daemonOverrides(&sessionsRuntime{localRuntime: r.rt, launchable: r.launchable})
 	wired := o.runtime
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 		// The boot snapshotted the prompts and wrote the panes' launcher directory before it
 		// builds the runtime (prompts.New and workerbin.Install, in the plan), and no pane starts
 		// before the runtime exists.
+		if err := plantHeadMarkers(r.cfg.StateDir); err != nil {
+			return nil, err
+		}
 		if r.arm == sessionsBase {
 			if err := r.s.writeBasePrompts(r.cfg.StateDir); err != nil {
 				return nil, err
@@ -657,7 +660,7 @@ func (r *sessionsRun) boot() {
 				return nil, err
 			}
 		}
-		return wired(ctx, listener, address, apps, repository, st, cached)
+		return wired(ctx, listener, address, apps, roleApps, repository, st, cached)
 	}
 	o.workflowTokens = r.workflowTokens
 	if o.workflowTokens == nil {
@@ -693,11 +696,36 @@ func (g *sessionsRuntime) Resume(ctx context.Context, prev *runtime.Locator, spe
 	return g.localRuntime.Resume(ctx, prev, spec)
 }
 
+// plantHeadMarkers appends plantedLine to each of the snapshot's parts below stateDir that checkArm
+// reads a pane's prompt for, which the boot wrote from the head's prompts. The base arm's files
+// then replace each of those parts (writeBasePrompts), so a pane whose prompt carries a part's
+// marker read the head's copy of that part.
+func plantHeadMarkers(stateDir string) error {
+	for _, part := range []string{sessionsArchitectPart, sessionsWorkerPart, sessionsMergerPart} {
+		path := filepath.Join(stateDir, "prompts", part)
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read the snapshot's %s to plant the head arm's marker in it: %w", part, err)
+		}
+		if err := os.WriteFile(path, append(body, plantedLine(part)...), 0o600); err != nil {
+			return fmt.Errorf("plant the head arm's marker in the snapshot's %s: %w", part, err)
+		}
+	}
+	return nil
+}
+
+// plantedLine is what plantHeadMarkers appends to part: a newline, part's marker (plantedMarker),
+// and a newline.
+func plantedLine(part string) string {
+	return "\n" + plantedMarker(part) + "\n"
+}
+
 // writeBasePrompts writes the base commit's role prompt files over the snapshot below stateDir:
 // its roles/ over prompts/shared/ and its go/ over prompts/go/. A snapshot file the base commit
 // holds no copy of is left out, removed from the snapshot and named on a line of its own: a pane
 // that reads it then fails loudly, so no pane runs a prompt of neither commit. A base copy that
-// exists but cannot be read, or any other stat error, fails the arm.
+// exists but cannot be read, or any other stat error, fails the arm. A base file counts as unlike
+// the head's when it differs from the snapshot's copy without the line plantHeadMarkers appended.
 func (s *sessionsLive) writeBasePrompts(stateDir string) error {
 	written, differ, left := 0, 0, 0
 	for _, pair := range [][2]string{{"roles", "shared"}, {"go", "go"}} {
@@ -741,7 +769,7 @@ func (s *sessionsLive) writeBasePrompts(stateDir string) error {
 				return err
 			}
 			target := filepath.Join(to, rel)
-			if head, err := os.ReadFile(target); err != nil || !bytes.Equal(head, body) {
+			if head, err := os.ReadFile(target); err != nil || !bytes.Equal(bytes.TrimSuffix(head, []byte(plantedLine(filepath.Join(pair[1], rel)))), body) {
 				differ++
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {

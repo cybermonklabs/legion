@@ -507,10 +507,10 @@ func lostChecker() *Engine {
 	return engine
 }
 
-// A step whose role the deployment no longer defines stops its task where the task would start it:
-// in `implementer checker`, the implementer's completion starts no checker, the task stops naming
-// step 2 and the checker, the issue is held from implementing for the stopped task, and the owner is
-// told once, in a task-stopped notice that names the checker.
+// A step whose role neither the deployment nor the plan in force defines stops its task where the
+// task would start it: in `implementer checker`, the implementer's completion starts no checker,
+// the task stops naming step 2 and the checker, the issue is held from implementing for the
+// stopped task, and the owner is told once, in a task-stopped notice that names the checker.
 func TestAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -590,9 +590,10 @@ func TestAMoveBackOutOfMergingOntoALostStepEndsTheRetroBesideTheMergeAsAReturn(t
 	}
 }
 
-// A boot under a deployment that no longer defines the role of a step its task still has to run
-// stops that task: the checker running at step 2 is stopped (step_stop), the task stops naming
-// it, and the owner is told once. A task whose steps the deployment all defines is left alone.
+// A boot under a deployment that no longer defines the role of a step its task still has to run, a
+// role the plan in force does not define either, stops that task: the checker running at step 2 is
+// stopped (step_stop), the task stops naming it, and the owner is told once. A task whose steps the
+// deployment all defines is left alone.
 func TestABootStopsATaskWhoseRoleTheDeploymentLost(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

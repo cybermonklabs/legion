@@ -562,3 +562,64 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 		})
 	}
 }
+
+// A same-place agent change must retain both heads without changing the old row's map or
+// crediting its legacy head to the entering worker. Empty claims normalize to the own token.
+func TestReviewHistoryClonesMapsAndFoldsLegacyHeadsBeforeAgentChanges(t *testing.T) {
+	t.Parallel()
+	const own claim.Token = "legion-legion-legion-208-critic"
+	const second claim.Token = "legion-legion-legion-208-critic-2"
+	row := PhaseRow{Issue: "LEGION-208", Role: "critic", StepTask: "a", StepPlace: 2, Entry: 3, ReviewedHead: "first"}
+	history, err := ReviewHistory("legion", row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (ReviewRead{Head: "first", Entry: 3}); history[own] != want {
+		t.Fatalf("legacy history = %v, want %s: %+v", history, own, want)
+	}
+	row.Reviews = history
+	before := row
+	row.Claim, row.Entry, row.ReviewedHead = second, 4, ""
+	if err := RecordReview("legion", &row, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if len(before.Reviews) != 1 || before.Reviews[second].Head != "" {
+		t.Fatalf("recording a review mutated the old row's map: %v", before.Reviews)
+	}
+	if row.Reviews[own] != history[own] || row.Reviews[second] != (ReviewRead{Head: "second", Entry: 4}) ||
+		row.ReviewedHead != "second" {
+		t.Fatalf("recording the second agent lost history or its projection: %+v", row)
+	}
+	row.Claim, row.ReviewedHead = "", ""
+	head, err := AnotherAgentsReview("legion", []PhaseRow{before}, row)
+	if err != nil || head != "second" {
+		t.Fatalf("implicit own claim's other-agent head = %q, %v; want second", head, err)
+	}
+}
+
+// Another-agent selection uses review entries, not place order or a row's copy-forward entry.
+// Ties choose the greater token, regardless of map iteration or row order.
+func TestAnotherAgentsReviewUsesTheReviewEntryAndTokenWithinOneTask(t *testing.T) {
+	t.Parallel()
+	const second claim.Token = "legion-legion-legion-208-critic-2"
+	const third claim.Token = "legion-legion-legion-208-critic-3"
+	row := PhaseRow{Issue: "LEGION-208", Role: "critic", StepTask: "a", StepPlace: 2, Entry: 30}
+	rows := []PhaseRow{
+		{Issue: row.Issue, Role: row.Role, StepTask: "a", StepPlace: 1, Entry: 20,
+			Reviews: map[claim.Token]ReviewRead{second: {Head: "stale", Entry: 1}}},
+		{Issue: row.Issue, Role: row.Role, StepTask: "a", StepPlace: 3, Entry: 9,
+			Reviews: map[claim.Token]ReviewRead{second: {Head: "second", Entry: 9}, third: {Head: "third", Entry: 9}}},
+		{Issue: row.Issue, Role: row.Role, StepTask: "b", StepPlace: 4, Entry: 100,
+			Reviews: map[claim.Token]ReviewRead{third: {Head: "another-task", Entry: 100}}},
+	}
+	for _, ordered := range [][]PhaseRow{rows, {rows[2], rows[1], rows[0]}} {
+		head, err := AnotherAgentsReview("legion", ordered, row)
+		if err != nil || head != "third" {
+			t.Fatalf("other-agent head = %q, %v; want third", head, err)
+		}
+		own, err := LatestReview("legion", ordered, row, second)
+		if err != nil || own != (ReviewRead{Head: "second", Entry: 9}) {
+			t.Fatalf("second agent's newest review = %+v, %v; want second at entry 9", own, err)
+		}
+	}
+}

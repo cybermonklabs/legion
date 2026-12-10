@@ -24,10 +24,10 @@ const releaseSuspendsClaimsRelease = "the release that marks a release's claims 
 // release never suspended. The backfill rewrites each mark in flight, whose suspended set holds
 // roles, to the tokens of the issue's claims that hold those roles, and adds pod_releases.claims.
 // The way back, the last paragraph of the migration's header (migrations.WayBack), writes each mark
-// back as the role each of its tokens names, the token's last part, so a numbered agent's token
-// `…-implementer-2` writes the role `implementer-2`; it drops pod_releases.claims and deletes the
-// version row. The negative control is the store before the migration, whose pod_releases hold no
-// claims column.
+// back as the role its claim records, with the token's suffix as the fallback only for a claim
+// that no longer exists. It deduplicates roles in first-stop order, drops pod_releases.claims and
+// deletes the version row. The negative control is the store before the migration, whose
+// pod_releases hold no claims column.
 func TestTheReleaseSuspendsClaimsBackfillsTokensAndTheWayBackWritesTheRoles(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -43,6 +43,7 @@ func TestTheReleaseSuspendsClaimsBackfillsTokensAndTheWayBackWritesTheRoles(t *t
 	// The claims of those roles, by their own tokens, which the backfill names the mark by.
 	for _, c := range []struct{ token, role string }{
 		{"legion-legion-legion-208-implementer", "implementer"},
+		{"legion-legion-legion-208-implementer-2", "implementer"},
 		{"legion-legion-legion-208-tester", "tester"},
 	} {
 		if _, err := store.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session,
@@ -50,6 +51,13 @@ func TestTheReleaseSuspendsClaimsBackfillsTokensAndTheWayBackWritesTheRoles(t *t
 			values ($1, 'legion', 'LEGION-208', 'LEGION-208', $2, 1, '', '', 'suspended', 0, 0, 0, 0)`, c.token, c.role); err != nil {
 			t.Fatalf("seed the %s claim: %v", c.role, err)
 		}
+	}
+	// A token from another project or issue must not borrow that claim's role at rollback.
+	if _, err := store.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session,
+		session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
+		('legion-other-legion-208-prober-2', 'other', 'LEGION-208', 'LEGION-208', 'prober', 1, '', '', 'suspended', 0, 0, 0, 0),
+		('legion-legion-legion-209-prober-3', 'legion', 'LEGION-209', 'LEGION-209', 'prober', 1, '', '', 'suspended', 0, 0, 0, 0)`); err != nil {
+		t.Fatalf("seed unrelated claims: %v", err)
 	}
 	const releaseColumns = `select column_name::text from information_schema.columns where table_name = 'pod_releases' order by column_name`
 	if before := rowsAsText(t, store, releaseColumns); slices.Contains(before, "claims") {
@@ -63,16 +71,17 @@ func TestTheReleaseSuspendsClaimsBackfillsTokensAndTheWayBackWritesTheRoles(t *t
 	}
 	const suspended = `select array_to_string(suspended, ',') from issue_releases`
 	if got, want := rowsAsText(t, store, suspended), []string{
-		"legion-legion-legion-208-implementer,legion-legion-legion-208-tester",
+		"legion-legion-legion-208-implementer,legion-legion-legion-208-implementer-2,legion-legion-legion-208-tester",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the mark's suspended set after the migration = %v, want the tokens of the claims of its roles", got)
 	}
 
-	// A numbered agent's token, `…-implementer-2`, stands in the set where a second claim of a role
-	// worked a step. The way back writes each token back as the role its last
-	// part names (claim.Token.Cut), so the agent's token writes `implementer-2`.
+	// The two stored implementer claims collapse to one role. The absent prober-2 claim keeps
+	// its historical suffix reading, in first occurrence order despite repeated tokens.
 	if _, err := store.Pool().Exec(ctx, `update issue_releases set suspended = $1`,
-		[]string{"legion-legion-legion-208-implementer", "legion-legion-legion-208-implementer-2"}); err != nil {
+		[]string{"legion-legion-legion-208-prober-2", "legion-legion-legion-208-implementer-2",
+			"legion-legion-legion-208-implementer", "legion-legion-legion-208-prober-2",
+			"legion-other-legion-208-prober-2", "legion-legion-legion-209-prober-3"}); err != nil {
 		t.Fatalf("name a numbered agent's token in the mark: %v", err)
 	}
 	block := wayBackOf(t, releaseSuspendsClaimsVersion, releaseSuspendsClaimsRelease)
@@ -86,8 +95,8 @@ func TestTheReleaseSuspendsClaimsBackfillsTokensAndTheWayBackWritesTheRoles(t *t
 	if got := rowsAsText(t, store, releaseColumns); slices.Contains(got, "claims") {
 		t.Fatalf("pod_releases after the way back still hold the column claims: %v", got)
 	}
-	if got, want := rowsAsText(t, store, suspended), []string{"implementer,implementer-2"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the mark's suspended set after the way back = %v, want the role each token names, the own token's role and the keyed agent's last part", got)
+	if got, want := rowsAsText(t, store, suspended), []string{"prober-2,implementer,prober-3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the mark's suspended set after the way back = %v, want stored roles once in first-stop order, retaining an absent claim's suffix", got)
 	}
 	const version = `select count(*)::text from schema_version where version = 20261203182606`
 	if got := rowsAsText(t, store, version); !reflect.DeepEqual(got, []string{"0"}) {

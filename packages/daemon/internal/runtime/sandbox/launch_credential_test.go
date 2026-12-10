@@ -26,8 +26,8 @@ const (
 )
 
 func namedAppBundle(lease string) appauth.RoleCredential {
-	return func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, err := appauth.AppRoleFor(role, nil)
+	return func(_ context.Context, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
@@ -239,13 +239,13 @@ func TestARefreshLeavesTheSlotOfAKeptPodsLaunchOnTheStartsToken(t *testing.T) {
 				})
 			}
 			g = newRig(t, nil, withOptions(func(o *Options) {
-				o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+				o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 					if earlyLaunch && role == spec.Role {
 						earlyLaunch = false
 						launch()
 						lease = "next"
 					}
-					return namedAppBundle(lease)(ctx, role, repo)
+					return namedAppBundle(lease)(ctx, issue, role, repo)
 				})
 			}))
 			t.Cleanup(release)

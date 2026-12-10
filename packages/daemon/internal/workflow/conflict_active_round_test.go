@@ -199,7 +199,7 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 				}
 				applyRefusingNothing(t, pool, readsAfter(4*time.Minute), conflictWithCI)
 				pr := recordedPR(t, pool, key)
-				if ask, owed := record.OwedMergeForward(pr, phase.Reviewing); !owed || ask.Why != record.ConflictCheckNotGreen {
+				if ask, owed := record.OwedMergeForward(pr, storedIssue(t, pool, key), phase.Reviewing); !owed || ask.Why != record.ConflictCheckNotGreen {
 					t.Errorf("merge request after the deciding read = %+v, owed = %t", ask, owed)
 				}
 				if got := capNotices(t, pool, "review-stuck"); got != 0 {

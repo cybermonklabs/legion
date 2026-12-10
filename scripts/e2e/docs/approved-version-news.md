@@ -131,14 +131,14 @@ and no agent runs: each claim is launched by the package's fake runtime, which p
 ## The base and the negative control
 
 The base is the newest commit that carries none of the head's news marks: the first parent of the first commit in `HEAD`'s history that adds a news mark to `packages/daemon/internal/prompts` (`news_base`).
-The news marks are the sentences part two's driver reads a pane's prompt for to tell the arms apart, every `sessions…Mark` constant of `internal/daemon/approved_version_news_sessions_live_test.go`.
+The news marks are the sentences the script finds the base by, every `sessions…Mark` constant of `internal/daemon/approved_version_news_sessions_live_test.go`, and part two's driver refuses a base arm whose pane's prompt holds the mark of the part it reads.
 The script reads them from that file and keeps no copy of them, and a file that names none fails the `arguments` check with exit 1.
 A line that assigns a `sessions…Mark` constant in any other form than its name, `=` and its text in double quotes, alone on the line, fails that check too, naming the line, since a mark the script leaves unread would move the base later.
 `git log -S<mark>` names each commit that adds or removes a mark and skips merge commits, so a forward merge that brings a mark in from main is never the commit found.
 Of those commits the script takes the first in `git rev-list --topo-order --reverse HEAD`, where each commit comes after its parents.
 The base was `git merge-base HEAD origin/main` until #3995 merged.
 That change brought the news marks to main, so the merge base of a branch merged forward past it carries #3995's own sentences.
-Part two's driver refuses a base arm whose prompt carries the head's mark, and part one's control passes there, so the merge base is no control.
+Part two's driver refuses a base arm whose prompt carries a news mark, and part one's control passes there, so the merge base is no control.
 The base no longer moves with main, so it differs from the head by main's later changes as well.
 On main, and on a branch merged forward past #3995, it is `e3152081a4c3`, the parent of #3995's squash commit `b537812fb53d`.
 The driver compiles there, and its `registeredStep` refuses nothing A2 needs, since A2 registers its spec alone.
@@ -213,7 +213,10 @@ The base arm writes the base's prompt files (`git archive <base> packages/daemon
 a pane reads its role prompt from those files at launch, so the arm needs no second daemon.
 A file of that snapshot the base commit holds no copy of, such as `prompts/go/sub-owner.md` at a base commit that predates that file, is left out: it is removed from the snapshot and named on a line of the driver's output, so a pane that reads it fails loudly and no pane runs a prompt of neither commit.
 The addressing the daemon appends after them, and the skills the plugins carry, are this checkout's in both arms.
-Each run reads its panes' prompts back from the files their own command lines name, and stops the proof when a pane runs the other arm's.
+Before either arm's first pane starts, and before the base arm writes its files, the driver plants a marker of its own, an HTML comment, at the end of the snapshot's `go/architect-common.md`, `go/worker-common.md` and `shared/merger.md` (`plantHeadMarkers`), so the base arm's files replace each marked part.
+Each run reads its panes' prompts back from the files their own command lines name, and stops the proof when a pane runs the other arm's: a head pane's prompt carries the marker of the part it checks, and a base pane's does not.
+It stops the proof too, as `HARNESS`, when a base pane's prompt holds the news mark of that part (`sessionsArchitectMark` for the architects' part, `sessionsWorkerMark` for the phase workers'), words of the rule under test: that base runs with the rule, so it is no control.
+The marker alone tells the arms apart.
 
 Each step runs three times in the head arm and then three times in the base arm, each run on trees of its own and bounded at eight minutes, but for `a4` and `answers`, which a run that picks no arm makes in the head arm alone.
 Their base arms are retired: each passed 10 of its 10 runs at the merge base, main 578c6abb, and its head arm 3 of 3, so no control can separate the arms there.

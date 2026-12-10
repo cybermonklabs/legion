@@ -1419,9 +1419,9 @@ func TestEntryRunsReadARolesEntryNow(t *testing.T) {
 	})
 }
 
-// The reviewer's row keeps the commit its newest recorded review read (PhaseRow.ReviewedHead),
-// which the task of a later review round names. A row the release before wrote names no such
-// column and reads back with none. A new generation clears it with the rest of the generation's
+// A row keeps the current agent's reviewed head and every agent's per-place review history.
+// Both round-trip through PutPhase and Phases. A row the release before wrote names no history
+// column and reads an empty map. A new generation clears both with the generation's other
 // facts, for one issue (ClearGeneration: the rerun of a child, an adoption) and for a whole tree
 // (ClearTreeGeneration: the re-admission of a root), so the first review of a new generation is
 // told no commit. The issue keeps no decision, so the forget each clear is required to be handed
@@ -1429,6 +1429,10 @@ func TestEntryRunsReadARolesEntryNow(t *testing.T) {
 func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 	ctx := context.Background()
 	const reviewed = "aaa111"
+	history := map[claim.Token]ReviewRead{
+		"legion-legion-legion-288-reviewer":   {Head: reviewed, Entry: 2},
+		"legion-legion-legion-288-reviewer-2": {Head: "bbb222", Entry: 5},
+	}
 	reviewerOf := func(t *testing.T, st *store.Store, issue string) PhaseRow {
 		t.Helper()
 		var row PhaseRow
@@ -1450,7 +1454,7 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			seedAt(t, tx, issue, issue.Phase)
 			must(t, NewStore().PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "reviewer",
-				Decision: &ReviewDecision{State: "changes_requested", Head: reviewed}, ReviewedHead: reviewed}))
+				Decision: &ReviewDecision{State: "changes_requested", Head: reviewed}, ReviewedHead: reviewed, Reviews: history}))
 		})
 	}
 
@@ -1460,6 +1464,18 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		writeReviewer(t, st, issue)
 		if got := reviewerOf(t, st, issue.Key).ReviewedHead; got != reviewed {
 			t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q as it was written", got, reviewed)
+		}
+		if got := reviewerOf(t, st, issue.Key).Reviews; !reflect.DeepEqual(got, history) {
+			t.Fatalf("the row reads review history %v, want %v as written", got, history)
+		}
+		replacement := map[claim.Token]ReviewRead{"legion-legion-legion-288-reviewer": {Head: "ccc333", Entry: 9}}
+		row := reviewerOf(t, st, issue.Key)
+		row.Reviews = replacement
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, NewStore().PutPhase(ctx, tx, row))
+		})
+		if got := reviewerOf(t, st, issue.Key).Reviews; !reflect.DeepEqual(got, replacement) {
+			t.Fatalf("the updated row reads review history %v, want %v", got, replacement)
 		}
 	})
 
@@ -1480,6 +1496,9 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		if row.ReviewedHead != "" {
 			t.Fatalf("the reviewer's row the release before wrote reads the reviewed commit %q, want none", row.ReviewedHead)
 		}
+		if row.Reviews != nil {
+			t.Fatalf("the earlier release's row reads review history %v, want nil", row.Reviews)
+		}
 	})
 
 	for _, tc := range []struct {
@@ -1495,6 +1514,9 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 			return err
 		}},
+		{name: "a next change clears it", key: "LEGION-292", clear: func(tx pgx.Tx, issue Issue) error {
+			return NewStore().ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -1503,9 +1525,15 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 			if got := reviewerOf(t, st, issue.Key).ReviewedHead; got != reviewed {
 				t.Fatalf("before the clear the reviewer's row reads the reviewed commit %q, want %q: the clear would prove nothing", got, reviewed)
 			}
+			if got := reviewerOf(t, st, issue.Key).Reviews; !reflect.DeepEqual(got, history) {
+				t.Fatalf("before the clear the review history is %v, want %v", got, history)
+			}
 			inTx(t, st, func(tx pgx.Tx) { must(t, tc.clear(tx, issue)) })
 			if got := reviewerOf(t, st, issue.Key).ReviewedHead; got != "" {
 				t.Fatalf("after the clear the reviewer's row reads the reviewed commit %q, want none: it was the generation's that ended", got)
+			}
+			if got := reviewerOf(t, st, issue.Key).Reviews; got != nil {
+				t.Fatalf("after the clear the review history is %v, want nil", got)
 			}
 		})
 	}

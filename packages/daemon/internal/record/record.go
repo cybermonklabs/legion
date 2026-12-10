@@ -1685,6 +1685,13 @@ func (m EventMark) ID() int64 {
 	return 0
 }
 
+// ReviewRead is the head an agent reviewed and the entry of that review. Entries order reviews
+// only within one issue and role; entries of different roles are not comparable.
+type ReviewRead struct {
+	Head  string `json:"head"`
+	Entry int64  `json:"entry"`
+}
+
 // PhaseRow is the durable part of a role's work on one place of an issue's task — a step, the
 // retro or the merge (StepTask, StepPlace) — or on the issue where it has no plan rows; live claim
 // facts are joined for state.
@@ -1757,8 +1764,8 @@ type PhaseRow struct {
 	// review of the entry that stood: the head named in the Legion footer of a review that
 	// approved or requested changes, submitted as the review App from the session the claims
 	// record holds for the claim the daemon starts the reviewer under (workflow's review,
-	// byReviewer and reviewersClaim), in the first round as in every later one. Only the
-	// reviewer's row holds it. A person's review does not move it, since the reviewer did not read
+	// byReviewer and reviewersClaim), in the first round as in every later one. Of Legion's own
+	// roles only the reviewer's row holds it. A person's review does not move it, since the reviewer did not read
 	// that commit; neither does another review-App session's review or a review that decides
 	// nothing, and while the reviewer's claim records no session no review-App review decides the
 	// round or moves it (workflow's RefusedWhileNoSession). Unlike Decision it outlives its round:
@@ -1775,7 +1782,21 @@ type PhaseRow struct {
 	// entry before the clear moves nothing, however late it is applied; a carried hand-over keeps its
 	// rows, and the commit with them. Empty until such a review, and on every row the release before
 	// the column wrote.
+	// A review-typed step of a deployment or plan role records its completion's commit here instead,
+	// only for the current step and its current entry with the run's entry task present (workflow's
+	// recordStepReview, stepCommitStays); a completion at no commit or outside those fences leaves
+	// it unchanged. On a plan run it is the entering agent's newest head on this task, not another
+	// agent's head or a head from another task (workflow's enter, stepRunRow), and Reviews keeps
+	// every agent's record even when another agent enters and reviews at this same place; another
+	// agent reads it only as another agent's review (AnotherAgentsReview). A new generation clears
+	// Reviews with it (Store.ClearGeneration).
 	ReviewedHead string
+	// Reviews keeps the heads each normalized worker claim reviewed at this place, with each
+	// review's original entry (ReviewRead). Treat the map as immutable: ReviewHistory and
+	// RecordReview clone before a write. A new place inherits no map; entry resolution takes
+	// only its entering agent's newest record on the same task and role. An empty map with a
+	// ReviewedHead is a legacy row, attributed to its stored worker at its stored entry.
+	Reviews map[claim.Token]ReviewRead
 	// CompletedAt is when the workflow applied the role's completion of its current phase, zero until
 	// then. The reviewer's orders the reviews its round receives against the completion (workflow's
 	// reviewersAnswer and answerSkew), and is read only for a completed round (Completed). It can
@@ -2259,30 +2280,32 @@ type PullRequest struct {
 	// and a read of another head confirms nothing of it.
 	ConflictRead *ConflictRead
 	// MergeForward is the daemon's ask that a role merge the base forward onto a head whose
-	// conflict was confirmed and acted on (dispatch://INFRA-4374 R1), nil while none stands. The
-	// issue keeps its phase, and the ask is a message on the role's own topic rather than a phase
-	// start: it names the head and the base branch of the conflict, the role asked, the phase the
-	// issue stood in and stays in, why the act was needed, when it was asked, and, once a new head
-	// arrives, that head (MergeForward.Landed). It also keeps every merge forward that landed
-	// before it in the same stretch of work (MergeForward.Earlier).
+	// conflict was confirmed and acted on (dispatch://INFRA-4374 R1), nil while none stands: the
+	// agent of the task's implementation step (the implementer of the default steps) before
+	// merging, and the merger in merging. The issue keeps its phase, and the ask is a message on the
+	// role's own topic rather than a phase start: it names the head and the base branch of the
+	// conflict, the role asked, the phase the issue stood in and stays in, why the act was needed,
+	// when it was asked, and, once a new head arrives, that head (MergeForward.Landed). It also keeps
+	// every merge forward that landed before it in the same stretch of work (MergeForward.Earlier).
 	//
 	// Who writes it: Engine.mergeForward, in the transaction that queues the merge_forward rows,
 	// and pullRequestSynchronized, which sets Landed on the first head that moves off
 	// MergeForward.Head. An ask that replaces the one the record holds - of a new head whose
 	// conflict was confirmed, or of the same head asked again on a phase entry - carries that
 	// ask's Earlier, and the ask itself, its head and the head that landed, once it landed.
-	// What clears it: any transition into implementing, a move into awaiting_children, the issue
+	// What clears it: a move into the task's implementation step (workflow's
+	// mergeForwardOnEntry), a move into awaiting_children, the issue
 	// leaving the workflow, and a new generation (Store.ClearGeneration), since it is an ask of the
 	// run before. That ends the stretch of work, Earlier with it.
 	//
 	// Who reads it: Engine.mergeForward, which asks once for each head, so a later confirmed
-	// conflict or a transition at the head it names sends nothing (an ask made in implementing
-	// covers implementing only); the merge_forward row's executor in internal/daemon, which
-	// finishes undelivered once the record's ask no longer names the row's head; Engine.handoff,
-	// which refuses a completion at MergeForward.Head once the record's head has moved off it, or
-	// at the head of any merge forward of Earlier the record's head is not
-	// (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed head as
-	// the head to merge once the checks the repository requires pass.
+	// conflict or a transition at the head it names sends nothing (an ask made at the task's
+	// implementation step (MergeForward.Own) covers that step only); the merge_forward row's
+	// executor in internal/daemon, which finishes undelivered once the record's ask no longer names
+	// the row's head; Engine.handoff, which refuses a completion at MergeForward.Head once the
+	// record's head has moved off it, or at the head of any merge forward of Earlier the record's
+	// head is not (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed
+	// head as the head to merge once the checks the repository requires pass.
 	//
 	// It is no part of a head run's judgement (Judgement), so a replay of the run and a move of
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
@@ -2385,42 +2408,47 @@ type ConflictRead struct {
 }
 
 // MergeForward is the daemon's ask that a role merge Base forward onto Head
-// (PullRequest.MergeForward). Role is the role asked: the implementer before merging, and the
-// merger in merging (MergeForwardAsker, cybermonklabs/legion#4979); Asked reads it. Phase is the phase
-// the issue stood in when the daemon asked, and stays in. Why is the first of R0's reasons that
-// held (ConflictWhy). Checks is the required checks that had no pass on
-// the head when the ask was made, each once and sorted (classify.RequiredWithNoPass), for why
-// ConflictCheckNotGreen, and empty for every other why; the ask and the hold name them
-// (MergeForwardMessage.Checks). AskedAt is when the ask was written. Landed is the
-// first new head that arrived after the ask, "" until one does; a stored key `reviewAsked` is read
-// as nothing. Earlier is every merge forward that landed
-// before this ask in the same stretch of work, oldest first: a later ask replaces the one the
-// record holds, so when the head a merge left conflicts in its turn and is merged forward again,
-// Earlier is what still names the head the first merge replaced (PullRequest.MergeForward says how
-// long the stretch lasts).
-// Withdrawn is whether the implementer was told that the ask is no longer its work (workflow's
-// MergeForwardWithdrawn): the merge of the head is owed to nobody then until a role is asked
-// again. SentLaunch is the latest launch of the asked role's claim (intake.ClaimReady.Launch) a
-// row of the ask was delivered to, 0 while none was; it is recorded only at a delivered end
-// (workflow's MergeForwardAskEnded), and a delivery where the listener names no holder is credited
-// to the launch the daemon read before the publish. The record keeps the latest of that launch and
-// the launch the row was sent at. The ask is sent again to a later launch of that role while
-// the merge of the head is still owed to it and no row of the ask is queued for it: at that
-// launch's ready (workflow's askAgainAtLaunch); at the end of a row of the ask that did not reach
-// it (workflow's MergeForwardAskEnded), since a claim that failed, that an operator stopped or
-// whose agent reported its own exit takes no row of the ask queued after it ended; and, to the
-// merger, at a move into merging (workflow's askMergerAtEntry), since a row of its ask that ended
-// while the issue stood outside merging reached no launch. It is
-// stored as the jsonb of pull_requests.merge_forward (migration
-// 20261119003157), null for nil;
-// the jsonb takes Earlier, Role, Withdrawn, SentLaunch and Checks with no migration of their own,
-// and leaves each out while it is empty. scanPullRequest reads the jsonb with json.Unmarshal,
-// which refuses no key it does not know, so a release before them reads the jsonb without them.
+// (PullRequest.MergeForward). Role is the role asked: the role of the task's implementation step
+// (the implementer on today's steps) before merging, and the merger in merging (workflow's
+// mergeForward); Asked reads it. Phase is the phase the issue stood in when the
+// daemon asked, and stays in. Why is the first of R0's reasons that held (dispatch://INFRA-4374
+// R0, ConflictWhy). Own is whether the ask was made while the task stood at the implementation
+// step itself (workflow's mergeForward): implementing on today's steps, or a step of the type
+// implementation under another role's name, where the work the conflict needs already is. Such an
+// ask sends no hold and no notice, tells its agent that its own assignment and its completion
+// stand (MergeForwardMessage.Message), and covers that step alone: once the task stands elsewhere
+// at the same head, the ask is made again, with the hold and the notice. AskedAt is when the ask
+// was written. Landed is the first new head that arrived after the ask, "" until one does; a
+// stored key `reviewAsked` is read as nothing. Earlier is every merge forward that landed before
+// this ask in the same stretch of work, oldest first: a later ask replaces the one the record
+// holds, so when the head a merge left conflicts in its turn and is merged forward again, Earlier
+// is what still names the head the first merge replaced (PullRequest.MergeForward says how long
+// the stretch lasts). Withdrawn is whether the agent of the implementation step was told that the
+// ask is no longer its work (workflow's MergeForwardWithdrawn): the merge of the head is owed to
+// nobody then until a role is asked again. SentLaunch is the latest launch of the asked role's
+// claim (intake.ClaimReady.Launch) a row of the ask was delivered to, 0 while none was; it is
+// recorded only at a delivered end (workflow's MergeForwardAskEnded), and a delivery where the
+// listener names no holder is credited to the launch the daemon read before the publish. The
+// record keeps the latest of that launch and the launch the row was sent at. The ask is sent again
+// to a later launch of that role while the merge of the head is still owed to it and no row of the
+// ask is queued for it: at that launch's ready (workflow's askAgainAtLaunch); at the end of a row
+// of the ask that did not reach it (workflow's MergeForwardAskEnded), since a claim that failed,
+// that an operator stopped or whose agent reported its own exit takes no row of the ask queued
+// after it ended; and, to the merger, at a move into merging (workflow's askMergerAtEntry), since
+// a row of its ask that ended while the issue stood outside merging reached no launch. It is
+// stored as the jsonb of pull_requests.merge_forward (migration 20261119003157), null for nil; the
+// jsonb takes Earlier, Role, Withdrawn, SentLaunch and Checks with no migration of their own,
+// and Own, which migration 20261205150818 marks on each ask recorded in implementing.
+// It leaves each out while empty. scanPullRequest uses json.Unmarshal, so earlier releases ignore
+// keys they do not know.
+// Checks is the required checks that had no pass on the head when the ask was made, each once and
+// sorted (classify.RequiredWithNoPass), for ConflictCheckNotGreen and empty for every other why.
 type MergeForward struct {
 	Head       string               `json:"head"`
 	Base       string               `json:"base"`
 	Role       claim.Role           `json:"role,omitempty"`
 	Phase      phase.Phase          `json:"phase"`
+	Own        bool                 `json:"own,omitempty"`
 	Why        ConflictWhy          `json:"why"`
 	Checks     []string             `json:"checks,omitempty"`
 	AskedAt    time.Time            `json:"askedAt"`
@@ -2492,18 +2520,6 @@ const (
 	// ask names each required check with no pass on the head (MergeForwardMessage.Checks).
 	ConflictCheckNotGreen ConflictWhy = "required-check-not-green"
 )
-
-// MergeForwardAsker is the role the daemon asks to merge the base forward while the issue stands
-// in at (cybermonklabs/legion#4979): the merger in merging, where the merge is its own work, and
-// the implementer in every earlier phase where a merge forward stands (classify.MergeForwardStands:
-// the task at the implementer's place, or a place after it on the task's line). The ask's row goes to it
-// (MergeForwardMessage), and the record's ask keeps it (MergeForward.Role).
-func MergeForwardAsker(at phase.Phase) claim.Role {
-	if at == phase.Merging {
-		return claim.RoleMerger
-	}
-	return claim.RoleImplementer
-}
 
 // BaseRules is what the daemon read of the rules a pull request's base branch holds for its
 // required status checks, on a read that found the head conflicting with that base
@@ -4502,10 +4518,19 @@ type Store interface {
 	// attributes and keeps where it stands (MoveTask, StopTask, PutReturnCounts); the steps of
 	// each task it gives are its steps alone.
 	PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error
-	// Plan is the plan of issue at generation: its highest version, every task and every step.
-	// nil where the generation has no plan rows: an issue that ran before plans, and a generation
-	// no plan reached yet.
+	// PutPlanRoles writes the roles version of the plan of issue at generation defines over every
+	// role that generation holds: a role the version does not define is gone, and nil leaves none.
+	PutPlanRoles(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, roles []PlanRole) error
+	// Plan is the plan of issue at generation: its highest version, every task, every step and
+	// every role it defines. nil where the generation has no plan rows: an issue that ran before
+	// plans, and a generation no plan reached yet.
 	Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error)
+	// PlanRoleOf is the role named role that the plan of issue defines at the issue's current
+	// generation, and false, with no error, where it defines none of that name.
+	PlanRoleOf(ctx context.Context, tx pgx.Tx, issue, role string) (PlanRole, bool, error)
+	// PlanRoleDefinitions is each role the plan of issue at generation defines, by its name, its
+	// type and its model, with no prompt, in name order; nil where it defines none.
+	PlanRoleDefinitions(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]plan.PlanRole, error)
 	// PlanStepsOf is every plan_steps row of issue, of every generation, each with the name of its
 	// agent, ordered by generation, task and place: the earlier rows NameAgents names a version's
 	// agents from.
@@ -4522,13 +4547,13 @@ type Store interface {
 	// (PlanVersion.EarlierGivers), and answers whether it changed the row: it changes nothing where
 	// the version names that giver already.
 	AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error)
-	// CarryPlan copies the plan of issue at from to to, each version with its givers: with
-	// carried, each task where it stands, with its branch, the needs whose join conflicted, its
-	// step's wait and what its start kept for after that wait, and every name from gave a task;
-	// without, each task waiting at no act with its counts at 0, no branch, no step wait and no
-	// kept start. It writes nothing where from has no plan rows.
+	// CarryPlan copies the plan of issue at from to to, each version with its givers and every role
+	// it defines: with carried, each task where it stands, with its branch, the needs whose join
+	// conflicted, its step's wait and what its start kept for after that wait, and every name from
+	// gave a task; without, each task waiting at no act with its counts at 0, no branch, no step
+	// wait and no kept start. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
-	// DeletePlan deletes the plan of issue at generation from its three tables.
+	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps.
 	DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error
@@ -5541,7 +5566,7 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 	}
 	var runs []Run
 	if pr != nil {
-		if _, owed := OwedMergeForward(*pr, at); owed {
+		if _, owed := OwedMergeForward(*pr, issue, at); owed {
 			if runs, err = store.OpenRuns(ctx, tx, []string{issue.Key}); err != nil {
 				return err
 			}

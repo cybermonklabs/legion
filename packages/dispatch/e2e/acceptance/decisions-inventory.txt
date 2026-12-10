@@ -2221,3 +2221,5 @@ packages/dispatch/e2e/acceptance/README.md	no
 packages/dispatch/e2e/stub/README.md	no
 docs/rollbacks/20261205174728_release_cyber_policy_holds.md	no
 docs/rollbacks/20261204085751_cap_prompt.md	no
+docs/rollbacks/20261205150814_plan_roles.md	no
+docs/rollbacks/20261205150818_merge_forward_own.md	no

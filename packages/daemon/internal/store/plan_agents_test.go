@@ -15,12 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// The agents of an issue's plan the sandbox runtime builds its pod's slots from are the agents of
-// the plan in force, each named by the one rule of a stored step (plan.StoredAgentName): the plan in
-// force is the issue's generation's, so a step of an earlier generation names no agent; a step of
-// the key owner names none, whatever it holds; every other step holds its name; and each agent
-// carries the role of its first step. An issue of another project's record, and one with no plan
-// rows, have none.
+// The inventory contains the effective non-owner claim slots of the current generation.
+// A keyed step on another role uses that role's own slot, while an own-role numbered agent
+// keeps its number. A legacy non-owner step with no stored name uses its role's own slot.
+// Earlier generations, other projects and absent plans contribute nothing.
 func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -57,6 +55,7 @@ func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 			{Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
 			{Role: "tester", Type: plan.TypeTesting, AgentKey: "a", Agent: "implementer"},
 			{Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer-2"},
+			{Role: "planner", Type: plan.TypePlanning, Agent: ""},
 			{Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner", Agent: "acceptance"},
 		}); err != nil {
 			return err
@@ -80,7 +79,7 @@ func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 		t.Fatalf("seed the issues and their plans: %v", err)
 	}
 
-	want := map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer, "implementer-2": claim.RoleImplementer}
+	want := map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer, "tester": claim.RoleTester, "implementer-2": claim.RoleImplementer, "planner": claim.RolePlanner}
 	got, err := st.PlanAgents(ctx, "legion", "LEGION-208")
 	if err != nil || !maps.Equal(got, want) {
 		t.Fatalf("PlanAgents(LEGION-208) = %v, %v; want %v", got, err, want)
@@ -89,5 +88,43 @@ func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 		if got, err := st.PlanAgents(ctx, "legion", key); err != nil || len(got) != 0 {
 			t.Errorf("PlanAgents(%s) = %v, %v; want none", key, got, err)
 		}
+	}
+}
+
+// NameAgents keeps key identity across roles, but the inventory must follow RunsAsAgent,
+// as PlaceClaim does, rather than collapse both steps onto the key's stored name.
+func TestThePlanInventoryIncludesEveryEffectiveSlotOfASharedKey(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "Probe",
+		Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+		{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "a"},
+		{Issue: issue.Key, Generation: 1, Task: "a", Position: 2, Role: "prober", Type: plan.TypeTesting, AgentKey: "a"},
+		{Issue: issue.Key, Generation: 1, Task: "a", Position: 3, Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
+	})
+	if steps[0].Agent != "implementer" || steps[1].Agent != "implementer" || plan.RunsAsAgentName("prober", steps[1].AgentKey, steps[1].Agent) != "prober" || steps[2].AgentName() != "" {
+		t.Fatalf("the production naming premise = %+v", steps)
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1,
+			ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-208-architect", GivenAt: time.Now().UTC()},
+			[]record.PlanTask{{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build and probe.", State: record.TaskWaiting}}, steps); err != nil {
+			return err
+		}
+		return records.PutPlanRoles(ctx, tx, issue.Key, 1, 1, []record.PlanRole{{Issue: issue.Key, Generation: 1, PlanVersion: 1,
+			Role: "prober", Type: plan.TypeTesting, Prompt: "Probe the change."}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "prober": "prober"}
+	if got, err := st.PlanAgents(ctx, "legion", issue.Key); err != nil || !maps.Equal(got, want) {
+		t.Fatalf("PlanAgents = %v, %v, want %v", got, err, want)
 	}
 }

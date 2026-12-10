@@ -53,7 +53,6 @@ go_test(
         "merged_into_issue_base_way_back_doc_test.go",
         "merged_new_work_way_back_doc_test.go",
         "migration_entry_link_test.go",
-        "operator_guides_code_test.go",
         "outbox_kinds_way_back_doc_test.go",
         "owner_steps_way_back_doc_test.go",
         "owner_told_way_back_doc_test.go",

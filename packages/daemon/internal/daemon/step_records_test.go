@@ -256,40 +256,25 @@ var stepRecordsSeven = []stepWant{
 // A rollback of this release and its roll forward, through the whole daemon and the store it
 // left. The walk stops with Dispatch down and the review sent back, so the implementer's second
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
-// count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
-// newest release first, as the guide gives them (docs/kubernetes.md), whatever their stamps: the
-// step commits' first of all (rollBackStepCommits), the way back of a migration above the step runs'
-// (docs/rollbacks/20261207052831_step_runs.md), then the step runs' (rollBackStepRuns), then
-// the three that mark a release's claims by their tokens, key a pod resume by its claim and mark a
-// claim's step suspension (rollBackClaimTokens), since their releases reached main after every
-// other this rollback undoes but those two; then the production check of each merge's, the claim
-// launch failure times' (rollBackClaimLaunchFailureTimes), the release holds'
-// (rollBackReleaseCyberPolicyHolds), the starting time's (rollBackClaimStartingSince), the stacked
-// merge snapshots' and the tree run's (rollBackStackedSnapshotsAndTreeRun), the delivery branch's
-// (rollBackDeliveryBranch), the waited starts' and the step wait's (rollBackStepWaits), the held
-// task's (rollBackHeldTask), the claim session agent's (rollBackClaimSessionAgent), then the key of
-// a phases row by its step's (rollBackStepKey), then the roll forward's as its header carries it
-// (internal/textcheck holds it to docs/kubernetes.md). Every outbox row and every count stands
-// after the last two as it stood before them. The test runs no way back of the cap prompt, which
-// comes after the starting time's.
-// The earlier release came before the owner's plan and outbox kinds too, so the rollback also
-// takes, once this release's reads of the walk's rows are done, newest first
-// (rollBackOwnersPlans), the outbox kinds' way back, which writes the outbox's kind check again in
-// place of its foreign key, and then the way back of the plan's migration and of the other later
-// migrations of its tables, the task copies' first of those, which drops the issue's plan rows:
-// kept, the place of its task would stand at implementing while the earlier release moves the
-// issue to testing. The earlier release's move is then written as the rows this release reads of
-// it: the issue in testing, and the tester's entry raised again with its last handoff cleared; none
-// of that release's deliveries stands in the store. The newer image boots, its Migrate applying
-// the roll forward, those migrations, the key by step, the claim session agent's, the step
-// suspension's, the pod resume claim's, the release claims', the held task's, the step wait's two,
-// the delivery branch's, the tree run's, the stacked merge snapshots', the starting time's, the
-// release holds', the claim launch failure times', the production check of each merge's, the step
-// runs' and the step commits' again, which leaves the issue with today's default plan.
-// The walk ends at done, and the read holds the implementer's run that the earlier release ended
-// stopped at the moment the way back kept, under the id its start wrote, the tester's run that
-// release started as a record of its own at the next count, started when its entry was raised,
-// and the tester's run this release counted under its own id.
+// count of starts of each step that ran. With the daemon stopped, the operator's ways back run in
+// the order the rollback page gives before the step records' block
+// (docs/rollbacks/20261117000528_outbox_kinds_with_the_step_record.md, "Rolling back the release
+// that records each step"): first the step commits' (rollBackStepCommits), the way back of a
+// migration with a higher version than the step runs', then the step runs' (rollBackStepRuns),
+// then, newest release to reach main first, regardless of migration stamps, merge-forward own,
+// status write identities, sign-off wake, the claim tokens' three, and the remaining ways back —
+// then the step records' way back. The test runs every way back of that list but the cap prompt's.
+// The phase-key and step-record ways back preserve every outbox row and count they find.
+//
+// After reading this release's rows, rollBackOwnersPlans also removes outbox kinds, task copies,
+// plan roles and the owner's plan tables, with their later migrations undone first. Keeping the
+// plan rows would leave the task at implementing while the earlier release moves the issue to
+// testing. The earlier release's move is written as the rows this release reads: the issue in
+// testing and the tester's raised entry with its last handoff cleared, with no earlier deliveries.
+// The newer daemon migrates forward again, leaving the issue with today's default plan, and walks
+// today's line to done. Its read keeps the implementer's stopped run at the rollback's moment under
+// its original id, the earlier release's tester run at the next count and entry time, and this
+// release's tester run.
 func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -320,34 +305,26 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The ways back run newest release first, as the guide gives them (docs/kubernetes.md): first
-	// the step commits' (rollBackStepCommits), the way back of each recorded migration with a higher
-	// version than the step runs', which takes the keys startCommit and endCommit off each queued
-	// step record and each kept start and drops step_starts.start_commit and step_starts.end_commit
-	// and its version row; then the step runs', which folds step_starts back to one row for each
-	// place, the latest run of each, as the earlier release reads it, so the count of starts that the
-	// ways back below must leave as they find it is read again after it. Then the
-	// three that mark a release's claims by their tokens, key a pod resume by its claim and mark a
-	// claim's step suspension (rollBackClaimTokens); then the production check of each merge's,
-	// which restores one check per issue and strips openedAt from the bound rows it keeps; then the
-	// claim launch failure times', which strips readmission and pacing keys and drops its claims,
-	// issues and plan_tasks columns; then the release holds', which deletes its version row alone;
-	// then the starting time's, which drops claims.starting_since, which nothing below reads; then
-	// the stacked merge snapshots', which deletes only its version row, then the tree run's, which
-	// writes step_run_witness back as the step records' release wrote it, so the witness the step
-	// records' way back keeps below is that release's; then the delivery branch's, which takes
-	// branch off each queued start and drops a column of pending_task_deliveries, then the step
-	// wait's two, which drop columns of plan_tasks alone, which nothing below reads, then the held
-	// task's, which takes planTask off each queued start, then the claim session agent's, which takes
-	// the key agent off each queued supervise row and drops claims.session_agent and
-	// claim_agent_from_steps, which nothing below reads before the roll forward adds them again. None
-	// after the step runs' touches a phases row, a count of starts or a step record. The outbox
-	// that the two ways back after them must leave as they find it is read after them all. The cap
-	// prompt's way back, after the starting time's, is not run here.
+	// The ways back run in the order the rollback page gives
+	// (docs/rollbacks/20261117000528_outbox_kinds_with_the_step_record.md, "Rolling back the
+	// release that records each step"): first the step commits' (rollBackStepCommits), the way back
+	// of each recorded migration with a higher version than the step runs', which takes the keys
+	// startCommit and endCommit off each queued step record and each kept start and drops
+	// step_starts.start_commit and step_starts.end_commit and its version row; then the step runs'
+	// (rollBackStepRuns), which folds step_starts back to one row per place and restores
+	// step_starts' sign-off columns before sign-off wake's way back drops them; then, newest
+	// release to reach main first, whatever their stamps, merge-forward own's; then plan roles'
+	// (run below once this release's phases reads finish, since nothing between them touches
+	// plan_roles or phases.reviewed_heads); then status write identities' with the run's project for
+	// <PROJECT>; then sign-off wake's; then the claim tokens' three, production check of each
+	// merge's, claim launch failure times', release holds', starting time's, stacked merge
+	// snapshots', tree run's, delivery branch's, step waits', held task's and claim session agent's.
+	// None after the step runs' touches a phases row, a count of starts or a step record, and the
+	// outbox that the two ways back after them must leave as they find it is read after them all.
+	// The cap prompt's way back is not run here.
 	// The witness the step records' way back keeps reads one phases row of each role
 	// (step_run_witness), so the step key's way back, which keeps one, runs next, before the step
-	// records': this issue has one row of each role, but the database is the whole run's, whose other
-	// issues can hold a role at two steps.
+	// records': this issue has one row of each role, but other issues can hold a role at two steps.
 	r.rollBackStepCommits()
 	r.rollBackStepRuns()
 	folded := r.storeRows(stepRecordsStartRows)
@@ -355,6 +332,9 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("the step runs' way back left step_starts %q of %q, want one row for each place, fewer than the runs", folded, starts)
 	}
 	starts = folded
+	r.exec(r.wayBackEnding("_merge_forward_own.up.sql"))
+	r.exec(strings.ReplaceAll(r.wayBackEnding("_status_write_ids.up.sql"), "<PROJECT>", r.cfg.Project))
+	r.exec(r.wayBackEnding("_sign_off_wake.up.sql"))
 	r.rollBackClaimTokens()
 	r.exec(r.wayBackEnding("_production_check_of_each_merge.up.sql"))
 	r.rollBackClaimLaunchFailureTimes()
@@ -407,9 +387,12 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("the tester's row the earlier release moved into testing is %+v, want its last round's handoff cleared and its entry raised at %s, the rest of %+v kept",
 			got, earlierStart, testerRow)
 	}
-	// The way back of the plan's migration drops the columns this release's read of a phases row
-	// names, so it runs once the reads above are done; the earlier release's writes name neither
-	// those columns nor the plan's tables, so the store is the same as had it run first.
+	// The ways back of the plan roles' and the plan's migrations drop columns this release's read of
+	// a phases row names, so they run once the reads above are done; the earlier release's writes
+	// name neither those columns nor the plan's tables, so the store is the same as had they run
+	// first. Plan roles' runs first: plan_roles has a foreign key to issue_plans, which
+	// rollBackOwnersPlans drops.
+	r.rollBackPlanRoles()
 	r.rollBackOwnersPlans()
 	var left *string
 	if err := r.st.Pool().QueryRow(context.Background(), `select to_regclass('plan_tasks')::text`).Scan(&left); err != nil || left != nil {
@@ -547,10 +530,11 @@ func (r *stepRecordsRig) rollBackStepCommits() {
 // rollBackClaimTokens runs the ways back of the three migrations that mark a release's claims by
 // their tokens, key a pod resume by its claim and mark a claim's step suspension, as an operator
 // runs them with the daemon stopped, in that order, after the step commits' and the step runs'
-// (rollBackStepCommits, rollBackStepRuns) and before every other way back of the rollback, since
-// their releases reached main after every other release it undoes but those two, whatever their
-// stamps (docs/kubernetes.md, and each one's rollback file under docs/rollbacks/): the release
-// suspends claims', in the header of the migration whose name ends
+// (rollBackStepCommits, rollBackStepRuns) and the ways back of merge-forward own, the status write
+// identities and the sign-off wake, and before every other way back of the rollback, since their
+// releases reached main after every other release it undoes but those, whatever their stamps
+// (docs/kubernetes.md, and each one's rollback file under docs/rollbacks/): the release suspends
+// claims', in the header of the migration whose name ends
 // _release_suspends_claims.up.sql, which writes each mark in flight back as the role each of its
 // tokens names and drops pod_releases.claims; the pod resume claim's, in the header of the one
 // whose name ends _pod_resume_claim.up.sql, which keys an open resume by its role again and drops
@@ -592,11 +576,18 @@ func (r *stepRecordsRig) rollBackReleaseCyberPolicyHolds() {
 	r.exec(r.wayBackEnding("_release_cyber_policy_holds.up.sql"))
 }
 
+// rollBackPlanRoles removes plan_roles and phases.reviewed_heads before rollBackOwnersPlans drops
+// issue_plans, which plan_roles' foreign key references. Deleting its migration row makes the roll
+// forward recreate both.
+func (r *stepRecordsRig) rollBackPlanRoles() {
+	r.t.Helper()
+	r.exec(r.wayBackEnding(planRolesMigration))
+}
+
 // rollBackClaimStartingSince runs the way back of the starting time, in the header of the
 // migration whose name ends _claim_starting_since.up.sql, as an operator runs it with the daemon
-// stopped, after rollBackStepCommits, rollBackStepRuns, rollBackClaimTokens, the production check
-// of each merge's, the claim launch failure times' and the release holds' (rollBackClaimLaunchFailureTimes,
-// rollBackReleaseCyberPolicyHolds) and before every other way back of the rollback
+// stopped, after the release holds' (rollBackReleaseCyberPolicyHolds) and the ways back before it,
+// and before the remaining ways back of the rollback
 // (docs/kubernetes.md, docs/rollbacks/20261205154717_claim_starting_since.md). It drops
 // claims.starting_since and deletes its version row, so the roll forward adds the column again. It
 // touches no outbox row, no plan row, no phases row and no count of starts, which the ways back
@@ -609,7 +600,7 @@ func (r *stepRecordsRig) rollBackClaimStartingSince() {
 // rollBackStackedSnapshotsAndTreeRun runs the ways back of the stacked merge snapshots' and the
 // tree run's migrations as an operator runs them with the daemon stopped, newest first, after the
 // starting time's (rollBackClaimStartingSince), the ways back before it and the cap prompt's,
-// which this test does not run, and before every other way back of the rollback (docs/kubernetes.md,
+// which this test does not run, and before the remaining ways back (docs/kubernetes.md,
 // docs/rollbacks/20261204000500_stacked_merge_snapshots.md, docs/rollbacks/20261204000400_tree_run.md):
 // the stacked merge snapshots', in the header of the migration whose name ends
 // _stacked_merge_snapshots.up.sql, which deletes only its version row, then the tree run's, in the
@@ -627,7 +618,7 @@ func (r *stepRecordsRig) rollBackStackedSnapshotsAndTreeRun() {
 // rollBackDeliveryBranch runs the way back of the delivery branch, in the header of the migration
 // whose name ends _delivery_branch.up.sql, as an operator runs it with the daemon stopped, after
 // the stacked merge snapshots' and tree run's two (rollBackStackedSnapshotsAndTreeRun) and the ways
-// back before them, and before every other way back of the rollback (docs/kubernetes.md,
+// back before them, and before the remaining ways back (docs/kubernetes.md,
 // docs/rollbacks/20261204000300_delivery_branch.md): it takes branch off each queued supervise
 // start, drops pending_task_deliveries.branch and deletes its version row, so the roll forward adds
 // the column again. It touches no plan row, no phases row and no count of starts, which the ways
@@ -708,12 +699,12 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // key of a phases row by its step runs before it (rollBackStepKey,
 // docs/rollbacks/20261203085337_phase_step_key.md), since this one drops step_task and step_place,
 // and that key with them. The ways back of the later migrations of those tables run too, newest
-// release first, before it: the step commits' and the step runs' run first of all
-// (rollBackStepCommits, rollBackStepRuns), and the claim launch failure times', the delivery
-// branch's, the step wait's two and the held task's run earlier in the walk's rollback
-// (rollBackClaimLaunchFailureTimes, rollBackDeliveryBranch, rollBackStepWaits, rollBackHeldTask),
-// after rollBackClaimTokens and beside the production check of each merge's, the release holds',
-// starting time's, stacked merge snapshots' and tree run's, and this helper runs the rest. The
+// release first, before it: the step commits', the step runs', the plan roles' (which drops
+// plan_roles and its foreign key to issue_plans), the claim launch failure times', the delivery
+// branch's, the step wait's two and the held task's run earlier in the walk's rollback, in the
+// guide's order (rollBackStepCommits, rollBackStepRuns, rollBackPlanRoles,
+// rollBackClaimLaunchFailureTimes, rollBackDeliveryBranch, rollBackStepWaits, rollBackHeldTask).
+// This helper runs the rest. The
 // first of these is the way back of the outbox kinds, in the header of the migration whose name
 // ends _outbox_kinds.up.sql, which drops the outbox's foreign key to outbox_kinds, writes
 // outbox_kind_check again from the table's rows, and drops the table and deletes its version row:

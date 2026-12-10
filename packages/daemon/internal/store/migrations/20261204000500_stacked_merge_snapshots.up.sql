@@ -21,6 +21,8 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration. Before the
 -- newer-release sequence below, run 20261208143936_step_commits first, where the rollback runs it.
+-- Next run 20261205150818_merge_forward_own, then 20261205150814_plan_roles, where the
+-- rollback runs them.
 -- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
 -- where recorded and absent from the destination release.
 -- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped

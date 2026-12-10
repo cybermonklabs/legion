@@ -2,12 +2,15 @@
 // commit the reviewer's newest recorded deciding review read, and the entry of its round. Two
 // places write them, and both through Sentences: the workflow, onto each task of the reviewer it
 // queues (workflow's namingTheReviewRound) and onto a reviewer's start queued for news alone,
-// which the daemon's start executor names when it composes that task (workflow.ReviewerTask,
+// which the daemon's start executor names when it composes that task (workflow.RoundTask,
 // from the daemon's newsForStart); and the claim's send of a task that no such queue named, a
 // task the release before this one queued or an operator wrote (supervise's Delivery.message),
-// which names neither. One reads them back off a task's end, through Split: the daemon's render of
-// a task that carries news of the approved design, which puts that news before them so that they
-// stay the task's last two.
+// which names neither. Only the workflow writes the commit a review step of a role of the
+// deployment or of the plan names (CommitSentence), and the newest commit another agent reviewed
+// on the same task and role where this agent has no review of its own (AnotherAgentsSentence).
+// Review history survives agent changes at the same place; a new generation clears it. One reads
+// the reviewer's two sentences back off a task's end, through Split: the daemon's render of a task
+// that carries news of the approved design puts that news before them so that they stay last.
 package reviewround
 
 import (
@@ -31,9 +34,33 @@ const EntryLabel = "Review entry"
 // commit is 40 hexadecimal characters and an entry a number, so neither is ever this word.
 const none = "none"
 
+// anotherAgentLabel labels the commit another agent's review on the same task read, which a review
+// step's task names where the step's own row holds no commit (record.AnotherAgentsReview): its
+// agent has no deciding review of its own on the task, so it names no commit of its own and reads
+// the whole change, and this sentence lets it see what changed since the other agent's review.
+const anotherAgentLabel = "Commit another agent's review read"
+
+// AnotherAgentsSentence is " Commit another agent's review read: <commit>.", and "" where commit
+// is "".
+func AnotherAgentsSentence(commit string) string {
+	if commit == "" {
+		return ""
+	}
+	return " " + anotherAgentLabel + ": " + commit + "."
+}
+
+// CommitSentence is " Last reviewed commit: <commit>.", the sentence that names the commit a
+// reviewer's task names: the first of Sentences, and the one sentence a review step of a role of
+// the deployment or of the plan is told where its row holds a commit (workflow's
+// namingTheReviewRound). It is the one place that sentence is written.
+func CommitSentence(commit string) string {
+	return " " + CommitLabel + ": " + commit + "."
+}
+
 // Sentences is the two sentences that end a reviewer's task, in this order:
-// " Last reviewed commit: <commit>." and " Review entry: <entry>.", each naming `none` where
-// commit is "" or entry is not above 0. It is the one place either sentence is written.
+// " Last reviewed commit: <commit>." (CommitSentence) and " Review entry: <entry>.", each naming
+// `none` where commit is "" or entry is not above 0. It is the one place the entry's sentence is
+// written.
 func Sentences(commit string, entry int64) string {
 	if commit == "" {
 		commit = none
@@ -42,7 +69,7 @@ func Sentences(commit string, entry int64) string {
 	if entry > 0 {
 		named = strconv.FormatInt(entry, 10)
 	}
-	return " " + CommitLabel + ": " + commit + ". " + EntryLabel + ": " + named + "."
+	return CommitSentence(commit) + " " + EntryLabel + ": " + named + "."
 }
 
 // Split is task cut before the two sentences Sentences writes at its very end: body, the text

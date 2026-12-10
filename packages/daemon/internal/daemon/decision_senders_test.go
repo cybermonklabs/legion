@@ -61,6 +61,9 @@ var storedTaskReaders = map[string]string{
 	"(*" + senderModule + "workflow.Engine).ranUnreported": "it reads only whether the role's run holds an entry's task, the " +
 		"durable mark that the role started its step in this run (main's #5463), to decide whether a late completion reports " +
 		"that run, and sends no text",
+	senderModule + "workflow.stepCommitStays": "it reads only whether the step's run holds an entry's task, to decide whether a " +
+		"review step's completion of the entry that stands moves the commit it read (record.PhaseRow.ReviewedHead), and sends " +
+		"no text",
 	"(*" + senderModule + "workflow.Engine).mergedEntry": "it reads only whether the merger's run holds an entry's task, the " +
 		"mark that the merger was started on its step, to decide whether the merger's completion of the generation that merged " +
 		"is still owed (record.Issue.MergerCompletionOwed), and sends no text",

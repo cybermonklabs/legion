@@ -107,7 +107,8 @@ func TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences(t
 	}
 
 	reviewer := reviewerRow(t, pool)
-	want := namingTheReviewRound(reviewerTask, claim.RoleReviewer, phase.Reviewing, "", 2)
+	want := namingTheReviewRound(reviewerTask, claim.RoleReviewer, phase.Reviewing, nil,
+		record.PhaseRow{Role: claim.RoleReviewer}, "", 2)
 	if reviewer.EntryTask != want || want != reviewerTask+reviewedPartOf("none")+reviewEntryPartOf(2) {
 		t.Errorf("the reviewer's stored task after the upgrade = %q, want %q: the task the release before stored, "+
 			"then the two sentences namingTheReviewRound writes for its row", reviewer.EntryTask, want)

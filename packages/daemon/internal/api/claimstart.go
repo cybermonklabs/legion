@@ -90,8 +90,9 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // that records no issues — and its caller starts such an agent another way.
 //
 //   - an issue held for that worker's own role (a running step of the role held at the phase the
-//     issue is held from, record.Issue.RunningAt, at step a role the deployment defines, or the
-//     step a stop of its task ended there, record.Store.StoppedStep: worksPhase) is
+//     issue is held from, record.Issue.RunningAt, at step a role the deployment or the issue's
+//     plan defines, or the step a stop of its task ended there, record.Store.StoppedStep:
+//     worksPhase) is
 //     retried as its architect's retry_or_escalate retries it (intake.RetryOrEscalate): the phase
 //     it was held from comes back, and its role is started on it. The retry names the held task
 //     the retried claim is of, if any (heldTaskOfClaim), whatever the plan's count of tasks, at

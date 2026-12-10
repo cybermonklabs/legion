@@ -28,8 +28,8 @@ type builtSQL string
 // back puts in front of a role (record.HookPrompt), the review round cap's prompt to an agent of a
 // task (record.CapPrompt), the ask an update round puts to a role of the
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
-// (record.MergeQueueRemoval), and each message of a merge forward, the ask to the implementer or,
-// in merging, the merger, and the word to the worker of the phase the issue stays in
+// (record.MergeQueueRemoval), and each merge-forward message: the ask to the task's implementation
+// agent or, in merging, the merger, and the word to the worker of the phase the issue stays in
 // (record.MergeForwardMessage). A start that waits for its pod is excepted (pods.StartWaitsForPodSQL,
 // below). Four reads of GitHub reach no session themselves, but their answers are what write a
 // message, so each holds the pod as its message does: the read that comes before a merge-queue

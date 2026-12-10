@@ -24,6 +24,50 @@ func reviewerRow(t *testing.T, pool *pgxpool.Pool) record.PhaseRow {
 	return roleRow(t, pool, claim.RoleReviewer)
 }
 
+// removeRecordedReview removes row's worker's review from its task and role, including earlier places.
+// It keeps every other agent's history and all entry, report and decision facts.
+func removeRecordedReview(t *testing.T, pool *pgxpool.Pool, row record.PhaseRow) {
+	t.Helper()
+	issue := issueRecord(t, pool, row.Issue)
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := record.ClaimOrOwn(project, row.Issue, row.Role, row.Claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		rows, err := records.Phases(ctx, tx, row.Issue)
+		if err != nil {
+			return err
+		}
+		for _, stored := range rows {
+			if stored.Role != row.Role || stored.StepTask != row.StepTask {
+				continue
+			}
+			history, err := record.ReviewHistory(project, stored)
+			if err != nil {
+				return err
+			}
+			worker, err := record.ClaimOrOwn(project, stored.Issue, stored.Role, stored.Claim)
+			if err != nil {
+				return err
+			}
+			delete(history, agent)
+			stored.Reviews = history
+			if worker == agent {
+				stored.ReviewedHead = ""
+			}
+			if err := records.PutPhase(ctx, tx, stored); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // roleRow is role's phases row of LEGION-208 as the record holds it (phaseRowOf), failing the
 // test where the record holds none.
 func roleRow(t *testing.T, pool *pgxpool.Pool, role claim.Role) record.PhaseRow {
@@ -427,7 +471,8 @@ func onlyReviewerStart(t *testing.T, pool *pgxpool.Pool) record.SuperviseRequest
 // read on the reviewer's row (record.PhaseRow.ReviewedHead), and the start of round 2 names it in
 // its task (namingTheReviewRound), before the sentence of its entry, which ends the task. The
 // first round of a generation has no earlier review, and its task names no commit; nor does a task
-// of any other role.
+// of any other of Legion's roles (a review step of a role of the deployment or of the plan names
+// its own commit).
 func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 	t.Parallel()
 	pool, _, apply := reviewRoundOne(t)
@@ -455,7 +500,7 @@ func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 			t.Fatalf("the %s's run holds the task %q, want the task round 2 started it with", role, run.Entry.Task)
 		}
 		if strings.Contains(run.Entry.Task, reviewround.CommitLabel) {
-			t.Fatalf("the %s's task = %q, want no reviewed commit: only the reviewer is told one", role, run.Entry.Task)
+			t.Fatalf("the %s's task = %q, want no reviewed commit: of Legion's roles only the reviewer is told one", role, run.Entry.Task)
 		}
 	}
 	for _, start := range superviseRowsOf(t, pool, "LEGION-208", "start") {
@@ -747,9 +792,8 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 }
 
 // The negative control of the commit a later round is told: the commit round 2 names comes from
-// the record of the first review and from nothing else. With the stored commit taken off the
-// reviewer's row after round 1's review, round 2's task names none; with it left, the same lines
-// name it, so the control can fail.
+// the record of the first review and from nothing else. Removing that worker's recorded review
+// after round 1 makes round 2 name none. Keeping it makes the same task name that commit.
 func TestALaterReviewRoundWithItsRecordRemovedIsToldNoCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -764,9 +808,7 @@ func TestALaterReviewRoundWithItsRecordRemovedIsToldNoCommit(t *testing.T) {
 			first := reviewerEntry(t, pool)
 			apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			if tc.removed {
-				if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '' where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
-					t.Fatalf("remove the reviewed commit: %v", err)
-				}
+				removeRecordedReview(t, pool, reviewerRow(t, pool))
 			}
 			backToReviewing(t, apply, 2)
 			second := reviewerEntry(t, pool)

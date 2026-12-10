@@ -28,6 +28,8 @@
 -- column before that release starts.
 --
 -- At a rollback, run 20261208143936_step_commits first, where the rollback runs it.
+-- Next run 20261205150818_merge_forward_own, then 20261205150814_plan_roles, where the
+-- rollback runs them.
 -- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
 -- where recorded and absent from the destination release.
 -- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped

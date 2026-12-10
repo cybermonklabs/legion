@@ -163,7 +163,7 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 					t.Fatalf("the landing queued %v, want %v", toldWho(got), want)
 				}
 				recorded := recordedPR(t, pool, "LEGION-208")
-				if told := got[0].Message("LEGION-208", recorded.Repo); !strings.Contains(told, mergeOnChecks) || strings.Contains(told, "approval") {
+				if told := got[0].Message("LEGION-208", recorded); !strings.Contains(told, mergeOnChecks) || strings.Contains(told, "approval") {
 					t.Fatalf("the merger was told %q, want it to merge the new head %s, with no wait for an approval", told, mergeOnChecks)
 				}
 				if mf := recorded.MergeForward; mf == nil || mf.Landed != forwardHead {

@@ -1295,6 +1295,20 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       tree: "REPO-42",
       issue: "REPO-43",
     });
+    // A role of the deployment or of the issue's plan, `prober`, works a step as a phase worker
+    // does.
+    expect(
+      classifySession({
+        LEGION_ROLE: "prober",
+        LEGION_TREE: "REPO-42",
+        LEGION_ISSUE: "REPO-43",
+      })
+    ).toEqual({
+      kind: "phase-worker",
+      role: "prober",
+      tree: "REPO-42",
+      issue: "REPO-43",
+    });
     expect(classifySession({})).toEqual({ kind: "not-legion" });
   });
   test("classifies the controller by LEGION_CONTROLLER alone, ignoring a redundant LEGION_ROLE=controller", () => {
@@ -1302,9 +1316,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       kind: "controller",
     });
   });
+  // A name outside the role grammar, `^[a-z][a-z0-9-]{0,31}$`, is no role: `explorer` would be a
+  // role of the deployment or of the plan, a phase worker.
   test("rejects an unrecognized LEGION_ROLE value", () => {
-    expect(() => classifySession({ LEGION_ROLE: "explorer", LEGION_TREE: "REPO-42" })).toThrow(
-      'LEGION_ROLE "explorer" is not a Legion role'
+    expect(() => classifySession({ LEGION_ROLE: "Explorer", LEGION_TREE: "REPO-42" })).toThrow(
+      'LEGION_ROLE "Explorer" is not a Legion role'
     );
   });
   test("rejects a session launched with both controller and tree markers", () => {

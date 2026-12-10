@@ -629,8 +629,10 @@ type reportedNotice struct {
 // dedupe key names a row) to the role topic of an architect of this project, in either form of
 // the lane's name (the role alone, or this daemon's Dispatch project and then the role), whose
 // summary is the executor's own "<kind> on <issue>" for an issue of this project and whose payload
-// is that notice. ok is false for a report about anything else, a lane of another project
-// among them.
+// is that notice. The lane's token is an architect's where the agent it ends in is the architect
+// (claim.Token.Cut), never by its last word: a role of an owner's plan may be named `x-architect`,
+// and its token ends as an architect's does. ok is false for a report about anything else, a lane
+// of another project among them.
 func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, bool) {
 	row, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
@@ -641,7 +643,10 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 		return reportedNotice{}, false
 	}
 	project, token, legacy := subjectforms.CanonicalRole(lane)
-	if (!legacy && project != r.dispatchProject) || !strings.HasPrefix(token, "legion-"+r.project+"-") || !strings.HasSuffix(token, "-"+string(claim.RoleArchitect)) {
+	architect := claim.Token(token)
+	_, agent, _ := architect.Cut()
+	ours, _ := architect.Project()
+	if (!legacy && project != r.dispatchProject) || ours != r.project || agent != claim.Agent(claim.RoleArchitect) {
 		return reportedNotice{}, false
 	}
 	var notice record.Notice
@@ -654,7 +659,7 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 	if !found || kind != notice.Kind || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
 		return reportedNotice{}, false
 	}
-	return reportedNotice{issue: issue, notice: notice, row: row, architect: claim.Token(token)}, true
+	return reportedNotice{issue: issue, notice: notice, row: row, architect: architect}, true
 }
 
 // releaseWaiting makes due at once every notice waiting for a later attempt that goes to one of

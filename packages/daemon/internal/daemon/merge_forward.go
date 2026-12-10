@@ -18,7 +18,7 @@ import (
 // dispatch://INFRA-4374 R1) to the Envoy topic of the claim it names (record.MergeForwardMessage.
 // Claim), which the workflow read as the worker on the step of the role it names, or, for a row
 // that names none, of that role's own token on the row's issue (record.ClaimOrOwn), and to nothing
-// else: the ask that the implementer, or in merging the merger, merge the base forward and push,
+// else: the ask that the agent of the task's implementation step, or in merging the merger, merge the base forward and push,
 // the hold that tells the worker of the phase the issue stays in to stop writing the workspace
 // while it does, and, once the merge lands, the landed to that worker, and a queued review, which
 // nothing writes, to the reviewer (payload.Message, with the repository of the pull request as
@@ -26,19 +26,19 @@ import (
 //
 // The row is held as a merge-queue removal's is (mergeQueueRemoval), not ended as a plain role
 // message to a released claim is (roleMessage): the issue keeps its phase while the merge runs and
-// no phase start carries the ask, so a released role that is not told never merges, and the
-// conflicting head stands with no CI and nobody at work on it. So the row is delivered as
-// deliverHeld delivers a held message: a released role is woken, and the row waits until a session
-// holds the role.
+// no phase start carries the ask, so a released role that is not told - the agent of the
+// implementation step, or the merger - never merges, and the conflicting head stands with no CI
+// and nobody at work on it. So the row is delivered as deliverHeld delivers a held message: a
+// released role is woken, and the row waits until a session holds the role.
 //
 // Each attempt first reads the issue, its pull request and whether its tree lingers in one
 // transaction, and finishes the row undelivered, with one log line naming why, once the message is
 // no longer to be delivered by the workflow's rule for these rows (workflow.MergeForwardAt, whose
-// leftMergeForwardAt lists each case). The rule reads the roles the deployment the daemon's engine
-// holds defines (r.deployment, workflow.Engine.Deployment): a row to a role that deployment no
-// longer defines is no longer delivered, since a wake would resume a claim whose launch then
-// fails. Role-message rows run in no order of the issue's, so a hold still queued behind its
-// landed would otherwise tell the worker to wait for a head that already came.
+// leftMergeForwardAt and withdrawalLeft list each case). The rule reads the issue's stored plan
+// as well as the engine's deployment (r.deployment, workflow.Engine.Deployment).
+// A role defined by neither is no longer delivered to: its launch would fail.
+// Role-message rows run in no order of the issue's, so a hold still queued
+// behind its landed would otherwise tell the worker to wait for a head that already came.
 // What follows - a claim that failed or retired, the design gate, the wake and the publish - is
 // deliverHeld's, as it is a merge-queue removal's.
 //
@@ -98,7 +98,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		return nil
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: payload.Role,
-		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.Message(row.Issue, pr.Repo),
+		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.Message(row.Issue, *pr),
 		attributes: attributes,
 		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
 		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,

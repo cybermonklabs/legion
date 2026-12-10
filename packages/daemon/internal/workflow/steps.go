@@ -537,30 +537,31 @@ func placeClaim(s TaskScope, at phase.Phase) (claim.Token, error) {
 	w := s.walk
 	worker := w.endingRole(at)
 	if place, ok := w.placeIn(at); ok {
-		step, planned := stepOf(w, place)
+		step, planned := w.stepAt(place)
 		return record.StepRunClaim(s.issue.Project, s.issue.Key, worker, step, planned)
 	}
 	return stepClaim(s.issue, s.issue.Key, worker)
 }
 
 // agentOf is the agent of place on w by record.RunningStep.RunsAsAgent (record.PlaceAgents'
-// claimAgent, over the plan step stepOf finds for it), under which that agent's record of the
+// claimAgent, over the plan step Walk.stepAt finds for it), under which that agent's record of the
 // design news is kept: baselineTold writes and reads the records under it.
 func agentOf(w Walk, place record.TaskPlace) claim.Agent {
-	step, planned := stepOf(w, place)
+	step, planned := w.stepAt(place)
 	at, _ := record.StepAt(w.Steps, place)
 	_, claimAgent := record.PlaceAgents(step, planned, record.PlaceRole(place.Kind, at))
 	return claimAgent
 }
 
-// stepOf is the plan step whose agent works place on w, and whether the walk holds one
-// (record.StepOfPlace: the step at the place of a step, and for the retro the task's last step of
-// the type implementation, which runs it). A run with no plan rows holds none.
-func stepOf(w Walk, place record.TaskPlace) (record.PlanStep, bool) {
-	if !w.Stored {
-		return record.PlanStep{}, false
+// implementationAgent is the role of the task's implementation agent at phase at.
+// Callers address its step's worker, so the same agent is reached regardless of the role's name.
+func implementationAgent(w Walk, at phase.Phase) (claim.Role, bool) {
+	place, _ := w.placeIn(at)
+	step, ok := w.implementationPlace(place)
+	if !ok {
+		return "", false
 	}
-	return record.StepOfPlace(w.Steps, place)
+	return claim.Role(w.Steps[step.Position-1].Role), true
 }
 
 // baselineTold writes, at the start of a step of w, the walk of issue's run, the record of what

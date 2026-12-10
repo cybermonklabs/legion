@@ -73,8 +73,8 @@ func (r *sessionsRun) a4() (sessionsOutcome, string) {
 	root.tasks[claim.RoleArchitect] = parentStart(root.key, child.key)
 	child.tasks[claim.RoleReviewer] = holderStart(child.key, phase.Reviewing)
 	r.boot()
-	r.checkArm(child, claim.RoleArchitect, sessionsArchitectMark)
-	r.checkArm(root, claim.RoleArchitect, sessionsArchitectMark)
+	r.checkArm(child, claim.RoleArchitect, sessionsArchitectPart, sessionsArchitectMark)
+	r.checkArm(root, claim.RoleArchitect, sessionsArchitectPart, sessionsArchitectMark)
 	for _, held := range []struct {
 		member *sessionsMember
 		role   claim.Role
@@ -255,7 +255,7 @@ func (r *sessionsRun) off() (sessionsOutcome, string) {
 	root.tasks[claim.RoleImplementer] = holderStart(root.key, phase.Retro)
 	child.tasks[claim.RoleReviewer] = holderStart(child.key, phase.Reviewing)
 	r.boot()
-	r.checkArm(root, claim.RoleArchitect, sessionsArchitectMark)
+	r.checkArm(root, claim.RoleArchitect, sessionsArchitectPart, sessionsArchitectMark)
 	if !r.settled(root, claim.RoleImplementer) || !r.settled(child, claim.RoleReviewer) {
 		return sessionsSetup, "a holder did not end its start turn within the run's bound"
 	}
@@ -349,8 +349,8 @@ func (r *sessionsRun) answers() (sessionsOutcome, string) {
 	}
 	r.boot()
 	for _, member := range []*sessionsMember{stale, current} {
-		r.checkArm(member, claim.RoleArchitect, sessionsArchitectMark)
-		r.checkArm(member, claim.RoleReviewer, sessionsWorkerMark)
+		r.checkArm(member, claim.RoleArchitect, sessionsArchitectPart, sessionsArchitectMark)
+		r.checkArm(member, claim.RoleReviewer, sessionsWorkerPart, sessionsWorkerMark)
 		for _, role := range member.roles {
 			if !r.settled(member, role) {
 				return sessionsSetup, fmt.Sprintf("the %s of %s did not end its start turn within the run's bound", role, member.key)

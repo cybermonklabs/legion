@@ -47,9 +47,9 @@ func (t implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (str
 // holding that owner's lease at the App's permissions cut to its grant (INFRA-2543). Every role is
 // rendered as the implementer's, so Stage 4a proves the files reach each role, follow the lease
 // and pick the directory a command names, not which App a role writes as.
-func (t implementTokens) Credential(ctx context.Context, _ claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+func (t implementTokens) Credential(ctx context.Context, issue string, _ claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 	return appauth.GitHubCredential(implementApp{t.apps}, servesOneOf(t.repositories), ghrepo.Renames{},
-		t.installed, t.left, nil, slog.Default())(ctx, claim.RoleImplementer, repo)
+		t.installed, t.left, appauth.RoleApps{}, slog.Default())(ctx, issue, claim.RoleImplementer, repo)
 }
 
 // ControllerCredential is the harness's ControllerCredential (Options.ControllerCredential): the

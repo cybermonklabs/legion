@@ -1,5 +1,6 @@
 import {
   DESIGN_GATE_STEPS,
+  isLegionRole,
   LEGION_ROLES,
   type LegionRole,
   tokenAgent,
@@ -519,7 +520,10 @@ function stateSummary(state: LegionState): string {
     }
     const claims: Array<readonly [string, SummaryClaim]> = [];
     if (issue.architect !== undefined) claims.push(["architect", issue.architect]);
-    for (const role of LEGION_ROLES) {
+    // Each worker of the issue's map: Legion's six in the order of the default steps, then each
+    // other role, of the deployment or of the issue's plan, in the map's order.
+    const others = Object.keys(issue.workers ?? {}).filter((role) => !isLegionRole(role));
+    for (const role of [...LEGION_ROLES, ...others]) {
       const claim = issue.workers?.[role]?.claim;
       if (claim !== undefined) claims.push([role, claim]);
     }
@@ -1026,14 +1030,17 @@ export function createLegionTool(deps: {
         "daemon's own log line for the release, and an escalation sends it to the controller with the hold. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
-        "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, with `implementer` " +
-        "in it and before each `tester`, `reviewer` or `acceptance:owner` step; a step may carry a key after its role, as in " +
-        "`planner:a implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes: " +
-        "acceptance carries `owner` and no other, any other role any key but `owner` or none, " +
-        "and a `tester` or `reviewer` step that reads the work of a task gets a key that no step of the type implementation in that task " +
-        "holds, since an agent passes no work that it wrote: that rule is yours to keep, and Legion does not check it. This release stores " +
-        "each key and the name of its agent, a key keeping the name " +
-        "it held and any other agent taking the name of its first step's role, but still runs each step in the agent of its role. A " +
+        "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, roles of the deployment, " +
+        "and, from Dispatch's block schema version 16 on (versions 13 to 15 only read a stored block), roles its `plan_role` blocks define. " +
+        "A role block's id is its name, `type` its type, `model` its model and text its prompt. The task holds `implementer` before each " +
+        "`tester`, `reviewer` or `acceptance:owner` step and after each plan role of type implementation. A step may carry a key after its role, " +
+        "as `planner:a implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes. " +
+        "Acceptance carries `owner` alone, and any other role any key but `owner` or none. A tester or reviewer that reads the task's work " +
+        "gets a key no implementation step holds: an agent passes no work it wrote. You keep that rule, which Legion does not check. " +
+        "Legion stores each key's identity and reserves its earlier name. An agent with no key belongs to its task and step. " +
+        "An agent that needs a reserved name gets a numbered name such as implementer-2. A step runs on its stored name " +
+        "when that name belongs to its own role; a keyed step on another role uses that role's own claim instead. " +
+        "A shared key does not implement arbitrary cross-role session reuse. A " +
         "task that names none runs the project's default steps. Legion runs the merge and the retro itself: the pass of the task's last " +
         "step starts the merger and the retro together, and the retro moves no work back, holds neither the merge nor the close and, " +
         "where the task has no acceptance:owner step, reports a requirement it finds unmet as a defect; a run that started before this " +
@@ -1044,9 +1051,9 @@ export function createLegionTool(deps: {
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, which also refuses a version that removes a running task " +
-        "or changes more of it than its text: stop it with stop_task first; a version that needs a name that another agent or key " +
-        "of the plan holds, a key's from an earlier version among them; and a plan of an issue " +
+        "that kind (PLAN_REFUSED, which also refuses a version that removes a running task, changes more than its text " +
+        "or changes a role its steps name: stop it with stop_task first; a collision of an assigned claim slot with a pod volume " +
+        "or tmux GitHub directory; and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +
         "version of the plan written as Markdown (PLAN_VERSION_STORED_FILE), a version below the plan in force " +

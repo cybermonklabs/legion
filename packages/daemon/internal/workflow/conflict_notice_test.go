@@ -110,7 +110,7 @@ func TestDroppingAMergeRequestTellsTheImplementerOfTheConflict(t *testing.T) {
 	})
 	applyRefusingNothing(t, pool, readsAfter(time.Minute), conflictingRead(rules))
 	pr := recordedPR(t, pool, key)
-	if ask, owed := record.OwedMergeForward(pr, phase.Reviewing); !owed || ask.Asked() != claim.RoleImplementer {
+	if ask, owed := record.OwedMergeForward(pr, storedIssue(t, pool, key), phase.Reviewing); !owed || ask.Asked() != claim.RoleImplementer {
 		t.Fatalf("merge request = %+v, owed = %t; want a request that covers the conflict", ask, owed)
 	}
 	assertRoleMessages(t, pool, key, nil)
