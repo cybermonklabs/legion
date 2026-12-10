@@ -503,7 +503,7 @@ for name in $every_hosted_script; do
   check "  with every key the matrix reads" \
     "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
   case "$name" in
-    claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | provider-error-retry.sh | role-prompt-rule.sh | stale-plugin-background.sh) omp=true ;;
+    claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | provider-error-retry.sh | role-prompt-rule.sh | stale-plugin-background.sh | stale-plugin-background-controls.sh) omp=true ;;
     *) omp=false ;;
   esac
   check "  and has the job install Oh My Pi exactly when its panes run it" "$(is "$(proof_field 0 omp)" "$omp")"

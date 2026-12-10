@@ -105,6 +105,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [stale-plugin-background.sh](docs/stale-plugin-background.md)
 
+## [stale-plugin-background-controls.sh](docs/stale-plugin-background-controls.md)
+
 ## [stale-plugin-no-install-kind.sh](docs/stale-plugin-no-install-kind.md)
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)

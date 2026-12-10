@@ -387,6 +387,18 @@
       "jj": true
     },
     {
+      "script": "stale-plugin-background-controls.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["tmux"],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR",
+      "timeout_minutes": 180,
+      "why_hosted": "The negative controls of stale-plugin-background.sh: it runs that script's main run once for each of its ten arms, so it needs what that script needs and nothing more, as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/stale-plugin-background-controls.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL and the apt row gives it tmux. It fetches main with no blobs for the merge base, whose tree with HEAD's contract entries is the unfixed arm's fixed side. It is dispatch_only because ten main runs, each building both sides, are no part of a label run or the nightly pass",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
       "script": "stage1-skeleton.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": ["tmux"],

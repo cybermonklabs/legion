@@ -1,0 +1,87 @@
+# stale-plugin-background-controls.sh
+
+- `stale-plugin-background-controls.sh`
+
+  the negative controls of [`stale-plugin-background.sh`](./stale-plugin-background.md#stale-plugin-backgroundsh): its main run, made once for each of ten arms over a fixed side that lacks one part of the fix, must fail at the check that part holds, and at no check before it.
+  Needs what `stale-plugin-background.sh` needs: an Oh My Pi (`LEGION_OMP_PATH`), a loopback PostgreSQL (`LEGION_TEST_PG_DSN`), `go`, `git`, `jj` 0.38 or later, `bun` with this checkout's `node_modules`, `tmux`, `tar`, `jq`, `awk`, `python3` and `sha256sum`
+
+```sh
+LEGION_OMP_PATH=/opt/omp/bin/omp \
+  LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/stale-plugin-background-controls.sh     # → "stale plugin background controls e2e: PASS (unfixed bites m-sweep bites … d-generation bites) in <n>s", exit 0
+gh workflow run e2e.yaml --ref <branch> -f script=stale-plugin-background-controls     # the same, on a GitHub-hosted runner, at the branch's head
+```
+
+The main run of `stale-plugin-background.sh` holds that an automatic plugin-contract refresh waits for the background work a worker's process reported, that the project controller keeps its immediate refresh, and that an old plugin is served its re-registration, its ready and its activity reports while its refresh waits.
+Each arm here takes one part of that away and runs the main run (`--part main`) over the fixed side it gives.
+An arm bites when its run fails at the check named for it below and every check the driver runs before that one passed.
+A run that passes, that fails at another check, whose race is void, or that ends before its first check is no control.
+This is the live half of the negative controls of the checks `c-live` and `c-drain`; the unit mutants of the same parts are the other half.
+
+`.github/e2e-scripts.json` lists it as a hosted proof with the main script's `apt`, `omp`, `bun` and `jj`, and `dispatch_only`: ten main runs, each building both sides, are no part of a label run or the nightly pass.
+
+## The arms
+
+The arms run in this order.
+
+| arm | its fixed side | must fail at |
+| :--- | :--- | :--- |
+| `unfixed` | the merge base's tree with only the contract entries `HEAD` adds (`--fixed-tree`, below): the code from before the fix at `HEAD`'s contract | `boot-hold`: no hold line is written, and the claim that takes the free credit at boot is relaunched at once, its child, where it has one, ended before its marker |
+| `m-sweep` | the lane's decision (`supervise.Machine.refreshPlugin`, A1) reads no replacement hold and holds a stale claim for its turn alone, as before the fix; the re-registration's hold (A2) and the wake's recheck (A3) are kept | `boot-hold`: no hold line with `trigger=boot` is written, and the claim that takes the free credit is relaunched at once, where no wake's recheck reaches it |
+| `m-register` | a stale re-registration (`staleRegistration` from `reregister`, A2) reads no hold and is refused and relaunched as before the fix; the wake that relaunch parks still reads the hold (A3) | `host-register`: the old bundles' re-registration is answered 409, and the host exits with status 1 |
+| `m-wake` | a parked wake's recheck (`staleReplacementOverturned`, A3) overturns a replacement for a current contract or a turn alone, and reads no activity | `race-child-alive`: R's wake, parked while R was settled, relaunches R while child R runs |
+| `m-final` | `staleReplacementOverturned` returns false, so nothing overturns a parked replacement at its wake's turn; A1 and A2 are kept | `race-child-alive`, as `m-wake` |
+| `m-resume` | no refresh owed after a hold is raised: the machine's `RequestActivity` row marks no refresh for the turn's end after a settled report (A5), and the lane's decision relaunches nothing for a claim it once held, so neither the API's post after a settled report, the turn-end retry, the sweep nor the boot pass raises it | `paced-take`: D is never relaunched after D0's marker |
+| `m-controller` | step 1 of the hold rule is removed (`supervise.ReplacementHold` and the machine's read of it), so the project controller is held as a worker is | `controller-relaunch`: the controller, in its turn at the fixed daemon's boot, is held for that turn and not relaunched at once |
+| `d-activity` | `claims/activity` refuses a stale claim again, with the claim routes' 409 (`api.server.refuseIfStaleClaim`) | `host-activity`: the host's report, sent while H is idle, is refused 409 |
+| `d-bypass` | `api.server.staleClaim` answers that no claim is stale, so every route serves an old client; the machine's own reading of `supervise.StaleRefusesCalls` is kept | `host-grant-refused`: the grant `request_backward_move` asks for is minted |
+| `d-generation` | `claims/activity` also takes a secret the claim was issued at an earlier launch, and writes that report onto the launch the claim records now; the route keeps each secret's hash beside the generation it was issued at, in the daemon's memory | `host-old-generation`: the old bundle's zero-work report, sent with the secret of H's old launch, is answered 204, and H's row at its new launch reads settled |
+
+Why the checks before each arm's own still pass:
+
+- `d-activity`'s refusal reads `staleClaim`, which serves a claim in a turn.
+  Each report a check reads before the host part is sent while its claim works: the turn-end reports of the job-result turns of `paced-take`, `paced-park` and `w-refresh-once`, which end with nothing running, and in `race` the report of the held race turn, so `race-report` passes.
+  A report that a 5 s reading sends between a child's end and its job-result turn can be refused, and no check reads it.
+
+- `d-generation` takes only a secret this daemon issued at an earlier launch than the claim's current one.
+  The secret H's re-registration replaced was issued at H's same generation, since a re-registration moves no generation (`supervise/table.go`'s `reregister`), and the panes' own secrets were issued by the old daemon, so `host-fences` still answers each of them 403.
+
+- `m-final` and `m-wake` change only the turn of a parked wake.
+  At boot W, R, D and H are held by the lane's decision, which parks no wake, and the race counts only where R read idle before its wake's due time, so `race` and `race-report` run as on the fixed side.
+
+- `m-resume` changes nothing before a held claim's refresh is owed: the boot's holds, the controller's immediate relaunch and M's unreported hold are the fixed side's.
+
+## The unfixed tree
+
+The script fetches the history of `HEAD` and of `main` with no blobs, as the main script does, and takes the merge base of `HEAD` with `origin/main`, the main script's old side.
+It takes that commit's tree with `git archive` into its own directory under `TMPDIR`, and copies in from `HEAD` each daemon API contract entry `HEAD` adds over the merge base, `packages/daemon/internal/api/contract_<id>_<slug>.go`, with its fixture `packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json`.
+An entry with no fixture at `HEAD`, or no entry at all, fails the `history` check.
+The tree then speaks `HEAD`'s contract (`scripts/daemon-contract.sh` counts the fixtures, and `HEAD`'s stamp names the entries), so the old plugin is stale on it, with the code from before the fix.
+The main script builds and packs it as it stands (`--fixed-tree`), with `HEAD`'s stamp, and the script removes it once the arm has run.
+
+## The overlays
+
+Every other arm's fixed side is `HEAD` with one production file replaced by the arm's overlay, `scripts/e2e/lib/stale-plugin-control-<arm>.go.txt`, which the main script lays over a `git archive` of `HEAD` (`--overlay`).
+Each overlay is the file at `HEAD` with the arm's one change, made at the one point or the few points of the file the change needs, each marked by a comment that opens `Control arm <arm>:`.
+Its first line is `// stale-plugin overlay of <path>`, the repository path of the file it replaces, and its second `// made from git blob <id>`, the blob of that path it was made from; the comment below them names the arm, the change and the check the arm must fail at.
+The `inputs` check fails the run where `HEAD`'s file at that path is another blob, before anything is built: the overlay would undo every change made to the file since it was made, and the arm would test more than its one change.
+The remedy is to make the overlay again: take `HEAD`'s file, make the arm's change as the table above names it, and write the two lines and the comment above it.
+`m-sweep`, `m-register`, `m-wake`, `m-final`, `m-resume` and `m-controller` replace `packages/daemon/internal/supervise/plugin.go`, and `d-activity`, `d-bypass` and `d-generation` replace `packages/daemon/internal/api/claims.go`.
+
+## How an arm is judged
+
+Each arm's run is given its own evidence directory, which the script empties first, and the driver's `main/checks.txt` there holds one line `check <name>: pass|fail|void <detail>` for each check it ran.
+The script reads the order the driver runs its checks in from `TestStalePluginBackgroundLive`'s `r.step` calls (`internal/daemon/stale_plugin_background_live_test.go`) and keeps no copy of it; the `inputs` check fails where an arm names a check the driver does not run.
+An arm bites when `checks.txt` holds a pass line for each check before the arm's own, in that order, and the arm's own fail line as its last.
+It prints `arm <arm>: bites at <check> in <n>s: <detail>`, `arm <arm>: no control in <n>s: <why>`, or `arm <arm>: void in <n>s: <line>` for a race the pacing did not give, and every arm runs whatever the others gave.
+A run the main script refuses (exit 2, before its first check) ends this run at that arm with exit 2, since every later arm would be refused the same way.
+
+Exit 0 is every arm biting.
+Exit 2 is an input refused, here or by the main script, or one or more void arms and none that is no control.
+Exit 1 is every other failure, an arm that is no control among them.
+The last line is `stale plugin background controls e2e: PASS (<arm> bites …) in <n>s (evidence: <dir>)`, or `FAIL at <check> (…)`, printed through [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh).
+
+## The evidence
+
+`STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `stale-plugin-background-controls.log`, this run's transcript, and one directory for each arm.
+The arm's directory is the main script's `STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR` for its run, so it holds that script's evidence ([`stale-plugin-background.md`](./stale-plugin-background.md#stale-plugin-backgroundsh), "What stands in, and the evidence"), its `bindings.txt` naming the fixed side's tree or overlay among it, and `output.log`, all the main script printed.
