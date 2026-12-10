@@ -16,7 +16,8 @@ checks. Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
 
 - `staging` checks a push run's SHA, two-level staging ref, complete configuration
   plan, job set, shared-cache reads and upload scope. It reads attempt 1 only.
-  Without `--sha`, it finds the staging whose push names the run.
+  The run and every required job must complete successfully. Missing completion
+  facts give UNKNOWN. Without `--sha`, it finds the staging whose push names the run.
 - `required-set` compares ruleset 12331919 with exactly `pr-title`,
   `legion-verdict` and `merge-bot`.
 - `writer` matches every queue addition and removal with a confirmed journal
