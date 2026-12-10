@@ -899,6 +899,16 @@ The Agents page reads Claude Code history from the native transcript on the sess
 If the transcript read fails when the view opens, the view still shows recent live turns.
 **Load earlier turns** retries the read without reopening the view.
 
+Each snapshot keeps its indexed cutoff while the native file grows.
+If the file keeps its size but its timestamps change, the reader verifies the captured prefix
+against its SHA-256 digest instead of rejecting unchanged bytes.
+Repeated requests reuse that verification when the file's identity, size and times still match
+the validated metadata.
+
+Appends still use bounded byte samples, and selected row bodies keep their own digest checks.
+Replacement and shrinkage invalidate the snapshot.
+These checks do not provide an atomic snapshot during concurrent rewrites and growth.
+
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
 timestamps, stream step IDs and visibility flags so a resumed session can match rows it showed
