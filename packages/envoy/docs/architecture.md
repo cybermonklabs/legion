@@ -1020,7 +1020,8 @@ That neither exists does not prove a first deployment.
   The write is at revision 0 of the key in the new bucket, so one start wins and the other reads its record.
   The winner adds one to `envoy_stream_census_resets_total`, so a reading sees the reset.
   The server moves a consumer's floor past a pending message that the stream removes, with no acknowledgement.
-  So a message removed while the record was lost, whose sequence the new floor has already passed, is in neither count: the record that would show it is gone.
+  So a message removed while the record was lost, whose sequence the new floor has already passed, is in no count unless the holder counted it before the loss: the record that would show it is gone.
+  A message of a batch the holder counted and holds is in its histograms once and never in U, whether or not the new floor has passed it.
   A message removed above that floor still counts in U.
 
 - A record of another stream.
