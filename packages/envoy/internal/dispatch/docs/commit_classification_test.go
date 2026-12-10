@@ -2133,6 +2133,8 @@ var transactionCallNames = []string{"Transact", "TransactE", "TransactContext", 
 // tree lacks is no failure: the production commits change the list.
 var nonRoomCommitSites = map[string]string{
 	"storedHistoryHolds":         "a document of the stored history it folds",
+	"historyTakes":               "the stored history storedHistoryHolds or heldHistoryHolds decodes once for the run (documentThrough)",
+	"Service.currentPrepared":    "a prepared read's own decode of the stored document (preparedDocument), which no room holds",
 	"stateTree":                  "a fresh copy of a read point's encoded state",
 	"refuseUndecodable":          "a fresh copy of the write's fork's encoded state",
 	"Service.rebuildFork":        "the write's fork it rebuilds",

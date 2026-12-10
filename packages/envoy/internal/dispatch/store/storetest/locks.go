@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -509,7 +510,14 @@ func SampleHeldWait(t testing.TB, database *store.Store, pid uint32) func() Held
 				}
 				if waiting {
 					samples.Waiting++
-					samples.statements[query] = true
+					// The row's query is pg_stat_activity's snapshot, read before the pg_locks lookup
+					// in the same statement, so a sample that lands as a lock try begins can pair the
+					// try's own set_config (its lock_timeout or statement_timeout, sent ahead of the
+					// hold statement in one batch) with the hold statement's wait. A set_config call
+					// takes and waits for no lock, so it names no statement the waiter waited in.
+					if !strings.HasPrefix(query, "select set_config(") {
+						samples.statements[query] = true
+					}
 				}
 			}
 			select {
