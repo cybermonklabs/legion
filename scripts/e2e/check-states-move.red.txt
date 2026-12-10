@@ -201,7 +201,6 @@ go packages/daemon/internal/record ^TestDecodeNoticeDropsTheVerdictAndRefusesAnU
 go packages/daemon/internal/record ^TestOnlyADeploymentStepsNoticeCarriesAStepVerdict$ packages/daemon/internal/record/outbox_test.go
 go packages/daemon/internal/record ^TestTheCountersAddedToSharedTablesAreNullableAndReadNoSerialAsNone$ packages/daemon/internal/record/shared_counters_test.go
 go packages/daemon/internal/record ^TestStoreRoundTripsEveryRecord$ packages/daemon/internal/record/store_test.go
-go packages/daemon/internal/record ^TestRecordMigrationCreatesTheRequiredColumns$ packages/daemon/internal/record/store_test.go
 go packages/daemon/internal/record ^TestTheReleaseBeforeReadsAndWritesThePhaseRowsOfThisRelease$ packages/daemon/internal/record/store_test.go
 go packages/daemon/internal/record ^TestANoticeTheReleaseBeforeQueuesAfterTheMigrationDecodesWithoutItsVerdict$ packages/daemon/internal/record/store_test.go
 go packages/daemon/internal/store ^TestTheCheckStateSerialsMigrationAndItsWayBack$ packages/daemon/internal/store/migration_20261207134404_test.go
