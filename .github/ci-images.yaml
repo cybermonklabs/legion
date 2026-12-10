@@ -206,6 +206,12 @@ images:
     tag: debian-trixie-slim-f6b08b09
     digest: sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 
+  # The nginx of the secrets broker's TLS sidecars in scripts/e2e/broker-boot-recovery.sh, at the
+  # digest theorem-labs/agent-infra's broker/Pulumi.prod.yaml gives its nginxImage.
+  - upstream: docker.io/library/nginx:1.27-alpine
+    tag: nginx-1.27-alpine-65645c7b
+    digest: sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+
   # The BuildKit the worker image's and the listener image's buildx builders run. Nothing bumps
   # it: a BuildKit fix reaches this repository when a person edits this row.
   - upstream: docker.io/moby/buildkit:buildx-stable-1
