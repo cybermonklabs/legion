@@ -14,6 +14,7 @@ import { askSignInAgain } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
+import { watchClarificationLandings } from "../inbox/clarification-write";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
@@ -418,6 +419,8 @@ export type WriteOutcome =
       readonly write: Write;
       readonly answer: unknown;
       readonly readBack?: Promise<void>;
+      /** The request that landed, when its write named one; available even after removal. */
+      readonly request?: WriteRequest;
     }
   | { readonly kind: "refused"; readonly write: Write; readonly refusal: Error }
   | { readonly kind: "discarded"; readonly write: Write };
@@ -627,6 +630,7 @@ export class Writes {
     this.#client = client;
     this.#kept = kept;
     this.#files = files;
+    watchClarificationLandings(this);
     watcher?.(this);
     for (const kind of kinds.values()) kind.opened?.(client, this);
   }
@@ -1613,7 +1617,10 @@ export class Writes {
       kind?.landed === undefined && (!awaited || (answer === null && !entry.refreshesUnanswered));
     const readBack = kind?.landed?.(this.#client, entry.write, answer, awaited);
     const landed = { answer, kind: "landed", write: entry.write } as const;
-    this.#emit(readBack === undefined ? landed : { ...landed, readBack });
+    const request = entry.request === null ? {} : { request: entry.request };
+    this.#emit(
+      readBack === undefined ? { ...landed, ...request } : { ...landed, ...request, readBack }
+    );
     if (refreshedAll) void this.#client.invalidateQueries();
     this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);

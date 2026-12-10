@@ -64,6 +64,7 @@ import {
 import { type AskAnswerFailure, answerFailure, withRefusalReason } from "./answer-failure";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
+import { clarificationSubject, keptClarificationText } from "./clarification-write";
 import { emptyDraftRefusal } from "./draft-store";
 import { readInboxAfterSend } from "./inbox-read-back";
 import {
@@ -237,20 +238,6 @@ function answerSubject(askId: string): string {
   return `answer:${askId}`;
 }
 
-/** The subject a question back on the ask `askId` is of (`WriteSpec.subject`), which the form
- *  drawn for that ask takes a kept one up by. */
-function clarificationSubject(askId: string): string {
-  return `clarification:${askId}`;
-}
-
-/** The words of a kept question back, read back from the body of the request it was kept as
- *  (`CreateCommentInput`), or `undefined` where the body holds none. */
-function keptClarificationText(body: unknown): string | undefined {
-  if (typeof body !== "object" || body === null) return undefined;
-  const { body: text } = body as { readonly body?: unknown };
-  return typeof text === "string" ? text : undefined;
-}
-
 export function useAskAnswerForm({
   ask,
   getAskThread,
@@ -285,7 +272,7 @@ export function useAskAnswerForm({
   const [landedOn, setLandedOn] = useState<string | undefined>(undefined);
   useEffect(() => {
     if (landedOn === undefined) return;
-    return () => dropAnswerDraft(landedOn);
+    return () => dropAnswerDraft(landedOn, "");
   }, [landedOn]);
   const [keptRefusal, setKeptRefusal] = useState<{
     readonly askId: string;

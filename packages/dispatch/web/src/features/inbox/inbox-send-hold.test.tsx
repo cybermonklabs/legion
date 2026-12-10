@@ -305,6 +305,33 @@ test("an answered ask's pick goes when its card leaves after the Inbox's read, a
   }
 });
 
+test("words typed after a bodyless answer lands survive leaving and returning to the card", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const nextRead = Promise.withResolvers<InboxRow[]>();
+  let reads = 0;
+  const { send, setAnswerVisible, view } = await answerWithEnter(
+    () => out.promise,
+    user,
+    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+  );
+  try {
+    await act(async () => out.resolve(null as unknown as Ask));
+    await waitFor(() => expect(reads).toBe(2));
+    await act(async () => nextRead.resolve([]));
+    await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
+    const box = view.getByLabelText("Your answer");
+    await user.click(box);
+    await user.type(box, "Words typed after landing");
+    expect(box).toHaveValue("Words typed after landing");
+    act(() => setAnswerVisible(false));
+    act(() => setAnswerVisible(true));
+    expect(view.getByLabelText("Your answer")).toHaveValue("Words typed after landing");
+  } finally {
+    view.unmount();
+  }
+});
+
 // The reader moves to another row once the answer has landed and comes back before the Inbox's
 // read after it is adopted: the card is drawn anew, and the Inbox's own hold on the ask, which
 // outlives the card, keeps its action at Answer, never an offer to ask back on an answered ask.

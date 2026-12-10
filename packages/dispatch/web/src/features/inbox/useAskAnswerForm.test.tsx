@@ -1286,6 +1286,50 @@ test("discarding a kept question back from Pending changes releases the hold on 
   }
 });
 
+test("a kept question back retried from Pending changes clears its draft without a card", async () => {
+  answerDraftsSignedIn("alice");
+  const open = answeredAsk({ answer: null, state: "open" });
+  const before = signedInClient();
+  const beforeWrites = writesOf(before);
+  beforeWrites.holdFor("alice");
+  const first = render(keyedPage(before, open));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await askBackWithB("Ship", "Which region?");
+    await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+    key = beforeWrites.rows()[0]?.key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    first.unmount();
+    beforeWrites.clear();
+  }
+  reloadAnswerDrafts();
+  answerDraftsSignedIn("alice");
+  const posted = answerIssueComments().mockResolvedValue({} as Comment);
+  const { client, writes } = reloadWith(key, kept);
+  const page = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const pending = await screen.findByTestId("pending-writes");
+    await userEvent.setup().click(within(pending).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+    page.rerender(keyedPage(client, open));
+    expect(await screen.findByLabelText("Your answer")).toHaveValue("");
+    expect(screen.getByRole("radio", { name: "Ship" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-disabled");
+  } finally {
+    act(() => writes.clear());
+    page.unmount();
+  }
+});
+
 test("discarding a kept question back on the sign-in page releases its draft after signing in", async () => {
   answerDraftsSignedIn("alice");
   const open = answeredAsk({ answer: null, state: "open" });
