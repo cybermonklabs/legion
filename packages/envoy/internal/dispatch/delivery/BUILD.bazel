@@ -120,6 +120,8 @@ go_test(
         "changes_test.go",
         "ci_head_backfill_test.go",
         "ci_head_checks_test.go",
+        "ci_head_fast_response_test.go",
+        "ci_head_unresolved_transition_test.go",
         "ci_results_test.go",
         "citation_boundary_test.go",
         "citation_corpus_test.go",
