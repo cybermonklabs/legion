@@ -15,11 +15,13 @@ go_library(
         "session_lock.go",
         "ticker.go",
         "woken.go",
+        "work.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/duty",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/retry",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -44,6 +46,7 @@ go_test(
         "session_lock_test.go",
         "ticker_test.go",
         "woken_test.go",
+        "work_test.go",
     ],
     args = [
         "-test.skip",

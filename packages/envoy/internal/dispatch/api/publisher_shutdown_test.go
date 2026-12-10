@@ -76,7 +76,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				<-settling // The detached join must still wait for work after the publish.
 			}
 			if row.detached {
-				served.detached.goDetached(run)
+				served.detached.Go(run)
 			} else {
 				go run()
 			}
@@ -101,7 +101,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			}()
 			if row.detached {
 				id := testwait.Receive(t, "the shutdown wait to start", waiting)
-				awaitParked(t, "the shutdown wait", id, "chan receive", "(*backgroundWork).wait", func() string {
+				awaitParked(t, "the shutdown wait", id, workWaitState, "duty.(*Work).Wait", func() string {
 					select {
 					case <-continued:
 						return "shutdown skipped the detached delivery"
