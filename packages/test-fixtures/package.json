@@ -10,7 +10,12 @@
       "bun": "./src/*.ts"
     },
     "./*.test": null,
-    "./remove-trees": null
+    "./remove-trees": null,
+    "./socket-root": {
+      "types": "./src/socket-root.ts",
+      "bun": "./src/socket-root.ts",
+      "default": "./src/socket-root.ts"
+    }
   },
   "scripts": {
     "typecheck": "bunx tsc --noEmit",
