@@ -142,10 +142,10 @@ const (
 type Reconciler struct {
 	// Pool reads the open pull request heads a pass takes up, stamps them and clears the stamp of
 	// one whose read leaves a record that carries nothing (unreadHeads, stampRead, leaveUnread),
-	// and reads the head a read request names (openHead).
+	// and reads a requested head's row (openHead, hasPullRow). That row proves no currentness.
 	Pool *store.Pool
-	// GitHub reads each head's check objects, as the App the listener's webhook is of (R5: no
-	// credential of its own).
+	// GitHub reads each head's check objects and its own pull request, as the App the listener's
+	// webhook is of (R5: no credential of its own).
 	GitHub *githubapp.Client
 	// Limits is the GitHub rate limits every Dispatch process shares (github_rate_limits). Nil
 	// shares none: the pass then stops only at GitHub's own answers, which is what a test that is
@@ -227,6 +227,10 @@ type Reconciler struct {
 	// forgotten verifyForget after its last failure.
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
+	// verifyCurrentness remembers the last named-pull read of an exact verify request, and whether
+	// its episode was retired, so a failed delete can be retried without another read or stop.
+	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
+	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
 	// headWaits is the heads the pass left to read again on purpose: a head whose read
 	// failed, and a head whose record carries nothing after its read -- no webhook has marked it,
 	// or it holds no check run and no suite that holds it -- and, beside the older listener, a head

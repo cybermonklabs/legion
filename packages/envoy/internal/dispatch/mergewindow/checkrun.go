@@ -33,7 +33,8 @@ const maxTitleBytes = 255
 // one. No wait's title names anything that moves as the queue does, so while a head's conclusion
 // and title stay the same, a change to any figure of its wait (CapWait) patches only the summary
 // and creates no run that wakes a merger. A change of the pull requests at the head can change
-// both its places needed and its title, and a new title gets a new run.
+// both its places needed and its title; a new title with the same conclusion patches a confirmed
+// run too (planPosts), so it creates no run either.
 func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) string {
 	var holders []int
 	for _, v := range verdicts {

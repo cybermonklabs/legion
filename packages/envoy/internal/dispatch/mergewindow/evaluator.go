@@ -1261,16 +1261,17 @@ type verdictRow struct {
 	postedAt                   time.Time
 }
 
-// change is one post at a head: a new run (create) or a patch of the published run's summary, with
-// the new summary's hash and the head's published row. capWait is whether it patches the numbers
-// of a wait for the queue cap, which keeps its title as the queue moves (headTitle): a patch of a
-// verdict whose pull requests wait for the cap (WaitsForCap). A create, a queue stay's patch,
-// whatever the title of the run it keeps, and a patch of a wait for a layer below it, which has no
-// such numbers, are not.
+// change is one post at a head: a new run (create), made for reason (createReason), or a patch of
+// the published run's output, its title and summary, with the new summary's hash and the head's
+// published row. capWait is whether it patches a wait for the queue cap, whose numbers move as the
+// queue does while its title stays (headTitle): a patch of a verdict whose pull requests wait for
+// the cap (WaitsForCap). A create, a queue stay's patch, whatever the title of the run it keeps,
+// and a patch of a wait for a layer below it, which has no such numbers, are not.
 type change struct {
 	verdict HeadVerdict
 	summary string
 	create  bool
+	reason  string
 	capWait bool
 	row     verdictRow
 
@@ -1300,6 +1301,23 @@ func (p *publication) groupPosition(head string) int {
 	return p.groupPositions[head]
 }
 
+// createReason is why a head whose verdict concludes conclusion gets a new run rather than a patch
+// of the run posted there (row, where posted says the head has one), or "" where a patch serves:
+// the head has no posted run, the posted run's conclusion differs, or the posted run is not
+// confirmed, so GitHub may hold a newer run than the row names. A changed conclusion is named
+// before an unconfirmed run, since it alone makes a new run whatever GitHub holds.
+func createReason(row verdictRow, posted bool, conclusion string) string {
+	switch {
+	case !posted:
+		return "no posted run"
+	case row.conclusion != conclusion:
+		return "conclusion changed"
+	case !row.confirmed:
+		return "posted run not confirmed"
+	}
+	return ""
+}
+
 // failureFirst orders a failure before a success: a failure holds a merge, so a hold is posted
 // before a pass.
 func failureFirst(a, b change) int {
@@ -1323,8 +1341,11 @@ func falseFirst(a, b bool) int {
 // heads a queue stay or the cap's keep kept their published run at and withheld one from. The
 // order the creates are posted in is installationOrder's alone, and the patches' is patch's.
 //
-// A head whose conclusion or title differs from its posted verdict, or whose posted run is not
-// confirmed, gets a new run, and one whose summary alone differs has its run's summary patched.
+// A head whose conclusion differs from its posted verdict, whose posted run is not confirmed, or
+// that has no posted run gets a new run (createReason). One whose title or summary alone differs
+// has its run's title and summary patched: a new run moves the head's CI record in the listener,
+// which then settles the head again, and a hold's title names every holder, so a holder joining
+// or leaving a hold that stays would otherwise make a new run each time.
 // A head whose publication could not be observed (unread) gets no new success: a new create
 // intent already made its posted run unconfirmed durably, and a failed observation permits its
 // first conservative correction, a failure, but is no new evidence requiring the same confirmed
@@ -1362,10 +1383,10 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			continue
 		}
 		sum := summarySHA(v.Summary)
-		switch {
-		case !ok || !row.confirmed || row.conclusion != v.Conclusion || row.title != v.Title:
-			creates = append(creates, change{verdict: v, summary: sum, create: true, row: row})
-		case row.summary != sum:
+		switch reason := createReason(row, ok, v.Conclusion); {
+		case reason != "":
+			creates = append(creates, change{verdict: v, summary: sum, create: true, reason: reason, row: row})
+		case row.title != v.Title || row.summary != sum:
 			capWait := slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool { return r.Kind == WaitsForCap })
 			patches = append(patches, change{verdict: v, summary: sum, capWait: capWait, row: row})
 		}
@@ -1563,7 +1584,9 @@ func (e *Evaluator) renew(p *publication) {
 // post makes one post of repository p within PostsPerMinute and PostsPerHour, or for the numbers
 // of a wait for the queue cap within CapWaitPostsPerMinute and CapWaitPostsPerHour. A refused
 // reservation, a lost journal, GitHub's rate limit and a token GitHub no longer takes end p's
-// posting (stop); any other failure leaves p incomplete and goes on.
+// posting (stop); any other failure leaves p incomplete and goes on. A new run it posts and records
+// is logged with the run's id and why the head got a new run (change.reason), so a churn of runs
+// at a head shows in the log.
 func (e *Evaluator) post(p *publication, c change) {
 	ctx, lease, log, repo := p.ctx, p.lease, p.log, p.repo
 	group := c.verdict.mergeGroup()
@@ -1656,6 +1679,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	log.Info("dispatch: merge window: posted the check run", "check_run_id", id)
 	if c.create {
 		p.cost.created++
+		log.Info("dispatch: merge window: create a check run", "head", c.verdict.Head, "reason", c.reason, "check_run", id)
 	} else {
 		p.cost.patched++
 	}

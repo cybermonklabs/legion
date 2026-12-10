@@ -195,6 +195,55 @@ func TestLoadWebhookConfigReadsTheVerdictAppID(t *testing.T) {
 	}
 }
 
+// ENVOY_MERGE_WINDOW_APP_ID names the merge window's App, whose merge-window check run only the
+// listener may first mark as the window's own (cistore.WithMergeWindowApp), comparing the id as
+// written. Unset or blank names none, so the listener marks no run. Every writer preserves the
+// stored mark for the same CheckRunID, including an absent mark. A run first found by Dispatch
+// stays ordinary. The value is trimmed; a value that is no GitHub App id would match no App, so
+// the listener refuses to start and names the variable.
+func TestLoadWebhookConfigReadsTheMergeWindowAppID(t *testing.T) {
+	for _, tc := range []struct {
+		value, want, err string
+		unset            bool
+	}{
+		{unset: true, want: ""},
+		{value: "", want: ""},
+		{value: "  ", want: ""},
+		{value: " 5341305 ", want: "5341305"},
+		{value: "not-a-number", err: `ENVOY_MERGE_WINDOW_APP_ID "not-a-number" is not a GitHub App id`},
+		{value: "05341305", err: `ENVOY_MERGE_WINDOW_APP_ID "05341305" is not a GitHub App id`},
+		{value: "0", err: `ENVOY_MERGE_WINDOW_APP_ID "0" is not a GitHub App id`},
+		{value: "-5341305", err: `ENVOY_MERGE_WINDOW_APP_ID "-5341305" is not a GitHub App id`},
+	} {
+		name := fmt.Sprintf("%q", tc.value)
+		if tc.unset {
+			name = "unset"
+		}
+		t.Run(name, func(t *testing.T) {
+			clearEnvoyEnvironment(t)
+			t.Setenv("ENVOY_WEBHOOKS", "github")
+			t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", "s")
+			t.Setenv("ENVOY_VERDICT_APP_ID", "5341240")
+			if !tc.unset {
+				t.Setenv(MergeWindowAppEnvVar, tc.value)
+			}
+			cfg, err := LoadWebhookConfig()
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("LoadWebhookConfig() error = %v, want one holding %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadWebhookConfig() error = %v, want none", err)
+			}
+			if cfg.GitHub.MergeWindowAppID != tc.want {
+				t.Fatalf("GitHub.MergeWindowAppID = %q, want %q", cfg.GitHub.MergeWindowAppID, tc.want)
+			}
+		})
+	}
+}
+
 // A value of ENVOY_REVIEWER_APP_ID that is no GitHub App id starts the listener, matching no App,
 // with a warning naming it; a value of ENVOY_VERDICT_APP_ID that is no App id refuses the start
 // (TestLoadWebhookConfigReadsTheVerdictAppID).

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -68,7 +69,7 @@ func newVerifyWatch(t *testing.T) *VerifyWatch {
 func writeVerifyRequest(t *testing.T, s *Store, sha string) State {
 	t.Helper()
 	st := State{Owner: "verify", Repo: "requests", Number: "1", SHA: sha}
-	if _, err := s.requestVerify(t.Context(), st.head(), 1); err != nil {
+	if _, err := s.requestVerify(t.Context(), st.head(), 1, id.New()); err != nil {
 		t.Fatalf("write a verify request: %v", err)
 	}
 	return st
@@ -110,10 +111,7 @@ func readyHead(t *testing.T, s *Store, caches ...*Store) {
 
 // waiting is the verify wait z holds for recordRunsHead, and whether it holds one.
 func waiting(z *summarizer) (verifyWait, bool) {
-	z.mu.Lock()
-	defer z.mu.Unlock()
-	wait, ok := z.verifying[verifyRecordKey]
-	return wait, ok
+	return z.waitOf(verifyRecordKey)
 }
 
 // asked is the revision of the verify request z's wait for recordRunsHead carries, which must
@@ -127,16 +125,15 @@ func asked(t *testing.T, z *summarizer) uint64 {
 	return wait.requested
 }
 
-// storedRequest is the revision the bucket holds recordRunsHead's verify request at, read through
-// the bucket's jetstream handle, whose Get takes the test's deadline as its context; a bucket that
-// holds no such request fails t.
+// storedRequest is the revision the bucket holds recordRunsHead's verify request at, as
+// heldRequest reads it; a bucket that holds no such request fails t.
 func storedRequest(t *testing.T, s *Store) uint64 {
 	t.Helper()
-	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), verifyKeyPrefix+"."+verifyRecordKey)
-	if err != nil {
-		t.Fatalf("read the head's verify request: %v", err)
+	revision, held := heldRequest(t, s)
+	if !held {
+		t.Fatal("the bucket holds no verify request of the head")
 	}
-	return entry.Revision()
+	return revision
 }
 
 // answer writes revision as the head's VerifiedRev through writer, as the reconcile does once it
@@ -252,7 +249,7 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 				dropped = true
 				return
 			}
-			_, rewritten = s.requestVerify(t.Context(), verifyHead, wait.generation)
+			_, rewritten = s.requestVerify(t.Context(), verifyHead, wait.generation, wait.claimID)
 		})
 	}
 	stream := streamOf(t, writer)
@@ -412,11 +409,12 @@ func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
 	writer := dispatchWriter(t, conn)
 	readyHead(t, s)
 	st, _ := recordRunsStored(t, s)
-	answered, err := s.requestVerify(context.Background(), st.head(), st.Generation)
+	claimID := id.New()
+	answered, err := s.requestVerify(context.Background(), st.head(), st.Generation, claimID)
 	if err != nil {
 		t.Fatalf("write the request: %v", err)
 	}
-	newer, err := s.requestVerify(context.Background(), st.head(), st.Generation)
+	newer, err := s.requestVerify(context.Background(), st.head(), st.Generation, claimID)
 	if err != nil {
 		t.Fatalf("write the newer request: %v", err)
 	}
@@ -503,9 +501,9 @@ func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
 }
 
 // Two listeners ask for one head: listener A claims and asks; A's claim outlives its window, so B
-// reclaims the head, claims it and asks. One read, at B's newer request, serves both requests, and
-// only B, whose claim the record carries, publishes. Both listeners stamp on one fake, which the
-// row moves past A's claim window before B's passes.
+// takes the claim over and waits on A's request, writing none (TakeOverClaim, ask). One read, at
+// that request, serves the episode, and only B, whose claim the record carries, publishes. Both
+// listeners stamp on one fake, which the row moves past A's claim window before B's pass.
 func TestTwoListenersShareOneReadAndOnlyTheClaimHolderPublishes(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -520,17 +518,15 @@ func TestTwoListenersShareOneReadAndOnlyTheClaimHolderPublishes(t *testing.T) {
 	requestA := asked(t, za)
 	waitHeadCached(t, func(st State) bool { return st.Claim != nil }, b)
 
-	// Past A's claim window, read from the moment A's store stamped the claim, B reclaims the
-	// claim, and at its next pass claims the head itself, stamping its claim there.
+	// Past A's claim window, read from the moment A's store stamped the claim, B takes the claim
+	// over, stamping it there.
 	claimedA, _ := recordRunsStored(t, a)
 	later := time.UnixMilli(claimedA.Claim.ClaimedAt).Add(verifyClaimWindow + time.Minute)
 	fake.Set(later)
 	zb.pass(pubB, logging.New("b"), later.UnixMilli())
-	waitHeadCached(t, func(st State) bool { return st.Claim == nil }, b)
-	zb.pass(pubB, logging.New("b"), later.UnixMilli())
 	requestB := asked(t, zb)
-	if requestB <= requestA {
-		t.Fatalf("B asked at %d, not past A's request at %d", requestB, requestA)
+	if stored := storedRequest(t, b); requestB != requestA || stored != requestA {
+		t.Fatalf("B waits at %d and the bucket holds the head's request at %d, want A's one request at %d", requestB, stored, requestA)
 	}
 
 	answer(t, writer, requestB, a, b)
@@ -773,7 +769,7 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 		}
 		waitHeadCached(t, func(st State) bool { return st.VerifiedRev == stamp.revision && st.VerifiedStream == stamp.stream }, s)
 		stamped, _ := recordRunsStored(t, s)
-		if _, held, err := s.ClaimStillHeld(verifyRecordKey, stamped.Generation, stamped.Hash(), fresh, now.UnixMilli(), 0); err != nil || held {
+		if _, held, err := s.ClaimStillHeld(verifyRecordKey, stamped.Generation, stamped.Hash(), stamped.Claim.ID, stamped.Claim.ClaimedAt, fresh, now.UnixMilli(), 0); err != nil || held {
 			t.Fatalf("%s: the authorization point accepted request %d on stamp %d of stream %d: %v, %v", stamp.name, fresh, stamp.revision, stamp.stream, held, err)
 		}
 	}
@@ -840,12 +836,15 @@ func TestRecordRunsAppliesEveryRuleAgainAfterLosingItsCompareAndSwap(t *testing.
 	}
 }
 
-// A claim that has run out its life, which no replica has reclaimed yet, publishes nothing on the
-// answer to its old request: the listener claimed and asked, stopped past the claim's window,
-// the answer landed meanwhile, and the listener resumed before anything reclaimed the claim.
-// The authorization point refuses the same claim and answer that it accepts while the claim is
-// live (the control), and an answer to the request of the record's next claim publishes. The
-// listener resumes on its store's fake, moved past the claim's window, and claims anew there.
+// A claim that has run out its life, which no replica has taken over yet, publishes nothing on
+// the answer to its request while it is out: the listener claimed and asked, stopped past the
+// claim's window, the answer landed meanwhile, and the listener resumed before anything took the
+// claim over. The authorization point refuses the same claim and answer that it accepts while the
+// claim is live (the control), and so does the wait's own authorization at the moment the listener
+// resumes. Since no observation has changed the record, the listener's next pass takes the claim
+// again, as it last wrote it, and publishes under the claim taken again on the answer to the
+// episode's one request, in the episode's generation. The listener resumes on its store's fake,
+// moved past the claim's window.
 func TestAnExpiredClaimIsNotPublishedOnTheAnswerToItsOldRequest(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -854,39 +853,43 @@ func TestAnExpiredClaimIsNotPublishedOnTheAnswerToItsOldRequest(t *testing.T) {
 	writer := dispatchWriter(t, conn)
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
+	logs := &logtest.Buffer{}
+	logger := logging.NewWithWriter("test", logs)
 	now := fake.Now()
-	z.pass(pub, logging.New("test"), now.UnixMilli())
+	z.pass(pub, logger, now.UnixMilli())
 	old := asked(t, z)
 	answer(t, writer, old, s)
 	claimed, _ := recordRunsStored(t, s)
 	// Past the claim's window from the moment its store stamped it.
 	resumed := time.UnixMilli(claimed.Claim.ClaimedAt).Add(verifyClaimWindow + time.Minute)
 
-	if _, held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), old, now.UnixMilli(), 0); err != nil || !held {
+	if _, held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), claimed.Claim.ID, claimed.Claim.ClaimedAt, old, now.UnixMilli(), 0); err != nil || !held {
 		t.Fatalf("the authorization point refused a live claim with its answer: %v, %v", held, err)
 	}
-	if _, held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), old, resumed.UnixMilli(), 0); err != nil || held {
+	if _, held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), claimed.Claim.ID, claimed.Claim.ClaimedAt, old, resumed.UnixMilli(), 0); err != nil || held {
 		t.Fatalf("the authorization point accepted a claim past its window: %v, %v", held, err)
 	}
 
 	fake.Set(resumed)
-	z.pass(pub, logging.New("test"), resumed.UnixMilli())
-	if pub.count() != 0 {
-		t.Fatalf("an expired claim published %d settlements on old request %d without a new request", pub.count(), old)
+	wait, _ := waiting(z)
+	if z.authorize(pub, logger, verifyRecordKey, recordRunsSHA, wait, resumed.UnixMilli()) || pub.count() != 0 {
+		t.Fatalf("the expired claim's own authorization published %d settlements on its request %d", pub.count(), old)
 	}
 
-	// The pass that found the claim past its window reclaimed it; the next claims the head anew,
-	// stamping its claim at the moment the listener resumed.
-	waitHeadCached(t, func(st State) bool { return st.Claim == nil }, s)
-	z.pass(pub, logging.New("test"), resumed.UnixMilli())
-	renewed := asked(t, z)
-	if renewed <= old || pub.count() != 0 {
-		t.Fatalf("after the expiry the head asked at %d (old %d) and published %d settlements; want a new request and none", renewed, old, pub.count())
-	}
-	answer(t, writer, renewed, s)
-	z.pass(pub, logging.New("test"), resumed.UnixMilli())
+	z.pass(pub, logger, resumed.UnixMilli())
 	if pub.count() != 1 {
-		t.Fatalf("an answer to the new request published %d settlements, want 1", pub.count())
+		t.Fatalf("the claim taken again published %d settlements on the answer to its one request %d, want 1", pub.count(), old)
+	}
+	var sum Summary
+	if err := json.Unmarshal([]byte(pub.last().Payload), &sum); err != nil {
+		t.Fatalf("decode the settlement: %v", err)
+	}
+	published, found := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool {
+		return line["msg"] == "checks settlement published"
+	})
+	if sum.Generation != claimed.Generation || !found || published["verify_request"] != float64(old) {
+		t.Fatalf("the settlement is of generation %d and its line %+v (found %v); want the claim's generation %d and its one request %d:\n%s",
+			sum.Generation, published, found, claimed.Generation, old, logs.String())
 	}
 }
 

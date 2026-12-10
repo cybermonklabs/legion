@@ -8,7 +8,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_APP_PEM_B64", Required: "no",
 			Description: "GitHub App private key, as a PEM or the base64 of a PEM, which signs every App call: the web app's GitHub reads, the architecture import, webhook redelivery and the CI reconcile pass are off without one."},
 		{Name: "DISPATCH_APP_ID", Required: "no",
-			Description: "The GitHub App's numeric ID."},
+			Description: "The GitHub App's numeric ID. Set the listener's `ENVOY_MERGE_WINDOW_APP_ID` to the same value. Only the listener may first mark this App's `merge-window` runs as the merge window's own. Every writer preserves the stored mark for the same `CheckRunID`, including an absent mark. A run first found by Dispatch stays ordinary."},
 		{Name: "DISPATCH_VERDICT_APP_ID", Required: "no",
 			Description: "The verdict App's numeric ID, the App that writes the `legion-verdict` check run: the CI reconcile pass records a `tester` or `architect` check run only from that App and no `legion-verdict` run from any App, and leaves that App's check suites out of the record, as the listener does under `ENVOY_VERDICT_APP_ID`. Give it the listener's value so both programs accept `tester` and `architect` check runs from the same App. A value that is not a positive decimal number refuses startup. Unset or blank, the pass reads `DISPATCH_REVIEWER_APP_ID` in its place; with neither set, it records no verdict check run and leaves out no App's suites by this setting. Set or unset, the pass records only the check suites whose App can hold a head, GitHub Actions' or one naming no App."},
 		{Name: "DISPATCH_REVIEWER_APP_ID", Required: "no",

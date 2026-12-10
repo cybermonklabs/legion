@@ -435,10 +435,11 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		latest := observation.latest
 		row, exists := posted[head]
 		if exists {
-			if latest.id != row.id || latest.conclusion != row.conclusion || latest.title != row.title || observation.highestID > row.id {
+			if latest.id != row.id || latest.conclusion != row.conclusion || observation.highestID > row.id {
 				row.confirmed = false
-			} else if latest.summary != row.summary {
-				// An ambiguous PATCH never loses its run identity.
+			} else if latest.title != row.title || latest.summary != row.summary {
+				// An ambiguous PATCH never loses its run identity: it may have set the run's
+				// title and summary or not, and the next pass patches both again.
 				row.summary = ""
 			}
 			if _, err := lease.Exec(ctx, `update merge_window_verdicts set confirmed=$3,summary_sha256=$4 where repo=$1 and head_sha=$2`,

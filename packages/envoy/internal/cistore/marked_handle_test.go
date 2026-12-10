@@ -303,7 +303,7 @@ func TestARequestDeleteNeverRemovesANewerRequest(t *testing.T) {
 			name: "the summary loop's dropRequest of its verify request",
 			key:  verifyKey(h.owner, h.repo, h.number, h.sha),
 			request: func(t *testing.T, r *handleRig) []byte {
-				if _, err := r.store.requestVerify(ctx, ciHead, 1); err != nil {
+				if _, err := r.store.requestVerify(ctx, ciHead, 1, "claim-1"); err != nil {
 					t.Fatalf("write the verify request: %v", err)
 				}
 				return encode(t, verifyRequest{Kind: verifyKeyPrefix, Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Generation: 2})
@@ -314,7 +314,7 @@ func TestARequestDeleteNeverRemovesANewerRequest(t *testing.T) {
 			name: "Dispatch's DoneVerifying of a verify request",
 			key:  verifyKey(h.owner, h.repo, h.number, h.sha),
 			request: func(t *testing.T, r *handleRig) []byte {
-				if _, err := r.store.requestVerify(ctx, ciHead, 1); err != nil {
+				if _, err := r.store.requestVerify(ctx, ciHead, 1, "claim-1"); err != nil {
 					t.Fatalf("write the verify request: %v", err)
 				}
 				return encode(t, verifyRequest{Kind: verifyKeyPrefix, Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Generation: 2})
