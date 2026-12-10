@@ -1,8 +1,10 @@
 package main
 
 import (
+	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/censusstate"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/metrics/metricstest"
@@ -25,9 +27,16 @@ var censusSeriesNames = []string{
 	"envoy_stream_census_list_reads_total",
 }
 
+// serviceDurableSeriesNames are the listener's service-durable series of the same catalogue: the
+// answers its machine durable's handler sends that settle a message (bus.DurableAcks).
+var serviceDurableSeriesNames = []string{
+	"envoy_service_durable_acknowledgements_total",
+}
+
 // listenerInventoryRegistry is a registry holding the listener's series that the inventories below
 // hold to their rules, each registered by the function the listener registers it through: the
-// census's (registerStreamCensusSeries), over a census store on a connection of the test's.
+// census's (registerStreamCensusSeries), over a census store on a connection of the test's, and
+// the machine durable's acknowledgements (bus.NewDurableAcks).
 func listenerInventoryRegistry(t *testing.T) *metrics.Registry {
 	t.Helper()
 	store, err := censusstate.New(testnats.Connect(t, testnats.URL(t)))
@@ -36,6 +45,7 @@ func listenerInventoryRegistry(t *testing.T) *metrics.Registry {
 	}
 	met := metrics.New()
 	registerStreamCensusSeries(met, store)
+	bus.NewDurableAcks(met)
 	return met
 }
 
@@ -43,8 +53,9 @@ func listenerInventoryRegistry(t *testing.T) *metrics.Registry {
 // or keeps it whole where its row says so, and is served once (metricstest.CheckLabels).
 func TestEveryNewListenerSeriesTakesItsLabelsFromAListOrKeepsThemWhole(t *testing.T) {
 	t.Parallel()
-	rows := make([]metricstest.Row, 0, len(censusSeriesNames))
-	for _, name := range censusSeriesNames {
+	names := slices.Concat(censusSeriesNames, serviceDurableSeriesNames)
+	rows := make([]metricstest.Row, 0, len(names))
+	for _, name := range names {
 		rows = append(rows, metricstest.Row{Name: name})
 	}
 	if err := metricstest.CheckLabels(listenerInventoryRegistry(t), rows...); err != nil {

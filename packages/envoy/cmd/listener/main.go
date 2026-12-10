@@ -1486,6 +1486,9 @@ func main() {
 	messagesReceived := met.NewCounter("envoy_messages_received_total", "Total messages received by the listener")
 	messagesDelivered := met.NewCounter(listenerDurableOutcomesMetric, "Outcomes for each recipient of the machine durable's deliveries and of role sends, by delivery_status; not receipts: a role forward counts delivered once the stream stored it, and a session's receipts count in envoy_session_delivery_outcomes_total")
 	messagesNAKed := met.NewCounter("envoy_messages_naked_total", "Total messages NAK'd for retry")
+	// Each answer the machine durable's handler sends that settles a message there, under the
+	// listener's value of the durable label (envoy_service_durable_acknowledgements_total).
+	durableAcks := bus.NewDurableAcks(met)
 	// What a box under load does to its sessions, counted where it happens: the records the
 	// session reaper took away and the messages they still had stored, the sends this listener
 	// took for a session that had stopped answering, and the fan-outs it skipped for one. A box
@@ -1958,6 +1961,7 @@ func main() {
 		messagesReceived:      messagesReceived,
 		messagesDelivered:     messagesDelivered,
 		messagesNAKed:         messagesNAKed,
+		durableAcks:           durableAcks,
 		deliveryDuration:      deliveryDuration,
 		roleKeptExpired:       roleKeptExpired,
 		outcomes:              deliverySeries.outcomes,

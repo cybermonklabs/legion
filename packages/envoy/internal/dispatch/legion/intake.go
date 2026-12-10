@@ -271,10 +271,12 @@ type reportKey struct {
 // NewIntake builds the intake on natsClient, a client opened for it alone (a bus.Client holds one
 // JetStream subscription), holding its durable under a hold and a consumer lease it takes on leases
 // (ReserveLeases), and reading the settings again on each signal of settingsWake: in the server,
-// the shared listener's wake on SettingsChannel.
-func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}) *Intake {
+// the shared listener's wake on SettingsChannel. counts is where each acknowledgement it sends its
+// durable is counted (delivery.IntakeCounts; nil counts nothing): every m.Ack of deliver, a
+// message it could not decode, one it drops and one whose hold of an owed read ended among them.
+func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, counts *delivery.IntakeCounts) *Intake {
 	in := newIntake(pool, settingsWake)
-	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver)
+	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver, counts)
 	return in
 }
 
@@ -308,19 +310,19 @@ func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) 
 // StartIntake runs an Intake until ctx is cancelled, on a bus client of its own that connect opens
 // under intakeConnectionName, and returns the error of a connect that fails with nothing started.
 // leases is the intake's reservation of the lease pool (ReserveLeases), settingsWake the wake
-// NewIntake reads the settings again on.
+// NewIntake reads the settings again on, and counts where it counts its acknowledgements.
 //
 // The returned stop, called once ctx is cancelled, waits for Run, which returns once the intake has
 // stopped delivering under the intakes' stop budget from ctx's end. Then it closes the client and
 // waits for each hand-back finalizer Run left behind to release the hold
 // (delivery.HeldDurable.Stop). A caller that closes the database pool after stop returns
 // closes it under none of the intake's writes. A second call returns once the first has.
-func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}) (stop func(), err error) {
+func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, counts *delivery.IntakeCounts) (stop func(), err error) {
 	client, err := connect(intakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the Legion state intake: %w", err)
 	}
-	intake := NewIntake(client, pool, leases, settingsWake)
+	intake := NewIntake(client, pool, leases, settingsWake, counts)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

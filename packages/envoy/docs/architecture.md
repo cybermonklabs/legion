@@ -784,7 +784,7 @@ That count is not a count of acknowledgements:
 
 - It lags while an earlier message is held, since a floor does not pass a message that waits for its acknowledgement.
 
-- It includes a message that the delivery limit ended, which the floor passes as it passes an acknowledged one.
+- It includes a message that the delivery limit ended, which the floor passes as it passes an acknowledged one, though only at a later acknowledgement: nats-server v2.15.1 moves the floor past an ended message when the next acknowledgement moves it, not when the limit ends the message.
 
 - It counts only the messages that match the durable's filter, while a filtered durable's floor moves past every message that does not match.
 

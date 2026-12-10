@@ -172,6 +172,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "acknowledged_edits_multiprocess_test.go",
+        "acks_live_test.go",
         "answerer_azure_test.go",
         "answerer_test.go",
         "attribute_removal_test.go",
@@ -270,6 +271,7 @@ go_test(
         "restore_approvals_test.go",
         "reviewer_test.go",
         "schema_healthz_test.go",
+        "series_inventory_test.go",
         "served_addresses_e2e_test.go",
         "served_origins_test.go",
         "service_token_log_test.go",
@@ -445,6 +447,7 @@ go_test(
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/metrics/metricstest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/pgmigrate",
@@ -461,6 +464,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsurl",
+        "//packages/envoy/servicedurables",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",

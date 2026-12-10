@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"log/slog"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -56,7 +57,8 @@ type intakeTuning struct {
 	// dispatch://INFRA-3149/comment/f4f5a56b-7336-4b86-8475-fee649287192).
 	callClock intakeClock
 	// headWriteMaxDeliveries is how many deliveries an envelope whose head row could not be stored
-	// gets before deliver acknowledges it (headWriteDeliveriesSpent): headWriteMaxDeliveries.
+	// gets before deliver acknowledges it (headWriteDeliveriesSpent): headWriteMaxDeliveries, or
+	// headWriteMaxDeliveriesBuild in a test build that set it (headWriteMaxDeliveriesOf).
 	headWriteMaxDeliveries uint64
 	// headWriteRedeliverAfter is how long the server waits before it delivers again an envelope
 	// whose head row could not be stored, which deliver hands back with that delay
@@ -116,6 +118,11 @@ type intakeTuning struct {
 	// retry of a read that failed is armed there, so a test reads that the cache is idle and what
 	// can wake it. Nil outside tests.
 	settingsWaiting atomic.Pointer[func(retrying bool)]
+	// counts is where the intake's deliveries count each acknowledgement they send their durable,
+	// and the give-ups among them (IntakeCounts): StartIntakes' and NewHeldDurable's, which the
+	// server registers on the registry /metrics serves. Nil counts nothing, as for a test's tuning
+	// that sets none.
+	counts *IntakeCounts
 	// log is where the intake side writes its lines: both intakes, their deliveries, callNATS,
 	// and the SettingsCache startIntakes builds for them. newIntakeTuning sets the default logger
 	// as it is at that moment, which is what those lines went to before, so a program that sets
@@ -134,7 +141,7 @@ func newIntakeTuning() *intakeTuning {
 		stopBudget:              intakeStopBudget,
 		clock:                   clock.Real(),
 		callClock:               clock.Real(),
-		headWriteMaxDeliveries:  headWriteMaxDeliveries,
+		headWriteMaxDeliveries:  headWriteMaxDeliveriesOf(headWriteMaxDeliveriesBuild),
 		headWriteRedeliverAfter: headWriteRedeliverAfter,
 		createDurable:           addDurable,
 		log:                     slog.Default(),
@@ -142,6 +149,29 @@ func newIntakeTuning() *intakeTuning {
 	tuning.callWait.Store(int64(bus.ConnLockWait))
 	tuning.drainWait.Store(int64(natsgo.DefaultDrainTimeout))
 	return tuning
+}
+
+// headWriteMaxDeliveriesBuild is a test build's bound on the deliveries of an envelope whose head
+// row could not be stored, as strconv.ParseUint reads it, which l-v-acks (cmd/dispatch's
+// TestEachAcknowledgementIsCountedWhereItIsSent) sets with -ldflags
+// "-X github.com/sjawhar/envoy/internal/dispatch/delivery.headWriteMaxDeliveriesBuild=3", so the
+// intake of a Dispatch process gives such an envelope up within a few hand-backs. It is empty in
+// every other build, whose intakes take headWriteMaxDeliveries.
+var headWriteMaxDeliveriesBuild string
+
+// headWriteMaxDeliveriesOf is production's tuning's headWriteMaxDeliveries in a build whose
+// headWriteMaxDeliveriesBuild is build: headWriteMaxDeliveries where build is empty, and the
+// count build names otherwise. A build that set it to anything but a positive count is a broken
+// build, and stops.
+func headWriteMaxDeliveriesOf(build string) uint64 {
+	if build == "" {
+		return headWriteMaxDeliveries
+	}
+	bound, err := strconv.ParseUint(build, 10, 64)
+	if err != nil || bound == 0 {
+		panic("delivery.headWriteMaxDeliveriesBuild is " + strconv.Quote(build) + ", which is no positive count")
+	}
+	return bound
 }
 
 func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
