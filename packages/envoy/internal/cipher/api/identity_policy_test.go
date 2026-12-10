@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // kubernetesRegistry is the identity registry of a Kubernetes provider listing accounts and
@@ -65,10 +66,12 @@ func fleetPolicy(t testing.TB, services map[string]string) *exchange.Set {
 }
 
 // kubernetesCaller is the kubernetes provider's API verifier of issuer's projected tokens at
-// audience, over issuer's key set keys: what the identity registry hands the API for a cluster.
-func kubernetesCaller(t testing.TB, issuer string, keys *oidc.Keys, audience string) identity.CallerVerifier {
+// audience: what the identity registry hands the API for a cluster. Its issuer set's discovery and
+// key-set reads wait at t's give-up (kubernetes.Config.WaitArm, testwait.BoundArm): no caller
+// measures their bounds.
+func kubernetesCaller(t testing.TB, issuer, audience string) identity.CallerVerifier {
 	t.Helper()
-	provider, err := kubernetes.New(kubernetes.Config{Issuer: issuer, Keys: keys})
+	provider, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer}}, WaitArm: testwait.BoundArm(t)})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}

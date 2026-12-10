@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  `oidc.NewKeysAt` accepts `WithWaitArm` for tests of a direct key source.
+  Broker identity and OAuth exchange configurations expose optional test-only
+  `KeysWaitArm` fields. `kubernetes.Config.WaitArm` arms the provider's own
+  issuer set; `boot.Settings.WithWaitArm` passes it to providers built through
+  `boot.Open` using `identity.ArmedConfig`. Production leaves the fields unset
+  and never calls these methods, so production deadlines do not change.
+  Fixtures that do not measure IO bounds use the test's wall-clock give-up for
+  issuer reads, keys deadlines and the server clock's `WithTimeout` calls.
+  The Dispatch-to-broker contract fixture bounds its incoming requests and
+  broker calls at that same give-up. `ciphertest.WithKeysWaitArm(nil)` leaves
+  only `NewOAuthProvider`'s own registry reads and exchange deadline unarmed,
+  not an injected registry or `ClusterCallers` and `ClusterPods`.
+  Measured bounds keep their original clocks and no arm; unmeasured cluster
+  reads can remain armed. Tests of the default server clock keep
+  `api.Deps.Clock` nil.
+time: 2026-12-09T17:15:00Z
+custom:
+    Issue: pr8477

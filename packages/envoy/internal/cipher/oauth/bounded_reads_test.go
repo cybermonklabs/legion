@@ -180,12 +180,12 @@ func newHangingKeySet(t *testing.T, issuer string) *hangingKeySet {
 	return set
 }
 
-// TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs: a pod's trade, on the token route's bound,
-// whose issuer's key set the broker read last longer ago than its Lifetime and MinRefresh, while the
-// issuer's key endpoint takes the read and answers none, is answered 200 within the bound from the
-// set the broker cached, writing no failure line: the key lookup runs on the request's context with
-// a keys deadline inside the bound (exchangeKeysContext), not on a context of its own that only the
-// key source's ten-second FetchTimeout ends.
+// TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs: a GitHub workflow run's trade, on the
+// token route's bound, whose issuer's key set the broker read last longer ago than its Lifetime and
+// MinRefresh, while the issuer's key endpoint takes the read and answers none, is answered 200
+// within the bound from the set the broker cached, writing no failure line: the key lookup runs on
+// the request's context with a keys deadline inside the bound (exchangeKeysContext), not on a
+// context of its own that only the key source's ten-second FetchTimeout ends.
 //
 // Control: the key lookup on context.Background(), and the trade waits FetchTimeout, past the bound.
 func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
@@ -195,23 +195,22 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 	var set *hangingKeySet
 	var keys *oidc.Keys
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.KeysWaitArm = nil }, func(id *identities) {
-		set = newHangingKeySet(t, id.cluster.URL)
+		set = newHangingKeySet(t, id.githubIssuer.URL)
 		keys = oidc.NewKeysAt(set.url)
 		keys.Lifetime, keys.MinRefresh = 100*time.Millisecond, 100*time.Millisecond
-		id.cluster.Keys = keys
+		id.githubIssuer.Keys = keys
 	})
-	if _, err := keys.Key(context.Background(), f.clusterKey.KeyID(), "RS256"); err != nil {
-		t.Fatalf("read the cluster's key set while it answers: %v", err)
+	if _, err := keys.Key(context.Background(), f.githubKey.KeyID(), "RS256"); err != nil {
+		t.Fatalf("read GitHub's key set while it answers: %v", err)
 	}
 	set.hang.Store(true)
 	// Past Lifetime + MinRefresh, the age at which a stale set no longer answers before it is read
 	// again (oidc.Keys.Key).
 	time.Sleep(keys.Lifetime + keys.MinRefresh + 100*time.Millisecond)
-	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	traded := boundedTokenEndpoint(t, f.provider)
 	start := time.Now()
-	status, _, body := traded.post(t, "/token", exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
-	expectMintedInBound(t, "the pod's trade while its issuer's key endpoint hangs", status, body, time.Since(start), capture)
+	status, _, body := traded.post(t, "/token", exchangeForm(f.workflowToken(t, "stale-1", nil), oauthwire.SubjectTokenTypeGitHub, "release-run-1"), newKey(t))
+	expectMintedInBound(t, "the workflow run's trade while its issuer's key endpoint hangs", status, body, time.Since(start), capture)
 	if set.hung.Load() == 0 {
 		t.Errorf("the trade did not read the key set again, want one read the issuer did not answer: the cached set was not stale")
 	}

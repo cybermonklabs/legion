@@ -107,14 +107,22 @@ type issuer struct {
 // device-flow client's audience a person's own token carries, and the entries each lists.
 type identities struct {
 	cluster, githubIssuer, googleIssuer issuer
-	personAudience                      string
-	accounts                            []kubernetes.AccountEntry
-	reads                               []kubernetes.ReadEntry
-	workflows                           []github.WorkflowEntry
+	// clusters, where set, are the named issuers BROKER_K8S_OIDC_ISSUER and
+	// BROKER_EXCHANGE_K8S_ISSUER name in place of cluster's one, which the kubernetes provider
+	// reads itself, each for cluster's audience (namedClusters).
+	clusters       []oidc.NamedIssuer
+	personAudience string
+	accounts       []kubernetes.AccountEntry
+	reads          []kubernetes.ReadEntry
+	workflows      []github.WorkflowEntry
 	// results are the result entries: the runs of resultsWorkflow on every branch one segment
 	// below refs/heads/ write their project's results and nothing else.
 	results  []github.ResultEntry
 	machines []google.GoogleEntry
+	// waitArm is the kubernetes provider's arm of its issuer set (kubernetes.Config.WaitArm):
+	// testwait.BoundArm in newExchangeFixture, so a slow local cluster issuer is not read as an
+	// outage; nil keeps the set's production bounds.
+	waitArm oidc.WaitArm
 }
 
 // registry builds each provider of id and the registry of them, in the order the broker builds
@@ -130,10 +138,15 @@ func (id identities) registry(t *testing.T) *identity.Registry {
 
 // build is registry answering the refusal rather than failing the test.
 func (id identities) build() (*identity.Registry, error) {
-	pods, err := kubernetes.New(kubernetes.Config{
-		Issuer: id.cluster.URL, Keys: id.cluster.Keys, ExchangeAudience: id.cluster.Audience,
-		Accounts: id.accounts, Reads: id.reads,
-	})
+	config := kubernetes.Config{ExchangeAudience: id.cluster.Audience, Accounts: id.accounts, Reads: id.reads, WaitArm: id.waitArm}
+	switch {
+	case id.clusters != nil:
+		config.Issuers, config.ExchangeIssuers, config.Audiences = id.clusters, id.clusters, []string{podAudience + "/pods"}
+	case id.cluster.URL != "":
+		clusters := []oidc.NamedIssuer{{URL: id.cluster.URL}}
+		config.Issuers, config.ExchangeIssuers = clusters, clusters
+	}
+	pods, err := kubernetes.New(config)
 	if err != nil {
 		return nil, err
 	}
@@ -192,16 +205,13 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 	t.Helper()
 	cluster, ghIssuer := oidctest.New(t), oidctest.New(t)
 	clusterKey, githubKey := cluster.PublishKey(t, "cluster-key"), ghIssuer.PublishKey(t, "github-key")
-	clusterKeys, err := oidc.NewKeys(context.Background(), cluster.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
-	if err != nil {
-		t.Fatalf("cluster keys: %v", err)
-	}
-	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
+	arm := testwait.BoundArm(t)
+	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL(), oidc.WithWaitArm(arm))
 	if err != nil {
 		t.Fatalf("GitHub keys: %v", err)
 	}
 	id := identities{
-		cluster:      issuer{URL: cluster.URL(), Audience: podAudience, Keys: clusterKeys},
+		cluster:      issuer{URL: cluster.URL(), Audience: podAudience},
 		githubIssuer: issuer{URL: ghIssuer.URL(), Audience: workflowAudience, Keys: githubKeys},
 		accounts: []kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},
@@ -214,11 +224,12 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 			{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
 		},
 		results: []github.ResultEntry{{Repository: repository, Workflow: resultsWorkflow, WorkflowRef: resultsWorkflowRef, RefPattern: "refs/heads/*", Project: project, Person: person}},
+		waitArm: arm,
 	}
 	for _, change := range changes {
 		change(&id)
 	}
-	config := oauth.ExchangeConfig{Registry: id.registry(t), KeysWaitArm: testwait.BoundArm(t)}
+	config := oauth.ExchangeConfig{Registry: id.registry(t), KeysWaitArm: arm}
 	inner := newFixtureWith(t, func(c *oauth.Config) {
 		c.Exchange = config
 		adjust(c)

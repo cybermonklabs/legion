@@ -121,8 +121,8 @@ type BlockIndexTick struct {
 	// itself: an `owed_at timestamptz not null default now()` column on
 	// document_block_versions, written wherever the version goes back to null, with a partial
 	// index on it where version is null, which would also make the oldest debt one index
-	// lookup instead of a probe for each owed row. That needs a migration and its census file
-	// (store/README.md), which this change does not.
+	// lookup instead of a probe for each owed row. That needs a migration (store/README.md),
+	// which this change does not add.
 	//
 	// A document that holds no markdown version is owed an index for ever: indexOwedDocument
 	// passes over it, so nothing settles its mark. Its age is therefore true and keeps
@@ -344,10 +344,10 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 			// Another build wrote an element this build does not know, during a release; a build
 			// that reads it indexes the document, which stays owed until then.
 			s.log().Warn("dispatch: block index skipped a document holding an element this build cannot read",
-				"artifact", document.id, "error", err)
+				"artifact", document.id, "error", LoggedError(err))
 		case err != nil:
 			s.log().Error("dispatch: block index skipped a document it could not index",
-				"artifact", document.id, "error", err)
+				"artifact", document.id, "error", LoggedError(err))
 		case ahead:
 			tick.LiveAhead++
 			if cold && !document.markedAt.IsZero() && s.srv.GetDoc(document.id) == nil {
@@ -373,7 +373,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 				return tick, ctx.Err()
 			}
 			s.log().Error("dispatch: block index skipped an item it could not index",
-				"kind", item.Kind, "id", item.ID, "error", err)
+				"kind", item.Kind, "id", item.ID, "error", LoggedError(err))
 			continue
 		}
 		if indexed {
@@ -392,7 +392,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 				return tick, ctx.Err()
 			}
 			s.log().Error("dispatch: block index skipped the blocks of an item it could not index",
-				"kind", item.Kind, "id", item.ID, "error", err)
+				"kind", item.Kind, "id", item.ID, "error", LoggedError(err))
 			continue
 		}
 		if indexed {
@@ -411,7 +411,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 				return tick, ctx.Err()
 			}
 			s.log().Error("dispatch: block index skipped text it could not index with the whole grammar",
-				"kind", source.Kind, "id", source.ID, "error", err)
+				"kind", source.Kind, "id", source.ID, "error", LoggedError(err))
 			continue
 		}
 		if indexed {
@@ -1134,7 +1134,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, ctx.Err()
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
-			"artifact", document.id, "error", err)
+			"artifact", document.id, "error", LoggedError(err))
 		unreadable = true
 	case err != nil:
 		return false, false, err

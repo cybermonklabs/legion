@@ -79,13 +79,6 @@ type testServer struct {
 	Secrets   *memory.Store
 	podIssuer *oidctest.Issuer
 	podKey    *oidctest.Key
-	// keys is podIssuer's key set, which the server's own verifiers read: the listed callers' and
-	// the edge listeners' tokens (Deps.Callers), a service's token (the token login and the
-	// serviceAuth class), a pod's token (the enrollment, its renewal, and the registration at either
-	// audience). The token exchange reads a set of its own (ciphertest.NewOAuthProvider). Nothing
-	// reads it before the server's first check, so a test sets its FailureSpacing before it sends
-	// anything.
-	keys *oidc.Keys
 	// machine is the broker's requests.Machine, which reads a record as the approval page does.
 	machine *requests.Machine
 	// uiToken is dispatchAccount's own projected token, the credential the routes Dispatch's
@@ -94,7 +87,7 @@ type testServer struct {
 	// ServiceLogins is the broker's live BROKER_SERVICE_LOGINS, daemonAccount and
 	// otherDaemonAccount each logging in as legion-daemon; a test removes an entry to take an
 	// account off it.
-	ServiceLogins map[string]string
+	ServiceLogins map[string]enroll.ServiceLogin
 	// registry is the server's own metrics, the answer recorder's broker_answers_total among them.
 	registry *metrics.Registry
 	// sessions is the store the enrollment route binds session names through
@@ -144,18 +137,23 @@ func newTestServerWith(t *testing.T, adjust func(*api.Deps)) *testServer {
 // newProfiledTestServer is newTestServerWith whose deployment's profiles file is file, or that has
 // none for "", as the broker's BROKER_PROFILES_FILE is set or not. providerOptions configure the
 // OAuth provider it builds (ciphertest.NewOAuthProvider), for a test that needs one wired
-// otherwise, such as one whose token exchange has a Google issuer.
+// otherwise, such as one whose token exchange has a Google issuer. Its server clock is the clock
+// adapter clocktest.TimeoutsAtGiveUp over clock.Real(), whose WithTimeout ends at the test's
+// give-up, and its arm is testwait.BoundArm: newTestServerOf says what each reaches.
 func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
 	return newTestServerOf(t, file, clocktest.TimeoutsAtGiveUp(t, clock.Real()), testwait.BoundArm(t), adjust, providerOptions...)
 }
 
-// newTestServerOf is newProfiledTestServer on clk: the clock the answer recorder reads each
-// request's arrival on (answer.MiddlewareOn) and the server counts a held read's wait on
-// (api.Deps.Clock), nil for clock.Real(). A test of the hold hands it a clocktest.Fake
-// (newHoldServer). arm reaches identity and exchange keys deadlines and this server's key source.
-// Tests of those bounds pass nil and an unwrapped clk (nil keeps clock.Real()), so production
-// deadlines and clock operations remain intact. providerOptions configure its OAuth provider.
+// newTestServerOf is newProfiledTestServer on clk and arm in place of its clock adapter and arm.
+// clk is the clock the answer recorder reads each request's arrival on (answer.MiddlewareOn) and
+// the server's (api.Deps.Clock), which counts a held read's wait and arms each route's bound
+// (WithTimeout); nil is clock.Real(). A test of the hold hands it a clocktest.Fake
+// (newHoldServer). arm reaches identity and exchange keys deadlines and the issuer reads of this
+// server's Kubernetes provider and of its OAuth provider's registry (kubernetes.Config.WaitArm,
+// ciphertest.WithKeysWaitArm); nil keeps their production bounds. Tests of those bounds pass a nil
+// arm and an unwrapped clk (nil for clock.Real()), so production deadlines and clock operations
+// remain intact. providerOptions configure its OAuth provider, after the arm.
 func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitArm, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
 	st := storetest.Open(t)
@@ -183,24 +181,21 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL(), oidc.WithWaitArm(arm))
-	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
-	}
-	// The kubernetes identity provider over the issuer's one key set, as cmd/cipherd's registry
-	// holds it: its pod verifiers at the enrolment and the registration audiences.
-	pods, err := kubernetes.New(kubernetes.Config{Issuer: issuer.URL(), Keys: keys})
+	// The kubernetes identity provider over the issuer's IssuerSet, as cmd/cipherd's registry
+	// holds it: its pod verifiers at the enrolment and the registration audiences and its API
+	// caller verifier. arm reaches the set's discovery, key-set reads and boot tries.
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, WaitArm: arm})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
-	serviceLogins := map[string]string{daemonAccount: "legion-daemon", otherDaemonAccount: "legion-daemon"}
+	serviceLogins := map[string]enroll.ServiceLogin{daemonAccount: {Service: "legion-daemon"}, otherDaemonAccount: {Service: "legion-daemon"}}
 	// BROKER_SERVICES: both accounts the pods these tests enrol run as, bound to the service both
 	// daemon accounts log in as, which is what lets their logins enrol those pods. An account
 	// outside it is a pod no login here launches (POD_NOT_LAUNCHED).
 	servicesByAccount := map[string]string{workerAccount: "legion-daemon", otherAccount: "legion-daemon"}
 	subjects := identities(t)
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: pods.PodVerifier([]string{podAudience}), ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount,
-		Subjects: subjects, Policy: subjects.Policy()}
+	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: pods.PodVerifier([]string{podAudience}), Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}},
+		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, Subjects: subjects, Policy: subjects.Policy()}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 	// Wired as cmd/cipherd/main.go wires the enrollment route, so the route refuses a name another
 	// principal holds, unless a test pairs that principal's account with the enrolling pod's
@@ -227,7 +222,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 	reqMachine := &requests.Machine{
 		Store: st, Policy: cur, Secrets: local,
 		PendingTTL: 12 * time.Hour,
-		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay, Subjects: enr.Subjects,
+		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay, Subjects: enr.Subjects, Issuers: enr.Issuers,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	providerOptions = append([]ciphertest.ProviderOption{ciphertest.WithKeysWaitArm(arm)}, providerOptions...)
@@ -242,7 +237,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 	deps := api.Deps{
 		PublicURL:   srv.URL,
 		APIAccounts: map[identity.Account]api.Account{inCluster(dispatchAccount): ciphertest.Caller(t, dispatchCaller)},
-		Callers:     []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), keys, podAudience)},
+		Callers:     []identity.CallerVerifier{pods.CallerVerifier([]string{podAudience})},
 		Enroll:      enr, Machine: reqMachine, MachineLogin: mach,
 		PodRegistrars: podRegistrars, PodRegistrationTokens: pods.PodVerifier([]string{registrationAudience}),
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
@@ -257,7 +252,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 	adjust(&deps)
 	api.Register(mux, deps)
 
-	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, keys: keys, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler}
+	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler}
 	ts.uiToken = ts.accountToken(t, dispatchAccount, "", time.Hour)
 	return ts
 }

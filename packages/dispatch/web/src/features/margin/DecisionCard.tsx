@@ -1,4 +1,5 @@
-import { type ReactNode, useCallback, useMemo } from "react";
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
+import { type ReactNode, useMemo } from "react";
 
 import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
@@ -6,7 +7,6 @@ import {
   cardPaths,
   fromEntry,
   type StatementWords,
-  textBelowHeading,
   withStatementTexts,
 } from "../decision-card/adapters";
 import {
@@ -16,7 +16,9 @@ import {
 } from "../decision-card/DecisionCard";
 import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
+import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
+import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
@@ -27,7 +29,10 @@ import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
  *  the heading the card draws, so neither a heading of the text nor the plain block that names
  *  it is drawn again (`textBelowHeading`, as the Dashboard's renderer reads it). The passage is a
- *  record of the document the decision is written in (`source`). */
+ *  record of the document the decision is written in (`source`). The card hands its renderer a
+ *  new text object on each of its renders - a placement the margin moved, a hover, the card
+ *  selected - so the body is made again only when the words, their reading or the name change:
+ *  a body made from a reading holds a new copy of it (`tree`), which paints the passage again. */
 function MarginDecisionText({
   name,
   source,
@@ -37,7 +42,7 @@ function MarginDecisionText({
   readonly source: TextSource | undefined;
   readonly text: DecisionText;
 }): ReactNode {
-  const body = useMemo(() => textBelowHeading(text, name), [text, name]);
+  const body = useTextBelowHeading(text, name);
   return (
     <MarkdownBody
       markdown={body.markdown}
@@ -77,9 +82,14 @@ export function DecisionCard({
   statementExcerpt: (reference: string) => StatementWords;
 }): ReactNode {
   const { decision } = item;
+  // Two memos, as `fromEntry` copies a decision block's reading on each call (`ownTree`): the
+  // reading is made again only when the decision changes, so a new lookup of the statements'
+  // names keeps it, and with it the nodes the passage was painted into (`MarginDecisionText`).
+  // `withStatementTexts` keeps the card's text and its reading.
+  const cardDecision = useMemo(() => fromEntry(decision), [decision]);
   const shown = useMemo(
-    () => withStatementTexts(fromEntry(decision), statementExcerpt),
-    [decision, statementExcerpt]
+    () => withStatementTexts(cardDecision, statementExcerpt),
+    [cardDecision, statementExcerpt]
   );
   const route = parseDispatchReference(decision.ref);
   // A decision names the record it was made in; one naming no page of this dashboard - a
@@ -164,6 +174,19 @@ export function DecisionCard({
 /** A decision card's key in its region's stack (`useCardStack`). */
 const decisionKey = (item: DecisionMarginItem): string => item.id;
 
+function decisionElementFor(item: DecisionMarginItem): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    `[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(item.blockId)}"]`
+  );
+}
+
+/** The element whose box places a decision's card: its block, or the outermost block of the fold
+ *  that hides it (`foldAnchor`), so that no read lays out what the fold hides. */
+function decisionAnchorFor(item: DecisionMarginItem): HTMLElement | null {
+  const block = decisionElementFor(item);
+  return block === null ? null : (foldAnchor(block) as HTMLElement);
+}
+
 /**
  * The decision cards, each beside the spec block it shaped: placed at that block's height in the
  * document, below the card before it where two would overlap, as the anchored comments are
@@ -196,20 +219,15 @@ export function DecisionList({
 }): ReactNode {
   const drawn = useMemo(() => decisions.map((item) => item.decision), [decisions]);
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(drawn);
-  // A card wants its block's height in the document; one whose block has no placement yet
-  // stacks below the card before it.
-  const wantedTop = useCallback(
-    (item: DecisionMarginItem, origin: number) => {
-      const placement = blockPlacements.get(item.blockId);
-      if (placement === undefined) return undefined;
-      const block = document.querySelector<HTMLElement>(
-        `[data-block-id="${CSS.escape(item.blockId)}"]`
-      );
-      return block === null ? placement.top : block.getBoundingClientRect().top - origin;
-    },
-    [blockPlacements]
+  // A card wants its block's height in the document; one whose block a fold hides wants its
+  // fold's place, and one whose block has no placement yet stacks below the card before it.
+  const placementOf = (item: DecisionMarginItem) => blockPlacements.get(item.blockId);
+  const { cardRef, height, region, topOf } = useCardStack(
+    decisions,
+    decisionKey,
+    placementOf,
+    decisionAnchorFor
   );
-  const { cardRef, height, region, topOf } = useCardStack(decisions, decisionKey, wantedTop);
   if (decisions.length === 0) {
     return null;
   }

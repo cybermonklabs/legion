@@ -163,8 +163,8 @@ func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule 
 }
 
 // BackfillBeforeAskNodes runs the passes of backfill-graph-store that precede the ask node
-// migration. The migration census uses it to reproduce a store already filled by the earlier
-// release, before it judges the migrations still pending on that store.
+// migration. The type-migration tests use it to reproduce a store already filled by the earlier
+// release, before they apply the migrations still pending on that store.
 func BackfillBeforeAskNodes(ctx context.Context, database *store.Store, out io.Writer) (BackfillReport, error) {
 	return backfillBeforeAskNodesAt(ctx, database, out, refs.BlockIndexMarkingRule)
 }
@@ -565,7 +565,7 @@ func writeGoneRun(ctx context.Context, database *store.Store, id string) (bool, 
 	if _, err := graphstore.LockInteraction(ctx, tx, id); err != nil {
 		return false, err
 	}
-	node, held, err := graphstore.ReadNode(ctx, tx, graphstore.KindInteraction, id)
+	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, tx, graphstore.KindInteraction, id)
 	if err != nil || !held {
 		return false, err
 	}

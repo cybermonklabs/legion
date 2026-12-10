@@ -2,20 +2,15 @@
 
 The host-side helpers a stage proof sources for its rig: bounded waits, ports, the processes the run starts, and their teardown.
 Stage 1 and the Claude Code backend proof source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
-Eight of the fifteen call sites [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy) counts source it too, for [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s two helpers, which this file sources for them: six of the first seven, the eighth ([`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh)) and the twelfth, pi-legion's skill-scenario rig.
-`envoy-session-delivery.sh` is the sixth: it sources `lib/loopback-dsn.sh` and [`lib/port-file.sh`](./port-file.md#libport-filesh) on its own, and keeps an `await_port_file` and a `keep_port` of its own.
-[`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) is the ninth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
-`busy-relaunch-delivery.sh` is the tenth and `approved-version-news.sh` the eleventh: each has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
-`hook-prompt-two-builds.sh` is the thirteenth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
-`left-session-claims.sh` is the fourteenth: it has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
-`merger-queued-conflict.sh` is the fifteenth: it has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
+Some call sites that [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy) lists source it for [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s helpers, which this file sources for them.
+[`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh) says which call sites have those helpers through this file, which source them on their own, and which have them through [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh).
 
 ```sh
 . "$root/scripts/e2e/lib/rig.sh"     # sourced, never run
 ```
 
 The caller sets `root` (the checkout), `work` (the run's scratch directory), `evidence` (each service started by `start_process` logs to `$evidence/logs/<name>.log`) and `timeout_hook` (empty, or a function a timed-out wait runs before it fails), and defines `note` and `fail`, which exits.
-A caller that sweeps, or checks that no process of its run remains, also exports `LEGION_E2E_RUN=$work` once its transcript runs, and names it in every start that clears its environment: the processes that carry that mark, or a daemon pane's `XDG_CONFIG_HOME` under `$work`, are the run's ([`marked_processes`](./process-tree.md#libprocess-treesh)), and no process that only works under `$work` or names it on its command line is.
+A caller that sweeps, or checks that no process of its run remains, also exports `LEGION_E2E_RUN=$work` once its transcript runs, and names it in every start that gives its program exactly the settings it names (`env -i`, a `--setting` list, `start_with_settings`): the processes that carry that mark, or a daemon pane's `XDG_CONFIG_HOME` under `$work`, are the run's ([`marked_processes`](./process-tree.md#libprocess-treesh)), and no process that only works under `$work` or names it on its command line is.
 Stage 1 calls `real_bin_path`, `keep_port`, `start_kept` and `held_only_by`.
 
 Each item below names a function, then what it does.
@@ -35,13 +30,35 @@ Each item below names a function, then what it does.
   A service that has already exited when its start is read, or is a zombie, is recorded `gone`, so `stop_pid` and `signal_group` send it nothing and say nothing, and `start_process` still succeeds, so a driver's `set -e` never ends the run there with no line saying why: `await_start` names the service's log.
   A `setsid` in front of CMD would fork, since the job already leads its group, and leave `NAME_pid` a `setsid` that exits at once; `lib/unread-proc.test.ts` holds both, and that the broker walkthrough rig (`docs/site/media/broker/rig.sh`) starts no service through one
 
-- `start_held NAME PORT_VAR FD_ENV [--env K=V]… -- CMD…`
+- `start_with_settings NAME NAME=value… -- CMD…`
+
+  starts CMD as the service NAME through `start_process`, with exactly the settings it names as its environment and nothing else of the caller's, so a password, a token or a key is in no process's `/proc/<pid>/cmdline`, which every user of the machine reads for as long as the process runs.
+  `start_process` runs `exec_with_env` (`packages/envoy/scripts/lib/exec-env.sh`) in the subshell it forks, so the settings are that function's arguments, which no `/proc/<pid>/cmdline` holds, and `exec_with_env` exports them and execs CMD in place: `NAME_pid` is CMD's own pid.
+  PATH is not given for free: a CMD that needs one names it among the settings.
+  `exec_with_env` refuses a setting that is no `NAME=value` with `NAME` a variable's name, naming its place among the settings and never its text, and runs nothing.
+  A tree that holds no `exec-env.sh` fails the first start that needs it, naming the file; the rig reads it at that start and not when it is sourced, so a caller from a tree of scripts/e2e alone still has every other helper
+
+- `read_exec_env`
+
+  sources `exec-env.sh` once.
+  The starts above call it; a script that starts one of its own through `exec_with_env`, as `envoy-session-states.sh` does for its `dispatch` command and for Claude Code, calls it first
+
+- `setting_flags NAME=value…`
+
+  sets the array `setting_flags` to `--setting NAME=value` for each, for a caller that keeps its settings in an array of its own, as `start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" -- CMD` takes them.
+  The array lives in the caller's shell, so a value is never a word of any command line
+
+- `start_held NAME PORT_VAR FD_ENV [--setting K=V]… [--env K=V]… -- CMD…`
 
   starts CMD as the service NAME through [`lib/held-port.py`](./held-port.md#libheld-portpy) `exec`:
   a socket listening on a port the kernel chose, held from that choice until CMD serves on it, handed over as descriptor 3 with `FD_ENV=3`;
   `{port}` in an `--env` value or in CMD is its port.
   It waits, bounded, for the helper's port file and sets PORT_VAR before CMD runs; `NAME_pid` is CMD's own pid.
-  A CMD that clears its environment (`env -i`) names `FD_ENV=3` itself
+  Each `--setting K=V` is CMD's environment and nothing else's: the helper runs with exactly the settings (`exec_with_env`) and hands CMD the names it is given with `--pass`, so each value is in the environment of the helper and of CMD and in no process's arguments, and the names alone are.
+  A start that names one needs no `env -i` of its own, and a CMD that keeps a program on PATH names PATH among them.
+  A `--setting` word that is no `K=V` with `K` a variable's name (`exec_env_entry`, the test `exec_with_env` holds a setting to) is refused, naming the caller, the service and its place among the settings, and never the word or any part of it, which may hold a secret.
+  With settings, the helper's interpreter is the absolute path `python3` on the caller's `PATH` reports as `sys.executable`, read before `exec_with_env` clears the environment, since a version manager's shim of `python3` reads `HOME`, and the settings give the service a `HOME` of its own, such as `/nonexistent`.
+  Each `--env K=V` is an argument of `held-port.py`, for a value that holds the port, and so is on a command line: no secret goes there
 
 - `keep_port NAME PORT_VAR`
 
@@ -50,9 +67,9 @@ Each item below names a function, then what it does.
   A configuration can name the port before its service starts, and a restart cannot lose it.
   Between two servers the port listens unanswered, so every poll of it carries a timeout
 
-- `start_kept NAME KEEPER FD_ENV [--env K=V]… -- CMD…`
+- `start_kept NAME KEEPER FD_ENV [--setting K=V]… [--env K=V]… -- CMD…`
 
-  starts CMD as `start_held` does, on a copy of the socket the keeper KEEPER holds (`exec --from`)
+  starts CMD as `start_held` does, with the same settings, on a copy of the socket the keeper KEEPER holds (`exec --from`)
 
 - `report_port LOG PATTERN`
 
@@ -104,20 +121,3 @@ Each item below names a function, then what it does.
   Every other failure of `mise which NAME`, as under a config mise does not trust or cannot read, and a pin not installed each stop the run, naming `NAME` and mise's own words, with no link made, so a host whose mise pins `NAME` never takes another `NAME`; mise's stderr never reaches a link, whose target is what mise prints on stdout.
   Stage 1 prepends `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise.
   The Claude Code backend proof prepends the directory returned by `real_bin_path "$work/realbin" gh jj tmux bun` to its daemon's PATH.
-
-`lib/run-processes.test.ts` (`bun test scripts/e2e/lib`) runs `marked_processes` over a `/proc` root of its own processes, under an `ERR` trap that prints, with a `readlink` on `PATH` that records every call and answers nothing and a `grep` that counts its calls:
-it names a process that carries the run's mark and a pane-shaped one whose `XDG_CONFIG_HOME` is under the run's state, leaves a process working in the run's directory, a `tail -f` of its transcript and an unrelated one alone, runs a handful of greps and no `readlink`, and trips no trap.
-It names a marked process double-forked to pid 1, which no tree the run started holds, once the process's exec of `sleep` is done (`untilExecDone`): inside the exec its `/proc/<pid>/environ` reads empty while its exe link, and then its command line, already name `sleep`, so a walk then names nothing, and the sweep row waits on its escaped process the same way.
-Every row of the file has the directory's row bound (`rowWaits(libRowBoundMs)`, [`lib/row-waits.ts`](./row-waits.md#librow-waitsts)), whatever the runner's command line, and its waits on the kernel, `untilExecDone` among them, run until 20 s before it, then fail naming what they waited for; no shorter span decides a wait, since a loaded devbox held an escaped process inside its exec for more than the 3 s a fixed wait gave it.
-`listening_holders` names only this test process, the holder of the socket on `127.0.0.1:PORT`, while another process listens on `127.0.0.2` with the same port, and while one listens on `1.0.0.127` with it, where `IP_FREEBIND` lets a socket bind there (a host that refuses it skips that row by name).
-Each of those two rows has the other process take a port the kernel chooses first and listens on `127.0.0.1` at that port after, so the collision it is about cannot stop its setup.
-A port the kernel gives the other address can already be listening on `127.0.0.1`, which no order removes, since the box's processes share one network namespace: the row then takes a fresh port until its waits end, and past that fails naming each port `127.0.0.1` refused (`no port free on both … by the end of the row's waits`), with `listening_holders` not run.
-Under a 512 KiB stack (ARG_MAX 128 KiB) and an environment measured to fill it ([`lib/arg-max-force.sh`](./arg-max-force.md#libarg-max-forcesh)), where `find /proc/[0-9]*/cwd` fails with E2BIG, it still names the run's process, and `listening_holders` still names the test process holding a listening socket; the forms they replaced name none.
-Where the kernel does not hold an exec to ARG_MAX, as gVisor does not, those two rows are skipped by that name (`argMaxForceHolds`, [`lib/arg-max-force.sh`](./arg-max-force.md#libarg-max-forcesh)).
-A `find` or a `grep` that a signal ends after part of its output makes `listening_holders` and `marked_processes` exit 2, also in an `EXIT` trap after `exit 0`, a run that has not marked itself has no processes to read, and an empty run directory names none (`marked_processes`, `procs_naming` and `names_dir` exit 2).
-A marked process whose name holds a newline and a `) ` is still named and ended.
-`stop_marked_processes` ends the marked processes, an escaped one too, and leaves a shell and a `tail -f` under the run's directory running, not stopped;
-it signals no pid whose start time is not the one its walk read, which the row reads from a record of every signal the sweep sends (`kill` shadowed), and a sweep given the pid's own start fills that record;
-and it ends a child a marked process started under `env -i`, which carries no mark.
-It still ends them from an `EXIT` trap that runs after a command exited 1, over a proc root that also holds an environment `grep` cannot read, as a walk of a machine with another user's processes does.
-Every process a row signals, and every harness shell, runs in a process group of its own ([`lib/own-group.ts`](./own-group.md#libown-groupts)).

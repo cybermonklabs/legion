@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,18 +21,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stubVerifier is a caller verifier of one kind and one issuer that answers what it is told and
-// counts how often it was asked.
+// stubVerifier is a caller verifier of one kind and of the issuers it is given, which answers what
+// it is told and counts how often it was asked.
 type stubVerifier struct {
-	kind   identity.Kind
-	issuer string
-	caller identity.Caller
-	err    error
-	asked  int
+	kind    identity.Kind
+	issuers []string
+	caller  identity.Caller
+	err     error
+	asked   int
 }
 
-func (s *stubVerifier) Kind() identity.Kind { return s.kind }
-func (s *stubVerifier) Issuer() string      { return s.issuer }
+func (s *stubVerifier) Kind() identity.Kind         { return s.kind }
+func (s *stubVerifier) TakesIssuer(iss string) bool { return slices.Contains(s.issuers, iss) }
 func (s *stubVerifier) VerifyCaller(context.Context, string) (identity.Caller, error) {
 	s.asked++
 	return s.caller, s.err
@@ -43,28 +44,35 @@ func issuedBy(issuer string) string {
 	return "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString(raw) + ".unsigned"
 }
 
-// A service's platform token goes to the verifier of the issuer it names, unverified, and is
-// answered with that verifier's account and times: a Kubernetes token's subject, or a Google
-// token's verified email. A Google token whose email is not verified, a token of an issuer this
-// broker verifies no NATS tokens for, and a token whose verifier refuses it are each refused.
+// A service's platform token goes to the verifier that takes the issuer it names, unverified, and
+// is answered with that verifier's account, issuer and times: a Kubernetes token's subject and the
+// name of the issuer of BROKER_K8S_OIDC_ISSUER that signed it, whichever of the named issuers that
+// is, or a Google token's verified email. A Google token whose email is not verified, a token of an
+// issuer this broker verifies no NATS tokens for, and a token whose verifier refuses it are each
+// refused. The kubernetes provider's own NATS verifier over two named issuers takes a token of
+// each and answers its issuer's name.
 func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	k8s := &stubVerifier{kind: kubernetes.Kind, issuer: "https://cluster.example", caller: identity.Caller{
-		Account: identity.Account{Kind: kubernetes.Kind, Address: daemonAccount}, IssuedAt: now, Expiry: now.Add(time.Hour),
+	k8s := &stubVerifier{kind: kubernetes.Kind, issuers: []string{"https://first.example", "https://second.example"}, caller: identity.Caller{
+		Account: identity.Account{Kind: kubernetes.Kind, Address: daemonAccount}, Issuer: "second", IssuedAt: now, Expiry: now.Add(time.Hour),
 	}}
-	googleTokens := &stubVerifier{kind: google.Kind, issuer: "https://accounts.google.com", caller: identity.Caller{
+	googleTokens := &stubVerifier{kind: google.Kind, issuers: []string{"https://accounts.google.com"}, caller: identity.Caller{
 		Account: identity.Account{Kind: google.Kind, Address: measureAccount}, IssuedAt: now, Expiry: now.Add(time.Hour),
 	}}
 	tokens := PlatformTokens{Verifiers: []identity.CallerVerifier{k8s, googleTokens}}
 
-	caller, err := tokens.Verify(t.Context(), issuedBy("https://cluster.example"))
+	caller, err := tokens.Verify(t.Context(), issuedBy("https://second.example"))
 	require.NoError(t, err)
 	require.Equal(t, identity.Account{Kind: kubernetes.Kind, Address: daemonAccount}, caller.Account)
+	require.Equal(t, "second", caller.Issuer)
 	require.Equal(t, now, caller.IssuedAt)
 	require.Equal(t, now.Add(time.Hour), caller.Expiry)
 	require.Equal(t, 1, k8s.asked)
 	require.Equal(t, 0, googleTokens.asked)
+	_, err = tokens.Verify(t.Context(), issuedBy("https://first.example"))
+	require.NoError(t, err)
+	require.Equal(t, 2, k8s.asked, "a token of the first named issuer goes to the Kubernetes verifier too")
 
 	caller, err = tokens.Verify(t.Context(), issuedBy("https://accounts.google.com"))
 	require.NoError(t, err)
@@ -80,12 +88,32 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 	require.Error(t, err)
 
 	k8s.err = errors.New("signature")
-	_, err = tokens.Verify(t.Context(), issuedBy("https://cluster.example"))
+	_, err = tokens.Verify(t.Context(), issuedBy("https://second.example"))
 	require.Error(t, err)
 
 	none := PlatformTokens{}
-	_, err = none.Verify(t.Context(), issuedBy("https://cluster.example"))
+	_, err = none.Verify(t.Context(), issuedBy("https://first.example"))
 	require.Error(t, err, "a broker with no NATS Kubernetes audience verifies no Kubernetes token")
+
+	first, second := oidctest.New(t), oidctest.New(t)
+	firstKey, secondKey := first.PublishKey(t, "first-key"), second.PublishKey(t, "second-key")
+	provider, err := kubernetes.New(kubernetes.Config{
+		Issuers:   []oidc.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}},
+		Audiences: []string{"broker-pods"},
+		WaitArm:   testwait.BoundArm(t),
+	})
+	require.NoError(t, err)
+	named := PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{"envoy-nats"})}}
+	for _, c := range []struct {
+		name   string
+		issuer *oidctest.Issuer
+		key    *oidctest.Key
+	}{{"first", first, firstKey}, {"second", second, secondKey}} {
+		caller, err := named.Verify(t.Context(), c.issuer.Mint(t, c.key, c.issuer.Claims(daemonAccount, "envoy-nats")))
+		require.NoError(t, err, "a token of the issuer named %s", c.name)
+		require.Equal(t, identity.Account{Kind: kubernetes.Kind, Address: daemonAccount}, caller.Account)
+		require.Equal(t, c.name, caller.Issuer)
+	}
 }
 
 // TestNATSPicksTheVerifierByTheTokensExactIssuer: the token's own iss, read before it is verified,
@@ -96,8 +124,8 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 // takes only the spelling its verifier holds).
 func TestNATSPicksTheVerifierByTheTokensExactIssuer(t *testing.T) {
 	t.Parallel()
-	k8s := &stubVerifier{kind: kubernetes.Kind, issuer: "https://cluster.example"}
-	googleTokens := &stubVerifier{kind: google.Kind, issuer: "https://accounts.google.com", caller: identity.Caller{
+	k8s := &stubVerifier{kind: kubernetes.Kind, issuers: []string{"https://cluster.example"}}
+	googleTokens := &stubVerifier{kind: google.Kind, issuers: []string{"https://accounts.google.com"}, caller: identity.Caller{
 		Account: identity.Account{Kind: google.Kind, Address: measureAccount}, Expiry: time.Now().Add(time.Hour),
 	}}
 	tokens := PlatformTokens{Verifiers: []identity.CallerVerifier{k8s, googleTokens}}

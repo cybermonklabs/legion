@@ -298,9 +298,9 @@ tools:
   # to one literal; `mirror_from` is the asset mise reads, and `mirror_member` is the binary inside
   # it, which is what the copy holds.
   - name: jj
-    version: 0.46.0-sami.20261128-120945
-    digest: 5563fce2d04e98b70150ee25e56c28b51903cb39aba00c10ae86010fd9084b95
-    digest_of: the jj binary itself, the 25953792-byte `./jj` member of the release tarball
+    version: 0.46.0-sami.20261209-063922
+    digest: c014ba367efa7c7af98ae9237dcd653a8ca7c71f45855bc27894659ac278ce1c
+    digest_of: the jj binary itself, the 26414784-byte `./jj` member of the release tarball
     primary_source: github-release
     primary: ""
     primary_digest: ""
@@ -308,7 +308,7 @@ tools:
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # jj for an arm64 runner: the same fork release, the aarch64 musl build mise installs there. As
@@ -316,9 +316,9 @@ tools:
   # of the binary mise installs; the release's own asset digest answers for the tarball
   # `mirror_from` names, and this one was read out of it.
   - name: jj-aarch64
-    version: 0.46.0-sami.20261128-120945
-    digest: 9b013d0573e3195b8fc383c38006e8558790ea3908e5cee2222f41c6ec518ad3
-    digest_of: the jj binary itself, the 22146016-byte `./jj` member of the release tarball
+    version: 0.46.0-sami.20261209-063922
+    digest: 3b3a645726f1dcc2129a922c3f462f104b54403cc07dc89719d501dd98b9e03c
+    digest_of: the jj binary itself, the 22513376-byte `./jj` member of the release tarball
     primary_source: github-release
     primary: ""
     primary_digest: ""
@@ -326,7 +326,7 @@ tools:
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # Bun for an x64 runner, the version .bun-version pins. `primary` is empty on every bun row:
@@ -748,7 +748,7 @@ no_second_source:
   # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
   # this digest in one commit.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: 74db9d18965490b9ad69cc2cece26301f78d3e496182a3ff2e9f3a461d4430a0
+    digest: 24648f638424fa30434a5c8ee8bbec5fd9525f885e9bd70764e4acfd24537bf1
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

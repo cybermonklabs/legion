@@ -58,8 +58,9 @@ _WEB_DATA = _LANE_DATA + glob([
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui): the web lane
 # (`bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx`), eight
 # workers in random order (bunfig.toml). Its web/src/features/refs/surface-lists.test.ts reads the
-# contract's stored texts out of packages/contracts/src/dispatch-api.generated.ts, which the
-# install's postinstall writes in CI, so the lane writes it in its copy first (GEN_API).
+# contract's stored texts out of packages/contracts/src/dispatch-api.generated.ts, which the root
+# postinstall writes; the install of bazel/bun/repositories.bzl runs no postinstall
+# (--ignore-scripts), so the lane writes it in its copy first (GEN_API).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -110,11 +111,14 @@ bun_test(
 # it ignores, so the copy is a repository whose index holds what the checkout's does, with the
 # root's .gitignore; editor-import-rule.test.ts copies biome.json into each tree it lints;
 # manifest-resolution.test.ts reads pmdoc's generator's tsconfig.json as tsc does.
+# stub-recordings.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
+# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
+# the committed entries, so the copy assembles it first (GEN_API).
 bun_test(
     name = "bun_test_harness",
     timeout = "long",
     srcs = glob(["e2e/**/*.test.ts"]),
-    before = _SAME_TEST_SCRIPT + "cd packages/dispatch && bun run build:contracts\n",
+    before = _SAME_TEST_SCRIPT + GEN_API + "\ncd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/__tests__"],
     data = _LANE_DATA + glob([
         "web/**/*.test.ts",
@@ -128,7 +132,6 @@ bun_test(
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",
         "//packages/envoy/internal/dispatch/specgraph:reads_dispatch",
-        "//packages/envoy/internal/pgmigrate:reads_dispatch",
         "//packages/envoy/scripts:reads_dispatch",
         "//scripts/e2e/lib:reads_dispatch",
         # Biome's configuration with the .gitignore git reads, and pmdoc's generator's
@@ -243,6 +246,7 @@ filegroup(
         "//packages/envoy-client:srcs",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+        "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//scripts/e2e/lib:held-port.py",
     ],
@@ -349,11 +353,11 @@ step_test(
 # //packages/envoy/scripts:dispatch_previous_build and :dispatch_first_rollout_build. Declaring them
 # over :e2e_data puts the web app, contracts, envoy-client and Dispatch server into
 # dispatch-two-builds' Bazel graph so a dashboard or e2e change selects dispatch-two-builds. The
-# unit runs the two at once in one checkout, and a Playwright run empties its output directory when
-# it starts (e2e/playwright.config.ts's outputDir, e2e/test-results), which would delete the other
-# run's trace files mid-row: so each writes under a directory of its own beneath it (--output,
-# which Playwright resolves from this package, the target's working directory), and the job's
-# upload of e2e/test-results holds both.
+# unit runs the two sequentially with --local_test_jobs=1. A Playwright run empties its output
+# directory when it starts (e2e/playwright.config.ts's outputDir, e2e/test-results), so sharing it
+# would let the second run delete the first run's artifacts. Each writes under a directory of its
+# own beneath it (--output, which Playwright resolves from this package, the target's working
+# directory), and the job's upload of e2e/test-results holds both.
 step_test(
     name = "e2e_cross_build_previous",
     timeout = "long",
@@ -473,6 +477,8 @@ filegroup(
         "scripts/shell-quote.ts",
         "tsconfig.json",
         "//packages/proof-editor:srcs",
+        # The harness takes its port keepers' socket root from @legion/test-fixtures/socket-root.
+        "//packages/test-fixtures:srcs",
     ],
     visibility = ["//visibility:public"],
 )
@@ -555,4 +561,15 @@ exports_files(
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+# File the Dispatch census script's test imports (//scripts/dispatch):
+# scripts/dispatch/__tests__/ask-census-window.test.ts imports shellQuote from
+# scripts/shell-quote.ts.
+# keep
+exports_files(
+    [
+        "scripts/shell-quote.ts",
+    ],
+    visibility = ["//scripts/dispatch:__pkg__"],
 )

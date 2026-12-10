@@ -1,17 +1,16 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 # The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
 ALONE = [
     "TestAProcessReportsASilentNATSCutWithinSeconds",
     "TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce",
-    "TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering",
     "TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering",
     "TestHealthzAnswersWhilePostgresStopsAnswering",
     "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument",
     "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
-    "TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget",
 ]
 
 go_library(
@@ -123,6 +122,7 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/openapifiles",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
@@ -178,6 +178,7 @@ go_test(
         "awareness_simultaneous_multiprocess_test.go",
         "backfill_form_test.go",
         "block_index_lease_test.go",
+        "census_removed_test.go",
         "change_outbox_boot_test.go",
         "change_set_no_markdown_test.go",
         "ci_reconcile_test.go",
@@ -193,6 +194,7 @@ go_test(
         "decisions_step_command_test.go",
         "decisions_step_test.go",
         "defect_causes_test.go",
+        "define_side_question_kill_test.go",
         "delivery_audit_test.go",
         "deploys_e2e_test.go",
         "devsignin_restart_test.go",
@@ -234,12 +236,14 @@ go_test(
         "merge_window_tail_test.go",
         "multiprocess_test.go",
         "named_builds_test.go",
+        "native_receipts_test.go",
         "nats_exit_leased_pass_test.go",
         "nats_shutdown_test.go",
         "nats_unreachable_test.go",
         "nosniff_test.go",
         "older_build_test.go",
         "one_answer_test.go",
+        "openapi_document_e2e_test.go",
         "outbox_load_steps_test.go",
         "parallel_rule_memory_test.go",
         "parallelism_memory_test.go",
@@ -267,6 +271,7 @@ go_test(
         "schema_healthz_test.go",
         "served_addresses_e2e_test.go",
         "served_origins_test.go",
+        "service_desc_test.go",
         "service_token_log_test.go",
         "settings_answerer_test.go",
         "settings_auth_test.go",
@@ -292,6 +297,9 @@ go_test(
         "signin_test.go",
         "slot_pool_test.go",
         "stale_lens_test.go",
+        "standalone_version_readers_cases_test.go",
+        "standalone_version_readers_fixture_test.go",
+        "standalone_version_readers_test.go",
         "status_frames_test.go",
         "store_census_test.go",
         "stored_memory_test.go",
@@ -299,10 +307,12 @@ go_test(
         "stream_replicas_test.go",
         "subcommand_schema_test.go",
         "supertag_nodes_test.go",
+        "templates_test.go",
         "trusted_proxy_test.go",
         "twobuild_cli_test.go",
         "twobuild_documents_test.go",
         "twobuild_excerpts_test.go",
+        "twobuild_forward_repair_test.go",
         "twobuild_harness_test.go",
         "twobuild_issue_resolved_test.go",
         "twobuild_messages_test.go",
@@ -333,8 +343,12 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//packages/cipher-client:tree",  # keep
+        # openapi_document_e2e_test.go compares the hooked server's document with the one the
+        # committed /api/v2 entries assemble to (openapifiles.Read).
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/envoy-client:bin/dispatch.ts",  # keep
         "//packages/envoy-client:tree",  # keep
+        "//packages/envoy/githubrate:all_files",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
         # document_gone_test.go's apiFunctions parses every non-test Go file of
@@ -376,6 +390,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
@@ -399,6 +414,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/legion/legiontest",
+        "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
@@ -406,6 +422,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modeltest",
+        "//packages/envoy/internal/dispatch/openapifiles",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
@@ -425,6 +442,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/githubtest",
@@ -448,8 +466,10 @@ go_test(
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_github_google_uuid//:uuid",
@@ -533,14 +553,39 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The command served_addresses_e2e_test.go builds with the host go (cmd/dev-oidc-issuer, through
-# cmdtest.BuildCommand), as its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so
-# a run of dispatch_test compiles nothing of it.
+# The commands built through cmdtest.BuildCommand with the host go: cmd/cipherd
+# (twobuild_forward_repair_test.go), cmd/dev-oidc-issuer (served_addresses_e2e_test.go) and
+# cmd/github-native-cost (native_receipts_test.go). These are their sources (bazel/go:srcs.bzl),
+# not Bazel-built binaries, so dispatch_test's Bazel build compiles none of these commands.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
+        "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer",
+        "//packages/envoy/cmd/github-native-cost",
+    ],
+)
+
+# Job envoy-go-build: its step "Check the OpenAPI document is generated from the route table"
+# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it: this binary's
+# `openapi --check`, which renders both documents from the route table and compares each with its
+# committed entries, writing nothing, and exits 1 naming each entry that is stale, missing or no
+# longer emitted. harness.sh runs the binary from the root of a copy of the runfiles, which hold
+# the committed entries, and the subcommand finds them by walking up from there, as it finds them
+# from the root of the checkout in the step.
+# keep
+harness_test(
+    name = "openapi_check",
+    src = "//bazel/sh:harness.sh",
+    args = [
+        "$(rootpath :dispatch)",
+        "openapi",
+        "--check",
+    ],
+    data = [
+        ":dispatch",
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
     ],
 )
 

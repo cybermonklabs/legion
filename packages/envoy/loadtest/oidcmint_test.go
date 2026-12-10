@@ -227,8 +227,9 @@ func startCopyIssuer(t *testing.T, subjects ...string) (string, minted) {
 // a verifier that takes anything.
 func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T) {
 	issuer, run := startCopyIssuer(t, testDispatchSubject, testRunnerSubject)
-	// Every read below carries the shared wait's context. Both verifiers also carry its arm,
-	// so the discovery and key-read bounds cannot mistake a slow local issuer for an outage.
+	// Every read below carries the shared wait's context (testwait.Context). Both verifiers also
+	// carry the test's arm (oidc.WithWaitArm(testwait.BoundArm(t))), so the discovery and key-read
+	// bounds cannot mistake a slow local issuer for an outage.
 	// issuerAnswered retries transport errors other than a deadline ending the read.
 	ctx := testwait.Context(t)
 

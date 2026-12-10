@@ -40,6 +40,7 @@ type googleCallers struct {
 	*testServer
 	issuer *oidctest.Issuer
 	key    *oidctest.Key
+	keys   *oidc.Keys
 }
 
 // newGoogleCallerServer wires that broker. Google's issuer is one of its own, distinct from the
@@ -56,7 +57,7 @@ func newGoogleCallerServer(t *testing.T) *googleCallers {
 		d.APIAccounts[ofGoogle(listenerGoogleAccount)] = ciphertest.Caller(t, "listener")
 		d.Callers = append(d.Callers, googleCaller(t, google.URL(), keys, machineAudience))
 	})
-	return &googleCallers{testServer: ts, issuer: google, key: key}
+	return &googleCallers{testServer: ts, issuer: google, key: key, keys: keys}
 }
 
 // token is a Google identity token as a machine's metadata server hands one out: the account in

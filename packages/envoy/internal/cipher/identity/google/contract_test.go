@@ -104,8 +104,9 @@ func TestACallerTokenNamingNoVerifiedAccountNamesNoCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	verifier := p.CallerVerifier([]string{"broker-machines"})
-	if verifier.Kind() != google.Kind || verifier.Issuer() != issuer.URL() {
-		t.Fatalf("CallerVerifier = kind %q, issuer %q; want google and the issuer", verifier.Kind(), verifier.Issuer())
+	if verifier.Kind() != google.Kind || !verifier.TakesIssuer(issuer.URL()) || verifier.TakesIssuer(issuer.URL()+"/") {
+		t.Fatalf("CallerVerifier = kind %q, takes the issuer %t and its URL with a trailing / %t; want google, the issuer, and that spelling alone",
+			verifier.Kind(), verifier.TakesIssuer(issuer.URL()), verifier.TakesIssuer(issuer.URL()+"/"))
 	}
 	for name, change := range map[string]func(map[string]any){
 		"no email":            func(c map[string]any) { delete(c, "email") },

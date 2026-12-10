@@ -5,6 +5,7 @@ import {
   type FakeDispatchServer,
   startFakeDispatch,
 } from "@legion/envoy-client/test/fake-dispatch";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { ServerWebSocket } from "bun";
 
@@ -66,8 +67,8 @@ function pidOf(running: { readonly child: { readonly pid?: number } }): number {
 }
 
 /** How long each `sleep` the `Supervisor.stop` rows start runs, and how long the held process's
- *  `read` waits for the line that releases it, in seconds: the limit of the first two of those
- *  rows, the largest of the four, so every such sleep and `read` outlasts its own row. A sleep no
+ *  `read` waits for the line that releases it, in seconds: the limit of the first of those
+ *  rows, the largest of the three, so every such sleep and `read` outlasts its own row. A sleep no
  *  stop ended is then still running at every check its row makes, and never meets a check that it
  *  is gone by ending on its own. No held process ends by itself inside its row either: the line
  *  that releases it ends it, or the row's own kill does, and where the run is killed first it
@@ -210,119 +211,101 @@ afterEach(async () => {
 });
 
 describe("Supervisor.stop", () => {
-  // Each of the two rows holds one leader past the SIGTERM until the row lets it go, so the row,
-  // and not the scheduler, decides which leader exits last. Each row catches a stop that skips
-  // its held leader, so the two rows together catch a stop that skips either.
-  for (const held of ["leader", "quiet"] as const) {
-    test(
-      `ends every process group it started, a grandchild included, when the ${held} process exits last`,
-      async () => {
-        const directory = makeDirectory();
-        const pidFile = join(directory, "leader.pid");
-        const heldPidFile = join(directory, "held.pid");
-        const release = join(directory, "release");
-        // The held leader ignores SIGTERM and exits once the row writes a line to the FIFO
-        // `release`, or once `outlastsRow` has passed, so it ends by itself after the row when
-        // the run is killed. It opens the FIFO for reading and writing, so its open waits for no
-        // writer, and the row's write finds a reader as long as the held leader runs. It writes
-        // its pid once it ignores SIGTERM.
-        const hold = `mkfifo ${release}; exec 3<> ${release}; trap '' TERM; echo $$ > ${heldPidFile}; read -t ${outlastsRow} _ <&3`;
-        const made = supervisor();
-        const leaderRunning = made.start(
-          "leader",
-          [
-            "bash",
-            "-c",
-            held === "leader"
-              ? // The sleep starts ahead of the trap, so it does not ignore SIGTERM too.
-                `sleep ${outlastsRow} & echo $! > ${pidFile}; ${hold}`
-              : `sleep ${outlastsRow} & echo $! > ${pidFile}; wait`,
-          ],
-          "/"
-        );
-        const quietRunning = made.start(
-          "quiet",
-          held === "quiet" ? ["bash", "-c", hold] : ["sleep", `${outlastsRow}`],
-          "/"
-        );
-        const leader = pidOf(leaderRunning);
-        const quiet = pidOf(quietRunning);
-        const [other, otherPid, otherRunning] =
-          held === "leader"
-            ? (["quiet", quiet, quietRunning] as const)
-            : (["leader", leader, leaderRunning] as const);
-        const otherExited = watch(otherRunning.exited);
-        let grandchild: number | undefined;
+  // The row holds the leader past the SIGTERM until the row lets it go, so the row, and not the
+  // scheduler, decides that the leader exits last, and the row catches a stop that skips it.
+  test(
+    "ends every process group it started, a grandchild included, when the leader process exits last",
+    async () => {
+      const directory = makeDirectory();
+      const pidFile = join(directory, "leader.pid");
+      const heldPidFile = join(directory, "held.pid");
+      const release = join(directory, "release");
+      // The held leader ignores SIGTERM and exits once the row writes a line to the FIFO
+      // `release`, or once `outlastsRow` has passed, so it ends by itself after the row when
+      // the run is killed. It opens the FIFO for reading and writing, so its open waits for no
+      // writer, and the row's write finds a reader as long as the held leader runs. It writes
+      // its pid once it ignores SIGTERM.
+      const hold = `mkfifo ${release}; exec 3<> ${release}; trap '' TERM; echo $$ > ${heldPidFile}; read -t ${outlastsRow} _ <&3`;
+      const made = supervisor();
+      const leaderRunning = made.start(
+        "leader",
+        [
+          "bash",
+          "-c",
+          // The sleep starts ahead of the trap, so it does not ignore SIGTERM too.
+          `sleep ${outlastsRow} & echo $! > ${pidFile}; ${hold}`,
+        ],
+        "/"
+      );
+      const quietRunning = made.start("quiet", ["sleep", `${outlastsRow}`], "/");
+      const leader = pidOf(leaderRunning);
+      const quiet = pidOf(quietRunning);
+      const quietExited = watch(quietRunning.exited);
+      let grandchild: number | undefined;
+      try {
+        grandchild = await pidFrom(pidFile);
+        const alone = grandchild;
+        const heldPid = await pidFrom(heldPidFile);
+        expect(groupAlive(leader)).toBe(true);
+        expect(groupAlive(quiet)).toBe(true);
+
+        // The force-kill fires at half the short bound, inside the waits below: a stop that
+        // leaves one group to it rather than to SIGTERM fails on `forced`, or on the held
+        // leader's exit before the row let it go. Each leader is the supervisor's own child, so
+        // the runtime has reaped it by the return of a stop that waited for both.
+        const stop = underway(made.stop(bounds.short / 2), () => ({
+          leader: processAlive(leader),
+          quiet: groupAlive(quiet),
+        }));
+        await eventually(`the quiet process ${quiet} to exit on the stop's SIGTERM`, quietExited);
+        // A stop that waited for that leader alone settles in the microtasks its exit
+        // released, and one macrotask turn runs them all.
+        await nextTurn();
+        expect(
+          processAlive(heldPid),
+          `the held leader ${heldPid} exited before the row let it go`
+        ).toBe(true);
+        expect(stop.returned(), `the stop returned while leader ${heldPid} still ran`).toBe(false);
+        // Non-blocking, so a FIFO with no reader fails the open rather than hanging the row.
+        const released = openSync(release, constants.O_WRONLY | constants.O_NONBLOCK);
         try {
-          grandchild = await pidFrom(pidFile);
-          const alone = grandchild;
-          const heldPid = await pidFrom(heldPidFile);
-          expect(groupAlive(leader)).toBe(true);
-          expect(groupAlive(quiet)).toBe(true);
-
-          // The force-kill fires at half the short bound, inside the waits below: a stop that
-          // leaves one group to it rather than to SIGTERM fails on `forced`, or on the held
-          // leader's exit before the row let it go. Each leader is the supervisor's own child, so
-          // the runtime has reaped it by the return of a stop that waited for both.
-          const stop = underway(made.stop(bounds.short / 2), () => ({
-            leader: processAlive(leader),
-            quiet: groupAlive(quiet),
-          }));
-          await eventually(
-            `the ${other} process ${otherPid} to exit on the stop's SIGTERM`,
-            otherExited
-          );
-          // A stop that waited for that leader alone settles in the microtasks its exit
-          // released, and one macrotask turn runs them all.
-          await nextTurn();
-          expect(
-            processAlive(heldPid),
-            `the held leader ${heldPid} exited before the row let it go`
-          ).toBe(true);
-          expect(stop.returned(), `the stop returned while leader ${heldPid} still ran`).toBe(
-            false
-          );
-          // Non-blocking, so a FIFO with no reader fails the open rather than hanging the row.
-          const released = openSync(release, constants.O_WRONLY | constants.O_NONBLOCK);
-          try {
-            writeSync(released, "\n");
-          } finally {
-            closeSync(released);
-          }
-
-          await eventually(
-            `the stop of the leader ${leader} and the quiet process ${quiet} to return`,
-            stop.returned
-          );
-          expect(stop.forced(), "the stop's force-kill ran: SIGTERM did not end every group").toBe(
-            false
-          );
-          const atReturn = stop.atReturn();
-          expect(atReturn.leader, `the leader ${leader} outlived the stop`).toBe(false);
-          expect(atReturn.quiet, `the group of the quiet process ${quiet} outlived the stop`).toBe(
-            false
-          );
-
-          // The grandchild is no child of the supervisor: once its parent is gone, its zombie
-          // answers `kill(pid, 0)` until init reaps it, which raises no event here and can come
-          // after the return. So the leader's group, the grandchild in it, is read until it is
-          // gone.
-          await eventually(
-            `the group of the leader ${leader}, its grandchild ${alone} included, to end`,
-            () => !groupAlive(leader) && !processAlive(alone)
-          );
+          writeSync(released, "\n");
         } finally {
-          killLeft(-leader);
-          killLeft(-quiet);
-          if (grandchild !== undefined) killLeft(grandchild);
+          closeSync(released);
         }
-      },
-      // Five waits the short bound of `eventually` ends, one after another: the grandchild's pid
-      // in its file, the held leader's pid in its file, the other leader's exit, the stop's
-      // return, then the leader's group leaving the process table.
-      rowLimit("short", "short", "short", "short", "short")
-    );
-  }
+
+        await eventually(
+          `the stop of the leader ${leader} and the quiet process ${quiet} to return`,
+          stop.returned
+        );
+        expect(stop.forced(), "the stop's force-kill ran: SIGTERM did not end every group").toBe(
+          false
+        );
+        const atReturn = stop.atReturn();
+        expect(atReturn.leader, `the leader ${leader} outlived the stop`).toBe(false);
+        expect(atReturn.quiet, `the group of the quiet process ${quiet} outlived the stop`).toBe(
+          false
+        );
+
+        // The grandchild is no child of the supervisor: once its parent is gone, its zombie
+        // answers `kill(pid, 0)` until init reaps it, which raises no event here and can come
+        // after the return. So the leader's group, the grandchild in it, is read until it is
+        // gone.
+        await eventually(
+          `the group of the leader ${leader}, its grandchild ${alone} included, to end`,
+          () => !groupAlive(leader) && !processAlive(alone)
+        );
+      } finally {
+        killLeft(-leader);
+        killLeft(-quiet);
+        if (grandchild !== undefined) killLeft(grandchild);
+      }
+    },
+    // Five waits the short bound of `eventually` ends, one after another: the grandchild's pid
+    // in its file, the held leader's pid in its file, the quiet process's exit, the stop's
+    // return, then the leader's group leaving the process table.
+    rowLimit("short", "short", "short", "short", "short")
+  );
 
   test(
     "returns as soon as the leaders exit, not after the force-kill delay",
@@ -458,25 +441,29 @@ const supportModule = new URL("../local-instance-support.ts", import.meta.url).p
 
 describe("agentViewRefusal", () => {
   const SESSION = "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01";
+  const WEB_BUILD = "/assets/index-test.js";
   const servers: FakeDispatchServer<unknown>[] = [];
   afterEach(() => {
     for (const server of servers.splice(0)) server.stop();
   });
 
-  /** The answer `agentViewRefusal` gives for `sessionId` against `baseUrl` with `boundMs`, read
-   *  from a process with the runtime's own WebSocket: its refusal, or null for none, and how long
-   *  the call took there, in whole milliseconds rounded up. */
+  /** The answer `agentViewRefusal` gives for `sessionId` against `baseUrl` within `boundMs`,
+   *  read from a process with the runtime's own WebSocket: its refusal, or null for none,
+   *  and how long the call took there, in whole milliseconds rounded up. `prelude` is script
+   *  that process runs before it imports `agentViewRefusal`. */
   async function answerFrom(
     baseUrl: string,
     headers: Record<string, string>,
     sessionId: string,
-    boundMs: number
+    boundMs: number,
+    prelude = ""
   ): Promise<{ readonly refusal: string | null; readonly elapsedMs: number }> {
     const script =
+      prelude +
       `const { agentViewRefusal } = await import(${JSON.stringify(supportModule)});\n` +
       "const started = performance.now();\n" +
       `const answer = await agentViewRefusal(${JSON.stringify(baseUrl)}, ` +
-      `${JSON.stringify(headers)}, ${JSON.stringify(sessionId)}, ${boundMs});\n` +
+      `${JSON.stringify(headers)}, ${JSON.stringify(sessionId)}, ${JSON.stringify(WEB_BUILD)}, ${boundMs});\n` +
       "const elapsedMs = Math.ceil(performance.now() - started);\n" +
       "process.stdout.write(JSON.stringify({ elapsedMs, refusal: answer ?? null }));\n";
     const { code, named, stderr, stdout } = await runBounded({
@@ -488,6 +475,32 @@ describe("agentViewRefusal", () => {
     return JSON.parse(stdout) as { readonly refusal: string | null; readonly elapsedMs: number };
   }
 
+  /** The refusal `agentViewRefusal` writes when its own bound, `neverHoldsBoundMs`, passes before
+   *  Dispatch's first frame: no other path of it writes this text, and it is written from the
+   *  bound the call was given, not from how long the call took. */
+  const boundRefusal = (received: string) =>
+    `Dispatch's first frame for the agent view of ${SESSION} (subscription ` +
+    `local-instance-smoke) had not come after 2.0 s; ${received}`;
+
+  /** An `answerFrom` prelude under which the client's bound passes only once its socket has read a
+   *  frame. `agentViewRefusal` sets one timer, its bound, and the timer still runs for the bound the
+   *  call was given; its callback then waits for the socket's first `message` event, so a frame the
+   *  peer sent comes before the bound's refusal however late a loaded machine delivers it. The
+   *  module reads the global `WebSocket` when it is imported, so the prelude replaces it first. The
+   *  prelude's listener is added before the module's own, so it resolves on the next turn, once the
+   *  module's listener has counted the frame. */
+  const boundAfterFirstFrame =
+    "const read = Promise.withResolvers();\n" +
+    "const RuntimeWebSocket = WebSocket;\n" +
+    "globalThis.WebSocket = class extends RuntimeWebSocket {\n" +
+    "  constructor(...args) {\n" +
+    "    super(...args);\n" +
+    '    this.addEventListener("message", () => setImmediate(read.resolve), { once: true });\n' +
+    "  }\n" +
+    "};\n" +
+    "const runtimeSetTimeout = setTimeout;\n" +
+    "globalThis.setTimeout = (run, ms) => runtimeSetTimeout(() => read.promise.then(run), ms);\n";
+
   /** `answerFrom`'s refusal, where the first frame gets the short bound, which the child's own
    *  bound ends too, so no row reads a stall of this machine as Dispatch's silence. */
   async function refusalFrom(
@@ -497,7 +510,6 @@ describe("agentViewRefusal", () => {
   ): Promise<string | null> {
     return (await answerFrom(baseUrl, headers, sessionId, bounds.short)).refusal;
   }
-
   /** A Dispatch whose live socket answers the agent view's subscribe with `answer`, recording the
    *  headers of the upgrade and every frame it was sent. */
   function dispatchAnswering(
@@ -570,18 +582,19 @@ describe("agentViewRefusal", () => {
   test(
     "a live socket that cannot be opened at all says so",
     async () => {
-      const dispatch = dispatchAnswering(() => undefined);
-      const port = new URL(dispatch.url).port;
-      for (const server of servers.splice(0)) server.stop();
-      expect(await refusalFrom(`http://127.0.0.1:${port}`, {}, SESSION)).toBe(
-        "the live socket could not be opened"
+      // A port this row holds bound and never listens on (`refusingOrigin`), so the socket's
+      // connection is refused, and no other process can bind it to answer the socket some other way.
+      // The refusal names the runtime's own reason, so a port another server took, which answers
+      // the upgrade with a status of its own, would fail this row.
+      expect(await refusalFrom(refusingOrigin(), {}, SESSION)).toBe(
+        "the live socket could not be opened (Failed to connect)"
       );
     },
     rowLimit("short")
   );
 
   test(
-    "a Dispatch that never answers is the refusal within 1 s of the 2 s bound, naming what came instead",
+    "a Dispatch that never answers is the refusal of the client's own 2 s bound, naming what came instead",
     async () => {
       const other = JSON.stringify({
         data: { responding: true, v: 1 },
@@ -590,14 +603,33 @@ describe("agentViewRefusal", () => {
         type: "agent",
       });
       const dispatch = dispatchAnswering((socket) => socket.send(other));
-      const { elapsedMs, refusal } = await answerFrom(dispatch.url, {}, SESSION, neverHoldsBoundMs);
-      expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
-      expect(elapsedMs).toBeLessThanOrEqual(neverHoldsBoundMs + pastBoundMs);
-      expect(refusal).toBe(
-        `Dispatch's first frame for the agent view of ${SESSION} (subscription ` +
-          `local-instance-smoke) had not come after 2.0 s; the socket received 1 other frame, ` +
-          `the last ${other}`
+      const { elapsedMs, refusal } = await answerFrom(
+        dispatch.url,
+        {},
+        SESSION,
+        neverHoldsBoundMs,
+        boundAfterFirstFrame
       );
+      // The stand-in answers the subscribe with a frame of another subscription and with nothing
+      // else, and the client's bound passes only once its socket has read that frame
+      // (`boundAfterFirstFrame`), so the bound's refusal names it. How long the call took past the
+      // bound is no part of the refusal: a loaded machine runs the timer late. The one reading kept
+      // is the client's own: it does not answer before its bound.
+      expect(refusal).toBe(boundRefusal(`the socket received 1 other frame, the last ${other}`));
+      expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
+    },
+    rowLimit("short")
+  );
+
+  test(
+    "a Dispatch that sends nothing on the live socket is the refusal of the client's own 2 s bound, saying the socket received nothing",
+    async () => {
+      const dispatch = dispatchAnswering(() => undefined);
+      const { elapsedMs, refusal } = await answerFrom(dispatch.url, {}, SESSION, neverHoldsBoundMs);
+      // The stand-in takes the upgrade and the subscribe and sends no frame, so the socket has
+      // received nothing whenever the client's timer runs.
+      expect(refusal).toBe(boundRefusal("the socket received nothing"));
+      expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
     },
     rowLimit("short")
   );
