@@ -216,6 +216,7 @@ go_test(
         "issue_ask_repair_test.go",
         "issue_sessions_boot_test.go",
         "issuer_down_test.go",
+        "jsapi_commands_test.go",
         "keyed_kill_multiprocess_test.go",
         "legion_facts_build_multiprocess_test.go",
         "lens_kind_add_test.go",
@@ -264,6 +265,7 @@ go_test(
         "read_cost_test.go",
         "rebuild_refs_origins_test.go",
         "recipients_live_test.go",
+        "redeliver_jsapi_test.go",
         "redeliver_report_test.go",
         "registry_test.go",
         "repo_rename_pass_test.go",
@@ -348,9 +350,13 @@ go_test(
         # openapi_document_e2e_test.go compares the hooked server's document with the one the
         # committed /api/v2 entries assemble to (openapifiles.Read).
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
+        # jsapi_commands_test.go's inventory runs go list over every command of this module and of
+        # envoy-infra's, and the dependencies of each, in the checkout (testcheckout).
+        "//packages/envoy:tree",  # keep
         "//packages/envoy-client:bin/dispatch.ts",  # keep
         "//packages/envoy-client:tree",  # keep
         "//packages/envoy/githubrate:all_files",  # keep
+        "//packages/envoy/infra:tree",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
         # document_gone_test.go's apiFunctions parses every non-test Go file of
@@ -450,6 +456,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/jsapitap",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
@@ -561,9 +568,10 @@ filegroup(
 
 # The commands built through cmdtest.BuildCommand with the host go: cmd/cipherd
 # (twobuild_forward_repair_test.go), cmd/dev-oidc-issuer (served_addresses_e2e_test.go),
-# cmd/github-native-cost (native_receipts_test.go) and cmd/listener (recipients_live_test.go,
-# through listenertest.Binary). These are their sources (bazel/go:srcs.bzl), not Bazel-built
-# binaries, so dispatch_test's Bazel build compiles none of these commands.
+# cmd/github-native-cost (native_receipts_test.go), cmd/listener (recipients_live_test.go and
+# jsapi_commands_test.go, through listenertest.Binary), and cmd/mcp and cmd/natstail
+# (jsapi_commands_test.go). These are their sources (bazel/go:srcs.bzl), not Bazel-built binaries,
+# so dispatch_test's Bazel build compiles none of these commands.
 # keep
 go_srcs(
     name = "commands_go_srcs",
@@ -572,6 +580,8 @@ go_srcs(
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/github-native-cost",
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/mcp",
+        "//packages/envoy/cmd/natstail",
     ],
 )
 
