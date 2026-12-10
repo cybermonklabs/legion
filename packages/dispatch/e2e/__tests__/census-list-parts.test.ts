@@ -1764,7 +1764,7 @@ const cases: {
     ["the plain span first", "<><span>{first}</span><span>{second}</span></>"],
     ["the status span first", "<><span>{second}</span><span>{first}</span></>"],
   ].map(([order, drawing]) => ({
-    name: `status transfer keeps arguments local to their function with ${order}`,
+    name: `status words handed to one of two functions that write their first argument to outer names fail with ${order}`,
     file: "features/consumer/Consumer.tsx",
     source: `import {type IssueStatus, statusLabel} from "../project/board-model"; let first = "plain"; let second = "plain"; function keepFirst() { first = arguments[0]; } function keepSecond() { second = arguments[0]; } export function Head({status}: {status: IssueStatus}) { keepFirst("plain"); keepSecond(statusLabel(status)); return ${drawing}; }`,
     hits: ["outside-the-set status"],
