@@ -804,9 +804,10 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 }
 
-// basePullRequestRow returns the recorded pull request of repo on branch (open, merged or closed)
-// for stacked-base checks (OtherIssueBase, stackedMergePath): for an issue branch, the issue's own
-// pull request on that branch under repo; otherwise the first open pull request on that branch.
+// basePullRequestRow returns the recorded pull request of repo on branch for the stacked-merge
+// path (stackedMergePath): for an issue branch, the issue's own pull request on that branch under
+// repo, open, merged or closed; otherwise the first open pull request on that branch.
+// OtherIssueBase reads an issue branch here too, and reads any other branch in every state itself.
 func (e *Engine) basePullRequestRow(ctx context.Context, tx pgx.Tx, repo, branch string) (*record.PullRequest, error) {
 	if key, ok := claim.BranchIssue(branch); ok {
 		pr, err := e.store.PullRequestRowOnBranch(ctx, tx, key, branch)
@@ -823,7 +824,10 @@ func (e *Engine) basePullRequestRow(ctx context.Context, tx pgx.Tx, repo, branch
 }
 
 // OtherIssueBase returns the recorded pull request whose head is pr's non-default base and
-// whose issue differs from pr's in the same repository, regardless of pull request state.
+// whose issue differs from pr's in the same repository, regardless of pull request state: on an
+// issue branch, that issue's own pull request (basePullRequestRow); on a branch of no issue's
+// shape, the first recorded pull request of another issue, open ones first, then in number order
+// (pullRequestRowsOnBranchInEveryState), so a merged or closed one counts as an open one does.
 // It returns nil if either branch name is unknown or no such pull request is recorded. It is the
 // one judge of whether a merge went into another issue's branch: merged records its answer on the
 // merged pull request (record.PullRequest.MergedIntoIssueBase), which every later reader of that
@@ -832,11 +836,23 @@ func (e *Engine) OtherIssueBase(ctx context.Context, tx pgx.Tx, defaultBranch st
 	if pr.Base == "" || defaultBranch == "" || pr.Base == defaultBranch {
 		return nil, nil
 	}
-	base, err := e.basePullRequestRow(ctx, tx, pr.Repo, pr.Base)
-	if err != nil || base == nil || base.Issue == pr.Issue {
+	if _, ok := claim.BranchIssue(pr.Base); ok {
+		base, err := e.basePullRequestRow(ctx, tx, pr.Repo, pr.Base)
+		if err != nil || base == nil || base.Issue == pr.Issue {
+			return nil, err
+		}
+		return base, nil
+	}
+	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, pr.Repo, pr.Base)
+	if err != nil {
 		return nil, err
 	}
-	return base, nil
+	for at := range recorded {
+		if recorded[at].Issue != pr.Issue {
+			return &recorded[at], nil
+		}
+	}
+	return nil, nil
 }
 
 type stackedCheckPath struct {

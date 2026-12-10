@@ -251,7 +251,7 @@ func (e *Engine) closeEarlierCheck(ctx context.Context, tx pgx.Tx, issue record.
 // merge can replace them. If the new run leaves without opening a replacement check,
 // closeCheckOfARunThatLeft closes them as not run. A merge into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase) replaces them at the leave only where a later merge
-// already carried the change out of other issues' branches (checkPathAtClose).
+// already carried the change out of other issues' branches (checkPathsAtClose).
 func (e *Engine) earlierRunsOpenChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.ProductionCheck, error) {
 	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {

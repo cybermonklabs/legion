@@ -5240,6 +5240,15 @@ func (e *Engine) pullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, b
 	})
 }
 
+// pullRequestRowsOnBranchInEveryState is pullRequestRowsOnBranch in every state, open ones first
+// (record.Store.PullRequestRowsOnBranch), read under the same names and owned by the same rule:
+// the read of a base that no issue's branch name gives, for OtherIssueBase alone.
+func (e *Engine) pullRequestRowsOnBranchInEveryState(ctx context.Context, tx pgx.Tx, repo, branch string) ([]record.PullRequest, error) {
+	return e.pullRequestsUnder(ctx, tx, repo, func(name string) ([]record.PullRequest, error) {
+		return e.store.PullRequestRowsOnBranch(ctx, tx, name, branch)
+	})
+}
+
 // pullRequestSet is the set of issue's pull requests, as rows alone in the set's order
 // (record.Store.PullRequestSetsOf, read for issue alone): each pull request of its tasks and each
 // it links, in any repository. Every reader of one issue's set reads it here.
