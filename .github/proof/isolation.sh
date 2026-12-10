@@ -11,9 +11,11 @@
 #            before its observation must not count as observed. api.github.com in a proxy or
 #            downloader host, or one of its resolved addresses among the fill's direct
 #            destinations, is a finding, and so is any direct flow of the fill no sampled
-#            declared host's address accounts for. An observation whose proxy, logging,
-#            counters, calibration, outside control, build events, DNS samples or cgroup
-#            membership are incomplete proves nothing.
+#            declared host's address accounts for: getent's answers after the fill, and the
+#            resolver answers systemd-resolved gave during it for lookups of declared hosts. An
+#            observation whose proxy, logging, counters, calibration, outside control, build
+#            events, DNS samples, resolver capture or cgroup membership are incomplete proves
+#            nothing.
 #         2. Network denied (a fresh --batch Bazel and output root each, in a user and network
 #            namespace with only loopback, proven by failing curls first), one prepared item
 #            removed per control: the host's ShellCheck asset in the repository cache, Bun's
@@ -227,8 +229,94 @@ klog_stop() {
   echo "kernel connection logging for IP versions:${KLOG:- none}" > "$dir/kernel-log-families.txt"
 }
 
+# The fill's resolver answers. On ubuntu-24.04 systemd-resolved answers the runner's lookups:
+# glibc's NSS and Go's resolver ask it through the 127.0.0.53 stub that /etc/resolv.conf names, or
+# through nss-resolve. `resolvectl monitor --json=short` (systemd 252 and later; it needs root, so
+# it runs under the runner's passwordless sudo) prints one JSON object for each lookup it
+# completes, from its cache or upstream: the question, the CNAME chain's questions and the exact
+# answer records (kernel_judgment in lib.sh reads them). A loopback packet capture would miss the
+# lookups nss-resolve makes over resolved's socket, and its DNS text would need a parser of its
+# own. The monitor runs as root outside the fill's cgroup, from before the fill to after it, and
+# watches every process of the runner, not the fill's alone. Three unique names under example.com,
+# which no fill asks for, mark its window: the begin marker, recorded before the shell enters the
+# fill's cgroup, shows it subscribed before the fill; the control marker, then the control host (a
+# declared host), both looked up from inside the fill's cgroup after the fill's work, show it
+# records a lookup made there; the end marker, after the shell left, shows it still recorded after
+# the fill. Only the answers between the begin and end markers count.
+DNS_PID=
+DNS_STARTED=false
+DNS_ALIVE=false
+DNS_TAG=legion-proof-dns-$$-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+DNS_CONTROL_HOST=bcr.bazel.build
+DNS_CONTROL_CGROUP=
+
+# dns_await <name> <capture>: the name looked up once a second, at most 30 times, until the
+# capture holds a record that asks for it.
+dns_await() {
+  local tries=0
+  while [ "$tries" -lt 30 ]; do
+    getent ahosts "$1" > /dev/null 2>&1
+    if grep -q -F "\"$1\"" "$2"; then return 0; fi
+    sleep 1
+    tries=$((tries + 1))
+  done
+  return 1
+}
+
+dns_capture_start() {
+  local dir
+  dir=$(case_dir fill-contacts)
+  : > "$dir/dns-capture.jsonl"
+  {
+    command -v resolvectl stdbuf getent
+    resolvectl --version
+    systemctl is-active systemd-resolved
+    ls -l /etc/resolv.conf
+    grep -E '^(nameserver|search|options)' /etc/resolv.conf
+    grep -E '^hosts:' /etc/nsswitch.conf
+  } > "$dir/dns-capture-host.txt" 2>&1
+  if command -v resolvectl > /dev/null 2>&1 && command -v stdbuf > /dev/null 2>&1; then
+    # stdbuf -oL writes each record out as the monitor prints it.
+    sudo -n stdbuf -oL resolvectl monitor --json=short > "$dir/dns-capture.jsonl" 2> "$dir/dns-capture.log" < /dev/null &
+    DNS_PID=$!
+    DNS_STARTED=true
+    dns_await "$DNS_TAG-begin.example.com" "$dir/dns-capture.jsonl"
+  fi
+}
+
+# dns_capture_control: inside the fill's cgroup after the fill's work, the control marker, then
+# the control host, whose lookup process writes its own cgroup first.
+dns_capture_control() {
+  local dir
+  dir=$(case_dir fill-contacts)
+  [ "$DNS_STARTED" = true ] || return 0
+  dns_await "$DNS_TAG-control.example.com" "$dir/dns-capture.jsonl"
+  DNS_CONTROL_CGROUP=$(bash -c 'sed -n "s/^0:://p" "/proc/$$/cgroup"; exec getent ahosts "$1" > "$2" 2>&1' \
+    proof-dns-control "$DNS_CONTROL_HOST" "$dir/dns-control-getent.txt")
+}
+
+# dns_capture_stop: the end marker, the monitor's liveness, the monitor stopped, and the facts
+# kernel_judgment reads beside the capture.
+dns_capture_stop() {
+  local dir
+  dir=$(case_dir fill-contacts)
+  if [ "$DNS_STARTED" = true ]; then
+    dns_await "$DNS_TAG-end.example.com" "$dir/dns-capture.jsonl"
+    if sudo -n kill -0 "$DNS_PID" 2> /dev/null; then DNS_ALIVE=true; fi
+    sudo -n kill -TERM "$DNS_PID" 2> /dev/null
+    wait "$DNS_PID" 2> /dev/null
+  fi
+  jq -n --argjson started "$DNS_STARTED" --argjson alive "$DNS_ALIVE" --arg tag "$DNS_TAG" \
+    --arg host "$DNS_CONTROL_HOST" --arg control "$DNS_CONTROL_CGROUP" --arg fill "/$FILL_CGROUP" '
+    {tool: "resolvectl monitor --json=short", started: $started, alive_at_end: $alive,
+     begin_marker: ($tag + "-begin.example.com"), control_marker: ($tag + "-control.example.com"),
+     control_host: $host, control_cgroup: $control, fill_cgroup: $fill,
+     end_marker: ($tag + "-end.example.com")}' > "$dir/dns-capture.json"
+}
+
 # contacts_case: every host the fill reached, through the proxy, Bazel's downloader (its build
-# events) or directly (the kernel log of the fill's cgroup, by address); none may be
+# events) or directly (the kernel log of the fill's cgroup, by address, attributed through the
+# declared hosts' getent answers after the fill and the resolver capture during it); none may be
 # api.github.com, and no direct flow may be unattributed.
 contacts_case() {
   local dir found=false ok=false invocation host evidence_valid=true kernel='{"complete":false}' file
@@ -257,6 +345,7 @@ contacts_case() {
   } | sort -u > "$dir/hosts.txt"
   sed -n -E 's/.* DST=([^ ]+) .* PROTO=([A-Za-z0-9]+)( SPT=[0-9]+ DPT=([0-9]+))?.*/\2 \1 \4/p' \
     "$dir/kernel-connections.log" | sort | uniq -c | sort -rn > "$dir/direct-destinations.txt"
+  cp "$WORK/denied-hosts.txt" "$dir/denied-hosts.txt"
   while IFS= read -r host; do
     getent ahosts "$host" | awk -v h="$host" '{ print $1 "\t" h }'
   done < "$WORK/denied-hosts.txt" | sort -u > "$dir/denied-host-addresses.tsv"
@@ -267,8 +356,8 @@ contacts_case() {
     [ "$KLOG_ACTIVE" = true ] && [ "$KLOG_READ" = true ] && [ "$API_DNS_OK" = true ] &&
     [ "$FILL_ENTERED" = true ] && [ "$FILL_SERVER_INSIDE" = true ] &&
     printf '%s' "$kernel" | direct_traffic_ok; then ok=true; fi
-  set_command python3 "<classify the fill cgroup's kernel records against the api.github.com and declared-host address samples, the calibration, the outside control and the packet counters>"
-  emit_case fill-no-github-api null "complete proxy/BEP/kernel observation of the fill's own cgroup, with no API host, no resolved API destination and no unattributed direct flow" \
+  set_command python3 "<classify the fill cgroup's kernel records against the api.github.com and declared-host address samples and the fill window's resolver capture, the calibration, the outside control and the packet counters>"
+  emit_case fill-no-github-api null "complete proxy/BEP/kernel/resolver observation of the fill's own cgroup, with no API host, no resolved API destination and no unattributed direct flow" \
     'api\.github\.com' "$found" "$ok" 0 "$dir/kernel-judgment.json" \
     "$(printf '%s' "$kernel" | jq -c --argjson events "$evidence_valid" \
       --argjson dns "$API_DNS_OK" --argjson active "$KLOG_ACTIVE" --argjson readable "$KLOG_READ" \
@@ -338,11 +427,14 @@ FACTS=$WORK/facts
 bazel_server on
 proxy_control
 proxy_start
+dns_capture_start
 klog_start
 collect_case fill-collect "$FILL" "$FACTS"
 run_eight fill PASSED "$FILL" "$FACTS" "$DISK"
 resolution_cases fill "$FILL" "$DISK"
+dns_capture_control
 klog_stop
+dns_capture_stop
 proxy_stop
 derive_hosts "$(output_base "$FILL")"
 contacts_case

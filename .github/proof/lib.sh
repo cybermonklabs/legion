@@ -1242,22 +1242,39 @@ proxy_observe() {
 }
 
 # kernel_judgment <dir> <log-prefix> <families>: <dir>/kernel-judgment.json from the files
-# isolation.sh's klog_start, klog_stop and contacts_case keep there. Each record is one new
-# non-loopback flow of the fill's own cgroup, of any protocol. The calibration flows (TCP 443 to
-# 1.1.1.1 before the fill and to 1.0.0.1 after it, from inside the cgroup) must be logged, and the
-# outside control (TCP 80 to 1.1.1.1, from outside it) must not be. Every other record is direct
-# traffic: at an address of api.github.com's samples it is an API destination; at a sampled
-# address of another declared host it is attributed to that host; at any other address it is
-# unattributed. No address range is guessed and no record is attributed by its time. Complete
-# means both API samples, a rule for IPv4 and for each family of an API address, the calibration,
-# no outside record, and each rule's packet counter equal to its family's logged records.
+# isolation.sh's dns_capture_start, dns_capture_control, dns_capture_stop, klog_start, klog_stop
+# and contacts_case keep there. Each record is one new non-loopback flow of the fill's own cgroup,
+# of any protocol. The calibration flows (TCP 443 to 1.1.1.1 before the fill and to 1.0.0.1 after
+# it, from inside the cgroup) must be logged, and the outside control (TCP 80 to 1.1.1.1, from
+# outside it) must not be. Every other record is direct traffic: at an address of api.github.com's
+# samples, or of a captured answer to a lookup that asked for api.github.com, it is an API
+# destination; at an address that getent gave a declared host after the fill, or that a captured
+# answer of the fill window gave a lookup whose question or CNAME chain origin is a declared host
+# (a name of denied-hosts.txt), it is attributed to that host; at any other address, one answered
+# only for an undeclared name included, it is unattributed. No address range is guessed and no
+# record is attributed by its time. kernel_complete means both API samples, a rule for IPv4 and
+# for each family of an API address, the calibration, no outside record, and each rule's packet
+# counter equal to its family's logged records. The resolver capture is complete when its tool
+# started and was still running at the end, the declared host list is there, and in capture order
+# it holds the begin marker, then the control marker, then an answered lookup of the control host,
+# a declared host, made from the fill's cgroup, then the end marker. Only the records between the
+# two markers count; one of them that does not parse fails the judgment, as an unparseable kernel
+# record does. complete means both.
+#
+# The capture is `resolvectl monitor --json=short` output: one JSON object per lookup that
+# systemd-resolved completed, with its state, its question and the questions its CNAME chain
+# collected (collectedQuestions, the origin first), each a key {class, type, name}, and its answer
+# records, each {rr: {key, address (the bytes of an A or AAAA record) or name (a CNAME's target)},
+# raw: the record's DNS wire form in base64}. The typed rr form is read first, the wire form else.
 kernel_judgment() {
   python3 - "$1" "$2" "$3" > "$1/kernel-judgment.json" << 'PY'
+import base64
 import collections
 import ipaddress
 import json
 import pathlib
 import re
+import struct
 import sys
 
 root, prefix, installed = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3].split()
@@ -1267,13 +1284,203 @@ def sampled(name):
     return {ipaddress.ip_address(line.split()[1]) for line in (root / name).read_text().splitlines()}
 
 
+def by_address(addresses):
+    return sorted(addresses, key=lambda a: (a.version, int(a)))
+
+
+def dns_name(value):
+    return value.rstrip(".").lower() if isinstance(value, str) else None
+
+
+def wire_name(data, at):
+    labels = []
+    while data[at]:
+        if data[at] & 0xC0:
+            raise ValueError("compressed name in a captured resolver answer")
+        labels.append(data[at + 1:at + 1 + data[at]].decode("latin-1"))
+        at += 1 + data[at]
+    return ".".join(labels).lower(), at + 1
+
+
+ADDRESS = {1: 4, 28: 6}  # A and AAAA, and the IP version each holds
+CNAME = 5
+
+
+def answer_record(answer):
+    """(owner, type, value) of one captured answer: the address of an A or AAAA record, the target
+    of a CNAME, None for any other type."""
+    if not isinstance(answer, dict):
+        raise ValueError("captured resolver answer is not an object")
+    rr = answer.get("rr")
+    key = rr.get("key") if isinstance(rr, dict) else None
+    if isinstance(key, dict) and dns_name(key.get("name")):
+        owner, kind, value = dns_name(key["name"]), key.get("type"), None
+        if kind in ADDRESS:
+            address = rr.get("address")
+            try:
+                value = ipaddress.ip_address(bytes(address) if isinstance(address, list) else address)
+            except (TypeError, ValueError):
+                value = None
+            if value is not None and value.version != ADDRESS[kind]:
+                value = None
+        elif kind == CNAME:
+            value = dns_name(rr.get("name"))
+        else:
+            return owner, kind, None
+        if value is not None:
+            return owner, kind, value
+    if not isinstance(answer.get("raw"), str):
+        raise ValueError("captured resolver answer with neither a usable rr nor a raw form")
+    data = base64.b64decode(answer["raw"], validate=True)
+    owner, at = wire_name(data, 0)
+    kind, _, _, length = struct.unpack("!HHIH", data[at:at + 10])
+    rdata = data[at + 10:]
+    if len(rdata) != length:
+        raise ValueError("captured resolver answer whose raw form is cut")
+    if kind in ADDRESS:
+        value = ipaddress.ip_address(rdata)
+        if value.version != ADDRESS[kind]:
+            raise ValueError("captured resolver answer whose address is not of its type")
+        return owner, kind, value
+    if kind == CNAME:
+        return owner, kind, wire_name(rdata, 0)[0]
+    return owner, kind, None
+
+
+def keys(entry, field):
+    value = entry.get(field) or []
+    if not isinstance(value, list) or not all(isinstance(k, dict) and isinstance(k.get("name"), str) for k in value):
+        raise ValueError("unparseable resolver capture record")
+    return value
+
+
+def asked(entry):
+    """The names a captured lookup asked for: its question and the questions its CNAME chain
+    collected, whose first is the chain's origin."""
+    return {dns_name(k["name"]) for k in keys(entry, "question") + keys(entry, "collectedQuestions")}
+
+
+def resolved(entry):
+    """(owner, address, reached) of each A or AAAA answer of a captured lookup; reached when its
+    owner is a name the lookup asked for, or one the lookup's own CNAME answers lead to from one."""
+    answers = entry.get("answer") or []
+    if not isinstance(answers, list):
+        raise ValueError("unparseable resolver capture record")
+    rrs = [answer_record(a) for a in answers]
+    targets = collections.defaultdict(set)
+    for owner, kind, value in rrs:
+        if kind == CNAME:
+            targets[owner].add(value)
+    reached = asked(entry)
+    frontier = list(reached)
+    while frontier:
+        for target in targets[frontier.pop()]:
+            if target not in reached:
+                reached.add(target)
+                frontier.append(target)
+    return [(owner, value, owner in reached) for owner, kind, value in rrs if kind in ADDRESS]
+
+
+def text_lines(name):
+    path = root / name
+    return path.read_text(errors="replace").splitlines() if path.is_file() else None
+
+
+facts = json.loads((root / "dns-capture.json").read_text()) if (root / "dns-capture.json").is_file() else {}
+capture = text_lines("dns-capture.jsonl")
+denied_lines = text_lines("denied-hosts.txt")
+denied = {dns_name(line.strip()) for line in denied_lines or [] if line.strip()}
+entries = []
+for line in capture or []:
+    text = line.strip().lstrip("\x1e").strip()
+    if text:
+        try:
+            entry = json.loads(text)
+        except ValueError:
+            entry = None
+        entries.append(entry if isinstance(entry, dict) else None)
+
+
+def first(name, start, stop):
+    """The index of the first parsed record in [start, stop) that asks for name."""
+    for index in range(start, stop):
+        try:
+            if name and entries[index] is not None and name in asked(entries[index]):
+                return index
+        except ValueError:
+            pass
+    return None
+
+
+missing, window, control = [], [], None
+declared_answers, undeclared_answers, api_answers = collections.defaultdict(set), collections.defaultdict(set), set()
+if not facts:
+    missing.append("no capture facts")
+elif facts.get("started") is not True:
+    missing.append("the capture tool did not start")
+if capture is None:
+    missing.append("no capture")
+elif not entries:
+    missing.append("an empty capture")
+if denied_lines is None:
+    missing.append("no declared host list")
+control_host = dns_name(facts.get("control_host"))
+if facts and entries:
+    begin = first(dns_name(facts.get("begin_marker")), 0, len(entries))
+    end = None if begin is None else first(dns_name(facts.get("end_marker")), begin + 1, len(entries))
+    if begin is None:
+        missing.append("no begin marker")
+    elif end is None:
+        missing.append("no end marker after the begin marker")
+    else:
+        window = entries[begin + 1:end]
+        if any(entry is None for entry in window):
+            raise ValueError("unparseable resolver capture record in the fill window")
+        for entry in window:
+            names, answers = asked(entry), resolved(entry)
+            if entry.get("state") != "success":
+                continue
+            for owner, address, reached in answers:
+                if not reached:
+                    undeclared_answers[address].add(owner)
+                    continue
+                if "api.github.com" in names:
+                    api_answers.add(address)
+                if names & denied:
+                    declared_answers[address] |= names & denied
+                else:
+                    undeclared_answers[address] |= names
+        mark = first(dns_name(facts.get("control_marker")), begin + 1, end)
+        if mark is None:
+            missing.append("no control marker inside the window")
+        else:
+            for index in range(mark + 1, end):
+                if (entries[index].get("state") == "success" and control_host in asked(entries[index])
+                        and any(reached for _, _, reached in resolved(entries[index]))):
+                    control = index
+                    break
+            if control is None:
+                missing.append("no answered lookup of the control host after the control marker")
+    if control_host not in denied:
+        missing.append("the control host is not a declared host")
+    if not facts.get("control_cgroup") or facts.get("control_cgroup") != facts.get("fill_cgroup"):
+        missing.append("the control lookup did not run in the fill's cgroup")
+    if facts.get("alive_at_end") is not True:
+        missing.append("the capture was not running at the end of the window")
+
 before, after = sampled("api-addresses-before.tsv"), sampled("api-addresses-after.tsv")
-# The third sample: getent's answers for the declared hosts, taken after the fill.
+# The third sample: getent's answers for the declared hosts, taken after the fill; then the
+# captured answers of the fill window for lookups of declared hosts.
 declared = collections.defaultdict(set)
+evidence = collections.defaultdict(set)
 for line in (root / "denied-host-addresses.tsv").read_text().splitlines():
     address, host = line.split("\t")
     declared[ipaddress.ip_address(address)].add(host)
-api = before | after | {a for a, hosts in declared.items() if "api.github.com" in hosts}
+    evidence[ipaddress.ip_address(address)].add("getent_after")
+for address, hosts in declared_answers.items():
+    declared[address] |= hosts
+    evidence[address].add("capture")
+api = before | after | api_answers | {a for a, hosts in declared.items() if "api.github.com" in hosts}
 records = []
 for line in (root / "kernel-connections.log").read_text().splitlines():
     destination = re.search(r"\bDST=(\S+)", line)
@@ -1308,16 +1515,27 @@ for family in installed:
         raise ValueError("missing/ambiguous kernel rule counter")
     counters[family] = int(rows[0])
 required = {"4"} | {str(a.version) for a in api}
-complete = (bool(before and after) and required <= set(installed) and all(calibration.values()) and outside == 0
-            and all(counts[f] == n for f, n in counters.items()))
+kernel_complete = (bool(before and after) and required <= set(installed) and all(calibration.values()) and outside == 0
+                   and all(counts[f] == n for f, n in counters.items()))
 print(json.dumps({
-    "complete": complete,
+    "complete": kernel_complete and not missing,
+    "kernel_complete": kernel_complete,
     "api_destinations": sorted({str(r["destination"]) for r in records if r["destination"] in api}),
-    "attributed_direct": [shown(r, hosts=sorted(declared[r["destination"]])) for r in direct
-                          if r["destination"] not in api and r["destination"] in declared],
-    "unattributed_direct": [shown(r) for r in direct if r["destination"] not in api and r["destination"] not in declared],
+    "attributed_direct": [shown(r, hosts=sorted(declared[r["destination"]]), evidence=sorted(evidence[r["destination"]]))
+                          for r in direct if r["destination"] not in api and r["destination"] in declared],
+    "unattributed_direct": [shown(r, **({"answered_for": sorted(undeclared_answers[r["destination"]])}
+                                        if r["destination"] in undeclared_answers else {}))
+                            for r in direct if r["destination"] not in api and r["destination"] not in declared],
     "rule_packet_counts": counters, "logged_packet_counts": dict(counts), "calibration_packets": calibration,
-    "outside_control_packets": outside, "api_addresses": sorted(str(a) for a in api)}))
+    "outside_control_packets": outside, "api_addresses": sorted(str(a) for a in api),
+    "dns_capture": {
+        "complete": not missing, "missing": missing, "tool": facts.get("tool"),
+        "records": len(entries), "window_records": len(window),
+        "control": {"host": control_host, "cgroup": facts.get("control_cgroup"),
+                    "fill_cgroup": facts.get("fill_cgroup"), "answered": control is not None},
+        "declared_answers": {str(a): sorted(declared_answers[a]) for a in by_address(declared_answers)},
+        "api_answers": [str(a) for a in by_address(api_answers)],
+        "undeclared_answers": {str(a): sorted(undeclared_answers[a]) for a in by_address(undeclared_answers)}}}))
 PY
 }
 

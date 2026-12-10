@@ -7,26 +7,43 @@
 #                    a live sudo whose proxy ended, an empty log and a log naming no pid are not.
 #   fetch_judgment   fetch_judgment_controls, the platform job's own controls (https success
 #                    refused, file: copy accounted, failed build judged and refused, no lastMessage
-#                    never judged); another Bazel version is never judged. Given the retained run,
-#                    each lane's complete failed outage-lint stream keeps its judgment and is
-#                    refused, and each of its complete successful streams passes.
+#                    never judged); another Bazel version is never judged. Given run 48416414161,
+#                    each of its four lanes' complete failed outage-lint stream keeps its judgment
+#                    and is refused, and each of its complete successful streams passes.
 #   scan_invocation  secret_scan_control, the isolation job's own control (a value in a complete
 #                    failed stream and in a cut stream counted); inspect_secrets absent over a
 #                    complete failed stream that holds a canary value counts it and refuses. Given
-#                    the retained run, its complete failed population-lint stream with a synthetic
+#                    run 48416414161, its complete failed population-lint stream with a synthetic
 #                    value added counts that value.
 #   kernel_judgment  calibration alone passes and an attributed flow is recorded; an unattributed
 #                    TCP, UDP or ICMP flow, an API destination, a counter mismatch, a missing
 #                    calibration, a logged outside control, a missing rule family and an
-#                    unparseable record are each refused. Given the retained run, its 13 direct
-#                    flows of the runner's uid are unattributed, so it is refused.
-# Usage: bash .github/proof/observer-fixtures.sh [<directory of the retained proof-*.zip artifacts>]
-# Each fixture is one results.jsonl row, printed as it is judged. Exit 0 when every fixture holds.
+#                    unparseable record are each refused. The resolver capture: a captured answer
+#                    to a lookup of a declared host, or to the origin of its CNAME chain,
+#                    attributes the flow; an answer only for an undeclared name, or one before the
+#                    begin marker or after the end marker, leaves it unattributed; an answer for
+#                    api.github.com makes an API destination, also where a declared host had the
+#                    same answer; a missing, empty or never started capture, a missing marker, a
+#                    missing control lookup, one only before its control marker, one outside the
+#                    fill's cgroup or of an undeclared host, and a capture ended early are each
+#                    incomplete; an unparseable record inside the window fails the judgment. Given
+#                    the retained runs: run 48416414161's 13 direct flows of the runner's uid are
+#                    unattributed, and run 48460626064's one flow to 192.178.218.207 is, and
+#                    neither run holds a resolver capture, so each is refused.
+# Usage: bash .github/proof/observer-fixtures.sh [<directory of retained proof-*.zip artifacts>...]
+# The retained fixtures find each run's artifacts by the run_id of the identity.json they hold, at
+# the zip's root or under its one top directory; given any directory, a run's missing artifact is
+# a failed fixture. Each fixture is one results.jsonl row, printed as it is judged. Exit 0 when
+# every fixture holds.
 
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 
-RETAINED=${1:-}
+RETAINED_DIRS=("$@")
+# The carrier runs whose retained artifacts the fixtures read.
+OLD_RUN=48416414161
+NEW_RUN=48460626064
+TAB=$(printf '\t')
 FIXTURES=$(mktemp -d)
 STAND_INS=()
 cleanup() {
@@ -58,16 +75,33 @@ output_base() { :; }
 # expect <case> <ok> <expected> [<detail>]
 expect() { emit_check "$1" "$2" "$3" "${4:-null}" observer-fixture "$1"; }
 
-# retained_zip <name-prefix>: the first retained <name-prefix>*.zip.
-retained_zip() {
-  local zip
-  for zip in "$RETAINED/$1"*.zip; do
-    if [ -f "$zip" ]; then
-      printf '%s\n' "$zip"
-      return 0
-    fi
+# retained_zips <name-prefix> <run-id>: each retained <name-prefix>*.zip of that run, as
+# "<zip><TAB><member root>" lines; the member root is empty, or the zip's top directory and a slash.
+retained_zips() {
+  local dir zip found root
+  for dir in "${RETAINED_DIRS[@]}"; do
+    for zip in "$dir/$1"*.zip; do
+      [ -f "$zip" ] || continue
+      found=$(unzip -Z1 "$zip" 2> /dev/null | sed -n -E 's#^(([^/]+/)?)identity\.json$#root=\1#p' | head -n 1)
+      [ -n "$found" ] || continue
+      root=${found#root=}
+      if [ "$(unzip -p "$zip" "${root}identity.json" 2> /dev/null | jq -r '.run_id // empty' 2> /dev/null)" = "$2" ]; then
+        printf '%s\t%s\n' "$zip" "$root"
+      fi
+    done
   done
-  return 1
+}
+
+# retained_artifact <case> <name-prefix> <run-id> <count>: given any retained directory, that run
+# must have exactly <count> such artifacts; RETAINED_LINES holds them.
+retained_artifact() {
+  local ok=false found
+  RETAINED_LINES=$(retained_zips "$2" "$3")
+  found=$(printf '%s' "$RETAINED_LINES" | grep -c .)
+  if [ "$found" -eq "$4" ]; then ok=true; fi
+  expect "$1" "$ok" "exactly $4 retained $2*.zip of run $3 among the given directories" \
+    "$(jq -cn --argjson found "$found" --arg zips "$RETAINED_LINES" '{found: $found, zips: ($zips | split("\n") | map(select(. != "")))}')"
+  [ "$ok" = true ]
 }
 
 # 1. proxy_observe.
@@ -102,9 +136,8 @@ proxy_fixture proxy:ended-before-observation false "$sudo_stand_in" "$dir/runnin
 fetch_judgment_controls fixture
 (cd "$FIXTURES/other-bazel" &&
   fetch_control fetch:other-bazel-version "$(case_dir fixture-fetch-controls)/file-copy.json" false false null)
-if [ -n "$RETAINED" ]; then
-  for zip in "$RETAINED"/proof-platform-*.zip; do
-    [ -f "$zip" ] || continue
+if [ "${#RETAINED_DIRS[@]}" -gt 0 ] && retained_artifact "retained-artifacts:$OLD_RUN:platform" proof-platform- "$OLD_RUN" 4; then
+  while IFS="$TAB" read -r zip root; do
     lane=$(basename "$zip" .zip)
     for stream in outage-lint/bep.json outage-lint/aquery.bep.json outage-lint-base/bep.json \
       outage-lint-base/aquery.bep.json outage-resolution-build/bep.json; do
@@ -118,14 +151,14 @@ if [ -n "$RETAINED" ]; then
         predicate='.stream.stream_complete and (.stream.succeeded | not) and .stream.exit_code == "BUILD_FAILURE"'
       fi
       FETCH_DETAIL=null
-      if unzip -p "$zip" "cases/$stream" > "$dir/bep.json"; then
+      if unzip -p "$zip" "${root}cases/$stream" > "$dir/bep.json"; then
         fetch_judgment "$dir/bep.json" "$dir"
         if [ "$FETCH_OK" = "$want" ] && [ -s "$dir/unaccounted-successes.json" ] && printf '%s' "$FETCH_DETAIL" |
           jq -e ".judged and .unaccounted_successes == 0 and $predicate" > /dev/null; then ok=true; fi
       fi
       expect "$name" "$ok" "the retained complete stream keeps its judgment, 0 unaccounted successes, passes $want" "$FETCH_DETAIL"
     done
-  done
+  done <<< "$RETAINED_LINES"
 fi
 
 # 3. scan_invocation and inspect_secrets.
@@ -157,7 +190,9 @@ if printf '%s' "$inspection" | jq -e '.ok == false and .detail.evidence_complete
 expect scan:inspect-absent-failed-stream "$ok" \
   "inspect_secrets absent counts the canary value of a complete failed stream and refuses" \
   "$(printf '%s' "$inspection" | jq -c '.detail // null')"
-if [ -n "$RETAINED" ] && zip=$(retained_zip proof-isolation-); then
+if [ "${#RETAINED_DIRS[@]}" -gt 0 ] && retained_artifact "retained-artifacts:$OLD_RUN:isolation" proof-isolation- "$OLD_RUN" 1; then
+  zip=${RETAINED_LINES%%"$TAB"*}
+  root=${RETAINED_LINES#*"$TAB"}
   invocation=$(case_dir retained-population-lint)
   value=legion-proof-fixture-$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
   printf '%s\n' "$value" > "$WORK/retained-values"
@@ -165,7 +200,7 @@ if [ -n "$RETAINED" ] && zip=$(retained_zip proof-isolation-); then
   : > "$WORK/retained-files"
   ok=false
   facts=null
-  if unzip -p "$zip" cases/population-lint/bep.json > "$WORK/population-lint.bep.json"; then
+  if unzip -p "$zip" "${root}cases/population-lint/bep.json" > "$WORK/population-lint.bep.json"; then
     # The value as one progress event before the stream's last line, its lastMessage event.
     {
       sed '$d' "$WORK/population-lint.bep.json"
@@ -181,9 +216,98 @@ if [ -n "$RETAINED" ] && zip=$(retained_zip proof-isolation-); then
     "a value added to the retained complete failed population-lint stream is counted" "${facts:-null}"
 fi
 
-# 4. kernel_judgment.
+# 4. kernel_judgment and the resolver capture it reads.
 PREFIX='legion-pf-1 '
 API_SAMPLE='4	20.29.134.17'
+# dns_record <state> <question>[><question>...] [<answer>...]: one record as
+# `resolvectl monitor --json=short` prints it. Several questions are a CNAME chain's collected
+# questions, its origin first, and the last is the record's question. Each answer is
+# "A|AAAA|CNAME <owner> <address|target>", in its typed rr form and its raw wire form, or in its
+# raw wire form alone after "raw:".
+dns_record() {
+  python3 - "$@" << 'PY'
+import base64
+import ipaddress
+import json
+import struct
+import sys
+
+
+def wire_name(name):
+    return b"".join(bytes([len(label)]) + label.encode() for label in name.split(".")) + b"\0"
+
+
+state, chain, *answers = sys.argv[1:]
+names = chain.split(">")
+record = {"state": state, "question": [{"class": 1, "type": 1, "name": names[-1]}]}
+if len(names) > 1:
+    record["collectedQuestions"] = [{"class": 1, "type": 1, "name": name} for name in names]
+if state == "rcode-failure":
+    record["rcode"] = 3
+for spec in answers:
+    raw_only = spec.startswith("raw:")
+    kind, owner, value = (spec[4:] if raw_only else spec).split()
+    rtype = {"A": 1, "AAAA": 28, "CNAME": 5}[kind]
+    key = {"class": 1, "type": rtype, "name": owner}
+    if kind == "CNAME":
+        rdata, rr = wire_name(value), {"key": key, "name": value}
+    else:
+        rdata = ipaddress.ip_address(value).packed
+        rr = {"key": key, "address": list(rdata)}
+    raw = base64.b64encode(wire_name(owner) + struct.pack("!HHIH", rtype, 1, 60, len(rdata)) + rdata).decode()
+    record.setdefault("answer", []).append({"raw": raw, "ifindex": 2} if raw_only else {"rr": rr, "raw": raw, "ifindex": 2})
+print(json.dumps(record, separators=(",", ":")))
+PY
+}
+DNS_TAG=legion-proof-dns-1-fixture
+DNS_CGROUP=/legion-proof-fill-1
+DNS_BEGIN=$(dns_record rcode-failure "$DNS_TAG-begin.example.com")
+DNS_CONTROL_MARK=$(dns_record rcode-failure "$DNS_TAG-control.example.com")
+DNS_CONTROL=$(dns_record success bcr.bazel.build 'A bcr.bazel.build 185.199.108.153')
+DNS_END=$(dns_record rcode-failure "$DNS_TAG-end.example.com")
+# The records a fixture adds before the begin marker, inside the window before the control
+# marker, and after the end marker; DNS_PLANT names one fault of the capture, or none.
+DNS_BEFORE=()
+DNS_WINDOW=()
+DNS_AFTER=()
+DNS_PLANT=none
+# dns_base <dir>: the resolver capture and its facts, as the isolation job keeps them.
+dns_base() {
+  local dir=$1 started=true alive=true control_cgroup=$DNS_CGROUP record
+  printf '%s\n' api.github.com bcr.bazel.build dl.google.com github.com proxy.golang.org > "$dir/denied-hosts.txt"
+  if [ "$DNS_PLANT" = control-undeclared ]; then
+    printf '%s\n' api.github.com dl.google.com github.com proxy.golang.org > "$dir/denied-hosts.txt"
+  fi
+  {
+    for record in "${DNS_BEFORE[@]}"; do printf '%s\n' "$record"; done
+    if [ "$DNS_PLANT" != no-begin ]; then printf '%s\n' "$DNS_BEGIN"; fi
+    for record in "${DNS_WINDOW[@]}"; do printf '%s\n' "$record"; done
+    if [ "$DNS_PLANT" = control-before-marker ]; then printf '%s\n' "$DNS_CONTROL"; fi
+    if [ "$DNS_PLANT" != no-control-marker ]; then printf '%s\n' "$DNS_CONTROL_MARK"; fi
+    case $DNS_PLANT in
+      no-control | control-before-marker) ;;
+      *) printf '%s\n' "$DNS_CONTROL" ;;
+    esac
+    if [ "$DNS_PLANT" != no-end ]; then printf '%s\n' "$DNS_END"; fi
+    for record in "${DNS_AFTER[@]}"; do printf '%s\n' "$record"; done
+  } > "$dir/dns-capture.jsonl"
+  case $DNS_PLANT in
+    tool-absent)
+      started=false
+      : > "$dir/dns-capture.jsonl"
+      ;;
+    empty) : > "$dir/dns-capture.jsonl" ;;
+    control-outside-cgroup) control_cgroup=/system.slice/runner-provisioner.service ;;
+    ended-early) alive=false ;;
+  esac
+  jq -n --argjson started "$started" --argjson alive "$alive" --arg tag "$DNS_TAG" \
+    --arg control "$control_cgroup" --arg fill "$DNS_CGROUP" '
+    {tool: "resolvectl monitor --json=short", started: $started, alive_at_end: $alive,
+     begin_marker: ($tag + "-begin.example.com"), control_marker: ($tag + "-control.example.com"),
+     control_host: "bcr.bazel.build", control_cgroup: $control, fill_cgroup: $fill,
+     end_marker: ($tag + "-end.example.com")}' > "$dir/dns-capture.json"
+  if [ "$DNS_PLANT" = missing ]; then rm -f "$dir/dns-capture.json" "$dir/dns-capture.jsonl"; fi
+}
 kernel_record() {
   case $1 in
     ICMP)
@@ -201,7 +325,7 @@ kernel_counters() {
     "$3" "$PREFIX" > "$1/iptables$2-counters.txt"
 }
 # kernel_base <dir> <v4-packets> <v6-packets> <record...>: a contacts directory as the isolation
-# job keeps it. Each record is "PROTOCOL DESTINATION [PORT]".
+# job keeps it, its resolver capture included. Each record is "PROTOCOL DESTINATION [PORT]".
 kernel_base() {
   local dir=$1 v4=$2 v6=$3 record protocol destination port
   shift 3
@@ -216,6 +340,7 @@ kernel_base() {
   done
   kernel_counters "$dir" 4 "$v4"
   kernel_counters "$dir" 6 "$v6"
+  dns_base "$dir"
 }
 # kernel_fixture <case> <families> <v4-packets> <v6-packets> <direct-ok> <jq predicate> <record...>
 kernel_fixture() {
@@ -264,24 +389,112 @@ printf '[    1.000000] %sIN= OUT=eth0 no destination field\n' "$PREFIX" > "$dir/
 ok=false
 if ! kernel_judgment "$dir" "$PREFIX" "4 6" 2> "$dir/judgment-error.log"; then ok=true; fi
 expect kernel:unparseable-record "$ok" "kernel_judgment fails on a record without a destination" null
-if [ -n "$RETAINED" ] && zip=$(retained_zip proof-isolation-); then
-  dir=$(case_dir retained-kernel)
-  for member in api-addresses-before.tsv api-addresses-after.tsv denied-host-addresses.tsv kernel-connections.log \
-    iptables4-counters.txt iptables6-counters.txt kernel-log-families.txt; do
-    unzip -p "$zip" "cases/fill-contacts/$member" > "$dir/$member"
-  done
-  prefix=$(sed -n 's/.*prefix "\(legion-pf-[0-9]*\) ".*/\1 /p' "$dir/iptables4-counters.txt" | head -n 1)
-  families=$(sed -n 's/^kernel connection logging for IP versions://p' "$dir/kernel-log-families.txt")
-  ok=false
-  judgment=null
-  if kernel_judgment "$dir" "$prefix" "$families" 2> "$dir/judgment-error.log"; then
-    judgment=$(cat "$dir/kernel-judgment.json")
-    if ! printf '%s' "$judgment" | direct_traffic_ok && printf '%s' "$judgment" | jq -e '
-      .complete and .api_destinations == [] and .attributed_direct == [] and (.unattributed_direct | length) == 13
-    ' > /dev/null; then ok=true; fi
+
+# The resolver capture: which answers attribute a flow.
+DNS_WINDOW=("$(dns_record success dl.google.com 'A dl.google.com 142.250.80.46')")
+kernel_fixture dns:declared-answer-attributes "4 6" 3 0 true \
+  '.complete and .dns_capture.complete and .unattributed_direct == []
+   and (.attributed_direct | map([.destination, .hosts, .evidence])) == [["142.250.80.46", ["dl.google.com"], ["capture"]]]' \
+  "${CALIBRATION[@]}" "TCP 142.250.80.46 443"
+DNS_WINDOW=(
+  "$(dns_record success dl.google.com 'CNAME dl.google.com www3.l.google.com' 'A www3.l.google.com 142.250.80.78')"
+  "$(dns_record success 'dl.google.com>www3.l.google.com' 'raw:AAAA www3.l.google.com 2607:f8b0:4004:c1b::5b')"
+)
+kernel_fixture dns:cname-chain-origin-attributes "4 6" 3 1 true \
+  '.complete and .unattributed_direct == [] and (.attributed_direct | map([.destination, .hosts]))
+   == [["142.250.80.78", ["dl.google.com"]], ["2607:f8b0:4004:c1b::5b", ["dl.google.com"]]]' \
+  "${CALIBRATION[@]}" "TCP 142.250.80.78 443" "TCP 2607:f8b0:4004:c1b::5b 443"
+DNS_WINDOW=("$(dns_record success storage.googleapis.com 'A storage.googleapis.com 192.178.218.207')")
+kernel_fixture dns:undeclared-answer-unattributed "4 6" 3 0 false \
+  '.complete and .attributed_direct == []
+   and (.unattributed_direct | map([.destination, .answered_for])) == [["192.178.218.207", ["storage.googleapis.com"]]]' \
+  "${CALIBRATION[@]}" "TCP 192.178.218.207 443"
+DNS_WINDOW=(
+  "$(dns_record success api.github.com 'A api.github.com 140.82.112.6')"
+  "$(dns_record success github.com 'A github.com 140.82.112.6')"
+)
+kernel_fixture dns:api-answer-is-api-destination "4 6" 3 0 false \
+  '.complete and .api_destinations == ["140.82.112.6"] and .dns_capture.api_answers == ["140.82.112.6"]
+   and .attributed_direct == [] and .unattributed_direct == []' \
+  "${CALIBRATION[@]}" "TCP 140.82.112.6 443"
+DNS_WINDOW=()
+# An answer before the begin marker, another after the end marker, and a last line cut as a
+# stopped monitor can leave it: none counts, and the cut line outside the window fails nothing.
+DNS_BEFORE=("$(dns_record success dl.google.com 'A dl.google.com 142.250.80.46')")
+DNS_AFTER=("$(dns_record success dl.google.com 'A dl.google.com 142.250.80.46')" '{"state":"success","question":[{"cla')
+kernel_fixture dns:answers-outside-window-unattributed "4 6" 3 0 false \
+  '.complete and .attributed_direct == [] and (.unattributed_direct | map(.destination)) == ["142.250.80.46"]
+   and .dns_capture.declared_answers == {"185.199.108.153": ["bcr.bazel.build"]}' \
+  "${CALIBRATION[@]}" "TCP 142.250.80.46 443"
+DNS_BEFORE=()
+DNS_AFTER=()
+# Each fault of the capture or its control leaves the observation incomplete, so it is refused
+# though the kernel side is complete and no direct flow is unattributed.
+dns_incomplete_fixture() {
+  DNS_PLANT=$2
+  kernel_fixture "$1" "4 6" 2 0 false \
+    ".kernel_complete and (.complete | not) and (.dns_capture.complete | not) and any(.dns_capture.missing[]; . == \"$3\")" \
+    "${CALIBRATION[@]}"
+  DNS_PLANT=none
+}
+dns_incomplete_fixture dns:capture-missing missing "no capture facts"
+dns_incomplete_fixture dns:capture-empty empty "an empty capture"
+dns_incomplete_fixture dns:capture-tool-absent tool-absent "the capture tool did not start"
+dns_incomplete_fixture dns:no-begin-marker no-begin "no begin marker"
+dns_incomplete_fixture dns:no-end-marker no-end "no end marker after the begin marker"
+dns_incomplete_fixture dns:no-control-marker no-control-marker "no control marker inside the window"
+dns_incomplete_fixture dns:control-missing no-control "no answered lookup of the control host after the control marker"
+dns_incomplete_fixture dns:control-before-its-marker control-before-marker \
+  "no answered lookup of the control host after the control marker"
+dns_incomplete_fixture dns:control-outside-fill-cgroup control-outside-cgroup "the control lookup did not run in the fill's cgroup"
+dns_incomplete_fixture dns:control-host-undeclared control-undeclared "the control host is not a declared host"
+dns_incomplete_fixture dns:capture-ended-early ended-early "the capture was not running at the end of the window"
+DNS_WINDOW=('{"state":"success","question":[{"cla')
+dir=$(case_dir dns:unparseable-window-record)
+kernel_base "$dir" 2 0 "${CALIBRATION[@]}"
+DNS_WINDOW=()
+ok=false
+if ! kernel_judgment "$dir" "$PREFIX" "4 6" 2> "$dir/judgment-error.log"; then ok=true; fi
+expect dns:unparseable-window-record "$ok" "kernel_judgment fails on an unparseable resolver record inside the window" null
+
+# retained_kernel_fixture <case> <run> <expected> <jq predicate>: the fill-contacts directory of
+# that run's retained isolation artifact, with the run's declared hosts beside it where the
+# directory has no copy, judged; its observation must be refused and meet the predicate.
+retained_kernel_fixture() {
+  local name=$1 run=$2 line zip root dir member prefix families ok=false judgment=null
+  dir=$(case_dir "$name")
+  line=$(retained_zips proof-isolation- "$run" | head -n 1)
+  if [ -n "$line" ]; then
+    zip=${line%%"$TAB"*}
+    root=${line#*"$TAB"}
+    for member in api-addresses-before.tsv api-addresses-after.tsv denied-host-addresses.tsv kernel-connections.log \
+      iptables4-counters.txt iptables6-counters.txt kernel-log-families.txt denied-hosts.txt dns-capture.json \
+      dns-capture.jsonl; do
+      unzip -p "$zip" "${root}cases/fill-contacts/$member" > "$dir/$member" 2> /dev/null || rm -f "$dir/$member"
+    done
+    if [ ! -f "$dir/denied-hosts.txt" ]; then
+      unzip -p "$zip" "${root}denied-hosts.tsv" 2> /dev/null | cut -f 1 > "$dir/denied-hosts.txt"
+    fi
+    prefix=$(sed -n 's/.*prefix "\(legion-pf-[0-9]*\) ".*/\1 /p' "$dir/iptables4-counters.txt" | head -n 1)
+    families=$(sed -n 's/^kernel connection logging for IP versions://p' "$dir/kernel-log-families.txt")
+    if kernel_judgment "$dir" "$prefix" "$families" 2> "$dir/judgment-error.log"; then
+      judgment=$(cat "$dir/kernel-judgment.json")
+      if ! printf '%s' "$judgment" | direct_traffic_ok && printf '%s' "$judgment" | jq -e "$4" > /dev/null; then ok=true; fi
+    fi
   fi
-  expect kernel:retained-runner-uid-flows "$ok" \
-    "the retained run's 13 direct flows are unattributed, so its observation is refused" "$judgment"
+  expect "$name" "$ok" "$3" "$judgment"
+}
+if [ "${#RETAINED_DIRS[@]}" -gt 0 ]; then
+  retained_kernel_fixture kernel:retained-runner-uid-flows "$OLD_RUN" \
+    "run $OLD_RUN's 13 direct flows are unattributed and it holds no resolver capture, so its observation is refused" \
+    '.kernel_complete and (.complete | not) and (.dns_capture.complete | not) and any(.dns_capture.missing[]; . == "no capture")
+     and .api_destinations == [] and .attributed_direct == [] and (.unattributed_direct | length) == 13'
+  retained_artifact "retained-artifacts:$NEW_RUN:isolation" proof-isolation- "$NEW_RUN" 1
+  retained_kernel_fixture "kernel:retained-$NEW_RUN-no-capture" "$NEW_RUN" \
+    "run $NEW_RUN's flow to 192.178.218.207 is unattributed and it holds no resolver capture, so its observation is refused" \
+    '.kernel_complete and (.complete | not) and (.dns_capture.complete | not) and any(.dns_capture.missing[]; . == "no capture")
+     and .api_destinations == [] and (.attributed_direct | map(.hosts)) == [["golang.org", "proxy.golang.org"], ["golang.org", "proxy.golang.org"]]
+     and (.unattributed_direct | map([.protocol, .destination, .port])) == [["TCP", "192.178.218.207", 443]]'
 fi
 
 jq -c 'select(.ok != true)' "$RESULTS_FILE"

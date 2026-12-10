@@ -4,18 +4,19 @@
 #   host  Before the bootstrap: the host, and what the bootstrap and the native runtime need.
 #   run   After it, each control before the clean reading it guards: the refusals of the host's
 #         ShellCheck pin (wrong digest, missing platform record, no digest, wrong executable),
-#         on macOS of a Linux-only ci_tool, and of an unusable extraction destination before its
-#         usable-destination control; then H's lint facts against B, the eight native checks with
-#         their catalog configurations, the four checkers' resolution, version and bytes, and
-#         Bun, Node, the Biome pin, patch and patched launcher, and the Go SDK; the retired
-#         check-shellcheck.test.sh assertions, disposable proof data, under the host's /bin/bash;
-#         on ubuntu-24.04-arm alone, the full shell class of a scheduled run read by the native
-#         ShellCheck check, measured; then the downloader judgment's synthetic controls; then,
-#         with every declared upstream host denied in /etc/hosts, the same checks, resolution and
-#         language readings in a fresh output root with no disk or remote action cache, each
-#         checker build action executed, and every successful downloader event judged. The
-#         /etc/hosts denial is a host-denial observation of the declared hosts, not a proof that
-#         nothing used the network.
+#         on macOS of a Linux-only ci_tool, and of an unusable extraction destination, read with
+#         fresh, empty repository caches of its own, before its usable-destination control; then
+#         H's lint facts against B, the eight native checks with their catalog configurations, the
+#         four checkers' resolution, version and bytes, and Bun, Node, the Biome pin, patch and
+#         patched launcher (after the unpatched launcher's negative control), and the Go SDK;
+#         the retired check-shellcheck.test.sh assertions, disposable proof data, under the
+#         host's /bin/bash; on ubuntu-24.04-arm alone, the full shell class of a scheduled run
+#         read by the native ShellCheck check, measured; then the downloader judgment's synthetic
+#         controls; then, with every declared upstream host denied in /etc/hosts, the same
+#         checks, resolution and language readings in a fresh output root with no disk or remote
+#         action cache, each checker build action executed, and every successful downloader event
+#         judged. The /etc/hosts denial is a host-denial observation of the declared hosts, not a
+#         proof that nothing used the network.
 
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -115,33 +116,22 @@ control_case() {
 }
 
 # preparation_destination_cases <row> <digest>: a file planted where ci_tool extracts the host's
-# ShellCheck asset (its dist directory), H's rule otherwise unchanged. Bazel 8.9.0's
-# download_and_extract makes its temporary directory inside that destination before it reads the
-# repository cache or starts a download, so the destination alone refuses: ci_tool's refusal
-# must name the row and digest, and the build events must hold no fetch of the row's address.
-# Then the usable destination, in a fresh output root, must prepare the same asset.
+# ShellCheck asset (its dist directory), H's rule otherwise unchanged, then the usable destination,
+# in a fresh output root with the shared caches, which must prepare the same asset.
 preparation_destination_cases() {
   local row=$1 digest=$2 file=bazel/tools/repositories.bzl name=control-unusable-destination
-  local dir backup old new url cached=false events=false ok=false
+  local dir backup old new url ok=false
   dir=$(case_dir "$name")
   backup=$WORK/$name.orig
   url=$(row_field "$row" url)
   [ -n "$url" ] || url=$(row_field "$row" primary)
   [ -n "$url" ] || url=$(row_field "$row" mirror_from)
-  if [ -f "$RC/content_addressable/sha256/$digest/file" ]; then cached=true; fi
   cp -p "$file" "$backup"
   old='    dist = "dist/" + at(rctx.attr.into) if rctx.attr.into else "dist"'
   new=$(printf '%s\n%s' "$old" '    rctx.file(dist, "INFRA-8352 proof carrier: a file where the extraction directory goes\n", executable = False)')
   if [ -n "$url" ] && replace_text_once "$file" "$old" "$new" 2> "$dir/edit.log"; then
     git diff -- "$file" > "$dir/edit.diff"
-    bazel_case "$name" fail \
-      "no source of the row $(ere_escape "$row") of \\.github/ci-tools\\.yaml served the bytes whose sha256 is $digest: $(ere_escape "$url")" \
-      1200 "$WORK/roots/$name" "" build @shellcheck//:shellcheck
-    if jq -es --arg u "$url" '(any(.[]; .lastMessage? == true)) and (any(.[]; .id.fetch.url? == $u) | not)' \
-      "$dir/bep.json" > /dev/null 2>&1; then events=true; fi
-    emit_check "$name:no-download" "$events" "complete build events with no fetch of the row's address: the refusal precedes any download" \
-      "$(jq -cn --arg u "$url" --argjson c "$cached" '{url: $u, asset_in_repository_cache: $c}')" \
-      jq -s "fetch events of $url" "$dir/bep.json"
+    unusable_destination_case "$name" "$row" "$digest" "$url"
   else
     emit_check "$name" false "ci_tool's refusal at an obstructed extraction destination" \
       '{"reason":"the destination plant does not apply to this head, or the row names no address"}' \
@@ -150,17 +140,76 @@ preparation_destination_cases() {
   cp -p "$backup" "$file"
   if git diff --quiet -- "$file"; then ok=true; fi
   emit_check "$name:restored" "$ok" "$file as H holds it" null git diff --exit-code -- "$file"
-  rm_root "$WORK/roots/$name"
   bazel_case control-usable-destination pass - 1200 "$WORK/roots/control-usable-destination" "" build @shellcheck//:shellcheck
   rm_root "$WORK/roots/control-usable-destination"
+}
+
+# unusable_destination_case <case> <row> <digest> <url>: the planted destination read with a fresh
+# output root and fresh, empty repository and repository contents caches of the case's own (RC and
+# RCC, which bazel_case reads, are this function's), so no asset an earlier case cached can stand
+# in for a download. Bazel 8.9.0's download_and_extract makes its temporary directory inside that
+# destination before it reads the repository cache or starts a download, so the destination alone
+# refuses: ci_tool's refusal must name the row and digest, the complete build events must hold no
+# fetch of the row's address, and the asset must not be in the case's repository cache after the
+# build, where a download that ci_tool's digest verified would have stored it. Either one says
+# Bazel downloaded before it refused. The caches go when the case ends.
+unusable_destination_case() {
+  local name=$1 row=$2 digest=$3 url=$4 dir caches RC RCC entry rc_before rcc_before rc_after rcc_after
+  local empty=false complete=false fetches all_fetches cached_after=false ok=false reason=''
+  dir=$(case_dir "$name")
+  caches=$WORK/caches/$name
+  RC=$caches/repository-cache
+  RCC=$caches/repo-contents-cache
+  entry=$RC/content_addressable/sha256/$digest/file
+  rm -rf "$caches"
+  mkdir -p "$RC" "$RCC"
+  rc_before=$(find "$RC" -type f | wc -l | tr -d ' ')
+  rcc_before=$(find "$RCC" -type f | wc -l | tr -d ' ')
+  if [ "$rc_before" = 0 ] && [ "$rcc_before" = 0 ] && [ ! -e "$entry" ]; then empty=true; fi
+  bazel_case "$name" fail \
+    "no source of the row $(ere_escape "$row") of \\.github/ci-tools\\.yaml served the bytes whose sha256 is $digest: $(ere_escape "$url")" \
+    1200 "$WORK/roots/$name" "" build @shellcheck//:shellcheck
+  if [ -e "$entry" ]; then cached_after=true; fi
+  find "$RC" "$RCC" -type f > "$dir/caches-after.txt" 2>&1
+  rc_after=$(find "$RC" -type f | wc -l | tr -d ' ')
+  rcc_after=$(find "$RCC" -type f | wc -l | tr -d ' ')
+  if jq -es 'any(.[]; .lastMessage? == true)' "$dir/bep.json" > /dev/null 2>&1; then complete=true; fi
+  fetches=$(jq -s --arg u "$url" '[.[] | select(.id.fetch.url? == $u)] | length' "$dir/bep.json" 2> /dev/null)
+  all_fetches=$(jq -s '[.[] | select(.id.fetch)] | length' "$dir/bep.json" 2> /dev/null)
+  if [ "$empty" != true ]; then
+    reason="the case's repository caches were not fresh and empty before the build"
+  elif [ "$complete" != true ] || [ -z "$fetches" ]; then
+    reason="the build events are missing or cut, so they cannot show that no download happened"
+  elif [ "$fetches" != 0 ]; then
+    reason="Bazel fetched the row's address before it refused"
+  elif [ "$cached_after" = true ]; then
+    reason="the asset entered the case's empty repository cache: Bazel downloaded it before it refused"
+  else
+    ok=true
+  fi
+  emit_check "$name:no-download" "$ok" "complete build events with no fetch of the row's address, and the asset absent from the case's fresh, empty repository cache after the build: the refusal precedes any download" \
+    "$(jq -cn --arg u "$url" --arg rc "$RC" --arg rcc "$RCC" --argjson empty "$empty" \
+      --argjson rc_before "$rc_before" --argjson rcc_before "$rcc_before" --argjson rc_after "${rc_after:-null}" \
+      --argjson rcc_after "${rcc_after:-null}" --argjson cached "$cached_after" --argjson complete "$complete" \
+      --argjson fetches "${fetches:-null}" --argjson all "${all_fetches:-null}" --arg reason "$reason" '
+      {url: $u, repository_cache: $rc, repo_contents_cache: $rcc, caches_empty_before: $empty,
+       repository_cache_files_before: $rc_before, repo_contents_cache_files_before: $rcc_before,
+       asset_in_repository_cache_before: false, asset_in_repository_cache_after: $cached,
+       repository_cache_files_after: $rc_after, repo_contents_cache_files_after: $rcc_after,
+       build_events_complete: $complete, row_address_fetch_events: $fetches, fetch_events: $all}
+      + (if $reason == "" then {} else {reason: $reason} end)')" \
+    jq -s "fetch events of $url" "$dir/bep.json"
+  rm_root "$WORK/roots/$name"
+  chmod -R u+w "$caches" 2> /dev/null
+  rm -rf "$caches"
 }
 
 # biome_cases <prefix> <output-base>: Biome's version and patch, read from the root package.json
 # and the frozen bun.lock as H's own NativePinLanguageInputs action normalized it, against the
 # prepared install: the package's version, the launcher's bytes against the patch's post-image
-# blob, and the launcher, package and patch among the biome_tree_check action's inputs. Then the
-# prepared launcher runs a child that SIGTERM kills: the patch makes that exit 143, where the
-# unpatched launcher exits 0.
+# blob, and the launcher, package and patch among the biome_tree_check action's inputs. Then a
+# child that prints a line and SIGTERM kills: first the unpatched launcher (biome_unpatched_case)
+# runs it to exit 0, then the prepared launcher runs it, and the patch makes that exit 143.
 biome_cases() {
   local prefix=$1 ob=$2 dir repo launcher launcher_input package package_input node lock_path lock
   local version key patch expected_blob actual_blob ok=false
@@ -209,14 +258,57 @@ biome_cases() {
   tool_version_case "$prefix-biome-version" "^Version: $(ere_escape "$version")\$" \
     "$(first_match "$ob"/external/*+bun_deps/native/biome)" --version
   if [ -f "$launcher" ] && [ -x "$node" ]; then
-    printf '%s\n' '#!/bin/sh' 'kill -TERM "$$"' > "$dir/signal-child"
+    printf '%s\n' '#!/bin/sh' 'echo "signal child ran"' 'kill -TERM "$$"' > "$dir/signal-child"
     chmod +x "$dir/signal-child"
-    run_case "$prefix-biome-patch-signal" pass '^patched launcher exit 143$' 120 bash -c \
+    biome_unpatched_case "$prefix" "$dir" "$node" "$launcher" "$package" "$patch"
+    run_case "$prefix-biome-patch-signal" pass '^signal child ran$ && ^patched launcher exit 143$' 120 bash -c \
       'BIOME_BINARY=$3 "$1" "$2" --version; status=$?; printf "patched launcher exit %s\n" "$status"; [ "$status" -eq 143 ]' \
       proof-biome "$node" "$launcher" "$dir/signal-child"
   else
+    emit_check "$prefix-biome-unpatched-signal" false "the unpatched launcher turns the child's SIGTERM into exit 0, not 143" \
+      '{"reason":"no prepared Biome launcher or Node in the output base"}' "$node" "$launcher" --version
     emit_check "$prefix-biome-patch-signal" false "the prepared patched launcher preserves a child SIGTERM as exit 143" \
       '{"reason":"no prepared Biome launcher or Node in the output base"}' "$node" "$launcher" --version
+  fi
+}
+
+# biome_unpatched_case <prefix> <dir> <node> <launcher> <package> <patch>: the negative control of
+# the patch signal case, run before it. A scratch copy of the prepared launcher, never the prepared
+# install, with the patch's bin/biome change reversed by git apply -R, must hold the patch's
+# pre-image blob while the prepared launcher still holds its post-image; then that copy runs the
+# same child, which it must turn into exit 0, not 143. GIT_CEILING_DIRECTORIES keeps git apply
+# from finding a repository above the scratch copy, so it patches the copy's own files.
+biome_unpatched_case() {
+  local prefix=$1 dir=$2 node=$3 launcher=$4 package=$5 patch=$6 scratch patch_file blobs
+  local pre='' post='' reversed='' prepared ok=false
+  scratch=$dir/unpatched
+  patch_file=$(pwd)/$patch
+  rm -rf "$scratch"
+  mkdir -p "$scratch/bin"
+  blobs=$(awk '/^diff --git / { held = ($0 == "diff --git a/bin/biome b/bin/biome") }
+    held && /^index / { split($2, hash, /\.\./); print hash[1], hash[2] }' "$patch_file" 2> /dev/null)
+  if [ -n "$blobs" ]; then
+    pre=${blobs%% *}
+    post=${blobs#* }
+  fi
+  if cp "$launcher" "$scratch/bin/biome" && cp "$package" "$scratch/package.json" && chmod u+w "$scratch/bin/biome" &&
+    (cd "$scratch" && GIT_CEILING_DIRECTORIES=$dir git apply -R --include=bin/biome "$patch_file") > "$dir/unpatched-apply.log" 2>&1; then
+    reversed=$(git hash-object --no-filters "$scratch/bin/biome")
+  fi
+  prepared=$(git hash-object --no-filters "$launcher")
+  if [ "${#pre}" -eq 40 ] && [ "$reversed" = "$pre" ] && [ "${#post}" -eq 40 ] && [ "$prepared" = "$post" ]; then ok=true; fi
+  emit_check "$prefix-biome-unpatched-launcher" "$ok" "a scratch copy of the prepared launcher with the patch reversed holds the patch's pre-image blob, and the prepared launcher still its post-image" \
+    "$(jq -cn --arg copy "$scratch/bin/biome" --arg pre "$pre" --arg reversed "$reversed" --arg post "$post" \
+      --arg prepared "$prepared" '{copy: $copy, patch_preimage: $pre, copy_blob: $reversed, patch_postimage: $post,
+        prepared_launcher_blob: $prepared}')" \
+    git apply -R --include=bin/biome "$patch_file"
+  if [ "$ok" = true ]; then
+    run_case "$prefix-biome-unpatched-signal" pass '^signal child ran$ && ^unpatched launcher exit 0$' 120 bash -c \
+      'BIOME_BINARY=$3 "$1" "$2" --version; status=$?; printf "unpatched launcher exit %s\n" "$status"; [ "$status" -eq 0 ]' \
+      proof-biome "$node" "$scratch/bin/biome" "$dir/signal-child"
+  else
+    emit_check "$prefix-biome-unpatched-signal" false "the unpatched launcher turns the child's SIGTERM into exit 0, not 143" \
+      '{"reason":"no unpatched copy of the launcher"}' "$node" "$scratch/bin/biome" --version
   fi
 }
 
