@@ -774,8 +774,8 @@ func TestTheRelayStreamsABodyPastItsReplayBoundWhole(t *testing.T) {
 	}
 }
 
-// One byte past ghRelayReplayBound, the relay holds no whole copy of the body and sets no GetBody,
-// so Go's HTTP/2 transport cannot send it again once the upstream refused its stream: gh gets no
+// One byte past ghRelayReplayBound, the relay sets no GetBody even if the detection read holds the
+// whole body, so Go's HTTP/2 transport cannot resend the refused stream: gh gets no
 // answer, and the relay records the transport's "cannot retry" error. The upstream read the whole
 // body once.
 func TestTheRelayCannotResendARefusedBodyPastItsReplayBound(t *testing.T) {
