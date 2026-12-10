@@ -463,7 +463,8 @@ type relaySocket struct {
 	replyOrder []forwardedReply
 	// strayLogged is set once this socket has logged a message on its relay subject that was no
 	// relay frame.
-	strayLogged atomic.Bool
+	strayLogged      atomic.Bool
+	controlFrameHeld atomic.Bool
 	// unknownNaks counts the GitHub frames this socket has answered nak for want of a fresh
 	// repository answer since a fresh answer last decided one (withhold, endUnknownNaks), so a run
 	// of them is logged when it starts and when it ends, not at every delivery the relay makes again.
@@ -707,6 +708,9 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 	socket.endUnknownNaks(verdict)
 	if verdict.action != framePass {
 		socket.withhold(msg, subject, verdict)
+		return
+	}
+	if !socket.controlScopeHoldFrame() {
 		return
 	}
 	socket.enqueue(sid, msg)

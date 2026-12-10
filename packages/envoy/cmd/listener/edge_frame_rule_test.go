@@ -12,9 +12,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -50,14 +52,14 @@ type scopeRig struct {
 
 func newScopeRig(t *testing.T) *scopeRig {
 	t.Helper()
-	rig, _ := newScopeRigSocketReader(t, false)
+	rig, _, _ := newScopeRigSocketReader(t, false)
 	return rig
 }
 
 // newScopeRigSocketReader is newScopeRig whose socket route, when cold is set, judges GitHub
 // frames by a repository reader of its own that has read no answer yet: the other replica of a
 // deployment, before its first read. It returns that reader, the relay's own when cold is unset.
-func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositories) {
+func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositories, *controlScopeJoin) {
 	t.Helper()
 	projects := []string{scopeProject}
 	met := metrics.New()
@@ -75,6 +77,7 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 	edge := &edgeRig{relayRig: rig, projects: projects, met: met, repositories: stand, reader: reader, clock: clock, ticks: make(chan time.Time)}
 	rig.deps.repositories = reader
 	rig.relays.repositories = reader
+	join := &controlScopeJoin{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -82,7 +85,20 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 		runEdgeRepositories(ctx, rig.deps, "test-machine", edge.ticks)
 	}()
 	t.Cleanup(func() {
-		cancel()
+		if !join.withholdCancel {
+			cancel()
+		} else if join.bare {
+			fmt.Fprintf(os.Stderr, "CONTROL scope-bare-join-entry instance=%s timeout=%s at=%s\n", t.Name(), flag.Lookup("test.timeout").Value.String(), time.Now().UTC().Format(time.RFC3339Nano))
+			close(join.entered)
+			<-done
+			return
+		} else {
+			deadline, bounded := t.Deadline()
+			if !bounded || time.Until(deadline) <= 90*time.Second {
+				t.Fatalf("CONTROL UNKNOWN: immediately before repaired cleanup receive, deadline=%v bounded=%t leaves %s; require more than 90s", deadline, bounded, time.Until(deadline))
+			}
+			fmt.Fprintf(os.Stderr, "CONTROL scope-repaired-join-entry instance=%s timeout=%s deadline=%s left=%s at=%s\n", t.Name(), flag.Lookup("test.timeout").Value.String(), deadline.UTC().Format(time.RFC3339Nano), time.Until(deadline), time.Now().UTC().Format(time.RFC3339Nano))
+		}
 		testwait.Receive(t, "the edge repository loop to return once its context ended", done)
 	})
 	rig.relays.setOwned(true)
@@ -106,7 +122,7 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 	// One whole pass of the repository refresh, so a GitHub frame of the project's repository
 	// meets a fresh answer.
 	edge.tick(t)
-	return &scopeRig{edgeRig: edge, socketServer: server}, socketReader
+	return &scopeRig{edgeRig: edge, socketServer: server}, socketReader, join
 }
 
 // openSocket opens session's relay socket with token, subscribes its relay subject and returns
@@ -665,7 +681,7 @@ func TestARelaySocketWithNoFreshAnswerHoldsAGitHubEventForItsSession(t *testing.
 			name = "the socket's replica has read no answer yet"
 		}
 		t.Run(name, func(t *testing.T) {
-			rig, socketReader := newScopeRigSocketReader(t, cold)
+			rig, socketReader, _ := newScopeRigSocketReader(t, cold)
 			const session = "ses_scope_cold_socket"
 			client, _ := registerScopeSession(t, rig, session, "notifications.github.acme.pub.>", "notifications.dispatch.issue."+scopeProject+".>")
 			github := storeScopeEvent(t, rig, "notifications.github.acme.pub.pr.1", `{"kind":"pr","action":"opened","repo":"acme/pub"}`)

@@ -31,6 +31,7 @@ go_library(
         "recipients.go",
         "relay_socket.go",
         "relay_socket_caller.go",
+        "relay_socket_control_disposable.go",
         "relay_socket_queue.go",
         "request_record.go",
         "role_forward_retry.go",
@@ -110,6 +111,7 @@ go_test(
     name = "listener_test",
     timeout = "eternal",  # keep
     srcs = [
+        "a000_relay_control_disposable_test.go",
         "agent_subject_forms_test.go",
         "agent_subject_wake_test.go",
         "api_pods_test.go",
