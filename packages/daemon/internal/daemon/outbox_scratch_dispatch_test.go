@@ -737,13 +737,12 @@ func (d *scratchDispatch) start() {
 	command.Stderr = command.Stdout
 	var span *testdbcost.Span
 	if first && testdbcost.Recording() {
-		database, err := url.Parse(d.database)
-		if err != nil {
-			// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
-			t.Fatalf("scratch Dispatch's database URL does not parse")
+		// A URL that does not parse gets no span, so recording never changes the test's outcome:
+		// Dispatch's own start reports that URL, as it does with no recorder set.
+		if database, err := url.Parse(d.database); err == nil {
+			span = testdbcost.Start(t, "migrate", "daemon scratch dispatch",
+				testdbcost.DB(strings.TrimPrefix(database.Path, "/")), testdbcost.String("process", "child"))
 		}
-		span = testdbcost.Start(t, "migrate", "daemon scratch dispatch",
-			testdbcost.DB(strings.TrimPrefix(database.Path, "/")), testdbcost.String("process", "child"))
 	}
 	// Dispatch inherits the socket and the test keeps its own copy (ownPort).
 	err := command.Start()
