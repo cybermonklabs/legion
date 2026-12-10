@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { openView, press, requireCapability, root, rows, viewPath } from "./page";
-import { VIEWS, type Scenario, type ScenarioCase } from "./scenario-types";
+import { type Scenario, type ScenarioCase, VIEWS } from "./scenario-types";
 
 interface RenderReading {
   firstRows: number | null;
@@ -133,9 +133,9 @@ export const rendererActionStages: Scenario = async (page, source) => {
     const toolbar = root(page).getByRole("button", { name, exact: true });
     const chooser = root(page).locator('[data-testid="issue-presets"] [data-control="display-menu"]');
     if (source.surface.width === 390) {
-      await press(page, source, chooser);
-      await press(page, source, page.getByRole("radio", { name: new RegExp(`^${name}(?: |$)`) }));
-    } else await press(page, source, toolbar);
+      await press(source, chooser);
+      await press(source, page.getByRole("radio", { name: new RegExp(`^${name}(?: |$)`) }));
+    } else await press(source, toolbar);
     await expect(page).toHaveURL(new RegExp(`/${view}(?:[?#]|$)`));
     await expect.poll(async () => (await reading(page)).dispatchMs, { message: `${view} dispatches its required read` }).not.toBeNull();
     const metric = await reading(page);

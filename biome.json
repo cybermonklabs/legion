@@ -63,6 +63,7 @@
       "!packages/envoy-client/src/__tests__/fixtures/dispatch-tool.schema.json",
       "!packages/envoy-client/src/__tests__/fixtures/command-surface.json",
       "!packages/dispatch/web/src/features/refs/__fixtures__/display-trees.json",
+      "!packages/dispatch/web/src/features/issue-page/outline/fixtures/tree-read/**",
       "!packages/contracts/schemas/dispatch-openapi.json",
       "!packages/contracts/schemas/dispatch-openapi-v2.json",
       "!packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json",

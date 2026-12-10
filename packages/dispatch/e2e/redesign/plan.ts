@@ -39,7 +39,7 @@ function stepRow(page: Page, task: Pick<ExpectedTask, "id" | "block" | "issue">)
         `[data-node-row][data-node-id=${JSON.stringify(task.id)}], ` +
         `[data-plan-bar-row][data-task-id=${JSON.stringify(task.block)}]`
     )
-    .filter({ hasText: new RegExp(task.block.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "|\\S") });
+    .filter({ hasText: new RegExp(`${task.block.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}|\\S`) });
 }
 
 function plannedBar(container: Locator): Locator {
@@ -367,7 +367,7 @@ export const pl11: Scenario = async (page, source) => {
   if (first === undefined) throw new Error("plan fixture has no first step");
   const trigger = row(page, first.id).or(stepRow(page, first)).first();
   await expect(trigger).toBeVisible();
-  await press(page, source, trigger);
+  await press(source, trigger);
   await expect(
     trigger.locator("[data-node-words], [data-plan-step-detail]").first(),
     "one press opens the step without an extra unfold tap"
@@ -417,7 +417,7 @@ export const pl12: Scenario = async (page, source) => {
   await expect(retry, "failed read offers explicit Retry").toBeVisible();
   await expect(root(page).getByText(/no plan|empty plan/i)).toHaveCount(0);
   await page.unroute(stepsPattern, abort);
-  await press(page, source, retry);
+  await press(source, retry);
   const first = plan.tasks[0];
   if (first !== undefined) {
     await expect(row(page, first.id).or(stepRow(page, first)).first()).toBeVisible();

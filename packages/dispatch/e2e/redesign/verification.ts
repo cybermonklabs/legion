@@ -99,7 +99,7 @@ export const vt07: Scenario = async (page, source) => {
     for (const result of visible) await expect(row(page, result.id), "the first 50 results start unfolded").toHaveCount(check.serves.length);
     if (total > 50) {
       const more = root(page).getByRole("button", { name: new RegExp(`(?:next 50|50 more).*${total - 50}.*(?:left|remain)`, "i") }).first();
-      await press(page, source, more);
+      await press(source, more);
     }
     for (const result of check.results) await expect(row(page, result.id)).toHaveCount(check.serves.length);
   }

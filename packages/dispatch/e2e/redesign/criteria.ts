@@ -211,7 +211,7 @@ export const cr10: Scenario = async (page, source) => {
   await target.focus();
   const action = target.getByRole("button", { name: "Write a criterion", exact: true });
   await expect(action).toBeVisible();
-  await press(page, source, action);
+  await press(source, action);
   const composer = root(page).locator("[data-criterion-composer], [role='dialog']").first();
   await expect(composer).toBeVisible();
   if (targetNode.author !== undefined) {
@@ -233,9 +233,9 @@ export const cr11: Scenario = async (page, source) => {
   await openView(page, fixture, "conversation");
   const target = row(page, targetNode.id);
   await target.focus();
-  await press(page, source, target.getByRole("button", { name: "Write a criterion", exact: true }));
+  await press(source, target.getByRole("button", { name: "Write a criterion", exact: true }));
   await root(page).getByRole("textbox").last().fill(draft);
-  await press(page, source, root(page).getByRole("button", { name: /Send|Write|Save/i }).last());
+  await press(source, root(page).getByRole("button", { name: /Send|Write|Save/i }).last());
   await expect
     .poll(async () => JSON.stringify(await readProperty(source, canonical.nodes)))
     .toContain(draft);
@@ -260,10 +260,10 @@ export const cr11WritePending: Scenario = async (page, source) => {
   try {
     const target = row(page, targetNode.id);
     await target.focus();
-    await press(page, source, target.getByRole("button", { name: "Write a criterion", exact: true }));
+    await press(source, target.getByRole("button", { name: "Write a criterion", exact: true }));
     await root(page).getByRole("textbox").last().fill(draft);
     const submit = root(page).getByRole("button", { name: /Send|Write|Save/i }).last();
-    await press(page, source, submit);
+    await press(source, submit);
     const sent = await held.arrived;
     expect(sent.postData() ?? "", "write carries exact draft words").toContain(draft);
     await expect(
@@ -288,9 +288,9 @@ export const cr12: Scenario = async (page, source) => {
   await openView(page, fixture, "conversation");
   const target = row(page, targetNode.id);
   await target.focus();
-  await press(page, source, target.getByRole("button", { name: "Write a criterion", exact: true }));
+  await press(source, target.getByRole("button", { name: "Write a criterion", exact: true }));
   await root(page).getByRole("textbox").last().fill(draft);
-  await press(page, source, root(page).getByRole("button", { name: /Send|Write|Save/i }).last());
+  await press(source, root(page).getByRole("button", { name: /Send|Write|Save/i }).last());
   const created = rows(page)
     .and(page.locator('[data-node-type="criterion"]'))
     .filter({ hasText: draft });
@@ -320,9 +320,9 @@ export const cr13WriteSuccess: Scenario = async (page, source) => {
   try {
     const target = row(page, targetNode.id);
     await target.focus();
-    await press(page, source, target.getByRole("button", { name: "Write a criterion", exact: true }));
+    await press(source, target.getByRole("button", { name: "Write a criterion", exact: true }));
     await root(page).getByRole("textbox").last().fill(draft);
-    await press(page, source, root(page).getByRole("button", { name: /Send|Write|Save/i }).last());
+    await press(source, root(page).getByRole("button", { name: /Send|Write|Save/i }).last());
     await held.arrived;
     held.release();
   } finally {
@@ -367,10 +367,10 @@ export const cr14WriteRefused: Scenario = async (page, source) => {
   try {
     const target = row(page, targetNode.id);
     await target.focus();
-    await press(page, source, target.getByRole("button", { name: "Write a criterion", exact: true }));
+    await press(source, target.getByRole("button", { name: "Write a criterion", exact: true }));
     const textbox = root(page).getByRole("textbox").last();
     await textbox.fill(draft);
-    await press(page, source, root(page).getByRole("button", { name: /Send|Write|Save/i }).last());
+    await press(source, root(page).getByRole("button", { name: /Send|Write|Save/i }).last());
     await expect(root(page).locator('[role="alert"], [role="status"]').first()).toContainText(
       "Synthetic criterion refusal."
     );

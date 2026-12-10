@@ -90,13 +90,13 @@ async function state(source: ScenarioSource, graph: GraphEditingFixture) {
 
 async function pick(page: Page, source: ScenarioSource, id: string, name: string) {
   await openMenu(page, id);
-  await press(page, source, item(page, name));
+  await press(source, item(page, name));
 }
 
 async function confirm(page: Page, source: ScenarioSource) {
   const dialog = page.getByRole("dialog");
   await expect(dialog).toHaveCount(1);
-  await press(page, source, dialog.getByRole("button", { name: /^(Confirm|Delete)(?: |$)/ }));
+  await press(source, dialog.getByRole("button", { name: /^(Confirm|Delete)(?: |$)/ }));
 }
 
 function placement(request: Request): unknown {
@@ -138,7 +138,7 @@ async function treeMatches(
 export const ge01: Scenario = async (page, source) => {
   const { graph } = await native(page, source);
   const target = row(page, graph.target.id);
-  await press(page, source, target.getByRole("button", { name: /node menu|node actions/i }));
+  await press(source, target.getByRole("button", { name: /node menu|node actions/i }));
   await expect(menu(page)).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(target).toBeFocused();
@@ -206,7 +206,7 @@ export const ge04: Scenario = async (page, source) => {
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await openMenu(page, graph.prose.id);
-    await press(page, source, item(page, "Retype"));
+    await press(source, item(page, "Retype"));
     for (const panel of await page.getByRole("menu").all()) {
       const box = await panel.boundingBox();
       expect(box).not.toBeNull();
@@ -404,7 +404,7 @@ export const ge09: Scenario = async (page, source) => {
       await page.keyboard.press("Escape");
       continue;
     }
-    await press(page, source, control);
+    await press(source, control);
     await expect.poll(async () => (await nodes(source, graph))
       .find((node) => node.id === entry.node.id)?.supertag).toBe(entry.kind);
     const after = await nodes(source, graph);
@@ -491,7 +491,7 @@ export const ge13: Scenario = async (page, source) => {
     fail = false;
     await page.reload();
     const answered = page.waitForResponse((response) => matches(response.request(), graph.move));
-    await press(page, source, row(page, graph.target.id).getByRole("button", { name: "Retry", exact: true }));
+    await press(source, row(page, graph.target.id).getByRole("button", { name: "Retry", exact: true }));
     const response = await answered;
     await precondition(response.request(), original);
     expect(response.status()).toBe(412);
@@ -611,7 +611,7 @@ async function deleteRace(page: Page, source: ScenarioSource, kind: "count" | "p
   await openMenu(page, graph.target.id);
   const deleteControl = menu(page).getByRole("menuitem", { name: /^Delete \d/ });
   await expect(deleteControl).toBeVisible();
-  await press(page, source, deleteControl);
+  await press(source, deleteControl);
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText(/\d/);
   const oldCount = await dialog.innerText();
@@ -845,7 +845,7 @@ export const ge22DryRunFailed: Scenario = async (page, source) => {
     await expect(retry).toBeVisible();
     const before = await retry.locator("xpath=..").boundingBox();
     fail = false;
-    await press(page, source, retry);
+    await press(source, retry);
     await expect(control).not.toHaveAttribute("aria-disabled", "true");
     const after = await control.boundingBox();
     expect(Math.abs((before?.y ?? Infinity) - (after?.y ?? 0))).toBeLessThanOrEqual(1);
@@ -861,7 +861,7 @@ export const ge23: Scenario = async (page, source) => {
     .toEqual(["check", "criterion", "plan_task", "requirement"]);
   const more = root(page).getByRole("button", { name: /(?:next 50|50 more).*?(?:left|remain)/i }).first();
   await expect(more).toBeVisible();
-  await press(page, source, more);
+  await press(source, more);
   const loaded = await drawnIds(page);
   const reads = watchRequests(page, (request, url) => request.method() === "GET" &&
     url.pathname.endsWith(`/issues/${fixture.key}/tree`)
@@ -914,7 +914,7 @@ export const ge25DryRunAnswer: Scenario = async (page, source) => {
     expect(response.ok()).toBe(true);
     const answer = await response.json() as { count: number; placement_seq: number };
     expect(answer.count).toBeGreaterThan(50);
-    await press(page, source, menu(page).getByRole("menuitem", {
+    await press(source, menu(page).getByRole("menuitem", {
       name: new RegExp(`^Delete.*${answer.count}`),
     }));
     await expect(page.getByRole("dialog")).toContainText(String(answer.count));

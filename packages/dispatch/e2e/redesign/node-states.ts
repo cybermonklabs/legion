@@ -319,16 +319,16 @@ export const ns13: Scenario = async (page, source) => {
     await onScreen(page, row(page, target.id));
   }
   await openView(page, fixture, "graph");
-  await press(page, source, root(page).locator(`[data-node-chip] a[href*="${node.id}"]`).first());
+  await press(source, root(page).locator(`[data-node-chip] a[href*="${node.id}"]`).first());
   await onScreen(page, row(page, node.id));
   const contents = source.surface.width === 390
     ? page.getByTestId("issue-outline-sheet") : page.getByTestId("issue-contents");
   if (source.surface.width === 390) {
-    await press(page, source, root(page).getByRole("button", { name: "Outline", exact: true }));
+    await press(source, root(page).getByRole("button", { name: "Outline", exact: true }));
   }
-  await press(page, source, contents.locator(`[data-to=${JSON.stringify(question.id)}]`));
+  await press(source, contents.locator(`[data-to=${JSON.stringify(question.id)}]`));
   await onScreen(page, row(page, question.id));
-  await press(page, source, root(page).getByRole("button", { name: /filter words/i }));
+  await press(source, root(page).getByRole("button", { name: /filter words/i }));
   await root(page).getByRole("textbox", { name: /words/i }).fill("Maple overtaken");
   await expect(row(page, node.id)).toHaveCount(1);
   await openView(page, fixture, "decisions");
@@ -405,7 +405,7 @@ export const ns15: Scenario = async (page, source) => {
       }
     }
     await expect(root(other)).not.toContainText("Only you");
-    await press(other, source, root(other).getByRole("button", { name: /filter words/i }));
+    await press(source, root(other).getByRole("button", { name: /filter words/i }));
     await root(other).getByRole("textbox", { name: /words/i }).fill(reserved.words);
     await expect(row(other, reserved.id)).toHaveCount(0);
     await expect(root(other)).not.toContainText(reserved.words);

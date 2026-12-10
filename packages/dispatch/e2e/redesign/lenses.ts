@@ -185,7 +185,7 @@ export const li06: Scenario = async (page, source) => {
     .or(root(page).getByRole("link", { name: /the whole chain/i }))
     .first();
   await expect(opener, "node lens chain beyond 50 exposes 'the whole chain'").toBeVisible();
-  await press(page, source, opener);
+  await press(source, opener);
   await expect.poll(() => chainReads.length).toBe(1);
   const chainPanel = root(page).locator("[data-lens-chain-view], [role='dialog']").first();
   await expect(chainPanel).toBeVisible();
@@ -257,7 +257,7 @@ export const li10: Scenario = async (page, source) => {
       .first();
     await expect(chip, `Constrained by chip appears on ${view}`).toBeVisible();
     if (view === "graph") {
-      await press(page, source, chip);
+      await press(source, chip);
       await onScreen(page, row(page, constraint.id));
     }
   }
@@ -302,10 +302,10 @@ export const li12: Scenario = async (page, source) => {
   await openView(page, fixture, "conversation");
   const target = row(page, comment.id);
   await target.focus();
-  await press(page, source, lensButton(target));
+  await press(source, lensButton(target));
   await expect(page.getByRole("menuitem", { name: /Pre-mortem|pre-mortem/i })).toBeVisible();
   await page.keyboard.press("Escape");
-  await press(page, source, lensButton(target));
+  await press(source, lensButton(target));
   await expect(page.getByRole("menuitem", { name: /Pre-mortem|pre-mortem/i })).toBeVisible();
   expect(reads, "catalogue is read once and cached across menu opens").toBe(1);
 };
@@ -320,7 +320,7 @@ export const li12CatalogueLoading: Scenario = async (page, source) => {
     await openView(page, fixture, "conversation");
     const target = row(page, comment.id);
     await target.focus();
-    await press(page, source, lensButton(target));
+    await press(source, lensButton(target));
     await held.arrived;
     const menu = page.getByRole("menu");
     await expect(menu).toBeVisible();
@@ -328,7 +328,7 @@ export const li12CatalogueLoading: Scenario = async (page, source) => {
     held.release();
     await expect(menu.getByRole("menuitem").first()).toBeVisible();
     await page.keyboard.press("Escape");
-    await press(page, source, lensButton(target));
+    await press(source, lensButton(target));
     expect(held.requests, "second open sends no second catalogue read").toHaveLength(1);
   } finally {
     await held.dispose();
@@ -345,13 +345,13 @@ export const li12CatalogueFailed: Scenario = async (page, source) => {
   await openView(page, fixture, "conversation");
   const target = row(page, comment.id);
   await target.focus();
-  await press(page, source, lensButton(target));
+  await press(source, lensButton(target));
   const menu = page.getByRole("menu");
   await expect(menu).toBeVisible();
   const retry = menu.getByRole("button", { name: "Retry", exact: true });
   await expect(retry, "failed catalogue shows reason and Retry, not an empty menu").toBeVisible();
   await page.unroute("**/api/v2/lens-kinds*", fail);
-  await press(page, source, retry);
+  await press(source, retry);
   await expect(menu.getByRole("menuitem").first()).toBeVisible();
 };
 
@@ -370,8 +370,8 @@ export const li13: Scenario = async (page, source) => {
     await openView(page, fixture, target.view);
     const node = row(page, target.id).first();
     await node.focus();
-    await press(page, source, lensButton(node));
-    await press(page, source, page.getByRole("menuitem").first());
+    await press(source, lensButton(node));
+    await press(source, page.getByRole("menuitem").first());
     const read = await source.request<components["schemas"]["NodeLenses"]>(
       "GET",
       `/api/v2/lenses?on=${encodeURIComponent(target.reference)}`
@@ -393,8 +393,8 @@ export const li14: Scenario = async (page, source) => {
   await openView(page, fixture, "conversation");
   const target = row(page, branch.root);
   await target.focus();
-  await press(page, source, lensButton(target));
-  await press(page, source, page.getByRole("menuitem").first());
+  await press(source, lensButton(target));
+  await press(source, page.getByRole("menuitem").first());
   const created = rows(page).and(page.locator('[data-node-type="lens"]')).last();
   await onScreen(page, created);
   const id = await created.getAttribute("data-node-id");
@@ -414,8 +414,8 @@ export const li14InvokeSuccessOutline: Scenario = async (page, source) => {
   try {
     const target = row(page, comment.id);
     await target.focus();
-    await press(page, source, lensButton(target));
-    await press(page, source, page.getByRole("menuitem").first());
+    await press(source, lensButton(target));
+    await press(source, page.getByRole("menuitem").first());
     await held.arrived;
     await expect(target).toContainText(/Examining/i);
     held.release();
@@ -434,8 +434,8 @@ export const li15: Scenario = async (page, source) => {
   await openView(page, fixture, "spec");
   const target = row(page, statement.id);
   await target.focus();
-  await press(page, source, lensButton(target));
-  await press(page, source, page.getByRole("menuitem").first());
+  await press(source, lensButton(target));
+  await press(source, page.getByRole("menuitem").first());
   const status = target.locator('[role="status"]').or(root(page).locator('[role="status"]')).first();
   await expect(status, "filter shows one status sentence with a link to Graph").toBeVisible();
   await expect(status.getByRole("link")).toHaveAttribute("href", /\/graph/);
@@ -453,8 +453,8 @@ export const li15InvokeSuccessFilter: Scenario = async (page, source) => {
   try {
     const target = row(page, statement.id);
     await target.focus();
-    await press(page, source, lensButton(target));
-    await press(page, source, page.getByRole("menuitem").first());
+    await press(source, lensButton(target));
+    await press(source, page.getByRole("menuitem").first());
     await held.arrived;
     held.release();
     const status = root(page).locator('[role="status"]').first();
@@ -490,8 +490,8 @@ export const li16Refusal: Scenario = async (page, source) => {
   try {
     const target = row(page, comment.id);
     await target.focus();
-    await press(page, source, lensButton(target));
-    await press(page, source, page.getByRole("menuitem").first());
+    await press(source, lensButton(target));
+    await press(source, page.getByRole("menuitem").first());
     await expect(root(page).locator('[role="alert"], [role="status"]').first()).toContainText(
       "Synthetic canonical lens refusal."
     );
@@ -515,8 +515,8 @@ export const li16GoneTarget: Scenario = async (page, source) => {
   const held = await holdRequest(page, new RegExp(`/api/v2/issues/${fixture.key}/lenses$`), "POST");
   try {
     await target.focus();
-    await press(page, source, lensButton(target));
-    await press(page, source, page.getByRole("menuitem").first());
+    await press(source, lensButton(target));
+    await press(source, page.getByRole("menuitem").first());
     await held.arrived;
     // Second client deletes the target while Examining is held.
     await source.request(
@@ -553,8 +553,8 @@ export const li17InvokePending: Scenario = async (page, source) => {
   try {
     const target = row(page, comment.id);
     await target.focus();
-    await press(page, source, lensButton(target));
-    await press(page, source, page.getByRole("menuitem").first());
+    await press(source, lensButton(target));
+    await press(source, page.getByRole("menuitem").first());
     await held.arrived;
     await expect(target, "Examining stays on target row while pending").toContainText(/Examining/i);
     // Repeated input while pending must send no second invocation.
@@ -606,8 +606,8 @@ export const li19: Scenario = async (page, source) => {
     await expect(memo).toHaveAttribute("data-memo-node-id", canonical.memo.id);
     await memo.focus();
     await expect(lensButton(memo), `memo surface carries Lens control in ${view}`).toBeVisible();
-    await press(page, source, lensButton(memo));
-    await press(page, source, page.getByRole("menuitem").first());
+    await press(source, lensButton(memo));
+    await press(source, page.getByRole("menuitem").first());
     const memoLens = memo.locator("[data-memo-lens]").last();
     await onScreen(page, memoLens);
     await expect(row(page, canonical.memo.id), "memo never becomes an outline row").toHaveCount(0);
@@ -624,8 +624,8 @@ export const li20: Scenario = async (page, source) => {
     const memo = page.locator("[data-memo-surface]");
     await expect(memo).toBeVisible();
     await memo.focus();
-    await press(page, source, lensButton(memo));
-    await press(page, source, page.getByRole("menuitem").first());
+    await press(source, lensButton(memo));
+    await press(source, page.getByRole("menuitem").first());
     const status = memo.locator('[role="status"]').or(root(page).locator('[role="status"]')).first();
     await expect(status).toBeVisible();
     await expect(status.getByRole("link")).toHaveAttribute("href", /\/graph/);

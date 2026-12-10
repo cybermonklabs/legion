@@ -14,7 +14,7 @@ export const sp01: Scenario = async (page, source) => {
   await expect(provenance, "the statement keeps its recorded shaping decision within the item").toContainText(decision.words);
   const sourceLink = provenance.getByRole("link").first();
   await expect(sourceLink).toHaveAttribute("href", /.+/);
-  await press(page, source, sourceLink);
+  await press(source, sourceLink);
   await expect(row(page, decision.id)).toBeVisible();
   await page.goBack();
   await expect(row(page, statement.id)).toBeVisible();
@@ -72,7 +72,7 @@ export const sp05: Scenario = async (page, source) => {
   await openView(page, fixture, "spec");
   const link = row(page, statement.id).getByRole("link", { name: /decision|Cedar/i }).first();
   await expect(link, "a statement exposes its canonical shaping decision").toHaveAttribute("href", /.+/);
-  await press(page, source, link);
+  await press(source, link);
   await openView(page, fixture, "decisions");
   await chooseAnswer(page, source, ask.id);
   await expect.poll(async () => (await source.request<{ ask: { answer: { selected: string[] } | null } }>("GET", `/api/v1/asks/${ask.id}`)).ask.answer?.selected).toEqual(["Amber"]);
@@ -82,7 +82,7 @@ export const sp05: Scenario = async (page, source) => {
 };
 
 export const specCases: readonly ScenarioCase[] = [
-  { id: "SP-01", run: sp01, base: "fails on whole coherent statement/provenance item" },
+  { id: "SP-01", run: sp01, base: "passes as retained statement with its shaping decision" },
   { id: "SP-02", run: sp02, base: "passes as retained" },
   { id: "SP-03", run: sp03, base: "fails on recorded decision words and author beside statement" },
   { id: "SP-04", run: sp04, base: "fails on honest missing-provenance line" },

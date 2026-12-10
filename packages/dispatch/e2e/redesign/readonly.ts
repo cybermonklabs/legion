@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { openActualDocument, openView, recordInput, requireCapability, root, row, words } from "./page";
-import { VIEWS, type Scenario, type ScenarioCase } from "./scenario-types";
+import { type Scenario, type ScenarioCase, VIEWS } from "./scenario-types";
 
 export const ro01: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");

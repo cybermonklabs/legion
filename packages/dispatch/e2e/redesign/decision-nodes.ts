@@ -156,7 +156,7 @@ export const dn06: Scenario = async (page, source) => {
     ["drawn", row(page, loose.id)],
     ["folded", foot],
   ]) === "folded") {
-    await press(page, source, foot);
+    await press(source, foot);
   }
   await expect(part(page, loose.id)).toHaveAttribute("data-decisions-part", "agents");
   const parts = await root(page).locator("[data-decisions-part]").evaluateAll((nodes) =>
@@ -178,7 +178,7 @@ export const dn07: Scenario = async (page, source) => {
   const before = await drawnIds(page);
   const more = section.getByRole("button", { name: /(?:next 20|20 more).*?(?:remain|left)/i });
   await expect(more).toBeVisible();
-  await press(page, source, more);
+  await press(source, more);
   await expect(section.locator("[data-node-row]")).toHaveCount(40);
   const after = await drawnIds(page);
   const first = after.find((id) => id !== null && !before.includes(id));
@@ -259,7 +259,7 @@ export const dn11KeepPending: Scenario = async (page, source) => {
   const { fixture, decision, entry, path } = await waiting(page, source);
   const held = await holdRequest(page, `**${path}`, "POST");
   try {
-    await press(page, source, row(page, decision.id).getByRole("button", { name: "Keep", exact: true }));
+    await press(source, row(page, decision.id).getByRole("button", { name: "Keep", exact: true }));
     const sent = await held.arrived;
     expect(sent.postDataJSON()).toEqual({ text_sha256: entry.text_sha256 });
     await expect(part(page, decision.id)).toHaveAttribute("data-decisions-part", "review");
@@ -279,7 +279,7 @@ export const dn11KeepSuccess: Scenario = async (page, source) => {
   const held = await holdRequest(page, `**${path}`, "POST");
   const reread = await holdRequest(page, decisionReadPattern(fixture.key));
   try {
-    await press(page, source, row(page, decision.id).getByRole("button", { name: "Keep", exact: true }));
+    await press(source, row(page, decision.id).getByRole("button", { name: "Keep", exact: true }));
     await held.arrived;
     held.release();
     await expect.poll(() => reread.requests.length, {
@@ -309,7 +309,7 @@ export const dn11KeepNetworkRetry: Scenario = async (page, source) => {
     else await route.continue();
   });
   try {
-    await press(page, source, row(page, decision.id).getByRole("button", { name: "Keep", exact: true }));
+    await press(source, row(page, decision.id).getByRole("button", { name: "Keep", exact: true }));
     const first = await held.arrived;
     held.release();
     const retry = root(page).getByRole("button", { name: "Retry", exact: true }).first();
@@ -328,7 +328,7 @@ export const dn11KeepNetworkRetry: Scenario = async (page, source) => {
     const answered = page.waitForResponse((response) =>
       response.request().method() === "POST" && new URL(response.url()).pathname === path
     );
-    await press(page, source, retry);
+    await press(source, retry);
     await expect.poll(() => held.requests.length).toBe(count + 1);
     expect(held.requests.at(-1)?.postDataJSON()).toEqual(first.postDataJSON());
     expect(held.requests.at(-1)?.postDataJSON()).toEqual({ text_sha256: entry.text_sha256 });
@@ -393,7 +393,7 @@ export const dn12KeepChanged: Scenario = async (page, source) => {
   const held = await holdRequest(page, `**${path}`, "POST");
   const changed = "Zinnia decision words changed in another session.";
   try {
-    await press(page, source, row(page, decision.id).getByRole("button", { name: "Keep", exact: true }));
+    await press(source, row(page, decision.id).getByRole("button", { name: "Keep", exact: true }));
     const request = await held.arrived;
     expect(request.postDataJSON()).toEqual({ text_sha256: entry.text_sha256 });
     await editArtifact(fixture.spec.id, {
@@ -426,7 +426,7 @@ async function changeDecision(page: Page, source: ScenarioSource, pending: boole
   if (decision === undefined) throw new Error("Change fixture has no decision");
   await openView(page, fixture, "decisions");
   const target = row(page, decision.id);
-  await press(page, source, target.getByRole("button", { name: "Change", exact: true }));
+  await press(source, target.getByRole("button", { name: "Change", exact: true }));
   const composer = target.locator("form");
   await expect(composer).toHaveCount(1);
   const quote = composer.getByTestId("decision-quote");
@@ -438,7 +438,7 @@ async function changeDecision(page: Page, source: ScenarioSource, pending: boole
   );
   const held = await holdRequest(page, `**/api/v*/issues/${fixture.key}/comments`, "POST");
   try {
-    await press(page, source, composer.getByRole("button", { name: /Send(?: change)?/i }));
+    await press(source, composer.getByRole("button", { name: /Send(?: change)?/i }));
     const sent = await held.arrived;
     const body = sent.postDataJSON() as { body: string; anchor: Record<string, unknown> };
     expect(body.body).toBe(draft);
@@ -510,9 +510,9 @@ export const dn14: Scenario = async (page, source) => {
     expect(reads, `${view} sends no separate decisions read`).toHaveLength(0);
   }
   if (source.surface.width === 390) {
-    await press(page, source, root(page).locator('[data-control="display-menu"]'));
-    await press(page, source, page.getByRole("radio", { name: /^Decisions(?: |$)/ }));
-  } else await press(page, source, root(page).getByRole("button", { name: /^Decisions(?: |$)/ }));
+    await press(source, root(page).locator('[data-control="display-menu"]'));
+    await press(source, page.getByRole("radio", { name: /^Decisions(?: |$)/ }));
+  } else await press(source, root(page).getByRole("button", { name: /^Decisions(?: |$)/ }));
   await expect(row(page, fixture.decisions[0]?.id ?? "")).toHaveCount(1);
   expect(reads).toHaveLength(1);
   expect(new URL(reads[0]?.url() ?? "http://invalid").searchParams.get("view")).toBe("decisions");

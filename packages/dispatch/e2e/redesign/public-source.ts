@@ -37,6 +37,7 @@ import {
   type ExpectedLens, type ExpectedNode, type FixtureName, PendingCapability,
   type ScenarioFixture, type ScenarioSource,
 } from "./scenario-types";
+
 async function ordinary(): Promise<ScenarioFixture> {
   const statement = wordsAtLength(2_000, "Amber statement head", "Amber statement tail.");
   const owner = await seedOwner("TABS", requirement("r-one", statement) + requirement("r-two", "Birch statement has no recorded decision."));
@@ -543,7 +544,7 @@ async function withThreads(fixture: ScenarioFixture, paging: boolean): Promise<S
   const deep = await seedDeepThread(fixture.key, fixture.spec.id, fixture.anchored.quote);
   const deepWords = "Amber thread level 1. [Synthetic notes](/issues/" +
     `${fixture.key}/documents).`;
-  await editComment(deep.root.id, { body: deepWords, expected_edited_at: deep.root.edited_at });
+  await editComment(deep.root.id, { body: deepWords });
   const asNode = (item: { id: string; body: string; created_at: string }): ExpectedNode => ({
     id: item.id, kind: "comment", words: item.body, time: item.created_at,
   });

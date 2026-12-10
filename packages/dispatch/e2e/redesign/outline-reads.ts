@@ -294,7 +294,7 @@ export const or08: Scenario = async (page, source) => {
     const coldSource: ScenarioSource = {
       ...source, surface: { width: 390, height: 844, hasTouch: true },
     };
-    await press(cold, coldSource, control);
+    await press(coldSource, control);
     await expect(cold.locator(`[data-filter-count=${JSON.stringify(view)}]`)).toHaveText(before);
     await expect(cold.locator(`[data-filter-count=${JSON.stringify(view)}]`))
       .toHaveText(String(first.counts?.[view]));
@@ -418,7 +418,7 @@ export const or13: Scenario = async (page, source) => {
     const control = root(page).getByRole("button", {
       name: new RegExp(`(?:next 50|50 more).*${branch.children.length - loaded}.*(?:left|remain)`, "i"),
     });
-    await press(page, source, control);
+    await press(source, control);
     const first = branch.children[loaded];
     if (first === undefined) throw new Error("next child page has no first row");
     await onScreen(page, row(page, first.id));
@@ -427,15 +427,15 @@ export const or13: Scenario = async (page, source) => {
     (url.searchParams.has("comments_before") || url.pathname.endsWith("/comments") &&
       (url.searchParams.has("before") || url.searchParams.has("offset")))
   );
-  await press(page, source, root(page).getByRole("button", { name: /older.*200/i }).first());
+  await press(source, root(page).getByRole("button", { name: /older.*200/i }).first());
   expect(olderReads).toHaveLength(1);
   if (source.surface.width === 390) {
-    await press(page, source, root(page).getByRole("button", { name: "Outline", exact: true }));
+    await press(source, root(page).getByRole("button", { name: "Outline", exact: true }));
   }
   const contents = source.surface.width === 390
     ? page.getByTestId("issue-outline-sheet") : page.getByTestId("issue-contents");
   const beforeFoot = olderReads.length;
-  await press(page, source, contents.getByRole("button", { name: /older.*200/i }));
+  await press(source, contents.getByRole("button", { name: /older.*200/i }));
   await expect.poll(() => olderReads.length).toBe(beforeFoot + 1);
   const ids = await drawnIds(page);
   expect(new Set(ids).size).toBe(ids.length);
@@ -467,7 +467,7 @@ export const or15InitialReadFailed: Scenario = async (page, source) => {
   } finally {
     await held.dispose();
   }
-  await press(page, source, root(page).getByRole("button", { name: "Retry", exact: true }));
+  await press(source, root(page).getByRole("button", { name: "Retry", exact: true }));
   await expect(row(page, fixture.asks[0]?.id ?? "")).toHaveCount(1);
 };
 
@@ -485,7 +485,7 @@ export const or15LaterPageFailed: Scenario = async (page, source) => {
     else await route.continue();
   });
   try {
-    await press(page, source, nextPage(page));
+    await press(source, nextPage(page));
     const request = await held.arrived;
     const url = new URL(request.url());
     const canonical = await source.request<OutlineRead>("GET", url.pathname + url.search);
@@ -495,7 +495,7 @@ export const or15LaterPageFailed: Scenario = async (page, source) => {
     expect(await drawnIds(page)).toEqual(before);
     await expect(retry.locator("..")).toContainText(remainder.match(/\d+/g)?.at(-1) ?? remainder);
     failedRead = false;
-    await press(page, source, retry);
+    await press(source, retry);
     await expect(nextPage(page)).toBeVisible();
     const after = await drawnIds(page);
     expect(new Set(after).size).toBe(after.length);
@@ -516,7 +516,7 @@ async function laterPage(page: Page, source: ScenarioSource, success: boolean): 
   const before = await rowPlaces(page);
   const held = await holdRequest(page, outlinePattern(fixture.key, true));
   try {
-    await press(page, source, nextPage(page));
+    await press(source, nextPage(page));
     const request = await held.arrived;
     expect(held.requests).toHaveLength(1);
     await keepPlaces(page, before);
@@ -549,10 +549,10 @@ export const or16: Scenario = async (page, source) => {
   const reads = readLog(page, fixture.key);
   const target = row(page, branch.root);
   await target.focus();
-  await press(page, source, target.getByRole("button", { name: "Reply", exact: true }));
+  await press(source, target.getByRole("button", { name: "Reply", exact: true }));
   const draft = "Zinnia writes after loading a later page.";
   await root(page).getByRole("textbox").last().fill(draft);
-  await press(page, source, root(page).getByRole("button", { name: /Send|Reply/i }).last());
+  await press(source, root(page).getByRole("button", { name: /Send|Reply/i }).last());
   await expect.poll(async () => JSON.stringify(await source.request(
     "GET", `/api/v1/issues/${fixture.key}/comments`
   ))).toContain(draft);

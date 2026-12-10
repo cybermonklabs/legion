@@ -89,7 +89,7 @@ export const cv07: Scenario = async (page, source) => {
     for (const child of branch.children.slice(shown)) await expect(row(page, child.id)).toHaveCount(0);
     const more = root(page).getByRole("button", { name: new RegExp(`(?:next 50|50 more).*${197 - shown}.*(?:left|remain)`, "i") });
     await expect(more, "wide branches name the exact unshown child count").toHaveCount(1);
-    await press(page, source, more);
+    await press(source, more);
   }
   for (const child of branch.children) {
     await expect(row(page, child.id)).toHaveCount(1);
@@ -104,7 +104,7 @@ export const cv08: Scenario = async (page, source) => {
   await openView(page, fixture, "conversation");
   const older = root(page).getByRole("button", { name: /(?:older|previous).*200/i }).first();
   await expect(older, "older comments are reachable above the first row").toBeVisible();
-  await press(page, source, older);
+  await press(source, older);
   expect(reads).toHaveLength(1);
   const ids = await rows(page).evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-node-id")));
   expect(new Set(ids).size).toBe(ids.length);

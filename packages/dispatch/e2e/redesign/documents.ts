@@ -50,10 +50,10 @@ async function createFolderThroughUI(
 ): Promise<void> {
   const control = root(page).getByRole("button", { name: /New folder|Create folder/i });
   await expect(control).toBeVisible();
-  await press(page, source, control);
+  await press(source, control);
   const input = root(page).getByRole("textbox", { name: /folder name|name/i }).last();
   await input.fill(name);
-  await press(page, source, root(page).getByRole("button", { name: /Create|Save/i }).last());
+  await press(source, root(page).getByRole("button", { name: /Create|Save/i }).last());
 }
 
 async function createFolderViaApi(
@@ -98,7 +98,7 @@ export const dv01: Scenario = async (page, source) => {
     name: new RegExp(`(?:next 20|20 more|more).*${remainder}`, "i"),
   });
   await expect(more, "pager names the exact remainder past 20").toHaveCount(1);
-  await press(page, source, more);
+  await press(source, more);
   await expect(entries).toHaveCount(DOCUMENT_PAGE_SIZE * 2);
 };
 
@@ -146,7 +146,7 @@ export const dv04: Scenario = async (page, source) => {
     .or(root(page).getByRole("link", { name: /back|all documents/i }))
     .first();
   await expect(back, "opened document offers a way back to the list").toBeVisible();
-  await press(page, source, back);
+  await press(source, back);
   await expect(
     root(page).getByRole("link", { name: fixture.resource.name, exact: true }),
     "way back returns to the Documents list at the same place"
@@ -167,16 +167,16 @@ export const dv05: Scenario = async (page, source) => {
 
   // Rename Amber folder -> Cedar folder.
   const amber = folderRow(page, "Amber folder");
-  await press(page, source, amber.getByRole("button", { name: /Rename/i }));
+  await press(source, amber.getByRole("button", { name: /Rename/i }));
   const renameInput = root(page).getByRole("textbox", { name: /name/i }).last();
   await renameInput.fill("Cedar folder");
-  await press(page, source, root(page).getByRole("button", { name: /Save|Rename/i }).last());
+  await press(source, root(page).getByRole("button", { name: /Save|Rename/i }).last());
   await expect.poll(async () => (await listFolders(source, fixture.key)).some((f) => f.name === "Cedar folder")).toBe(true);
 
   // Move Birch folder inside Cedar folder (nested folders).
   const birch = folderRow(page, "Birch folder");
-  await press(page, source, birch.getByRole("button", { name: /Move/i }));
-  await press(page, source, page.getByRole("menuitem", { name: "Cedar folder", exact: true }).or(page.getByRole("option", { name: "Cedar folder", exact: true })));
+  await press(source, birch.getByRole("button", { name: /Move/i }));
+  await press(source, page.getByRole("menuitem", { name: "Cedar folder", exact: true }).or(page.getByRole("option", { name: "Cedar folder", exact: true })));
   await expect.poll(async () => {
     const folders = await listFolders(source, fixture.key);
     const cedar = folders.find((f) => f.name === "Cedar folder");
@@ -197,11 +197,11 @@ export const dv05WritePending: Scenario = async (page, source) => {
   const held = await holdRequest(page, new RegExp(`/api/v2/folders/${created.id}$`), "PATCH");
   try {
     const target = folderRow(page, "Alder pending");
-    await press(page, source, target.getByRole("button", { name: /Rename/i }));
+    await press(source, target.getByRole("button", { name: /Rename/i }));
     const input = root(page).getByRole("textbox", { name: /name/i }).last();
     await input.fill("Aspen renamed");
     const confirm = root(page).getByRole("button", { name: /Save|Rename/i }).last();
-    await press(page, source, confirm);
+    await press(source, confirm);
     await held.arrived;
     await expect(
       folderRow(page, "Alder pending"),
@@ -225,9 +225,9 @@ export const dv05WriteSuccess: Scenario = async (page, source) => {
   await page.reload();
   const held = await holdRequest(page, new RegExp(`/api/v2/folders/${created.id}$`), "PATCH");
   try {
-    await press(page, source, folderRow(page, "Alder before").getByRole("button", { name: /Rename/i }));
+    await press(source, folderRow(page, "Alder before").getByRole("button", { name: /Rename/i }));
     await root(page).getByRole("textbox", { name: /name/i }).last().fill("Aspen after");
-    await press(page, source, root(page).getByRole("button", { name: /Save|Rename/i }).last());
+    await press(source, root(page).getByRole("button", { name: /Save|Rename/i }).last());
     await held.arrived;
     await expect(folderRow(page, "Aspen after")).toHaveCount(0);
     held.release();
@@ -254,10 +254,10 @@ export const dv06: Scenario = async (page, source) => {
     folder_id: first.id,
   });
   await page.reload();
-  await press(page, source, folderRow(page, "Folder one"));
+  await press(source, folderRow(page, "Folder one"));
   const docRow = root(page).locator("[data-document-row]").filter({ hasText: fixture.resource.name });
-  await press(page, source, docRow.getByRole("button", { name: /Move/i }));
-  await press(page, source, page.getByRole("menuitem", { name: "Folder two", exact: true }).or(page.getByRole("option", { name: "Folder two", exact: true })));
+  await press(source, docRow.getByRole("button", { name: /Move/i }));
+  await press(source, page.getByRole("menuitem", { name: "Folder two", exact: true }).or(page.getByRole("option", { name: "Folder two", exact: true })));
   await expect.poll(() => folderOfArtifact(source, fixture.resource.id)).toBe(second.id);
   const after = await source.request<{ ref_key: string; versions: { number: number }[] }>(
     "GET",
@@ -279,9 +279,9 @@ export const dv07: Scenario = async (page, source) => {
     folder_id: doomed.id,
   });
   await page.reload();
-  await press(page, source, folderRow(page, "Parent folder"));
-  await press(page, source, folderRow(page, "Middle folder").getByRole("button", { name: /Delete/i }));
-  await press(page, source, page.getByRole("button", { name: /Confirm|Delete/i }).last());
+  await press(source, folderRow(page, "Parent folder"));
+  await press(source, folderRow(page, "Middle folder").getByRole("button", { name: /Delete/i }));
+  await press(source, page.getByRole("button", { name: /Confirm|Delete/i }).last());
   await expect.poll(async () => {
     const folders = await listFolders(source, fixture.key);
     return !folders.some((f) => f.id === doomed.id);
@@ -307,9 +307,9 @@ export const dv07WritePending: Scenario = async (page, source) => {
   await page.reload();
   const held = await holdRequest(page, new RegExp(`/api/v2/folders/${doomed.id}$`), "DELETE");
   try {
-    await press(page, source, folderRow(page, "Delete pending folder").getByRole("button", { name: /Delete/i }));
+    await press(source, folderRow(page, "Delete pending folder").getByRole("button", { name: /Delete/i }));
     const confirm = page.getByRole("button", { name: /Confirm|Delete/i }).last();
-    await press(page, source, confirm);
+    await press(source, confirm);
     await held.arrived;
     await expect(
       folderRow(page, "Delete pending folder"),
@@ -335,8 +335,8 @@ export const dv07WriteSuccess: Scenario = async (page, source) => {
   await page.reload();
   const held = await holdRequest(page, new RegExp(`/api/v2/folders/${doomed.id}$`), "DELETE");
   try {
-    await press(page, source, folderRow(page, "Delete success folder").getByRole("button", { name: /Delete/i }));
-    await press(page, source, page.getByRole("button", { name: /Confirm|Delete/i }).last());
+    await press(source, folderRow(page, "Delete success folder").getByRole("button", { name: /Delete/i }));
+    await press(source, page.getByRole("button", { name: /Confirm|Delete/i }).last());
     await held.arrived;
     await expect(folderRow(page, "Delete success folder")).toBeVisible();
     held.release();
@@ -455,9 +455,8 @@ export const dv10WriteRefused: Scenario = async (page, source) => {
   );
   try {
     const docRow = root(page).locator(`[data-document-id=${JSON.stringify(boundary.over)}]`);
-    await press(page, source, docRow.getByRole("button", { name: /Move/i }));
+    await press(source, docRow.getByRole("button", { name: /Move/i }));
     await press(
-      page,
       source,
       page
         .getByRole("menuitem", { name: "Refusal target folder", exact: true })

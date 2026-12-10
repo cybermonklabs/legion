@@ -63,15 +63,17 @@ export async function recordInput(page: Page, source: ScenarioSource): Promise<v
       document.documentElement.dataset.redesignInput = JSON.stringify({ trusted: event.isTrusted, pointer: event.pointerType });
     }, { once: true, capture: true });
   });
-  const header = page.getByTestId("issue-header");
-  if (source.surface.hasTouch) await header.tap({ position: { x: 4, y: 4 } });
-  else await header.click({ position: { x: 4, y: 4 } });
+  // The header is `display: contents` and has no box to press. The column's top-left inset
+  // (10 px down, 14 px across at 390 px and 28 px from 768 px) holds no control at any width.
+  const surface = page.getByTestId("issue-column");
+  if (source.surface.hasTouch) await surface.tap({ position: { x: 4, y: 4 } });
+  else await surface.click({ position: { x: 4, y: 4 } });
   const input = await page.evaluate(() => JSON.parse(document.documentElement.dataset.redesignInput ?? "null"));
   expect(input).toEqual({ trusted: true, pointer: source.surface.hasTouch ? "touch" : "mouse" });
   await source.record("input-capability", { ...capability, ...source.surface, input });
 }
 
-export async function press(page: Page, source: ScenarioSource, target: Locator): Promise<void> {
+export async function press(source: ScenarioSource, target: Locator): Promise<void> {
   if (source.surface.hasTouch) await target.tap();
   else await target.click();
 }
@@ -104,15 +106,15 @@ export async function openActualDocument(page: Page, source: ScenarioSource, fix
   await openView(page, fixture, "documents");
   const link = root(page).getByRole("link", { name: fixture.resource.name, exact: true });
   await expect(link, "Documents lists the actual resource").toHaveCount(1);
-  await press(page, source, link);
+  await press(source, link);
   await expect(page.locator('[contenteditable="true"]')).toHaveCount(1);
 }
 
 export async function chooseAnswer(page: Page, source: ScenarioSource, askId: string): Promise<void> {
   const packet = row(page, askId);
   await expect(packet.getByRole("radio", { name: "Amber", exact: true }), "the shared ask offers its actual options").toBeVisible();
-  await press(page, source, packet.getByRole("radio", { name: "Amber", exact: true }));
-  await press(page, source, packet.getByRole("button", { name: "Answer", exact: true }));
+  await press(source, packet.getByRole("radio", { name: "Amber", exact: true }));
+  await press(source, packet.getByRole("button", { name: "Answer", exact: true }));
 }
 
 export async function expectInboxAsk(page: Page, fixture: ScenarioFixture, askId: string, selected: string): Promise<void> {

@@ -408,7 +408,7 @@ export const ne07: Scenario = async (page, source) => {
     await expect(target).toHaveCount(1);
     await target.press("Enter");
     await expect(editable(page)).toHaveCount(0);
-    await press(page, source, words(target));
+    await press(source, words(target));
     await expect(target).toContainText(/read.only|protected|cannot edit/i);
     await expect(editable(page)).toHaveCount(0);
   }
@@ -419,7 +419,7 @@ export const ne07: Scenario = async (page, source) => {
 export const ne08EscapeToRow: Scenario = async (page, source) => {
   const { fixture, editor } = await setup(page, source);
   await openView(page, fixture, "graph");
-  await press(page, source, row(page, editor.target.id).getByRole("button", { name: /zoom/i }));
+  await press(source, row(page, editor.target.id).getByRole("button", { name: /zoom/i }));
   const breadcrumbs = root(page).locator('[aria-label="Breadcrumb"], [data-zoom-breadcrumbs]');
   await expect(breadcrumbs).toBeVisible();
   const url = page.url();

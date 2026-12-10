@@ -53,10 +53,10 @@ export const gv02: Scenario = async (page, source) => {
   await recordInput(page, source);
   const target = row(page, post.id);
   await expect(target, "Graph draws the shared comment node").toHaveCount(1);
-  await press(page, source, target.getByRole("button", { name: "Reply", exact: true }));
+  await press(source, target.getByRole("button", { name: "Reply", exact: true }));
   const box = root(page).getByRole("textbox").last();
   await box.fill(replyWords);
-  await press(page, source, root(page).getByRole("button", { name: /Send|Reply/i }).last());
+  await press(source, root(page).getByRole("button", { name: /Send|Reply/i }).last());
   await expect
     .poll(async () =>
       JSON.stringify(
@@ -110,10 +110,10 @@ export const gv04: Scenario = async (page, source) => {
     name: new RegExp(`(?:next 50|50 more).*${branch.children.length - 50}.*(?:left|remain)`, "i"),
   });
   await expect(more, "Graph pages wide branches 50 at a time with exact remainder").toHaveCount(1);
-  await press(page, source, more);
+  await press(source, more);
   const foldToggle = row(page, branch.root).getByRole("button", { name: /collapse|fold/i }).first();
   await expect(foldToggle, "reader can fold a branch explicitly").toBeVisible();
-  await press(page, source, foldToggle);
+  await press(source, foldToggle);
   await expect(row(page, branch.children[0]?.id ?? "")).toHaveCount(0);
 };
 
@@ -129,12 +129,12 @@ export const gv05: Scenario = async (page, source) => {
   await recordInput(page, source);
   await expect(row(page, reply.id)).toHaveCount(1);
   const zoomControl = row(page, reply.id).getByRole("button", { name: /zoom/i });
-  await press(page, source, zoomControl);
+  await press(source, zoomControl);
   const breadcrumbs = root(page).locator('[aria-label="Breadcrumb"], [data-zoom-breadcrumbs]');
   await expect(breadcrumbs, "zoom displays ancestor breadcrumbs").toBeVisible();
   await expect(breadcrumbs).toContainText(rootPost.words.slice(0, 12));
   await expect(row(page, nested.id), "descendant stays visible inside zoomed branch").toHaveCount(1);
-  await press(page, source, breadcrumbs.getByRole("button").first());
+  await press(source, breadcrumbs.getByRole("button").first());
   await expect(row(page, rootPost.id), "breadcrumb returns to the ancestor scope").toHaveCount(1);
 
   const link = row(page, nested.id).locator('a[href*="#"], [data-copy-ref] a').first();

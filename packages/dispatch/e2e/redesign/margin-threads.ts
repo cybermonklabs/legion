@@ -51,7 +51,7 @@ async function compactNavigation(page: Page, source: ScenarioSource): Promise<vo
   const compact = page.getByRole("button", { name: "Open navigation", exact: true });
   const hide = page.getByRole("button", { name: "Hide sidebar", exact: true });
   const state = await settledState("compact navigation", [["compact", compact], ["expanded", hide]]);
-  if (state === "expanded") await press(page, source, hide);
+  if (state === "expanded") await press(source, hide);
   await expect(compact).toBeVisible();
 }
 
@@ -396,9 +396,9 @@ export const mt13: Scenario = async (page, source) => {
   const sent = page.waitForRequest((request) => request.method() === "POST" &&
     new URL(request.url()).pathname === `/api/v1/issues/${fixture.key}/messages`
   );
-  await press(page, source, card.getByRole("button", { name: "Reply", exact: true }));
+  await press(source, card.getByRole("button", { name: "Reply", exact: true }));
   await card.getByRole("textbox").fill("Dune whole message reply.");
-  await press(page, source, card.getByRole("button", { name: /Send|Reply/i }).last());
+  await press(source, card.getByRole("button", { name: /Send|Reply/i }).last());
   expect((await sent).postDataJSON().in_reply_to).toBe(held.message.reply.id);
   await expect.poll(async () => JSON.stringify(await source.request("GET", `/api/v1/issues/${fixture.key}/messages`)))
     .toContain("Dune whole message reply.");
@@ -429,7 +429,7 @@ export const mt15: Scenario = async (page, source) => {
     await expect(page.getByRole("button", { name: "Comment", exact: true })).toBeVisible();
     await page.keyboard.press("ControlOrMeta+Alt+m");
     await expect(composer(page)).toBeVisible();
-    await press(page, source, composer(page).getByRole("button", { name: /discard|cancel/i }));
+    await press(source, composer(page).getByRole("button", { name: /discard|cancel/i }));
     const second = root(page).locator("[data-node-row]").nth(1);
     await expect(second).toHaveCount(1);
     const next = await words(second).elementHandle();
@@ -459,7 +459,7 @@ export const mt16: Scenario = async (page, source) => {
     expect(await composer(page).evaluate((element) => element.closest("[data-node-row]")?.getAttribute("data-node-id")))
       .toBe(post.id);
   }
-  await press(page, source, composer(page).getByRole("button", { name: /discard|cancel/i }));
+  await press(source, composer(page).getByRole("button", { name: /discard|cancel/i }));
   await openActualDocument(page, source, fixture);
   for (const action of ["Comment", "Suggest", "Ask"] as const) {
     await selectEditorText(page, "Dune document words.");
@@ -467,7 +467,7 @@ export const mt16: Scenario = async (page, source) => {
     const form = composer(page);
     await expect(form).toBeVisible();
     await form.getByRole("textbox").last().fill(`Elm ${action} record.`);
-    await press(page, source, form.getByRole("button", { name: "Send", exact: true }));
+    await press(source, form.getByRole("button", { name: "Send", exact: true }));
     await expect(form).toHaveCount(0);
     const path = `/api/v1/issues/${fixture.key}/${action === "Ask" ? "asks" : "comments"}`;
     await expect.poll(async () => JSON.stringify(await source.request("GET", path)))
@@ -489,7 +489,7 @@ export const mt16: Scenario = async (page, source) => {
     await selectNodeText(box, node.words.slice(0, 12));
     await barAction(page, action);
     await composer(page).getByRole("textbox").last().fill(`Iris native ${action} record.`);
-    await press(page, source, composer(page).getByRole("button", { name: "Send", exact: true }));
+    await press(source, composer(page).getByRole("button", { name: "Send", exact: true }));
     await expect(composer(page)).toHaveCount(0);
     await expect.poll(async () => JSON.stringify(await source.request(
       "GET", `/api/v1/issues/${native.key}/${action === "Ask" ? "asks" : "comments"}`
@@ -510,7 +510,7 @@ export const mt17: Scenario = async (page, source) => {
   const sent = page.waitForRequest((request) => request.method() === "POST" &&
     new URL(request.url()).pathname === `/api/v1/issues/${fixture.key}/comments`
   );
-  await press(page, source, form.getByRole("button", { name: "Send", exact: true }));
+  await press(source, form.getByRole("button", { name: "Send", exact: true }));
   const body = (await sent).postDataJSON() as { anchor: { artifact: string; quote: string; occurrence: number } };
   expect(body.anchor).toMatchObject({ artifact: fixture.spec.id, quote: repeated.quote, occurrence: repeated.occurrence });
   const stored = await storedDraft(source, fixture.key, "Fern second occurrence comment.");
@@ -526,7 +526,7 @@ export const mt17: Scenario = async (page, source) => {
     const answered = page.waitForResponse((response) =>
       response.request().method() === "POST" && new URL(response.url()).pathname === path
     );
-    await press(page, source, composer(page).getByRole("button", { name: "Send", exact: true }));
+    await press(source, composer(page).getByRole("button", { name: "Send", exact: true }));
     const response = await answered;
     expect(response.ok()).toBe(true);
     const request = response.request().postDataJSON() as Record<string, unknown>;
@@ -551,7 +551,7 @@ export const mt17: Scenario = async (page, source) => {
     const sent = page.waitForRequest((request) => request.method() === "POST" &&
       /\/(comments|messages)$/.test(new URL(request.url()).pathname)
     );
-    await press(page, source, composer(page).getByRole("button", { name: "Send", exact: true }));
+    await press(source, composer(page).getByRole("button", { name: "Send", exact: true }));
     const request = await sent;
     const data = request.postDataJSON() as Record<string, unknown>;
     if (["ask", "comment", "message"].includes(target.kind)) {
@@ -594,7 +594,7 @@ async function send(page: Page, source: ScenarioSource, pending: boolean) {
   const before = await comments(source, fixture.key);
   const held = await holdRequest(page, `**/api/v1/issues/${fixture.key}/comments`, "POST");
   try {
-    await press(page, source, form.getByRole("button", { name: "Send", exact: true }));
+    await press(source, form.getByRole("button", { name: "Send", exact: true }));
     const sent = await held.arrived;
     expect(sent.postDataJSON()).toMatchObject({ body: text, reply_to: post.id, quote });
     if (pending) {
@@ -626,7 +626,7 @@ export const mt19SendRefused: Scenario = async (page, source) => {
   const { fixture, form, text, quote, post } = await replyDraft(page, source);
   const held = await holdRequest(page, `**/api/v1/issues/${fixture.key}/comments`, "POST");
   try {
-    await press(page, source, form.getByRole("button", { name: "Send", exact: true }));
+    await press(source, form.getByRole("button", { name: "Send", exact: true }));
     const request = await held.arrived;
     await deleteComment(post.id);
     const answered = page.waitForResponse((response) => response.request() === request);
@@ -646,11 +646,8 @@ export const mt19SendRefused: Scenario = async (page, source) => {
 
 export const mt19QuoteChanged: Scenario = async (page, source) => {
   const { fixture, form, post } = await replyDraft(page, source);
-  const stored = (await comments(source, fixture.key)).find((comment) => comment.id === post.id);
-  if (!stored) throw new Error("quote-change fixture has no stored post");
-  await editComment(post.id, { body: "Grove replacement words from another session.",
-    expected_edited_at: stored.edited_at });
-  await press(page, source, form.getByRole("button", { name: "Send", exact: true }));
+  await editComment(post.id, { body: "Grove replacement words from another session." });
+  await press(source, form.getByRole("button", { name: "Send", exact: true }));
   await expect(root(page).getByRole("status").filter({ hasText: /quoted.*changed|words.*changed/i }))
     .toBeVisible();
   expect((await comments(source, fixture.key)).find((comment) => comment.id === post.id)?.body)
@@ -672,7 +669,7 @@ export const mt19KeptNoQuote: Scenario = async (page, source) => {
     await route.fulfill({ response });
   });
   try {
-    await press(page, source, form.getByRole("button", { name: "Send", exact: true }));
+    await press(source, form.getByRole("button", { name: "Send", exact: true }));
     const request = await held.arrived;
     expect(request.postDataJSON().quote).toBe(post.words);
     held.release();
@@ -742,7 +739,7 @@ export const mt22: Scenario = async (page, source) => {
   for (const view of VIEWS) {
     await openView(page, fixture, view);
     if (source.surface.width === 390) {
-      await press(page, source, root(page).getByRole("button", { name: "Outline", exact: true }));
+      await press(source, root(page).getByRole("button", { name: "Outline", exact: true }));
     }
     const contents = source.surface.width === 390
       ? page.getByTestId("issue-outline-sheet") : page.getByTestId("issue-contents");
@@ -785,7 +782,7 @@ export const mt24: Scenario = async (page, source) => {
   const fixture = await source.load("threads");
   const held = margin(fixture);
   await openView(page, fixture, "documents");
-  await press(page, source, root(page).getByRole("link", { name: held.document.name, exact: true }));
+  await press(source, root(page).getByRole("link", { name: held.document.name, exact: true }));
   for (const record of held.records.filter((record) => record.node !== held.deep.node)) {
     await expect(thread(page, record.root.id)).toContainText(record.root.words);
   }
@@ -793,7 +790,7 @@ export const mt24: Scenario = async (page, source) => {
   await selectEditorText(page, "Amber unresolved words.");
   await barAction(page, "Comment");
   await composer(page).getByRole("textbox").fill("Heath document margin comment.");
-  await press(page, source, composer(page).getByRole("button", { name: "Send", exact: true }));
+  await press(source, composer(page).getByRole("button", { name: "Send", exact: true }));
   const stored = await storedDraft(source, fixture.key, "Heath document margin comment.");
   expect(stored.anchor?.artifact_id).toBe(held.document.id);
   await expect(thread(page, stored.id)).toContainText(stored.body);
@@ -809,13 +806,13 @@ export const mt25: Scenario = async (page, source) => {
   const more = root(page).getByRole("button", { name: /(?:next 50|50 more).*?(?:left|remain)/i }).first();
   await expect(more).toBeVisible();
   const before = reads.filter((request) => new URL(request.url()).pathname.endsWith("/tree")).length;
-  await press(page, source, more);
+  await press(source, more);
   await expect.poll(() => reads.filter((request) => new URL(request.url()).pathname.endsWith("/tree")).length)
     .toBe(before + 1);
   const post = fixture.comments.find((node) => node.parent === undefined);
   if (!post) throw new Error("paged write fixture lacks its post");
   await draft(page, row(page, post.id), post.words);
-  await press(page, source, composer(page).getByRole("button", { name: "Send", exact: true }));
+  await press(source, composer(page).getByRole("button", { name: "Send", exact: true }));
   await storedDraft(source, fixture.key, "Aspen whole comment draft.");
   expect(reads.filter((request) => /\/(?:comments|messages)\/[^/]+/.test(new URL(request.url()).pathname)))
     .toHaveLength(0);
@@ -838,7 +835,7 @@ export const mt26: Scenario = async (page, source) => {
   const surface = page.locator("[data-memo-surface]");
   await expect(surface).toHaveAttribute("data-memo-node-id", memo.id);
   await draft(page, surface, "Birch memo sentence.");
-  await press(page, source, composer(page).getByRole("button", { name: "Send", exact: true }));
+  await press(source, composer(page).getByRole("button", { name: "Send", exact: true }));
   const stored = await storedDraft(source, fixture.key, "Aspen whole comment draft.");
   if (fixture.mode === "document") {
     expect(stored.anchor?.artifact_id).toBe(fixture.spec.id);

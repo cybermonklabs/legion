@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { CONTROL_LABELS } from "../../web/src/features/issue-page/page-words";
 import { createAsk, createComment } from "../api";
 import { HELD_OUTCOMES } from "../fixtures/redesign/held-outcomes";
 import { expandedState, settledValue } from "../settled";
@@ -30,11 +31,11 @@ function branch(fixture: ScenarioFixture) {
 async function chooseView(page: Page, source: ScenarioSource, view: View): Promise<void> {
   const name = view[0]?.toUpperCase() + view.slice(1);
   if (source.surface.width === 390) {
-    await press(page, source, page.getByTestId("issue-presets")
+    await press(source, page.getByTestId("issue-presets")
       .locator('[data-control="display-menu"]'));
-    await press(page, source, page.getByRole("radio", { name: new RegExp(`^${name}(?: |$)`) }));
+    await press(source, page.getByRole("radio", { name: new RegExp(`^${name}(?: |$)`) }));
   } else {
-    await press(page, source, root(page).getByRole("button", { name: new RegExp(`^${name}(?: |$)`) }));
+    await press(source, root(page).getByRole("button", { name: new RegExp(`^${name}(?: |$)`) }));
   }
 }
 
@@ -62,9 +63,9 @@ export const of02: Scenario = async (page, source) => {
   await openView(page, fixture, "conversation");
   await recordInput(page, source);
   const packet = row(page, parent.id);
-  await press(page, source, packet.getByRole("button", { name: /fold|collapse/i }).first());
+  await press(source, packet.getByRole("button", { name: /fold|collapse/i }).first());
   await expect(row(page, child.id)).toHaveCount(0);
-  await press(page, source, packet.getByRole("button", { name: /unfold|expand/i }).first());
+  await press(source, packet.getByRole("button", { name: /unfold|expand/i }).first());
   await expect(row(page, child.id)).toHaveCount(1);
   await packet.focus();
   for (const [close, open] of [["ArrowLeft", "ArrowRight"], ["o", "o"]] as const) {
@@ -182,7 +183,7 @@ export const of08: Scenario = async (page, source) => {
   await openView(page, fixture, "graph");
   const link = row(page, comment.id).getByRole("link").filter({ hasText: /Amber|statement|dispatch:/i }).first();
   await expect(link).toHaveAttribute("href", /.+/);
-  await press(page, source, link);
+  await press(source, link);
   await onScreen(page, row(page, fixture.statements[0]?.id ?? ""));
 };
 
@@ -213,7 +214,7 @@ export const of10: Scenario = async (page, source) => {
   const informs = target.locator("[data-decision-informs]");
   await expect(informs).toContainText(/informs/i);
   await expect(informs.getByRole("link")).not.toHaveCount(0);
-  await press(page, source, informs.getByRole("link").first());
+  await press(source, informs.getByRole("link").first());
   await expect(row(page, fixture.statements[0]?.id ?? "")).toBeInViewport();
 };
 
@@ -239,7 +240,7 @@ export const of12: Scenario = async (page, source) => {
   await chooseView(page, source, "spec");
   await expect(page).toHaveURL(/\/spec(?:[?#]|$)/);
   if (source.surface.width === 390) {
-    await press(page, source, page.getByTestId("issue-presets")
+    await press(source, page.getByTestId("issue-presets")
       .locator('[data-control="display-menu"]'));
     await expect(page.getByRole("radio", { checked: true })).toHaveCount(1);
     await expect(page.getByRole("radio", { checked: true })).toHaveText(/^Spec/);
@@ -284,7 +285,7 @@ export const of14: Scenario = async (page, source) => {
     const reads = watchRequests(cold, (request, url) => request.method() === "GET" &&
       url.pathname.endsWith("/tree") && url.searchParams.get("view") === "conversation"
     );
-    await press(cold, { ...source, surface: { width: 390, height: 844, hasTouch: true } },
+    await press({ ...source, surface: { width: 390, height: 844, hasTouch: true } },
       root(cold).getByRole("button", { name: "Outline", exact: true }));
     const sheet = cold.getByTestId("issue-outline-sheet");
     await expect(sheet).toBeVisible();
@@ -294,7 +295,7 @@ export const of14: Scenario = async (page, source) => {
       await expect(sheet.locator(`[data-to=${JSON.stringify(node.id)}]`)).toHaveCount(1);
     }
     await cold.keyboard.press("Escape");
-    await press(cold, { ...source, surface: { width: 390, height: 844, hasTouch: true } },
+    await press({ ...source, surface: { width: 390, height: 844, hasTouch: true } },
       root(cold).getByRole("button", { name: "Outline", exact: true }));
     expect(reads).toHaveLength(1);
     await source.record(`contents-membership-${view}`, membership);
@@ -310,7 +311,7 @@ export const of14: Scenario = async (page, source) => {
     const contents = source.surface.width === 390
       ? page.getByTestId("issue-outline-sheet") : page.getByTestId("issue-contents");
     if (source.surface.width === 390) {
-      await press(page, source, root(page).getByRole("button", { name: "Outline", exact: true }));
+      await press(source, root(page).getByRole("button", { name: "Outline", exact: true }));
     }
     await expect(contents).toBeVisible();
     for (const node of membership.nodes.filter((node) => node.role !== "context" &&
@@ -331,7 +332,7 @@ export const of15: Scenario = async (page, source) => {
     await expect(section).toBeVisible();
     const toggle = section.getByRole("button", { name: /children/i }).first();
     if (await expandedState("children section", toggle) === "shut") {
-      await press(page, source, toggle);
+      await press(source, toggle);
     }
     for (let shown = 20; ; shown = Math.min(shown + 20, 82)) {
       await expect(section.locator("[data-child-row]")).toHaveCount(shown);
@@ -343,7 +344,7 @@ export const of15: Scenario = async (page, source) => {
         await expect(packet.locator("[data-child-blockers]")).toHaveCount(1);
       }
       if (shown === 82) break;
-      await press(page, source, section.getByRole("button", {
+      await press(source, section.getByRole("button", {
         name: new RegExp(
           `(?:${Math.min(20, 82 - shown)} more|next 20).*${82 - shown}.*(?:remain|left)`, "i"
         ),
@@ -366,16 +367,41 @@ export const of16: Scenario = async (page, source) => {
     const toggle = section.getByRole("button", { name: /children/i }).first();
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(section.locator("[data-child-row]")).toHaveCount(0);
-    await expect(section.getByRole("progressbar")).toHaveCount(1);
-    await expect(section).toContainText(`${progress.directDone}/${progress.directTotal}`);
-    await expect(section).toContainText(`${progress.subtreeDone}/${progress.subtreeTotal}`);
-    await expect(section).toContainText(/direct/i);
-    await expect(section).toContainText(/subtree|all descendants/i);
-    await press(page, source, toggle);
+    // Folded, the head keeps the header's own child-progress component (R17.24-25): the
+    // children's count with its bar, and the whole tree's count, each drawn with its label and
+    // named, for a reader who hears it, by its whole sentence.
+    const direct = section.getByTestId("issue-progress-children");
+    const subtree = section.getByTestId("issue-progress-subtree");
+    await expect(direct).toBeVisible();
+    await expect(direct).toHaveText(
+      `${CONTROL_LABELS.children} ${progress.directDone} ${CONTROL_LABELS.count_of} ${progress.directTotal}`
+    );
+    await expect(direct).toHaveAccessibleName(
+      `${progress.directDone} ${CONTROL_LABELS.count_of} ${progress.directTotal} ${CONTROL_LABELS.children.toLowerCase()} ${CONTROL_LABELS.count_done}`
+    );
+    await expect(subtree).toBeVisible();
+    await expect(subtree).toHaveText(
+      `${CONTROL_LABELS.whole_tree} ${progress.subtreeDone} ${CONTROL_LABELS.count_of} ${progress.subtreeTotal}`
+    );
+    await expect(subtree).toHaveAccessibleName(
+      `${progress.subtreeDone} ${CONTROL_LABELS.count_of} ${progress.subtreeTotal} ${CONTROL_LABELS.count_of} ${CONTROL_LABELS.whole_tree.toLowerCase()} ${CONTROL_LABELS.count_done}`
+    );
+    // 82 children are more than the bar draws one segment each for, so it is one track
+    // filled to the share done.
+    const bar = direct.locator('[aria-hidden="true"]').locator("span");
+    await expect(bar).toHaveCount(2);
+    const track = await bar.first().boundingBox();
+    const fill = await bar.last().boundingBox();
+    if (track === null || fill === null) throw new Error("folded children section draws no bar");
+    expect(track.width).toBeGreaterThan(0);
+    expect(
+      Math.abs(fill.width - (track.width * progress.directDone) / progress.directTotal)
+    ).toBeLessThanOrEqual(1);
+    await press(source, toggle);
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await page.reload();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await press(page, source, toggle);
+    await press(source, toggle);
     await page.reload();
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
   }
@@ -389,7 +415,7 @@ export const of17: Scenario = async (page, source) => {
   const section = childrenSection(page);
   const toggle = section.getByRole("button", { name: /children/i }).first();
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await press(page, source, toggle);
+  await press(source, toggle);
   await page.goto(viewPath(other, "conversation"));
   await expect(childrenSection(page).getByRole("button", { name: /children/i }).first())
     .toHaveAttribute("aria-expanded", "true");
@@ -519,7 +545,7 @@ export const of22: Scenario = async (page, source) => {
   const position = await words(row(page, question.id)).boundingBox();
   expect(position).not.toBeNull();
   await source.record("phone-visible-memo-first-question", { position, viewport: page.viewportSize() });
-  await press(page, source, root(page).getByRole("button", { name: "Outline", exact: true }));
+  await press(source, root(page).getByRole("button", { name: "Outline", exact: true }));
   await expect(page.getByTestId("issue-outline-sheet").locator("[data-memo-surface]")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await wholeText(words(memo), expected);

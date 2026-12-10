@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { openView, recordInput, requireCapability, root, row, wholeText, words } from "./page";
-import { VIEWS, type Scenario, type ScenarioCase } from "./scenario-types";
+import { type Scenario, type ScenarioCase, VIEWS } from "./scenario-types";
 
 async function frameReading(page: Parameters<Scenario>[0]) {
   return page.evaluate(() => {
