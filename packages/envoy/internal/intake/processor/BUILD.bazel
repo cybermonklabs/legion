@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "deliveries.go",
         "failures.go",
+        "held.go",
         "processor.go",
         "settings.go",
     ],
@@ -20,6 +21,7 @@ go_library(
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/held",
         "//packages/envoy/internal/intake/hooks",
+        "//packages/envoy/internal/intake/lease",
         "//packages/envoy/internal/intake/stores",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",

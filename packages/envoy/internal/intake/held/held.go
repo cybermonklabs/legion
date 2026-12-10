@@ -1,118 +1,307 @@
-// Package held is the held bucket envoy_intake_held and the timer that tries its records (R7 of
-// dispatch://INFRA-8421). A delivery an envelope of which NATS refuses for good (bus.ErrRefused) is
-// written here whole, with its reason, its count of tries and its next try, before its delivery is
-// acknowledged, so it loses nothing and holds no place of a durable; a copy of a delivery already
-// held writes nothing more. A timer, which one process at a time runs under a lease
-// (internal/intake/lease), tries each record when its next try is due, in the order of those
-// times, each with a backoff of its own up to MaxBackoff, and deletes a record whose envelopes all
-// publish, with its object.
-//
-// Key is the one place a record's key is written.
+// Package held stores deliveries whose envelopes were refused for good. A live
+// key is created once, before the durable delivery is acknowledged. Listings use
+// the stream's subject index and leader message gets, never a watch or direct get.
 package held
 
 import (
+	"bytes"
 	"context"
+	"encoding/gob"
 	"errors"
-	"log/slog"
+	"fmt"
+	"sort"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
-
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
-	"github.com/sjawhar/envoy/internal/intake/lease"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// errNotBuilt is what each call answers until the held bucket is built.
-var errNotBuilt = errors.New("intake held: not built")
+// Key is the delivery's route and sender token, the same as its message id.
+func Key(route delivery.Route, senderID string) string { return delivery.MessageID(route, senderID) }
 
-// Key is the key of the record of a delivery of route from senderID: <route>.<token>, the token
-// the delivery's subject carries (delivery.Token), since a key cannot hold every id a sender may
-// send; the record holds the sender's id itself.
-func Key(route delivery.Route, senderID string) string {
-	return string(route) + "." + delivery.Token(senderID)
-}
-
-// MaxBackoff is the longest a record waits between two tries.
-const MaxBackoff = time.Hour
-
-// LeaseName is the timer's lease (lease.Key), and LeaseTerm how long after a take or a renewal its
-// deadline lies.
 const (
-	LeaseName = "held"
-	LeaseTerm = time.Minute
+	MaxBackoff         = time.Hour
+	LeaseName          = "held"
+	LeaseTerm          = time.Minute
+	HeldMetric         = "envoy_intake_held_deliveries"
+	RetryLagMetric     = "envoy_intake_held_retry_lag_seconds"
+	RetryLateLine      = "held retry late"
+	RetryLateThreshold = time.Minute
 )
 
-// HeldMetric is the gauge of the held records by route and reason.
-const HeldMetric = "envoy_intake_held_deliveries"
-
-// Record is one held delivery.
+// Record is also the admin listing's public shape. An object-backed delivery
+// names its object rather than copying that body into the bounded KV value.
 type Record struct {
-	// Delivery is the whole delivery, its sender's id among it, its object named where its body
-	// is one.
-	Delivery delivery.Delivery
-	// Reason is the refusal that held it.
-	Reason string
-	// Tries is how many times the timer has tried it, and NextTry when it tries it next.
-	Tries   int
-	NextTry time.Time
+	Delivery delivery.Delivery `json:"delivery"`
+	Reason   string            `json:"reason"`
+	Tries    int               `json:"tries"`
+	NextTry  time.Time         `json:"next_try"`
 }
 
-// Backoff is how long a record waits after its tries-th refused try: it grows with each try, to
-// at most MaxBackoff.
-func Backoff(tries int) time.Duration { return 0 }
+// Backoff starts at a second and doubles independently for each held record.
+func Backoff(tries int) time.Duration {
+	if tries >= 12 {
+		return MaxBackoff
+	}
+	return min(time.Second<<max(tries, 0), MaxBackoff)
+}
 
-// Store is the held bucket, opened, never made.
-type Store struct{}
+type storedRecord struct {
+	Record
+	revision uint64
+	key      string
+}
 
-// Open binds the held bucket js reaches.
-func Open(ctx context.Context, js nats.JetStreamContext) (*Store, error) { return nil, errNotBuilt }
+// Store is the existing held bucket on the processor's one bus client. Its
+// snapshot feeds the timer and gauge between the once-a-minute complete reads.
+type Store struct {
+	kv      bus.KeyValue
+	clock   clock.Clock
+	scanMu  sync.Mutex
+	mu      sync.Mutex
+	records map[string]storedRecord
+	// changes includes tombstones until the next complete scan. A scan must
+	// not undo a hold, retry or delete completed while its reads were running.
+	version uint64
+	changes map[string]uint64
+	wake    chan struct{}
+}
 
-// Hold writes d's record with reason, tries 0 and its first next try, and reports whether it
-// wrote one: a delivery already held writes nothing.
+// Open takes a bucket already opened on a bus client with
+// bus.WithStreamMessageReads. In particular, Create's delete-marker read then
+// uses STREAM.MSG.GET even when the bucket has AllowDirect enabled.
+func Open(kv bus.KeyValue, clk clock.Clock) (*Store, error) {
+	if !kv.Opened() || kv.Bucket() != bus.IntakeHeldBucket {
+		return nil, errors.New("intake held: the held bucket is required")
+	}
+	if clk == nil {
+		clk = clock.Real()
+	}
+	return &Store{kv: kv, clock: clk, records: map[string]storedRecord{}, changes: map[string]uint64{}, wake: make(chan struct{}, 1)}, nil
+}
+
+// encode keeps arbitrary sender-id bytes intact. JSON strings would silently
+// replace invalid UTF-8, changing both the retry's identity and its key.
+func encode(r Record) ([]byte, error) {
+	var b bytes.Buffer
+	err := gob.NewEncoder(&b).Encode(r)
+	return b.Bytes(), err
+}
+
+func decode(data []byte) (Record, error) {
+	var r Record
+	err := gob.NewDecoder(bytes.NewReader(data)).Decode(&r)
+	return r, err
+}
+
+// Hold waits for Create's answer. A refused Create of a live key is an existing
+// hold, not another write; a deleted key is created over its marker's revision.
 func (s *Store) Hold(ctx context.Context, d delivery.Delivery, reason string) (bool, error) {
-	return false, errNotBuilt
+	if d.Object != "" {
+		d.Body = nil
+	}
+	r := Record{Delivery: d, Reason: reason, NextTry: s.clock.Now().Add(Backoff(0))}
+	data, err := encode(r)
+	if err != nil {
+		return false, err
+	}
+	key := Key(d.Route, d.SenderID)
+	revision, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (uint64, error) { return s.kv.Create(key, data) })
+	if errors.Is(err, nats.ErrKeyExists) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	s.remember(key, storedRecord{Record: r, revision: revision})
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+	return true, nil
 }
 
-// List is every record, in the order of their next tries.
-func (s *Store) List(ctx context.Context) ([]Record, error) { return nil, errNotBuilt }
-
-// TimerConfig is one process's timer.
-type TimerConfig struct {
-	// Store is the held bucket, and Lease the timer's lease (LeaseName).
-	Store *Store
-	Lease *lease.Lease
-	// Publish publishes each envelope of a held delivery, as the processor publishes a stored
-	// one; an error that is bus.ErrRefused is refused again.
-	Publish func(ctx context.Context, d delivery.Delivery) error
-	// Clock is the clock the next tries are read on.
-	Clock clock.Clock
-	// Logger takes a line for each try, with the sender's id and the reason, and Metrics the
-	// gauge of the held records.
-	Logger  *slog.Logger
-	Metrics *metrics.Registry
+func (s *Store) remember(key string, r storedRecord) {
+	r.key = key
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if old, ok := s.records[key]; !ok || old.revision < r.revision {
+		s.records[key] = r
+		s.version++
+		s.changes[key] = s.version
+	}
 }
 
-// Timer tries the held records.
-type Timer struct{}
-
-// NewTimer is the timer config describes.
-func NewTimer(config TimerConfig) (*Timer, error) { return nil, errNotBuilt }
-
-// Report is what one pass of the timer did.
-type Report struct {
-	// Leased is whether this process held the timer's lease for the pass.
-	Leased bool
-	// Tried is how many records it tried, and Published how many of them published whole and
-	// were deleted.
-	Tried     int
-	Published int
+// List reads all pages of the stream's subject index, then every route key from
+// its leader. Delete markers are absent records. The fence is never read.
+// The admin adapter calls this same reader as the timer and gauge use.
+func (s *Store) List(ctx context.Context) ([]Record, error) {
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	s.mu.Lock()
+	version := s.version
+	s.mu.Unlock()
+	state, err := s.kv.ReadStreamState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	found := map[string]storedRecord{}
+	for _, route := range delivery.Routes() {
+		keys, err := s.kv.StoredKeys(ctx, string(route)+".>", state.LastSeq)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range keys {
+			entry, err := s.kv.GetFromLeader(ctx, key)
+			if errors.Is(err, nats.ErrKeyNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			r, err := decode(entry.Value())
+			if err != nil {
+				return nil, fmt.Errorf("intake held: decode %s: %w", key, err)
+			}
+			if Key(r.Delivery.Route, r.Delivery.SenderID) != key {
+				return nil, fmt.Errorf("intake held: record identity does not match %s", key)
+			}
+			found[key] = storedRecord{Record: r, revision: entry.Revision(), key: key}
+		}
+	}
+	s.mu.Lock()
+	// Keep local writes made after this scan began, including deletions. A
+	// worker may finish while the listing still holds its older KV value.
+	for key, r := range s.records {
+		if other, ok := found[key]; (s.changes[key] > version || r.revision > state.LastSeq) && (!ok || r.revision > other.revision) {
+			found[key] = r
+		}
+	}
+	for key, changed := range s.changes {
+		if changed > version {
+			if _, live := s.records[key]; !live {
+				delete(found, key)
+			}
+		} else {
+			delete(s.changes, key)
+		}
+	}
+	s.records = found
+	records := s.snapshotLocked()
+	s.mu.Unlock()
+	return publicRecords(records), nil
 }
 
-// Pass is one pass: it takes or renews the lease, and tries each record whose next try is due, in
-// the order of those times.
-func (t *Timer) Pass(ctx context.Context) (Report, error) { return Report{}, errNotBuilt }
+func (s *Store) snapshot() []storedRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snapshotLocked()
+}
 
-// Run makes a pass each time a record's next try comes due, until ctx ends.
-func (t *Timer) Run(ctx context.Context) error { return errNotBuilt }
+func (s *Store) snapshotLocked() []storedRecord {
+	records := make([]storedRecord, 0, len(s.records))
+	for _, r := range s.records {
+		records = append(records, r)
+	}
+	sort.Slice(records, func(i, j int) bool {
+		if !records[i].NextTry.Equal(records[j].NextTry) {
+			return records[i].NextTry.Before(records[j].NextTry)
+		}
+		return records[i].key < records[j].key
+	})
+	return records
+}
+
+func publicRecords(stored []storedRecord) []Record {
+	records := make([]Record, len(stored))
+	for i, r := range stored {
+		records[i] = r.Record
+	}
+	return records
+}
+
+func (s *Store) retry(ctx context.Context, key string, r storedRecord) error {
+	r.Tries++
+	r.NextTry = s.clock.Now().Add(Backoff(r.Tries))
+	data, err := encode(r.Record)
+	if err != nil {
+		return err
+	}
+	revision, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (uint64, error) { return s.kv.Update(key, data, r.revision) })
+	if err != nil {
+		return err
+	}
+	r.revision = revision
+	s.remember(key, r)
+	return nil
+}
+
+func (s *Store) remove(ctx context.Context, key string, revision uint64) error {
+	_, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (struct{}, error) { return struct{}{}, s.kv.DeleteExact(key, revision) })
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if r, ok := s.records[key]; !ok || r.revision == revision {
+		delete(s.records, key)
+		s.version++
+		s.changes[key] = s.version
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+// SetNextTry updates a held record's next try time by reading it from the
+// bucket's leader and writing the updated record with compare-and-swap.
+func (s *Store) SetNextTry(ctx context.Context, route delivery.Route, senderID string, nextTry time.Time) error {
+	key := Key(route, senderID)
+	entry, err := s.kv.GetFromLeader(ctx, key)
+	if err != nil {
+		return err
+	}
+	r, err := decode(entry.Value())
+	if err != nil {
+		return fmt.Errorf("intake held: decode %s: %w", key, err)
+	}
+	r.NextTry = nextTry
+	data, err := encode(r)
+	if err != nil {
+		return err
+	}
+	revision, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (uint64, error) { return s.kv.Update(key, data, entry.Revision()) })
+	if err != nil {
+		return err
+	}
+	s.remember(key, storedRecord{Record: r, revision: revision})
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (s *Store) current(key string) (storedRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.records[key]
+	return r, ok
+}
+
+func (s *Store) samples() []metrics.GaugeSample {
+	type labels struct{ route, reason string }
+	counts := map[labels]int64{}
+	s.mu.Lock()
+	for _, r := range s.records {
+		counts[labels{string(r.Delivery.Route), r.Reason}]++
+	}
+	s.mu.Unlock()
+	samples := make([]metrics.GaugeSample, 0, len(counts))
+	for label, n := range counts {
+		samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"route", label.route}, {"reason", label.reason}}, Value: n})
+	}
+	return samples
+}

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
-	"github.com/sjawhar/envoy/internal/intake/held"
 	"github.com/sjawhar/envoy/internal/intake/stores"
 )
 
@@ -85,6 +84,9 @@ func (p *Processor) pullFrom(ctx context.Context, route delivery.Route, ci CIRec
 		ackWait = stores.AckWait
 	}
 	slots := make(chan struct{}, max(1, info.Config.MaxAckPending))
+	p.fullMu.Lock()
+	p.routeBounds[route] = cap(slots)
+	p.fullMu.Unlock()
 	for {
 		select {
 		case slots <- struct{}{}:
@@ -137,6 +139,8 @@ type handling struct {
 	ci    CIRecorder
 	// read says the delivery has been read whole once, so its age was judged (lateCopy).
 	read bool
+	// fullHeld is true after this delivery first met the full held bucket.
+	fullHeld bool
 }
 
 // handle processes msg, a delivery of route, to its acknowledgement, trying each step that fails
@@ -338,9 +342,10 @@ func (h *handling) slack(ctx context.Context, d delivery.Delivery, payload map[s
 	return nil, nil
 }
 
-// refusedForGood reports whether err is a publish NATS refuses however often it is sent: too large,
-// or a subject NATS does not accept (bus.ErrRefused).
-func refusedForGood(err error) bool { return errors.Is(err, bus.ErrRefused) }
+// refusedForGood includes a subject the processor's grant denies.
+func refusedForGood(err error) bool {
+	return errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrPublishDenied)
+}
 
 // publishResult is how a `github published` line names the stream's answer to one publish, as the
 // listener's does: duplicate when the stream already held the message from an earlier publish, and
@@ -389,39 +394,27 @@ func (h *handling) malformed(ctx context.Context, d delivery.Delivery, why error
 // already, counting it held. A write the bucket did not take is a step that failed.
 func (h *handling) hold(ctx context.Context, d delivery.Delivery, refusal error) error {
 	p := h.p
-	store, err := p.holdStore(ctx)
-	if err == nil {
-		_, err = store.Hold(ctx, d, refusal.Error())
-	}
+	_, err := p.heldStore.Hold(ctx, d, heldReason(refusal))
 	if err != nil {
 		if stores.Full(err) {
-			p.full(bus.IntakeHeldBucket, err)
+			p.heldBucketFull(d.Route, err, !h.fullHeld)
+			h.fullHeld = true
 		}
 		p.config.Logger.Warn("intake hold failed", slog.String("route", string(d.Route)), slog.String("delivery", d.SenderID),
 			slog.String("reason", refusal.Error()), slog.String("error", err.Error()))
 		return err
+	}
+	if h.fullHeld {
+		p.fullMu.Lock()
+		p.heldFull[d.Route]--
+		p.fullMu.Unlock()
+		h.fullHeld = false
 	}
 	if err := h.acknowledge(ctx, d); err != nil {
 		return err
 	}
 	p.processed.Inc([2]string{"route", string(d.Route)}, [2]string{"outcome", Held})
 	return nil
-}
-
-// holdStore is the held bucket's store (held.Open), opened at the first refusal for good on the
-// processor's one client and kept.
-func (p *Processor) holdStore(ctx context.Context) (*held.Store, error) {
-	p.heldMu.Lock()
-	defer p.heldMu.Unlock()
-	if p.heldStore != nil {
-		return p.heldStore, nil
-	}
-	store, err := held.Open(ctx, p.config.Bus.JS())
-	if err != nil {
-		return nil, fmt.Errorf("open the held bucket %s: %w", bus.IntakeHeldBucket, err)
-	}
-	p.heldStore = store
-	return store, nil
 }
 
 // acknowledge acknowledges the delivery and waits for the server's answer, so a delivery is

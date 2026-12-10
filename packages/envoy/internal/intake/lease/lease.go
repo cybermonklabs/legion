@@ -1,50 +1,182 @@
-// Package lease is the NATS lease that keeps one of the processor's loops to one process at a
-// time: the held records' timer, the reconcile and each hook's sweep (R7 and R12 of
-// dispatch://INFRA-8421). A lease is the key lease.<name> of envoy_intake_state, whose value
-// holds its holder and its deadline; the holder renews it before the deadline, and another
-// process takes a lease whose deadline has passed by compare-and-swap on the key's revision.
+// Package lease keeps each intake loop to one process. Its state value records
+// the holder and deadline; an expired value is replaced by compare-and-swap.
 package lease
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
-
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// errNotBuilt is what each call answers until the lease is built.
-var errNotBuilt = errors.New("intake lease: not built")
-
-// Key is the key of the lease name in envoy_intake_state.
 func Key(name string) string { return "lease." + name }
 
-// Config is one lease as one process holds it.
+// Config describes one process's lease. State must be opened on the processor's
+// client with stream message reads enabled. Holder must identify this process.
 type Config struct {
-	// State is the bucket envoy_intake_state, opened, never made.
-	State nats.KeyValue
-	// Name is the loop the lease keeps to one process, such as "held", "reconcile" or
-	// "sweep.<hook>".
-	Name string
-	// Holder names this process, as its value records it.
+	State  nats.KeyValue
+	Name   string
 	Holder string
-	// Term is how long after a take or a renewal the lease's deadline lies.
-	Term time.Duration
-	// Clock is the clock the deadline is read and written on.
-	Clock clock.Clock
+	Term   time.Duration
+	Clock  clock.Clock
 }
 
-// Lease is one process's hold of one loop's lease.
-type Lease struct{}
+type value struct {
+	Holder   string    `json:"holder"`
+	Deadline time.Time `json:"deadline"`
+}
 
-// New is the lease config describes, not yet taken.
-func New(config Config) (*Lease, error) { return nil, errNotBuilt }
+// Lease serializes this process's takes and renewals of one loop's lease.
+type Lease struct {
+	config   Config
+	mu       sync.Mutex
+	revision uint64
+	deadline time.Time
+}
 
-// Take takes the lease where no process holds it or its holder's deadline has passed, or renews
-// it where this process holds it, and reports whether this process holds it now.
-func (l *Lease) Take(ctx context.Context) (bool, error) { return false, errNotBuilt }
+func New(config Config) (*Lease, error) {
+	if config.State == nil || config.Name == "" || config.Holder == "" || config.Term <= 0 {
+		return nil, errors.New("intake lease: state, name, holder and a positive term are required")
+	}
+	if config.Clock == nil {
+		config.Clock = clock.Real()
+	}
+	return &Lease{config: config}, nil
+}
 
-// Release gives the lease up where this process holds it.
-func (l *Lease) Release(ctx context.Context) error { return errNotBuilt }
+// Take acquires an absent or expired lease, or renews this instance's live
+// lease. Even two instances with the same holder name cannot renew each other.
+func (l *Lease) Take(ctx context.Context) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.take(ctx, false)
+}
+
+func (l *Lease) take(ctx context.Context, renewing bool) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	now := l.config.Clock.Now()
+	if renewing && (l.revision == 0 || !now.Before(l.deadline)) {
+		return false, nil
+	}
+	entry, _, err := bus.Bounded(ctx, nil, func() (nats.KeyValueEntry, error) {
+		return l.config.State.Get(Key(l.config.Name))
+	})
+	var last uint64
+	if err == nil {
+		var current value
+		if err := json.Unmarshal(entry.Value(), &current); err != nil {
+			return false, fmt.Errorf("intake lease: decode %s: %w", Key(l.config.Name), err)
+		}
+		last = entry.Revision()
+		own := current.Holder == l.config.Holder && last == l.revision
+		if (renewing && !own) || (!own && now.Before(current.Deadline)) {
+			return false, nil
+		}
+	} else if !errors.Is(err, nats.ErrKeyNotFound) {
+		return false, err
+	} else if renewing {
+		return false, nil
+	}
+	deadline := now.Add(l.config.Term)
+	data, err := json.Marshal(value{Holder: l.config.Holder, Deadline: deadline})
+	if err != nil {
+		return false, err
+	}
+	var revision uint64
+	revision, _, err = bus.Bounded(ctx, nil, func() (uint64, error) {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if last == 0 {
+			return l.config.State.Create(Key(l.config.Name), data)
+		}
+		return l.config.State.Update(Key(l.config.Name), data, last)
+	})
+	if errors.Is(err, nats.ErrKeyExists) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// Use the deadline chosen before the write, never a later local time.
+	l.revision, l.deadline = revision, deadline
+	return l.config.Clock.Now().Before(deadline), nil
+}
+
+// Run takes the lease and runs work under it, renewing every third of its term.
+// Loss, an expired renewal or a failed renewal cancels work before returning.
+// Work must pass its context into every operation it starts.
+func (l *Lease) Run(ctx context.Context, work func(context.Context) error) (bool, error) {
+	taken, err := l.Take(ctx)
+	if err != nil || !taken {
+		return taken, err
+	}
+	running, cancel := context.WithCancel(ctx)
+	defer cancel()
+	l.mu.Lock()
+	deadline := l.deadline
+	l.mu.Unlock()
+	expiry := l.config.Clock.AfterFunc(max(0, deadline.Sub(l.config.Clock.Now())), cancel)
+	defer expiry.Stop()
+	done := make(chan error, 1)
+	go func() {
+		for {
+			if err := l.config.Clock.Sleep(running, l.config.Term/3); err != nil {
+				done <- nil
+				return
+			}
+			l.mu.Lock()
+			renewed, err := l.take(running, true)
+			deadline := l.deadline
+			l.mu.Unlock()
+			if err != nil || !renewed {
+				cancel()
+				if err == nil {
+					err = errors.New("intake lease: lost " + Key(l.config.Name))
+				}
+				done <- err
+				return
+			}
+			expiry.ResetAt(deadline)
+		}
+	}()
+	err = work(running)
+	cancel()
+	return true, errors.Join(err, <-done)
+}
+
+// Release expires only the revision this instance holds. A successor's lease
+// is never released, and the next take does not need to read a delete marker.
+func (l *Lease) Release(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.revision == 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	data, err := json.Marshal(value{Deadline: l.config.Clock.Now()})
+	if err != nil {
+		return err
+	}
+	last := l.revision
+	_, _, err = bus.Bounded(ctx, nil, func() (uint64, error) {
+		return l.config.State.Update(Key(l.config.Name), data, last)
+	})
+	if errors.Is(err, nats.ErrKeyExists) {
+		err = nil
+	}
+	if err == nil {
+		l.revision = 0
+	}
+	return err
+}

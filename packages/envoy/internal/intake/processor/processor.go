@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/intake/bodies"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/held"
@@ -141,9 +142,11 @@ type Processor struct {
 	fullMu     sync.Mutex
 	fullStores map[string]bool
 
-	// heldStore is the held records' store, opened at the first refusal for good (holdStore).
-	heldMu    sync.Mutex
-	heldStore *held.Store
+	// The timer and intake path share this store and its current gauge snapshot.
+	heldStore   *held.Store
+	heldTimer   *held.Timer
+	routeBounds map[delivery.Route]int
+	heldFull    map[delivery.Route]int
 }
 
 // buckets are the key-value buckets the processor opens on its one client.
@@ -165,6 +168,9 @@ func New(config Config) (*Processor, error) {
 	}
 	if config.Clock == nil {
 		config.Clock = clock.Real()
+	}
+	if config.Holder == "" {
+		config.Holder = id.New()
 	}
 	if config.Logger == nil {
 		config.Logger = logging.New(config.Holder)
@@ -201,17 +207,23 @@ func New(config Config) (*Processor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("intake processor: %w", err)
 	}
-	return &Processor{
-		config:     config,
-		buckets:    b,
-		bodies:     store,
-		processed:  config.Metrics.NewCounter(ProcessedMetric, "Deliveries the intake processor acknowledged, by route and outcome."),
-		lateCopies: config.Metrics.NewCounter(LateCopiesMetric, "Copies the intake processor took more than 72 hours after they were stored, by hook."),
-		storeFull:  config.Metrics.NewCounter(StoreFullMetric, "Writes of the intake processor a full store refused, by store."),
-		legacyHeld: config.Metrics.NewGauge(legacyHeldMetric, "CI records a head-gated listener left unsettled that the summary loop's last pass held back"),
-		failures:   newFailureLines(failuresKept, LateCopyAge),
-		fullStores: map[string]bool{},
-	}, nil
+	p := &Processor{
+		config:      config,
+		buckets:     b,
+		bodies:      store,
+		processed:   config.Metrics.NewCounter(ProcessedMetric, "Deliveries the intake processor acknowledged, by route and outcome."),
+		lateCopies:  config.Metrics.NewCounter(LateCopiesMetric, "Copies the intake processor took more than 72 hours after they were stored, by hook."),
+		storeFull:   config.Metrics.NewCounter(StoreFullMetric, "Writes of the intake processor a full store refused, by store."),
+		legacyHeld:  config.Metrics.NewGauge(legacyHeldMetric, "CI records a head-gated listener left unsettled that the summary loop's last pass held back"),
+		failures:    newFailureLines(failuresKept, LateCopyAge),
+		fullStores:  map[string]bool{},
+		routeBounds: map[delivery.Route]int{},
+		heldFull:    map[delivery.Route]int{},
+	}
+	if err := p.openHeld(); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // Run hosts the fold on envoy_ci_state and its summary loop, and takes the stored deliveries of
@@ -231,6 +243,11 @@ func (p *Processor) Run(ctx context.Context) error {
 	}
 	summary := cistore.StartSummaryLoop(ctx, fold, settlements{ctx: ctx, publisher: p.config.Publisher}, SummaryDebounce, SummaryTick, p.legacyHeld, p.config.Logger)
 	var pulls, handling sync.WaitGroup
+	pulls.Add(1)
+	go func() {
+		defer pulls.Done()
+		_ = p.heldTimer.Run(ctx)
+	}()
 	for _, route := range delivery.Routes() {
 		pulls.Add(1)
 		go func() {
@@ -266,5 +283,5 @@ func (p *Processor) Reclaim(ctx context.Context) (int, error) { return 0, errNot
 // record's next try comes due: under the timer's lease, it publishes each due record's delivery as
 // Run publishes a stored one.
 func (p *Processor) TryHeld(ctx context.Context) (held.Report, error) {
-	return held.Report{}, errNotBuilt
+	return p.heldTimer.Pass(ctx)
 }

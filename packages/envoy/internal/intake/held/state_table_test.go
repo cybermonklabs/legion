@@ -65,8 +65,7 @@ func (r *heldRig) send(t *testing.T, id string, body []byte) {
 // records is every held record, through the held bucket's own reader.
 func (r *heldRig) records(t *testing.T) []held.Record {
 	t.Helper()
-	store, err := held.Open(t.Context(), r.JS)
-	require.NoError(t, err, "open the held bucket")
+	store := openHeld(t, r.Rig, clocktest.New(time.Now()))
 	records, err := store.List(t.Context())
 	require.NoError(t, err, "list the held records")
 	return records
@@ -151,8 +150,7 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		// comes back to the next.
 		"processor killed between the record's write and the acknowledgement": func(t *testing.T, rig *heldRig, id string, body []byte) {
 			rig.send(t, id, body)
-			store, err := held.Open(t.Context(), rig.JS)
-			require.NoError(t, err)
+			store := openHeld(t, rig.Rig, clocktest.New(time.Now()))
 			written, err := store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: id, Event: heldEvent, Body: body}, "refused")
 			require.NoError(t, err)
 			require.True(t, written)
@@ -186,12 +184,21 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		rig := newHeldRig(t)
 		rig.send(t, "b1d2c3e4-0000-4000-8000-000000000004", intaketest.GitHubFixture(t, heldFixture))
 		clock := clocktest.New(time.Now())
-		timer := rig.StartProcessor(t, intaketest.ProcessorSetup{Publisher: refused, Clock: clock})
+		holding := rig.StartProcessor(t, intaketest.ProcessorSetup{Publisher: refused, Clock: clock})
 		rig.awaitHeld(t, 1)
+		// Drive passes explicitly below; do not race the production timer when
+		// advancing the same fake clock to its due time.
+		holding.Kill(t)
+		timer := rig.NewProcessor(t, intaketest.ProcessorSetup{Publisher: refused, Clock: clock})
 		var last time.Duration
 		for try := 1; try <= 20; try++ {
 			record := rig.records(t)[0]
 			clock.Set(record.NextTry.Add(time.Second))
+			if try == 1 {
+				// A kill does not give up its lease. The isolated timer starts
+				// only after that dead holder's deadline.
+				clock.Set(record.NextTry.Add(held.LeaseTerm + time.Second))
+			}
 			report, err := timer.TryHeld(t.Context())
 			require.NoError(t, err)
 			require.Equal(t, 1, report.Tried, "try %d tried no record", try)
@@ -244,7 +251,7 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		holding := rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "refusing", Publisher: refused})
 		rig.awaitHeld(t, 1)
 		holding.Kill(t)
-		due := rig.records(t)[0].NextTry.Add(time.Second)
+		due := rig.records(t)[0].NextTry.Add(held.LeaseTerm + time.Second)
 		first, second := clocktest.New(due), clocktest.New(due)
 		a := rig.NewProcessor(t, intaketest.ProcessorSetup{Holder: "processor-a", Publisher: refused, Clock: first})
 		b := rig.NewProcessor(t, intaketest.ProcessorSetup{Holder: "processor-b", Publisher: refused, Clock: second})
