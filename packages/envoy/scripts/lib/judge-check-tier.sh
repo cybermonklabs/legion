@@ -1784,7 +1784,7 @@ check_a5() {
 	# 2. Shorten a judge-plus-human request's default -> TestJudgeTierLifetimeRoutesMatchOrdinarySelection fails AND live judge+human accepts at 600s.
 	if run_control_test_and_assert a5-shorten-jh internal/cipher/requests/machine_state.go \
 		'$n1 = s/if pre\.state == "pending" && m\.judgeDecides\(set, pre\.decisions\) \{/if pre.state == "pending" {/g;
-		 $n2 = s/if judgeHolds \{\n\t\tlifetime, err = m\.judgeLifetime/if e.state == "pending" && m.namesAJudgeKey(set, names) {\n\t\tlifetime, err = m.judgeLifetime/g;
+		 $n2 = s/if judgeHolds \{\n\t\tjudged = e\.decisions/if e.state == "pending" \&\& m.namesAJudgeKey(set, names) {\n\t\tjudged = e.decisions/g;
 		 die "shorten-jh seams != 1/1 ($n1/$n2)\n" unless $n1 == 1 && $n2 == 1;' \
 		internal/cipher/requests '^TestJudgeTierLifetimeRoutesMatchOrdinarySelection$/^human-companion-no-shortening$' 'above bound = .*,<nil>$' \
 		"negative control (a5): shortening judge+human default fails TestJudgeTierLifetimeRoutesMatchOrdinarySelection/human-companion-no-shortening"; then

@@ -5,8 +5,8 @@
 
 --- a/packages/envoy/internal/cipher/requests/machine_read.go
 +++ b/packages/envoy/internal/cipher/requests/machine_read.go
-@@ -450,7 +450,7 @@
- 			return noLongerServed(name)
+@@ -485,7 +485,7 @@
+ 			return m.endGrant(ctx, tx, grantID, judgedAdminSecret(refusal.Name))
  		}
  		m.logger().Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", chain.recordID, "enrollment", enrollmentID, "at", at, "reason", chainErr.Error())
 -		if chain.keyed {
@@ -14,7 +14,7 @@
  			if ended := m.endGrant(ctx, tx, grantID, fmt.Errorf("%w: %s", ErrGrantNotLive, chainErr)); !errors.Is(ended, ErrGrantNotLive) {
  				return ended
  			}
-@@ -484,10 +484,7 @@
+@@ -507,10 +507,7 @@
  	if !errors.As(chainErr, &refusal) {
  		return nil
  	}

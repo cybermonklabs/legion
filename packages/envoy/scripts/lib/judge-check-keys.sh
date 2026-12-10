@@ -1398,10 +1398,11 @@ check_b4() {
 	stop_control_brokers
 
 	# --- Negative controls ---
-	# 1. Remove ONLY the parent request row lock (`for update` on requests in keyedTx) ->
+	# 1. Remove ONLY the parent request row lock (`for update` on requests in lockDecisionRows, which
+	#    keyedTx and the whole-request decision both call; the control's test reads keyedTx alone) ->
 	#    TestJudgeKeyDecisionRaces/last-key-read-committed-false fails AND real-process commit-barrier race leaves 0 grants!
-	if run_control_test_and_assert b4-no-parent-lock internal/cipher/requests/keyed_runtime.go \
-		'$n = s/(select enrollment_id,state,pending_expires_at<=clock_timestamp\(\) from requests where record_id=\$1) for update/$1/g; die "parent lock seam != 1\n" unless $n == 1;' \
+	if run_control_test_and_assert b4-no-parent-lock internal/cipher/requests/machine_state.go \
+		'$n = s/(select id, enrollment_id, state, pending_expires_at <= `\+at\+`, coalesce\(judge_until > `\+at\+`, false\) from requests where record_id=\$1) for update/$1/g; die "parent lock seam != 1\n" unless $n == 1;' \
 		internal/cipher/requests '^TestJudgeKeyDecisionRaces$/^last-key-read-committed-false$' 'grants/events/audits = 0/0/0' \
 		"negative control (b4): removing only the parent row lock fails TestJudgeKeyDecisionRaces/last-key-read-committed-false with zero grants"; then
 		# The real control broker's copy also loses the two retries of the final grant that would
@@ -1475,7 +1476,7 @@ check_b4() {
 	local term_text='terminal result = <nil>|terminal parent accepted a later mutation|terminal events changed'
 	copy_envoy_tree "$term_ctrl"
 	mutate_file "$term_ctrl/internal/cipher/requests/keyed_runtime.go" \
-		'$n1 = s/\tif state != "pending" \{\n\t\treturn KeyDecision\{\}, ErrTerminal\n\t\}/\t_ = state/g;
+		'$n1 = s/\tif err := locked\.settled\(\); err != nil \{/\tif err := locked.settled(); err != nil \&\& !errors.Is(err, ErrTerminal) {/g;
 		 $n2 = s/\tif s\.State != "pending" \{\n\t\treturn KeyDecision\{\}, ErrTerminal\n\t\}/\t_ = s.State/g;
 		 die "terminal fence seams != 1/1 ($n1/$n2)\n" unless $n1 == 1 && $n2 == 1;' || term_ctrl_ok=1
 	if [ "$term_ctrl_ok" = 0 ]; then
