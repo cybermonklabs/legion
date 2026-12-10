@@ -49,7 +49,7 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_session_without_consumer` | `sum(envoy_sessions_without_consumer) > ${sessions}` | `10m` | `sessions`: 0 | A session's next registration, about 103 s away by the same measurement, makes its consumer, so one still missing after 10 minutes is a fault |
 | `envoy_session_consumer_restart` | `sum(increase(envoy_session_consumer_restarts_total{reason=~"lost\|repair"}[10m])) > ${count}` | `0s` | `count`: 50 | A placeholder that no reading supports yet, kept until a reading of the new counter sets it; the rule leaves `redeliver` out, since a paused relay recreates its consumer about every 5 seconds at first, which is the routine work of every stalled session |
 | `envoy_probe_delivery_overdue` | `sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}` | `0s` | `messages`: 0 | One probe message with no receipt 60 s after its send, by the probe's own clock, is a stop of delivery; the counter keeps a message whose receipt came at 62 s, which the gauge `envoy_probe_overdue_messages` would lower between two 10-second scrapes, and the probe serves it at 0 for each path from its start, so the first overdue message is an increase |
-| `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too |
+| `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too |
 
 The table gives each expression for reading; the rules file holds its exact text.
 
@@ -58,6 +58,9 @@ With a scrape of at most 10 seconds and an evaluation every 30 seconds, a stop o
 `envoy_probe_stopped` compares each path's last send time with the time of the evaluation, and fires within 120 + 30 = 150 seconds of a stop just after a send, whether the probe's process still runs or has ended.
 Neither probe rule has a `for`, since a wait there would add to these bounds.
 
+The stopped-probe rule selects `direct` and `role`, the two paths the probe sends.
+Fixed-label gauges also expose an unused `other` series at zero, which must not trigger a stopped-probe alert.
+
 ## The rule tests
 
 `delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
@@ -65,6 +68,7 @@ Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 
 For each rule of a count it gives an input above the production threshold, whose alert fires, and an input at the threshold, whose alert list is empty, and `TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot` holds that each rule has both.
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
 For the probe it gives a message with no receipt 60 s after its send, on one path and on both, with the stop just after a receipt; a probe that stops sending while it runs, with the stop just after a send; a probe whose series go stale, and one whose series are absent from the rule's 10-minute range; and receipts that come 58 s after each send, which fire nothing.
+The tests also keep `other` at zero while both real paths send normally, and require no stopped-probe alert.
 
 ## promtool
 
