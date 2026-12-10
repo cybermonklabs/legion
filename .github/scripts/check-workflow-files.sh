@@ -3,8 +3,7 @@
 #
 # A workflow file above GitHub's cap of 500 KB starts no run at all, and it fails silently: the run
 # appears with no jobs in it, no annotation and no error, so the change that crossed the cap reads
-# as a change that had nothing to do. .github/workflows/ci.yaml crossed it, which is why this check
-# exists (dispatch://INFRA-2507). So the limit held here is 64,000 bytes, far below the cap: a
+# as a change that had nothing to do. So the limit held here is 64,000 bytes, far below the cap: a
 # workflow file is a list of jobs, and filter data, inline shell and prose belong in a file of their
 # own that a job reads, where a reviewer can read them too.
 #
