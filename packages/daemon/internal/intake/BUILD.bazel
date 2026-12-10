@@ -66,6 +66,10 @@ go_test(
         "decode_merged_test.go",
         "decode_result_test.go",
         "dedupe_test.go",
+        "dispatch_readback_failure_test.go",
+        "dispatch_readback_inventory_test.go",
+        "dispatch_readback_rig_test.go",
+        "dispatch_readback_test.go",
         "drain_test.go",
         "dropped_settlement_test.go",
         "duplicate_log_test.go",
@@ -99,6 +103,7 @@ go_test(
         "position_test.go",
         "previous_consumers_test.go",
         "priority_decode_test.go",
+        "rank_readback_test.go",
         "rank_test.go",
         "reads_test.go",
         "recorded_rename_test.go",
@@ -107,6 +112,7 @@ go_test(
         "replay_external_test.go",
         "replay_test.go",
         "resolved_decode_test.go",
+        "review_kind_test.go",
         "stage_timing_test.go",
         "status_change_test.go",
         "unexpected_message_test.go",
@@ -123,6 +129,7 @@ go_test(
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
+        "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",  # keep
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
     ],
     embed = [":intake"],
@@ -139,6 +146,7 @@ go_test(
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
@@ -224,6 +232,17 @@ filegroup(
     srcs = glob(["testdata/dispatch-resolved/*"]),
     visibility = [
         "//packages/daemon/internal/admit:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_testdata_dispatch_readback_any",
+    srcs = glob(["testdata/dispatch-readback/*"]),
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/dispatch:__pkg__",
     ],
 )
 
