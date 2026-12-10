@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"slices"
@@ -42,9 +43,9 @@ import (
 // so the two make the same GitHub calls and give the same answer.
 //
 // A discovery of a result commit's pull requests that did not answer is a fact of the read
-// (comparisonReader.failedDiscoveries), never a commit no pull request heads: the result reads
-// unknown for read_failed and so does the gate's question of each `before_merge` check whose
-// heads the discovery could add to, while each head the check already names keeps its own state.
+// (comparisonReader.failedDiscoveries), never a commit no pull request heads: checks whose
+// required heads or branch merge requirements it could change read unknown for read_failed,
+// while a `before_merge` head the check already names keeps its own state.
 
 // resultsNow is the moment a results read takes each of its moments from: server.resultsClock's,
 // or time.Now's where that is nil, as it is on every server the deployment builds.
@@ -210,11 +211,10 @@ type comparisonReader struct {
 	// result commit's pull requests failed in this read (discoveryFailed): the read of the
 	// repository itself failed for a reason other than the App not seeing it, GitHub's answer did
 	// not come, the read of the stored heads failed, a claim's failed mark refused the read,
-	// GitHub named a pull request headed past the commit whose attribution its read could not
-	// complete and which credits another issue or none, or the commit still holds a row whose
-	// attribution an incomplete write left, crediting another issue or none. Each `before_merge`
-	// check of the issue that reads such a repository compares unread (headBases), since the pull
-	// request the discovery missed may be one of its heads.
+	// GitHub named an open or merged pull request headed past the commit whose attribution its
+	// read could not complete and which credits another issue or none, or the commit still holds
+	// such a row whose attribution an incomplete write left. Checks whose heads or merge
+	// requirements the discovery could change compare unread (headBases, branchBases).
 	failedDiscoveries map[string]map[string]bool
 	// completionMark is how many claims had completed when the reader was made, before it read any
 	// bases (delivery.CommitPullReads.Completions): a pair another read's claim completed after it
@@ -230,11 +230,22 @@ const noCommitNamed = ""
 // comparison is what one check's results are compared with: the bases, in the order they are
 // asked about, and the reason there are none where the list is empty. Exactly one of the two
 // is filled in, and bases is never nil, so the answer carries an empty list rather than a
-// null. unread is set for a `before_merge` check alone, beside bases or beside the reason it
-// shares: the reason a discovery of the pull requests of a result commit the check reads failed
-// (headBases, comparisonReader.failedDiscoveries). The pull request that discovery missed may be
-// one of the check's heads, so a commit no basis names is unknown for that reason and never
-// another commit (commitStands), and no answer of the gate's question stands (passStandsOf).
+// null. unread records a discovery of a result commit's pull requests that failed
+// (comparisonReader.failedDiscoveries) in a repository this comparison reads. For a
+// `before_merge` check, a commit no basis names is unknown and no gate answer stands, since a
+// head may be missing (headBases, commitStands). For a branch comparison of an issue with a
+// known merge, it concerns this comparison's repository alone: that repository's results are
+// unknown and the results of other repositories keep their answers (branchesIn, onNamedBranch).
+//
+// mergeUnread is set, beside the bases and reasons the comparison names anyway, for a branch
+// check of an issue Dispatch knows no merge of in any repository where this read's discovery of a
+// result commit's pull requests failed in any repository (branchBases, linkedBranchBases): the
+// pull request the discovery missed may be the issue's first merge, which would give every basis
+// a merge requirement and an `after_merge` check a branch to compare with. So every result is
+// unknown for that reason (commitStands), and so is the gate's answer, also where the check holds
+// no result (newestResultStands, liveResultStands). It is kept apart from unread because the two
+// answer apart: unread leaves another repository's results and the newest-result order as they
+// are, and mergeUnread leaves no result and no aggregate known.
 //
 // merges is set for a check compared with branches (branchesIn): the merge of the work on each
 // branch of bases, at the same index, which a result's commit there must hold (onNamedBranch).
@@ -258,6 +269,7 @@ type comparison struct {
 	linked       []model.CheckBasis
 	reason       string
 	unread       string
+	mergeUnread  string
 	subjects     []headSubject
 	unordered    bool
 	ci           map[ciHeadKey]*model.CheckCI
@@ -398,8 +410,9 @@ func (c *comparisonReader) answer(ctx context.Context, check *model.CheckBlock) 
 // hold. Workers write indexed outcomes only; all reader maps and delivery state stay serial.
 func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check model.CheckBlock, compared comparison) {
 	c.branchFetches = nil
-	if c.at != noCommitNamed || check.When == docs.CheckWhenBeforeMerge ||
-		compared.reason != "" || len(compared.bases) != 1 || compared.merges[0].state == mergeAbsent {
+	if c.at != noCommitNamed || check.When == docs.CheckWhenBeforeMerge || compared.reason != "" ||
+		compared.unread != "" || compared.mergeUnread != "" ||
+		len(compared.bases) != 1 || compared.merges[0].state == mergeAbsent {
 		return
 	}
 	own := c.repos[check.IssueKey]
@@ -532,6 +545,10 @@ func (c *comparisonReader) clearHeadComparisons() {
 
 // branchBases names the own branches and the merged linked repositories' branches. Placement
 // walks only the bases of the result's repository, not this served union (onNamedBranch).
+// With no known merge anywhere, a failed discovery anywhere marks the whole comparison
+// (mergeUnread) and keeps every basis it names: the missed pull request could be the merge that
+// changes every branch's merge requirement. An `after_merge` check of such an issue has no basis
+// to keep, and reads read_failed for the not_merged the missed merge could change.
 func (c *comparisonReader) branchBases(ctx context.Context, check model.CheckBlock) comparison {
 	repo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || repo == nil {
@@ -543,15 +560,25 @@ func (c *comparisonReader) branchBases(ctx context.Context, check model.CheckBlo
 		return noBases(model.ReasonReadFailed)
 	}
 	merged := len(own.pulls) > 0 || len(linked.repos) > 0
-	if !merged && check.When == checkWhenAfterMerge {
-		return noBases(model.ReasonNotMerged)
+	missed := !merged && c.discoveryFailedFor(check.IssueKey, "")
+	var compared comparison
+	switch {
+	case !merged && check.When == checkWhenAfterMerge && missed:
+		compared = noBases(model.ReasonReadFailed)
+	case !merged && check.When == checkWhenAfterMerge:
+		compared = noBases(model.ReasonNotMerged)
+	default:
+		compared = c.branchesIn(ctx, check, *repo, false, merged)
+		if len(compared.bases) == 0 {
+			compared = noBases(c.nothingReason(ctx, check.IssueKey))
+			break
+		}
+		for _, repo := range linked.repos {
+			compared.linked = append(compared.linked, c.linkedBranchBases(ctx, check, repo).bases...)
+		}
 	}
-	compared := c.branchesIn(ctx, check, *repo, false, merged)
-	if len(compared.bases) == 0 {
-		return noBases(c.nothingReason(ctx, check.IssueKey))
-	}
-	for _, repo := range linked.repos {
-		compared.linked = append(compared.linked, c.linkedBranchBases(ctx, check, repo).bases...)
+	if missed {
+		compared.mergeUnread = model.ReasonReadFailed
 	}
 	return compared
 }
@@ -559,6 +586,9 @@ func (c *comparisonReader) branchBases(ctx context.Context, check model.CheckBlo
 // branchesIn chooses bases and their merge requirements in one repository. A default-branch
 // check with no merge anywhere needs no merge. A repository with only linked work has no own
 // merge to hold. An unordered set names its branches but never guesses their merge commits.
+// Where the issue holds a known merge, a failed discovery in this repository leaves its
+// requirements unread, without discarding the known bases or changing the results of another
+// repository (onNamedBranch); with no known merge the caller marks the whole comparison instead.
 func (c *comparisonReader) branchesIn(ctx context.Context, check model.CheckBlock, repo string, linked, merged bool) comparison {
 	set := c.mergesIn(ctx, check.IssueKey, repo, linked)
 	if !set.read {
@@ -566,6 +596,9 @@ func (c *comparisonReader) branchesIn(ctx context.Context, check model.CheckBloc
 	}
 	defaultBranch, _ := c.defaultBranchIn(ctx, repo)
 	compared := comparison{bases: []model.CheckBasis{}}
+	if merged && c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo)) {
+		compared.unread = model.ReasonReadFailed
+	}
 	add := func(branch string, merge mergeAnswer) {
 		if branch == "" || slices.ContainsFunc(compared.bases, func(b model.CheckBasis) bool { return b.Branch == branch }) {
 			return
@@ -643,11 +676,11 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 // may lack (delivery.CommitPullReads.CompletedSince), or found a discovery failed
 // (readThroughHead), reads the bases of every check again: such a head is
 // now a row, and so a basis, a merge is now the branch an `after_merge` check compares with, and a
-// failed discovery leaves the checks it could extend unread (headBases). A read-only caller's read
-// stores no pull request head: it reads the bases again as they would stand had it stored what
-// GitHub named (answers), so the same heads are its bases too. So every check of one answer is
-// answered on the heads as they stand after this read's read-throughs, both callers alike (plan
-// D32).
+// failed discovery leaves the checks whose heads or merge requirements it could change unknown
+// (headBases, branchBases). A read-only caller's read stores no pull request head: it reads the
+// bases again as they would stand had it stored what GitHub named (answers), so the same heads
+// are its bases too. Every check is answered on the heads as they stand after this read's
+// read-throughs, both callers alike.
 //
 // It is what stops a result recorded at a commit before any pull request carried it from
 // standing at no basis for ever (dispatch://INFRA-1240). It runs over the whole document
@@ -826,6 +859,12 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []mod
 // repository a result is of only where this read's discovery failed in that repository
 // (failedDiscoveries), since a reader takes the repository it names as the one whose read did
 // not answer: a linked result left unknown by a failed discovery of another repository names none.
+//
+// A branch check of an issue with no known merge whose discovery failed in any repository
+// (comparison.mergeUnread) is answered by the same arm, whatever bases it names: every result is
+// unknown, naming a linked repository only where its discovery failed, with repository_unreadable
+// taking precedence as above. With a known merge, the walk applies each repository's unread
+// reason only to that repository's results (onNamedBranch).
 func (c *comparisonReader) commitStands(
 	ctx context.Context, check model.CheckBlock, compared comparison, result model.CheckResult,
 ) model.ResultCommitStands {
@@ -835,10 +874,9 @@ func (c *comparisonReader) commitStands(
 	if basis := c.resultBasisAt(ctx, check.IssueKey, compared.bases, result); basis != nil {
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
-	if compared.unread == "" {
-		// A check whose discovery failed is answered by the `before_merge` arm below, whether or
-		// not it named a basis, so its unknown answer can name the linked repository whose
-		// discovery failed.
+	if compared.unread == "" && compared.mergeUnread == "" {
+		// A comparison left unread is answered below, whether or not it named a basis, so its
+		// unknown answer can name the linked repository whose discovery failed.
 		switch compared.reason {
 		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged:
 			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
@@ -849,23 +887,19 @@ func (c *comparisonReader) commitStands(
 	if c.at != noCommitNamed {
 		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
 	}
-	if check.When == docs.CheckWhenBeforeMerge {
-		// The heads are the whole of this check's comparison, and none of them is this commit.
-		// Three answers Dispatch cannot give stand against reading that as another commit: a
-		// repository the App cannot see, where nothing can have taught Dispatch this commit's
-		// pull request; a discovery of a result commit's pull requests that failed this read, a
-		// read of the repository that failed among them, whose missed pull request may head this
-		// commit (compared.unread); and a read of Dispatch's own that did not answer. The
-		// repository is the one the commit is taken to be of: a linked one, whose own read gives
-		// the reason and which an answer of that read names, and else the issue's own, whose
-		// reason nothingReason gives and tells from an issue that resolves to no repository,
-		// where the heads Dispatch holds are every head it will ever hold.
+	if check.When == docs.CheckWhenBeforeMerge || compared.mergeUnread != "" {
+		// No basis names this commit. A discovery may have missed a required head or the merge a
+		// branch result must hold, so an unread comparison stays unknown. An unreadable linked
+		// repository takes precedence, since its result cannot be placed even if other reads
+		// answer. Otherwise the repository the commit is of decides: a linked one's own read,
+		// or nothingReason for the issue's own, which tells a failed read from an issue resolving
+		// to no repository, whose stored heads are every head Dispatch will ever hold.
 		owner := c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo)
 		if owner.linked != "" && owner.read == delivery.RepositoryUnseen {
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonRepositoryUnreadable, Repo: owner.linked}
 		}
-		if compared.unread != "" {
-			stands := model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.unread}
+		if unread := cmp.Or(compared.mergeUnread, compared.unread); unread != "" {
+			stands := model.ResultCommitStands{Answer: model.CommitUnknown, Reason: unread}
 			if owner.linked != "" && c.discoveryFailedFor(check.IssueKey, strings.ToLower(owner.linked)) {
 				stands.Repo = owner.linked
 			}
@@ -937,6 +971,8 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 // is met: no merge is needed for unmerged default-branch work, an absent merge cannot count,
 // and a held merge must be in the commit's history. Equality holds without asking GitHub.
 //
+// A failed discovery in this repository leaves its merge requirements unread and the result
+// unknown before any branch can place it; another repository's discovery changes nothing.
 // A carried commit with an unknown merge or a failed containment read is unknown. A later
 // branch can still place it. A failed branch read or a missing final branch leaves the answer
 // unknown if none places it; branches with known absent merges are not asked about at all.
@@ -957,6 +993,9 @@ func (c *comparisonReader) onNamedBranch(
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason, Repo: owner.linked}
 		}
 		walked, named = owner.linked, owner.linked
+	}
+	if compared.unread != "" {
+		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.unread, Repo: named}
 	}
 	defaultBranch, read := c.defaultBranchIn(ctx, walked)
 	unknown, asked := false, false
@@ -1059,8 +1098,8 @@ func (c *comparisonReader) onNamedBranch(
 // and completes the claim, or settles it where GitHub named a pull request whose head is another
 // commit (storeClaimed). An ask of GitHub that fails, after the part attributed before the failure
 // is stored, fails the claim (Fail), which holds every read inside the span off GitHub with the
-// discovery failed, and so does an answer naming a pull request headed past the commit whose
-// attribution its read could not complete and which credits another issue or none
+// discovery failed, and so does an answer naming an open or merged pull request headed past the
+// commit whose attribution its read could not complete and which credits another issue or none
 // (unattributedPast): that pull request may be the issue's, and no settle may stand on it. A store
 // that fails after GitHub answered leaves the answer in answers, so this request answers as
 // though it had stored it, and releases the claim, so the next read asks GitHub at once; what the
@@ -1070,12 +1109,12 @@ func (c *comparisonReader) onNamedBranch(
 // A discovery fails where the read of the repository failed for a reason other than the App not
 // seeing it (delivery.RepositoryReadFailed, readThroughRepository), GitHub's answer did not come
 // (a 5xx after its retries, a refusal, a rate limit or the client's hold of one), the stored-heads
-// read failed, a failed claim refused it, GitHub's answer named a pull request headed past the
-// commit whose attribution its read could not complete and which credits another issue or none,
-// or, after the read-through, the commit still holds a row unattributed for the result's issue
-// (delivery.HeadStoredAt's unattributed): the pull request a read could not attribute may be the
-// issue's. Its checks then compare unread (failedDiscoveries, headBases), never as though the
-// commit headed no pull request; a cancelled request is no failed discovery.
+// read failed, a failed claim refused it, GitHub's answer named an open or merged pull request
+// headed past the commit whose attribution its read could not complete and which credits another
+// issue or none, or, after the read-through, the commit still holds such a row unattributed for
+// the result's issue (delivery.HeadStoredAt's unattributed). Checks whose heads or merge
+// requirements the discovery could change then compare unread (failedDiscoveries, headBases,
+// branchBases); a cancelled request is no failed discovery.
 //
 // Two tests cost nothing and bound the rest. A deployment holding no App key can ask nothing.
 // A repository Dispatch cannot see is the unknown answer whatever GitHub would say, and the
@@ -1264,19 +1303,20 @@ func (c *comparisonReader) answerAlone(ctx context.Context, repo, sha, issue str
 	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha)}
 }
 
-// unattributedAt is whether pulls holds a head at sha whose attribution its read could not
-// complete, the one answer that can leave a row at the commit unattributed (delivery.HeadStoredAt).
-// The stored row decides such a head after the read (readThroughHead), since a row an earlier
-// complete write credited to the issue stays its basis whatever an incomplete write lays on it.
+// unattributedAt is whether pulls holds an open or merged head at sha whose attribution its read
+// could not complete, the one answer that can leave a row at the commit unattributed
+// (delivery.HeadStoredAt). The stored row decides such a head after the read (readThroughHead),
+// since a row an earlier complete write credited to the issue stays its basis whatever an
+// incomplete write lays on it.
 func unattributedAt(pulls delivery.CommitPulls, sha string) bool {
 	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
-		return head.HeadSHA == sha && !head.AttributionComplete
+		return (head.State == "open" || head.State == "merged") && head.HeadSHA == sha && !head.AttributionComplete
 	})
 }
 
-// unattributedPast is whether pulls holds a head past sha, at another commit than the one asked
-// about, whose attribution its read could not complete and which does not credit issueKey. Such a
-// pull request may be the issue's, since the source its read could not read may name the issue,
+// unattributedPast is whether pulls holds an open or merged head past sha, at another commit than
+// the one asked about, whose attribution its read could not complete and which does not credit
+// issueKey. Such a pull request may be the issue's, since the unread source may name the issue,
 // and then its head is one the issue's checks compare with and the commit is behind it: a result
 // there is no other commit but an answer Dispatch could not read. No stored row at the commit
 // stands for it (HeadStoredAt reads the rows at sha alone), so the commit's discovery fails
@@ -1284,7 +1324,8 @@ func unattributedAt(pulls delivery.CommitPulls, sha string) bool {
 // read inside its span off GitHub with the discovery failed.
 func unattributedPast(pulls delivery.CommitPulls, sha, issueKey string) bool {
 	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
-		return head.HeadSHA != sha && !head.AttributionComplete && (head.IssueKey == nil || *head.IssueKey != issueKey)
+		return (head.State == "open" || head.State == "merged") && head.HeadSHA != sha &&
+			!head.AttributionComplete && (head.IssueKey == nil || *head.IssueKey != issueKey)
 	})
 }
 
@@ -1297,8 +1338,8 @@ func logFailedDiscovery(repo, sha string, err error) {
 
 // discoveryFailed records that the discovery of a result commit's pull requests in repo failed for
 // issueKey's checks (failedDiscoveries). readThroughHead reports a read that records one as one
-// whose bases are read again, so learn clears every head comparison and each is read again with
-// the failure in it (headBases).
+// whose bases are read again, so learn clears every comparison and each is read again with
+// the failure in it (headBases, branchBases, linkedBranchBases).
 func (c *comparisonReader) discoveryFailed(issueKey, repo string) {
 	if c.failedDiscoveries == nil {
 		c.failedDiscoveries = map[string]map[string]bool{}
@@ -1311,11 +1352,12 @@ func (c *comparisonReader) discoveryFailed(issueKey, repo string) {
 	repos[strings.ToLower(repo)] = true
 }
 
-// discoveryFailedFor reports whether a failed discovery could extend the heads of issueKey's
-// `before_merge` check of scope (headBases): any of the issue's for a check of no scope, and one in
-// that repository, compared without case, for a check CI proves that names one in `ci_repo`.
-// commitStands also passes a nonempty, lowercased linked repository to decide whether its unknown
-// answer names that repository.
+// discoveryFailedFor reports whether a discovery failed in scope for issueKey: any repository
+// where scope is empty, and otherwise that repository, lowercased. A `before_merge` check reads
+// every repository unless ci_repo scopes it to one (headBases). A branch check with no known merge
+// reads every repository; with a known merge, each repository's results read that repository alone
+// (branchBases, branchesIn). commitStands also uses it to decide whether an unknown names a linked
+// repository.
 func (c *comparisonReader) discoveryFailedFor(issueKey, scope string) bool {
 	repos := c.failedDiscoveries[issueKey]
 	if scope == "" {

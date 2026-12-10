@@ -344,8 +344,14 @@ func passAndFailCommits(check model.CheckBlock) map[string]bool {
 }
 
 // newestResultStands reads branch results newest first. The first result that counts decides,
-// unless a result Dispatch could not place precedes it, or both verdicts count at its commit.
+// unless a result Dispatch could not place precedes it, or both verdicts count at its commit. A
+// comparison a failed discovery may have missed the issue's first merge of (comparison.mergeUnread)
+// answers unknown for read_failed whatever its results say, also where it holds none: the missed
+// merge may change where every result stands.
 func newestResultStands(check model.CheckBlock, compared comparison) model.CheckPassStands {
+	if compared.mergeUnread != "" {
+		return model.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
+	}
 	switch compared.reason {
 	case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
 		return model.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "read_failed"}
@@ -386,9 +392,15 @@ func newestResultStands(check model.CheckBlock, compared comparison) model.Check
 }
 
 // liveResultStands reads only the current deploy's interval. Unlike a code check, a live
-// check's newest verdict decides even when both verdicts were recorded at that build.
+// check's newest verdict decides even when both verdicts were recorded at that build. A
+// comparison a failed discovery may have missed the issue's first merge of (comparison.mergeUnread)
+// answers unknown for read_failed, as newestResultStands does.
 func liveResultStands(check model.CheckBlock, compared comparison) model.CheckPassStands {
 	answer := model.CheckPassStands{Answer: model.PassStandsUnknown, Deploy: compared.deploy}
+	if compared.mergeUnread != "" {
+		answer.Reason = model.PassStandsReasonReadFailed
+		return answer
+	}
 	switch compared.reason {
 	case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
 		answer.Reason = "read_failed"

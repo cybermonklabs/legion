@@ -1,21 +1,35 @@
 kind: Fixed
 body: |-
   A results read (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) whose
-  discovery of the pull requests heading a result's commit fails no longer reads that result
-  `other_commit`. A GitHub error after its retries, a rate limit or a refused read, a read of the
-  repository that fails for a reason other than the App not seeing it, a failed read of the heads
-  Dispatch stores at the commit, and a pull request GitHub names for the commit, wherever its
-  head is, stored without every source of its attribution, now leave each result at a commit no
-  basis names `unknown` for `read_failed`, and each `before_merge` check whose heads that
-  discovery could add to answers `pass_stands` `unknown` for `read_failed`, a yes and a no alike,
-  while each open head keeps its own answer; a result of a linked repository the App cannot see
-  stays `unknown` for `repository_unreadable`, and a check whose subject holds a pass and a fail
-  at one commit stays `unknown` for `pass_and_fail`. Before, such a failure could drop an open
-  head from the comparison in silence and turn the check's `no` into `yes`. A commit's claim now
-  tells a read in flight from a finished and a failed one: a read refused by one in flight
-  answers that commit from its own read, a failed ask holds later reads for its span and answers
-  them `read_failed`, and a failed store or a cancelled read releases the claim. One read pages a
-  pull request's commit messages once however many of its commits name that pull request.
+  discovery of the pull requests carrying a result's commit fails no longer reads that result
+  `other_commit`.
+  A GitHub error after its retries, a rate limit or a refused read, a read of the repository that
+  fails for a reason other than the App not seeing it, a failed read of the heads Dispatch stores
+  at the commit, and an open or merged pull request GitHub names for the commit, wherever its head
+  is, stored without every source of its attribution, now leave each `before_merge` result at a
+  commit no basis names `unknown` for `read_failed`.
+  Each `before_merge` check whose heads that discovery could add to answers `pass_stands` `unknown`
+  for `read_failed`, a yes and a no alike, while each open head keeps its own answer; a result of a
+  linked repository the App cannot see stays `unknown` for `repository_unreadable`, and a check
+  whose subject holds a pass and a fail at one commit stays `unknown` for `pass_and_fail`.
+  For an `after_merge` or `default_branch` check with no known merge in any repository, a failed
+  discovery in any repository leaves every result and `pass_stands` `unknown` for `read_failed`,
+  also where the check holds no result, except a result of an unreadable linked repository keeps
+  `repository_unreadable`; the check keeps every basis it would name, and an `after_merge` check,
+  which names none then, compares with nothing for `read_failed` in place of `not_merged`.
+  With a known merge, only results of a repository whose discovery failed become `unknown` for
+  `read_failed`, while other repositories' results and checks with none in the failed repository
+  keep their answers, and `pass_stands` follows the newest deciding result unless a newer unknown
+  precedes it (`not_placed`).
+  A branch result's `read_failed` names a linked repository only where the result is of that
+  repository and its discovery failed, and names none for the issue's own repository.
+  A closed, unmerged pull request's incomplete attribution no longer fails a discovery.
+  Before, such a failure could drop an open head from the comparison in silence and turn the
+  check's `no` into `yes`.
+  A commit's claim now tells a read in flight from a finished and a failed one: a read refused by
+  one in flight answers that commit from its own read, a failed ask holds later reads for its
+  span and answers them `read_failed`, and a failed store or a cancelled read releases the claim.
+  One read pages a pull request's commit messages once however many of its commits name that pull request.
   `pull_request_heads.attribution_complete` (migration `20261209140658`) records whether a row's
   issue came from every source; a full read of a pull request that names no head repository, as
   a deleted fork's does, is complete, and rows stored before the migration read complete until

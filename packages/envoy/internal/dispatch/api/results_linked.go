@@ -485,9 +485,12 @@ func (c *comparisonReader) commitRepositoryName(ctx context.Context, issueKey st
 }
 
 // linkedBranchBases chooses the branches of one linked repository, each naming its repository
-// and the merge a result there must hold. The memo is per issue, when and repository. Where it
-// names no branch and branchesIn gives no reason, as for a linked repository no read named a
-// default branch for, the reason is that repository's own read (defaultBranchIn):
+// and the merge a result there must hold. The memo is per issue, when and repository. With no
+// known merge anywhere, a failed discovery anywhere marks the whole comparison not known
+// (comparison.mergeUnread) and keeps every basis it names, as branchBases does; with a known
+// merge, only this repository's discovery can leave its requirements unread (branchesIn).
+// Where it names no branch and branchesIn gives no reason, as for a linked repository no read
+// named a default branch for, the reason is that repository's own read (defaultBranchIn):
 // model.ReasonReadFailed where that read failed for a reason other than the App not seeing the
 // repository (delivery.RepositoryReadFailed), and model.ReasonRepositoryUnreadable otherwise.
 func (c *comparisonReader) linkedBranchBases(ctx context.Context, check model.CheckBlock, repo string) comparison {
@@ -504,12 +507,16 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check model.Ch
 	if !own.read || len(own.pulls) == 0 && !linked.read {
 		return noBases(model.ReasonReadFailed)
 	}
-	compared := c.branchesIn(ctx, check, repo, true, len(own.pulls) > 0 || len(linked.repos) > 0)
+	merged := len(own.pulls) > 0 || len(linked.repos) > 0
+	compared := c.branchesIn(ctx, check, repo, true, merged)
 	if len(compared.bases) == 0 && compared.reason == "" {
 		compared = noBases(model.ReasonRepositoryUnreadable)
 		if _, read := c.defaultBranchIn(ctx, repo); read == delivery.RepositoryReadFailed {
 			compared = noBases(model.ReasonReadFailed)
 		}
+	}
+	if !merged && c.discoveryFailedFor(check.IssueKey, "") {
+		compared.mergeUnread = model.ReasonReadFailed
 	}
 	c.linkedBases[key] = compared
 	return compared
