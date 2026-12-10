@@ -37,8 +37,8 @@ type takeOverAttempt struct {
 // TestTwoProcessesPollingOneDurableNeverBothBindIt does, orders the two attempts itself rather
 // than leaving them to two tickers, and a row that wants the intake's own loop runs it
 // (startIntake, runNotingAttempts).
-// Its client creates no stream (bus.Connect): a row creates the stream the durable is on first,
-// through a client that owns it (intakeTestClient).
+// Its client creates no stream (bus.Connect): a row whose process reaches the durable creates the
+// stream it is on first, through a client that owns it (intakeTestClient).
 func newTakeOverProcess(t *testing.T, pool *store.Pool, natsURL string) *takeOverAttempt {
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
