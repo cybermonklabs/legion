@@ -18,9 +18,9 @@ export interface AskAnswerFailure {
 const CARD_FORM_NEXT_STEP = "To send these findings to the author, choose Answer.";
 
 /**
- * The answer field after a refusal of the form (plan decision 14): Dispatch's reason for the
- * author, then one empty line and the note that the person typed, as it was. A field that holds no
- * note takes the reason alone, and one that already starts with the reason keeps its text.
+ * The answer field after a refusal of the form: Dispatch's reason for the author, then one empty
+ * line and the note that the person typed, as it was. A field that holds no note takes the reason
+ * alone, and one that already starts with the reason keeps its text.
  */
 export function withRefusalReason(reason: string, note: string): string {
   if (note.startsWith(reason)) return note;

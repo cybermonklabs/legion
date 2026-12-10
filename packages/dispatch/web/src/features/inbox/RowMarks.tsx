@@ -20,8 +20,9 @@ import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priori
 import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
 
-/** One character per type, in place of the word the row used to spend a badge on. The message's
- *  envelope carries the text-presentation selector, so no platform draws it as a colour emoji. */
+/** The glyph a row's kind icon draws for each type (`RowKindIcon`), one character, which names
+ *  the type to the eye; the icon's label names it in words. The message's envelope carries the
+ *  text-presentation selector, so no platform draws it as a colour emoji. */
 const TYPE_GLYPHS: Record<InboxThreadType, string> = {
   agent: "✦",
   approval: "✓",
