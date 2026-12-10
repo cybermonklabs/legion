@@ -9,7 +9,7 @@
 - The Legion modules that pi-legion and claude-envoy's MCP server both run:
   the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
 
-- `test/`: the harness for each plugin's real Oh My Pi tests, the mock host's agent registry, and the skills guard.
+- `test/`: the harness for each plugin's real Oh My Pi tests, the lazy-schema checks both plugins run, the runner for a script that reports from a process of its own, the mock host's agent registry and its preload, and the skills guard.
 
 ## Rules
 

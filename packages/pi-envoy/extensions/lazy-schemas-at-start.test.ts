@@ -14,6 +14,7 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { SessionAnswer } from "@legion/contracts";
+import { builtByImporting, usedBy } from "@legion/pi-shared/test/lazy-schema-checks";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -29,7 +30,6 @@ import {
   settle,
   useExtensionHarness,
 } from "../test/extension-harness";
-import { builtByImporting, usedBy } from "../test/lazy-schema-checks";
 import {
   claimGranted,
   inRow,

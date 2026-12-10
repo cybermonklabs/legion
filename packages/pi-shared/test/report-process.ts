@@ -1,15 +1,15 @@
-// The one way the suite starts a script in an OS process of its own that prints one JSON report,
-// and reads that report: `test/session-pod-report.ts` and `test/relay-session-report.ts` start
-// theirs through it, each a script that runs one Oh My Pi session, and so does
-// `test/lazy-schema-checks.ts`, for `test/lazy-schemas-at-import.ts`, which imports one plugin
-// entry. The script runs under the preload that supplies the host modules a plugin entry imports
-// (`scripts/role-takeover/host-stub.ts`).
+// The one way the plugins' suites start a script in an OS process of its own that prints one JSON
+// report, and read that report: pi-envoy's `test/session-pod-report.ts` and
+// `test/relay-session-report.ts` start theirs through it, each a script that runs one Oh My Pi
+// session, and so does `test/lazy-schema-checks.ts`, for `test/lazy-schemas-at-import.ts`, which
+// imports one plugin entry. Each caller names its own script by its absolute path. The script runs
+// under the preload that supplies the host modules a plugin entry imports (`test/host-stub.ts`).
 import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { settled } from "@legion/test-fixtures/wait";
 
 /**
- * Starts `script` (a file of this directory) with `args`, and answers the JSON its stdout prints
+ * Starts `script` (an absolute filename) with `args`, and answers the JSON its stdout prints
  * after `marker`. With no `env`, the process gets the environment this one started with, as a
  * `Bun.spawn` that names no `env` hands it; with one, that environment, with Bun's runtime
  * transpiler cache off (`bunCacheOff`): a row's `env` names a HOME the row's temporary-directory
@@ -32,8 +32,8 @@ export async function runReportingProcess(options: {
     [
       process.execPath,
       "--preload",
-      join(import.meta.dir, "..", "scripts", "role-takeover", "host-stub.ts"),
-      join(import.meta.dir, options.script),
+      join(import.meta.dir, "host-stub.ts"),
+      options.script,
       ...options.args,
     ],
     {

@@ -8056,7 +8056,7 @@ describe("envoy OMP extension", () => {
   // and a child Oh My Pi starts in a PTY begins from it with the variables built from `Bun.env`
   // laid over it, so the child would act as the other session. "" lies over the value there, and
   // every reader takes "" as unset. The process here starts with the variable, loads the entry
-  // (with the host package stood in by the role takeover smoke's preload), runs its session_start
+  // (with the host package supplied by `@legion/pi-shared/test/host-stub`), runs its session_start
   // for a session with no id, and starts `env` the PTY's way: `env K=V … env`.
   test("a session with no id hands a PTY child no inherited DISPATCH_SESSION_ID", () => {
     const marker = "dispatch-session-report ";
@@ -8093,7 +8093,7 @@ describe("envoy OMP extension", () => {
       }));
       process.exit(0);
     `;
-    const hostStub = join(import.meta.dir, "..", "scripts", "role-takeover", "host-stub.ts");
+    const hostStub = Bun.resolveSync("@legion/pi-shared/test/host-stub", import.meta.dir);
     const { ENVOY_URL: _url, ENVOY_NATS_URL: _nats, ...rest } = process.env;
     const run = Bun.spawnSync([process.execPath, "--preload", hostStub, "-e", script], {
       cwd: import.meta.dir,

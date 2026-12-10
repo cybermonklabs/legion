@@ -164,7 +164,6 @@
       "entry": [
         // scripts/role-takeover/clients.sh.
         "scripts/role-takeover/claude-client.ts",
-        "scripts/role-takeover/host-stub.ts",
         "scripts/role-takeover/listener-proxy.ts",
         "scripts/role-takeover/omp-client.ts",
         // scripts/e2e/lib/codex-host.sh, at the repository root.

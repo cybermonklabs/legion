@@ -259,9 +259,11 @@ required=(bun curl jq)
 for tool in "${required[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || refuse "${tool} is required"
 done
-for driver in listener-proxy.ts omp-client.ts host-stub.ts claude-client.ts; do
+for driver in listener-proxy.ts omp-client.ts claude-client.ts; do
   [[ -r "${drivers}/${driver}" ]] || refuse "${drivers}/${driver} is not readable"
 done
+[[ -r "${repo_root}/packages/pi-shared/test/host-stub.ts" ]] ||
+  refuse "${repo_root}/packages/pi-shared/test/host-stub.ts is not readable"
 [[ -r "${repo_root}/packages/pi-envoy/extensions/envoy.ts" ]] ||
   refuse "the Oh My Pi extension under test is not readable"
 [[ -r "$channel_server" ]] ||
