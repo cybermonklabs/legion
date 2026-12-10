@@ -318,10 +318,11 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // (api.State.ClaimsToRefresh, laneLaunchOwed).
 //
 // Two roads reach this line with an intent on the machine, and each is a retry of this lane
-// refused a second time: the retry a failed write of StateLaunching or an unanswered hold of the
-// session armed (launchTries, relaunchAtProbe), and the retry the refused turn of this lane's own
-// parked wake armed (runWake). Both put the intent back as they run and raise the same launch
-// anew from the top, whose own lifecycle check is refused here (launchAfter, retryHolding).
+// refused a second time: the retry a failed write of StateLaunching, an unanswered hold of the
+// session or a read the runtime could not make armed (launchTries, relaunchAtProbe), and the retry
+// the refused turn of this lane's own parked wake armed (runWake). Both put the intent back as they
+// run and raise the same launch anew from the top, whose own lifecycle check is refused here
+// (launchAfter, retryHolding).
 //
 // The other two callers hold no intent where they refuse, so the wrapping is inert for them.
 // The wake's turn took the intent off the wake it was parked with and puts it back only past
@@ -448,15 +449,16 @@ type waitingRelaunch struct {
 
 // relaunchLater leaves a claim whose process is already let go waiting launching with no process,
 // its task kept, and tries relaunch again after wait (TimerRelaunch, relaunchAgain): a relaunch
-// whose lifecycle check the store did not answer (relaunchRefused), or a launch whose write failed
-// or whose hold of the session the store did not answer (relaunchAtProbe), each at the probe
-// interval, a start the session store could not answer or that waits for its pod's update
-// round, each at its own minute (startWaitsForStore, startWaitsForPodRound), a row the rebuild
-// after a refused claim write found naming a launch no process carries, at the probe interval
-// (rebuild), a request's revive the window after a refused claim write held back, at the
-// window's end (reviveAfterWindow), and a launch held for its claim's failed launches, at the
-// moment the oldest of them is an hour old (waitOutLaunchFailures). Nothing else would relaunch
-// such a claim before a restart, which takes it up from what the store last holds.
+// whose lifecycle check the store did not answer (relaunchRefused), or a launch whose write failed,
+// whose hold of the session the store did not answer, or whose runtime could not make a read it
+// decides the launch on (relaunchAtProbe), each at the probe interval, a start the session store
+// could not answer or that waits for its pod's update round, each at its own minute
+// (startWaitsForStore, startWaitsForPodRound), a row the rebuild after a refused claim write found
+// naming a launch no process carries, at the probe interval (rebuild), a request's revive the
+// window after a refused claim write held back, at the window's end (reviveAfterWindow), and a
+// launch held for its claim's failed launches, at the moment the oldest of them is an hour old
+// (waitOutLaunchFailures). Nothing else would relaunch such a claim before a restart, which takes
+// it up from what the store last holds.
 //
 // kind is the wake kind of the launch relaunch retries, recorded with it. A retry of a launch of
 // the stale-plugin lane is that lane's launch still owed, so the machine keeps the credit of the
@@ -497,14 +499,16 @@ func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func
 
 // relaunchAgain is the relaunch relaunchLater left waiting (TimerRelaunch). A suspension held
 // meanwhile ends here, with no process left to stop, rather than in a relaunch — a stop that meets
-// the relaunch it ends, which a project pause's stop owes the role (suspendedFor); otherwise the
-// relaunch is tried again as it was first made, charged as that call charges it. Either way the
-// retry is taken off the machine first, so the end of this decision holds the credit of a launch
-// of the stale-plugin lane only for what this retry leaves owed: the wake its launch leaves on the
-// machine, in the pacing or held by a gate, or a retry of its own (laneLaunchOwed).
+// the relaunch it ends, which a project pause's stop owes the role (suspendedFor) — unless it is a
+// re-role's that gives way (giveWayToRoleWork); otherwise the relaunch is tried again as it was
+// first made, charged as that call charges it. Either way the retry is taken off the machine
+// first, so the end of this decision holds the credit of a launch of the stale-plugin lane only
+// for what this retry leaves owed: the wake its launch leaves on the machine, in the pacing or
+// held by a gate, or a retry of its own (laneLaunchOwed).
 func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {
 	relaunch := m.relaunch
 	m.relaunch = nil
+	m.giveWayToRoleWork(ctx)
 	if m.held != nil {
 		return m.suspendedFor(ctx, *m.held, true, stopOwed)
 	}
@@ -606,4 +610,170 @@ func startCancelled(ctx context.Context) {
 		s.passed = true
 		s.mu.Unlock()
 	}
+}
+
+// ErrRunsAProcess is Rerole's refusal of a claim that still runs a process: that process was
+// started with the claim's role's prompt and App, so the role it holds is the one it runs.
+var ErrRunsAProcess = errors.New("the claim still runs a process")
+
+// Rerole gives a claim the role of its agent's next work, which a step of another role than the
+// claim holds asks for (the daemon's outbox, the start of a phase entry), and so do a look of the
+// issue's production check whose role the claim does not hold (the start of the look) and the
+// retro after the issue's close (the start of the retro's agent): one key is one claim across
+// roles, and its next generation registers, is prompted and acts as the App of the role it holds
+// then. Only a claim that runs nothing takes a new role, so a process keeps the role it was started
+// with; one that still runs is ErrRunsAProcess, and the start suspends it first, keeping its
+// session, and waits for its turn to end. The claim keeps its session, so its next generation
+// resumes it, and that session can hold a GitHub token of the earlier role that the agent printed:
+// the claim records the change (RoleChange), unless one it has not told yet stands, and the first
+// prompt its agent takes says such a token is no longer its to use (roleChangedTask).
+//
+// The start read the step, the look or the retro from the record before this lock, so it asks
+// with its standing (Standing), judged here under the lock: a step its issue has left since, by a
+// move back or a later entry, or a look or a retro that has ended since, is ErrStepLeft, and the
+// claim keeps the role it holds. A role is never stored for work the record no longer asks for,
+// whatever reaches the claim next.
+//
+// The numbers the claim keeps of the phase entries it was handed start over with the role, in the
+// same write: the entry it was last given (Claim.GivenEntry), the entry it last served
+// (ServedEntry) and the handshake of the last entry it was given (Handshake). A phase row's entry
+// is its role's own (record.PhaseRowOf), so the new role's entries count from 1 whatever the earlier
+// role reached. Queue declines an entry already given to that role (GivenEntryOf), and admission
+// reads the same role-local entry (workflow.GivenEntry). A re-role resets the claim's own counters;
+// RoleEntries keeps deliveries of another role apart from those counters. A news-only
+// start reaches only a claim given the entry its role's
+// row names (record.NewsClaimTakes), a completion is weighed against ServedEntry once no task backs
+// the turn (ServingEntry), and the state shows the handshake's two times beside the role's entry.
+// Kept, the earlier role's numbers would decline the new role's first task wherever its entry is
+// not above them, and the record would read the claim as level with work it was never given.
+// A role's later step raises that role's entry again. No turn of the earlier role is left here
+// to complete, since the claim runs nothing.
+//
+// The task the claim holds of the earlier role's work goes with that role, in the same decision
+// and before the role is written: a phase entry's task, a look's of the issue's production check
+// (Delivery.CheckLook) and the retro's after its close (Delivery.RetroRun), confirmed or not
+// (roleWork), each of which a claim that runs nothing keeps through its let-go to send again, and
+// each the work of the role whose start gave it. Kept, it would reach the agent in the
+// new role, acting as the new role's App. A look's or a retro's task that still holds would be sent
+// before the new role's own, which queue refuses behind an untaken task. A phase entry's task would
+// be read as the new role's start's own work wherever the two name one phase — a step of a role the
+// deployment defines runs as phase.Step whatever its role (plan.RunsAs) — so the start would hold
+// its own task back, record the new role's entry as given where the two entries match
+// (EntryGiven), and the relaunch would hand the agent the earlier role's task. The task is retired
+// (retirePending), and, once the role is written, the claim is given the daemon's own delivery of a
+// record that still tells, the role change's among them (relaunchAfterDrop), which the new role's
+// task takes the place of (queue).
+//
+// A task untakenRoleWorkStands names reaches this retirement only on a claim that failed or
+// retired, which sends it only when a start retries it, and the start that retries it is the new
+// role's. Two rules keep every other such task: the start waits, with nothing of the claim changed,
+// while the claim holds one (ReroleWaits), and the suspension it asks of a running claim gives way
+// to one that reaches the claim after it was asked rather than land over it (giveWayToRoleWork),
+// so the claim runs nothing here only once that task's turn has run in the role it holds. The work
+// of a task retired here comes back, if at all, by its own road. A step's comes back by the start
+// of that step's next entry, which a move into the step raises. A look's comes back, if at all, as
+// a later look of the check (the workflow's checkLookEnded), and a retro's task is handed once. A
+// task of no role's work is left where it is: an operator's own, the daemon's delivery of a
+// relaunch's record, a wake's that names no retro. No send of the task can be in flight: the
+// let-go that left the claim running nothing forgot the send (letGo).
+func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if m.claim.Role == role {
+		return nil
+	}
+	if !m.claim.RunsNothing() {
+		return fmt.Errorf("give claim %s the role %s for its agent's next work: it is %s as %s: %w",
+			m.claim.Token, role, m.claim.State, m.claim.Role, ErrRunsAProcess)
+	}
+	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
+		return fmt.Errorf("give claim %s the role %s for its agent's next work: %w", m.claim.Token, role, err)
+	}
+	m.log.Info("supervise: the claim takes the role of its agent's next work", "claim", m.claim.Token, "from", m.claim.Role, "to", role)
+	retired := false
+	if d := m.claim.Pending; roleWork(d) {
+		m.log.Info("supervise: the task of the earlier role's work goes with that role; it is retired rather than kept",
+			"delivery", d.ID, "issue", m.claim.Issue, "role", m.claim.Role, "phase", d.Phase, "entry", d.Entry,
+			"look", d.CheckLook.Look, "retro", d.RetroRun, "confirmed", !d.ConfirmedAt.IsZero())
+		if err := m.retirePending(ctx); err != nil {
+			return fmt.Errorf("give claim %s the role %s for its agent's next work: retire the %s's task %s: %w",
+				m.claim.Token, role, m.claim.Role, d.ID, err)
+		}
+		retired = true
+	}
+	if !m.claim.RoleChange.Tells() {
+		m.claim.RoleChange = RoleChange{From: m.claim.Role}
+	}
+	m.claim.Role = role
+	m.claim.GivenEntry, m.claim.ServedEntry, m.claim.Handshake = 0, 0, EntryHandshake{}
+	if err := m.persist(ctx); err != nil || !retired {
+		return err
+	}
+	return m.relaunchAfterDrop(ctx)
+}
+
+// roleWork is whether d, the task a claim holds, is work of the role the claim holds: a phase
+// entry's task (Delivery.Phase), a look's of the issue's production check (Delivery.CheckLook) or
+// the retro's after its close (Delivery.RetroRun), each the work of the role whose start gave it,
+// which a re-role retires with that role (Rerole). nil is no task.
+func roleWork(d *Delivery) bool {
+	return d != nil && (d.Phase != "" || d.CheckLook.Look > 0 || d.RetroRun != 0)
+}
+
+// untakenRoleWorkStands is whether the claim holds a task of the role it holds (roleWork) that no
+// turn has taken and whose work the record still holds, read as the task's send reads it
+// (pendingWorkHolds: the phase entry is still its role's, the look is still the check's current
+// look, the retro is still open). It is the one statement of the task a start that gives the claim
+// another role lets go first: that start waits while the claim holds one (ReroleWaits), and the
+// suspension it asked gives way to one (giveWayToRoleWork). The error is the record's read.
+func (m *Machine) untakenRoleWorkStands(ctx context.Context) (bool, error) {
+	if !roleWork(m.claim.Pending) {
+		return false, nil
+	}
+	return m.pendingWorkHolds(ctx)
+}
+
+// ReroleWaits is the wait a start that gives the claim another role, role, meets before it asks
+// anything of the claim (the daemon's readyClaimForStart): the claim holds the task
+// untakenRoleWorkStands names and has not failed or retired. That task's turn runs first, in the
+// role the claim holds: the answer is a wait (wait.ErrWaiting), with nothing of the claim changed,
+// and the start tries again on its row's backoff once a turn has taken the task. Asked to go on
+// instead, the start would re-role a claim that runs nothing at once, retiring the task unsent
+// (Rerole), and would suspend a ready or idle claim whose send holds the task back at once too: a
+// retro's task is handed once, at the close, and a look's comes back only as a later look, where
+// one is left. A claim that runs nothing keeps the task to send when it is next brought back, by
+// the start that gave it, whose resume can wait for its pod, or by the role's next wake, so the
+// start waits for that. A claim that failed or retired sends the task it kept only when a start
+// retries it, and the start that asks is that start, so it does not wait, and its re-role retires
+// the task. A task a turn has taken is no wait: the suspension the start asks is held for that
+// turn's end. A suspension asked of a launching or working claim would give way to the task
+// (giveWayToRoleWork), so the wait also keeps the start from asking a hold only to have it
+// dropped; a task that reaches the claim after this let the suspension be asked is the hold's to
+// give way to.
+//
+// It is judged under the machine's lock, and an error of the record's read (Deps.StepStands,
+// Deps.LookHolds, Deps.RetroAfterCloseHolds) is the start's error. A claim that holds role already
+// is no re-role and waits for nothing.
+func (m *Machine) ReroleWaits(ctx context.Context, role claim.Role) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if m.claim.Role == role || FailedOrRetired(m.claim.State) {
+		return nil
+	}
+	stands, err := m.untakenRoleWorkStands(ctx)
+	if err != nil {
+		return fmt.Errorf("give claim %s the role %s for its agent's next work: read whether the work of its %s's task %s stands: %w",
+			m.claim.Token, role, m.claim.Role, m.claim.Pending.ID, err)
+	}
+	if !stands {
+		return nil
+	}
+	return wait.Errorf("give claim %s the role %s for its agent's next work: it is %s holding the %s's task %s, which no turn has taken and whose work stands, so that task's turn runs first",
+		m.claim.Token, role, m.claim.State, m.claim.Role, m.claim.Pending.ID)
 }

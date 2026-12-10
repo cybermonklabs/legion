@@ -379,6 +379,11 @@ type workflowRuntime struct {
 	// the daemon with it: the claim's terminal state is durable, so the next boot's replay applies
 	// the fact the failed callback lost.
 	failed chan error
+	// stopped ends at the daemon's stop: the facts a machine reports on goroutines of their own and
+	// that are tried again until applied (podRefused) are tried until it ends (untilStop). run
+	// opens the runtime on its own context (openWorkflow), which the stop ends; a runtime a test
+	// builds by hand holds none.
+	stopped context.Context
 	// readied is the architects claimReady recorded whose waiting notices releaseReadied has not
 	// released yet.
 	readied *wakeSet[claim.Token]
@@ -891,6 +896,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, log: log,
 		failed:     make(chan error, 1),
+		stopped:    ctx,
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
 		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
@@ -3143,25 +3149,27 @@ const (
 // second census or repair. Only the daemon's stop leaves them unapplied, and the next boot applies
 // its own.
 func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
-	retryUntilApplied(ctx, w.log, bootRetryFirst, bootRetryMax, func(ctx context.Context) error {
-		if err := w.booted(ctx, bootID); err != nil {
-			return err
-		}
-		return w.repairOwnersAcceptances(ctx, bootID)
-	})
+	retryUntilApplied(ctx, w.log, "legion daemon could not apply its boot; retrying", bootRetryFirst, bootRetryMax,
+		func(ctx context.Context) error {
+			if err := w.booted(ctx, bootID); err != nil {
+				return err
+			}
+			return w.repairOwnersAcceptances(ctx, bootID)
+		})
 }
 
 // retryUntilApplied runs apply until it succeeds or ctx ends, waiting first, then twice as long up
-// to most, between attempts, and logging each failure at ERROR. A failure once ctx has ended is the
-// stop, and logs nothing.
-func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.Duration, apply func(context.Context) error) {
+// to most, between attempts, and logging each failure on log at ERROR as line, with the attempt,
+// the wait before the next and the error. A failure once ctx has ended is the stop, and logs
+// nothing.
+func retryUntilApplied(ctx context.Context, log *slog.Logger, line string, first, most time.Duration, apply func(context.Context) error) {
 	wait := first
 	for attempt := 1; ; attempt++ {
 		err := apply(ctx)
 		if err == nil || ctx.Err() != nil {
 			return
 		}
-		log.Error("legion daemon could not apply its boot; retrying", "attempt", attempt, "retryIn", wait, "error", err)
+		log.Error(line, "attempt", attempt, "retryIn", wait, "error", err)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():

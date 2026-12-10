@@ -326,6 +326,11 @@ func (m *Machine) giveBackHeld() {
 //   - turnOutcomeFailed: HandleTurnOutcome reads it, and clears it, after the rebuild.
 //   - storeFaultTold: the hour bound of a session store's notice, which a rebuild must not tell
 //     again.
+//   - refusedPod, podRefusedTold: what this daemon observed of the issue's pod, which the fence of
+//     every launch reads until another pod stands (podStillRefuses), and the hour bound of that
+//     refusal's report, which a rebuild must not tell again.
+//   - refusalFacts: the marks and the reports of a refusal's facts, which the daemon tries on
+//     goroutines of its own that report to them (RefusalNotRecorded, BeginRefusalReport).
 //   - adoptionBackgroundHold: a daemon start begins with no adoption notice cached. Rebuild
 //     keeps the cache so a refused claim write does not repeat a log or notice already sent.
 //   - adoptionTurnHold: keeps the delivery's first turn-hold time and its notice decision. A

@@ -2444,6 +2444,47 @@ type SessionStoreFault struct {
 
 func (f SessionStoreFault) namedIssue() (string, bool) { return f.Issue, true }
 
+// PodRefusedLaunch is a launch of a claim refused because the issue's pod cannot run it until that
+// pod's update round or its release replaces it, naming the pod alone (runtime.PodRefusal): the claim is
+// suspended, charged nothing, and runs nothing while that pod stands (supervise's podRefused). It
+// is told on the issue and to the controller at the first refusal and hourly while the pod
+// stands, and the workflow queues a start of the claim wherever its outbox holds none that brings
+// the claim back, so that whatever replaces the pod resumes it (workflow's podRefusedLaunch).
+type PodRefusedLaunch struct {
+	Issue  string
+	Role   claim.Role
+	Claim  claim.Token
+	Pod    string
+	Detail string
+	// Generation is the generation of the claim whose launch the pod refused, as the machine held
+	// it at the refusal: a claim the store holds at a later generation has launched since, and the
+	// fact applies nothing (workflow's refusalStands).
+	Generation uint64
+}
+
+func (f PodRefusedLaunch) namedIssue() (string, bool) { return f.Issue, true }
+
+// RefusedStartEnded is a start row of a claim that the outbox finished while the claim's last launch
+// stands refused by its issue's pod (supervise's Machine.RefusedPod), and that was not queued for
+// that same refusal (record.SuperviseRequest.RefusedPod): the refusal's own fact (PodRefusedLaunch)
+// may have read the row as the start that brings the claim back, so the workflow reads the claim's
+// queued starts again, now the row is gone, and queues its start wherever none stands (workflow's
+// refusedStartEnded). It tells nobody: the refusal did.
+type RefusedStartEnded struct {
+	Issue string
+	Role  claim.Role
+	Claim claim.Token
+	// Pod is the uid of the issue pod that refused the claim's last launch when the row ended
+	// (supervise.Machine.RefusedPod), which the start this fact queues is marked with
+	// (record.SuperviseRequest.RefusedPod).
+	Pod string
+	// Generation is the claim's generation when the row ended, which the fact is judged by as the
+	// refusal's report is (PodRefusedLaunch.Generation).
+	Generation uint64
+}
+
+func (f RefusedStartEnded) namedIssue() (string, bool) { return f.Issue, true }
+
 // ClaimWriteRefused is a claim write the store refused for good (supervise's refusedWrite and
 // SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its

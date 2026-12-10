@@ -734,6 +734,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
 		plan.startAtRefused = workflow.startAtRefused
 		plan.branchStarted, plan.markBranchStarted = workflow.branchStarted, workflow.markBranchStarted
+		plan.podRefused = workflow.podRefused
 		plan.claimWriteRefused = workflow.claimWriteRefused
 		// The run's boot event, and from it on the state event of every write the run makes. The
 		// boot row is queued in a transaction of its own, which commits before either switch below
@@ -1756,6 +1757,11 @@ type plan struct {
 	// a workflow, where every start a task owes is made.
 	branchStarted     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	markBranchStarted func(ctx context.Context, c supervise.Claim, d supervise.Delivery) error
+	// podRefused tells the workflow that a claim's launch was refused because its issue pod cannot
+	// run it until that pod is replaced, and the workflow queues a start of the claim wherever its
+	// outbox holds none that brings the claim back; nil without a workflow, where nobody is told and
+	// nothing is queued.
+	podRefused func(m *supervise.Machine, c supervise.Claim, pod, detail string)
 	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
 	// roles its own doc comment names; nil without a workflow, where nobody is told.
 	providerErrorRunReached func(c supervise.Claim, reason string)
@@ -2858,6 +2864,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		StartAtRefused:            p.startAtRefused,
 		BranchStarted:             p.branchStarted,
 		MarkBranchStarted:         p.markBranchStarted,
+		PodRefused:                p.podRefused,
 		ProviderErrorRunReached:   p.providerErrorRunReached,
 		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
 		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.listener),

@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -586,6 +587,109 @@ func TestSpawnsTheRuntimeKeepsRefusingEndInFailed(t *testing.T) {
 	h.wantBudgets(Budgets{LaunchFailures: 3})
 	h.wantCalls("Spawn", 3)
 	h.wantCalls("Suspend", 0)
+}
+
+// A launch the runtime refuses because the claim's issue pod cannot run it until the pod's update
+// round or its release replaces it (runtime.PodRefusal) is no launch failure: the pod is the
+// daemon's to replace, and nothing of the claim failed. The claim is charged nothing, keeps the
+// refusal as its last start failure, and is suspended by the daemon (podRefused). Resumed each time
+// another pod stands that refuses it too, it is refused again, past what the launch budget allows,
+// and never failed; the resume once a pod stands that runs it starts it. The control is another
+// refusal of the runtime's, which is charged and fails the claim at the budget.
+func TestALaunchThatWaitsForItsPodsUpdateIsChargedNothing(t *testing.T) {
+	limit := testLimits().LaunchFailures
+
+	t.Run("a launch that waits for its pod's update", func(t *testing.T) {
+		h := newHarness(t)
+		issue := h.claim().Issue
+		// refusedBy is the nth pod's refusal of the launch (refusedByPod).
+		refusedBy := func(n int) runtime.PodRefusal { return refusedByPod(issue, fmt.Sprintf("pod-%d", n)) }
+		refusals := make([]fake.SpawnResult, limit+2)
+		for i := range refusals {
+			refusals[i] = fake.SpawnResult{Err: refusedBy(i + 1)}
+		}
+		h.rt.ScriptSpawn(refusals...)
+		h.rt.ScriptIssuePod(issue, refusedBy(1).Pod)
+		if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+			t.Fatalf("the spawn answered %v, want the runtime's refusal, which is runtime.ErrAwaitsPodUpdate", err)
+		}
+		for i := range limit + 1 {
+			h.rt.ScriptIssuePod(issue, refusedBy(i+2).Pod)
+			if err := h.handle(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's step"}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+				t.Fatalf("a resume answered %v, want the runtime's refusal, which is runtime.ErrAwaitsPodUpdate", err)
+			}
+		}
+		h.wantCalls("Spawn", limit+2)
+		h.wantState(StateSuspended)
+		h.wantBudgets(Budgets{})
+		last := refusedBy(limit + 2)
+		if got := h.claim(); !strings.Contains(got.LastStartFailure, last.Error()) || got.Locator != nil {
+			t.Fatalf("after %d refusals the claim records the last start failure %q and locator %+v, want %q and none",
+				limit+2, got.LastStartFailure, got.Locator, last.Error())
+		}
+
+		h.rt.ScriptIssuePod(issue, refusedBy(limit+3).Pod)
+		if err := h.handle(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's step"}); err != nil {
+			t.Fatalf("the resume once a pod stands that runs it = %v, want the claim started", err)
+		}
+		h.wantCalls("Spawn", limit+3)
+		h.wantBudgets(Budgets{})
+		if h.claim().Locator == nil {
+			t.Fatal("the try once a pod stands that runs it recorded no process, want the claim started")
+		}
+	})
+
+	t.Run("control: another refusal", func(t *testing.T) {
+		h := newHarness(t)
+		refusals := make([]fake.SpawnResult, limit)
+		for i := range refusals {
+			refusals[i] = fake.SpawnResult{Err: errBoom}
+		}
+		h.rt.ScriptSpawn(refusals...)
+		if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, errBoom) {
+			t.Fatalf("the spawn answered %v, want the runtime's last refusal", err)
+		}
+		h.wantState(StateFailed)
+		h.wantBudgets(Budgets{LaunchFailures: limit})
+		h.wantCalls("Spawn", limit)
+	})
+}
+
+// A launch the runtime ends because a read it decides the launch on failed
+// (runtime.ErrLaunchReadFailed) — the sandbox runtime's launch into a plan agent's slot of a pod it
+// keeps while the issue's plan cannot be read — is no launch failure: nothing was started, and
+// nothing of the claim or of its pod failed. So it is charged nothing, and the same launch is tried
+// again at the probe interval: past what the launch budget allows, the claim is still launching
+// with no launch failure charged, and the try once the plan reads starts it.
+//
+// The control is launchTries without its branch for runtime.ErrLaunchReadFailed: each unread plan
+// is then charged a launch failure, and the claim fails once its launch failures run out.
+func TestALaunchWhoseReadFailedIsTriedAgainChargingNothing(t *testing.T) {
+	limit := testLimits().LaunchFailures
+	h := newHarness(t)
+	unread := fmt.Errorf("launch %s: read the App its slot holds: read the App the pod's build gave the slot implementer-2: %w",
+		testToken, runtime.ErrLaunchReadFailed)
+	failures := make([]fake.SpawnResult, limit+1)
+	for i := range failures {
+		failures[i] = fake.SpawnResult{Err: unread}
+	}
+	h.rt.ScriptSpawn(failures...)
+
+	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, runtime.ErrLaunchReadFailed) {
+		t.Fatalf("the spawn answered %v, want the runtime's failed read, runtime.ErrLaunchReadFailed", err)
+	}
+	for failed := 1; failed <= limit+1; failed++ {
+		if c := h.claim(); c.State != StateLaunching || c.Budgets != (Budgets{}) || c.Locator != nil {
+			t.Fatalf("after %d failed reads the claim is %s with budgets %+v and locator %+v, want it launching, charged nothing, running nothing",
+				failed, c.State, c.Budgets, c.Locator)
+		}
+		h.wantCalls("Spawn", failed)
+		h.advance(testProbe)
+	}
+	h.wantCalls("Spawn", limit+2)
+	if c := h.claim(); c.Locator == nil || c.Budgets != (Budgets{}) {
+		t.Fatalf("the try once the plan reads left the claim with locator %+v and budgets %+v, want it started, charged nothing", c.Locator, c.Budgets)
+	}
 }
 
 // testLaunchBackoff is the first wait before a launch tried again after a charged launch failure

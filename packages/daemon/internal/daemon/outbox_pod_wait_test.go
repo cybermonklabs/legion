@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,34 +27,38 @@ import (
 
 // podFacts is what the fake runtime's issue pod was built without: lacks names each lacked role
 // or slot with the uid of the pod (runtime.IssuePodRoles), lacksTaskBranch names the uid of the
-// pod that lacks task-branch adoption (runtime.IssuePodTaskBranches), made is the contract the
-// issue's live pod records its maker at, with that pod's uid, read against this daemon's contracts
-// as the Sandbox runtime reads it (runtime.IssuePodMergedHeads, sandboxContracts,
-// sandbox.Contracts.BelowMergedHeads), and slotsDrift, where a test sets it, is the pod's drift
-// from the slots the issue's plan names (runtime.PlanSlotsDrift); nil answers nothing, which every
-// sweep test that sets no slots reads. The zero value is a pod built with every role, with
-// task-branch adoption and by this daemon: a made that names no pod lacks nothing.
+// pod that lacks task-branch adoption (runtime.IssuePodTaskBranches), oldLaunchers names each
+// slot whose launcher lacks credentialWait or startRoleInit until its pod is replaced, made is the
+// contract the issue's live pod records its maker at, with that pod's uid, read against this
+// daemon's contracts as the Sandbox runtime reads it (runtime.IssuePodMergedHeads,
+// sandboxContracts, sandbox.Contracts.BelowMergedHeads), and slotsDrift, where a test sets it, is
+// the pod's drift from the slots the issue's plan names (runtime.PlanSlotsDrift); nil answers
+// nothing, which every sweep test that sets no slots reads. The zero value is a pod built with
+// every role, with task-branch adoption, launchers and by this daemon: a made that names no pod
+// lacks nothing.
 type podFacts struct {
 	lacks           map[claim.Role]string
 	lacksTaskBranch string
+	oldLaunchers    map[claim.Agent]string
 	made            sandbox.PodContract
 	slotsDrift      func(issue, podUID string) (runtime.DriftReasons, error)
 }
 
 // over is the runtime rt answering f (podRolesRuntime), and rt itself where f names no lacked role,
-// no pod that lacks task-branch adoption, no pod a contract records and no plan-slot drift.
+// no pod that lacks task-branch adoption, no old launcher, no pod a contract records and no
+// plan-slot drift.
 // newPodUpdateRigWith and the rig's restart both read it, so the two build the sweep's runtime the
 // one way.
 func (f podFacts) over(rt *fake.Runtime) runtime.Runtime {
-	if f.lacks == nil && f.lacksTaskBranch == "" && f.made.Pod == "" && f.slotsDrift == nil {
+	if f.lacks == nil && f.lacksTaskBranch == "" && f.oldLaunchers == nil && f.made.Pod == "" && f.slotsDrift == nil {
 		return rt
 	}
 	return podRolesRuntime{Runtime: rt, podFacts: f}
 }
 
 // podRolesRuntime is the fake runtime with an issue pod built before some roles of the
-// deployment, before a slot of its plan, before task-branch adoption or below the
-// workspace-merged-heads entry, as its podFacts say.
+// deployment, before a slot of its plan, before task-branch adoption, before a safe re-role or
+// below the workspace-merged-heads entry, as its podFacts say.
 type podRolesRuntime struct {
 	*fake.Runtime
 	podFacts
@@ -93,6 +98,26 @@ func (r podRolesRuntime) PodLacksMergedHeads(string) (string, bool) {
 		return "", false
 	}
 	return r.made.Pod, true
+}
+
+// SlotWaitsForCredential answers the pod's uid and false for a slot of oldLaunchers while its
+// pod stands, and otherwise true, as the Sandbox runtime answers a connected launcher of this
+// release (which says both credentialWait and startRoleInit): the pod that replaces an old one is
+// built by this release. It reads no slot as one whose launcher has not connected
+// (runtime.ErrSlotLauncherUnread), which slotLauncherUnread answers.
+func (r podRolesRuntime) SlotWaitsForCredential(_ string, slot claim.Agent) (string, bool, error) {
+	pod, old := r.oldLaunchers[slot]
+	if !old || r.replaced(pod) {
+		return "", true, nil
+	}
+	return pod, false, nil
+}
+
+// replaced is whether a replacement took pod: a round's through a process (ReplacePod) or by the
+// issue (ReplaceIssuePod).
+func (r podRolesRuntime) replaced(pod string) bool {
+	return slices.ContainsFunc(r.CallsOf("ReplacePod"), func(call fake.Call) bool { return podOf(call.Pod.Locator) == pod }) ||
+		slices.ContainsFunc(r.CallsOf("ReplaceIssuePod"), func(call fake.Call) bool { return call.PodUID == pod })
 }
 
 // podWaitRunner is the outbox over a real PostgreSQL with the issue LEGION-208 stored, the
@@ -831,5 +856,26 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 				t.Errorf("the try = %v, want a wait that begins %q", err, startWaitToldPrefix)
 			}
 		})
+	}
+}
+
+// A task with no implementation step gives its retro to the owner. The retro's work and entries
+// belong to the implementer role, but the owner keeps its architect claim and App.
+func TestAnOwnersRetroKeepsItsArchitectClaimsRole(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	runner, sup, _, pool := reroleRunner(t, phase.Retro, "retro")
+	issue := readIssue(t, pool, "LEGION-208")
+	owner := mustClaimToken(t, issue.Key, claim.RoleArchitect)
+	machine := suspendedKeyedClaim(t, sup, owner, claim.RoleArchitect, "ses-owner", supervise.SuspendedByDaemon, "the owner's step ended")
+	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+		Claim: owner, Phase: phase.Retro, Generation: issue.Generation, Entry: 1, Task: "Do the owner's retro."}
+	row := mustOutboxRow(t, issue.Key, start, time.Now())
+	work := supervise.StartWork{Phase: start.Phase, Generation: start.Generation}
+	if err := runner.readyClaimForStart(ctx, machine, owner, claim.Agent(claim.RoleArchitect), row, *issue, start, work); err != nil {
+		t.Fatalf("ready the owner's claim for its retro: %v", err)
+	}
+	if held := machine.Claim(); held.Role != claim.RoleArchitect || held.RoleChange.From != "" {
+		t.Fatalf("the owner's claim after its retro's preparation = %+v, want its architect role unchanged and no role change", held)
 	}
 }

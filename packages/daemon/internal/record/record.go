@@ -4262,6 +4262,13 @@ type Store interface {
 	// step's entry reads both: where the session is another agent's than the step's, the record it
 	// writes names no session (workflow's baselineTold).
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
+	// ClaimLaunchedSince is whether claims holds token at a generation above generation: the
+	// claim's generation when a launch of it was refused, so a claim held at a later one has
+	// launched since (each try of a launch writes the claim at the next generation first). It locks
+	// the claim's row for the rest of tx (for update), so a launch whose first write comes after
+	// this read waits for tx's commit. False where the token holds no row, and for generation 0,
+	// which names no refused launch.
+	ClaimLaunchedSince(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64) (bool, error)
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.
@@ -5177,6 +5184,13 @@ type Store interface {
 	// RoleRuns is RoleRun for a bounded batch, keyed by token. Each batch reads its queued starts
 	// and claims from the caller's transaction snapshot rather than one query pair per role.
 	RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (map[claim.Token]RoleRun, error)
+	// ClaimQueued is every supervise row of issue at generation that reaches token when it runs,
+	// whatever role its payload names, oldest first: a row that names the claim, and a row that
+	// names none whose role's own token is token (SuperviseRequest.ClaimOf, the one reading of a
+	// row's claim). A keyed agent's claim holds the role of each of its steps in turn, so the start
+	// of its next step reaches it as much as a start of the role it holds now, which RoleRuns,
+	// keyed by one role, does not read.
+	ClaimQueued(ctx context.Context, tx pgx.Tx, token claim.Token, issue string, generation uint64) ([]QueuedSupervise, error)
 	// RoleClaims is the claims of tokens alone, keyed by token: RoleRuns' second statement
 	// without its first, for a caller that judges a run by its claim and reads no queued start
 	// beside it. A token the store holds no claim for is absent, the nil claim RoleRuns reports.
@@ -5190,7 +5204,8 @@ type Store interface {
 }
 
 // WaitingStart is a start row that waits because its issue's pod was built without the slot its
-// claim runs in or the role of its step, or cannot adopt the task branch it starts on, and when
+// claim runs in or the role of its step, cannot adopt the task branch it starts on, or gives its
+// claim another role in a slot whose launcher is one runtime.DriftCredentialWait names, and when
 // that wait began: the oldest awaits_pod_since of the rows that wait with that role, claim and
 // branch (Store.StartsWaitingForPodSince). Role is the role of the step; Token is the claim the
 // start acts on (SuperviseRequest.ClaimOf), the claim its row names or the role's own, which the
@@ -5274,11 +5289,11 @@ type QueuedSupervise struct {
 	Age      time.Duration
 }
 
-// RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what
-// last failed it (failure_cause), the tree it is in, who suspended it while it is suspended, the
-// newest start the outbox ran against it (last_start_row), the update round it is in
-// (update_round), the write mark its retirement took (retired_at_write_mark), the phase entry
-// it was last given work of (given_entry), the moment its agent last said it was ready
+// RoleClaim is a claim as RoleRun reads it: the role it holds (role), its state, its launch
+// (generation), the word for what last failed it (failure_cause), the tree it is in, who suspended
+// it while it is suspended, the newest start the outbox ran against it (last_start_row), the update
+// round it is in (update_round), the write mark its retirement took (retired_at_write_mark), the
+// phase entry it was last given work of (given_entry), the moment its agent last said it was ready
 // (last_ready), its handshake of the last entry it was queued a task of (handshake_entry,
 // handshake_generation, handshake_queued_at, handshake_confirmed_at), the moment its agent last
 // stepped (step_at, turn_started_at), what its own session last reported it was doing
@@ -5358,9 +5373,8 @@ type RoleClaim struct {
 	Role claim.Role
 	// GivenEntry is the phase entry of the last task of the claim's own role this claim was queued
 	// (supervise.Claim.GivenEntry), and 0 for a claim that has been queued no task carrying one.
-	// Its reader is the admission pass, which tells a claim behind the entry its role's phases
-	// row names — one owed that entry's work — from one already holding it, through
-	// GivenEntryOf.
+	// Every reader reads the entry of the role it is judging through GivenEntryOf, so another
+	// role's entries never count as this role's.
 	GivenEntry int64
 	// RoleEntries is what the claim records of the entries of each other role whose step's task it
 	// was queued (supervise.Claim.RoleEntries, claims.role_entries), none for a claim that works

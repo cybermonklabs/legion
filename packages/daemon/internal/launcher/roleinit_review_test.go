@@ -48,6 +48,9 @@ type reviewStagePlan struct{ Self, Mount, Path string }
 // role's role-init covers the volume's reviews directory with an empty filesystem of the role's
 // own and starts the role in the issue's workspace: the role sees no clone there, and what it
 // writes there never reaches the volume.
+// Each goes by the step's start role (LEGION_ROLE), not the slot the agent runs in: the agent
+// of tester:b reviewer:b uses the reviewer's clone on its reviewer step, and the agent of
+// reviewer:c tester:c covers the reviews directory on its tester step.
 func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
@@ -92,6 +95,9 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 		{"stage reviewer2 status", "0", "the reviewer's next role-init brought its clone to the new head"},
 		{"agent-reviewer2 head", report["stage second"], "the reviewer's next start reviews the head it is given, not the shared clone's moved record"},
 		{"stage reviewer3 status", "none", "a start at a head neither the shared clone nor a reachable origin holds is refused before the shim runs"},
+		{"stage keyb status", "0", "key b's reviewer step, in the tester's slot, brought the reviewer's clone to the head it is given and ran its shim"},
+		{"agent-keyb pwd", report["stage review"], "key b's reviewer step starts in the reviewer's own clone"},
+		{"agent-keyb head", report["stage third"], "key b's reviewer step reviews the head it is given"},
 		{"stage review-kept", "present", "the reviewer's clone is still on the volume after the refused start and the other roles ran"},
 	} {
 		if got, ok := report[want.key]; !ok || got != want.value || got == "" {
@@ -105,22 +111,25 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 		t.Errorf("the refused start names no head under review %q\n%s", third, output)
 	}
 	review := report["stage review"]
-	for _, start := range []struct{ name, head string }{{"first", report["stage first"]}, {"second", report["stage second"]}} {
+	starts := []struct{ name, head string }{{"first", report["stage first"]}, {"second", report["stage second"]}, {"key b's reviewer", report["stage third"]}}
+	for _, start := range starts {
 		want := "role-init: the reviewer's own clone: review clone " + review + " verified at " + start.head + ", the head under review, read in that clone\n"
 		if review == "" || start.head == "" || !strings.Contains(string(output), want) {
 			t.Errorf("the %s start logged no line %q\n%s", start.name, want, output)
 		}
 	}
-	if third := report["stage third"]; third != "" && strings.Contains(string(output), " verified at "+third) {
+	// Key b's reviewer step verifies the clone at the third head once the shared clone holds it, so
+	// that line is key b's alone: the refused start before it logs none.
+	if third := report["stage third"]; third != "" && strings.Count(string(output), " verified at "+third) > 1 {
 		t.Errorf("the refused start logged that its clone was verified at %s\n%s", third, output)
 	}
-	for _, role := range []string{"tester", "implementer"} {
+	for _, label := range []string{"tester", "implementer", "keyc"} {
 		for _, want := range []struct{ key, value, why string }{
-			{"stage " + role + " status", "0", "the role's role-init covered the reviews directory and ran its shim"},
-			{"agent-" + role + " pwd", report["stage workspace"], "every other role starts in the issue's workspace"},
-			{"agent-" + role + " reviews", "0", "no other role sees a reviewer's clone"},
-			{"agent-" + role + " planted", "written", "what another role writes there lands on its own cover"},
-			{"stage " + role + "-planted", "absent", "what another role writes there never reaches the volume"},
+			{"stage " + label + " status", "0", "the role's role-init covered the reviews directory and ran its shim"},
+			{"agent-" + label + " pwd", report["stage workspace"], "every other role starts in the issue's workspace"},
+			{"agent-" + label + " reviews", "0", "no other role sees a reviewer's clone"},
+			{"agent-" + label + " planted", "written", "what another role writes there lands on its own cover"},
+			{"stage " + label + "-planted", "absent", "what another role writes there never reaches the volume"},
 		} {
 			if got, ok := report[want.key]; !ok || got != want.value || got == "" {
 				t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
@@ -132,7 +141,9 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 // TestReviewStageHelper is the issue pod's roles container: a roles directory, a fixed root and a
 // home on a memory filesystem of its own, and an issue volume whose shared clone holds the
 // issue's branch at origin and whose workspace is the issue's. It runs the reviewer's role-init
-// twice, the branch moving between them, then the tester's, and reports what it can see.
+// three times, the branch moving between them, then the tester's and the implementer's, then key
+// b's reviewer step in the tester's slot and key c's tester step in the reviewer's slot, and
+// reports what it can see.
 func TestReviewStageHelper(t *testing.T) {
 	encoded := os.Getenv(reviewStageEnv)
 	if encoded == "" {
@@ -265,14 +276,16 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 
 	roleInitLaunch = roleInitHelperLaunch(t, self)
 	cover := RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot}
-	generation := func(role, label, workspaceDir, head string) error {
+	// generation runs one start of the step role in the agent's slot: role-init binds the slot's
+	// directories, and the start tells it the step's role, as the daemon's does.
+	generation := func(slot, role, label, workspaceDir, head string) error {
 		roleEnv := append(slices.Clip(roleBase), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1", "LEGION_DEFAULT_BRANCH=main",
-			"TMPDIR="+tmp, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(state))
+			"TMPDIR="+tmp, "LEGION_ROLE="+role, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(state))
 		if head != "" {
 			roleEnv = append(roleEnv, "LEGION_REVIEW_HEAD="+head)
 		}
 		process, err := newRoleProcess(RoleInitConfig{
-			RoleCover: cover, Role: role, Generation: 1,
+			RoleCover: cover, Role: slot, Generation: 1,
 			Argv: []string{self, "-test.run=^TestReviewAgentHelper$"},
 		}, roleEnv, os.Stdout, os.Stdout)
 		if err != nil {
@@ -291,7 +304,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		fmt.Printf("stage %s status=%s\n", strings.TrimPrefix(label, "agent-"), reportedStatus)
 		return nil
 	}
-	if err := generation("reviewer", "agent-reviewer", review, first); err != nil {
+	if err := generation("reviewer", "reviewer", "agent-reviewer", review, first); err != nil {
 		return err
 	}
 	second, err := commit("base\nfirst\nsecond\n", "second")
@@ -306,7 +319,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage second=%s\n", second)
-	if err := generation("reviewer", "agent-reviewer2", review, second); err != nil {
+	if err := generation("reviewer", "reviewer", "agent-reviewer2", review, second); err != nil {
 		return err
 	}
 	// The branch moves at origin again, and the shared clone does not fetch it.
@@ -315,15 +328,29 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage third=%s\n", third)
-	if err := generation("reviewer", "agent-reviewer3", review, third); err != nil {
+	if err := generation("reviewer", "reviewer", "agent-reviewer3", review, third); err != nil {
 		return err
 	}
 	for _, role := range []string{"tester", "implementer"} {
-		if err := generation(role, "agent-"+role, located.Dir, ""); err != nil {
+		if err := generation(role, role, "agent-"+role, located.Dir, ""); err != nil {
 			return err
 		}
 		fmt.Printf("stage %s-planted=%s\n", role, presence(filepath.Join(workspace.ReviewRoot(state), "planted-by-agent-"+role)))
 	}
+	// Key b of tester:b reviewer:b: the agent whose slot is the tester's runs its reviewer step
+	// there, in the reviewer's own clone, at the head the shared clone now holds.
+	if _, err := git(located.Clone, "fetch", "--quiet", "origin"); err != nil {
+		return err
+	}
+	if err := generation("tester", "reviewer", "agent-keyb", review, third); err != nil {
+		return err
+	}
+	// Key c of reviewer:c tester:c: the agent whose slot is the reviewer's runs its tester step
+	// there, in the issue's workspace.
+	if err := generation("reviewer", "tester", "agent-keyc", located.Dir, ""); err != nil {
+		return err
+	}
+	fmt.Printf("stage keyc-planted=%s\n", presence(filepath.Join(workspace.ReviewRoot(state), "planted-by-agent-keyc")))
 	fmt.Printf("stage review-kept=%s\n", presence(filepath.Join(review, ".jj")))
 	return nil
 }

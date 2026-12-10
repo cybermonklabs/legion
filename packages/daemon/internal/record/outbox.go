@@ -1289,8 +1289,11 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // architect is the role that would be, and each arm is a reading that it did not take, cannot be
 // reached, or has not moved (dispatch://INFRA-2614).
 //
-// A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
-// whose start waits for it (the outbox's roleWaitsForItsPod), where something holds back what
+// A pod-wait-held notice names an issue whose pod a start waits for: one built without the slot
+// of the start's claim or before the deployment defined the role of its step (the outbox's
+// roleWaitsForItsPod), or one whose launcher of the slot of a claim the start gives another role
+// starts a child before its gh files hold the new role's credential or readies a child by its slot
+// (reroleWaitsForCredential), where something holds back what
 // would end that wait: the idle rule keeps the pod because a suspension the operator or the
 // controller holds keeps a claim of it (the daemon's releaseUnownedPod, told once per streak of
 // that hold); or no claim records the pod, no update round is open over it and no pause's hold
@@ -1843,6 +1846,14 @@ type SuperviseRequest struct {
 	// carries it (DisallowUnknownFields), so the way back of store migration
 	// 20261206053940_sign_off_wake takes it off every supervise row.
 	AfterSignOff bool `json:"afterSignOff,omitempty"`
+	// RefusedPod marks a start a refused launch queued (workflow's queueRefusedStart): the uid of
+	// the issue pod whose refusal of the claim's launch queued it (supervise.Machine.RefusedPod).
+	// The end of a start marked with the pod that still refuses the claim asks the workflow for no
+	// further start (the daemon outbox's startRowEnded, which says why). Every other start carries
+	// none. The release before decodes strictly (DisallowUnknownFields), so the way back of
+	// 20261210153124_claim_role_change deletes the key from each queued row before that release
+	// boots.
+	RefusedPod string `json:"refusedPod,omitempty"`
 }
 
 // signOffStart is whether value has a shape that may carry AfterSignOff: the merger's start in
@@ -4352,6 +4363,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.WakeDetail != "" && value.WakeKind == "" {
 			return fmt.Errorf("a supervise %s names a wake detail and no wake kind; only a wake's start names one", value.Op)
+		}
+		if value.RefusedPod != "" && value.Op != "start" {
+			return fmt.Errorf("a supervise %s names the refused pod %q; only a start a refused launch queued names one", value.Op, value.RefusedPod)
 		}
 		if value.TurnStart != nil && value.Op != "suspend" {
 			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's suspend names one", value.Op)

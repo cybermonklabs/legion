@@ -100,6 +100,7 @@ go_test(
         "client_rate_test.go",
         "comparison_rows_test.go",
         "controller_test.go",
+        "credential_wait_test.go",
         "deployment_roles_test.go",
         "dispatch_broker_test.go",
         "dispatch_tokens_test.go",

@@ -238,15 +238,14 @@ type IdleRoot struct {
 	Answered       bool
 }
 
-// StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
-// because the issue's pod was built before the deployment defined its role (the outbox's
-// roleWaitsForItsPod), or because it is a start on a task's own branch and a daemon whose shim
-// cannot adopt that branch made the pod (taskBranchWaitsForItsPod), and operators read it there.
+// StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits for the
+// issue's live pod: it lacks the slot or role (roleWaitsForItsPod), task-branch adoption
+// (taskBranchWaitsForItsPod), or a launcher that can change the slot's claim's role safely
+// (reroleWaitsForCredential, runtime.DriftCredentialWait). Operators read it there.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
-// StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, built before the
-// deployment defined its role or, for a start on a task's own branch, by a daemon whose shim cannot
-// adopt that branch (StartWaitsForPodPrefix), over row, an SQL name of the outbox row: a supervise
+// StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, for one of the
+// causes StartWaitsForPodPrefix names, over row, an SQL name of the outbox row: a supervise
 // start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column when a try of
 // the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at every other
 // end of a try, and every write that resets the row's attempt clears it too, so the column alone
@@ -580,15 +579,16 @@ type IdleView struct {
 	// prompt the claim the row names, and for a hook prompt or a phase-ended message the claim the
 	// row names, else its role's own (record.ClaimOrOwn), as the daemon's executor delivers it.
 	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
-	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built
-	// before its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
-	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule
-	// reads only whether there is one, so the store reads only that.
+	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod
+	// (StartWaitsForPodSQL, whose causes StartWaitsForPodPrefix names) is no such delivery either:
+	// the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule reads only
+	// whether there is one, so the store reads only that.
 	Waiting bool
 	// Each waiting start is named by its claim's slot, so two agents of one role are distinct.
-	// StartsWaitingForPod lists starts waiting for a pod that lacks their slot or role, or
-	// whose shim cannot adopt their task branch. Only an update or release lets them start.
-	// Starts are distinct by slot and ordered by when their outbox rows were queued.
+	// StartsWaitingForPod lists the starts that wait for the issue's pod (an outbox start row
+	// StartWaitsForPodSQL holds, for one of the causes Waiting names): only the pod's update round
+	// or its release lets them start. Starts are distinct by slot and ordered by when their outbox
+	// rows were queued.
 	StartsWaitingForPod []PodWait
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string

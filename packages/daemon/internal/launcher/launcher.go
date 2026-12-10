@@ -421,8 +421,11 @@ func (m *manager) logf(format string, args ...any) {
 // hello names the launcher's leak-check pin and whether this process has installed it, so the
 // daemon pushes the check only to a launcher that still needs it. It also says that this launcher
 // looks a session named by its id alone up in the session table (resumesBySession, which start's
-// lookup serves), and that it reads the issue workspace (readsWorkspace, readWorkspace): the
-// daemon names a session that way, or asks for the read, only of a launcher whose hello said so. It
+// lookup serves), that it reads the issue workspace (readsWorkspace, readWorkspace), that it starts
+// a child only once its gh files hold the credential a start names (credentialWait), and that its
+// role-init readies a child's workspace by the start's role (startRoleInit, roleWorkspace): the
+// daemon names a session that way, asks for the read, names a credential, or starts the reviewer
+// in another slot or another role in the reviewer's slot, only of a launcher whose hello said so. It
 // says too that its guard acts again after it gave a rise up (actsAfterGiveUp), on which alone the
 // daemon sends an issue pod's launcher the issue pods' act share where the file sets none. The
 // acknowledgement is logged as one line, so a launcher the daemon accepted reads apart from one
@@ -444,7 +447,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
+		ResumesBySession: true, ReadsWorkspace: true, StartRoleInit: true, ActsAfterGiveUp: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -1476,6 +1479,9 @@ func (m *manager) remember(id string, body []byte, result shimwire.Frame) {
 func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProcess, error) {
 	if m.namespaced {
 		stdout, stderr := m.log.writers(m.role)
+		// Role is this launcher's slot, whose directories role-init binds at the fixed paths. The
+		// role of the step the start runs can be another (a keyed agent's later step), and
+		// role-init readies the workspace by that one, the start's LEGION_ROLE (roleWorkspace).
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: roleCoverFor(m.cfg.RolesDir), Role: m.role, Generation: start.Generation, Argv: start.Argv,
 			MicroVM: m.cfg.MicroVM,

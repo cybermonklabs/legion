@@ -38,6 +38,12 @@ var checkerWaits = pods.StartWaitsForPodPrefix + "checker of " + podUpdateIssue 
 // built from pods.StartWaitsForPodPrefix as checkerWaits is.
 var implementerWaits = pods.StartWaitsForPodPrefix + "implementer of " + podUpdateIssue
 
+// testerCredentialWaits is the last error of a start of the tester's step whose row names the
+// implementer's claim, re-roled onto it, in a pod whose launchers predate the credential wait, as
+// the outbox's reroleWaitsForCredential writes it: the pod holds the slot and the role.
+var testerCredentialWaits = pods.StartWaitsForPodPrefix + "tester of " + podUpdateIssue + ", in the pod " + podUpdatePod +
+	" built before " + launchersWaitedForCredential + ": " + runtime.ErrAwaitsPodUpdate.Error()
+
 // podBuiltBeforeChecker is the pod-update rig over roles whose issue pod, podUpdatePod, the runtime
 // says was built without the checker (runtime.IssuePodRoles).
 func podBuiltBeforeChecker(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
@@ -112,8 +118,12 @@ func (r *podUpdateRig) startTried(id int64, lastError string, waits bool) {
 // A pod built before the deployment defined the checker opens no round while the issue runs no
 // start of the checker that waits on it: with no start of it, with a start whose try ended another
 // way, with a start whose last error reads as the wait but whose try recorded none, with a start
-// whose pod the runtime says is another than the one the claims record, and with a start of a role
-// the pod was built with. Each such pod keeps working until its release.
+// whose pod the runtime says is another than the one the claims record, with a start of a role
+// the pod was built with, and with a start whose row names a claim whose slot the pod holds,
+// re-roled onto a role the pod holds, that waited for the credential wait of the slot's launcher
+// where the runtime now says that launcher waits. Each such pod keeps working until its release. A
+// launcher that still makes no credential wait opens the round for that last start
+// (TestAStartThatWaitsOnThePodOpensARoundAtOnce).
 func TestARoleTheIssueRunsNoStartOfOpensNoRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -130,6 +140,10 @@ func TestARoleTheIssueRunsNoStartOfOpensNoRound(t *testing.T) {
 			start: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, true) }},
 		{name: "a start of a role the pod holds", lacks: map[claim.Role]string{"critic": podUpdatePod},
 			start: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, true) }},
+		{name: "a re-role whose slot and role the pod holds", lacks: map[claim.Role]string{checkerRole: podUpdatePod},
+			start: func(r *podUpdateRig) {
+				r.startWaitsClaim(claim.RoleTester, r.tokens[claim.RoleImplementer], testerCredentialWaits, true)
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -143,25 +157,35 @@ func TestARoleTheIssueRunsNoStartOfOpensNoRound(t *testing.T) {
 
 // A start of the checker that waits on the pod opens the pod's update round at the first sweep,
 // over a reason of runtime.DriftRoles that names the role and the pod, and so does a claim whose
-// pod the runtime reads as built without its role. Neither reason carries runtime.BreakingDrift:
-// every role the pod was built with keeps working in it, so the round's read keeps a pod that holds
-// work (roundKeeps). The line that opens the round names the kind.
+// pod the runtime reads as built without its role. A start of the tester whose row names the
+// implementer's claim, whose slot's launcher in the pod makes no credential wait, opens it over a
+// reason of runtime.DriftCredentialWait that names the role, the slot and the pod. None of the
+// reasons carries runtime.BreakingDrift: every role the pod was built with keeps working in it, so
+// the round's read keeps a pod that holds work (roundKeeps). The line that opens the round names
+// the kind. The implementer's launcher alone opens nothing in the other rows: no start re-roles
+// its claim there.
 func TestAStartThatWaitsOnThePodOpensARoundAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		drift func(*podUpdateRig)
 		want  string
+		kind  runtime.DriftKind
 	}{
 		{name: "a start that waits", drift: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, true) },
-			want: "start of checker waits for pod " + podUpdatePod + ", built without checker"},
+			want: waitingStartReason(claim.Agent(checkerRole), checkerRole, runtime.PodLack{Role: true}, podUpdatePod), kind: runtime.DriftRoles},
+		{name: "a re-role that waits for its slot's launcher", drift: func(r *podUpdateRig) {
+			r.startWaitsClaim(claim.RoleTester, r.tokens[claim.RoleImplementer], testerCredentialWaits, true)
+		}, want: credentialWaitReason(claim.RoleTester, claim.Agent(claim.RoleImplementer), podUpdatePod), kind: runtime.DriftCredentialWait},
 		{name: "a claim of a role the pod lacks", drift: func(r *podUpdateRig) {
 			r.driftsBy(runtime.DriftReason{Kind: runtime.DriftRoles, Text: "roles implementer, tester, without checker"})
-		}, want: "roles implementer, tester, without checker"},
+		}, want: "roles implementer, tester, without checker", kind: runtime.DriftRoles},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod},
+				oldLaunchers: map[claim.Agent]string{claim.Agent(claim.RoleImplementer): podUpdatePod}}},
+				readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 			tc.drift(rig)
 			rig.tick()
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
@@ -174,8 +198,8 @@ func TestAStartThatWaitsOnThePodOpensARoundAtOnce(t *testing.T) {
 				}
 			}
 			opened := loggedMessages(t, rig.logs.String(), roundOpensLine)
-			if len(opened) != 1 || !strings.Contains(fmt.Sprint(opened[0]["kinds"]), string(runtime.DriftRoles)) {
-				t.Errorf("the sweep wrote the lines %v that open a round, want one naming the kind %s", opened, runtime.DriftRoles)
+			if len(opened) != 1 || !strings.Contains(fmt.Sprint(opened[0]["kinds"]), string(tc.kind)) {
+				t.Errorf("the sweep wrote the lines %v that open a round, want one naming the kind %s", opened, tc.kind)
 			}
 		})
 	}

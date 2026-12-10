@@ -678,6 +678,12 @@ type RequestSuspend struct {
 	// StepSuspend leaves the previous session behind for the agent of the step or retro that
 	// this start serves. Claim.StepSuspended records that ownership.
 	StepSuspend bool
+	// Rerole marks the suspension as the one a start asks so the claim can take the role of the
+	// work the start is for (the daemon's reroleForStep, Machine.Rerole). Held, it gives way to the
+	// task untakenRoleWorkStands names: it is dropped rather than landed over that task
+	// (giveWayToRoleWork), and the start asks it again on its row's next try. A hold another
+	// suspension also reached carries no mark (reroleMark).
+	Rerole bool
 }
 
 // RequestResume starts a suspended agent again in the session its claim records. By is who asks,
@@ -2890,13 +2896,14 @@ func (m *Machine) busyTurnBegun(delivery string) {
 // flight: this end takes the claim out of working, which leaves that compaction no working to
 // explain (endState).
 //
-// A suspension held for the turn runs here, now that the turn is over (holdSuspension). Its stop
-// cuts off no turn, so what the let-go records reads the claim as idle, the state this end gives
-// it (suspendHeldAtEnd): the next process is told it was in no turn, and the task the turn
-// confirmed is no task cut off in its turn (recordEnd). A project pause's hold waits instead
-// while the answer to the turn's prompt is still to come, and stopWaitsForResult says what ends
-// that wait: only the answer says whether the turn finished its task or a provider refused it,
-// and a stop made first would retire a refused task the role is still owed.
+// A suspension held for the turn runs here, now that the turn is over, unless it is a re-role's
+// that gives way (holdSuspension, giveWayToRoleWork). Its stop cuts off no turn, so what the
+// let-go records reads the claim as idle, the state this end gives it (suspendHeldAtEnd): the next
+// process is told it was in no turn, and the task the turn confirmed is no task cut off in its turn
+// (recordEnd). A project pause's hold waits instead while the answer to the turn's prompt is still
+// to come, and stopWaitsForResult says what ends that wait: only the answer says whether the turn
+// finished its task or a provider refused it, and a stop made first would retire a refused task
+// the role is still owed.
 //
 // Every end this records is counted (TurnsEnded), the compaction's below included, so the daemon
 // can post it to the issue's other claims once this decision is published (its wakeIssue): a phase
@@ -2928,6 +2935,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	}
 	m.askFirst, m.busyTurn = false, false
 	m.lostCompaction = nil
+	m.giveWayToRoleWork(ctx)
 	if m.held != nil && !m.stopWaitsForResult() {
 		if err := m.suspendHeldAtEnd(ctx, StateIdle); err != nil {
 			if m.held == nil {
@@ -3715,6 +3723,7 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	m.clearLaunchFailures()
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
 	m.disarm(TimerRegistration)
+	m.giveWayToRoleWork(ctx)
 	if m.held != nil {
 		return m.suspendHeld(ctx)
 	}
@@ -3725,14 +3734,14 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 // reach it while the claim is idle or working, so it must not rewrite the state to ready.
 //
 // Between the ready's durable report and the send, a claim that holds no delivery while its
-// record of what the last let-go ended is untold is given the daemon's own delivery of that
-// record (queueRelaunch), so the send carries the sentence to the new process at once. The order
-// is the point: the report is the workflow's ready, read in its own transaction while this
-// decision runs (Machine.OnDurableState, the daemon's applyTerminal), and it must find the claim
-// holding nothing, or a phase worker's ready would queue no resume task (workflow's
-// readyWorkerTask). A claim that holds a delivery is sent it with the sentence in front, and one
-// whose held task that send drops instead is given the daemon's own delivery there
-// (sendPending's relaunchAfterDrop).
+// record of what the last let-go ended, or its record of the other role it took (RoleChange), is
+// untold is given the daemon's own delivery of that record (queueRelaunch), so the send carries
+// the sentence to the new process at once. The order is the point: the report is the workflow's
+// ready, read in its own transaction while this decision runs (Machine.OnDurableState, the
+// daemon's applyTerminal), and it must find the claim holding nothing, or a phase worker's ready
+// would queue no resume task (workflow's readyWorkerTask). A claim that holds a delivery is sent
+// it with the sentence in front, and one whose held task that send drops instead is given the
+// daemon's own delivery there (sendPending's relaunchAfterDrop).
 func finishReady(m *Machine, ctx context.Context) error {
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err
@@ -3745,9 +3754,11 @@ func finishReady(m *Machine, ctx context.Context) error {
 
 // reready persists the in-memory ready state before answering an agent retry: a prior ready's
 // claim write may have failed after the machine made the transition. A retained launch-time
-// suspension still wins: the retry completes that suspension instead of publishing ready and
-// releasing notices to a claim the operator or workflow is stopping.
+// suspension still wins, unless it is a re-role's that gives way (giveWayToRoleWork): the retry
+// completes that suspension instead of publishing ready and releasing notices to a claim the
+// operator or workflow is stopping.
 func reready(m *Machine, ctx context.Context, _ Event) error {
+	m.giveWayToRoleWork(ctx)
 	if m.held != nil {
 		return m.suspendHeld(ctx)
 	}
@@ -3756,7 +3767,8 @@ func reready(m *Machine, ctx context.Context, _ Event) error {
 
 // resume starts a suspended agent again in the session its claim records: the operator's whoever
 // suspended the agent, and the controller's for every suspension but the operator's own
-// (RequestResume.By, askedBy, Claim.HeldAgainst).
+// (RequestResume.By, askedBy, Claim.HeldAgainst). An agent whose last launch its issue's pod
+// refused is refused while that pod stands (podStillRefuses), before its session is asked about.
 func resume(m *Machine, ctx context.Context, ev Event) error {
 	by := ev.(RequestResume).By
 	if err := askedBy(m, "resume", by); err != nil {
@@ -3764,6 +3776,9 @@ func resume(m *Machine, ctx context.Context, ev Event) error {
 	}
 	if err := m.current().HeldAgainst(by); err != nil {
 		return &RefusedError{State: m.claim.State, Request: "resume", Err: err}
+	}
+	if err := m.podStillRefuses(); err != nil {
+		return err
 	}
 	if err := m.resumeRefusal(ctx, "resume", StartWork{}); err != nil {
 		return err
@@ -3812,11 +3827,14 @@ func (m *Machine) resumeRefusal(ctx context.Context, request string, start Start
 // suspended the agent: that suspension holds until a resume lifts it (Claim.RuleMayResume). A
 // launch that fails is charged to the claim's launch budget like any other, so a claim the rule
 // resumes that keeps failing fails once the budget is spent, and a failed claim is never resumed
-// by rule. A claim recording a session it does not hold is not resumed by rule either
-// (resumeRefusal): it stays suspended, and the line says why. A resume for a step's agent whose
-// session the claim does not hold (RequestRuleResume.Start's Agent) leaves the recorded session
-// behind instead once the claim is admitted (revive), so the launch spawns that agent, and is not
-// refused for a session it does not resume.
+// by rule. A claim whose last launch its issue's pod refused is refused while that pod stands
+// (podStillRefuses), before its session is asked about, as resume asks them: the refusal answers
+// runtime.ErrAwaitsPodUpdate, on which an outbox start waits for the pod (internal/daemon's
+// startRowEnded says why). A claim recording a session it does not hold is not resumed by rule
+// either (resumeRefusal): it stays suspended, and the line says why. A resume for a step's agent
+// whose session the claim does not hold (RequestRuleResume.Start's Agent) leaves the recorded
+// session behind instead once the claim is admitted (revive), so the launch spawns that agent, and
+// is not refused for a session it does not resume.
 func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 	resume := ev.(RequestRuleResume)
 	rule := resume.Reason
@@ -3825,6 +3843,10 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	if err := m.startHolds(ctx, resume.Start); err != nil {
+		return err
+	}
+	if err := m.podStillRefuses(); err != nil {
+		m.log.Info("supervise: not resumed by rule: the pod that refused its last launch still stands", "rule", rule, "error", err)
 		return err
 	}
 	if err := m.resumeRefusal(ctx, "resume by rule", resume.Start); err != nil {

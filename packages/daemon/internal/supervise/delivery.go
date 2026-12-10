@@ -448,17 +448,22 @@ func (d Delivery) SupersededBy(generation uint64, entry int64) bool {
 	return d.Generation < generation || (d.Generation == generation && d.Entry < entry)
 }
 
-// sentences is which of the claim's two untold records a prompt carries the sentence of: the
-// session the claim abandoned (AbandonedSession, abandonedTask), and what the last let-go of its
-// process ended (EndedWork, relaunchSentence). Delivery.message answers it beside the prompt it
-// composes, so what a prompt is marked as telling is what its text holds (Machine.carried, which
-// confirmCarrying reads).
-type sentences struct{ abandoned, ended bool }
+// sentences is which of the claim's three untold records a prompt carries the sentence of: the
+// session the claim abandoned (AbandonedSession, abandonedTask), what the last let-go of its
+// process ended (EndedWork, relaunchSentence), and the other role the claim took (RoleChange,
+// roleChangedTask). Delivery.message answers it beside the prompt it composes, so what a prompt is
+// marked as telling is what its text holds (Machine.carried, which confirmCarrying reads).
+type sentences struct{ abandoned, ended, role bool }
 
-// message is the prompt a delivery is sent as, and which of the claim's two untold records it
+// message is the prompt a delivery is sent as, and which of the claim's three untold records it
 // tells (sentences): its task, behind the sentences the claim's state gives it that say what
 // became of the agent's earlier work, and then the provider's. In order:
 //
+//   - A claim that took another role and has not told its agent so (RoleChange.Tells) puts that
+//     first, in front of any prompt, the daemon's own delivery of a relaunch's record included
+//     (roleChangedTask): the agent reads which role and App it acts as before anything it is told
+//     to do. It goes in front of the sentences below rather than among them, so the one of them
+//     that is last before the task still carries the task's instruction.
 //   - The first task the agent that replaced an abandoned session is given names that session
 //     (abandonedTask), and says that everything of the old session is gone. A record that still
 //     tells beside it is one of the fresh session's own processes (forgetStored), and that
@@ -541,11 +546,12 @@ type sentences struct{ abandoned, ended bool }
 // The daemon's own delivery of a relaunch's record (Delivery.Relaunch, queueRelaunch) has no task:
 // its text is the record's sentence alone (RelaunchSentence), composed from the record as it
 // stands when the prompt goes, so a let-go recorded after it was queued is told in it too. One
-// whose record no longer tells has nothing to say, and sendPending retires it rather than send it.
-// The abandoned session's sentence, the out-of-memory note and the provider's go in front of that
-// text as they go in front of a task, the abandoned session's without the task's instruction,
-// since there is no task to continue (abandonedTask); the record's sentence does not, because it
-// is the text.
+// whose record no longer tells but whose role change does (RoleChange.Tells) says the role change
+// alone, and one where neither tells has nothing to say, and sendPending retires it rather than
+// send it. The role change's sentence, the abandoned session's, the out-of-memory note and the
+// provider's go in front of that text as they go in front of a task, the abandoned session's
+// without the task's instruction, since there is no task to continue (abandonedTask); the record's
+// sentence does not, because it is the text.
 //
 // A task of the reviewer ends with the daemon's two sentences of its review round, the last two
 // of each task the reviewer is sent (reviewround.Sentences), and this is the one place each
@@ -566,6 +572,10 @@ type sentences struct{ abandoned, ended bool }
 func (d Delivery) message(c Claim) (string, sentences) {
 	text, carried := d.Task, sentences{}
 	relaunch := d.Relaunch()
+	// roleOnly is the daemon's own delivery of a claim whose let-go's record no longer tells and
+	// whose role change does: it says the role change alone, and that sentence, put in front below,
+	// is the whole of the prompt.
+	roleOnly := relaunch && !c.EndedWork.Tells() && c.RoleChange.Tells()
 	if relaunch && c.EndedWork.Tells() {
 		text, carried.ended = RelaunchSentence(c.EndedWork), true
 	}
@@ -574,10 +584,13 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
+	if c.RoleChange.Tells() {
+		prefix, carried.role = roleChangedTask(c), true
+	}
 	if c.Abandoned.Tells() {
 		// The task's instruction ends the last sentence before the task, so the abandoned
 		// session's carries it only where no record's sentence follows it.
-		prefix, carried.abandoned = abandonedTask(c, &d, !relaunch && !c.EndedWork.Tells() && !again), true
+		prefix, carried.abandoned = prefix+abandonedTask(c, &d, !relaunch && !c.EndedWork.Tells() && !again), true
 	}
 	// oldTurn is whether a turn this task was taken back from is the abandoned session's, whose
 	// sentence stands in place of the notes of that turn: an abandoned session still tells, and
@@ -599,6 +612,9 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	}
 	if d.ProviderErrorNote != "" {
 		prefix += d.ProviderErrorNote + "\n\n"
+	}
+	if roleOnly {
+		return strings.TrimSuffix(prefix, "\n\n"), carried
 	}
 	return d.StartAt.note() + prefix + text, carried
 }
@@ -1129,8 +1145,8 @@ func (c Claim) openRoundHoldsTask() bool {
 // that round (dropUpdateTask), and the send after the end drops an ask of any other round here.
 // The delivery id names the round, and keeps it across every take-back (rotateTaskID), so an ask
 // whose turn a death cut off comes back still an ask and is dropped here rather than sent again.
-// That drop and the phase check's are one shape below, and both leave through the answer every
-// drop of a delivery gives the mark armed for it (answerAskFirstAfterDrop).
+// That drop and the phase check's are one shape below, and both leave through the answer to the
+// mark a restart armed for the dropped delivery (answerAskFirstAfterDrop).
 //
 // A third drop takes the same shape: the daemon's own delivery of a relaunch's record
 // (Delivery.Relaunch, queueRelaunch) whose record no longer tells. Its text is that record's
@@ -1237,7 +1253,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// architect's held task that names nothing any more (asksRoot's branch below,
 	// currentRootTask): that branch clears askFirst before anything else, so it leaves no
 	// question armed and asks none. Each drop ends with the claim given the delivery of its
-	// record of the last let-go when that record still tells (relaunchAfterDrop).
+	// record of the last let-go, or of the other role it took, when that record still tells
+	// (relaunchAfterDrop).
 	//
 	// Which drop applies, if any, is pendingDrop's. says is whether a task it keeps has anything to
 	// say: a task queued for news of the approved design alone can have nothing left once the record
@@ -1266,8 +1283,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			m.log.Info("supervise: this task is an ask an older daemon queued for an update round; it is dropped and never sent",
 				"delivery", p.ID, "asked", round, "round", m.claim.UpdateRound, "left", m.claim.UpdateLeftRound)
 		case dropSpentRelaunch:
-			m.log.Info("supervise: the daemon's own delivery of a relaunch's record has nothing to say, since that record no longer tells; it is dropped rather than sent",
-				"delivery", p.ID, "cause", m.claim.EndedWork.Cause, "ended", m.claim.EndedWork.Generation, "toldBy", m.claim.EndedWork.ToldBy)
+			m.log.Info("supervise: the daemon's own delivery of a relaunch's record has nothing to say, since neither that record nor a role change tells; it is dropped rather than sent",
+				"delivery", p.ID, "cause", m.claim.EndedWork.Cause, "ended", m.claim.EndedWork.Generation, "toldBy", m.claim.EndedWork.ToldBy,
+				"roleChangeToldBy", m.claim.RoleChange.ToldBy)
 		case dropLookEnded:
 			m.log.Info("supervise: the production check look this task was queued for no longer holds; it is dropped rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue, "look", p.CheckLook.Look)
@@ -1453,8 +1471,9 @@ const (
 	// dropUpdateAsk is an older daemon's ask of an update round, whichever round it names, which
 	// is never the claim's to send; its issue's phase is not asked about.
 	dropUpdateAsk
-	// dropSpentRelaunch is the daemon's own delivery of a relaunch's record whose record no longer
-	// tells (EndedWork.Tells), whose sentence is all it carries; it names no phase either.
+	// dropSpentRelaunch is the daemon's own delivery of a relaunch's record once neither record it
+	// tells, the let-go's or the role change's, tells any more (EndedWork.Tells, RoleChange.Tells),
+	// whose sentences are all it carries; it names no phase either.
 	dropSpentRelaunch
 	// dropPhaseLeft is a task of a step that no longer stands: its run ended, its task is held or
 	// stopped, its issue moved to another run, or a later entry of its step superseded it
@@ -1479,12 +1498,13 @@ const (
 // takes, which sendPending still renders and may retire for news that no longer stands
 // (currentNews), a rewrite of the task that only a task of news alone can end in nothing. The
 // error is a fence's read, with no drop decided. It is the one statement of these drops: the
-// launch that goes on for a held task over a start its issue left asks it too (pendingWorkHolds).
+// launch that goes on for a held task over a start its issue left asks it too, and so does a start
+// that gives the claim another role (pendingWorkHolds, untakenRoleWorkStands).
 func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
 	if _, asks := updateRoundOf(p.ID); asks {
 		return dropUpdateAsk, nil
 	}
-	if p.Relaunch() && !m.claim.EndedWork.Tells() {
+	if p.Relaunch() && !m.claim.EndedWork.Tells() && !m.claim.RoleChange.Tells() {
 		return dropSpentRelaunch, nil
 	}
 	if p.WaitID != "" && m.deps.WaitTaskCurrent != nil {
@@ -1824,12 +1844,12 @@ func (m *Machine) currentTaskText(ctx context.Context) (Delivery, error) {
 // the news.
 //
 // A task queued for its news alone that is left with nothing to say is not sent, and the answer
-// is false: sendPending retires it through the one exit every drop leaves by, which answers the
-// question a restart left for it (answerAskFirstAfterDrop) and gives a claim that drop leaves
-// holding nothing the delivery of its untold record of the last let-go (relaunchAfterDrop). The
-// rewritten task is persisted before it is sent, so a restart reads the task this send carried. A
-// task that carries no news is never asked about, and every task holds where nothing answers
-// (Deps.DesignNews nil).
+// is false: sendPending retires it as it retires every task one of its fences drops, through one
+// exit, which answers the question a restart left for it (answerAskFirstAfterDrop) and gives a
+// claim that drop leaves holding nothing the delivery of its untold record of the last let-go or
+// of the other role it took (relaunchAfterDrop). The rewritten task is persisted before it is
+// sent, so a restart reads the task this send carried. A task that carries no news is never asked
+// about, and every task holds where nothing answers (Deps.DesignNews nil).
 //
 // d is the held task as currentTaskText answers it, whose news can carry a later text of the
 // task's block that nothing wrote yet: the render reads it from d, and the one write here saves the
@@ -1874,12 +1894,15 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 // and the task of a retro of no phase that no longer holds — the retirement's (machine.go's
 // retire), the retirement of the task of a phase the workflow stopped (RetireStoppedTask), and
 // dropUpdateTask, which makes it of its own for the three drops a round that is over makes
-// through it (leaveRound, endPodUpdate, openPodUpdate's round switch). The one drop that does not
-// run it is currentRootTask's retirement of a root architect's held task that names nothing any
+// through it (leaveRound, endPodUpdate, openPodUpdate's round switch). Two drops do not run it.
+// One is currentRootTask's retirement of a root architect's held task that names nothing any
 // more: sendPending's asksRoot branch clears askFirst before it, without asking, so no question is
-// left to answer. Left armed over nothing pending, the question would make the claim's next task
-// the running turn's — confirmed by a turn of another cause, never prompted, and retired unsent by
-// that turn's end — and the worker would never receive that task at all.
+// left to answer. The other is a re-role's retirement of the earlier role's task (Rerole): a claim
+// that runs nothing has no question armed, since a restart arms it only over a claim ready, idle
+// or working (build) and the let-go that leaves a claim running nothing drops it (forgetSend).
+// Left armed over nothing pending, the question would make the claim's next task the running
+// turn's — confirmed by a turn of another cause, never prompted, and retired unsent by that turn's
+// end — and the worker would never receive that task at all.
 //
 // It asks what a send would have asked, and confirms nothing: no delivery is left to confirm, so
 // an agent the ask finds in a turn only moves the claim to working, dated from the answer
@@ -2093,23 +2116,26 @@ func (m *Machine) retireEndedTask(ctx context.Context) (retired bool, err error)
 }
 
 // relaunchAfterDrop gives a claim that one of sendPending's drops left holding nothing the
-// daemon's own delivery of its record of the last let-go (queueRelaunch), when that record still
-// tells, and sends it. The ready queues that delivery only for a claim that holds nothing when it
-// is ready (finishReady), before the send that ready makes; a held task that send then drops —
-// its phase gone, an older daemon's ask of an update round, a task queued for news of the
-// approved design alone with nothing left to say (currentNews), or a root architect's held task
-// left naming nothing (currentRootTask) — leaves the claim holding nothing, and the sentence
-// would wait for whatever task came next. The retirement of the task of a phase the workflow
-// stopped (RetireStoppedTask) leaves the claim the same way, and ends the same way.
+// daemon's own delivery of its record of the last let-go, or of the other role it took
+// (RoleChange), when either record still tells (queueRelaunch), and sends it. The ready queues
+// that delivery only for a claim that holds nothing when it is ready (finishReady), before the
+// send that ready makes; a held task that send then drops — its phase gone, an older daemon's ask
+// of an update round, a task queued for news of the approved design alone with nothing left to say
+// (currentNews), or a root architect's held task left naming nothing (currentRootTask) — leaves
+// the claim holding nothing, and the sentence would wait for whatever task came next. The
+// retirement of the task of a phase the workflow stopped (RetireStoppedTask) leaves the claim the
+// same way, and so does a re-role's retirement of the earlier role's task (Rerole); each ends the
+// same way.
 //
-// It runs after the drop's retirement and after the answer to the question a restart armed for
-// the dropped delivery (answerAskFirstAfterDrop), which asks only of a claim holding nothing, so
-// that question is answered for the dropped delivery and never taken for the new one's. Nothing
-// here recurses without end. queue sends nothing for a claim that holds no delivery, and the send
+// It runs after the drop's retirement and, for a claim that is ready or idle, after the answer to
+// the question a restart armed for the dropped delivery (answerAskFirstAfterDrop), which asks only
+// of a claim holding nothing, so that question is answered for the dropped delivery and never taken
+// for the new one's. A re-role's claim runs nothing, so nothing is asked of it. Nothing here
+// recurses without end. queue sends nothing for a claim that holds no delivery, and the send
 // below drops nothing it queues: the delivery has no phase, no round, no run and no news, so
 // neither the phase check, the round's drops nor the read of its news drops it, it asks no root
-// (asksRoot), and it is queued only while its record tells, so it is not spent either. A record
-// that does not tell queues nothing, and the send then finds nothing to send.
+// (asksRoot), and it is queued only while one of its records tells, so it is not spent either.
+// Records that do not tell queue nothing, and the send then finds nothing to send.
 //
 // One order costs a turn and loses nothing. A newer task that queue refuses because the claim
 // holds an untaken task whose look and phase still hold runs sendPending first (queue), and when
@@ -2413,8 +2439,8 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // no send of a worker's task, the first or any resend after a busy answer, a lost answer or a
 // relaunch, goes out with the line its start was composed with. The task is marked as put to the
 // agent before the goroutine starts (Delivery.Prompted), whatever the agent then answers: from
-// here on, a prompt of it has gone out. Of the claim's two untold records, this marks which the
-// prompt carries the sentence of, as message composed it (Machine.carried), and tells neither, as
+// here on, a prompt of it has gone out. Of the claim's three untold records, this marks which the
+// prompt carries the sentence of, as message composed it (Machine.carried), and tells none, as
 // confirmCarrying states. Whether the send starts the working copy at the issue's branch and
 // adopts it first is decided here, under the machine's lock, so the goroutine acts on the claim
 // the hold in sendPending was decided against.
@@ -2458,6 +2484,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	prompt, carried := d.message(m.claim)
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
+	m.carried.role = m.carried.role || carried.role
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
 		p.Prompted = true
 	}
@@ -2742,15 +2769,15 @@ func (m *Machine) tellStartRefused(ctx context.Context, p *Delivery, err error) 
 // the delivery when the turn ends, and the handshake is what keeps when the worker took that
 // entry's work. The same write carries it, since the claim is half of it.
 //
-// This is also where the claim's two records of what became of the agent's earlier work — the
-// session the claim abandoned (AbandonedSession) and what the last let-go of its process ended
-// (EndedWork) — become told, and it is the rule every other mention of their telling points to.
+// This is also where the claim's three records its agent is told of — the session the claim
+// abandoned (AbandonedSession), what the last let-go of its process ended (EndedWork) and the
+// other role the claim took (RoleChange) — become told.
 // A record is told at the confirmation of a prompt that carried its sentence to this process
 // (Delivery.message, Machine.carried), since the turn starting is the agent reading that prompt,
 // and it records the delivery whose confirmation told it (ToldBy). A confirmation later taken
 // back takes that telling back with it, so the next prompt carries the sentence again
 // (moveTelling); one a let-go takes back once the prompt's result has come keeps it
-// (interrupted). Neither is marked at the prompt's acknowledgement (acked): the pinned Oh My Pi
+// (interrupted). None is marked at the prompt's acknowledgement (acked): the pinned Oh My Pi
 // acknowledges a prompt at its admission and can then answer it busy, and a sentence marked told
 // there would never reach the agent, since the prompt sent after the busy answer would carry none.
 // A turn whose prompt carried no sentence — one sent before the record was written, or one an
@@ -2760,8 +2787,8 @@ func (m *Machine) tellStartRefused(ctx context.Context, p *Delivery, err error) 
 // task still waited on its result, or a turn whose confirmation no send or prompt of this
 // machine's own can settle (Machine.restoredDoubt): that turn may have been another input's, so
 // the let-go takes the telling back (untellInFlight), and so does a retirement of the task that
-// finds its confirmation so (queue, RetireStoppedTask). Both records are the claim's fields, so
-// they go in the same write as the confirmation, and a restart reads both or neither. The one
+// finds its confirmation so (queue, RetireStoppedTask). The records are the claim's fields, so
+// they go in the same write as the confirmation, and a restart reads all of them or none. The one
 // record told anywhere else is the old session's record of a let-go, which the abandonment of that
 // session ends by no delivery (forgetStored, where that rule is written).
 //
@@ -2797,6 +2824,11 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 		e.Told, e.ToldBy = true, p.ID
 		m.log.Info("supervise: a turn took the prompt that told the agent what its relaunch ended",
 			"delivery", p.ID, "cause", e.Cause, "ended", e.Generation)
+	}
+	if r := &m.claim.RoleChange; m.carried.role && r.Tells() {
+		r.Told, r.ToldBy = true, p.ID
+		m.log.Info("supervise: a turn took the prompt that told the agent its claim took another role",
+			"delivery", p.ID, "from", r.From, "to", m.claim.Role)
 	}
 	method := m.pendingWriteMethod()
 	if err := m.saved(m.claimWriteFailed(method, m.putClaimAndPending(ctx))); err != nil {
@@ -3138,6 +3170,22 @@ func abandonedTask(c Claim, d *Delivery, last bool) string {
 		}
 	}
 	return sentence + "\n\n"
+}
+
+// roleChangedTask begins the first prompt the agent of a claim that took another role takes in the
+// role it holds now (RoleChange, Delivery.message), or is the whole of the daemon's own delivery
+// where the claim holds no task (queueRelaunch). The claim kept its session (Machine.Rerole), so
+// the transcript that session resumes can hold a GitHub token of the earlier role's App that the
+// agent printed, which GitHub accepts for up to an hour, and nothing in the transcript says the
+// token is no longer the agent's to use. The sentence says that every token of an earlier role is
+// no longer the agent's to use though GitHub may accept it until it expires, and that the agent's
+// gh and git now act as the App of the role the claim holds, which its next generation's gh files
+// are minted for. It names no earlier role: two changes before the prompt, or one back to the role
+// the claim first held, leave tokens of every role between in the transcript.
+func roleChangedTask(c Claim) string {
+	return fmt.Sprintf("You now work as the %s of %s, and this claim held another role before. "+
+		"Any GitHub token you saw in an earlier role is no longer yours to use, though GitHub may accept it until it expires: do not use it. "+
+		"Your gh and git now act as the GitHub App of the %s role.\n\n", c.Role, c.Issue, c.Role)
 }
 
 // controllerAbandonedTask is abandonedTask for the project's controller: the session it replaces
@@ -3698,7 +3746,7 @@ func (m *Machine) carryTakeBack(cleared bool) {
 
 // moveTelling hands what the confirmation of delivery from told (confirmCarrying) to to, the id
 // that confirmation stands under from here on, and reports whether any record had a telling to
-// hand: each of the claim's two records whose ToldBy is from names to instead. to "" is the
+// hand: each of the claim's three records whose ToldBy is from names to instead. to "" is the
 // confirmation taken back, which tells nothing any more, so such a record goes back to untold and
 // the next prompt carries its sentence again. The told record of an earlier launch that a death's
 // record keeps (EndedWork.Earlier) follows the confirmation that told it too, so a read that
@@ -3734,8 +3782,11 @@ func (m *Machine) moveTelling(from, to string) bool {
 	if e := &m.claim.EndedWork; e.Told && e.ToldBy == from {
 		e.Told, e.ToldBy, moved = to != "", to, true
 	}
+	if r := &m.claim.RoleChange; r.Told && r.ToldBy == from {
+		r.Told, r.ToldBy, moved = to != "", to, true
+	}
 	if moved && to == "" {
-		m.log.Info("supervise: the confirmation of the prompt that told the agent what became of its earlier work was taken back; the next prompt tells it again",
+		m.log.Info("supervise: the confirmation of the prompt that told the agent what became of its earlier work or role was taken back; the next prompt tells it again",
 			"delivery", from)
 	}
 	if e := m.claim.EndedWork.Earlier; e != nil && e.Told && e.ToldBy == from {

@@ -1076,6 +1076,22 @@ func launcherOf(slot claim.Agent) claim.Role { return claim.Role(slot) }
 // slotOf is the slot a launcher of role serves, the inverse of launcherOf.
 func slotOf(role claim.Role) claim.Agent { return claim.Agent(role) }
 
+// readiesOtherWorkspace is whether a role-init that readies a child's workspace by its slot's
+// name, as a launcher runtime.DriftCredentialWait names may, would ready a start of role in slot
+// with another workspace than that role's, and what the start would then lack.
+// Such a role-init makes the reviewer's own clone in the slot named for the reviewer and covers
+// the reviews directory in every other slot, so only a reviewer's start in another slot, or
+// another role's start in the reviewer's slot, gets the wrong one.
+func readiesOtherWorkspace(slot claim.Agent, role claim.Role) (string, bool) {
+	switch reviewerSlot := launcherOf(slot) == claim.RoleReviewer; {
+	case role == claim.RoleReviewer && !reviewerSlot:
+		return "with no reviewer's clone of its own", true
+	case role != claim.RoleReviewer && reviewerSlot:
+		return "with the reviews directory uncovered", true
+	}
+	return "", false
+}
+
 // podContainer is the one container of the pod role runs in: the controller's pod's, named for its
 // role, or an issue pod's, `roles`, which every workflow role shares.
 func podContainer(role claim.Role) string {

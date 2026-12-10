@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The Legion agent registry keeps a session's record when its agent moves to its next role of the
+  same issue. An entry's `role_token` is the claim token of its agent,
+  `legion-<legion_project>-<issue lower-cased>-<agent>`, and its `role` the role of the step the
+  session runs: a write of a recorded session on another role of its issue, under the same
+  `role_token`, is stored (it keeps its `recorded_at` and its keys, and carries the new `role`),
+  and so is an entry whose `role_token` names another agent of the issue than its `role`. A write
+  moving a recorded session to another issue, or to another claim token, is a 409 that reads
+  `{"error":"legion agent <id> is recorded for <issue> as <role_token>"}`.
+time: 2026-12-04T13:24:06Z
+custom:
+  Issue: INFRA-4112

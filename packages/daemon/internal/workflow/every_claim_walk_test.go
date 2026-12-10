@@ -320,7 +320,7 @@ func lookLifeSecondAgent(t *testing.T) (checkRig, claim.Token) {
 }
 
 // lookStartReachesSecondClaim checks that the production check's look start (lookStart) names the
-// second claim that worked the checking role's ended run. Replacing lookStart's checkWorkerNamed
+// second claim that worked the checking role's ended run. Replacing lookStart's CheckWorkerNamed
 // call with workerNamed is the negative control: an open-run reader misses the ended tester run.
 func lookStartReachesSecondClaim(t *testing.T) {
 	t.Parallel()
@@ -335,7 +335,7 @@ func lookStartReachesSecondClaim(t *testing.T) {
 // retires the look twice, and both retire_look rows come out of retireLook's one enqueue: the
 // report's names the claim the report carries (checkReported's reported token), and the check's
 // close names the claim of the checking run at the check's generation (markCheckClosed,
-// checkWorkerNamed). A control that narrowed checkWorkerNamed alone would leave the report's row
+// CheckWorkerNamed). A control that narrowed CheckWorkerNamed alone would leave the report's row
 // naming the second claim, so the negative control narrows that enqueue to the role's own token
 // (the retire_look row names no claim: Claim "" in place of named): no retire_look row then
 // names the numbered claim, and the look's task would stay on it.
@@ -354,7 +354,7 @@ func lookRetirementReachesSecondClaim(t *testing.T) {
 // the pass) names the second claim that works the checking role's step, and no other row does
 // before it: the issue's close at the merge spares that claim (leave's spare of the checking role's
 // step worker), so the issue_close that names it is closeCheck's alone. Replacing checkClosed's
-// checkWorkerNamed call with workerNamed is the negative control: it names the role's own token.
+// CheckWorkerNamed call with workerNamed is the negative control: it names the role's own token.
 func checkCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	rig, want := lookLifeSecondAgent(t)
@@ -372,7 +372,7 @@ func checkCloseReachesSecondClaim(t *testing.T) {
 // A check's start, retirement and close use its recorded generation, not a newer issue run at
 // the same place. Generation takes precedence over OpenedGeneration; legacy checks carrying only
 // OpenedGeneration use it. With neither, the existing open-run/own-token rule stays in force.
-// Replacing any path's checkWorkerNamed call with workerNamed is its negative control; ignoring
+// Replacing any path's CheckWorkerNamed call with workerNamed is its negative control; ignoring
 // checkGeneration also fails the recorded-generation cases because generation 8 ran on its own claim.
 func TestAChecksClaimFollowsItsRecordedGeneration(t *testing.T) {
 	t.Parallel()

@@ -576,6 +576,7 @@ func (m *Machine) compactionOver(ctx context.Context, run compacting, ended Comp
 		}
 		return nil
 	}
+	m.giveWayToRoleWork(ctx)
 	if m.held != nil {
 		// A suspension that arrived while the compaction ran was held for it, as one that
 		// arrives in a turn is (holdSuspension); it runs now, exactly as the turn's end runs it.

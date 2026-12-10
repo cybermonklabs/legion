@@ -1,0 +1,51 @@
+-- 20261210153124_claim_role_change.up.sql — the record that a claim took another role, for its
+-- agent to be told that the GitHub tokens of its earlier role are no longer its to use.
+--
+-- claims.role_change is supervise.Claim.RoleChange: written where a claim takes the role of its
+-- agent's next work, a step, a production check's look or the retro after a close (supervise's
+-- Rerole), which only a claim that runs nothing does. The claim keeps its session, so the
+-- transcript its next generation
+-- resumes can hold a GitHub token of the earlier role's App that the agent printed, which GitHub
+-- accepts for up to an hour. The first prompt the agent takes in its new role says every such
+-- token is no longer its to use and that its gh and git now act as the new role's App
+-- (supervise's roleChangedTask), and the confirmation of that prompt marks the record told
+-- (supervise's confirmCarrying). It holds the role the claim held before the first change not yet
+-- told, whether a later prompt has told it, and the delivery whose confirmation told it. That
+-- prompt is a relaunch and can be a daemon restart away, so the record is durable rather than held
+-- in the machine's memory.
+--
+-- jsonb on the claim's own row, as the abandoned session and the ended work are, because it is
+-- written in the same decision as the role it records. Every existing row takes null, which is "the
+-- claim never took another role": nothing backfills it, since no release before this one gave a
+-- claim another role.
+--
+-- The release before this one names each column it reads and writes (the claim store's claimSelect
+-- and upsertClaim), so it neither reads nor writes this one, and every row it inserts takes null.
+--
+-- This release also writes a new key of a supervise start, `refusedPod`, the mark of a start a
+-- launch its issue pod refused queued: the uid of that pod (record.SuperviseRequest.RefusedPod). The
+-- release before refuses a row that carries it (DisallowUnknownFields), so the way back takes the
+-- key off each queued supervise row, and that release then runs the start as it runs any other.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon on that database stopped, since `claims`
+-- is one table for all their projects and a daemon of this release writes the column, and before
+-- the release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs
+-- the ways back of the migrations it goes past in docs/rollbacks/20261207052831_step_runs.md's
+-- release rollback order, which runs this one before that of 20261205170634_claim_role_entries.
+-- The drop and the delete of this migration's row go together: the delete is what makes the
+-- version the store reports that release's own again, and
+-- both are owed to the roll-forward, which then runs this file again and adds the column, null on
+-- every row; the update, which strips `refusedPod` from each queued supervise start, is owed to the
+-- release before, which refuses a row that carries the key, not to the roll-forward. What the drop
+-- costs is each record not yet told: the agent of a claim that took another role before the
+-- rollback is not told after the roll-forward that the tokens of its earlier role are no longer its
+-- to use.
+--
+-- begin;
+-- update outbox set payload = payload - 'refusedPod' where kind = 'supervise' and payload ? 'refusedPod';
+-- alter table claims drop column if exists role_change;
+-- delete from schema_version where version = 20261210153124;
+-- commit;
+alter table claims add column role_change jsonb;

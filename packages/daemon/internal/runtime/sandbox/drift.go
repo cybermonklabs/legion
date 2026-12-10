@@ -1009,3 +1009,31 @@ func podLack(pod *corev1.Pod, slot claim.Agent, role claim.Role) runtime.PodLack
 	built := builtRoles(pod.Spec)
 	return runtime.PodLacks(func(name claim.Role) bool { return len(lackedRoles(built, []claim.Role{name})) > 0 }, slot, role)
 }
+
+// SlotWaitsForCredential satisfies runtime.IssuePodRoles: the uid of the issue's pod whose
+// launcher of slot is connected and is one runtime.DriftCredentialWait names, its hello lacking
+// either member (launchers.credentialWaits), and false; "" and true where that launcher's hello
+// said both; and runtime.ErrSlotLauncherUnread where no launcher of the slot is connected, as every
+// slot is right after a daemon restart: what that launcher says cannot be read until it connects,
+// and a launch into the slot reads it then (relaunch). It refuses a slot no claim token of the
+// issue carries (claim.AgentToken), and a project no token spells: no launcher serves such a slot,
+// so no answer of what its launcher says can stand. It reads the launchers this runtime accepted
+// and makes no API call.
+func (r *Runtime) SlotWaitsForCredential(issue string, slot claim.Agent) (string, bool, error) {
+	project, err := claim.ProjectToken(r.project)
+	if err != nil {
+		return "", false, fmt.Errorf("the credential wait of the slot %s of %s: %w", slot, issue, err)
+	}
+	token, err := claim.AgentToken(project, issue, slot)
+	if err != nil {
+		return "", false, fmt.Errorf("the credential wait of the slot %s of %s: %w", slot, issue, err)
+	}
+	pod, waits, connected := r.launchers.credentialWaits(token)
+	switch {
+	case !connected:
+		return "", false, fmt.Errorf("the credential wait of the slot %s of %s: %w", slot, issue, runtime.ErrSlotLauncherUnread)
+	case waits:
+		return "", true, nil
+	}
+	return pod, false, nil
+}

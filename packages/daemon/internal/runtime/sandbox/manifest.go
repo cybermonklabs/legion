@@ -293,6 +293,11 @@ type launch struct {
 	// The role of each plan agent that gets a slot, by its name: it picks the App the slot holds
 	// until a claim of that agent runs there.
 	agentRoles map[claim.Agent]claim.Role
+	// planUnread is whether issueSlots could not read the agents of the issue's plan, so agentRoles
+	// holds none of them: what the build gave a plan agent's slot is unknown at this launch, and a
+	// reader of it answers runtime.ErrLaunchReadFailed rather than a reading of the slot's name
+	// (slotAppChanges, errSlotPlanUnread).
+	planUnread bool
 	// Launcher working directory: the issue workspace, or TreeRoot for the controller.
 	workspace string
 	// LEGION_WORKSPACE: the issue workspace, but the reviewer's own clone for the reviewer and

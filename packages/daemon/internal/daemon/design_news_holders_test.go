@@ -396,6 +396,101 @@ func TestANewsStartForTheRolesOwnClaimDoesNotCountForAKeyedHolder(t *testing.T) 
 	}
 }
 
+// A key's claim holds the role of the step its agent was last started for, and the entries it was
+// handed are that role's alone (supervise.EntriesCount). Here key a's agent, `…-implementer`, was
+// given the implementer's entry 1, its step ended and the daemon suspended its claim, and the issue
+// moved to the tester's step, which the same agent works, at the tester's entry 1. The spec's news
+// comes before the tester's start gives the claim the tester's role. The claim is named the step's
+// holder and read as given none of the tester's entries: it is told at its next start, and the
+// reconcile queues no news-only start for it; a news-only start that reaches it all the same is
+// refused, and gives it nothing, nor launches it; and the tester's phase start gives the claim the
+// tester's role and carries the news. Read by its token alone, the claim would be level with the
+// tester's entry 1, and a news-only start, which gives no claim a role, would hand it the tester's
+// news as the implementer and launch it as the implementer.
+func TestTheNewsOfAStepReachesAKeysClaimOnlyWithTheStartThatGivesItTheStepsRole(t *testing.T) {
+	t.Parallel()
+	r := newNewsReconcileRig(t)
+	root := r.member(reconcileRoot, "", phase.Testing)
+	r.told(reconcileRoot, record.AudienceHolder, 4)
+	keyed := mustClaimToken(t, reconcileRoot, claim.RoleImplementer)
+	// The run of the tester's step is on the key's claim (runOn), and the tester's entry 1 is
+	// raised on it (seedEntryRun): a phase worker's worker and entry are its run's.
+	r.runOn(reconcileRoot, claim.RoleTester, keyed)
+	seedEntryRun(t, r.pool, reconcileRoot, claim.RoleTester, record.RunEntry{Entry: 1, Task: "Test it."}, time.Time{})
+	r.inTx(func(tx pgx.Tx) error {
+		_, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
+			values ($1, 'legion', $2, $2, $3, 1, 'ses-keyed', '/sessions/keyed.jsonl', $4, 1, 0, 0, 0, 0, 1, $5)`,
+			string(keyed), reconcileRoot, string(claim.RoleImplementer), string(supervise.StateSuspended), string(supervise.SuspendedByDaemon))
+		return err
+	})
+
+	_, keyedAgent, _ := keyed.Cut()
+	member := record.ToldKey{Issue: reconcileRoot, Audience: record.AudienceHolder, Agent: keyedAgent}
+	var holders map[record.ToldKey]record.OwedHolder
+	r.inTx(func(tx pgx.Tx) error {
+		var err error
+		holders, err = record.ReadOwedHolders(r.ctx, tx, r.records, record.NewNewsClaims(root, nil), []record.ToldKey{member})
+		return err
+	})
+	holder, held := holders[member]
+	if !held || holder.Token != keyed || holder.Role != claim.RoleTester || holder.Entry != 1 ||
+		holder.Run.Claim == nil || holder.Run.Claim.Role != claim.RoleImplementer || holder.Run.Claim.GivenEntry != 1 {
+		t.Fatalf("the holder of %s in testing = %+v (held %t), want the key's claim %s on the tester's step at entry 1, holding the implementer's role and its entry 1: the case's premise",
+			reconcileRoot, holder, held, keyed)
+	}
+	if told := holderTold(holder.Run, holder.Role, holder.Entry); told != workflow.NewsAtNextStart {
+		t.Fatalf("the key's claim is told %q, want %q: it holds the implementer's role and was given none of the tester's entries, so the tester's start carries the news",
+			told, workflow.NewsAtNextStart)
+	}
+	if err := r.reconcile(0); err != nil {
+		t.Fatalf("reconcile the tree's news: %v", err)
+	}
+	if starts := r.newsStarts(); len(starts) != 0 {
+		t.Fatalf("the reconcile queued the news-only starts %v, want none: the key's claim holds the implementer's role", startsTo(starts))
+	}
+
+	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
+		Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Generation: 1,
+		Session: "ses-keyed", SessionFile: "/tmp/keyed.jsonl", GivenEntry: 1, ServedEntry: 1}, "")
+	if err != nil {
+		t.Fatalf("create the key's claim: %v", err)
+	}
+	named, err := record.SuperviseClaimNamed("legion", reconcileRoot, claim.RoleTester, keyed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launches := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn"))
+	news := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleTester, Claim: named,
+		Generation: 1, Phase: phase.Testing, News: true}, time.Now())
+	if err := r.runner.execute(r.ctx, news); err != nil {
+		t.Fatalf("run the news-only start: %v", err)
+	}
+	machine.Wait()
+	if c := machine.Claim(); c.Pending != nil || c.Role != claim.RoleImplementer || c.State != supervise.StateSuspended {
+		t.Fatalf("after the news-only start the key's claim is %s as the %s holding %+v, want it suspended as the implementer with no task", c.State, c.Role, c.Pending)
+	}
+	if asked := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn")) - launches; asked != 0 {
+		t.Fatalf("the news-only start asked the runtime %d launches, want none", asked)
+	}
+	if why := newsOnlyRefusal(machine, true, claim.RoleTester, 1); why == "" {
+		t.Fatal("newsOnlyRefusal refuses nothing of the news-only start to the key's claim, which holds the implementer's role; want a refusal")
+	}
+
+	start := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleTester, Claim: named,
+		Generation: 1, Phase: phase.Testing, Entry: 1, Task: "Test it."}, time.Now())
+	if err := r.runner.execute(r.ctx, start); err != nil {
+		t.Fatalf("run the tester's start: %v", err)
+	}
+	task, carried := pendingNews(t, machine)
+	if c := machine.Claim(); c.Role != claim.RoleTester || c.Pending.NewsOnly || c.Pending.Entry != 1 || c.GivenEntry != 1 {
+		t.Fatalf("after the tester's start the claim holds the role %s, given entry %d, with the task %+v; want the tester's role and its entry 1's task", c.Role, c.GivenEntry, c.Pending)
+	}
+	if !strings.HasPrefix(task, "Test it.") || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
+		t.Fatalf("the tester's task = %q carrying %+v, want its own text and the spec from 4 to 5", task, carried.Items)
+	}
+}
+
 // A member in accepting that no sub-architect owns is held by the tree's root architect, which
 // answers its news itself: the root architect's summary says so (workflow.NewsYouAnswer), and never
 // that a task tells it or that its next start carries it.

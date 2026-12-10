@@ -591,6 +591,7 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 	if let, out := waiting.letOut(); out {
 		m.wakeLetOut(let.At)
 	}
+	m.giveWayToRoleWork(ctx)
 	if m.held != nil {
 		// Every kind a machine parks today starts a process (StartsProcess), and this hold is
 		// ended for one (endHeld): the process that launch would replace is stopped by the

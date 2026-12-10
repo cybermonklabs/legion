@@ -881,6 +881,27 @@ func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
 	}
 }
 
+// Every hello a launcher of this release writes says it starts a child only once its gh files hold
+// the credential a start names (shimwire.LauncherHello.CredentialWait), and that its role-init
+// readies a child's workspace by the start's role rather than by its slot
+// (shimwire.LauncherHello.StartRoleInit). The daemon gives a slot's claim another role in a kept
+// pod only where the slot's launcher said both: through any other launcher the child would act as
+// the App the slot's gh files held, or find the workspace of the slot's role. The controller pod's
+// single role says both, and so does each role of an issue pod's one container, on its own
+// connection.
+func TestTheLauncherHelloSaysItWaitsForTheCredentialAndReadiesByTheStartsRole(t *testing.T) {
+	// Not parallel: it writes the package variable roleHome (newFleet), which parallel tests read.
+	if hello := newRig(t).hello; !hello.CredentialWait || !hello.StartRoleInit {
+		t.Errorf("the single role's hello = %#v, want it to say it waits for a start's credential and readies by the start's role", hello)
+	}
+	f := newFleet(t, 2*time.Second, "tester", "reviewer")
+	for _, role := range []string{"tester", "reviewer"} {
+		if hello := f.role(role).hello; !hello.CredentialWait || !hello.StartRoleInit {
+			t.Errorf("role %s's hello = %#v, want it to say it waits for a start's credential and readies by the start's role", role, hello)
+		}
+	}
+}
+
 // Every hello a launcher of this release writes says its guard acts again after it gave a rise up
 // (shimwire.LauncherHello.ActsAfterGiveUp): the daemon sends an issue pod's launcher the issue pods'
 // act share where the file sets none only where its hello said so. The controller pod's single

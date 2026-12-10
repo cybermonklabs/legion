@@ -226,10 +226,11 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // pod is what the issue's live pod was built without, as the runtime the sweep reads answers it
 // (runtime.IssuePodRoles, runtime.IssuePodTaskBranches, runtime.IssuePodMergedHeads and
 // runtime.PlanSlotsDrift, podRolesRuntime): each role or slot the pod lacks, with that pod's uid,
-// the uid of a pod that lacks task-branch adoption, the contract the pod records its maker at, and
-// the pod's drift from the slots the issue's plan names. It is set before the supervision is
-// built, so no launch the boot restores reads another runtime. The zero value is a pod built with
-// every role and with task-branch adoption by this daemon, with no plan-slot drift.
+// the uid of a pod that lacks task-branch adoption, the slots whose launchers were built before the
+// credential wait, the contract the pod records its maker at, and the pod's drift from the slots
+// the issue's plan names. It is set before the supervision is built, so no launch the boot restores
+// reads another runtime. The zero value is a pod built with every role, with task-branch adoption
+// and launchers by this daemon, with no plan-slot drift.
 //
 // pauseStopped is the stop transaction a project pause's suspension ends in
 // (supervise.Deps.PauseStopped), as openSupervision hands the daemon's projectPause.stopped to its
@@ -2070,7 +2071,11 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Cleanup(st.Close)
 	rt := fake.NewRuntime()
 	rt.Now = r.clock.Now
-	swept := r.pod.over(rt)
+	// No launcher has connected to the second daemon. This rig reads all launchers as current;
+	// slotLauncherUnread separately exercises the Sandbox runtime's unread-until-connected case.
+	pod := r.pod
+	pod.oldLaunchers = nil
+	swept := pod.over(rt)
 	conns := fake.NewConns()
 	sup := newSupervisor(r.ctx, st, podUpdateProject, r.t.TempDir(), quietLogger())
 	sup.beforeDecision = r.sup.beforeDecision

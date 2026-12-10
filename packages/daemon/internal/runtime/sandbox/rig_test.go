@@ -680,8 +680,11 @@ type rig struct {
 	wanted     map[claim.Token]bool
 	// holdStart holds every start answer until the channel closes. commandsMu guards it.
 	holdStart <-chan struct{}
-	// legacyCredentialHello omits CredentialWait for a launcher built before the wait.
+	// legacyCredentialHello omits CredentialWait for a launcher built before the wait, and
+	// legacyRoleInitHello omits StartRoleInit for a launcher whose role-init readies a child by its
+	// slot. Each omits its member alone, so a case reads the one launch rule that member decides.
 	legacyCredentialHello bool
+	legacyRoleInitHello   bool
 	// leakCheckTag and leakCheckInstalled are what every fake launcher's hello says of the shared
 	// public leak check: its pin, "" for none, and whether it holds that pin installed
 	// (withLeakCheckHello). refuseLeakCheck, when set, is the cause every fake launcher answers
@@ -714,6 +717,18 @@ type rig struct {
 type rigOption func(*rig, *Options)
 
 func withOptions(edit func(*Options)) rigOption { return func(_ *rig, o *Options) { edit(o) } }
+
+// withoutCredentialWait has every fake launcher's hello say nothing of waiting for a start's
+// credential, as a launcher of the release before says nothing (legacyCredentialHello).
+func withoutCredentialWait() rigOption {
+	return func(g *rig, _ *Options) { g.legacyCredentialHello = true }
+}
+
+// withoutStartRoleInit has every fake launcher's hello say nothing of readying a child by its
+// start's role, as a launcher of an image before that role-init says nothing (legacyRoleInitHello).
+func withoutStartRoleInit() rigOption {
+	return func(g *rig, _ *Options) { g.legacyRoleInitHello = true }
+}
 
 // withTestBootTimeout keeps the named two-second rig bound for a test whose assertion is that a
 // launch gives up at its boot timeout. Other newRig calls take withWaitsToTheDeadline by default.
@@ -1888,7 +1903,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace,
-		CredentialWait: !g.legacyCredentialHello,
+		CredentialWait: !g.legacyCredentialHello, StartRoleInit: !g.legacyRoleInitHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))

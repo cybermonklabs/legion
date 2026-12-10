@@ -634,6 +634,44 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
 	}
+	// A launch into a pod it keeps writes its slot's credential, and its start names it, which the
+	// launcher waits for. A launcher runtime.DriftCredentialWait names cannot run every such launch:
+	// one that does not wait for the credential starts the child as whatever App the slot's gh
+	// files held, and one whose role-init readies a child by its slot's name gives a reviewer's
+	// start in another slot no clone of its own, and another role's start in the reviewer's slot the
+	// reviews directory uncovered; any other start gets the workspace its role needs. A slot with no
+	// launcher connected, as every slot is right after the daemon restarts, is unread
+	// (SlotWaitsForCredential, runtime.ErrSlotLauncherUnread), so the launch judges the launcher of
+	// the pod it got. One whose role is the reviewer where its slot is not, or the other way round,
+	// where the launcher did not say role-init by the start's role (launcherSession.startRoleInit,
+	// readiesOtherWorkspace), or that would start the slot as another App than its files may hold
+	// where it does not wait for the credential (slotAppChanges), ends here, before anything is done
+	// in the pod, as a launch into a pod built without its slot or role does: the pod's update round
+	// or its release replaces it. Its refusal is a runtime.PodRefusal, naming the pod by uid and by
+	// the locator a process of the claim in it would have had. The start goes to a launcher of this
+	// same pod (serveLeakCheck), whose image is the pod's for its life.
+	if !replace {
+		session, err := r.launchers.await(starting, spec.Claim, string(pod.UID))
+		if err != nil {
+			return fail("wait for its role launcher's connection", err)
+		}
+		if lacks, ok := readiesOtherWorkspace(l.slot(), spec.Role); ok && !session.startRoleInit {
+			return runtime.Locator{}, runtime.PodRefusal{Pod: string(pod.UID), Locator: loc, Reason: fmt.Sprintf(
+				"launch %s: the pod %s of %s was built before its launchers readied a start's workspace by its role, so the %s would start in the slot %s %s",
+				spec.Claim, pod.UID, spec.Issue, spec.Role, l.slot(), lacks)}
+		}
+		if !session.credentialWait {
+			changes, err := r.slotAppChanges(starting, pod, l)
+			if err != nil {
+				return fail("read the App its slot holds", err)
+			}
+			if changes {
+				return runtime.Locator{}, runtime.PodRefusal{Pod: string(pod.UID), Locator: loc, Reason: fmt.Sprintf(
+					"launch %s: the pod %s of %s was built before its launchers waited for a start's credential, so its slot %s would start the %s at once as the App its gh files held",
+					spec.Claim, pod.UID, spec.Issue, l.slot(), spec.Role)}
+			}
+		}
+	}
 	// A launcher still running an earlier generation of this role runs a process the supervisor has
 	// already given up on: it is stopped before the new generation starts, so two generations of a
 	// role never run side by side.
@@ -2029,6 +2067,8 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 // where it is a real role's and no plan agent's, is built for the role the claim launches as, so a
 // launch whose step's role names no App fails to mint that slot's bundle and is refused, naming the
 // role: launching is that claim's slot (l.slot()), and app is the role its stored holder runs as.
+// A launch into a kept pod reads it with no holders and no launching slot, for the role the build
+// gave the slot it launches into (slotAppChanges).
 func (r *Runtime) builtSlotApp(l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) claim.Role {
 	slot := slotOf(role)
 	first, planned := l.agentRoles[slot]

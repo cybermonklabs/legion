@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -30,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -785,6 +788,234 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// retroLookRig is a closed root whose production check is the tester's (`production_check:
+// tester`) and whose retro after the close is open, both worked by key a's agent, `…-implementer`,
+// which works the implementer's step and the tester's: its one claim is built directly, as
+// plan.Supported refuses such a key, in role, suspended by the daemon in the session it kept. One
+// close queues the retro's start, which runs as the implementer (workflow.RetroAgentRole), and the
+// look's, which runs as the tester, so each start gives the claim its own role.
+type retroLookRig struct {
+	*retroOutboxRig
+	root     record.Issue
+	check    record.ProductionCheck
+	keyed    claim.Token
+	machine  *supervise.Machine
+	run      uint64
+	retroRow record.OutboxRow
+	lookRow  record.OutboxRow
+	complete func(*supervise.Machine, api.HandoffCompleteRequest) (int, string)
+}
+
+// putDonePlan stores the project's default steps as the plan of issue's generation, its one task
+// done at its merge, as the close of a run that walked them leaves it: the plan a run of one of its
+// steps is recorded on (keyedRun).
+func putDonePlan(t *testing.T, pool store.TxPool, records record.Store, issue record.Issue) {
+	t.Helper()
+	steps := slices.Clone(record.TodaysSteps)
+	for i := range steps {
+		steps[i].Issue, steps[i].Generation = issue.Key, issue.Generation
+	}
+	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault,
+		GivenAt: time.Now().UTC().Truncate(time.Microsecond)}
+	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: planwords.DefaultTask, BlockText: "The project's default steps.",
+		StepsByDefault: true, State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceMerge}}
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+	}); err != nil {
+		t.Fatalf("store the default plan of %s, done at its merge: %v", issue.Key, err)
+	}
+}
+
+func newRetroLookRig(t *testing.T, role claim.Role) *retroLookRig {
+	t.Helper()
+	root := checkRoot()
+	r := &retroLookRig{retroOutboxRig: newRetroOutboxRig(t, []record.Issue{root}), root: root}
+	r.check = openCheck(root, "a1b2c3d4")
+	r.check.Role, r.check.Generation = claim.RoleTester, root.Generation
+	putProductionCheck(t, r.pool, r.records, r.check)
+	r.keyed = mustClaimToken(t, root.Key, claim.RoleImplementer)
+	// The tester's step of the closed run ran on key a's claim (putDonePlan, keyedRun): the checking
+	// role's last run at the check's generation, whose claim works the check's looks
+	// (workflow.CheckWorkerNamed).
+	putDonePlan(t, r.pool, r.records, root)
+	keyedRun(t, r.pool, r.records, root.Key, claim.RoleTester, r.keyed, 1)
+	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: r.keyed, Project: "legion", Tree: root.Tree, TreeEpoch: 1, Issue: root.Key,
+		Role: role, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		Session: retroAgentSession, SessionFile: retroAgentSessionFile}, "")
+	if err != nil {
+		t.Fatalf("record key a's claim: %v", err)
+	}
+	r.machine = machine
+	r.sup.deps.Conns.(*fake.Conns).Register(r.keyed, fake.NewConn())
+	r.run = r.openRetroAfterClose(root, r.keyed)
+	r.complete = r.completionRoute()
+	r.retroRow = retroStart(t, root, claim.RoleImplementer, r.run, 78)
+	named, err := record.SuperviseClaimNamed("legion", root.Key, claim.RoleTester, r.keyed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.lookRow = mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleTester, Claim: named,
+		Generation: root.Generation, CheckLook: 1, CheckOpenedAt: r.check.OpenedAt, LookID: checkLookID, Task: "Production check of " + root.Key}, time.Now())
+	r.lookRow.ID = 79
+	return r
+}
+
+// lastPrompt is the last prompt key a's agent was sent, for what.
+func (r *retroLookRig) lastPrompt(what string) string {
+	r.t.Helper()
+	prompts := r.promptsOf(r.keyed)
+	if len(prompts) == 0 {
+		r.t.Fatalf("%s: the agent was sent no prompt", what)
+	}
+	return prompts[len(prompts)-1].Message
+}
+
+// retroThenLook brings the launching claim up, which holds the retro's task, and follows the two
+// starts to their ends: at the agent's ready the retro's task is sent, with no suspension held,
+// while the claim holds the implementer's role, and its turn's report is the retro's. The
+// look's start, tried during that turn, waits with its suspension held for the turn's end; once
+// the turn has ended, it gives the claim the tester's role and resumes it with the look's task,
+// and the turn's report goes to the check.
+func (r *retroLookRig) retroThenLook() {
+	t := r.t
+	t.Helper()
+	readyUp(r.ctx, t, r.machine, r.keyed)
+	held := testwait.Until(t, "the retro's task sent to the agent, or the claim suspended", func() (supervise.Claim, bool) {
+		c := r.machine.Claim()
+		return c, c.RunsNothing() || (c.Pending != nil && !c.Pending.DeliveredAt.IsZero())
+	})
+	if held.RunsNothing() || held.SuspensionHeld || held.Pending.ID != fmt.Sprintf("outbox:%d", r.retroRow.ID) {
+		t.Fatalf("at its agent's ready the claim is %s, a suspension held: %t, holding %+v; want the retro's task outbox:%d sent to the agent",
+			held.State, held.SuspensionHeld, held.Pending, r.retroRow.ID)
+	}
+	if sent := r.lastPrompt("the retro's task"); !strings.Contains(sent, retroTaskLine(r.root)) {
+		t.Fatalf("the agent was sent %q, want the retro's task", sent)
+	}
+	if role := r.machine.Claim().Role; role != claim.RoleImplementer {
+		t.Fatalf("the claim sent the retro's task holds the role %s, want the implementer's", role)
+	}
+	takeHeldTask(r.ctx, t, r.machine, r.keyed)
+
+	if err := r.runner.execute(r.ctx, r.lookRow); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the look's start while the retro's turn runs = %v, want a wait for that turn's end", err)
+	}
+	if held := r.machine.Claim(); held.State != supervise.StateWorking || !held.SuspensionHeld || held.Role != claim.RoleImplementer {
+		t.Fatalf("during the retro's turn the claim is %s as the %s, a suspension held: %t; want it working as the implementer with the look's suspension held for the turn's end",
+			held.State, held.Role, held.SuspensionHeld)
+	}
+	if status, body := r.complete(r.machine, retroReport()); status != http.StatusOK {
+		t.Fatalf("the retro's report = %d %s, want 200", status, body)
+	}
+	if got := r.facts.facts(); len(got) != 1 {
+		t.Fatalf("facts after the retro's report = %+v, want the one retro report", got)
+	} else if report, ok := got[0].(intake.RetroReport); !ok || report.Claim != r.keyed || report.Generation != r.run {
+		t.Fatalf("the retro's turn's report was taken as %+v, want the report of the retro of run %d by %s", got[0], r.run, r.keyed)
+	}
+	if err := r.machine.Handle(r.ctx, supervise.StreamTurnEnd{Claim: r.keyed}); err != nil {
+		t.Fatalf("end the retro's turn: %v", err)
+	}
+
+	if err := r.runner.execute(r.ctx, r.lookRow); err != nil {
+		t.Fatalf("the look's start once the retro's turn has ended = %v, want the claim given the tester's role and resumed with the look's task", err)
+	}
+	if held := r.machine.Claim(); held.Role != claim.RoleTester || held.Pending == nil || held.Pending.ID != fmt.Sprintf("outbox:%d", r.lookRow.ID) || held.Pending.CheckLook.Look != 1 {
+		t.Fatalf("after the look's start the claim holds the role %s and the task %+v, want the tester holding the look's task outbox:%d",
+			held.Role, held.Pending, r.lookRow.ID)
+	}
+	readyUp(r.ctx, t, r.machine, r.keyed)
+	awaitSent(t, r.machine)
+	if sent := r.lastPrompt("the look's task"); !strings.Contains(sent, "Production check of "+r.root.Key) {
+		t.Fatalf("the agent was sent %q, want the look's task", sent)
+	}
+	takeHeldTask(r.ctx, t, r.machine, r.keyed)
+	opened := r.check.OpenedAt
+	if status, body := r.complete(r.machine, api.HandoffCompleteRequest{Summary: "production carries the merge", Verdict: "pass", CheckOpenedAt: &opened, LookID: checkLookID}); status != http.StatusOK {
+		t.Fatalf("the look's report = %d %s, want 200", status, body)
+	}
+	if got := r.facts.facts(); len(got) != 2 {
+		t.Fatalf("facts after the look's report = %+v, want the retro's report and the look's", got)
+	} else if _, ok := got[1].(intake.CheckReport); !ok {
+		t.Fatalf("the look's turn's report was taken as %+v, want the check's report", got[1])
+	}
+}
+
+// The retro's task is on the claim before the look's start asks anything (retroLookRig). The
+// retro's start gives the claim, which holds the tester's role, the implementer's, queues the
+// retro's task and resumes the claim; the look's start runs while that launch is still coming up.
+// The claim holds the retro's task, which no turn has taken, and the retro is open, so the look's
+// start waits with nothing of the claim changed and asks no suspension
+// (supervise.Machine.ReroleWaits). The retro's task is then sent at the agent's ready and its turn
+// runs as the implementer before the look's start gives the claim the tester's role
+// (retroThenLook).
+//
+// The control is the look's start with that wait taken out (readyClaimForStart without its
+// ReroleWaits): the look's start asks the launching claim to suspend, which holds that suspension
+// until its agent is ready.
+func TestALookOfAnotherRoleWaitsForTheRetroTaskItsLaunchingClaimHolds(t *testing.T) {
+	t.Parallel()
+	r := newRetroLookRig(t, claim.RoleTester)
+	if err := r.runner.execute(r.ctx, r.retroRow); err != nil {
+		t.Fatalf("the retro's start = %v, want the claim given the implementer's role and resumed with the retro's task", err)
+	}
+	if held := r.machine.Claim(); held.Role != claim.RoleImplementer || held.RunsNothing() {
+		t.Fatalf("after the retro's start the claim is %s as the %s, want it coming up as the implementer", held.State, held.Role)
+	}
+	heldRetroTask(t, r.machine, r.retroRow.ID, r.root, r.run)
+
+	if err := r.runner.execute(r.ctx, r.lookRow); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the look's start while the retro's launch comes up = %v, want a wait", err)
+	}
+	if held := r.machine.Claim(); held.Role != claim.RoleImplementer || held.RunsNothing() || held.SuspensionHeld {
+		t.Fatalf("after the look's start the claim is %s as the %s, a suspension held: %t; want it still coming up as the implementer, asked to suspend for nothing",
+			held.State, held.Role, held.SuspensionHeld)
+	}
+	heldRetroTask(t, r.machine, r.retroRow.ID, r.root, r.run)
+	r.retroThenLook()
+}
+
+// The retro's task reaches the claim after the look's start asked it to suspend (retroLookRig).
+// The claim holds the implementer's role already: the retro's start's first try gave it that role,
+// recorded its start and resumed the claim, and its task's delivery did not land, so the row waits
+// to try again. The look's start runs while that launch comes up, finds the claim holding no task,
+// and asks it to suspend, a re-role's suspension (supervise.RequestSuspend.Rerole) that the
+// launching claim holds until its agent is ready. The retro's start's next try then queues its
+// task and records no newer start, so the held suspension stays (supervise.Machine.StartedBy). At
+// the agent's ready the hold gives way to the retro's task, which no turn has taken and whose retro
+// is open (supervise's giveWayToRoleWork): the task is sent and its turn runs as the implementer
+// before the look's start, tried again, gives the claim the tester's role (retroThenLook).
+//
+// The control is the hold landed at the ready (giveWayToRoleWork never dropping it): the claim
+// is suspended there, holding the retro's task unsent.
+func TestARerolesHeldSuspensionGivesWayToARetroTaskQueuedAfterIt(t *testing.T) {
+	t.Parallel()
+	r := newRetroLookRig(t, claim.RoleImplementer)
+	if err := r.machine.StartedBy(r.ctx, r.retroRow.ID, nil); err != nil {
+		t.Fatalf("record the retro's start: %v", err)
+	}
+	if err := r.machine.Handle(r.ctx, supervise.RequestRuleResume{Claim: r.keyed, Reason: "start row 78 of LEGION-208 (the retro after the close of run 1)"}); err != nil {
+		t.Fatalf("resume the claim for the retro's start: %v", err)
+	}
+	if held := r.machine.Claim(); held.RunsNothing() || held.Pending != nil {
+		t.Fatalf("after the retro's first try the claim is %s holding %+v, want it coming up holding no task: the case's premise", held.State, held.Pending)
+	}
+
+	if err := r.runner.execute(r.ctx, r.lookRow); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the look's start while the claim comes up = %v, want a wait", err)
+	}
+	if held := r.machine.Claim(); !held.SuspensionHeld || held.Role != claim.RoleImplementer {
+		t.Fatalf("after the look's start the claim is %s as the %s, a suspension held: %t; want the look's suspension held until the agent is ready: the case's premise",
+			held.State, held.Role, held.SuspensionHeld)
+	}
+	if err := r.runner.execute(r.ctx, r.retroRow); err != nil {
+		t.Fatalf("the retro's start's next try = %v, want its task queued", err)
+	}
+	heldRetroTask(t, r.machine, r.retroRow.ID, r.root, r.run)
+	if !r.machine.Claim().SuspensionHeld {
+		t.Fatal("after the retro's task was queued the look's suspension is no longer held: the case's premise")
+	}
+	r.retroThenLook()
 }
 
 // A tree past its linger holds a retro owed (INFRA-5602's P8, s18): a root parked in the backlog
