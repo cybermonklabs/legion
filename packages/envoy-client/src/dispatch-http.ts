@@ -1659,16 +1659,17 @@ const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispa
 
 /**
  * What asking again can do once a gateway answered a request with `status`, `writes` saying
- * whether the request is a write. A GET, `#json`'s read-only POST and a keyed POST whose route
- * stores nothing (`rowStores` of its `WriteCall.row`) are reads. A status that cannot clear
- * answers the same request the same way. One that can (`gatewayClears`) may clear for a read,
- * and for a 2xx, which reaches here only for a read, a PUT or a DELETE, none of which writes
- * twice: a keyed write's 2xx is the write table's, and `#route` gives every 2xx's body that is
- * not Dispatch's JSON back as it came, or refuses one that holds a credential it presented
- * (`DispatchCredentialEchoError`), so the 2xx of `sendRoute`'s write never reaches here. A write
- * answered so may already have taken effect only when the request may have reached Dispatch
- * (`mayHaveReachedServer`: after a gateway's 5xx or 408, not its 429), where a blind retry could
- * apply it twice; otherwise it did not, and a retry may succeed as for a read.
+ * whether the request is a write. A GET, the read-only POSTs of `UNKEYED_REQUESTS` (`deliveryRank`
+ * and `deliveryRankAcross`) and a keyed POST whose route stores nothing (`rowStores` of its
+ * `WriteCall.row`) are reads. A status that cannot clear answers the same request the same way.
+ * One that can (`gatewayClears`) may clear for a read, and for a 2xx, which reaches here only for
+ * a read, a PUT or a DELETE, none of which writes twice: a keyed write's 2xx is the write table's,
+ * and `#route` gives every 2xx's body that is not Dispatch's JSON back as it came, or refuses one
+ * that holds a credential it presented (`DispatchCredentialEchoError`), so the 2xx of
+ * `sendRoute`'s write never reaches here. A write answered so may already have taken effect only
+ * when the request may have reached Dispatch (`mayHaveReachedServer`: after a gateway's 5xx or
+ * 408, not its 429), where a blind retry could apply it twice; otherwise it did not, and a retry
+ * may succeed as for a read.
  */
 function gatewayAdvice(writes: boolean, status: number): string {
   if (!gatewayClears(status)) {
@@ -3954,13 +3955,14 @@ export class DispatchClient {
       throw error;
     }
   }
-  /** An unkeyed request: a GET, a read-only POST, or a PUT/DELETE write. GET and POST failures
-   *  are read failures, without changing the HTTP method or its retry rules. It takes no row or
-   *  key: a keyed write goes through `#writeAnswer`. `signal` aborts it beside the client's own
-   *  signal (`#send`). `read` is a read's cut, which a read of a route that answers `as_of` sends
-   *  (`#read`): `as_of` goes where it names a cut, and the answer is read as the answer at that
-   *  cut (`#answerAtCut`). `headers` are a read's own request headers, which it sends beside the
-   *  credential's (`#liveText`'s `Dispatch-Asks`). */
+  /** An unkeyed request, named by its `UNKEYED_REQUESTS` entry: a GET, one of the read-only POSTs
+   *  (`deliveryRank`, `deliveryRankAcross`), or a PUT/DELETE write. A GET's and a read-only
+   *  POST's failures are read failures, without changing the HTTP method or its retry rules. It
+   *  takes no row or key: a keyed write goes through `#writeAnswer`. `signal` aborts it beside the
+   *  client's own signal (`#send`). `read` is a read's cut, which a read of a route that answers
+   *  `as_of` sends (`#read`): `as_of` goes where it names a cut, and the answer is read as the
+   *  answer at that cut (`#answerAtCut`). `headers` are a read's own request headers, which it
+   *  sends beside the credential's (`#liveText`'s `Dispatch-Asks`). */
   async #json<T>(
     request: JsonRequest,
     path: readonly string[],

@@ -667,7 +667,7 @@ A script that calls the API directly can send its own key on any `POST`, `PATCH`
 or `DELETE` of `/api/v2` but the `PUT` and `DELETE` of the exceptions above, and on any `POST` or
 `PATCH` of `/api/v1`: 1 to 128 letters, digits, `.`, `_`, `:` and `-`, the same on every retry of
 one write and new for every new write.
-The delivery-rank POST at either version stores and replays no answer, even if the caller sends a key.
+The two delivery-rank POSTs (`/delivery-rank` and `/projects/{key}/delivery-rank`) at either version store and replay no answer, even if the caller sends a key.
 For keyed routes, Dispatch keeps each key's answer for 24 hours; the same key with a different request is refused `422 KEY_REUSED`,
 and so is one key sent to a `/api/v1` route and then to its `/api/v2` route, which are two routes
 and so two requests.
