@@ -303,6 +303,7 @@ jobs:
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }}), the leg's target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 34
+        shell: bash
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
           DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
@@ -479,6 +480,7 @@ jobs:
         if: inputs.ci-ok-changes == ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
         timeout-minutes: ${{ matrix.project == 'chromium-alone' && 4 || 3 }}
+        shell: bash
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
           PROJECT: ${{ matrix.project }}

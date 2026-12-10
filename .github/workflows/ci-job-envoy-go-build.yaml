@@ -29,7 +29,7 @@ name: CI job envoy-go-build
 # build run beside each other. What stays synchronous: the checkout, the architecture-check and
 # spec-check composite actions and their count steps (both run before setup-go and fail the job
 # early on a refused tree, and their count steps read their outputs), setup-bun, bun install,
-# setup-go and the two cache restores (every pooled command inherits the PATH, installed tools and
+# setup-go and the three cache restores (every pooled command inherits the PATH, installed tools and
 # caches they leave); "Write the migration base the edited-migrations check and the pmdoc
 # differential compare with" before the differential is queued (it is the job's one command that
 # fetches with a depth, through .github/scripts/edited-migrations-base.sh and
@@ -215,11 +215,19 @@ jobs:
           path: ${{ runner.temp }}/go-build-darwin
           key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-darwin-vet-{0}-{1}-', runner.os, runner.arch) }}
+      # A lookup: no step of this job reads the linux vet build cache yet, so it downloads nothing.
+      # Rule 14 of check-workflow-files.sh refuses a ci-caches.yaml family no ci.yaml run restores.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-linux-vet
+          key: go-envoy-linux-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-linux-vet-{0}-{1}-', runner.os, runner.arch) }}
+          lookup-only: true
       # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
       # the step's own directory and environment, beside the others and beside the Bazel steps, and
       # "Wait for the script harnesses and judge them" is their verdict and prints each one's log.
       # Each is queued as soon as what it needs has run: the pack and the format check right after
-      # the two cache restores, longest first, and the pmdoc differential right after the step that
+      # the three cache restores, longest first, and the pmdoc differential right after the step that
       # writes its base. A multi-line script is the body of a shell function, pooled_<entry>, which
       # the step exports and queues under `bash -e`, as GitHub runs a step's own script: nothing of
       # it expands before the pool runs it, and actionlint's ShellCheck reads it as code
