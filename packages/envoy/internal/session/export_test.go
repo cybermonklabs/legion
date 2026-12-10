@@ -11,6 +11,9 @@ import (
 // test NATS in an account of their own.
 var SetupNATS = setupNATS
 
+// OpenTestRegistry is openTestRegistry for the package's external tests.
+var OpenTestRegistry = openTestRegistry
+
 // withSessionFakeClock sets both the registry's time readings and its expiry timers.
 func withSessionFakeClock(c envoyclock.Clock) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) {

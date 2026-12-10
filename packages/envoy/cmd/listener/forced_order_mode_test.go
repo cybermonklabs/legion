@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 )
 
 // The steps of the listener's forced-order rows that name the consumer naming mode, swapped for the
@@ -22,7 +23,7 @@ func forcedListenerClient(t *testing.T, urls []string, conn *natsgo.Conn, replic
 	if _, err := consumernames.CreateSessionBucket(context.Background(), conn, replicas, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
-	client, err := bus.ConnectOwningStream(urls, bus.WithReplicas(replicas), bus.WithConsumerNames(consumernames.ModeFresh))
+	client, err := bustest.ConnectOwningStream(urls, bus.WithReplicas(replicas), bus.WithConsumerNames(consumernames.ModeFresh))
 	if err != nil {
 		t.Fatalf("connect the listener's client: %v", err)
 	}

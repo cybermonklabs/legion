@@ -277,12 +277,11 @@ func TestATakenRolesWaitingCopyGetsItsDeadLetterFromTheSweepOnceTheRecordFinishe
 	rig.waitPassed(role, held.sequence)
 }
 
-// recreateStream deletes the notification stream and has a listener's start create it again
-// (setupPublishTestClient, bus.ConnectOwningStream), so it numbers its messages from 1 again: under
-// a fresh identity (bus.StreamIDMetadataKey), as a start after a hub moved without its stream's
-// snapshot creates it, or, with sameIdentity, under the identity it had, as a restore from an older
-// snapshot keeps it; every program that keeps the stream keeps an identity it finds. A keeper of a
-// running client that creates the stream first does the same. It waits until client reads the new
+// recreateStream deletes the notification stream and has the fixture's provisioning create it again
+// (setupPublishTestClient, bustest.ConnectOwningStream), so it numbers its messages from 1 again:
+// under a fresh identity (bus.StreamIDMetadataKey), as the provisioning step after a hub moved
+// without its stream's snapshot creates it, or, with sameIdentity, under the identity it had, as a
+// restore from an older snapshot keeps it. It waits until client reads the new
 // identity, or the old one again on a stream that holds fewer than ten messages.
 func recreateStream(t *testing.T, client *bus.Client, sameIdentity bool) {
 	t.Helper()
@@ -399,7 +398,7 @@ func TestAStreamWhoseSequencesWentBackUnderARunningSweepIsWalkedFromItsFirstCopy
 // restoreNotificationStream deletes the notification stream and restores snap in its place
 // (testnats.RestoreStream): the stream as the snapshot held it, its identity
 // (bus.StreamIDMetadataKey) and its sequences among it, and none of the messages stored after the
-// snapshot. A start or a keeper that creates the stream between the delete and the restore makes
+// snapshot. A provisioning that creates the stream between the delete and the restore makes
 // the restore refuse, so it deletes and restores again, up to five times, all within a minute. It
 // waits until client reads the stream again.
 func restoreNotificationStream(t *testing.T, client *bus.Client, snap testnats.StreamSnapshot) {
@@ -522,12 +521,12 @@ func TestALaneHeadReadThatSaysNothingIsLeftStillHoldsAWalkedCopyPastItsCursor(t 
 }
 
 // A stream that carries no identity cannot be told from one created again, so a pass walks it from
-// its first copy, and the next pass too, until a program that keeps the stream gives it an identity
-// again: the sweep goes on ending copies whose hour ended, rather than stopping. The row's
-// listener keeps the stream once an hour, so nothing gives it its identity back within the row.
+// its first copy, and the next pass too, until the provisioning step gives it an identity again:
+// the sweep goes on ending copies whose hour ended, rather than stopping. No client gives the
+// stream its identity back.
 func TestAStreamWithNoIdentityIsWalkedFromItsFirstCopy(t *testing.T) {
 	t.Parallel()
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithKeepInterval(time.Hour)))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t))
 	cfg := harness.config
 	cfg.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
 	const role = "sweep-no-identity"

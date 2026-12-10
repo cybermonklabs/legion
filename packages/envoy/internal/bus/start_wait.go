@@ -1,8 +1,7 @@
 // The waits of a start on a fact of the cluster it cannot hurry, and the hang guard that bounds
-// them: a stream's leader, a raised stream's copies, a member applying a create, a request the
-// server left unanswered sent again, and a lost read of a stream's state read again after its read
-// limit. Each ends on the fact, on the server's answer or error, or on the guard, never on a clock
-// that decides the result.
+// them: a stream's leader, a request the server left unanswered sent again, and a lost read of a
+// stream's state read again after its read limit. Each ends on the fact, on the server's answer or
+// error, or on the guard, never on a clock that decides the result.
 
 package bus
 
@@ -55,10 +54,9 @@ func (s streamStep) awaitsApply() bool {
 }
 
 // startHangGuard bounds one step of a start that waits on a fact of the cluster the start cannot
-// hurry: an answer the server gives only once a stream's group has elected a leader (the create of
-// a bucket or of the stream with more than one copy, a lookup at a member while the stream's leader
-// is gone), a member applying a create (awaitApplied), a stream's leader after a create or a
-// raise (awaitStreamLeader), or the copies of a raise becoming current (awaitReplicasCurrent).
+// hurry: an answer the server gives only once a stream's group has elected a leader (a lookup at a
+// member while the stream's leader is gone), or a stream's leader after the provisioning step
+// created or raised it (awaitStreamLeader).
 // Each of those waits ends on the fact, on the server's own error, or when the caller's context
 // ends, whichever comes first; the guard ends the wait only on a cluster that never settles, so
 // that start fails with an error naming what it waited for (errHangGuard) rather than hanging with
@@ -81,6 +79,18 @@ func (s streamStep) awaitsApply() bool {
 // which answers before the NATS connect.
 const startHangGuard = 36 * time.Second
 
+// WithStartHangGuard sets the start's hang guard of the client in place of startHangGuard: the
+// bound of each step of a start that waits on the cluster, which each open of a bucket on the
+// client's connection arms (OpenKeyValueAtStart). A d of zero or less keeps startHangGuard. It
+// serves two kinds of caller: a test build of a program that connects through this package, whose
+// process no clock or option of a test reaches (cmd/listener's main sets it only from its
+// test-build variable, storeRequestWaitBuild, which is empty in every deployed build), and a
+// client in a test's own process whose start the row needs answered, which sets the time left to
+// the shared give-up. No deployment sets it, and production keeps startHangGuard's 36 s.
+func WithStartHangGuard(d time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.startGuard = d })
+}
+
 // errHangGuard is what a start's wait ends with, wrapped, when its hang guard passes before the
 // fact it waits on holds (hangGuard).
 var errHangGuard = errors.New("the start's hang guard passed")
@@ -101,8 +111,7 @@ type waitClockKey struct{}
 
 // withWaitClock is ctx carrying c as the clock the waits made under it arm their hang guard and
 // their run of reads on: the clock of the client whose connection they wait on (WithClock), which
-// EnsureKeyValue and SetKeyValueMaxAge find through the connection (clockOwning), and the client's
-// stream ensure and its keeper's passes through the client.
+// OpenKeyValueAtStart finds through the connection (clockOwning).
 func withWaitClock(ctx context.Context, c clock.Clock) context.Context {
 	return context.WithValue(ctx, waitClockKey{}, c)
 }
@@ -117,21 +126,17 @@ func waitClockOf(ctx context.Context) clock.Clock {
 
 // A create a clustered server answers is committed to the JetStream metadata group, not applied
 // by every member yet: while the new stream's group has no leader, a read of the stream sent
-// through any member, the one the create was sent through included, can be answered by the
-// group's preferred member, which answers "stream not found" until it has created its copy of the
-// stream, and the group's other members and the servers outside it can leave the read unanswered
-// (nats-server v2.15.1 server/jetstream_api.go, jsStreamInfoRequest). A probe over 25 fresh
-// three-member clusters asked every member for a bucket's stream the instant CreateKeyValue
-// answered, and 67 of the 75 member reads were still answered "stream not found", the slowest for
-// 206 ms. So a read of a bucket this start has just created, or that a concurrent start created
-// while this one looked, is taken again every bucketAppliedInterval until the member answers for
-// it, and so is the read of the notification stream after another start's create of it refused
-// this one's (ensureStreamWithConfig, awaitApplied).
+// through any member can be answered by the group's preferred member, which answers "stream not
+// found" until it has created its copy of the stream (nats-server v2.15.1
+// server/jetstream_api.go, jsStreamInfoRequest). A probe over 25 fresh three-member clusters asked
+// every member for a bucket's stream the instant CreateKeyValue answered, and 67 of the 75 member
+// reads were still answered "stream not found", the slowest for 206 ms. So a wait after a create
+// reads such an answer again every bucketAppliedInterval (awaitStream, streamStep.awaitsApply).
 //
 // bucketAppliedInterval is short against that 206 ms, so the wait ends within a small fraction of
 // the catch-up it waits out, and each miss is one STREAM.INFO a member answers from memory. It is
 // also the pause between two sends of a request the server left unanswered (sentAgain) and between
-// two reads of a raised stream's copies (awaitReplicasCurrent).
+// two reads of a stream a wait reads (awaitStream).
 const bucketAppliedInterval = 25 * time.Millisecond
 
 // pause waits d out and reports nil, or reports ctx's cause when ctx ends first, which is what a
@@ -175,7 +180,7 @@ func leaderless(info *nats.StreamInfo) bool {
 // LeaderSince, the member's own, and reads as not serving yet, so the wait reads again. A stream
 // of one copy has no Raft node, takes a write from its member at once and reports no LeaderSince
 // (jetstream_cluster.go:14013-14019), so its named member is its serving leader: a start waits on
-// such a stream when another start created a bucket at one copy (ensureKeyValue).
+// such a stream when the provisioning step made a bucket at one copy.
 func leaderNotServing(info *nats.StreamInfo) string {
 	switch {
 	case info.Cluster == nil || info.Cluster.Leader == "":
@@ -187,11 +192,11 @@ func leaderNotServing(info *nats.StreamInfo) string {
 }
 
 // awaitStreamLeader waits until stream has a leader that takes a write (leaderNotServing), for as
-// long as ctx lasts, after step: a create of more than one copy that this start made or that a
-// concurrent start made (afterCreate), a raise of the notification stream's copies (afterRaise), or
-// a read of a stream another program created or raised a moment ago (afterOpen). A create sent
-// again while the stream's first election runs is answered before that election ends, and a raise
-// of a one-copy stream at once (EnsureKeyValue, ensureStreamWithConfig); a stream whose leader is
+// long as ctx lasts, after step: a create of more than one copy (afterCreate), a raise of a
+// stream's copies (afterRaise), or a read of a stream the provisioning step created or raised a
+// moment ago (afterOpen, OpenKeyValueAtStart). A create sent again while the stream's first
+// election runs is answered before that election ends, and a raise of a one-copy stream at once; a
+// stream whose leader is
 // not serving yet answers no write, and a publish sent then draws no answer even once the leader
 // serves. It asks for the leader alone and not for every copy current: a new stream holds no
 // message a copy could be behind on, a create with one member of three stopped lands with that
@@ -203,8 +208,8 @@ func awaitStreamLeader(ctx context.Context, logger *slog.Logger, js nats.JetStre
 }
 
 // awaitStream reads stream every bucketAppliedInterval until short, given what a read answered,
-// reports nothing short, or ctx ends: the wait after a raise (awaitReplicasCurrent) and after a
-// create or a read of a stream with no leader (awaitStreamLeader), step naming which. Its first
+// reports nothing short, or ctx ends: the wait after a create or a read of a stream with no leader
+// (awaitStreamLeader), step naming which. Its first
 // read that is short logs waiting to logger, the WARN that says a start waited and for which
 // stream. The end of ctx is an error naming step, the stream, want (what was still short), the
 // last thing short reported and ctx's cause.
@@ -253,68 +258,30 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 	}
 }
 
-// awaitApplied is read, a read of what a create has just made, taken again every
-// bucketAppliedInterval while the member answering reports it missing (missing) and ctx lasts: a
-// bucket a start created (awaitBucketApplied), or the notification stream another start created
-// first (ensureStreamWithConfig). It returns the first answer that is not that, and once ctx ends
-// the last miss with ctx's cause wrapped beside it, in an error that says the member had not
-// applied what ("the bucket", "the stream") when the wait ended, so its caller wraps one error
-// however the wait ended: between two reads, or during a read that ctx cut. Any other error, a
-// refusal included, is returned at once: only a member that has not caught up is waited out.
-func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting string, named slog.Attr, missing func(error) bool, read func() (T, error)) (T, error) {
-	var lastMiss error
-	for attempt := 1; ; attempt++ {
-		value, err := read()
-		if err != nil && !missing(err) && lastMiss != nil && ctx.Err() != nil {
-			return value, fmt.Errorf("%w; the member had not applied %s when the wait ended: %w", lastMiss, what, err)
-		}
-		if err == nil || !missing(err) {
-			return value, err
-		}
-		lastMiss = err
-		if attempt == 1 {
-			logger.Warn(waiting, named,
-				slog.String("error", err.Error()),
-				slog.String("retry_in", bucketAppliedInterval.String()))
-		}
-		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
-			return value, fmt.Errorf("%w; the member had not applied %s when the wait ended: %w", err, what, ended)
-		}
-	}
-}
-
 // sentAgain is what send answers, sent again while the server leaves it unanswered (unanswered)
-// and ctx lasts, with request naming it in the line each further send logs to logger: the stream
-// read and the create of ensureStreamWithConfig, the handle open EnsureKeyValue makes, and
-// EnsureKeyValue's lookup of a KV bucket and its create (kv_ensure.go). A wait that runs out is
+// and ctx lasts, with request naming it in the line each further send logs to logger: each read a
+// start makes (readAgain), OpenKeyValueAtStart's lookup of a KV bucket, its read of the bucket's
+// stream and its handle open. A wait that runs out is
 // either a request the server will never answer, on one of the paths listed below, or one it is
-// still working on, and either is safe to send again: a read changes nothing, and a second identical
-// create is deduplicated and carries the same id as the one that may have landed, so no second
-// send can contradict the send before it (an update is read again rather than sent again,
-// updateStream). The create of a stream of more than one copy is one the server is still working
-// on until that stream's group elects its first leader, and the server answers it then: how many
-// sends that takes depends on the election, so no count of sends, and no clock of its own, ends
-// this wait. ctx does, which every caller bounds by the start's hang guard (startHangGuard, unless
-// WithStartHangGuard set another), so a bus that is not serving JetStream at all ends the start at
-// that guard, with an error that says how many sends drew no answer (unansweredUntil). Each send
-// carries the wait of each request it makes, and a send in flight when ctx ends is abandoned and
-// its answer dropped (Bounded): a create that lands after that leaves a stream the next start
-// finds. Between two sends it pauses bucketAppliedInterval, so a request that a context of the
-// send's own ends at once (requestsUnder) is not sent in a loop.
-// Any answer, the server's refusal included, is returned at once, so a refused create is sent
-// once. A refusal the server reports on the connection rather than in the request's answer
-// arrives here as an answer too, because every request of a start goes through a JetStream
-// context that reads the connection's record of it as it arrives (readsRefusals, refusedBy):
-// EnsureKeyValue's lookup, create, raise and handle open, and ensureStreamWithConfig's read and
-// create. So on a connection a client owns, a request the grant does not cover is sent once.
+// still working on, and either is safe to send again: a read changes nothing. No count of sends,
+// and no clock of its own, ends this wait. ctx does, which every caller bounds by the start's hang
+// guard (startHangGuard, unless WithStartHangGuard set another), so a bus that is not serving
+// JetStream at all ends the start at that guard, with an error that says how many sends drew no
+// answer (unansweredUntil). Each send carries the wait of each request it makes, and a send in
+// flight when ctx ends is abandoned and its answer dropped (Bounded). Between two sends it pauses
+// bucketAppliedInterval, so a request that a context of the send's own ends at once is not sent in
+// a loop.
+// Any answer, the server's refusal included, is returned at once. A refusal the server reports on
+// the connection rather than in the request's answer arrives here as an answer too, because every
+// request of a start goes through a JetStream context that reads the connection's record of it as
+// it arrives (readsRefusals, refusedBy). So on a connection a client owns, a request the grant does
+// not cover is sent once.
 //
-// Two programs starting at once each reconcile the one ENVOY_NOTIFICATIONS stream, and the start
-// that loses the answer to its own stream read is the listener that dies ten seconds after it
-// binds its port, serving nothing: cmd/listener's role-lane row
-// (TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy), whose fatal line was
-// the bare "context deadline exceeded" of the JetStream context's own ten-second wait.
-// Nor is it the in-process server's own fault: the production server leaves a JetStream request
-// unanswered too while its meta leader changes.
+// A start that loses the answer to one of its reads, sent once, is the listener that dies ten
+// seconds after it binds its port, serving nothing, whose fatal line is the bare "context deadline
+// exceeded" of the JetStream context's own ten-second wait. Nor is it the in-process server's own
+// fault: the production server leaves a JetStream request unanswered too while its meta leader
+// changes.
 //
 // A request that draws no answer never draws one later, because neither side sends it again:
 // nats.go sends each JetStream management request once and waits (nats.go@v1.55.0
@@ -414,14 +381,12 @@ func firstReadLimitOf(ctx context.Context) time.Duration {
 }
 
 // readLimit is the limit of the next read of a stream's state in a run of reads: every read of one
-// bucket's open (EnsureKeyValue), of one ensure of the notification stream (ensureStreamWithConfig)
-// or of one setting of the session bucket's age (SetKeyValueMaxAge), each of which carries its run
-// in its context (withReadLimit), so that a delay one step's reads measured holds for the next
-// step's first read and a slow server is not learnt again at every step. The reads of a run are made
-// one after the other, never two at once. A read made under a context that carries no run, such as
-// a keeper pass's, starts a run of its own (readLimitOf). clock is the clock each read's limit is
-// armed on: the start's (withWaitClock) for a run a start made, and the wall clock for a run a read
-// started for itself.
+// bucket's open (OpenKeyValueAtStart), which carries its run in its context (withReadLimit), so
+// that a delay one step's reads measured holds for the next step's first read and a slow server is
+// not learnt again at every step. The reads of a run are made one after the other, never two at
+// once. A read made under a context that carries no run starts a run of its own (readLimitOf).
+// clock is the clock each read's limit is armed on: the start's (withWaitClock) for a run a start
+// made, and the wall clock for a run a read started for itself.
 type readLimit struct {
 	first, limit time.Duration
 	clock        clock.Clock
@@ -439,7 +404,7 @@ func withReadLimit(ctx context.Context) context.Context {
 }
 
 // readLimitOf is the run of reads ctx carries (withReadLimit), or a new one on the wall clock when
-// it carries none, as a keeper pass's reads do, whatever clock the pass's hang guard runs on.
+// it carries none.
 func readLimitOf(ctx context.Context) *readLimit {
 	if run, ok := ctx.Value(readLimitKey{}).(*readLimit); ok {
 		return run
@@ -483,12 +448,9 @@ func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, e
 
 // readAgain is sentAgain for read, a read of a stream's state, each send of which is waited for
 // up to its read limit (limitedRead) rather than up to the caller's whole wait: a read past its
-// limit is read again, as an unanswered one is. A create keeps the caller's wait (sentAgain): its
-// first send is answered only at the stream's first leader election, seconds after it is sent.
-// Its callers are the reads a start makes: EnsureKeyValue's lookup, its read of a found bucket's
-// stream and its handle open (wrapKeyValue), the stream ensure's read (ensureStreamWithConfig),
-// SetKeyValueMaxAge's read and updateStream's read after an update that drew no answer; and the
-// keeper's first read of the stream (keepStream) and of each bucket it raises (readBucketStream).
+// limit is read again, as an unanswered one is. Its callers are the reads a start makes:
+// OpenKeyValueAtStart's lookup, its read of a found bucket's stream and its handle open
+// (wrapKeyValue).
 func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, limit *readLimit, read func() (T, error)) (T, error) {
 	return sentAgain(ctx, logger, request, func() (T, error) {
 		value, wait, answered, err := limitedRead(ctx, limit, read)

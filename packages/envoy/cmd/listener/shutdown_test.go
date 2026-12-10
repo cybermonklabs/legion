@@ -403,15 +403,16 @@ func startListenerProcessAsIs(t *testing.T, binary, uri, machineID string, env .
 // provisionListenerServer applies the topology table to the test's own server at uri
 // (testnats.ProvisionedConn), each byte limit under testnats.FixtureMaxBytesCap, at the copies the
 // listener's environment env asks for (ENVOY_NATS_REPLICAS, else one), with opts' changes after
-// those, and then marks the server as a fixture's (bustest.Mark), as a deployment's provisioning
-// step applies the table before its first listener starts: no listener creates a bucket it copies,
-// and a listener started without one waits at its start. It acts once per server, read from the
-// marker, so a test that deletes a store and starts a listener again on the same server finds the
-// store still missing. It connects with the nkey seed env names (NATS_NKEY_SEED) when it names
-// one: every such test's server lets that user publish to every subject while the harness
-// provisions it, as an admin may (testnats.StartNkeyGranted with ">", before the test narrows the
-// grant; testnats.SubscribeGrantConfig). It closes its connection before it returns, so the
-// listener finds the server's connections as the test left them.
+// those and without the session consumers' selection bucket
+// (testnats.WithoutSessionConsumersBucket), and then marks the server as a fixture's
+// (bustest.Mark), as a deployment's provisioning step applies the table before its first listener
+// starts: no listener creates a bucket it copies, and a listener started without one waits at its
+// start. It acts once per server, read from the marker, so a test that deletes a store and starts a
+// listener again on the same server finds the store still missing. It connects with the nkey seed
+// env names (NATS_NKEY_SEED) when it names one: every such test's server lets that user publish to
+// every subject while the harness provisions it, as an admin may (testnats.StartNkeyGranted with
+// ">", before the test narrows the grant; testnats.SubscribeGrantConfig). It closes its connection
+// before it returns, so the listener finds the server's connections as the test left them.
 func provisionListenerServer(t *testing.T, uri string, env []string, opts ...testnats.ProvisionOption) {
 	t.Helper()
 	replicas := 1
@@ -450,6 +451,7 @@ func provisionListenerServer(t *testing.T, uri string, env []string, opts ...tes
 	}
 	testnats.ProvisionedConn(t, conn, append([]testnats.ProvisionOption{
 		testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithReplicas(replicas),
+		testnats.WithoutSessionConsumersBucket(),
 	}, opts...)...)
 	if err := bustest.Mark(js); err != nil {
 		t.Fatalf("mark %s as a fixture's server: %v", uri, err)
@@ -509,6 +511,8 @@ func TestListenerOnPortZeroLogsThePortTheKernelChose(t *testing.T) {
 // learns the mode of a listener whose every connect is refused, as a writer hold refuses it: here
 // nothing listens at NATS_URLS. Each mode is logged as it was set, and the same line carries
 // ENVOY_STREAMS_OPERATOR_MADE as it was set, null when unset, which the cutover's mode check reads.
+// A value that asks for the retired owning mode refuses the start before the line
+// (TestStreamsOperatorMadeZeroRefusesTheStart), so every row here sets one the start accepts.
 func TestTheListenerLogsItsNamingModeBeforeItsFirstNATSConnect(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -519,7 +523,7 @@ func TestTheListenerLogsItsNamingModeBeforeItsFirstNATSConnect(t *testing.T) {
 	}{
 		{mode: "fixed", streams: "1", set: true, want: `"streams_operator_made":"1"`},
 		{mode: "fresh", want: `"streams_operator_made":null`},
-		{mode: "fixed", streams: "no", set: true, want: `"streams_operator_made":"no"`},
+		{mode: "fixed", streams: "", set: true, want: `"streams_operator_made":""`},
 	} {
 		t.Run(row.mode+" "+row.want, func(t *testing.T) {
 			cmd := exec.Command(binary)

@@ -106,12 +106,11 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 // forgets the id.
 //
 // The cut is two stream updates, which cutTheDuplicateWindow below carries with the nats-server
-// defect they work around. The listener's keeper puts the deployed 72 hours back every 30 s from
-// its start (bus.defaultKeepInterval), and a pass between the cut and the forget keeps the id
-// under 72 hours again, so the row holds the keeper off.
+// defect they work around. No client of the listener makes or changes a stream, so the cut stands
+// until the row ends.
 func TestARepeatAfterTheStreamForgetsTheIdStoresANewCopy(t *testing.T) {
 	t.Parallel()
-	rig, _ := newSenderLimitRigOnServer(t, bus.WithKeepInterval(backgroundReadsHeld))
+	rig, _ := newSenderLimitRigOnServer(t)
 	js := rig.harness.client.JS()
 	const sender = "ses_forgotten_id"
 	subject := "notifications.team.forgotten-" + id.New()

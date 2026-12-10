@@ -127,11 +127,11 @@ type GitHub interface {
 	Redeliver(ctx context.Context, deliveryID int64) error
 }
 
-// OpenState opens the sweep's KV bucket on conn, through js, creating it on first use with
-// replicas copies, the deployment's ENVOY_NATS_REPLICAS, and raising a bucket found with fewer
-// (bus.EnsureKeyValue), for as long as ctx, the sweep's, lasts.
-func OpenState(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, replicas int) (bus.KeyValue, error) {
-	kv, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.WebhookRedeliveryBucket, TTL: retention, Storage: nats.FileStorage, Replicas: replicas})
+// OpenState opens the sweep's KV bucket the provisioning step made on conn, through js, for as
+// long as ctx, the sweep's, lasts (bus.OpenKeyValueAtStart). It makes and changes nothing: a bucket
+// the server does not hold is bus.ErrBucketMissing.
+func OpenState(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) (bus.KeyValue, error) {
+	kv, err := bus.OpenKeyValueAtStart(ctx, conn, js, bus.WebhookRedeliveryBucket)
 	if err != nil {
 		return bus.KeyValue{}, fmt.Errorf("open %s KV bucket: %w", bus.WebhookRedeliveryBucket, err)
 	}

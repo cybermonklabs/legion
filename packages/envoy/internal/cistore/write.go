@@ -420,7 +420,7 @@ func (s *Store) nextRewatch() <-chan struct{} {
 // the handle is taken; JetStream is not enabled for the server or the account, which JetStream
 // reports as a 503 but which is configuration no retry within the budget changes, unlike the 503
 // of a server restarting; JetStream refuses the request itself (any other 4xx, a record over the
-// payload limit); or the handle refuses the key (bus.ErrRefused, bus.EnsureKeyValue: one whose
+// payload limit); or the handle refuses the key (bus.ErrRefused, bus.OpenKeyValueAtStart: one whose
 // subject NATS would refuse, or one outside nats.go's key alphabet). Anything else is transient,
 // and what the retry actually rescues is a NATS reconnect (ErrReconnectBufExceeded, a request
 // refused while the connection reconnects, and errKVRewatched, a request given up on at the

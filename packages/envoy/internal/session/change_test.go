@@ -46,11 +46,11 @@ func awaitSessionChange(t *testing.T, changes <-chan sessionChange, want func(se
 func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	writer, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
+	writer, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(time.Minute))
 	if err != nil {
 		t.Fatalf("open the writing registry: %v", err)
 	}
-	follower, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
+	follower, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(time.Minute))
 	if err != nil {
 		t.Fatalf("open the following registry: %v", err)
 	}

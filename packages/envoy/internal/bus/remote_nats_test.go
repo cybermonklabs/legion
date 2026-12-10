@@ -41,66 +41,6 @@ func TestLoopbackNATSServerNamesTheCheckedServerAlone(t *testing.T) {
 	}
 }
 
-// A deployment of the stream still creates it and reconciles what it finds on the NATS it names.
-func TestConnectOwningStreamStillReconcilesTheDeployedStream(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	js := deployStream(t, uri)
-
-	client, err := bus.ConnectOwningStream([]string{uri})
-	if err != nil {
-		t.Fatalf("connect owning the stream: %v", err)
-	}
-	t.Cleanup(client.Close)
-
-	after := streamConfig(t, js)
-	for _, subject := range append(slices.Clone(deployedSubjects), bus.StreamSubjects()...) {
-		if !slices.Contains(after.Subjects, subject) {
-			t.Fatalf("stream subjects = %v, missing %q", after.Subjects, subject)
-		}
-	}
-}
-
-// Owning the stream is no exemption from saying which machine's NATS this is. Nothing separates
-// the deployed Dispatch from the same binary run out of a checkout - both read envoy.natsUrls from
-// the user envoy.json (${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json), which on an agent machine
-// names production - so a bare envoy-dispatch would otherwise reconcile production's stream
-// before its own database check failed. Each deployment sets the variable instead.
-func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
-	// Not parallel: it changes something the whole process shares: it calls t.Setenv
-	// (bus.AllowRemoteEnvVar).
-	uri := testnats.URL(t)
-	js := deployStream(t, uri)
-	before := streamConfig(t, js)
-	remote := remoteLookingURL(t, uri)
-
-	_, err := bus.ConnectOwningStream([]string{remote})
-	if err == nil {
-		t.Fatalf("connect owning the stream on %s succeeded, want a refusal", remote)
-	}
-	if !errors.Is(err, bus.ErrRemoteNATS) {
-		t.Fatalf("connect owning the stream on %s = %v, want a %v", remote, err, bus.ErrRemoteNATS)
-	}
-	checkRefusal(t, err, remote)
-	if after := streamConfig(t, js); !slices.Equal(after.Subjects, before.Subjects) {
-		t.Fatalf("stream subjects = %v, want the deployed %v", after.Subjects, before.Subjects)
-	}
-
-	// The deployment says so, and the start reconciles that server as it always did.
-	t.Setenv(bus.AllowRemoteEnvVar, "1")
-	client, err := bus.ConnectOwningStream([]string{remote})
-	if err != nil {
-		t.Fatalf("connect owning the stream on %s with %s=1: %v", remote, bus.AllowRemoteEnvVar, err)
-	}
-	t.Cleanup(client.Close)
-	after := streamConfig(t, js)
-	for _, subject := range append(slices.Clone(deployedSubjects), bus.StreamSubjects()...) {
-		if !slices.Contains(after.Subjects, subject) {
-			t.Fatalf("stream subjects = %v, missing %q", after.Subjects, subject)
-		}
-	}
-}
-
 // A core connection of a caller's own (Dial) reaches no further than the rest: it is the same
 // process on the same bus, and a viewer's relay dialling production by accident is the thing
 // being stopped.
@@ -169,7 +109,7 @@ func TestConnectReachesANonLocalNATSWhenTheRunSaysSo(t *testing.T) {
 
 // A connect handed an environment (WithEnvironment, or Dial's environment: envoy-dispatch hands its
 // settings table) reads the reach and the credential there and nowhere else, for Connect,
-// ConnectOwningStream and Dial alike. Every case fails before it dials.
+// and Dial alike. Every case fails before it dials.
 func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
 	// (bus.AllowRemoteEnvVar), which is the environment the row reads back.
@@ -185,10 +125,6 @@ func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 	connects := map[string]func(func(string) (string, bool)) error{
 		"Connect": func(environment func(string) (string, bool)) error {
 			_, err := bus.Connect([]string{remote}, bus.WithEnvironment(environment))
-			return err
-		},
-		"ConnectOwningStream": func(environment func(string) (string, bool)) error {
-			_, err := bus.ConnectOwningStream([]string{remote}, bus.WithEnvironment(environment))
 			return err
 		},
 		"Dial": func(environment func(string) (string, bool)) error {
@@ -208,7 +144,7 @@ func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 }
 
 // A proxy chooses the server a connection reaches, so with one set a loopback URL no longer names
-// this machine's NATS: Connect, ConnectOwningStream and Dial refuse it unless the run says it means
+// this machine's NATS: Connect and Dial refuse it unless the run says it means
 // another machine's, naming both variables, and nothing dials while they refuse. Said, the same
 // connect goes through the proxy.
 func TestASetProxyIsRemoteReach(t *testing.T) {
@@ -221,13 +157,6 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 	connects := map[string]func(func(string) (string, bool)) error{
 		"Connect": func(environment func(string) (string, bool)) error {
 			client, err := bus.Connect([]string{uri}, bus.WithEnvironment(environment))
-			if err == nil {
-				client.Close()
-			}
-			return err
-		},
-		"ConnectOwningStream": func(environment func(string) (string, bool)) error {
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(environment))
 			if err == nil {
 				client.Close()
 			}

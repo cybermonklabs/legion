@@ -46,6 +46,16 @@ func bucketsRigConn(t *testing.T) (*roles.Buckets, *store.Registry, *session.Ses
 		t.Fatalf("open the role registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
+	// No program changes the session bucket's age, and the registry expires its rows by the age the
+	// bucket carries, so the rig sets its TTL there, as the provisioning step with that session age
+	// would have made the bucket.
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	if _, err := bustest.SetKeyValueMaxAge(t.Context(), conn, js, bus.SessionBucket, 2*time.Minute); err != nil {
+		t.Fatalf("set the session bucket's age: %v", err)
+	}
 	sessions, err := session.OpenSessionRegistry(t.Context(), conn, session.WithSessionTTL(2*time.Minute))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)

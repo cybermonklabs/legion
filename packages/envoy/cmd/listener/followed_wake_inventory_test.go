@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -155,7 +156,7 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
-			client, err := bus.ConnectOwningStream([]string{asListenerUser(t, uri)}, bus.WithReplicas(1))
+			client, err := bustest.ConnectOwningStream([]string{asListenerUser(t, uri)}, bus.WithReplicas(1))
 			if err != nil {
 				t.Fatalf("connect the listener's user: %v", err)
 			}

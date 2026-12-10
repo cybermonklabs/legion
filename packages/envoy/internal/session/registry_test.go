@@ -29,13 +29,35 @@ import (
 // (bustest.Fixture), so a store opened through it creates the bucket it finds missing.
 func setupNATS(t *testing.T) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	return client
+}
+
+// openTestRegistry is OpenSessionRegistry on conn with options, on a session bucket whose maximum
+// age is first set to the TTL the options name (WithSessionTTL, BucketMaxAge when none does), as
+// the provisioning step with a session age of that TTL would have made it
+// (bustest.SetKeyValueMaxAge). No program changes the bucket's age, and the registry expires its
+// rows by the age the bucket carries, so a test whose rows expire at an age of their own sets it
+// here. A bucket the server does not hold is left to the open, which reports it.
+func openTestRegistry(t testing.TB, ctx context.Context, conn *natsgo.Conn, options ...SessionRegistryOption) (*SessionRegistry, error) {
+	t.Helper()
+	opts := sessionRegistryOpts{ttl: BucketMaxAge}
+	for _, o := range options {
+		o(&opts)
+	}
+	js, err := conn.JetStream()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := bustest.SetKeyValueMaxAge(ctx, conn, js, bus.SessionBucket, opts.ttl); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
+		return nil, err
+	}
+	return OpenSessionRegistry(ctx, conn, options...)
 }
 
 func TestSessionEntry_HostOrMachine(t *testing.T) {
@@ -105,7 +127,7 @@ func TestSessionEntryTmuxPlaceSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T)
 func TestSessionRegistry_PutAndGet(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(10*time.Second))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -132,7 +154,7 @@ func TestSessionRegistry_PutAndGet(t *testing.T) {
 func TestSessionRegistry_PutAndGetKeepsThePluginAndItsVersion(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(10*time.Second))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -156,7 +178,7 @@ func TestSessionRegistry_PutAndGetKeepsThePluginAndItsVersion(t *testing.T) {
 func TestSessionRegistry_PutAndGetKeepsTheClientInstanceID(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(10*time.Second))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -182,7 +204,7 @@ func TestSessionRegistry_PutAndGetKeepsTheClientInstanceID(t *testing.T) {
 func TestSessionRegistry_PutWithoutClientInstanceIDClearsTheStoredOne(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(10*time.Second))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -210,7 +232,7 @@ func TestSessionRegistry_PutWithoutClientInstanceIDClearsTheStoredOne(t *testing
 func TestSessionRegistry_GetNotFound(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(10*time.Second))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -225,7 +247,7 @@ func TestSessionRegistry_TTLExpiry(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	fake := clocktest.Held()
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Second), withSessionFakeClock(fake))
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(2*time.Second), withSessionFakeClock(fake))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -249,7 +271,7 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	fake := clocktest.Held()
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Second), withSessionFakeClock(fake))
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(2*time.Second), withSessionFakeClock(fake))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -277,7 +299,7 @@ func TestSessionRegistry_Delete(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	// An expiring entry could hide a delete that removed nothing.
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(0))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -590,7 +612,7 @@ func TestSessionRegistryDeleteIf_DeletesARegistrationNoNewerThanTheMoment(t *tes
 func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
 	t.Helper()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(10*time.Second))
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}
@@ -615,7 +637,7 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 func TestSessionRegistry_Ping_Healthy(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(10*time.Second))
 	if err != nil {
 		t.Fatalf("failed to open: %v", err)
 	}
@@ -629,7 +651,7 @@ func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 	// A closed KV handle must remain observable through Ping so /healthz can
 	// report the unavailable dependency while NATS reconnects.
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(10*time.Second))
 	if err != nil {
 		t.Fatalf("failed to open: %v", err)
 	}
@@ -647,7 +669,7 @@ func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
+	registry, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(time.Minute))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
@@ -702,7 +724,7 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second),
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(10*time.Second),
 		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)
@@ -738,7 +760,7 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(10*time.Second))
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}
@@ -783,7 +805,7 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(10*time.Second))
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}

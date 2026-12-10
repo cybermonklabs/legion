@@ -43,7 +43,7 @@ func TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudg
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	relay := startListenerRelay(t, hold.URL())
 	fake := clocktest.New(time.Unix(0, 0))
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake), bus.WithPromptReconnect())
+	client, err := bustest.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake), bus.WithPromptReconnect())
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay and the handshake hold: %v", err)
 	}

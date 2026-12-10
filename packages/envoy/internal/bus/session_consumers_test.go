@@ -2531,9 +2531,6 @@ func TestTheResumeLaneIsTheListenersOwn(t *testing.T) {
 	if !slices.Contains(StreamCarriedSubjects(), lane) {
 		t.Errorf("StreamCarriedSubjects() = %q, want %s among them", StreamCarriedSubjects(), lane)
 	}
-	if got := consumerFilterSubjects(StreamCarriedSubjects()); slices.Contains(got, lane) {
-		t.Errorf("a consumer's filters over the stream's own subjects = %q, want no %s among them", got, lane)
-	}
 	if !StreamCaptures(SessionResumeSubject("ses_abc")) {
 		t.Errorf("the stream does not capture %s, so no resume floor would survive a delete", SessionResumeSubject("ses_abc"))
 	}

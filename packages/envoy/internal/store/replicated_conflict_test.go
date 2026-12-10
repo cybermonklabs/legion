@@ -22,7 +22,7 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *Registry) {
 	cluster := testnats.StartCluster(t, 3)
 	conn := bustest.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(conn.Close)
-	reg, err := Open(t.Context(), conn, WithReplicas(3))
+	reg, err := Open(t.Context(), conn)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

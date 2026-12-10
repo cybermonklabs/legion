@@ -282,7 +282,7 @@ func TestAKeepForFromAnotherCallerThanDispatchIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), client.Conn, 1); err != nil {
+	if err := tokens.open(t.Context(), client.Conn); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	caller := ciphertokentest.NewCaller(t)

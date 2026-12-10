@@ -49,18 +49,18 @@ type roleClaimRetryRig struct {
 func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig {
 	t.Helper()
 	relay := startListenerRelay(t, testnats.URL(t))
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -70,7 +70,7 @@ func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
 	}
-	outside, err := store.Open(t.Context(), setupPublishTestClient(t).Conn, store.WithReplicas(1))
+	outside, err := store.Open(t.Context(), setupPublishTestClient(t).Conn)
 	if err != nil {
 		t.Fatalf("open the registry the interloping claim is made through: %v", err)
 	}

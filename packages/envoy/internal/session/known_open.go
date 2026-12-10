@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -27,7 +28,6 @@ import (
 // attempt, the one the start waits on (openKnownBucket).
 func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSessionsOption) (*KnownSessions, error) {
 	opts := knownSessionsOpts{
-		replicas:   1,
 		now:        time.Now,
 		retryFirst: knownBucketRetryFirst,
 		retryMax:   knownBucketRetryMax,
@@ -75,7 +75,7 @@ func knownGrantWait(conn *nats.Conn, err error) time.Duration {
 // whether it found the bucket missing (bucketMissing), which a write then reads: the start's
 // attempt and the background repair's alike.
 func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.KeyValue, error) {
-	kv, err := openKnownBucket(ctx, conn, s.replicas, s.openWait, s.serveWait)
+	kv, err := openKnownBucket(ctx, conn, s.openWait, s.serveWait)
 	if !errors.Is(err, bus.ErrCopiedBucketGrantBackoff) {
 		s.bucketMissing.Store(errors.Is(err, bus.ErrBucketMissing))
 	}
@@ -83,21 +83,19 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 }
 
 // openKnownBucket makes one attempt to open the bucket on conn. The bucket is one a listener
-// copies, which bus.EnsureKeyValue creates, with the retention and the copies the deployment asks
-// for, only through a test fixture's connection (bus.CreateCopiedBucketsOn), and otherwise answers
-// bus.ErrBucketMissing; the first attempt and the background repair's alike.
+// copies, which the provisioning step makes and no listener creates, so a bucket the server does
+// not hold is bus.ErrBucketMissing; the first attempt and the background repair's alike.
 //
 // The first read waits at most openWait (knownBucketOpenWait unless a test or a test build set
 // another, WithKnownSessionOpenWait) and learns of a grant refusal immediately on a bus client's
-// connection. Only a bucket the server says it does not hold goes through bus.EnsureKeyValue,
-// which reports a missing bucket (or creates it for a test fixture).
+// connection.
 //
 // The handle it returns waits serveWait (knownBucketServeWait, the wait the listener's other
 // stores give their bucket calls, unless a test set another, WithKnownSessionServeWait), so writes
 // and watches do not give up on a cluster that is merely slow. The caller's context and loss of the
 // connection the write went out on also bound a write (RecordWithin, bus.BoundedOn). The open's
 // shorter wait is for the attempt a start waits on, not the work that follows.
-func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWait, serveWait time.Duration) (bus.KeyValue, error) {
+func openKnownBucket(ctx context.Context, conn *nats.Conn, openWait, serveWait time.Duration) (bus.KeyValue, error) {
 	opening, err := knownJetStream(conn, openWait)
 	if err != nil {
 		return bus.KeyValue{}, err
@@ -106,15 +104,9 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWai
 		return opening.KeyValue(bus.KnownSessionBucket)
 	})
 	if errors.Is(err, nats.ErrBucketNotFound) {
-		if _, err := bus.EnsureKeyValue(ctx, conn, opening, &nats.KeyValueConfig{
-			Bucket:   bus.KnownSessionBucket,
-			TTL:      KnownSessionRetention,
-			Replicas: replicas,
-			Storage:  nats.FileStorage,
-		}); err != nil {
-			return bus.KeyValue{}, err
-		}
-	} else if err != nil {
+		return bus.KeyValue{}, fmt.Errorf("KV_%s STREAM.INFO: %w", bus.KnownSessionBucket, bus.ErrBucketMissing)
+	}
+	if err != nil {
 		return bus.KeyValue{}, err
 	}
 	serving, err := conn.JetStream(nats.MaxWait(serveWait))

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,7 +36,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			hold := testnats.StartHandshakeHold(t, url)
 			// Keep the publish's normal timer from winning. The write and the exit deadline
 			// are real. Bypassing publishQueuedMessage's cutoff keeps the call waiting.
-			publisher, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithConnectInBackground(),
+			publisher, err := bustest.ConnectOwningStream([]string{hold.URL()}, bus.WithConnectInBackground(),
 				bus.WithSilentCutDetection(), bus.WithPublishAcknowledgementClock(clocktest.Held()))
 			if err != nil {
 				t.Fatalf("connect the publisher: %v", err)

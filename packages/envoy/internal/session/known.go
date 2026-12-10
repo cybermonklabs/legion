@@ -120,9 +120,8 @@ var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
 type KnownSessionsOption func(*knownSessionsOpts)
 
 type knownSessionsOpts struct {
-	replicas int
-	log      *slog.Logger
-	now      func() time.Time
+	log *slog.Logger
+	now func() time.Time
 	// clock arms the background repair's waits and the sweep and marker-pass ticks
 	// (repairUntilStopped, sweepUntilStopped): the wall clock unless a test sets a fake
 	// (WithKnownSessionRepairClock).
@@ -142,13 +141,6 @@ type knownSessionsOpts struct {
 	// (withKnownSessionWatch, export_test.go): a clock to move past the stale bound, or a short
 	// scan idle timeout. No deployment sets it.
 	watch []kvwatch.Option
-}
-
-// WithKnownSessionReplicas sets the copies the bucket is created with, as the deployment's replica
-// count says (bus.EnsureKeyValue). The listener's keeper raises an existing bucket's copies
-// (bus.ListenerBuckets).
-func WithKnownSessionReplicas(n int) KnownSessionsOption {
-	return func(o *knownSessionsOpts) { o.replicas = n }
 }
 
 // WithKnownSessionLogger sets the logger the store and its cache watcher write through. The
@@ -237,13 +229,10 @@ type KnownSessions struct {
 	// store built from a struct literal, is the wall clock (repairUntilStopped, sweepUntilStopped).
 	clock envoyclock.Clock
 	log   *slog.Logger
-	// replicas is the copies the bucket is created with, kept for the attempts that follow a
-	// bucket that did not open, openWait the wait of each attempt's request for the bucket, and
-	// serveWait the wait of every bucket call through the handle an attempt opens; retryFirst and
+	// openWait is the wait of each attempt's request for the bucket, and serveWait the wait of every bucket call through the handle an attempt opens; retryFirst and
 	// retryMax are the waits between the attempts, and watchOptions what a test adds to the
 	// watcher's options. chunkBarrierWait bounds how long collectChunks waits for the copy to catch
 	// up with the bucket's stream; zero uses kvchunk.WriteBound, and only tests set it.
-	replicas         int
 	openWait         time.Duration
 	serveWait        time.Duration
 	retryFirst       time.Duration
@@ -335,7 +324,6 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		now:          opts.now,
 		clock:        opts.clock,
 		log:          opts.log,
-		replicas:     opts.replicas,
 		openWait:     opts.openWait,
 		serveWait:    opts.serveWait,
 		retryFirst:   opts.retryFirst,
@@ -489,7 +477,7 @@ func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
 // found nothing left to repair. The retirement is made in the same hold as that reading, so no
 // second retry is armed between this goroutine's last attempt and its end, and no attempt of
 // another caller's lands between them either. The attempt runs until the store stops
-// (untilStopped), so a stop ends an open that waits on the cluster (bus.EnsureKeyValue).
+// (untilStopped), so a stop ends an open that waits on the cluster (openKnownBucket).
 func (s *KnownSessions) retryRepair() (repairResult, error) {
 	s.repairMu.Lock()
 	defer s.repairMu.Unlock()

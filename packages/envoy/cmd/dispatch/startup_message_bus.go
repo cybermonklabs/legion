@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"time"
@@ -37,7 +38,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		natsClient, err = bus.ConnectOwningStream(envoyConfig.Envoy.NatsURLs, serverClient(dispatchStreamOptions(boot, env)...)...)
+		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(dispatchClientOptions(env)...)...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			os.Exit(1)
@@ -92,39 +93,34 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	return closeStream, closeNATS
 }
 
-// readTopologyAtStart reads the deployed topology once and starts the reader that reads it again
-// every dispatchTopologyInterval until the process's context ends (dispatchTopology.observe).
-// The redelivery bucket is among the stores read where the sweep runs: with NATS, as here, and
-// the GitHub App's private key (webhookSweeper).
+// readTopologyAtStart reads the deployed topology and starts the reader that reads it again every
+// dispatchTopologyInterval until the process's context ends (dispatchTopology.observe). The
+// redelivery bucket is among the stores read where the sweep runs: with NATS, as here, and the
+// GitHub App's private key (webhookSweeper).
 //
-// Beside the NATS auth service (ENVOY_STREAMS_OPERATOR_MADE=1) this server makes no stream, so a
-// bus that answers that ENVOY_NOTIFICATIONS does not exist ends the start, naming the stream; the
-// read first waits up to dispatchTopologyReadTimeout for the background connection, and a bus that
-// does not answer within it, or answers the read with anything but the stream's absence, leaves
-// the start going. Otherwise the publisher makes the stream at its first connection
-// (bus.ConnectOwningStream), in a hook this read can come before, so the start read only reports,
-// and runs beside the boot rather than ahead of it.
+// No serving program makes or changes a stream, so a bus that answers that ENVOY_NOTIFICATIONS
+// does not exist ends the start, naming the stream: the start check every serving program runs
+// (bus.StreamPresent, bus.ErrStreamMissing), here once the background connection is up. It first
+// waits up to dispatchTopologyReadTimeout for that connection, and a bus that does not connect
+// within it, or answers the read with anything but the stream's absence, leaves the start going:
+// the topology read reports the stores it finds on /healthz.
 func (state *startupState) readTopologyAtStart(natsClient *bus.Client) *dispatchTopology {
 	ctx, clk := state.ctx, clock.Real()
 	deployed := newDispatchTopology(dispatchTopologyStores(state.appCfg != nil && state.appCfg.PEM != ""))
 	stores := clientStreamInfo{client: natsClient}
-	// The client's constructor has already refused a value it cannot read, naming it.
-	raw, _ := state.env.lookup(bus.StreamsOperatorMadeEnvVar)
-	if operatorMade, _ := bus.ParseStreamsOperatorMade(raw); !operatorMade {
-		go func() {
-			deployed.read(ctx, stores, clk)
-			deployed.observe(ctx, clk, stores)
-		}()
-		return deployed
-	}
 	awaitConnected(ctx, clk, natsClient, dispatchTopologyReadTimeout)
-	if err := checkDispatchStartTopology(ctx, clk, stores, deployed); err != nil {
-		slog.Error("dispatch: the notification stream is missing, and beside the NATS auth service (ENVOY_STREAMS_OPERATOR_MADE=1) this server makes no stream: the deployment's provisioning step makes it",
-			"stream", topology.Stream, "error", err)
-		natsClient.Close()
-		os.Exit(1)
+	if natsClient.Connected() {
+		if err := bus.StreamPresent(natsClient, clk, dispatchTopologyReadTimeout); errors.Is(err, bus.ErrStreamMissing) {
+			slog.Error("dispatch: the notification stream is missing, and no serving program makes it: the deployment's provisioning step does",
+				"stream", topology.Stream, "error", err)
+			natsClient.Close()
+			os.Exit(1)
+		}
 	}
-	go deployed.observe(ctx, clk, stores)
+	go func() {
+		deployed.read(ctx, stores, clk)
+		deployed.observe(ctx, clk, stores)
+	}()
 	return deployed
 }
 
@@ -156,21 +152,14 @@ func (s clientStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.S
 	return s.client.JS().StreamInfo(stream, opts...)
 }
 
-// dispatchStreamOptions are the options the Dispatch server's publisher connects with, the
-// stream's other owner (bus.ConnectOwningStream): its name, the settings table's lookup for NATS's
-// reach and nkey, the deployment's replica count and byte limit from boot, and the webhook
-// redelivery bucket, the one bucket Dispatch opens at that count (webhookSweeper) and its NATS
-// grant covers, which the client's keeper raises back to it when a concurrent start or an
-// operator lowered it (bus.WithKeptBuckets). A server with no App key opens no such bucket, and
-// the keeper skips one that does not exist. main and the tests that start Dispatch's stream both
-// take them from here.
-func dispatchStreamOptions(boot bootConfig, env settingValues) []bus.ConnectOption {
+// dispatchClientOptions are the options the Dispatch server's publisher connects with: its name
+// and the settings table's lookup for NATS's reach and nkey. The client makes and changes no store:
+// the provisioning step makes every stream and bucket. main and the tests that start Dispatch's
+// publisher both take them from here.
+func dispatchClientOptions(env settingValues) []bus.ConnectOption {
 	return []bus.ConnectOption{
 		bus.WithEnvironment(env.lookup),
 		bus.WithName("dispatch"),
-		bus.WithReplicas(boot.NATSReplicas),
-		bus.WithStreamMaxBytes(boot.StreamMaxBytes),
-		bus.WithKeptBuckets(bus.WebhookRedeliveryBucket),
 	}
 }
 

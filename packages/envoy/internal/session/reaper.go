@@ -115,10 +115,8 @@ func (r *SessionRegistry) StartSessionReaper(ctx context.Context, interval time.
 
 // ReapSessions is one pass of the session reaper, and returns how many records it deleted.
 //
-// It first writes the deployment's maximum age on the bucket and reads back the age the bucket
-// really carries (applyMaxAge), so an age raised or rolled back by another process reaches this
-// listener within one pass and with no restart, and a record stands for as long as the deployment
-// says before the bucket's own backstop drops it.
+// It first reads the age the bucket really carries (readMaxAge), so an age the provisioning step
+// raised or rolled back reaches this listener within one pass and with no restart.
 //
 // Then it deletes every record past the gone horizon, each at exactly the revision the pass
 // judged (deleteGone). A session that registered again in between keeps its record: the delete is
@@ -136,7 +134,7 @@ func (r *SessionRegistry) StartSessionReaper(ctx context.Context, interval time.
 // session whose record is there (cmd/listener's sessionDelivery.deleteConsumer), since the pass
 // deleted the record of the session it judged gone and not of the one that registered after it.
 //
-// Nothing here fails the pass: an age it could not write, a bucket that did not answer a delete
+// Nothing here fails the pass: an age it could not read, a bucket that did not answer a delete
 // and a stored-message count that failed are each logged and the pass goes on, since the next
 // tick asks the same questions again. A delete the full bucket refused (bus.ErrStoreFull) is one
 // line of its own naming the store, and counted (SessionReaper.StoreFull). A consumer the deleter
@@ -144,15 +142,8 @@ func (r *SessionRegistry) StartSessionReaper(ctx context.Context, interval time.
 // stands until the stream's inactive threshold takes it, as every session consumer did before,
 // and the records behind this one are reaped whatever became of it.
 func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper) int {
-	// The age is settled under one request's budget, as it was before bus.SetKeyValueMaxAge sent
-	// an unanswered read again: that resending is for the start, which fails if the age cannot be
-	// set, and a pass that waited out the start's hang guard instead would hold its deletes back
-	// for 36 s of a one-minute tick over a question the next tick asks again.
-	ageCtx, cancelAge := context.WithTimeout(ctx, bus.RequestTimeout)
-	err := r.applyMaxAge(ageCtx)
-	cancelAge()
-	if err != nil {
-		r.logger().Warn("session reaper could not settle the session bucket's maximum age", slog.String("error", err.Error()))
+	if err := r.readMaxAge(); err != nil {
+		r.logger().Warn("session reaper could not read the session bucket's maximum age", slog.String("error", err.Error()))
 	}
 	now := r.now()
 	candidates := r.goneCandidates(now)

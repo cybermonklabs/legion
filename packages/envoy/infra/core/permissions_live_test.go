@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -251,9 +252,9 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			config := &natsgo.KeyValueConfig{
 				Bucket: bus.ListenerStateBucket, History: 1, TTL: 10 * time.Minute, Storage: natsgo.FileStorage,
 			}
-			_, err = bus.EnsureKeyValue(t.Context(), conn, js, config)
+			_, err = bustest.EnsureKeyValue(t.Context(), conn, js, config)
 			require.NoError(t, err, "open the %s bucket the topology made", bus.ListenerStateBucket)
-			kv, err := bus.EnsureKeyValue(t.Context(), conn, js, config)
+			kv, err := bustest.EnsureKeyValue(t.Context(), conn, js, config)
 			require.NoError(t, err, "open the existing %s bucket", bus.ListenerStateBucket)
 
 			lease := "lease." + bus.ListenerDurable(liveMachineID)
@@ -272,7 +273,7 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			released, err := kv.Update(lease, []byte(`{"holder":"box-a","boot":"0123456789abcdef","released":true}`), renewed)
 			require.NoError(t, err, "release the lease")
 			readBack(released, "releasing it")
-			lastSeen, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{
+			lastSeen, err := bustest.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{
 				Bucket: bus.LastSeenBucket, History: 1, TTL: 4 * time.Hour, Storage: natsgo.FileStorage,
 			})
 			require.NoError(t, err, "open the %s bucket the topology made", bus.LastSeenBucket)
@@ -769,7 +770,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 				}
 				return os.LookupEnv(name)
 			})
-			owner, err := bus.ConnectOwningStream([]string{uri}, environment)
+			owner, err := bustest.ConnectOwningStream([]string{uri}, environment)
 			require.NoError(t, err)
 			t.Cleanup(owner.Close)
 			consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, environment)

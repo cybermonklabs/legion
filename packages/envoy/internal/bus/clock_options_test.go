@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -20,11 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsversion"
 )
 
 // The rows of this file hold the per-client options a test sets on a client of this package
-// (WithClock, WithDialClock, WithReconnectWait, WithRequestWait, withConnectedVersion) to what each
+// (WithClock, WithDialClock, WithReconnectWait, WithRequestWait) to what each
 // option says: a client built without the option, or with its zero value, reads the bus's own
 // clock, duration or read, and one built with it reads what it set. Then, for each timer WithClock
 // moves, a client given a clocktest.Fake arms that timer on the fake, and the wait the timer ends is
@@ -180,7 +178,7 @@ func TestWithReconnectWaitSetsEachConnectionsReconnectWait(t *testing.T) {
 // WithRequestWait sets the wait of the JetStream requests nats.go runs for a client, in place of the
 // bus's ten seconds at each such request, and waits of the bus's own code, in place of their
 // constants. The row reads jetStreamWait, the wait the client's call sites (jetStreamOn,
-// ensureStreamOn, newStreamMessageReads, newestMarker) give to nats.MaxWait; no test reads the
+// newStreamMessageReads, newestMarker) give to nats.MaxWait; no test reads the
 // MaxWait nats.go holds, which nats.go keeps unexported. It reads confirmedWait, the bound of a
 // requestConfirmed whose ctx has no deadline, and streamReadWait, the bound of the stream read
 // SessionConsumers shares (sendStreamRead). A client built without the option, or with 0, answers
@@ -242,148 +240,57 @@ func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 	}
 }
 
-// withConnectedVersion sets the read of the connected server's version a client's stream ensure and
-// keeper decide by: a client built without it, or with nil, reads through
-// natsversion.ConnectedVersion, and one built with a read of the row's own reads through that one.
-func TestWithConnectedVersionSetsAClientsVersionRead(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	const own = "v0.0.0-the-rows-own"
-	var reads atomic.Int32
-	read := func(context.Context, *nats.Conn) (string, error) {
-		reads.Add(1)
-		return own, nil
-	}
-	isDefault := func(read func(context.Context, *nats.Conn) (string, error)) bool {
-		return reflect.ValueOf(read).Pointer() == reflect.ValueOf(natsversion.ConnectedVersion).Pointer()
-	}
-	for _, row := range []struct {
-		name    string
-		options []ConnectOption
-		own     bool
-	}{
-		{name: "without the option"},
-		{name: "with nil", options: []ConnectOption{withConnectedVersion(nil)}},
-		{name: "with a read of the row's own", options: []ConnectOption{withConnectedVersion(read)}, own: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			client, err := Connect([]string{uri}, append(answered(t, WithName(t.Name())), row.options...)...)
-			if err != nil {
-				t.Fatalf("connect: %v", err)
-			}
-			t.Cleanup(func() { closeClient(t, client) })
-			if !row.own {
-				if !isDefault(client.versionRead()) {
-					t.Fatal("the client reads the server's version through a read other than natsversion.ConnectedVersion")
-				}
-				return
-			}
-			before := reads.Load()
-			version, err := client.versionRead()(t.Context(), client.Connection())
-			if version != own || err != nil || reads.Load() != before+1 {
-				t.Fatalf("the client's version read answered %q (%v), %d reads of the row's own, want %q from one read of the row's own", version, err, reads.Load()-before, own)
-			}
-		})
-	}
-	if !isDefault((&Client{}).versionRead()) {
-		t.Fatal("a zero-value client reads the server's version through a read other than natsversion.ConnectedVersion")
-	}
-}
-
-// A start's read of the stream that the server leaves unanswered is read again once its read limit
-// passes on the client's clock: the stream's ensure, on a client given a fake, arms firstReadLimit
-// on the fake for its first read, sends no second read while the fake stands just before that limit,
-// and sends one once the fake reaches it, under a limit twice as long. The JetStream context answers
-// no read.
+// A start's read that the server leaves unanswered is read again once its read limit passes on the
+// client's clock: a start's open of a bucket (OpenKeyValueAtStart), on a client given a fake, arms
+// firstReadLimit on the fake for its first lookup, sends no second lookup while the fake stands
+// just before that limit, and sends one once the fake reaches it, under a limit twice as long. The
+// JetStream context answers no read.
 func TestAStartsReadLimitRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
 	js := newStuckJetStream(t)
-	cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
-	client := &Client{clock: fake, logger: captureLogs().logger, streamConfig: &cfg}
+	client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	ensured := make(chan error, 1)
-	go func() { ensured <- client.ensureStream(ctx, js, true, atStart) }()
+	opened := make(chan error, 1)
+	go func() {
+		_, err := OpenKeyValueAtStart(ctx, client.Connection(), js, "clocked")
+		opened <- err
+	}()
 
-	testwait.Receive(t, "the ensure's first read of the stream", js.sent)
+	testwait.Receive(t, "the open's first lookup of the bucket", js.sent)
 	first := start.Add(firstReadLimit)
-	standJustBefore(t, fake, first, "the first read's limit")
-	requireNothingYet(t, js.sent, "a second read of the stream")
+	standJustBefore(t, fake, first, "the first lookup's limit")
+	requireNothingYet(t, js.sent, "a second lookup of the bucket")
 	fake.Set(first)
-	testwait.Receive(t, "the ensure's second read of the stream, once the first read's limit passed", js.sent)
-	fake.AwaitArmedAt(t, "the second read's limit, twice the first's", first.Add(2*firstReadLimit))
+	testwait.Receive(t, "the open's second lookup of the bucket, once the first lookup's limit passed", js.sent)
+	fake.AwaitArmedAt(t, "the second lookup's limit, twice the first's", first.Add(2*firstReadLimit))
 	cancel()
-	if err := testwait.Receive(t, "the ensure to end once the row cancelled it", ensured); err == nil {
-		t.Fatal("an ensure whose every read went unanswered succeeded")
+	if err := testwait.Receive(t, "the open to end once the row cancelled it", opened); err == nil {
+		t.Fatal("an open whose every lookup went unanswered succeeded")
 	}
 }
 
 // The hang guard of a start's waits on the cluster runs on the clock of the client whose connection
-// the waits are on, at every place it is armed: the stream's ensure, EnsureKeyValue,
-// SetKeyValueMaxAge, and the operator's open of a copied bucket (CreateCopiedBucket), which finds
-// the client through the connection, and each step of the
-// keeper's passes, whose guard here is the row's own (withKeeperStepGuard) so its deadline is the
-// only one due then. Each step is made on a JetStream context that answers no read; it is still
-// waiting while the fake stands just before the guard's end, and ends with errHangGuard once the
-// fake reaches it.
+// the waits are on: a start's open of a bucket (OpenKeyValueAtStart) finds the client through the
+// connection. The step is made on a JetStream context that answers no read; it is still waiting
+// while the fake stands just before the guard's end, and ends with errHangGuard once the fake
+// reaches it.
 func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
-	const stepGuard = 50 * time.Second
 	for _, row := range []struct {
 		name  string
 		guard time.Duration
 		// step starts the step on js, on a client whose clock is fake, on a goroutine of its own.
 		step func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}]
 	}{
-		{name: "the stream's ensure", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
-			client := &Client{clock: fake, logger: captureLogs().logger, streamConfig: &cfg}
-			return runCall(func() (struct{}, error) { return struct{}{}, client.ensureStream(t.Context(), js, true, atStart) })
-		}},
-		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+		{name: "OpenKeyValueAtStart", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
 			// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
 			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
-				_, err := EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: "clocked"})
+				_, err := OpenKeyValueAtStart(t.Context(), client.Connection(), js, "clocked")
 				return struct{}{}, err
-			})
-		}},
-		{name: "SetKeyValueMaxAge", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
-			return runCall(func() (struct{}, error) {
-				_, err := SetKeyValueMaxAge(t.Context(), client.Connection(), js, "clocked", time.Hour)
-				return struct{}{}, err
-			})
-		}},
-		{name: "CreateCopiedBucket", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
-			return runCall(func() (struct{}, error) {
-				_, err := CreateCopiedBucket(t.Context(), client.Connection(), js, SessionBucket, 1)
-				return struct{}{}, err
-			})
-		}},
-		{name: "a keeper pass's step", guard: stepGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			logs := captureLogs()
-			client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithName(t.Name()), WithClock(fake), WithKeepClock(clocktest.New(fake.Now())), withKeeperStepGuard(stepGuard), WithLogger(logs.logger))...)
-			if err != nil {
-				t.Fatalf("connect owning the stream: %v", err)
-			}
-			t.Cleanup(func() { closeClient(t, client) })
-			client.mu.Lock()
-			client.js = js
-			client.mu.Unlock()
-			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
-			return runCall(func() (struct{}, error) {
-				client.keepPass(&cfg, nil)
-				records := logs.recordsWithMsg(t, "envoy nats keeper could not restore the stream")
-				if len(records) != 1 {
-					return struct{}{}, fmt.Errorf("the pass logged %d failures to restore the stream, want 1", len(records))
-				}
-				return struct{}{}, errors.New(fmt.Sprint(records[0]["error"]))
 			})
 		}},
 	} {

@@ -32,10 +32,9 @@ func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_denied_lookup"
 	seed, public := testnats.User(t)
-	// Every subject a start of this bucket publishes to except its lookup's, so the refusal the
-	// row reads is the one of that subject and of nothing else.
-	grant := testnats.StartNkeyGranted(t, public,
-		accountInfoSubject(), createSubject(bucket), "$JS.API.STREAM.UPDATE.KV_"+bucket, "_INBOX.>")
+	// Nothing but the client's own inboxes: a start of this bucket publishes to its lookup's subject
+	// alone, so the refusal the row reads is the one of that subject and of nothing else.
+	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>")
 	fake := clocktest.New(time.Now())
 	relay := testnats.StartUnansweredRelayOn(t, grant.URL, openSubject(bucket))
 	// The call under test reads the record of the refusal through the client that owns the
@@ -44,7 +43,7 @@ func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 
 	relay.Arm(0)
 	opened := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+		return OpenKeyValueAtStart(t.Context(), conn, js, bucket)
 	})
 	_, err := opened.await(t, "the start whose lookup the grant refuses to end on the refusal: no wait of its lookup ends within the row")
 
@@ -76,51 +75,6 @@ func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.C
 	}
 	t.Cleanup(client.Close)
 	return client.Conn, fakeWaitJetStreamOn(t, client.Conn, fake)
-}
-
-// A start that raises a bucket the grant does not let it update ends at once, with the server's
-// refusal of the update and the setting it asked for, rather than after the update's own ten
-// second wait with a bare "context deadline exceeded" that names neither. Every wait of the raise
-// runs on a clock the row never moves (grantedClient), so the raise ends, if at all, on the refusal.
-func TestARaiseTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
-	t.Parallel()
-	const bucket = "envoy_denied_raise"
-	stream := "KV_" + bucket
-	conn, js := grantedClient(t, clocktest.New(time.Now()), accountInfoSubject(), openSubject(bucket), createSubject(bucket))
-	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
-		t.Fatalf("create the one-copy bucket: %v", err)
-	}
-	raised := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Replicas: 3})
-	})
-	_, err := raised.await(t, "the raise the grant refuses to end on the refusal: no wait of it ends within the row")
-	if !errors.Is(err, ErrPublishDenied) {
-		t.Fatalf("a raise the grant refuses = %v, want ErrPublishDenied", err)
-	}
-	for _, want := range []string{"raise " + stream + ": " + ReplicasEnvVar + "=3: ", `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.` + stream + `"`} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the refused raise = %v, want it to name %q", err, want)
-		}
-	}
-}
-
-// A start that creates a bucket the grant does not let it create ends at once, with the server's
-// refusal of the create, rather than after the create's own wait. Every wait of the create runs on
-// a clock the row never moves (grantedClient), so the create ends, if at all, on the refusal.
-func TestACreateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
-	t.Parallel()
-	const bucket = "envoy_denied_create"
-	conn, js := grantedClient(t, clocktest.New(time.Now()), accountInfoSubject(), openSubject(bucket))
-	created := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
-	})
-	_, err := created.await(t, "the create the grant refuses to end on the refusal: no wait of it ends within the row")
-	if !errors.Is(err, ErrPublishDenied) {
-		t.Fatalf("a create the grant refuses = %v, want ErrPublishDenied", err)
-	}
-	if want := `Permissions Violation for Publish to "` + createSubject(bucket) + `"`; !strings.Contains(err.Error(), want) {
-		t.Fatalf("the refused create = %v, want it to name %q", err, want)
-	}
 }
 
 // A durable consumer's create and delete that the grant refuses end at once, naming the refusal,
@@ -318,7 +272,7 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 				short := shortWaitKeyValue(t, client.Conn, bucket)
 				err = refusedInTime(t, relay, client, row.name, row.refused, func() error { return row.call(ctx, short) })
 			} else {
-				kv, openErr := EnsureKeyValue(t.Context(), client.Conn, fakeWaitJetStreamOn(t, client.Conn, fake), config)
+				kv, openErr := OpenKeyValueAtStart(t.Context(), client.Conn, fakeWaitJetStreamOn(t, client.Conn, fake), bucket)
 				if openErr != nil {
 					t.Fatalf("open the bucket on the row's client: %v", openErr)
 				}
@@ -412,40 +366,30 @@ func TestARefusalOfASubjectAReadDoesNotSendAnswersItNothing(t *testing.T) {
 	}
 }
 
-// A client that owns the notification stream, on a grant that does not let it read the stream or
-// does not let it create the stream, fails its start at once with the server's refusal, rather than
-// sending the request until the start's hang guard passes and ending with an error that names the
-// guard and not the grant. The ensure's read limits and its hang guard run on the client's clock,
-// which the row never moves (WithClock), and nats.go's wait of each of its requests runs to the
-// test's give-up (answered), so the start ends, if at all, on the refusal.
-func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
+// A client whose start check reads the notification stream (StreamPresent), on a grant that does
+// not let it read the stream, fails its start at once with the server's refusal, rather than
+// waiting out the read and ending with an error that names a timeout and not the grant. The read's
+// deadline runs on the client's clock, which the row never moves (WithClock), and nats.go's wait of
+// the read runs to the test's give-up (answered), so the start ends, if at all, on the refusal.
+func TestAStartCheckTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		allow   []string
-		refused string
-	}{
-		{"read", []string{jsAPI("INFO"), jsAPI("STREAM.CREATE", Stream)}, jsAPI("STREAM.INFO", Stream)},
-		{"create", []string{jsAPI("INFO"), jsAPI("STREAM.INFO", Stream)}, jsAPI("STREAM.CREATE", Stream)},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			seed, public := testnats.User(t)
-			grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, row.allow...)...)
-			options := answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithClock(clocktest.New(time.Now())))
-			started := runCall(func() (*Client, error) { return ConnectOwningStream([]string{grant.URL}, options...) })
-			client, err := started.await(t, "the start whose stream ensure the grant refuses to end on the refusal: no wait of it ends within the row")
-			if err == nil {
-				client.Close()
-				t.Fatal("a client whose grant refuses the stream's ensure started")
-			}
-			if !errors.Is(err, ErrPublishDenied) {
-				t.Fatalf("the refused ensure = %v, want ErrPublishDenied", err)
-			}
-			if want := `Permissions Violation for Publish to "` + row.refused + `"`; !strings.Contains(err.Error(), want) {
-				t.Fatalf("the refused ensure = %v, want it to name %q", err, want)
-			}
-		})
+	refused := jsAPI("STREAM.INFO", Stream)
+	seed, public := testnats.User(t)
+	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", jsAPI("INFO"))
+	fake := clocktest.New(time.Now())
+	check := WithStartCheck(func(client *Client) error { return StreamPresent(client, fake, RequestTimeout) })
+	options := answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithClock(fake), check)
+	started := runCall(func() (*Client, error) { return Connect([]string{grant.URL}, options...) })
+	client, err := started.await(t, "the start whose check the grant refuses to end on the refusal: no wait of it ends within the row")
+	if err == nil {
+		client.Close()
+		t.Fatal("a client whose grant refuses the start check's read of the stream started")
+	}
+	if !errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("the refused start check = %v, want ErrPublishDenied", err)
+	}
+	if want := `Permissions Violation for Publish to "` + refused + `"`; !strings.Contains(err.Error(), want) {
+		t.Fatalf("the refused start check = %v, want it to name %q", err, want)
 	}
 }
 
@@ -495,7 +439,7 @@ func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 // The grant covers every subject a start of this bucket publishes to, so nothing the call sends
 // is refused, and the relay drops every send of the lookup, so the call draws no answer at all.
 // The refusal the row plants beside it is of the delete of the bucket's stream, which no step of
-// EnsureKeyValue publishes to, so it is the only refusal the connection can record: any
+// OpenKeyValueAtStart publishes to, so it is the only refusal the connection can record: any
 // ErrPublishDenied the call ends with is that refusal, read by a step that did not earn it, and the
 // row names that first. Only then does it require the record itself, because a row that never saw
 // the refusal recorded would pass whatever refusedBy read, and requires it recorded before the
@@ -516,8 +460,7 @@ func TestARefusalOfAnotherSubjectDoesNotAnswerAnUnansweredLookup(t *testing.T) {
 	seed, public := testnats.User(t)
 	// Every subject a start of this bucket publishes to, so the only refusal the connection can
 	// record is the one the row plants.
-	grant := testnats.StartNkeyGranted(t, public, openSubject(bucket), createSubject(bucket),
-		accountInfoSubject(), "$JS.API.STREAM.UPDATE.KV_"+bucket, "_INBOX.>")
+	grant := testnats.StartNkeyGranted(t, public, openSubject(bucket), "_INBOX.>")
 	start := time.Now()
 	fake := clocktest.New(start)
 	relay := testnats.StartUnansweredRelayOn(t, grant.URL, openSubject(bucket))
@@ -532,7 +475,7 @@ func TestARefusalOfAnotherSubjectDoesNotAnswerAnUnansweredLookup(t *testing.T) {
 	// send a read waited for up to its read limit (readAgain), sent again after it.
 	relay.Arm(1 << 30)
 	opened := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(context.Background(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+		return OpenKeyValueAtStart(context.Background(), conn, js, bucket)
 	})
 	_, denial := refusalOfAnotherSubject(t, relay, owner, conn, deleteSubject, opened.ended)
 	lookupsUntilTheGuard(t, fake, relay, start, opened)

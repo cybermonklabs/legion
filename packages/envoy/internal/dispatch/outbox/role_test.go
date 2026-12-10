@@ -95,24 +95,15 @@ func newRoleRig(t *testing.T) *roleRig {
 	return newRoleRigWithAckClock(t, nil)
 }
 
-// keeperHeld is the keeper's period (bus.WithKeepInterval) of an outbox client on a stream a row
-// narrows by hand (roleRig.narrowAgentCapture, sessionOrderRig.refuse and
-// holdsBackASessionRouteTheStreamRefuses): an hour, longer than any row runs. The client owns the
-// stream, and each pass of its keeper adds back every subject of this binary's that the stream
-// lacks and that overlaps none the stream carries (bus.ConnectOwningStream), so a pass inside the
-// row lets the stream capture again what the row took off it, and a send the row needs
-// unacknowledged or refused is stored.
-const keeperHeld = time.Hour
-
 // newRoleRigWithAckClock lets a row drive the client's acknowledgement clock instead of the wall clock.
 func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *roleRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	clientOptions := []bus.ConnectOption{bus.WithKeepInterval(keeperHeld)}
+	var clientOptions []bus.ConnectOption
 	if acknowledgement != nil {
 		clientOptions = append(clientOptions, bus.WithPublishAcknowledgementClock(acknowledgement))
 	}
-	client, err := bus.ConnectOwningStream([]string{url}, clientOptions...)
+	client, err := bustest.ConnectOwningStream([]string{url}, clientOptions...)
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -414,9 +405,7 @@ func (m *markers) await(t *testing.T, client *bus.Client, subject string) {
 // ends. A forward to any other holder is then stored nowhere, so nothing acknowledges it and
 // nothing else answers one: that is the shape a role forward goes unanswered in, and the batch
 // that sent it waits roleForwardAckTimeout. The holder's own subscription is handed the forward
-// all the same, over core NATS. The narrowed list stands because the rig's client holds its keeper
-// off (keeperHeld): with no holder named, nothing left on the stream overlaps the agent subjects,
-// and the keeper would add them back.
+// all the same, over core NATS. The narrowed list stands: no client makes or changes a stream.
 func (r *roleRig) narrowAgentCapture(t *testing.T, holders ...string) func() {
 	t.Helper()
 	js, err := r.conn.JetStream(testnats.MaxWait(t))
@@ -892,7 +881,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ { nkey: %q, permissions: { publish: { allow: [\">\"], deny: [%q] } } } ]\n}\n",
 		public, contracts.LegacyAgentSubject(holderOf(denied)))
 	_, url := testnats.StartConfig(t, config, []string{"-js"}, false)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -1084,7 +1073,7 @@ func TestAForwardAFullStreamRefusesIsCountedAsFull(t *testing.T) {
 	t.Parallel()
 	const limit = 16 << 10
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithStreamMaxBytes(limit))
+	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithStreamMaxBytes(limit))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}

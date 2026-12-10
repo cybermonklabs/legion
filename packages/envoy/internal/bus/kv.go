@@ -46,7 +46,7 @@ import (
 // Keys or ListKeys through a KeyValue, and a call to one does not compile. A legacy handle cannot
 // name the connection it was opened on, so every constructor takes it.
 //
-// EnsureKeyValue and OpenKeyValue are how the listener and Dispatch open every bucket, and
+// OpenKeyValueAtStart and OpenKeyValue are how the listener and Dispatch open every bucket, and
 // WrapKeyValue pairs a legacy handle a caller already holds with its connection. A test that
 // injects faults builds its handle with NewKeyValue, from the legacy handle (Legacy), the jetstream
 // one (WatchHandle) and the jetstream context (Streams) it wraps. A zero KeyValue has none of them
@@ -77,8 +77,8 @@ type KeyValue struct {
 // with, so a read moved off the legacy handle waits no longer than it did there, and no less,
 // whatever MaxWait the legacy handle carries. A start that sends a request again because the
 // server left it unanswered takes that bound once per send (sentAgain, wrapKeyValue for a
-// start's caller), so the bound is one send's and not one step's: what a step of EnsureKeyValue
-// costs is counted in that function's doc. A deadline the bus arms from it runs on the clock of
+// start's caller), so the bound is one send's and not one step's: what a step of
+// OpenKeyValueAtStart costs is counted in that function's doc. A deadline the bus arms from it runs on the clock of
 // the client that owns the connection (WithClock, clientOwning), through clock.WithShownTimeout so
 // nats.go still reads a deadline, and on the wall clock for a connection no client owns. A client
 // that set WithBucketReadTimeout bounds each such send by that bound instead
@@ -101,9 +101,9 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = d })
 }
 
-// OpenKeyValue opens the existing KV bucket named bucket on conn, through js, and creates nothing,
-// as a rebuild does. It raises nothing either: the start that opened the bucket with EnsureKeyValue
-// did that. Both of its requests end when ctx does: the jetstream handle's open is made under ctx,
+// OpenKeyValue opens the existing KV bucket named bucket on conn, through js, and creates and
+// raises nothing, as a rebuild does: the provisioning step made it. Both of its requests end when
+// ctx does: the jetstream handle's open is made under ctx,
 // and the legacy lookup (js.KeyValue, whose STREAM.INFO nats.go gives no context: the call takes
 // none and reads js's MaxWait alone) is waited for only until ctx ends, its answer then dropped
 // (Bounded; the lookup changes nothing, so a dropped one leaves nothing behind). A reconnect hook
@@ -112,7 +112,7 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 // (Bounded), or a lookup nats.go refused (namedJetStream).
 //
 // A lookup the server refuses under the connection's grant ends with that refusal as soon as the
-// server reports it, as EnsureKeyValue's lookup does (readsRefusals): an error naming
+// server reports it, as OpenKeyValueAtStart's lookup does (readsRefusals): an error naming
 // ErrPublishDenied and the subject, `bus: NATS denied the publish to
 // "$JS.API.STREAM.INFO.KV_<bucket>": ...`, where the server's silence would otherwise read as a
 // bare timeout at the end of js's MaxWait. So a caller that opens a bucket its grant may not cover
@@ -124,16 +124,16 @@ func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 	if err != nil {
 		return KeyValue{}, err
 	}
-	return wrapKeyValue(ctx, conn, kv, false, oneSend)
+	return wrapKeyValue(ctx, conn, kv, oneSend)
 }
 
 // WrapKeyValue pairs kv, a legacy handle opened on conn, with the jetstream handle of the same
 // bucket on conn that its watches go through. Opening that handle is one STREAM.INFO, bounded by
 // RequestTimeout, and one send of it. The bucket is read as it is: a caller that holds a handle
-// on it has had an answer for it already. A start opens its handles through EnsureKeyValue
+// on it has had an answer for it already. A start opens its handles through OpenKeyValueAtStart
 // instead, which sends its handle open again (wrapKeyValue).
 func WrapKeyValue(conn *nats.Conn, kv nats.KeyValue) (KeyValue, error) {
-	return wrapKeyValue(context.Background(), conn, kv, false, oneSend)
+	return wrapKeyValue(context.Background(), conn, kv, oneSend)
 }
 
 // startSendsAgain and oneSend are wrapKeyValue's sendAgain, named at the call so the two readings
@@ -144,33 +144,21 @@ const (
 	oneSend         = false
 )
 
-// wrapKeyValue is WrapKeyValue, with two things its callers choose, under ctx, which bounds the
-// handle's open as well as RequestTimeout does. Its lines, the WARNs of a wait on the member and
-// of an open sent again, go where the client owning conn writes (loggerOwning).
+// wrapKeyValue is WrapKeyValue, with what its callers choose, under ctx, which bounds the handle's
+// open as well as RequestTimeout does. Its lines, the WARNs of an open sent again, go where the
+// client owning conn writes (loggerOwning).
 //
-// created says this start has just created the bucket, so the STREAM.INFO that opens the
-// jetstream handle is taken again until the member answering has applied that create
-// (awaitBucketApplied): the create's own answer came from the metadata group, and this read goes
-// to whichever member conn is on, which may not have applied it yet.
-//
-// sendAgain says the caller is EnsureKeyValue, so each send of that read is sent again when the
-// server leaves it unanswered (readAgain), which a member whose meta leader is changing does. It
-// is the caller and not created that decides this: a start whose buckets are already there
-// creates nothing, which is every restart of a deployment, and it loses an answer exactly as the
-// start that creates them does.
-//
-// A bucket missing and a request unanswered are two different answers and are waited out
-// differently: the first is a member that has not applied the create and is read again until it
-// has, the second is a request that drew nothing and is sent again. So a start's send is waited
-// for up to its read limit, 630 ms first and twice that after each send left unanswered, up to
-// RequestTimeout (readAgain); a start's waits, on the member and on an answer, last as long as its
-// ctx, which EnsureKeyValue bounds by the start's hang guard (startHangGuard, unless
+// sendAgain says the caller is OpenKeyValueAtStart, so each send of that read is sent again when
+// the server leaves it unanswered (readAgain), which a member whose meta leader is changing does.
+// So a start's send is waited for up to its read limit, 630 ms first and twice that after each
+// send left unanswered, up to RequestTimeout (readAgain); a start's waits last as long as its
+// ctx, which OpenKeyValueAtStart bounds by the start's hang guard (startHangGuard, unless
 // WithStartHangGuard set another); and any other caller is one send, bounded by RequestTimeout as a
 // lone read is. One send is right there because such a caller waits on a budget of its own:
 // roles.Buckets.bucket, for one, opens a bucket again for a read whose caller waits two seconds for
 // it, and an open that kept sending would leave that read and every one after it unanswered rather
 // than save a start.
-func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool) (KeyValue, error) {
+func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, sendAgain bool) (KeyValue, error) {
 	// Its lines go where the client owning conn writes, and where slog.Default() points at each
 	// line when no client owns it: every caller of this function wants that one reading.
 	logger := loggerOwning(conn)
@@ -199,12 +187,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		send := open
 		open = func() (jetstream.KeyValue, error) { return readAgain(ctx, logger, request, readLimitOf(ctx), send) }
 	}
-	var watch jetstream.KeyValue
-	if created {
-		watch, err = awaitBucketApplied(ctx, logger, kv.Bucket(), BucketMissing, open)
-	} else {
-		watch, err = open()
-	}
+	watch, err := open()
 	if err != nil {
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), Reconnecting(err))
 	}
@@ -423,17 +406,17 @@ func (kv KeyValue) full(err error) error {
 // The read is a direct get, as every read of this build's buckets is but an edge listener's, which
 // is a get from the stream's leader (WithStreamMessageReads): nats.go sends a KV get
 // to the stream's $JS.API.DIRECT.GET subject whenever that stream carries AllowDirect, and every
-// bucket here carries it. A start creates its buckets with AllowDirect set, as nats.go's
-// CreateKeyValue does (bucketStreamConfig), and nats.KeyValueConfig holds no field that unsets it;
+// bucket here carries it. The provisioning step makes every bucket with AllowDirect set, as
+// nats.go's CreateKeyValue does, and nats.KeyValueConfig holds no field that unsets it;
 // mapStreamToKVS, which both CreateKeyValue and KeyValue return a handle through, reads that
 // stream's AllowDirect back as the handle's useDirect (readsDirect); and kvs.get passes
 // nats.DirectGet to the GetLastMsg behind every read that flag is
 // set on. Neither KV surface takes a per-read option for it: the legacy nats.KeyValue.Get takes a
 // key alone and jetstream.KeyValue.Get a context and a key, and the jetstream side builds the
 // same read (prepareKeyValueConfig sets AllowDirect, its own mapStreamToKVS sets useDirect, and
-// stream.getMsg sends the direct get an AllowDirect stream asks for). So with ENVOY_NATS_REPLICAS
-// above 1 a copy answers the read, one the queue group hands it at 90% caught up rather than when
-// it is current (EnsureKeyValue above), and what it answers stands up to one write behind the
+// stream.getMsg sends the direct get an AllowDirect stream asks for). So with a bucket of more
+// than one copy a copy answers the read, one the queue group hands it at 90% caught up rather than
+// when it is current, and what it answers stands up to one write behind the
 // bucket's leader. No test here reads a lagging copy: that takes a cluster, and these tests run
 // one server.
 //
@@ -1060,8 +1043,8 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // made during a handshake under a ctx that ends sooner answers once ConnLockWait has passed. A read
 // left running when Bounded returns ends when nats.go lets the lock go, and changes nothing.
 //
-// A start's waits on the cluster pass a nil conn (sentAgain, limitedRead, updateStream and the
-// stream ensure's migrate and purge): their requests go through a JetStream context that names a
+// A start's waits on the cluster pass a nil conn (sentAgain, limitedRead): their requests go
+// through a JetStream context that names a
 // send nats.go refuses while it reconnects (namedRequests), so such a send fails at once as
 // ErrReconnecting, and the step ends on that answer as it ends on any answer that is not a silence
 // (unanswered). A call that waits for its client's connection itself passes a nil conn too: a send

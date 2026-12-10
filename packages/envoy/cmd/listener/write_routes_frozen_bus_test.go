@@ -39,7 +39,7 @@ type writeRouteRig struct {
 func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
 	t.Helper()
 	relay := startListenerRelay(t, testnats.URL(t))
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}

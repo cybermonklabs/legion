@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -39,7 +40,7 @@ type sessionConsumerRig struct {
 func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+	client, err := bustest.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -1273,7 +1274,7 @@ func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	provisionTopology(t, grant.URL, seed)
 	grant.Grant(t, listenerGrantBeforeSessionConsumers()...)
 	credentials := []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}
-	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), credentials[0])
+	client, err := bustest.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), credentials[0])
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
@@ -1470,7 +1471,7 @@ func TestTheListenerDerivesItsInactiveThresholdFromItsOwnWindows(t *testing.T) {
 		horizon   = time.Minute
 	)
 	rig := newSessionConsumerRig(t,
-		session.WithSessionTTL(bucketAge),
+		withSessionBucketAge(t, bucketAge),
 		session.WithSessionLiveWindow(horizon),
 		session.WithSessionGoneHorizon(horizon),
 	)

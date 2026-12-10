@@ -43,7 +43,7 @@ const (
 func recordSizeBus(t *testing.T, maxValue int32) (*bus.Client, string) {
 	t.Helper()
 	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", recordTestMaxPayload), []string{"-js"}, true)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect to the small-payload server: %v", err)
 	}
@@ -74,7 +74,7 @@ func openRouteTestRegistries(t *testing.T, client *bus.Client, options ...store.
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for the interest and role claim caches: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn)
+	sessions, err := openSessionRegistry(t, ctx, client.Conn)
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}

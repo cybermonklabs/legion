@@ -87,21 +87,20 @@ func stalledSessionsRig(t *testing.T) (*listenerDeps, *stateClock) {
 // default where a row's bus.WithRequestWait(0) leaves the client none.
 func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption) (*listenerDeps, *stateClock) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
+	client, err := bustest.ConnectOwningStream([]string{uri}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(client.RequestWait()))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithRequestWait(client.RequestWait()))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
 	now := streamCreatedClock(t, client)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
-		session.WithSessionReplicas(1),
-		session.WithSessionTTL(time.Hour),
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn,
+		withSessionBucketAge(t, time.Hour),
 		session.WithSessionClock(now.Now),
 		session.WithSessionLiveWindow(time.Minute),
 		session.WithSessionGoneHorizon(2*time.Minute),
@@ -385,7 +384,7 @@ func TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass(t *te
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	if _, err := bus.SetKeyValueMaxAge(t.Context(), d.client.Conn, js, bus.SessionBucket, 90*time.Minute); err != nil {
+	if _, err := bustest.SetKeyValueMaxAge(t.Context(), d.client.Conn, js, bus.SessionBucket, 90*time.Minute); err != nil {
 		t.Fatalf("another process raising the bucket's maximum age: %v", err)
 	}
 	d.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{})

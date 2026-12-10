@@ -281,7 +281,7 @@ func TestAChunkedRowIsStoppedWholeAndLeavesNoChunkOfItsOldLayout(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &manualClock{at: time.Now()}
-	reg, err := Open(t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
+	reg, err := Open(t.Context(), conn, WithClock(clock.Now))
 	if err != nil {
 		t.Fatal(err)
 	}

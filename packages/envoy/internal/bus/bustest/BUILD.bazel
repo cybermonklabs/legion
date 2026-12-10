@@ -6,15 +6,17 @@ go_library(
         "bustest.go",
         "fixture.go",
         "narrow.go",
+        "owning.go",
         "provisioned.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/bus/bustest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

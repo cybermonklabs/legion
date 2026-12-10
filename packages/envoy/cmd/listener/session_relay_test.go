@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -110,7 +111,7 @@ func newRelayRigUnownedAsWith(t *testing.T, first, max time.Duration, edge *edge
 // options set a wait of their own.
 func relayRigClient(t *testing.T, url string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)...)
+	client, err := bustest.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -466,7 +467,7 @@ func TestASessionRelayRestartsAtTheAckFloorWhenItsConsumerConnectionReconnects(t
 	t.Parallel()
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -1450,7 +1451,7 @@ func TestARelayWhosePullFailedBeforeItFoundItsSessionGoneStillSaysItsHandOver(t 
 	// row runs; only moving the clock past the age makes the lookup read the record gone.
 	clock := &stateClock{}
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax,
-		session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now))
+		withSessionBucketAge(t, 2*session.GoneHorizon), session.WithSessionClock(clock.Now))
 	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
 	// it holds, before the row takes the session away. It is set before the relay starts.
 	rig.relays.receiptWait = 30 * time.Second
@@ -1583,7 +1584,7 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 	// the server directly, so it stays connected throughout.
 	hub := testnats.StartProxy(t, url)
 	link := testnats.StartProxy(t, url)
-	client, err := bus.ConnectOwningStream([]string{hub.URL()}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{hub.URL()}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the listener's main connection through its proxy: %v", err)
 	}
@@ -1763,7 +1764,7 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 	// the server directly, so they work while either proxy holds its connection.
 	hub := testnats.StartProxy(t, url)
 	link := testnats.StartProxy(t, url)
-	client, err := bus.ConnectOwningStream([]string{hub.URL()}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{hub.URL()}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the listener's main connection through its proxy: %v", err)
 	}
@@ -2245,7 +2246,7 @@ func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 	provisionTopology(t, uri, seed)
 	server.Grant(t, listenerGrantBeforeSessionConsumers()...)
 	credential := bus.WithEnvironment(testnats.SeedOnly(seed))
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), credential)
+	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), credential)
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
@@ -2313,9 +2314,11 @@ accounts {
 `
 	_, uri := testnats.StartConfig(t, serverConfig, []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
+	// No listener makes the stream: the provisioning step does, here as the listener's own user.
+	provisionListenerServer(t, uri, nil)
 
 	start, clock := heldStart(t, "")
-	cfg := config.Service{MachineID: "session-consumers-refused", NATSURLs: []string{uri}, NATSReplicas: 1}
+	cfg := config.Service{MachineID: "session-consumers-refused", NATSURLs: []string{uri}}
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test", logs)
 	type outcome struct {

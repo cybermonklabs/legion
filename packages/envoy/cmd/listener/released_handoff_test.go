@@ -232,7 +232,7 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 	t.Parallel()
 	harness := unplaceableHarness(t)
 	const released, unnamed = "ses_released_thread", "ses_unnamed_thread"
-	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
+	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(t))...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

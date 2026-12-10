@@ -1,0 +1,21 @@
+kind: Removed
+body: |-
+  No serving program makes, changes or deletes a stream or a bucket any more: the keeper and the
+  owning mode are gone (`bus.ConnectOwningStream`, `bus.WithKeptBuckets`, `bus.EnsureKeyValue`'s
+  create and raise, `bus.SetKeyValueMaxAge`). The provisioning step (`envoy-infra topology apply`)
+  makes every store at its row's copies, byte limit and age. Every listener, the edge listener and
+  the Dispatch server connect with `bus.Connect` and run one start check (`bus.StreamPresent`): a
+  server that holds no `ENVOY_NOTIFICATIONS` ends the start, naming the stream. A store a start
+  opens is `bus.OpenKeyValueAtStart`, which answers a bucket the server lacks with
+  `bus.ErrBucketMissing`, and the session reaper only reads the session bucket's age.
+
+  The deployed settings stay readable: `ENVOY_NATS_REPLICAS`, `ENVOY_STREAM_MAX_BYTES`,
+  `ENVOY_SESSION_MAX_AGE` and `ENVOY_STREAMS_OPERATOR_MADE=1` (or unset) are each logged once at
+  the start of envoy-listener and envoy-dispatch as retired and change nothing.
+  `ENVOY_STREAMS_OPERATOR_MADE=0`, which asked for the owning mode, and any value but `1` or none
+  refuse the start, naming the variable. `envoy-dispatch redeliver-webhooks` no longer reads
+  `ENVOY_NATS_REPLICAS`. `internal/topology`'s
+  `TestNoServingPackageChangesAStreamOrBucketConfiguration` holds every serving package to it.
+time: 2026-12-10T16:00:00Z
+custom:
+    Issue: INFRA-7052

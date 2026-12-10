@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -102,7 +103,7 @@ func copyStoredMessage(t *testing.T, conn *natsgo.Conn, stream, from, key string
 // registration does.
 func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID string) (*deliveryRefusal, sessionDeliveryOutcome)) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
+	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
 	if err != nil {
 		t.Fatalf("connect the listener's client: %v", err)
 	}

@@ -2,9 +2,11 @@ package bus
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -13,9 +15,7 @@ import (
 func TestCopiedBucketRefusalClearsOnAnyServerAnswer(t *testing.T) {
 	t.Parallel()
 	const info = "$JS.API.STREAM.INFO.KV_" + KnownSessionBucket
-	const update = "$JS.API.STREAM.UPDATE.KV_" + KnownSessionBucket
 	infoKey := bucketRequestKey{KnownSessionBucket, bucketStreamInfo}
-	updateKey := bucketRequestKey{KnownSessionBucket, bucketStreamUpdate}
 	for _, row := range []struct {
 		name     string
 		err      error
@@ -27,12 +27,10 @@ func TestCopiedBucketRefusalClearsOnAnyServerAnswer(t *testing.T) {
 		{"timeout", nats.ErrTimeout, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			clk := keeperTestClock()
+			clk := &steppedClock{now: time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)}
 			c := &Client{reconnectErrClock: clk.Now}
-			for key, subject := range map[bucketRequestKey]string{infoKey: info, updateKey: update} {
-				c.logBucketRefusal(key)
-				c.backOffBucketRefusal(grantRefusalOf(subject))
-			}
+			c.logBucketRefusal(infoKey)
+			c.backOffBucketRefusal(grantRefusalOf(info))
 			_, err := refusedBy(c, []string{info}, func() (struct{}, error) { return struct{}{}, row.err })
 			if err != row.err {
 				t.Fatalf("read error = %v, want %v", err, row.err)
@@ -43,32 +41,30 @@ func TestCopiedBucketRefusalClearsOnAnyServerAnswer(t *testing.T) {
 			if logAgain := c.logBucketRefusal(infoKey); logAgain != row.answered {
 				t.Errorf("would log the next refusal after %s = %t, answered = %t", row.name, logAgain, row.answered)
 			}
-			if wait := c.bucketGrantWait(updateKey); wait != CopiedBucketNoGrantBackoff || c.logBucketRefusal(updateKey) {
-				t.Errorf("read of %s cleared the refusal of %s (backoff %s)", info, update, wait)
-			}
 		})
 	}
 }
 
-func TestCopiedAndKeptBucketRefusalsMatchWholeSubjectTokens(t *testing.T) {
+func TestCopiedBucketRefusalsMatchWholeSubjectTokens(t *testing.T) {
 	t.Parallel()
-	c := &Client{keptBuckets: []string{"extra"}}
+	c := &Client{}
+	const extra = RoleClaimBucket
 	for subject, want := range map[string]bool{
 		"$JS.API.STREAM.INFO.KV_" + KnownSessionBucket:             true,
 		"$JS.API.CONSUMER.CREATE.KV_" + KnownSessionBucket + ".id": true,
-		"$JS.API.DIRECT.GET.KV_extra.key.with.dots":                true,
+		"$JS.API.DIRECT.GET.KV_" + extra + ".key.with.dots":        true,
 		"$KV." + KnownSessionBucket + ".key":                       true,
-		"$KV.extra.key.with.dots":                                  true,
-		"$JS.API.STREAM.INFO.KV_extra_prefix":                      false,
-		"$JS.API.STREAM.INFO.extra":                                false,
+		"$KV." + extra + ".key.with.dots":                          true,
+		"$JS.API.STREAM.INFO.KV_" + extra + "_prefix":              false,
+		"$JS.API.STREAM.INFO." + extra:                             false,
 		"$JS.API.STREAM.INFO.KV_unknown":                           false,
-		"$KV.extra_prefix.key":                                     false,
-		"$KV.extra":                                                false,
-		"$KV.extra.":                                               false,
-		"$JS.API.KV_extra":                                         false,
-		"$JS.API.STREAM.INFO.KV_extra.extra":                       false,
-		"$JS.API.STREAM.UPDATE.KV_extra.extra":                     false,
-		"notifications.KV_extra":                                   false,
+		"$KV." + extra + "_prefix.key":                             false,
+		"$KV." + extra:                                             false,
+		"$KV." + extra + ".":                                       false,
+		"$JS.API.KV_" + extra:                                      false,
+		"$JS.API.STREAM.INFO.KV_" + extra + ".extra":               false,
+		"$JS.API.STREAM.UPDATE.KV_" + extra:                        true,
+		"notifications.KV_" + extra:                                false,
 	} {
 		if _, got := c.bucketSubjectKey(subject); got != want {
 			t.Errorf("bucketSubjectKey(%q) matched = %t, want %t", subject, got, want)
@@ -76,10 +72,10 @@ func TestCopiedAndKeptBucketRefusalsMatchWholeSubjectTokens(t *testing.T) {
 	}
 }
 
-func TestCopiedAndKeptBucketRefusalsAreBoundedByRequestKind(t *testing.T) {
+func TestCopiedBucketRefusalsAreBoundedByRequestKind(t *testing.T) {
 	t.Parallel()
-	c := &Client{keptBuckets: []string{"kept"}}
-	for _, bucket := range []string{KnownSessionBucket, "kept"} {
+	c := &Client{}
+	for _, bucket := range []string{KnownSessionBucket, SessionBucket} {
 		for _, row := range []struct{ prefix, kind string }{
 			{"$KV." + bucket + ".", "KV"},
 			{"$JS.API.DIRECT.GET.KV_" + bucket + ".", "DIRECT.GET"},
@@ -159,8 +155,7 @@ func TestCopiedBucketWatchAnswerClearsLoggedConsumerCreate(t *testing.T) {
 	}
 }
 
-// TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing catches a STREAM.INFO or
-// STREAM.UPDATE refusal that sets hasBucketRefusalLog, or keeps it set once the marks the flag
+// TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing catches a STREAM.INFO refusal that sets hasBucketRefusalLog, or keeps it set once the marks the flag
 // reads are cleared. Only the answer of that stream request clears its mark (refusedByRecord), so
 // for as long as a hub's grant lacks the bucket every key read and write the bus serves would
 // build its subjects and clear nothing (refusedAfter). A consumer create's refusal still sets the
@@ -169,9 +164,7 @@ func TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing(t *testing.T) 
 	t.Parallel()
 	c := &Client{}
 	info := bucketRequestKey{KnownSessionBucket, bucketStreamInfo}
-	update := bucketRequestKey{KnownSessionBucket, bucketStreamUpdate}
 	c.logBucketRefusal(info)
-	c.logBucketRefusal(update)
 	_, _ = refusedAfter(c, func() []string {
 		t.Fatal("an answered key request built its subjects while only stream refusals were logged")
 		return nil
@@ -191,7 +184,7 @@ func TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing(t *testing.T) 
 	if !c.logBucketRefusal(create) {
 		t.Error("a successful watch did not clear the consumer create refusal")
 	}
-	if c.logBucketRefusal(info) || c.logBucketRefusal(update) {
+	if c.logBucketRefusal(info) {
 		t.Error("an answered key or watch request cleared a stream refusal it never sent")
 	}
 }
@@ -229,4 +222,11 @@ func TestSimultaneousCopiedBucketProbesShareARefusal(t *testing.T) {
 			t.Errorf("second probe = %v, want the first probe's backoff", err)
 		}
 	})
+}
+
+// grantRefusalOf is the error a request to subject is answered with when the server refuses it
+// under the connection's grant: the server's violation, named ErrPublishDenied
+// (deniedPublishError).
+func grantRefusalOf(subject string) error {
+	return deniedPublishError(subject, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
 }

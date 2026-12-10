@@ -46,14 +46,14 @@ func newLegionAgentRegistry(store *legionagents.Store) *legionAgentRegistry {
 // bucket.
 func newLegionListener(t *testing.T, client *bus.Client) *legionListener {
 	t.Helper()
-	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
+	sessions, err := openSessionRegistry(t, t.Context(), bustest.Fixture(client.Conn))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
-	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -621,9 +621,10 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(latest.Close)
+	bustest.Fixture(latest)
 
 	firstStore := l.deps.legionAgents.store()
-	latestStore, err := legionagents.Open(testwait.Context(t), latest, legionagents.WithReplicas(1))
+	latestStore, err := legionagents.Open(testwait.Context(t), latest)
 	if err != nil {
 		t.Fatalf("open the registry bucket on the latest connection: %v", err)
 	}

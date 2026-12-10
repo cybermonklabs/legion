@@ -203,7 +203,7 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 	clock := &knownClock{at: time.Now()}
 	timers := clocktest.New(clock.Now())
 	logs := &lockedLog{}
-	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), WithKnownSessionClock(clock.Now),
+	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionClock(clock.Now),
 		WithKnownSessionRepairClock(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
@@ -394,7 +394,7 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 // and waits for its cache.
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
-	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now)}, extra...)
+	options := append([]KnownSessionsOption{WithKnownSessionClock(now)}, extra...)
 	known, err := OpenKnownSessions(t.Context(), conn, options...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
@@ -665,7 +665,7 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	logs := &lockedLog{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	known := newKnownSessions(conn, knownSessionsOpts{now: clock.Now, log: log})
-	kv, err := openKnownBucket(ctx, conn, 1, knownBucketOpenWait, knownBucketServeWait)
+	kv, err := openKnownBucket(ctx, conn, knownBucketOpenWait, knownBucketServeWait)
 	if err != nil {
 		t.Fatal(err)
 	}

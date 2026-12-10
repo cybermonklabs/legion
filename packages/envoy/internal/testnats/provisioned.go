@@ -5,6 +5,7 @@ package testnats
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -33,6 +34,9 @@ type provisioning struct {
 	// rowChanges are the changes to single rows, in the order their options came, each made after
 	// the copies and the cap are set, so a row's own limit wins over the cap.
 	rowChanges []func([]topology.Store) error
+	// withoutSelection leaves the session consumers' selection bucket out of the table
+	// (WithoutSessionConsumersBucket).
+	withoutSelection bool
 }
 
 // WithInputs declares the table for inputs (topology.DeclaredFor), each unset input at its
@@ -68,6 +72,17 @@ func WithMaxBytesCap(limit int64) ProvisionOption {
 // fit the file store of any machine's disk, and the package's shared server (URL) holds the
 // reservations of every test that runs beside another on it.
 const FixtureMaxBytesCap int64 = 8 << 20
+
+// WithoutSessionConsumersBucket leaves the session consumers' selection bucket
+// (topology.SessionConsumersBucket) out of the table, for a fixture of tests that start listeners:
+// the operator's create-bucket makes that bucket with its sentinel
+// (consumernames.CreateSessionBucket), which a test that needs the bucket calls itself, and a
+// listener in the fixed naming mode runs today's names on a server that holds no such bucket but
+// waits at its start on one that holds no sentinel (cmd/listener awaitFixedNaming), which the
+// table's row alone makes.
+func WithoutSessionConsumersBucket() ProvisionOption {
+	return func(p *provisioning) { p.withoutSelection = true }
+}
 
 // WithRowMaxBytes sets the byte limit of the row whose stream is name (topology.Store.Name: a
 // stream's name, KV_<bucket> for a bucket, OBJ_<store> for an object store) to maxBytes.
@@ -141,6 +156,11 @@ func (p *provisioning) rows(conn *natsgo.Conn) (rows []topology.Store, replicas 
 		inputs.Replicas = reconcile.Copies(conn)
 	}
 	rows = topology.DeclaredFor(inputs)
+	if p.withoutSelection {
+		rows = slices.DeleteFunc(rows, func(row topology.Store) bool {
+			return row.Bucket != nil && row.Bucket.Bucket == topology.SessionConsumersBucket
+		})
+	}
 	for i := range rows {
 		if limit := rowMaxBytes(&rows[i]); p.maxBytesCap > 0 && *limit > p.maxBytesCap {
 			*limit = p.maxBytesCap

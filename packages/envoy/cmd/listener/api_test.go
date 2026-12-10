@@ -869,12 +869,12 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 	deliveryClock := clocktest.New(time.Now())
 	open := func(name string) *listenerDeps {
 		t.Helper()
-		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1)}, stores...)...)
+		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{}, stores...)...)
 		if err != nil {
 			t.Fatalf("open the %s's interest registry: %v", name, err)
 		}
 		waitForRegistry(t, registry)
-		sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now))
+		sessions, err := openSessionRegistry(t, t.Context(), client.Conn, session.WithSessionClock(sessionClock.Now))
 		if err != nil {
 			t.Fatalf("open the %s's session registry: %v", name, err)
 		}
@@ -882,7 +882,7 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 		// Every listener serves the Legion agent registry's routes, empty until a daemon writes
 		// (main.go's openLegionAgentRegistry); a Dispatch in front of this one asks them for a
 		// session it delivers to, and a registry left nil would panic on that read.
-		agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+		agents, err := legionagents.Open(t.Context(), client.Conn)
 		if err != nil {
 			t.Fatalf("open the %s's legion agent registry: %v", name, err)
 		}
@@ -1425,7 +1425,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		var err error
 		// The claimant is another listener of the harness's machine, so it stamps on the harness's
 		// session clock.
-		if claimant.sessions, err = session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(harness.sessionClock.Now)); err != nil {
+		if claimant.sessions, err = openSessionRegistry(t, t.Context(), harness.client.Conn, session.WithSessionClock(harness.sessionClock.Now)); err != nil {
 			t.Fatalf("open the claimant's session registry: %v", err)
 		}
 		harness.sessions.StopWatch()
@@ -1721,13 +1721,12 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 		sessionTTL = stagedAhead
 	)
 	sessionClock := clocktest.New(time.Now())
-	firstRegistry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	firstRegistry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open first role registry: %v", err)
 	}
-	firstSessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
-		session.WithSessionReplicas(1),
-		session.WithSessionTTL(sessionTTL),
+	firstSessions, err := openSessionRegistry(t, t.Context(), client.Conn,
+		withSessionBucketAge(t, sessionTTL),
 		session.WithSessionClock(sessionClock.Now))
 	if err != nil {
 		t.Fatalf("open first session registry: %v", err)
@@ -1760,11 +1759,11 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 	var elapsed atomic.Int64
 	opened := time.Now()
 	clock := func() time.Time { return opened.Add(time.Duration(elapsed.Load())) }
-	restoredRegistry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock))
+	restoredRegistry, err := store.Open(t.Context(), client.Conn, store.WithClock(clock))
 	if err != nil {
 		t.Fatalf("restore role registry: %v", err)
 	}
-	restoredSessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now))
+	restoredSessions, err := openSessionRegistry(t, t.Context(), client.Conn, session.WithSessionClock(sessionClock.Now))
 	if err != nil {
 		t.Fatalf("restore session registry: %v", err)
 	}
@@ -2610,16 +2609,16 @@ func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
-	routeClient, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	routeClient, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open session registry connection: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, routeClient) })
-	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(routeClient.Conn), session.WithSessionReplicas(1))
+	sessions, err := openSessionRegistry(t, t.Context(), bustest.Fixture(routeClient.Conn))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -3004,7 +3003,7 @@ func TestTheSenderStampReadsAnInterestTheCacheMissedThroughToTheBucket(t *testin
 			client := setupPublishTestClient(t)
 			registry, sessions := setupSessionsTest(t, nil, []string{target})
 			registry.EndWatch(testwait.Context(t))
-			writer, err := store.Open(t.Context(), setupPublishTestClient(t).Conn, store.WithReplicas(1))
+			writer, err := store.Open(t.Context(), setupPublishTestClient(t).Conn)
 			if err != nil {
 				t.Fatalf("open the writing listener's registry: %v", err)
 			}
@@ -3088,7 +3087,7 @@ func TestTheSenderStampReadsATitleTheCacheMissedThroughToTheBucket(t *testing.T)
 			sessionClock := clocktest.New(time.Now())
 			registry, sessions := setupSessionsTest(t, nil, []string{target}, session.WithSessionClock(sessionClock.Now))
 			sessions.EndWatch(testwait.Context(t))
-			writer, err := session.OpenSessionRegistry(t.Context(), setupPublishTestClient(t).Conn, session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now))
+			writer, err := openSessionRegistry(t, t.Context(), setupPublishTestClient(t).Conn, session.WithSessionClock(sessionClock.Now))
 			if err != nil {
 				t.Fatalf("open the writing listener's session registry: %v", err)
 			}
@@ -3390,19 +3389,19 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 	}
 	bustest.Fixture(client.Conn)
 	t.Cleanup(func() { bustest.Close(t, client) })
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
 	// ses_live, the claimant of a long role, stays live on a clock that stands still.
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn, session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
 	if err := sessions.Put("ses_live", session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
 		t.Fatalf("register ses_live: %v", err)
 	}
-	legionAgents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+	legionAgents, err := legionagents.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open legion agent registry: %v", err)
 	}
@@ -4780,14 +4779,14 @@ func decodeRegistrationView(t *testing.T, recorder *httptest.ResponseRecorder) l
 func registrationViewDeps(t *testing.T) *listenerDeps {
 	t.Helper()
 	client := setupPublishTestClient(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	// Each row reads its session live on a clock that stands still, however long it takes.
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn, session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}

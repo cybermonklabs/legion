@@ -1,23 +1,17 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"errors"
-	"fmt"
+	"log/slog"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -53,111 +47,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("ENVOY_NATS_SOCKS5_PROXY=socks5://127.0.0.1:1055: err = %v, want the address refused as a URL, naming the setting", err)
 		}
 	},
-	"ENVOY_NATS_REPLICAS": func(t *testing.T) {
-		if boot := resolveWith(t, nil); boot.NATSReplicas != 1 {
-			t.Errorf("unset: NATSReplicas = %d, want 1", boot.NATSReplicas)
-		}
-		if boot := resolveWith(t, map[string]string{"ENVOY_NATS_REPLICAS": " 3 "}); boot.NATSReplicas != 3 {
-			t.Errorf("NATSReplicas = %d, want 3", boot.NATSReplicas)
-		}
-		for _, value := range []string{"0", "-1", "6", "x"} {
-			refusedWith(t, map[string]string{"ENVOY_NATS_REPLICAS": value}, fmt.Sprintf("invalid ENVOY_NATS_REPLICAS %q", value))
-		}
-		// Its three readers, on a single server, which refuses a create at more than one copy
-		// and names the setting: the stream main's publisher reconciles
-		// (dispatchStreamOptions) on its first connection, in the background, so the refusal
-		// reaches the reconnect hook's logged error (dispatchStart.awaitHookFailure), the
-		// webhook sweeper's bucket (webhookSweeper's Open) and the bucket redeliver-webhooks
-		// opens. stream_replicas_test.go raises the same on a cluster.
-		_, url := testnats.Start(t)
-		three := map[string]string{"ENVOY_NATS_REPLICAS": "3"}
-		refused := connectDispatchStream(t, []string{url}, three)
-		refusal := refused.awaitHookFailure(t)
-		refused.client.Close()
-		if !strings.Contains(refusal.Error, "ENVOY_NATS_REPLICAS=3: ") {
-			t.Errorf("the stream at ENVOY_NATS_REPLICAS=3 on one server: logged %q, want the server's refusal naming the setting", refusal.Error)
-		}
-		conn := testnats.Connect(t, url)
-		t.Cleanup(conn.Close)
-		js, err := conn.JetStream()
-		if err != nil {
-			t.Fatalf("open JetStream: %v", err)
-		}
-		if info, err := js.StreamInfo(bus.Stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
-			t.Errorf("after the refused start at ENVOY_NATS_REPLICAS=3 the stream is %+v (%v), want none created", info, err)
-		}
-		client := startDispatchStream(t, []string{url}, nil)
-		key, pemText := githubapptest.Key(t)
-		app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
-		// The sweep's App client and redeliver-webhooks both read the GitHub rate limits
-		// every process shares, so each needs the database that holds them.
-		database := storetest.Open(t)
-		sweeper, err := webhookSweeper(client, database, app, "", resolveWith(t, three).NATSReplicas)
-		if err != nil {
-			t.Fatalf("build the webhook sweeper: %v", err)
-		}
-		if _, err := sweeper.Open(t.Context()); err == nil || !strings.Contains(err.Error(), "ENVOY_NATS_REPLICAS=3: ") {
-			t.Errorf("the redelivery bucket at ENVOY_NATS_REPLICAS=3 on one server: err = %v, want the server's refusal naming the setting", err)
-		}
-		github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
-		for value, want := range map[string]string{"3": "ENVOY_NATS_REPLICAS=3: ", "6": `invalid ENVOY_NATS_REPLICAS "6"`} {
-			var stdout, stderr bytes.Buffer
-			code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
-				"NATS_URLS":                url,
-				"DATABASE_URL":             database.Pool.Config().ConnString(),
-				"XDG_CONFIG_HOME":          t.TempDir(),
-				"DISPATCH_APP_CLIENT_ID":   replicasTestClientID,
-				"DISPATCH_APP_PEM_B64":     pemText,
-				"DISPATCH_GITHUB_API_BASE": github.URL(),
-				"ENVOY_NATS_REPLICAS":      value,
-			}), &stdout, &stderr)
-			if code != 1 || !strings.Contains(stdout.String(), want) {
-				t.Errorf("redeliver-webhooks with ENVOY_NATS_REPLICAS=%s on one server: exit %d, stdout %q; want 1 and %q", value, code, stdout.String(), want)
-			}
-		}
-	},
-	"ENVOY_STREAM_MAX_BYTES": func(t *testing.T) {
-		if boot := resolveWith(t, nil); boot.StreamMaxBytes != 0 {
-			t.Errorf("unset: StreamMaxBytes = %d, want 0, no limit set", boot.StreamMaxBytes)
-		}
-		if boot := resolveWith(t, map[string]string{"ENVOY_STREAM_MAX_BYTES": " 1048576 "}); boot.StreamMaxBytes != 1<<20 {
-			t.Errorf("StreamMaxBytes = %d, want %d", boot.StreamMaxBytes, 1<<20)
-		}
-		for _, value := range []string{"0", "-5", "x"} {
-			refusedWith(t, map[string]string{"ENVOY_STREAM_MAX_BYTES": value}, fmt.Sprintf("invalid ENVOY_STREAM_MAX_BYTES %q", value))
-		}
-		// Its reader: the stream main's publisher creates (dispatchStreamOptions) holds the
-		// limit and refuses new messages once full.
-		_, url := testnats.Start(t)
-		client := startDispatchStream(t, []string{url}, map[string]string{"ENVOY_STREAM_MAX_BYTES": "1048576"})
-		info, err := client.JS().StreamInfo(bus.Stream)
-		if err != nil || info.Config.MaxBytes != 1<<20 || info.Config.Discard != natsgo.DiscardNew {
-			t.Errorf("stream = %+v, %v; want a byte limit of %d discarding new", info, err, 1<<20)
-		}
-	},
+	"ENVOY_NATS_REPLICAS":    retiredSettingCase("ENVOY_NATS_REPLICAS", "3"),
+	"ENVOY_STREAM_MAX_BYTES": retiredSettingCase("ENVOY_STREAM_MAX_BYTES", "10GB"),
+	"ENVOY_SESSION_MAX_AGE":  retiredSettingCase("ENVOY_SESSION_MAX_AGE", "90m"),
 	"ENVOY_STREAMS_OPERATOR_MADE": func(t *testing.T) {
-		if err := natsConnect(map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "yes"}, localNATS); err == nil || !strings.Contains(err.Error(), `invalid ENVOY_STREAMS_OPERATOR_MADE "yes"`) {
-			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=yes: connect = %v, want the value refused by name", err)
-		}
-		// Its reader: the publisher main builds (dispatchStreamOptions), against a server with no
-		// stream, reads it and makes none: its first connection's reconcile fails naming the
-		// stream and the operator's command, and the server is left with no stream.
-		_, url := testnats.Start(t)
-		start := connectDispatchStream(t, []string{url}, map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "1"})
-		failure := start.awaitHookFailure(t)
-		start.client.Close()
-		if !strings.Contains(failure.Error, bus.Stream) || !strings.Contains(failure.Error, "envoy-infra streams update") {
-			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the first reconcile failed %q, want it to name %s and envoy-infra streams update", failure.Error, bus.Stream)
-		}
-		admin := testnats.Connect(t, url)
-		defer admin.Close()
-		js, err := admin.JetStream()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := js.StreamInfo(bus.Stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
-			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the stream after Dispatch's start: %v, want none made", err)
-		}
+		retiredSettingCase("ENVOY_STREAMS_OPERATOR_MADE", "1")(t)
+		// 0 asked for the owning mode, which no build runs, and any other value names no mode: both
+		// refuse the start, naming the variable (bus.CheckStreamsOperatorMade).
+		refusedWith(t, map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "0"}, "ENVOY_STREAMS_OPERATOR_MADE=0")
+		refusedWith(t, map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "yes"}, `invalid ENVOY_STREAMS_OPERATOR_MADE "yes"`)
 	},
 	"NATS_NKEY_SEED": func(t *testing.T) {
 		if err := natsConnect(map[string]string{"NATS_NKEY_SEED": "not a seed"}, localNATS); err == nil || !strings.Contains(err.Error(), "NATS_NKEY_SEED does not hold a valid nkey seed") {
@@ -207,3 +105,27 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 })
+
+// retiredSettingCase is the reader case of a setting of the retired owning mode
+// (bus.RetiredServingSettings): set to value, which a parser of the setting may refuse, it starts
+// the server with the settings of a deployment that sets none (resolveBootConfig), and the start
+// logs it exactly once as set and ignored, naming it (warnRetiredSettings).
+func retiredSettingCase(name, value string) func(t *testing.T) {
+	return func(t *testing.T) {
+		if got, want := resolveWith(t, map[string]string{name: value}), resolveWith(t, nil); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s=%s: resolveBootConfig = %+v, want %+v, the settings of a deployment that sets none", name, value, got, want)
+		}
+		logged := &logtest.Buffer{}
+		logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
+		warnRetiredSettings(bootEnvironment(map[string]string{name: value}))
+		if lines := strings.Count(logged.String(), name+" is set and ignored"); lines != 1 {
+			t.Errorf("%s=%s: the start logged %d lines naming it as set and ignored, want 1:\n%s", name, value, lines, logged.String())
+		}
+		unset := &logtest.Buffer{}
+		logtest.SetDefault(t, slog.NewJSONHandler(unset, nil))
+		warnRetiredSettings(bootEnvironment(nil))
+		if strings.Contains(unset.String(), name) {
+			t.Errorf("%s unset: the start logged it:\n%s", name, unset.String())
+		}
+	}
+}

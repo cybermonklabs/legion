@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -88,7 +87,7 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 	`); err != nil {
 		t.Fatalf("seed the issue for pull request attribution: %v", err)
 	}
-	_, natsURL := testnats.Start(t)
+	_, natsURL := multiprocessNATS(t)
 	ci := makeCIStateBucket(t, natsURL)
 	if err := ci.Record(t.Context(), contracts.CIObservation{
 		Owner: windowOffOwner, Repo: windowOffName, Number: "7", SHA: windowOffHead, CheckName: "build",

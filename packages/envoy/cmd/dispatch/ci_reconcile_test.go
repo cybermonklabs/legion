@@ -57,7 +57,7 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedCIReconcileHead(t, database)
-	_, natsURL := testnats.Start(t)
+	_, natsURL := multiprocessNATS(t)
 	makeCIStateBucket(t, natsURL)
 	github := startCIReconcileGitHub(t)
 	_, pemText := githubapptest.Key(t)

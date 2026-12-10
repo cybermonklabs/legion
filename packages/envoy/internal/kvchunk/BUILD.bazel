@@ -28,6 +28,7 @@ go_test(
     embed = [":kvchunk"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/kvchunk/kvchunktest",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/testnats",

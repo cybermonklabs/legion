@@ -10,6 +10,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -83,7 +84,7 @@ func TestARegistrationWhoseKnownSessionRecordIsNotWrittenIsRefusedForItsClientTo
 	t.Parallel()
 	url := testnats.URL(t)
 	relay := startListenerRelay(t, url)
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
@@ -126,7 +127,7 @@ func TestARegistrationWhoseKnownSessionChunkIsNotWrittenIsRefusedAndLeavesNoReco
 	t.Parallel()
 	url := testnats.URL(t)
 	relay := startListenerRelay(t, url)
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}

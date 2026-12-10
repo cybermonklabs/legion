@@ -15,7 +15,6 @@ import (
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -322,7 +321,7 @@ func TestMergeGroupCancelDisabledMakesNoCalls(t *testing.T) {
 func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	_, natsURL := testnats.Start(t)
+	_, natsURL := multiprocessNATS(t)
 	primaryKey, _ := githubapptest.Key(t)
 	cancelKey, cancelPEM := githubapptest.Key(t)
 	github := startGroupCancelGitHub(t, &primaryKey.PublicKey, &cancelKey.PublicKey)

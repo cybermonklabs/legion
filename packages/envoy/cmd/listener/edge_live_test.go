@@ -26,6 +26,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -117,7 +119,7 @@ func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dis
 		}
 	}
 	dispatchSeed := hub.seeds[dispatch]
-	client, err := bus.ConnectOwningStream([]string{hub.uri}, bus.WithName(dispatch), bus.WithEnvironment(testnats.SeedOnly(dispatchSeed)))
+	client, err := bustest.ConnectOwningStream([]string{hub.uri}, bus.WithName(dispatch), bus.WithEnvironment(testnats.SeedOnly(dispatchSeed)))
 	if err != nil {
 		t.Fatalf("Dispatch's user connects to the stream the topology made: %v", err)
 	}
@@ -136,7 +138,7 @@ func (h edgeLiveHub) provision(t *testing.T) {
 		t.Fatalf("connect as the operator to apply the topology: %v", err)
 	}
 	defer conn.Close()
-	testnats.ProvisionedConn(t, conn, testnats.WithMaxBytesCap(provisionedMaxBytes))
+	testnats.ProvisionedConn(t, conn, testnats.WithMaxBytesCap(provisionedMaxBytes), testnats.WithoutSessionConsumersBucket())
 }
 
 // violations is every permissions violation the server has logged, as kind and subject.
@@ -450,11 +452,10 @@ func edgeRoleEnvelope(topic, summary string) contracts.Envelope {
 
 // No listener makes the spent-proof bucket an edge listener starts against: the topology's
 // provisioning makes it, as it makes every bucket. The rig's operator leaves that one bucket out;
-// a shared listener that takes no broker tokens, whose grant (natsgrant.ListenerHost) holds no
-// bucket's create, then ends its start naming the create of bus.DPoPProofBucket, which the server
-// refused, and the server still holds no such bucket. The operator applies the topology again,
-// which makes the bucket at the configuration a broker-token listener opens
-// (ensureSpentProofBucket): file storage, one copy at this rig's count, one value per key and
+// a shared listener that takes no broker tokens then ends its start naming the missing
+// bus.DPoPProofBucket (openSpentProofBucket, bus.ErrBucketMissing), creating nothing, and the
+// server still holds no such bucket. The operator applies the topology again, which makes the
+// bucket at its row's configuration: file storage, one copy at this rig's count, one value per key and
 // ciphertoken.SpentProofRetention as its age. The shared listener then starts, and so does the
 // edge, which registers its session under a broker token, recording the token's proof in that
 // bucket.
@@ -468,8 +469,8 @@ func TestNoListenerMakesTheSpentProofBucketAnEdgeListenerStartsAgainst(t *testin
 	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Fatalf("the shared listener exited %d on a server with no %s bucket, want 1:\n%s", code, bus.DPoPProofBucket, output)
 	}
-	if create := "$JS.API.STREAM.CREATE.KV_" + bus.DPoPProofBucket; !strings.Contains(output, create) {
-		t.Fatalf("the shared listener's start did not end naming the refused %s:\n%s", create, output)
+	if missing := "KV_" + bus.DPoPProofBucket + " STREAM.INFO: bucket is missing"; !strings.Contains(output, missing) {
+		t.Fatalf("the shared listener's start did not end naming the missing bucket (%q):\n%s", missing, output)
 	}
 	if _, err := rig.dispatch.JS().StreamInfo("KV_" + bus.DPoPProofBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
 		t.Fatalf("the %s bucket after the shared listener's refused start: %v, want not found", bus.DPoPProofBucket, err)

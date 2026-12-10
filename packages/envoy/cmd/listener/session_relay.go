@@ -454,7 +454,8 @@ const (
 	// gone horizon leaves that cache before a pass of it judges the session gone. A bucket
 	// `envoy-infra buckets` creates keeps a record for 2 hours (session.BucketMaxAge), past the
 	// default horizon (session.GoneHorizon), but one an older build created keeps a record five
-	// minutes until ENVOY_SESSION_MAX_AGE raises it.
+	// minutes until the provisioning step raises it
+	// (`envoy-infra topology apply --session-max-age`).
 	// The sweep is what ends such a consumer, one pass after the record left the bucket
 	// (sessionConsumerSweep), and the stream's inactive threshold
 	// (bus.SessionConsumerInactiveThreshold) is the backstop behind the sweep; until one of them

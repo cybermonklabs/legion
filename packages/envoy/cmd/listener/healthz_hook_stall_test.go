@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -153,7 +154,7 @@ func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
 func hookStallFixture(t *testing.T, consumer string) (*bus.Client, *clocktest.Fake, func() (int, map[string]any)) {
 	t.Helper()
 	clock := clocktest.New(time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC))
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)},
+	client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)},
 		bus.WithReplicas(1),
 		bus.WithReconnectErrClock(clock.Now))
 	if err != nil {

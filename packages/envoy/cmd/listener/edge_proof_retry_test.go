@@ -142,7 +142,7 @@ func newEdgeLBRig(t *testing.T, edge bool) *edgeLBRig {
 		t.Fatalf("write the listener's own account token: %v", err)
 	}
 	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), client.Conn, 1); err != nil {
+	if err := tokens.open(t.Context(), client.Conn); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	busFault := func(w http.ResponseWriter) { writeBusUnavailable(context.Background(), w, errors.New("nats: timeout")) }
@@ -282,7 +282,7 @@ func TestEdgeReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
-	kv, err := ensureSpentProofBucket(t.Context(), client.Conn, js, 1)
+	kv, err := openSpentProofBucket(t.Context(), client.Conn, js)
 	if err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
@@ -328,7 +328,7 @@ func TestEdgeGivesBackOnlyItsOwnRequestsProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), client.Conn, 1); err != nil {
+	if err := tokens.open(t.Context(), client.Conn); err != nil {
 		t.Fatal(err)
 	}
 	entered, release := make(chan struct{}), make(chan struct{})

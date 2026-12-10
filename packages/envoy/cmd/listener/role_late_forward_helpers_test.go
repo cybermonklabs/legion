@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -46,7 +47,7 @@ func lateForwardHub(t *testing.T, machine string) (listenerURL, sessionsURL stri
 	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    { user: listener, password: listener, permissions: %s },\n    { user: sessions, password: sessions },\n    { user: operator, password: operator }\n  ]\n}\n",
 		grantPermissions(natsgrant.Listener(machine)))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
-	testnats.Provisioned(t, asUser(t, uri, "operator"), testnats.WithMaxBytesCap(provisionedMaxBytes))
+	testnats.Provisioned(t, asUser(t, uri, "operator"), testnats.WithMaxBytesCap(provisionedMaxBytes), testnats.WithoutSessionConsumersBucket())
 	return asUser(t, uri, "listener"), asUser(t, uri, "sessions")
 }
 
@@ -71,7 +72,7 @@ func newLateForwardRig(t *testing.T) (*crashRig, string) {
 // (crashRig.storedAt).
 func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	rig.t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(rig.t, bus.WithReplicas(1))...)
+	client, err := bustest.ConnectOwningStream([]string{url}, heldClient(rig.t, bus.WithReplicas(1))...)
 	if err != nil {
 		rig.t.Fatalf("connect listener %s: %v", machine, err)
 	}

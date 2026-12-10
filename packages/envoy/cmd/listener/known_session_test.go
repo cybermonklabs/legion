@@ -360,7 +360,7 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
@@ -403,7 +403,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	// harness's stores opened on it end their bucket calls when the server answers them. The store's
 	// request for the bucket the grant refuses is nats.go's own, bounded by deniedBucketOpenWait,
 	// which no clock of the module reaches.
-	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+	client, err := bustest.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)),
 		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithLogger(slog.New(slog.NewJSONHandler(connectionLog, nil))))
 	if err != nil {
@@ -412,7 +412,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	storeLog := &cmdtest.LockedBuffer{}
-	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(1),
+	known, err := session.OpenKnownSessions(t.Context(), client.Conn,
 		session.WithKnownSessionLogger(slog.New(slog.NewJSONHandler(storeLog, nil))),
 		session.WithKnownSessionOpenWait(deniedBucketOpenWait))
 	if err != nil {

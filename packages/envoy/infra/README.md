@@ -13,15 +13,13 @@ Pulumi language needs only the Pulumi CLI:
 | `envoy-infra:gcp:ClusteredNatsHub` | NATS with JetStream as three servers on a GKE cluster, one per zone, through the `nats` Helm chart, with an optional session listener, which the hub runs as a workload of its own, and an optional tailnet entry whose hosts forward the tailnet's connections to NATS and to that listener; without the tailnet entry the listener is reached inside the cluster alone: see [gcp:ClusteredNatsHub](#gcpclusterednatshub). |
 | `envoy-infra:gcp:Dispatch` | Dispatch on GKE Autopilot, with Cloud SQL, served over a tailnet and, only to the namespaces `allowedNamespaces` names, inside its cluster; at `publicOrigin`, an address an entrance of the deployment's own serves, with Google sign-in, beside the tailnet name or alone, or behind Identity-Aware Proxy with the tailnet inputs unset; at the other addresses `servedOrigins` lists, and no more at the ones `formerOrigins` lists; inside that cluster alone with the tailnet inputs and `publicOrigin` unset, or the cluster alone with `clusterOnly`. It makes its own cluster and its own Cloud SQL instance, or uses a GKE cluster (`existingCluster`), a Cloud SQL instance (`existingDatabaseInstance`), or both, that another program makes: see [gcp:Dispatch](#gcpdispatch). |
 
-The listener creates the `ENVOY_NOTIFICATIONS` stream itself when it starts, at the deployment's
-replica count, `ENVOY_NATS_REPLICAS` (1 to 5, default 1), and raises the stream and each bucket
-it finds with fewer copies, at start and every 30 seconds after. The copies stay at that count only
-when every Envoy program of the deployment carries the same value, so a clustered deployment sets
-it in every listener and in the Dispatch server: JetStream's stream update has no compare-and-swap,
-and a start with a lower or unset value can put the old copies back until the next pass raises
-them. More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
-`gcp:NatsHub` deploy, refuses it, and the listener's start then stops with an error naming
-`ENVOY_NATS_REPLICAS`.
+No serving program makes or changes the `ENVOY_NOTIFICATIONS` stream or a key-value bucket: the
+provisioning step (`envoy-infra topology apply`) makes every store at its row's copies, byte limit
+and age, and a listener or Dispatch server whose server holds no stream ends its start, naming the
+stream. `ENVOY_NATS_REPLICAS`, `ENVOY_STREAM_MAX_BYTES`, `ENVOY_SESSION_MAX_AGE` and
+`ENVOY_STREAMS_OPERATOR_MADE=1`, which the components below may still render, are retired in a
+serving program: each one set is logged once at start and changes nothing.
+`ENVOY_STREAMS_OPERATOR_MADE=0` refuses the start, naming the variable.
 
 No listener creates the key-value buckets it keeps a copy of: `envoy_interests`, `envoy_roles`,
 `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state`, and nothing configures one to. A
@@ -1812,19 +1810,14 @@ it in `clientNamespaces`): otherwise `envoy-listener` exits on its failed first 
 rollout stalls, while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
 path renders exactly as it always did, for a deployment whose NATS hub is outside this cluster.
 
-`natsReplicas` and `streamMaxBytes` are the two JetStream settings both NATS clients carry:
-`ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` on the app's `envoy-dispatch` and the
-listener's `envoy-listener` alike, since every Envoy program of one deployment reads them alike.
-`natsReplicas` is the number of copies JetStream keeps of every stream and bucket. It is not
-`replicas`, the app Deployment's pod count above: more than one copy needs a clustered NATS hub,
-which no number of app pods gives. `streamMaxBytes` is the stream's byte limit, and a deployed
-limit is never lowered, so programs carrying different limits leave the largest. Each is refused
-by name before the component registers a resource: `natsReplicas` below 1 or above 5, the most
-copies NATS keeps, and `streamMaxBytes` below 1. Set no more copies than the hub has servers
-(`gcp:ClusteredNatsHub` runs three): JetStream refuses a stream with more copies than that, and
-`envoy-listener` then exits at start, naming `ENVOY_NATS_REPLICAS`, rather than keeping fewer.
-Each unset renders nothing, and the binaries then keep one copy and set no byte limit, a deployed
-stream keeping the one it has. Both are independent of `natsInCluster`: a hub outside
+`natsReplicas` and `streamMaxBytes` render `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` on
+the app's `envoy-dispatch` and the listener's `envoy-listener` alike. Both settings are retired in
+the binaries: each one set is logged once at start as retired and changes nothing, since no
+serving program makes or changes a stream or a bucket. The provisioning step
+(`envoy-infra topology apply`) holds every store's copies and byte limit. `natsReplicas` is not
+`replicas`, the app Deployment's pod count above. Each is still refused by name before the
+component registers a resource: `natsReplicas` below 1 or above 5, and `streamMaxBytes` below 1.
+Each unset renders nothing. Both are independent of `natsInCluster`: a hub outside
 this cluster can be clustered too.
 
 `streamsOperatorMade`, `false` by default, renders `ENVOY_STREAMS_OPERATOR_MADE=1` on the same two
@@ -5472,19 +5465,10 @@ It publishes to:
   `envoy_dpop_proofs`, the calls nats.go's key-value store makes on a bucket it finds: the info of
   the bucket's stream `KV_<bucket>`, its direct and stream message gets, `$KV.<bucket>.>`, and its
   watchers' consumer create and delete and their flow-control replies.
-  It holds no create and no update of the bucket's stream. A start, or the listener's keeper every
-  30 seconds after, that finds a bucket with fewer copies than `ENVOY_NATS_REPLICAS` (for
-  `envoy_known_sessions` the keeper alone, since a start opens that bucket as it finds it) sends
-  a raise, an update of the bucket's stream, and the server refuses it; neither writes fewer
-  copies than it found. The start ends that raise at once with the server's refusal,
-  `raise KV_<bucket>: ENVOY_NATS_REPLICAS=<n>: bus: NATS denied the publish to "$JS.API.STREAM.UPDATE.KV_<bucket>": ...`:
-  a start stops on it. The keeper, startup wait, self-health monitor and known-session store
-  share one ten-minute no-grant backoff (`bus.CopiedBucketNoGrantBackoff`) for refused bucket reads;
-  the keeper also waits ten minutes after a refused update.
-  When the keeper starts a refusal episode it logs one WARN,
-  `envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff`.
-  If another caller on the same client already recorded a refusal of that read, the keeper waits
-  without a second WARN.
+  It holds no create and no update of the bucket's stream, and the listener sends neither: it
+  opens each bucket as the provisioning step made it. The startup wait, self-health monitor and
+  known-session store share one ten-minute no-grant backoff (`bus.CopiedBucketNoGrantBackoff`)
+  for refused bucket reads.
   For every copied or kept bucket, the connection logs `envoy nats async error` once at WARN
   per bucket and request kind until the server answers a request of that kind for that bucket.
   A listener with a grant that lacks `legion_agents` serves everything else and answers 503 on
@@ -5818,13 +5802,11 @@ It holds none of the task bucket's reads that `ListenerPermissions` adds, and an
 So a session at the edge that holds a claim's role is relayed no task value.
 
 An edge listener reads the stream and its start ends, naming the stream, on a server that has
-none. It finds each bucket it opens: the interest, role, session and DPoP-proof buckets end its
-start, naming the refused create or raise, when the server lacks one or holds it at fewer copies
-than `ENVOY_NATS_REPLICAS`. The Legion agent bucket's open logs one ERROR and is retried in the
-background, and so is the known-session bucket's, which raises no bucket it finds with fewer
-copies. Every listener on this build that is not an edge listener creates the DPoP-proof bucket
-`envoy_dpop_proofs` at its start, whether or not it takes broker tokens, so a full listener on
-this build starts before an edge listener does. It subscribes its own machine's inbox prefix
+none. It opens each bucket as the provisioning step made it: the interest, role, session and
+DPoP-proof buckets end its start, naming the missing bucket, when the server lacks one. The Legion
+agent bucket's open logs one ERROR and is retried in the background, and so is the known-session
+bucket's. No listener creates a bucket, the DPoP-proof bucket `envoy_dpop_proofs` included. An
+edge listener subscribes its own machine's inbox prefix
 `_INBOX_envoy_edge_<machine id>.>` in place of `_INBOX.>`, so one edge machine is delivered no
 other machine's replies, every session's relay subject `notifications.envoy.deliver.*`, its own
 machine's relay receipts `notifications.envoy.relayreply.<machine id>.>`, the machine id in both

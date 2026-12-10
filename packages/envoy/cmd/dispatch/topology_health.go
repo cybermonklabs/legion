@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -209,22 +208,6 @@ func (t *dispatchTopology) readFailed(clk clock.Clock) {
 	t.mu.Lock()
 	t.report.ReadFailedAt = clk.Now().UTC().Format(time.RFC3339)
 	t.mu.Unlock()
-}
-
-// checkDispatchStartTopology is the server's start read. It returns an error naming the
-// notification stream when the read is complete and the bus answered that the stream does not
-// exist. A read with no complete answer, from a bus that is down, slow or refusing, proves no
-// absence, so it returns nil and the start goes on; the observer reads again within one interval.
-// main decides whether the error ends the start (startupState.readTopologyAtStart).
-func checkDispatchStartTopology(ctx context.Context, clk clock.Clock, js topologyStreamReader, t *dispatchTopology) error {
-	if !t.read(ctx, js, clk) {
-		return nil
-	}
-	report, _ := t.snapshot()
-	if slices.Contains(report.Missing, dispatchTopologyMissing{Store: topology.Stream, Reason: "missing"}) {
-		return fmt.Errorf("the notification stream %s is missing: the bus answered that it does not exist", topology.Stream)
-	}
-	return nil
 }
 
 // observe reads the topology every dispatchTopologyInterval on clk until ctx ends. Its ticks fall

@@ -19,7 +19,7 @@ func deniedIntakeServer(t *testing.T, deny ...string) (uri string, owner *bus.Cl
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri = testnats.StartNkeyDenied(t, public, deny...)
-	owner, err := bus.ConnectOwningStream([]string{uri})
+	owner, err := bustest.ConnectOwningStream([]string{uri})
 	if err != nil {
 		t.Fatalf("the admin creates the stream: %v", err)
 	}

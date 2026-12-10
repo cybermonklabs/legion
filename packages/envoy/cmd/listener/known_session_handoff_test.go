@@ -52,7 +52,7 @@ func stateAnswering(t *testing.T, agents *legionagents.Store, answering bool) {
 // flag again.
 func withLegionAgent(t *testing.T, d *listenerDeps, entry legionagents.Entry, opts ...legionagents.Option) *legionagents.Store {
 	t.Helper()
-	agents, err := legionagents.Open(t.Context(), d.client.Conn, append([]legionagents.Option{legionagents.WithReplicas(1)}, opts...)...)
+	agents, err := legionagents.Open(t.Context(), d.client.Conn, append([]legionagents.Option{}, opts...)...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

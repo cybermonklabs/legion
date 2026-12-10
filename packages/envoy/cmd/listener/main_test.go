@@ -357,7 +357,7 @@ func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Cli
 func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	options = append(heldClient(t, bus.WithReplicas(1)), options...)
-	client, err := bus.ConnectOwningStream([]string{uri}, options...)
+	client, err := bustest.ConnectOwningStream([]string{uri}, options...)
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
@@ -1259,7 +1259,7 @@ const stagedAhead = 24 * time.Hour
 func TestSessionHealthFields_PopulatedAfterReady(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(stagedAhead))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn, withSessionBucketAge(t, stagedAhead))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -1400,7 +1400,7 @@ func TestRoleSetHandler_SetsRole(t *testing.T) {
 func setupAdminTestRegistry(t *testing.T, interests map[string][]string) *store.Registry {
 	t.Helper()
 	client := setupPublishTestClient(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
@@ -1473,7 +1473,7 @@ func TestAdminInterestsHandler_GetBySession(t *testing.T) {
 func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
@@ -1481,7 +1481,7 @@ func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T
 		[]string{contracts.LegacyAgentSubject("ses_known")}); err != nil {
 		t.Fatalf("failed to upsert interest: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
@@ -1580,12 +1580,12 @@ func setupInterestLastSeenTest(t *testing.T, interests []string, options ...sess
 	t.Helper()
 	client := setupPublishTestClient(t)
 	rowsWritten := time.Now().Add(-3 * time.Minute)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return rowsWritten }))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithClock(func() time.Time { return rowsWritten }))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now)}, options...)...)
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn, append([]session.SessionRegistryOption{session.WithSessionClock(clocktest.New(time.Now()).Now)}, options...)...)
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
@@ -1696,7 +1696,7 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 	const expired = "ses_heartbeat_expired"
 	registryClock := clocktest.Held()
 	registry, sessions := setupInterestLastSeenTest(t, []string{expired},
-		session.WithSessionTTL(stagedAhead), session.WithLastSeenRetention(3*stagedAhead), session.WithSessionClock(registryClock.Now))
+		withSessionBucketAge(t, stagedAhead), session.WithLastSeenRetention(3*stagedAhead), session.WithSessionClock(registryClock.Now))
 	beat := heartbeat(t, sessions, expired)
 	// The registry reads its clock on each read, so the session has expired from the cache once the
 	// clock is past its record's TTL.
@@ -1732,13 +1732,12 @@ func setupSessionsTest(t *testing.T, interests map[string][]string, live []strin
 func setupSessionsTestOn(t *testing.T, uri string, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client := setupPublishTestClientOn(t, uri)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{
-		session.WithSessionReplicas(1),
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn, append([]session.SessionRegistryOption{
 		session.WithSessionRequestWait(untilGiveUp(t)),
 		session.WithSessionClock(clocktest.New(time.Now()).Now),
 	}, options...)...)
@@ -1875,13 +1874,13 @@ func TestSessionsHandler_JoinsRegistries(t *testing.T) {
 func TestSessionsHandler_IncludesTitle(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
 	// The list answers live sessions only, judged on the registry's clock: a fake that stands still,
 	// so the row's session is live however long the machine takes to list it.
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn, session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
@@ -2245,12 +2244,12 @@ func TestIdempotencyKey_BackwardsCompat(t *testing.T) {
 
 func TestDurableConsumerRestart(t *testing.T) {
 	t.Parallel()
-	publisher, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	publisher, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to connect publisher bus: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, publisher) })
-	firstListener, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	firstListener, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to connect first listener bus: %v", err)
 	}
@@ -2344,7 +2343,7 @@ func TestDurableConsumerRestart(t *testing.T) {
 		t.Fatalf("publish third failed: %v", err)
 	}
 
-	secondListener, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	secondListener, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to connect second listener bus: %v", err)
 	}
@@ -2377,7 +2376,7 @@ func TestDurableConsumerRestart(t *testing.T) {
 // created server-side and bound, so that unsubscribe never resets the cursor.
 func TestDurableConsumerSurvivesUnsubscribe(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -2420,7 +2419,7 @@ func TestDurableConsumerSurvivesUnsubscribe(t *testing.T) {
 // wait, which the refusal must leave as it is: a refused durable is never corrected.
 func TestASettingNATSCannotChangeOnTheListenerDurableIsRefused(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -2525,7 +2524,7 @@ func TestARefusedDurableStopsTheListenerAtOnce(t *testing.T) {
 // connection carries until the process exits.
 func TestRebuildingALostDurableConsumerReplacesItsSubscription(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -2573,7 +2572,7 @@ func TestRebuildingALostDurableConsumerReplacesItsSubscription(t *testing.T) {
 // acknowledged.
 func TestBoundDurableConsumerIsNotStolen(t *testing.T) {
 	t.Parallel()
-	first, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	first, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect first bus: %v", err)
 	}
@@ -2591,7 +2590,7 @@ func TestBoundDurableConsumerIsNotStolen(t *testing.T) {
 	// only once it has; the property under test is about a consumer that is already bound.
 	awaitPushBound(t, first, consumer, true, "the first listener's consumer to become push-bound")
 
-	second, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	second, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect second bus: %v", err)
 	}
@@ -2620,7 +2619,7 @@ func TestBoundDurableConsumerIsNotStolen(t *testing.T) {
 // shows it push-bound. Closing the returned client is that task's exit.
 func durableHeldElsewhere(t *testing.T, uri, consumer string) (*bus.Client, *natsgo.Subscription) {
 	t.Helper()
-	old, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	old, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the old task: %v", err)
 	}
@@ -2725,7 +2724,7 @@ func TestBindListenerDurableBindsWithinOneIntervalOfRelease(t *testing.T) {
 	uri := testnats.URL(t)
 	const consumer = "listener-bind-on-release"
 	old, _ := durableHeldElsewhere(t, uri, consumer)
-	replacement, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	replacement, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the replacement: %v", err)
 	}
@@ -2775,7 +2774,7 @@ func TestBindListenerDurableGivesUpAtTheDeadline(t *testing.T) {
 	uri := testnats.URL(t)
 	const consumer = "listener-bind-deadline"
 	old, holder := durableHeldElsewhere(t, uri, consumer)
-	replacement, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	replacement, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the replacement: %v", err)
 	}
@@ -2837,7 +2836,7 @@ func TestBindListenerDurableStopsWhenTheContextEnds(t *testing.T) {
 	uri := testnats.URL(t)
 	const consumer = "listener-bind-cancelled"
 	durableHeldElsewhere(t, uri, consumer)
-	replacement, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	replacement, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the replacement: %v", err)
 	}
@@ -2863,7 +2862,7 @@ func TestBindListenerDurableStopsWhenTheContextEnds(t *testing.T) {
 // on at once, never with the exhaustion that waits out the deadline.
 func TestBindListenerDurablePassesARefusalThrough(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -2915,7 +2914,7 @@ func deniedGrantClientOwnedWith(t *testing.T, ownerOptions, options []bus.Connec
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
-	owner, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, ownerOptions...)...)
+	owner, err := bustest.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, ownerOptions...)...)
 	if err != nil {
 		t.Fatalf("the admin creates the stream: %v", err)
 	}
@@ -2988,17 +2987,17 @@ func TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld(t *testing.T) {
 	)
 	consumer := "listener-" + machineID
 	durableHeldElsewhere(t, uri, consumer)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the replacement: %v", err)
 	}
 	bustest.Fixture(client.Conn)
 	t.Cleanup(func() { bustest.Close(t, client) })
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -3060,7 +3059,7 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	_ = legacySub
 	legacyConn.Close()
 
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bustest.ConnectOwningStream([]string{uri})
 	if err != nil {
 		t.Fatalf("boot migrated listener bus: %v", err)
 	}
@@ -3262,7 +3261,7 @@ func TestListenerDeliveryHandler_RoleLaneForwardsToAHolderItsSessionCacheHasNotS
 	harness.sessions.StopWatch()
 	// The other listener runs on the harness's machine, so it stamps the holder's registration on
 	// the harness's session clock.
-	claimant, err := session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(harness.sessionClock.Now))
+	claimant, err := openSessionRegistry(t, t.Context(), harness.client.Conn, session.WithSessionClock(harness.sessionClock.Now))
 	if err != nil {
 		t.Fatalf("open the claimant's session registry: %v", err)
 	}
@@ -4045,7 +4044,7 @@ func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []s
 	t.Helper()
 	// The stores below create the buckets they find missing, on a fixture's connection.
 	bustest.Fixture(client.Conn)
-	registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t))}, stores...)...)
+	registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithRequestWait(untilGiveUp(t))}, stores...)...)
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -4054,8 +4053,7 @@ func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []s
 	// their refilling 503 (waitForRegistry, waitForSessions).
 	waitForRegistry(t, registry)
 	sessionClock := clocktest.New(time.Now())
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{
-		session.WithSessionReplicas(1),
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn, append([]session.SessionRegistryOption{
 		session.WithSessionRequestWait(untilGiveUp(t)),
 		session.WithSessionClock(sessionClock.Now),
 	}, sessionOptions...)...)
@@ -4327,7 +4325,7 @@ func TestHealthzConsumerLag(t *testing.T) {
 	defer conn.Close()
 
 	// Create a bus client
-	client, err := bus.ConnectOwningStream([]string{natsURI})
+	client, err := bustest.ConnectOwningStream([]string{natsURI})
 	if err != nil {
 		t.Fatalf("failed to create bus client: %v", err)
 	}
@@ -4363,7 +4361,7 @@ func TestHealthzConsumerLag(t *testing.T) {
 
 	// Keep the original client's single subscription slot intact; the route has its own client
 	// and durable on the same account.
-	routeClient, err := bus.ConnectOwningStream([]string{natsURI})
+	routeClient, err := bustest.ConnectOwningStream([]string{natsURI})
 	if err != nil {
 		t.Fatalf("failed to create the route's bus client: %v", err)
 	}
@@ -4594,11 +4592,11 @@ func TestTopicPrefix(t *testing.T) {
 func TestCheckSelfHealth_HealthyReturnsNil(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(time.Minute))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn, withSessionBucketAge(t, time.Minute))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -4612,11 +4610,11 @@ func TestCheckSelfHealth_ClosedConnReturnsError(t *testing.T) {
 	// A stale KV handle must remain observable through checkSelfHealth so
 	// /healthz reports the unavailable dependency while NATS reconnects.
 	client := setupTestNATS(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(time.Minute))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn, withSessionBucketAge(t, time.Minute))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -4894,7 +4892,7 @@ func TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection(t *t
 		t.Fatalf("connect registry: %v", err)
 	}
 	t.Cleanup(registryConn.Close)
-	registry, err := store.Open(t.Context(), bustest.Fixture(registryConn), store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), bustest.Fixture(registryConn))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -4915,7 +4913,7 @@ func TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection(t *t
 
 	writer := testnats.Connect(t, client.Conn.ConnectedUrl())
 	t.Cleanup(writer.Close)
-	other, err := store.Open(t.Context(), writer, store.WithReplicas(1))
+	other, err := store.Open(t.Context(), writer)
 	if err != nil {
 		t.Fatalf("open the registry as another listener: %v", err)
 	}
@@ -4941,10 +4939,9 @@ func TestRunSelfHealthMonitor_RebuildsTerminalWatcher(t *testing.T) {
 		t.Fatalf("connect watcher: %v", err)
 	}
 	t.Cleanup(watcherConn.Close)
-	sessions, err := session.OpenSessionRegistry(t.Context(),
+	sessions, err := openSessionRegistry(t, t.Context(),
 		bustest.Fixture(watcherConn),
-		session.WithSessionReplicas(1),
-		session.WithSessionTTL(time.Minute))
+		withSessionBucketAge(t, time.Minute))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -5193,7 +5190,7 @@ func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
 func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -5352,7 +5349,7 @@ func monitorUntilRecovered(t *testing.T, what string, probe func() error, isUnre
 func setupTestNATS(t *testing.T) *bus.Client {
 	t.Helper()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
 	}
@@ -5392,7 +5389,7 @@ func openInterestRegistryAlone(t *testing.T, client *bus.Client) (*store.Registr
 	t.Helper()
 	conn := bustest.Connect(t, client.Conn.ConnectedUrl())
 	t.Cleanup(conn.Close)
-	registry, err := store.Open(t.Context(), conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -5483,7 +5480,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 	// The watcher's default probe interval, given so the row finds the probe's wait by its delay.
 	const probeEvery = 2 * time.Second
 	client := setupTestNATS(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -5530,7 +5527,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 	}
 
 	writer := testnats.Connect(t, client.Conn.ConnectedUrl())
-	other, err := store.Open(t.Context(), writer, store.WithReplicas(1))
+	other, err := store.Open(t.Context(), writer)
 	if err != nil {
 		t.Fatalf("open a second registry: %v", err)
 	}
@@ -5552,7 +5549,7 @@ func TestHealthzAnswersUnhealthyWhileTheInterestWatcherIsDead(t *testing.T) {
 	client := setupTestNATS(t)
 	bindBoundDurable(t, client, "listener-healthz-interest", func(msg *natsgo.Msg) { _ = msg.Ack() })
 	registry, conn := openInterestRegistryAlone(t, client)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -5633,7 +5630,7 @@ func consumerCreates(t *testing.T, observer, publisher *natsgo.Conn, consumer st
 func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}

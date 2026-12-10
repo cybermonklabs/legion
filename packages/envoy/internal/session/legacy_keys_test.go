@@ -39,7 +39,7 @@ func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *
 		}
 	}
 
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(10*time.Second))
 	if err != nil {
 		t.Fatalf("open over the earlier listener's keys: %v", err)
 	}

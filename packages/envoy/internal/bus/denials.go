@@ -89,7 +89,7 @@ func (c *Client) recordPublishDenial(nc *nats.Conn, violation error) bool {
 	at := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if nc != c.Conn && nc != c.installing {
+	if nc != c.Conn {
 		return true
 	}
 	if c.deniedPublishes == nil {
@@ -253,8 +253,8 @@ func deniedPublishError(subject string, violation error) error {
 // liveClients holds every client that has been built and has not closed or drained, and
 // liveClientsMu guards it. It exists because the record of the server's refusals lives on the
 // client (recordPublishDenial) while a caller that must read it may hold only a connection:
-// EnsureKeyValue is handed conn and a JetStream context, and nats.go builds the bucket's lookup
-// and its create inside itself, so that call has no publish of its own to take an error off and
+// OpenKeyValueAtStart is handed conn and a JetStream context, and nats.go builds the bucket's
+// lookup inside itself, so that call has no publish of its own to take an error off and
 // nothing but the connection to name the client by. clientOwning is the read.
 //
 // It holds the clients, not their connections. A client replaces its connection, in the
@@ -319,13 +319,13 @@ func clientOwning(conn *nats.Conn) *Client {
 
 // loggerOwning is the logger of the client that owns conn (WithLogger), and followsDefault, which
 // writes where slog.Default() points at each line, when no client owns it: where a function given
-// a connection and no client, such as EnsureKeyValue, writes its lines.
+// a connection and no client, such as OpenKeyValueAtStart, writes its lines.
 func loggerOwning(conn *nats.Conn) *slog.Logger {
 	return clientOwning(conn).log()
 }
 
 // clockOwning is the clock of the client that owns conn (WithClock), and clock.Real when no client
-// owns it: what a function given a connection and no client, such as EnsureKeyValue, or a
+// owns it: what a function given a connection and no client, such as OpenKeyValueAtStart, or a
 // connection's life check (lifeOf), arms that client's timers on.
 func clockOwning(conn *nats.Conn) clock.Clock {
 	return clientOwning(conn).ownClock()
@@ -346,7 +346,7 @@ func clockOwning(conn *nats.Conn) clock.Clock {
 // the subject the server refused. send is one request, and subjects are the subjects that request
 // can be sent to, each matched as it is sent (deniedPublishOf). A call that makes several requests
 // one after another is made one request at a time, each under its own subject (refusalReads's
-// AddConsumer, createBucketStream): listed for the whole call, a later request's subject would
+// AddConsumer): listed for the whole call, a later request's subject would
 // take another send's refusal of it while the call still waits on an earlier one, and take it out
 // of the record that send reads.
 //
@@ -361,15 +361,23 @@ func clockOwning(conn *nats.Conn) clock.Clock {
 // caller began sending.
 //
 // The caller names owner, found once for the many requests it makes (readsRefusals and the
-// KeyValue handle look it up with clientOwning); the client's own JetStream context and stream
-// ensure name the client itself (Client.readsOwnRefusals), since the constructor ensures the
-// stream before the client is registered (install). owner nil, a connection no client owns,
+// KeyValue handle look it up with clientOwning); the client's own JetStream context names the
+// client itself (Client.readsOwnRefusals). owner nil, a connection no client owns,
 // records nothing, so its send is answered as it was before.
 func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) (T, error) {
 	if owner == nil {
 		return send()
 	}
 	return refusedByRecord(owner, func(sentAt time.Time) error { return owner.deniedPublishOf(subjects, sentAt) }, send, nil, subjects...)
+}
+
+// serverAnswered reports whether err is the server's own answer to a JetStream request: an API
+// error, a stream that is not there among them (nats.ErrStreamNotFound unwraps to its
+// *nats.APIError). A wait that ran out (unanswered) is no answer, and neither is any other error a
+// client makes up for itself.
+func serverAnswered(err error) bool {
+	var apiErr *nats.APIError
+	return !unanswered(err) && errors.As(err, &apiErr)
 }
 
 // refusedByRecord is refusedBy for a send whose refusal denied reads out of owner's record, given

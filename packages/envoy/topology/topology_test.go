@@ -482,19 +482,14 @@ func TestTheDeclaredStreamsOverlapNoSubject(t *testing.T) {
 	}
 }
 
-// The notification stream keeps its duplicate window equal to its age, 72 hours, as internal/bus's
-// stream does, and is internal/bus's stream at the row's byte limit and 3 copies, but for the
-// table's stamps.
+// The notification stream keeps its duplicate window equal to its age, 72 hours: a publish sent
+// again within the stream's age is the same message, however late it is sent again.
 func TestTheNotificationStreamKeepsItsDuplicateWindowEqualToItsAge(t *testing.T) {
 	t.Parallel()
 	row := rowNamed(t, topology.Stream)
 	config := row.Config()
 	if config.Duplicates != config.MaxAge || config.MaxAge != 72*time.Hour {
 		t.Fatalf("ENVOY_NOTIFICATIONS keeps a duplicate window of %s and an age of %s, want both 72h", config.Duplicates, config.MaxAge)
-	}
-	config.Metadata = nil
-	if want := bus.NotificationStreamConfig(3, config.MaxBytes); !reflect.DeepEqual(config, want) {
-		t.Fatalf("ENVOY_NOTIFICATIONS renders\n%+v\ninternal/bus makes\n%+v", config, want)
 	}
 }
 
