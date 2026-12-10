@@ -2014,7 +2014,7 @@ func (f *lookIDFixture) storedLookID(n int, opened time.Time) string {
 	var look int
 	var at *time.Time
 	if err := f.st.Pool().QueryRow(context.Background(),
-		`select coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at from production_checks where issue = $1`, f.key).Scan(&id, &look, &at); err != nil {
+		`select coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at from production_checks where issue = $1 and opened_at = $2`, f.key, opened).Scan(&id, &look, &at); err != nil {
 		f.t.Fatalf("read the look id the store holds for %s: %v", f.key, err)
 	}
 	if look != n || at == nil || !at.Equal(opened) {
@@ -2996,8 +2996,8 @@ const lookIDMigration = 20261127171352
 // wayBackKept). Else they are null. A check holds no look id in two cases only: the
 // release before opened it on a row of production_checks that it inserted, or it was open at the
 // first deploy of this release, whose migration leaves the look-id columns null on every row. The
-// table has one row for each issue, and the release before names no look-id column, so it leaves
-// the look id in place on a row that this release wrote (parts 4 and 7). With the columns null,
+// table has one row for each check instance. The release before names no look-id column, so it
+// leaves the look id in place on a row that this release wrote (parts 4 and 7). With the columns null,
 // the boot finds an open look of the check with no look id of its own
 // (record.ProductionCheck.CurrentLookID is ""). Last, the tester's pending task holds seed's text,
 // a task of seed's look of the check, in a delivery that holds no look id
@@ -3007,6 +3007,7 @@ const lookIDMigration = 20261127171352
 // contract are written.
 func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
 	f.t.Helper()
+	target := f.check().OpenedAt
 	ctx := context.Background()
 	token := string(f.token(claim.RoleTester))
 	if !f.r.base {
@@ -3014,16 +3015,16 @@ func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
 		switch {
 		case seed.stored != "":
 			f.exec("leave the check with the look id the release before leaves",
-				"update production_checks set look_id = $2, look_id_look = $3, look_id_opened_at = $4 where issue = $1",
-				f.key, seed.stored, seed.storedLook, seed.storedOpened)
+				"update production_checks set look_id = $2, look_id_look = $3, look_id_opened_at = $4 where issue = $1 and opened_at = $5",
+				f.key, seed.stored, seed.storedLook, seed.storedOpened, target)
 		case !seed.keepsID:
 			f.exec("leave the check with no look id, as on a row the release before inserted or at the first deploy of this release",
-				"update production_checks set look_id = null, look_id_look = null, look_id_opened_at = null where issue = $1", f.key)
+				"update production_checks set look_id = null, look_id_look = null, look_id_opened_at = null where issue = $1 and opened_at = $2", f.key, target)
 		}
 	}
 	tag, err := f.st.Pool().Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, check_look, check_opened_at)
-		select $1, $2, $3, now(), i.generation, $5, c.opened_at from issues i join production_checks c on c.issue = i.key where i.key = $4
-		on conflict (claim_token) do update set task = excluded.task`, token, outboxDeliveryPrefix+"older-"+randomSuffix(f.t), seed.task, f.key, seed.look)
+		select $1, $2, $3, now(), i.generation, $5, c.opened_at from issues i join production_checks c on c.issue = i.key where i.key = $4 and c.opened_at = $6
+		on conflict (claim_token) do update set task = excluded.task`, token, outboxDeliveryPrefix+"older-"+randomSuffix(f.t), seed.task, f.key, seed.look, target)
 	if err != nil || tag.RowsAffected() != 1 {
 		f.t.Fatalf("leave the text of look %d the release before wrote pending on the tester's claim: %d rows, %v", seed.look, tag.RowsAffected(), err)
 	}
@@ -3083,7 +3084,7 @@ func (f *lookIDFixture) olderLookStarts(check record.ProductionCheck, n int, rea
 	f.t.Helper()
 	f.exec("spend the check's wake row, which started the look", "delete from outbox where issue = $1 and kind = $2", f.key, string(record.OutboxKindCheckWake))
 	f.exec(fmt.Sprintf("count look %d of the check open from now", n), `update production_checks set looks = $2, look_open = true, look_wake_at = now(),
-		last_wake_kind = 'check wake', last_wake_detail = $3, last_wake_at = now(), wake_at = null, last = false where issue = $1`, f.key, n, reason)
+		last_wake_kind = 'check wake', last_wake_detail = $3, last_wake_at = now(), wake_at = null, last = false where issue = $1 and opened_at = $4`, f.key, n, reason, check.OpenedAt)
 	f.write(fmt.Sprintf("the bound row of look %d", n), func(tx pgx.Tx) error {
 		return f.records.Enqueue(context.Background(), tx, mustOutboxRow(f.t, f.key, record.CheckLook{Look: n, OpenedAt: check.OpenedAt}, time.Now().Add(workflow.CheckLookBound)))
 	})
@@ -3329,7 +3330,7 @@ func (r *lookIDLive) upgradeOpenLook(where string, last, namesCheck bool) {
 	older := f.olderTask(check, 1, "the merge", last, namesCheck)
 	stopped, launched := r.bootOver(f, tester, lookIDSeed{task: older, look: 1}, func() {
 		if last {
-			f.exec("mark look 1 the last look of its check", "update production_checks set last = true where issue = $1", f.key)
+			f.exec("mark look 1 the last look of its check", "update production_checks set last = true where issue = $1 and opened_at = $2", f.key, check.OpenedAt)
 		}
 	})
 	r.lookGivenAnID(f, 1, check.OpenedAt, "")
