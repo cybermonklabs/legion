@@ -48,6 +48,7 @@ const REQUIRED_ENTRIES = [
   "./sync-wire",
   "./testing",
   "./transport",
+  "./textarea-history",
 ];
 
 /** The collaboration stack the display entry must not load: a package name, or a scope. */

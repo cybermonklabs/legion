@@ -22,7 +22,6 @@ import {
 import * as Y from "yjs";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { captureFolds, restoreFolds } from "./outliner-folds";
-import { hasMod } from "./outliner-keys";
 import {
   moveOutlineRange,
   type OutlineMove,
@@ -30,6 +29,7 @@ import {
   outlineMoveKey,
 } from "./outliner-structure";
 import { readThePage } from "./progressive-build";
+import { type UndoAction, undoKeyOf } from "./textarea-history";
 
 const liveUndoManagers = new WeakMap<EditorView, EditorUndoManager>();
 
@@ -214,8 +214,6 @@ interface ListKeyCarets {
  *  push. */
 const listKeyCarets = Symbol("listKeyCarets");
 
-type UndoAction = "undo" | "redo";
-
 /** `view`'s shared manager: yUndoPlugin's once the binding has adopted the build, and before that
  *  the live one `startSharedUndo` made as the first editable batch went live. */
 function sharedManagerOf(view: EditorView): Y.UndoManager | undefined {
@@ -287,22 +285,11 @@ function runLocalUndo(view: EditorView, action: UndoAction): boolean {
   return true;
 }
 
-/** What a key asks of an editable view: Undo for Mod-z, and Redo for Mod-y and for Mod-Shift-z,
- *  whose key reads `Z`, or `z` with Caps Lock on. Alt, Mod-Shift-y and a key during a
- *  composition ask for neither. Any other one-character key but a space, such as `я` or `н` on a
- *  Cyrillic layout, is read by its key code, `z` for 90 and `y` for 89, as prosemirror-keymap
- *  reads it, so that no keymap's Undo or Redo takes it first. */
+/** What a key asks of an editable view: what the key asks for (`undoKeyOf`), and nothing for a
+ *  view that is destroyed, read-only or composing. */
 function undoKeyAction(view: EditorView, event: KeyboardEvent): UndoAction | null {
-  if (view.isDestroyed || !view.editable || event.isComposing || view.composing || event.altKey)
-    return null;
-  if (!hasMod(event)) return null;
-  let key = event.key.toLowerCase();
-  if (key !== "z" && key !== "y" && event.key.length === 1 && event.key !== " ") {
-    if (event.keyCode === 90) key = "z";
-    else if (event.keyCode === 89) key = "y";
-  }
-  if ((key !== "z" && key !== "y") || (key === "y" && event.shiftKey)) return null;
-  return event.shiftKey || key === "y" ? "redo" : "undo";
+  if (view.isDestroyed || !view.editable || view.composing) return null;
+  return undoKeyOf(event);
 }
 
 /** `props` with an Undo or Redo key offered first in its `keydown` to `run`, which says whether

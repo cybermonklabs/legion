@@ -1,0 +1,242 @@
+import { expect, test } from "bun:test";
+import {
+  TextHistory,
+  type TextSnapshot,
+  type UndoAction,
+  undoKeyOf,
+} from "../src/textarea-history";
+import { withDomWindow } from "./dom-window";
+
+// An input's time, in epoch milliseconds. prosemirror-history reads a time of 0 as no input
+// before, so the inputs here start later.
+const START = 1_000_000;
+
+/** A box holding `text` with `start` to `end` selected, and its history. */
+function open(text: string, start: number, end = start): [TextHistory, TextSnapshot] {
+  return [new TextHistory(text, { start, end }), { text, start, end }];
+}
+
+/** Types `typed` over `box`'s selection at `time`, as one `input` event `history` records, and
+ *  answers the box after it. */
+function type(history: TextHistory, box: TextSnapshot, typed: string, time: number): TextSnapshot {
+  const caret = box.start + typed.length;
+  const after = {
+    text: box.text.slice(0, box.start) + typed + box.text.slice(box.end),
+    start: caret,
+    end: caret,
+  };
+  history.input(box, after, { time });
+  return after;
+}
+
+/** Types each character of `run` 100 ms after the one before, the first at `time`. */
+function typeRun(history: TextHistory, box: TextSnapshot, run: string, time: number): TextSnapshot {
+  let at = box;
+  for (const [index, char] of [...run].entries()) at = type(history, at, char, time + 100 * index);
+  return at;
+}
+
+/** Presses Backspace in `box` at `time`: deletes its selection, or the character before its caret. */
+function backspace(history: TextHistory, box: TextSnapshot, time: number): TextSnapshot {
+  const start = box.start === box.end ? box.start - 1 : box.start;
+  const after = { text: box.text.slice(0, start) + box.text.slice(box.end), start, end: start };
+  history.input(box, after, { time });
+  return after;
+}
+
+test("a run typed with no pause over 500 ms is one undo, back to the text and caret before it", () => {
+  const [history, box] = open("Hello", 5);
+  typeRun(history, box, " world", START);
+  expect(history.text).toBe("Hello world");
+  expect(history.undo()).toEqual({ text: "Hello", start: 5, end: 5 });
+  expect(history.canUndo).toBe(false);
+});
+
+test("a pause over 500 ms splits a typed run into two undos", () => {
+  const [history, box] = open("", 0);
+  const typed = typeRun(history, box, "ab", START);
+  typeRun(history, typed, "cd", START + 100 + 501);
+  expect(history.text).toBe("abcd");
+  expect(history.undo()).toEqual({ text: "ab", start: 2, end: 2 });
+  expect(history.undo()).toEqual({ text: "", start: 0, end: 0 });
+  expect(history.canUndo).toBe(false);
+});
+
+test("close() splits a typed run into two undos", () => {
+  const [history, box] = open("", 0);
+  const typed = typeRun(history, box, "ab", START);
+  history.close();
+  typeRun(history, typed, "cd", START + 200);
+  expect(history.text).toBe("abcd");
+  expect(history.undo()).toEqual({ text: "ab", start: 2, end: 2 });
+  expect(history.undo()).toEqual({ text: "", start: 0, end: 0 });
+  expect(history.canUndo).toBe(false);
+});
+
+test("after Select All and typing over, undo gives back the replaced text with all of it selected", () => {
+  // Select All moves the selection alone, which fires no input.
+  const [history] = open("old words", 9);
+  typeRun(history, { text: "old words", start: 0, end: 9 }, "new", START);
+  expect(history.text).toBe("new");
+  expect(history.undo()).toEqual({ text: "old words", start: 0, end: 9 });
+  expect(history.canUndo).toBe(false);
+});
+
+test("Backspace run in the middle of the text is one undo, back to the text and caret before it", () => {
+  const [history, box] = open("one two three", 7);
+  let at = box;
+  for (const time of [START, START + 100, START + 200]) at = backspace(history, at, time);
+  expect(history.text).toBe("one  three");
+  expect(history.undo()).toEqual({ text: "one two three", start: 7, end: 7 });
+  expect(history.canUndo).toBe(false);
+});
+
+test("deleting a selection in the middle of the text, undo gives it back selected", () => {
+  const [history, box] = open("one two three", 4, 7);
+  backspace(history, box, START);
+  expect(history.text).toBe("one  three");
+  expect(history.undo()).toEqual({ text: "one two three", start: 4, end: 7 });
+});
+
+test("text typed into a run of one character is one undo with the text typed after it", () => {
+  const [history, box] = open("    foo", 0);
+  typeRun(history, box, " x", START);
+  expect(history.text).toBe(" x    foo");
+  expect(history.undo()).toEqual({ text: "    foo", start: 0, end: 0 });
+  expect(history.canUndo).toBe(false);
+});
+
+test("one composition is one undo, though it pauses over 500 ms between its inputs", () => {
+  const [history, box] = open("Say ", 4);
+  let at = box;
+  for (const [index, composing] of ["n", "に", "にh", "にほ", "日本"].entries()) {
+    const caret = 4 + composing.length;
+    const after = { text: `Say ${composing}`, start: caret, end: caret };
+    history.input(at, after, { composition: 1, time: START + 1000 * index });
+    at = after;
+  }
+  expect(history.text).toBe("Say 日本");
+  expect(history.undo()).toEqual({ text: "Say ", start: 4, end: 4 });
+  expect(history.canUndo).toBe(false);
+});
+
+test("reset leaves nothing to undo or redo", () => {
+  const [history, box] = open("", 0);
+  typeRun(history, typeRun(history, box, "ab", START), "cd", START + 1000);
+  history.undo();
+  expect([history.canUndo, history.canRedo]).toEqual([true, true]);
+  history.reset("Fresh text", { start: 10, end: 10 });
+  expect(history.text).toBe("Fresh text");
+  expect([history.canUndo, history.canRedo]).toEqual([false, false]);
+  expect(history.undo()).toBeNull();
+  expect(history.redo()).toBeNull();
+  expect(history.text).toBe("Fresh text");
+});
+
+test("redo after undo gives back the text and the caret the undo took back", () => {
+  const [history, box] = open("Hello", 5);
+  typeRun(history, box, "!!", START);
+  expect(history.undo()).toEqual({ text: "Hello", start: 5, end: 5 });
+  expect(history.redo()).toEqual({ text: "Hello!!", start: 7, end: 7 });
+  expect([history.canUndo, history.canRedo]).toEqual([true, false]);
+});
+
+test("typing after an undo leaves nothing to redo", () => {
+  const [history, box] = open("Hello", 5);
+  typeRun(history, box, "!!", START);
+  history.undo();
+  type(history, box, "?", START + 1000);
+  expect(history.text).toBe("Hello?");
+  expect(history.canRedo).toBe(false);
+  expect(history.redo()).toBeNull();
+});
+
+test("undo and redo with nothing to do give null and leave the text", () => {
+  const [history] = open("Hello", 5);
+  expect(history.undo()).toBeNull();
+  expect(history.redo()).toBeNull();
+  expect(history.text).toBe("Hello");
+});
+
+test("an input that leaves the text as it was records nothing", () => {
+  const [history, box] = open("Hello", 5);
+  history.input(box, { text: "Hello", start: 2, end: 2 }, { time: START });
+  expect(history.canUndo).toBe(false);
+  expect(history.undo()).toBeNull();
+});
+
+test("newlines in the text keep its offsets", () => {
+  const [history, box] = open("first\nsecond", 6);
+  const typed = typeRun(history, box, "new\n", START);
+  expect(typed).toEqual({ text: "first\nnew\nsecond", start: 10, end: 10 });
+  expect(history.text).toBe(typed.text);
+  expect(history.undo()).toEqual({ text: "first\nsecond", start: 6, end: 6 });
+  expect(history.redo()).toEqual(typed);
+  // A selection across a newline, from "st" of the first line to "ne" of the second.
+  type(history, { ...typed, start: 3, end: 8 }, "X", START + 2000);
+  expect(history.text).toBe("firXw\nsecond");
+  expect(history.undo()).toEqual({ text: "first\nnew\nsecond", start: 3, end: 8 });
+});
+
+/** Each platform's user agent, as `hasMod` reads it, its command key and the other platform's. */
+const PLATFORMS = [
+  [
+    "macOS",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15",
+    "metaKey",
+    "ctrlKey",
+  ],
+  [
+    "Linux",
+    "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+    "ctrlKey",
+    "metaKey",
+  ],
+] as const;
+
+/** Each chord held with the platform's command key, Mod: its key, the rest of its keydown and
+ *  what it asks for. */
+const CHORDS: [string, string, KeyboardEventInit, UndoAction | null][] = [
+  ["Mod-z", "z", { keyCode: 90 }, "undo"],
+  ["Mod-Shift-z", "Z", { keyCode: 90, shiftKey: true }, "redo"],
+  ["Mod-Shift-z read as z (Caps Lock)", "z", { keyCode: 90, shiftKey: true }, "redo"],
+  ["Mod-y", "y", { keyCode: 89 }, "redo"],
+  ["Mod-Shift-y", "Y", { keyCode: 89, shiftKey: true }, null],
+  ["Mod-z read as я on a Cyrillic layout", "я", { keyCode: 90 }, "undo"],
+  ["Mod-Shift-z read as Я on a Cyrillic layout", "Я", { keyCode: 90, shiftKey: true }, "redo"],
+  ["Mod-y read as н on a Cyrillic layout", "н", { keyCode: 89 }, "redo"],
+  ["Mod-Alt-z", "z", { keyCode: 90, altKey: true }, null],
+  ["Mod-z during a composition", "z", { keyCode: 90, isComposing: true }, null],
+  ["Mod-Space whose key code reads 90", " ", { keyCode: 90 }, null],
+  ["Mod-x", "x", { keyCode: 88 }, null],
+];
+
+/** What `undoKeyOf` answers for a keydown of `key` with `init`, on a browser whose user agent is
+ *  `userAgent`. */
+function keyAction(userAgent: string, key: string, init: KeyboardEventInit) {
+  return withDomWindow(() => {
+    const own = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent } });
+    try {
+      return undoKeyOf(new KeyboardEvent("keydown", { key, ...init }));
+    } finally {
+      if (own === undefined) Reflect.deleteProperty(globalThis, "navigator");
+      else Object.defineProperty(globalThis, "navigator", own);
+    }
+  });
+}
+
+for (const [platform, userAgent, mod, other] of PLATFORMS) {
+  const modName = mod === "metaKey" ? "Meta" : "Ctrl";
+  for (const [chord, key, init, action] of CHORDS) {
+    test(`on ${platform}, ${chord.replace("Mod", modName)} asks for ${action ?? "nothing"}`, async () => {
+      expect(await keyAction(userAgent, key, { ...init, [mod]: true })).toBe(action);
+    });
+  }
+
+  test(`on ${platform}, z asks for nothing without ${modName}, with the other platform's key in its place, or with both`, async () => {
+    expect(await keyAction(userAgent, "z", { keyCode: 90 })).toBeNull();
+    expect(await keyAction(userAgent, "z", { keyCode: 90, [other]: true })).toBeNull();
+    expect(await keyAction(userAgent, "z", { keyCode: 90, [mod]: true, [other]: true })).toBeNull();
+  });
+}
