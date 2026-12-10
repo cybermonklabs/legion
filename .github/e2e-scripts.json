@@ -11,7 +11,7 @@
     ".github/actions/install-omp installs and the job names to the script as LEGION_OMP_PATH,",
     "`evidence_variable` the environment variable the script reads for its evidence directory",
     "(empty where it takes none and keeps its work directory instead), and `timeout_minutes` the",
-    "job's limit, measured from the script's header with headroom. A hosted row may carry",
+    "job's limit, with headroom over its measured runs or the script's declared bounds. A hosted row may carry",
     "`dispatch_only: true`: a label run and the nightly pass over it, and only a",
     "`workflow_dispatch` at a branch runs it, on that branch's head, since it runs the image of",
     "its checkout's own commit, which a merge commit never has and main's head may not have yet.",
@@ -382,8 +382,8 @@
       "bun": true,
       "omp": true,
       "evidence_variable": "STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR",
-      "timeout_minutes": 90,
-      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), tmux, tar, jq, awk, python3 and sha256sum, as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/stale-plugin-background.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the apt row gives it tmux, the script installs the nats-server it needs with go install, fetches main with no blobs for the old side in a shallow checkout and builds both sides itself, and every pane's model is a stand-in of the driver's own, so it needs no secret, no model route and no container. Its 90 minutes are the script's own two deadlines, 45 minutes for the main run and 25 for the read-fault run, and about 15 minutes before them for the history, the old, fixed and read-fault builds, the packs, the profiles and the driver, measured at about 2 minutes for each cold build: 85 minutes, and a margin",
+      "timeout_minutes": 55,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), tmux, tar, jq, awk, python3 and sha256sum, as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/stale-plugin-background.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the apt row gives it tmux, the script installs the nats-server it needs with go install, fetches main with no blobs for the old side in a shallow checkout and builds both sides itself, and every pane's model is a stand-in of the driver's own, so it needs no secret, no model route and no container. Its 55 minutes are 1.5 times its slower measured passing run, rounded up to the next five minutes: the job of run 48603199121 took 2,162 seconds and a run of the same proof outside GitHub Actions 2,178, and 1.5 times 2,178 seconds is 3,267 seconds, 54.45 minutes",
       "jj": true
     },
     {
@@ -512,8 +512,8 @@
       "bun": false,
       "omp": false,
       "evidence_variable": "STALE_PLUGIN_NO_INSTALL_EVIDENCE_DIR",
-      "timeout_minutes": 90,
-      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/stale-plugin-no-install-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its own kind cluster with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot, and it starts its own Postgres and NATS containers on the kind network. It fetches the head's and main's history without blobs from the public repository, and runs two images ghcr.io/cybermonklabs/legion-worker publishes, read with an anonymous pull token: the newest first-parent ancestor of the merge base with main that has one, whose Claude Code worker pod the head's daemon launches, and the checkout's own commit (sha-<12 hex of HEAD>), which the daemon's second boot configures. Its Claude Code installs from the npm registry and talks to a model stand-in, so it needs no secret. It is dispatch_only: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes the head's image, and no image is built for a label's merge commit",
+      "timeout_minutes": 15,
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/stale-plugin-no-install-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its own kind cluster with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot, and it starts its own Postgres and NATS containers on the kind network. It fetches the head's and main's history without blobs from the public repository, and runs two images ghcr.io/cybermonklabs/legion-worker publishes, read with an anonymous pull token: the newest first-parent ancestor of the merge base with main that has one, whose Claude Code worker pod the head's daemon launches, and the checkout's own commit (sha-<12 hex of HEAD>), which the daemon's second boot configures. Its Claude Code installs from the npm registry and talks to a model stand-in, so it needs no secret. Its 15 minutes are 1.5 times its measured passing run, rounded up to the next five minutes: the job of run 48562374895 took 529 seconds, and 1.5 times 529 seconds is 793.5 seconds, 13.225 minutes. It is dispatch_only: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes the head's image, and no image is built for a label's merge commit",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
