@@ -870,6 +870,121 @@ def step_directories_declared():
 
 STEP_TRANSITIVE_READS = [
     (
+        "//.github/scripts:gh_read_test",
+        ".github/scripts/testdata/gh-read/",
+        "the helper harness owns the whole response-capture family",
+    ),
+    (
+        "//.github/scripts:gh_read_test",
+        ".github/scripts/gh-read-pages-stand-in.py",
+        "the helper harness starts the paginated response stand-in",
+    ),
+    (
+        "//.github/scripts:gh_read_test",
+        ".github/scripts/gh-read-response-cases.sh",
+        "the helper harness unconditionally sources its response cases",
+    ),
+    (
+        "//.github/scripts:dispatch_worker_image_test",
+        ".github/scripts/testdata/gh-read/api-401.stderr",
+        "the worker-image refusal matrix replays the authentication response",
+    ),
+    (
+        "//.github/scripts:dispatch_worker_image_test",
+        ".github/scripts/testdata/gh-read/api-403.stderr",
+        "the worker-image refusal matrix replays the permission response",
+    ),
+    (
+        "//.github/scripts:dispatch_worker_image_test",
+        ".github/scripts/testdata/gh-read/api-404.stderr",
+        "the worker-image refusal matrix replays the missing-resource response",
+    ),
+    (
+        "//.github/scripts:dispatch_worker_image_test",
+        ".github/scripts/testdata/gh-read/api-410.stderr",
+        "the worker-image refusal matrix replays the gone-resource response",
+    ),
+    (
+        "//.github/scripts:dispatch_worker_image_test",
+        ".github/scripts/testdata/gh-read/api-502.stderr",
+        "the worker-image transient matrix replays the gateway response",
+    ),
+    (
+        "//.github/scripts:ci_ok_report_test",
+        ".github/scripts/testdata/gh-read/api-403.stderr",
+        "the report verdict replays a permanently refused annotations read",
+    ),
+    (
+        "//.github/scripts:ci_ok_report_test",
+        ".github/scripts/testdata/gh-read/api-404.stderr",
+        "the report verdict replays permanently refused tip, jobs and check-runs reads",
+    ),
+    (
+        "//.github/scripts:ci_ok_report_test",
+        ".github/scripts/testdata/gh-read/check-run-post.stderr",
+        "the report replays a permanently refused check-run post",
+    ),
+    (
+        "//.github/scripts:large_pr_lanes_test",
+        ".github/scripts/testdata/gh-read/api-404.stderr",
+        "the large-pull-request cases replay permanent run and jobs refusals",
+    ),
+    (
+        "//.github/scripts:large_pr_lanes_test",
+        ".github/scripts/testdata/gh-read/label-post.stderr",
+        "the label cases replay a permanently refused label post",
+    ),
+    (
+        "//.github/scripts:large_pr_lanes_test",
+        ".github/scripts/testdata/gh-read/label-delete.stderr",
+        "the label cases replay a permanently refused label deletion",
+    ),
+    (
+        "//.github/scripts:dispatch_browser_run_reads_test",
+        ".github/scripts/testdata/gh-read/api-404.stderr",
+        "the browser reader replays a permanent API refusal",
+    ),
+    (
+        "//.github/scripts:dispatch_browser_run_reads_test",
+        ".github/scripts/testdata/gh-read/pages-json-404-slurp.stderr",
+        "the browser reader replays a later-page permanent refusal",
+    ),
+    (
+        "//.github/scripts:ci_ok_reconcile_test",
+        ".github/scripts/testdata/gh-read/check-run-patch.stderr",
+        "the reconciliation cases replay a permanently refused check-run patch",
+    ),
+    (
+        "//.github/scripts:priority_conflicts_test",
+        ".github/scripts/testdata/gh-read/graphql-not-found-remaining-zero.stderr",
+        "the priority-page cases replay the GraphQL NOT_FOUND response with no budget left",
+    ),
+    (
+        "//.github/scripts:cancel_started_act_test",
+        ".github/scripts/testdata/gh-read/run-list-runs-403.stderr",
+        "the cancel acts replay a permanently refused runs read",
+    ),
+    (
+        "//.github/scripts:cancel_started_act_test",
+        ".github/scripts/testdata/gh-read/run-list-runs-404.stderr",
+        "the cancel acts replay a missing runs route",
+    ),
+    (
+        "//.github/scripts:cancel_started_act_test",
+        ".github/scripts/testdata/gh-read/run-list-lookup-404.stderr",
+        "the cancel acts replay a missing workflow lookup",
+    ),
+    (
+        "//.github/scripts:cancel_started_act_test",
+        ".github/scripts/testdata/gh-read/logs-empty302-404.stderr",
+        "the cancel report replays a refused redirected log read",
+    ),
+    (
+        "//.github/scripts:ci_router_outputs_test",
+        ".github/scripts/ci_router_outputs_test_lib.py",
+        "the router harness imports the shared complete-value reader and runs its fixtures",
+    ),
+    (
         "//.github/ci/jobs:tool-fallback_steps",
         ".github/actions/",
         "the grep of tool-fallback-row-call-sites.sh reads every file under .github/actions for each row's readers",
@@ -1308,6 +1423,30 @@ def step_transitive_reads():
     reads whole: every file git tracks under it must be a source file of the target. row_names
     gives each of ROW_NAMES_ROWS its answer, role_files each of ROLE_FILES_ROWS its own, and the
     data of MODELS_STEPS holds what the models command reads (models_reads_held)."""
+    capture_dir = Path(".github/scripts/testdata/gh-read")
+    capture_names = {
+        "gh-run-list-404.stderr",
+        "api-401.stderr",
+        "api-403.stderr",
+        "api-404.stderr",
+        "api-410.stderr",
+        "api-502.stderr",
+        "check-run-patch.stderr",
+        "check-run-post.stderr",
+        "label-post.stderr",
+        "label-delete.stderr",
+        "graphql-not-found-remaining-zero.stderr",
+        "run-list-runs-403.stderr",
+        "run-list-runs-404.stderr",
+        "run-list-lookup-404.stderr",
+        "pages-json-404-slurp.stderr",
+        "logs-empty302-404.stderr",
+    }
+    actual_captures = {path.name for path in capture_dir.glob("*.stderr")}
+    if actual_captures != capture_names:
+        problems.append(f"{capture_dir}: response-capture members differ: "
+                        f"missing {sorted(capture_names - actual_captures)}, "
+                        f"extra {sorted(actual_captures - capture_names)}")
     for row, path, want, why in ROW_NAMES_ROWS:
         if row_names(row, path) != want:
             problems.append(f"row_names({row!r}, {path!r}) is {not want}, not {want}: {why}")
