@@ -324,13 +324,13 @@ func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndeliver
 	}
 }
 
-// A merge-forward message the message bus stream refuses (409 under the listener's
-// streamRefusedPrefix: a sealed stream, a message past its maxima) is refused however often it is
-// sent, until an operator changes the stream. The row is held for a role nobody holds, but held
-// here it would retry the refusal for ever and tell the role nothing either way, so it ends
-// undelivered with one ERROR line naming it, its issue, its role, its step, the role's topic and
-// the stream's refusal. A holder that did not confirm the message in time is another failure, and
-// keeps the row's retry.
+// A merge-forward message the message bus stream refuses (409 stream_refused, which only a
+// listener that tells the stream's refusal apart answers: a sealed stream, a message past its
+// maxima) is refused however often it is sent, until an operator changes the stream. The row is
+// held for a role nobody holds, but held here it would retry the refusal for ever and tell the
+// role nothing either way, so it ends undelivered with one ERROR line naming it, its issue, its
+// role, its step, the role's topic and the stream's refusal. A holder that did not confirm the
+// message in time is another failure, and keeps the row's retry.
 func TestAMergeForwardMessageTheStreamRefusesEndsTheRow(t *testing.T) {
 	t.Parallel()
 	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1", Base: "main",

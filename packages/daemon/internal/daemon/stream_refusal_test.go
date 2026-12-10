@@ -43,13 +43,13 @@ func streamRefusedLine(t *testing.T, logs string, fields map[string]any) map[str
 	return line
 }
 
-// A role message whose forward the message bus stream refuses is answered 409 under the
-// listener's streamRefusedPrefix, with no Retry-After: the stream refuses that message however
-// often it is sent (bus.StreamRefusesMessage: a sealed stream, a message past its maxima), until
-// an operator changes the stream. So the row ends at the first answer, with one ERROR line naming
-// the row, its issue, its role and the stream's refusal, rather than being retried for as long as
-// the stream stands. The publisher is the daemon's own HTTPPublisher, against a listener answering
-// the body writeBusUnavailable writes, since the row's fate turns on how that body is read.
+// A role message whose forward the message bus stream refuses is answered 409 stream_refused, with
+// no Retry-After, by a listener that tells the stream's refusal apart, the only listener that
+// answers it: the stream refuses that message however often it is sent (a sealed stream, a message
+// past its maxima), until an operator changes the stream. So the row ends at the first answer,
+// with one ERROR line naming the row, its issue, its role and the stream's refusal, rather than
+// being retried for as long as the stream stands. The publisher is the daemon's own HTTPPublisher,
+// against a listener answering that 409's body, since the row's fate turns on how that body is read.
 func TestARoleMessageTheStreamRefusesEndsWithOneError(t *testing.T) {
 	t.Parallel()
 	var publishes atomic.Int32

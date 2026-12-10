@@ -172,18 +172,19 @@ const CodeRoleNotKept = "role_not_kept"
 // mirror. Every other 500 of those routes leaves the code out.
 const CodeMalformedRecord = "malformed_record"
 
-// CodeStreamRefused is the code of the 409 a send, a publish or a store write gets when the message
-// bus stream refuses the message itself, however often it is sent: a message or headers past the
-// stream's maxima, a message too large for the store, a sealed stream (bus.StreamRefusesMessage),
-// with no send of it that may have stored it. A store write gets it for a sealed bucket, headers
-// past the stream's maximum or the store's refusal; a value past its bucket's largest value is the
-// listener's 413 instead (bus.ErrTooLarge). A caller reads the refusal by this code, never by the
-// error's words: the Legion daemon ends the outbox row it published (notify.ErrStreamRefused), and
-// a Legion session's role claim is made again on the wait it gives a 503
-// (claimRoleAgainOnBusy, packages/pi-shared/src/legion-claim-core.ts). That module's
-// STREAM_REFUSED_CODE is held to this code through a captured answer: a row of its tests reads the
-// listener's 409 saved in packages/daemon/internal/notify/testdata/publish/409-stream-refused.json,
-// whose code TestHTTPPublisherTellsTheConfirmedSendAnswersApart holds to this constant.
+// CodeStreamRefused is the code of the 409 a send, a publish or a store write gets from a listener
+// that tells the stream's refusal apart, the only listener that answers it, when the message bus
+// stream refuses the message itself, however often it is sent: a message or headers past the
+// stream's maxima, a message too large for the store, a sealed stream, with no send of it that may
+// have stored it. A store write gets it for a sealed bucket, headers past the stream's maximum or
+// the store's refusal; a value past its bucket's largest value is that listener's 413 instead
+// (bus.ErrTooLarge). A caller reads the refusal by this code, never by the error's words: the
+// Legion daemon ends the outbox row it published (notify.ErrStreamRefused), and a Legion session's
+// role claim is made again on the wait it gives a 503 (claimRoleAgainOnBusy,
+// packages/pi-shared/src/legion-claim-core.ts). That module's STREAM_REFUSED_CODE is held to this
+// code through a captured answer: a row of its tests reads the 409 such a listener gave, saved in
+// packages/daemon/internal/notify/testdata/publish/409-stream-refused.json, whose code
+// TestHTTPPublisherTellsTheConfirmedSendAnswersApart holds to this constant.
 const CodeStreamRefused = "stream_refused"
 
 // ReadsHeader is the request header in which a client of the send and the publish routes names

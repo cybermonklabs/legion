@@ -97,11 +97,11 @@ func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
 	}
 }
 
-// A prompt the message bus stream refuses (409 under the listener's streamRefusedPrefix: a sealed
-// stream, a prompt past its maxima) is refused however often it is sent, until an operator changes
-// the stream: the row ends with one ERROR line naming it, its issue, its hook, its role and the
-// stream's refusal. A holder that did not confirm the prompt in time is another failure, and is
-// retried.
+// A prompt the message bus stream refuses (409 stream_refused, which only a listener that tells
+// the stream's refusal apart answers: a sealed stream, a prompt past its maxima) is refused however
+// often it is sent, until an operator changes the stream: the row ends with one ERROR line naming
+// it, its issue, its hook, its role and the stream's refusal. A holder that did not confirm the
+// prompt in time is another failure, and is retried.
 func TestAHookPromptTheStreamRefusesEndsTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

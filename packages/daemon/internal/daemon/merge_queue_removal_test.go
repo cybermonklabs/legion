@@ -432,13 +432,13 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	})
 }
 
-// A removal message the message bus stream refuses (409 under the listener's streamRefusedPrefix:
-// a sealed stream, a message past its maxima) is refused however often it is sent, until an
-// operator changes the stream. The row is held for a merger nobody holds, but held here it would
-// retry the refusal for ever and tell the merger nothing either way, so it ends undelivered with
-// one ERROR line naming it, its issue, its pull request, the merger's topic and the stream's
-// refusal. A holder that did not confirm the message in time is another failure, and keeps the
-// row's retry.
+// A removal message the message bus stream refuses (409 stream_refused, which only a listener
+// that tells the stream's refusal apart answers: a sealed stream, a message past its maxima) is
+// refused however often it is sent, until an operator changes the stream. The row is held for a
+// merger nobody holds, but held here it would retry the refusal for ever and tell the merger
+// nothing either way, so it ends undelivered with one ERROR line naming it, its issue, its pull
+// request, the merger's topic and the stream's refusal. A holder that did not confirm the message
+// in time is another failure, and keeps the row's retry.
 func TestAMergeQueueRemovalTheStreamRefusesEndsTheRow(t *testing.T) {
 	t.Parallel()
 	publisher := &outboxPublisher{err: fmt.Errorf("publish notice to the merger's topic: listener returned 409 Conflict: %w",

@@ -149,7 +149,7 @@ Each fixture records the actual producer: `listener` is the listener commit, `ba
 When reproducing the recorded producer's fixtures, normalize only the top-level `run` to `job/<capture-job>` and require every other field to match.
 When comparing a newer listener's captures, exclude only `listener`, `base`, `command` and `run`; keep every captured request and response field and byte string.
 `TestHTTPPublisherTellsTheConfirmedSendAnswersApart` reads them as `captured_409-stream-refused`, `captured_503-keep-failed` and `captured_503-keep-failed-maybe-stored`.
-`claimAnsweredStreamRefused` of `packages/pi-shared/src/legion-claim-core.test.ts` reads `409-stream-refused` too, as the listener's 409 to a role claim whose write the stream refused, which the claim boot reads by its code.
+`claimAnsweredStreamRefused` of `packages/pi-shared/src/legion-claim-core.test.ts` reads `409-stream-refused` too, as the producer listener's 409 to a role claim whose write the stream refused, which the claim boot reads by its code.
 A missing capture fails the row and prints the capture command; it never skips.
 Without `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`, the no-source-session rule answers the kept daemon request 404 before it can reach NATS.
 

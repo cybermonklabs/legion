@@ -288,8 +288,8 @@ func jsonBody(body string) func(bool, string) string {
 	return func(bool, string) string { return body }
 }
 
-// streamRefusedBody is the listener's 409 for a publish whose message the stream refuses however
-// often it is sent (writeBusUnavailable and streamRefusedPrefix, packages/envoy/cmd/listener/api.go).
+// streamRefusedBody is the 409 for a publish whose message the stream refuses however often it is
+// sent, which only a listener that tells the stream's refusal apart answers.
 const streamRefusedBody = `{"code":"` + listenerwire.CodeStreamRefused + `","error":"envoy: the message bus stream refused the message, and refuses it however often it is sent: ` +
 	`bus: the stream did not acknowledge storing the forward: nats: invalid operation on sealed stream"}`
 

@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
     The daemon now stops sending a role message that the Envoy listener refuses however often it is
-    sent. That is the listener's 409 `stream_refused`, its answer when the message bus stream
-    refuses the message itself (a sealed stream, or a message past the stream's size limits), and
+    sent. That is the 409 `stream_refused`, which only a listener that tells the stream's refusal
+    apart answers, when the message bus stream refuses the message itself (a sealed stream, or a
+    message past the stream's size limits), and
     every other 4xx but a 408, any 429, a 401 `BROKER_TOKEN_NOT_ACTIVE` the broker token transport dropped, and the 404 that says no
     live session holds the role. Every outbox row that publishes to a role (the architect notice,
     the role message, the conflict notice, the phase-ended notice, the hook and cap prompts, the

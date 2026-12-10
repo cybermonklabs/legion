@@ -1346,11 +1346,11 @@ func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) 
 	}
 }
 
-// A controller notice the message bus stream refuses (409 under the listener's
-// streamRefusedPrefix: a sealed stream, a notice past its maxima) is refused however often it is
-// sent, until an operator changes the stream, so the row ends with one ERROR line naming it, its
-// issue, its kind, the controller's role topic and the stream's refusal. Any other failure of the
-// publish keeps the row's retry.
+// A controller notice the message bus stream refuses (409 stream_refused, which only a listener
+// that tells the stream's refusal apart answers: a sealed stream, a notice past its maxima) is
+// refused however often it is sent, until an operator changes the stream, so the row ends with
+// one ERROR line naming it, its issue, its kind, the controller's role topic and the stream's
+// refusal. Any other failure of the publish keeps the row's retry.
 func TestOutboxControllerNoticeTheStreamRefusesEndsTheRow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1417,11 +1417,11 @@ func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 // A role whose holder does not advertise the message's delivery mode (403 capability) refuses
 // every attempt until another session holds the role, the listener's own NATS grant denies every
 // forward (403 with no reason) until an operator changes it, and the message bus stream refuses
-// the message (409 under streamRefusedPrefix) until an operator changes the stream, as a role with
-// no holder does: the row is done each way, since the message reports a moment that has passed by
-// then, and the stream's refusal is one ERROR line naming the row, its issue, its role and the
-// refusal. A holder that did not confirm the message in time (504 receipt_timeout or
-// delivery_failed) is retried.
+// the message (409 stream_refused, which only a listener that tells the stream's refusal apart
+// answers) until an operator changes the stream, as a role with no holder does: the row is done
+// each way, since the message reports a moment that has passed by then, and the stream's refusal
+// is one ERROR line naming the row, its issue, its role and the refusal. A holder that did not
+// confirm the message in time (504 receipt_timeout or delivery_failed) is retried.
 func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

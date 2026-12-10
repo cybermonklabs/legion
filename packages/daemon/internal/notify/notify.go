@@ -153,19 +153,19 @@ func (e ErrMessageRefused) Error() string {
 	return fmt.Sprintf("the listener refused the message itself (%d: %s)", e.Status, e.Message)
 }
 
-// ErrStreamRefused is a publish the listener answered 409 because the message bus stream refused
-// the message itself, its publish to the topic or its forward to the role's holder: a message or
-// headers past the stream's maxima, a message too large for the store, or a sealed stream
-// (bus.StreamRefusesMessage). Its body carries the code listenerwire.CodeStreamRefused
-// (writeBusUnavailable, packages/envoy/cmd/listener/api.go), which is what this reads it by, and
-// the answer carries no Retry-After. Message is the body's error, which names the stream's own
-// reason; it is bounded by refusalBodyLimit as the refusal is. The stream refuses the same message
-// however often it is sent, so sending it again changes nothing until an operator changes the
-// stream (replaces a sealed one, or raises the maximum it refused the message under) or the message
-// itself changes. Any other 409 (one with no such code, or whose body is not JSON) stays a plain
-// refusal, which FinalRefusal reads by its status. A listener that tells this refusal apart writes
-// the code; a listener before that answered the same refusal 503 with Retry-After or 504, which
-// this daemon reads as a failure the same message sent again can cure.
+// ErrStreamRefused is a publish a listener that tells the stream's refusal apart answered 409
+// because the message bus stream refused the message itself, its publish to the topic or its
+// forward to the role's holder: a message or headers past the stream's maxima, a message too large
+// for the store, or a sealed stream. Its body carries the code listenerwire.CodeStreamRefused,
+// which is what this reads it by, and the answer carries no Retry-After. Message is the body's
+// error, which names the stream's own reason; it is bounded by refusalBodyLimit as the refusal is.
+// The stream refuses the same message however often it is sent, so sending it again changes
+// nothing until an operator changes the stream (replaces a sealed one, or raises the maximum it
+// refused the message under) or the message itself changes. Any other 409 (one with no such code,
+// or whose body is not JSON) stays a plain refusal, which FinalRefusal reads by its status. A
+// listener that tells this refusal apart writes the code; a listener before that answered the same
+// refusal 503 with Retry-After or 504, which this daemon reads as a failure the same message sent
+// again can cure.
 type ErrStreamRefused struct {
 	Message string
 }
@@ -490,11 +490,12 @@ func storedFor(body io.Reader) string {
 // listenerwire.CapabilityRefusal, ErrRefusedByHolder for reason capability, or else the
 // listenerwire.APIError of a forward the listener's own NATS grant denied, ErrPublishDenied. A 400
 // or a 413 is the listenerwire.APIError of a message the listener refused for itself,
-// ErrMessageRefused, which no retry of the same message cures. A 409 is the listenerwire.APIError
-// of a message the stream refuses however often it is sent, ErrStreamRefused when it carries the
-// code listenerwire.CodeStreamRefused. A listener of an earlier release leaves some members out,
-// which decodes as their zero values; a body that is not that JSON, as a proxy in front of the
-// listener could write, and every other status, is the plain refusal.
+// ErrMessageRefused, which no retry of the same message cures. A 409 that carries the code
+// listenerwire.CodeStreamRefused is the listenerwire.APIError of a message the stream refuses
+// however often it is sent, which only a listener that tells the stream's refusal apart answers:
+// ErrStreamRefused. A listener of an earlier release leaves some members out, which decodes as
+// their zero values; a body that is not that JSON, as a proxy in front of the listener could
+// write, and every other status, is the plain refusal.
 func publishRefusal(status int, body []byte, refusal error) error {
 	switch status {
 	case http.StatusNotFound:

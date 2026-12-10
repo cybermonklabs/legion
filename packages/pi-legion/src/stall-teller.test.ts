@@ -679,9 +679,9 @@ test("a 4xx refusal is final, and only a failure no rule decides is sent again",
       holder_state: "unresponsive",
     },
     { status: 413, error: "the message is larger than the listener takes" },
-    // The stream's own refusal of the message itself (`streamRefusedPrefix`,
-    // `packages/envoy/cmd/listener/api.go`): the bus answered, and answers the same however often
-    // the notice is sent, so the listener's 409 carries no `Retry-After`.
+    // The stream's own refusal of the message itself, which only a listener that tells the
+    // stream's refusal apart answers 409: the bus answered, and answers the same however often the
+    // notice is sent, so that listener's 409 carries no `Retry-After`.
     {
       status: 409,
       error:

@@ -430,11 +430,12 @@ func (r *outbox) withheldKept(ctx context.Context, root, key string) error {
 // out for any other reason is forgotten with the rest, as it always was: it no longer stands, or
 // the gate stood open on it, and either ends its row.
 //
-// The telling commits under the lease that ran the row (leasedSettle): a run whose lease lapsed
-// after its publish tells nothing and answers record.ErrOutboxLeaseLost, and the run that holds the
-// row now reads the key told and settles it. A key no run told has nothing to settle, so its run
-// takes no lock: a receipt timeout, whose re-hold may already have handed the row's claims over
-// and seen the row dropped, ends here as it did.
+// The telling commits under the lease that ran the row (leasedSettle): a run whose row is gone or
+// another run holds its lease after its publish tells nothing and answers
+// record.ErrOutboxLeaseLost, and the run that holds the row now reads the key told and settles it.
+// A key no run told has nothing to settle, so its run takes no lock: a receipt timeout, whose
+// re-hold may already have handed the row's claims over and seen the row dropped, ends here as it
+// did.
 func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if payload.CatchUp == nil || payload.CatchUp.Kept == nil {
 		return nil

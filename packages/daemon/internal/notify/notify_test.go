@@ -354,11 +354,12 @@ func TestHTTPPublisherTellsAnUnresponsiveHolderFromNoHolder(t *testing.T) {
 // 504 with receipt_timeout or delivery_failed, naming the holder and the envelope it forwarded
 // (listenerwire.RoleSendFailure), 403 with capability when the holder cannot take the payload's
 // delivery mode (listenerwire.CapabilityRefusal), 403 with no reason when the NATS server denied
-// the forward under the listener's own grant, or 409 when the stream refused the message itself
-// (both writeBusUnavailable, packages/envoy/cmd/listener/api.go). Each is told apart from every
-// other failure. A 504, 403 or 409 whose body is not that JSON — a proxy's gateway timeout, a
-// reason this daemon does not know — gets none of those error types; a 403 or 409 whose body
-// arrived whole is still a final refusal below, and a 504 is not.
+// the forward under the listener's own grant (writeBusUnavailable,
+// packages/envoy/cmd/listener/api.go), or 409 stream_refused when the stream refused the message
+// itself, which only a listener that tells the stream's refusal apart answers. Each is told apart
+// from every other failure. A 504, 403 or 409 whose body is not that JSON — a proxy's gateway
+// timeout, a reason this daemon does not know — gets none of those error types; a 403 or 409
+// whose body arrived whole is still a final refusal below, and a 504 is not.
 //
 // Every answer is also read by the one rule of which answers end a role message for good
 // (FinalRefusal): each 4xx is final, the 409 stream_refused among them, except a 408, any 429,
@@ -369,9 +370,10 @@ func TestHTTPPublisherTellsAnUnresponsiveHolderFromNoHolder(t *testing.T) {
 // holds the role keeps its caller's own answer (ErrNoHolder, ErrHolderUnresponsive), which
 // TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer holds at every role publisher.
 func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
-	// The listener's own 409 for a sealed stream, byte for byte as writeBusUnavailable writes it:
-	// the code listenerwire.CodeStreamRefused, which the daemon reads it by, and the error
-	// (streamRefusedPrefix, then the bus's error), which it only carries.
+	// The 409 for a sealed stream of a listener that tells the stream's refusal apart (its captured
+	// answer is testdata/publish/409-stream-refused.json): the code listenerwire.CodeStreamRefused,
+	// which the daemon reads it by, and the error (that listener's words for the refusal, then the
+	// bus's error), which it only carries.
 	const sealed = `envoy: the message bus stream refused the message, and refuses it however often it is sent: bus: the stream did not acknowledge storing the forward: nats: invalid operation on sealed stream`
 	streamRefusedBody := `{"code":"` + listenerwire.CodeStreamRefused + `","error":"` + sealed + `"}`
 	for _, tc := range []struct {

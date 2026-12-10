@@ -346,8 +346,9 @@ test("control: a claim the listener refuses with any other status still stops th
   ]);
 });
 
-/** A captured publish-route refusal, written by the same `writeBusUnavailable` that answers a
- * claim whose write the stream refused. The boot reads its code, not its words. */
+/** A captured publish-route 409 `stream_refused` of a listener that tells the stream's refusal
+ * apart, the only listener that answers it; such a listener answers a claim whose write the stream
+ * refused with the same code. The boot reads its code, not its words. */
 function claimAnsweredStreamRefused(): EnvoyApiError {
   const { response } = JSON.parse(
     readFileSync(

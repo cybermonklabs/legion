@@ -183,10 +183,10 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	}
 }
 
-// An ask the message bus stream refuses (409 under the listener's streamRefusedPrefix: a sealed
-// stream, an ask past its maxima) is refused however often it is sent, until an operator changes
-// the stream, so the row ends with one ERROR line naming it, its issue, its round, its role, its
-// topic and the stream's refusal, and no published line.
+// An ask the message bus stream refuses (409 stream_refused, which only a listener that tells the
+// stream's refusal apart answers: a sealed stream, an ask past its maxima) is refused however often
+// it is sent, until an operator changes the stream, so the row ends with one ERROR line naming it,
+// its issue, its round, its role, its topic and the stream's refusal, and no published line.
 func TestPodUpdateAskTheStreamRefusesEndsTheRow(t *testing.T) {
 	t.Parallel()
 	publisher := &outboxPublisher{err: fmt.Errorf("publish to the implementer's topic: listener returned 409 Conflict: %w",

@@ -648,9 +648,9 @@ func TestANoticeTheListenerIsDeniedToForwardFinishesUndelivered(t *testing.T) {
 	}
 }
 
-// A notice the message bus stream refuses is answered 409 under the listener's streamRefusedPrefix
-// (writeBusUnavailable, packages/envoy/cmd/listener/api.go): a sealed stream, or a notice past the
-// stream's maxima, which the stream refuses however often it is sent until an operator changes
+// A notice the message bus stream refuses is answered 409 stream_refused by a listener that tells
+// the stream's refusal apart, the only listener that answers it: a sealed stream, or a notice past
+// the stream's maxima, which the stream refuses however often it is sent until an operator changes
 // the stream. So the row finishes undelivered at its first answer, queues no copy, and holds no
 // later notice to the architect behind the fence, as a denied forward does; and it is one ERROR
 // line naming the row, the notice, its architect and the stream's refusal, where the outbox would
