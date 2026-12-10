@@ -5,4 +5,4 @@ body: |-
     instead of discarding it as stale. Same-head reopens keep their existing observation.
 time: 2026-12-10T19:00:21Z
 custom:
-    Issue: INFRA-6539
+    Issue: pr8215

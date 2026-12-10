@@ -6,4 +6,4 @@ body: |-
     whose requests were never sent.
 time: 2026-12-10T19:00:21Z
 custom:
-    Issue: INFRA-6539
+    Issue: pr8215
