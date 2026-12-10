@@ -2111,6 +2111,7 @@ func main() {
 		caches:    caches,
 		known:     known,
 		stopWakes: stopWakeReports,
+		handovers: deliveryConfig.roleKeepDrains,
 	}
 
 	// From here a SIGTERM or SIGINT is an ordered shutdown: /v1 serves from the next step, and the
@@ -2514,6 +2515,10 @@ type listenerParts struct {
 	// stopWakes ends the wake reports still retrying (wakeReporter), nil on a shutdown reached
 	// before the reporter was built.
 	stopWakes func()
+	// handovers counts the kept-lane handovers, which the whole stop cancels and joins before the
+	// clients they write through drain: end cancels those startHandover started, and
+	// listenerLoops.stop the sweep's.
+	handovers *roleKeepGuards
 }
 
 // The listener's stop budget: the deadlines shutdownListener spends after SIGTERM, one after
@@ -2521,13 +2526,14 @@ type listenerParts struct {
 // has to cover stopBudget, and a pod of this listener grants listenerGraceMargin above it;
 // TestListenerPodGracesCoverTheStopBudget holds the rendered pods to both.
 const (
-	// stopHTTPGrace bounds the first part of the stop: seven waits run under the one context it
+	// stopHTTPGrace bounds the first part of the stop: eight waits run under the one context it
 	// opens, in this order - an edge listener's relay sockets' close frames (relaySockets.stop,
 	// every socket at once, each write bounded at relaySocketCloseGrace), the relays' stop, the
 	// HTTP server's shutdown, the consumer deletes still in flight, the session-consumer drain,
-	// the wait for a self-health rebuild still running (loops.monitorDone) and the wait for each
-	// KV bucket pass still running (loops.kvLoopsDone). The last two are the ones that most
-	// plausibly spend it on a loaded node, so whoever sizes this number reads them too.
+	// the wait for a self-health rebuild still running (loops.monitorDone), the wait for each KV
+	// bucket pass still running (loops.kvLoopsDone) and the wait for role handovers
+	// (roleKeepGuards.await). The last three are the ones that most plausibly spend it on a loaded
+	// node.
 	stopHTTPGrace = 10 * time.Second
 	// stopLaneDrain is what roleLane.drain is given for the role lane's own client.
 	stopLaneDrain = 3 * time.Second
@@ -2554,18 +2560,29 @@ const (
 )
 
 // shutdownListener is the ordered shutdown every end of a start that serves /v1 comes to, a
-// signal, a fatal error or a bind that did not complete, and exits non-zero so the runtime's
-// restart policy restores the listener.
+// signal, a fatal error or a bind that did not complete. It stops the listener and exits non-zero
+// so the runtime's restart policy restores the listener.
 func shutdownListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
+	stopListener(logger, parts, loops)
+	os.Exit(1)
+}
+
+// stopListener performs the ordered shutdown without exiting, so a test can drive it.
+func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
 	// Stop background loops before draining NATS, the wake reports retrying off their callers'
 	// paths among them: each holds its goroutine for minutes otherwise, and a report published
-	// into a draining connection reaches nothing.
+	// into a draining connection reaches nothing. loops.stop also cancels the kept-role sweep's
+	// context, which the sweep's handovers run under; parts.handovers.end then closes handover
+	// admission and cancels the context of every handover startHandover started. Every admitted
+	// handover is already counted and is joined below even if its goroutine starts later, while
+	// its clients are still open.
 	if loops.stop != nil {
 		loops.stop()
 	}
 	if parts.stopWakes != nil {
 		parts.stopWakes()
 	}
+	parts.handovers.end()
 
 	// Ordered shutdown:
 	// 1. Relay sockets — an edge listener closes each with 1012, on which its client opens it
@@ -2613,6 +2630,12 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 			logger.Warn("a KV bucket pass still running at shutdown")
 		}
 	}
+	// Handovers write cursors and forward copies through the main client and read the caches
+	// stopped below. Join them before the main client drains or the caches stop, within the same
+	// shutdown budget.
+	if !parts.handovers.await(shutdownCtx) {
+		logger.Warn("role handovers still running at shutdown")
+	}
 	// The role lane drains before the main client: a delivery still in its handler, and each role
 	// forward, publishes through the main client and reads the caches stopped below. Core NATS
 	// retries nothing, so a delivery still blocked at the deadline is lost, as one sent while no
@@ -2627,5 +2650,4 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	}
 
 	logger.Info("envoy-listener shutdown complete")
-	os.Exit(1)
 }
