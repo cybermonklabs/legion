@@ -1132,6 +1132,7 @@ filegroup(
         "//packages/envoy/scripts:all_files",
         "//packages/envoy/scripts/approve:all_files",
         "//packages/envoy/sessiontiming:all_files",
+        "//packages/envoy/startgate:all_files",
         "//packages/envoy/steprecord:all_files",
         "//packages/envoy/subjectforms:all_files",
         "//packages/envoy/testcheckout:all_files",
