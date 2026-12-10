@@ -739,7 +739,7 @@ func TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses(t *testing.T) {
 	// then ends at the bus's own 10 s), and disable expiry so a slow run cannot expire the seeded
 	// records.
 	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
-	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+	r := openBindingRegistry(t, client, WithSessionTTL(0))
 	ctx := testwait.Context(t)
 	carried := func(sessionID, names string) string {
 		t.Helper()
