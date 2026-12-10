@@ -33,7 +33,7 @@ const PANE_MIN_WIDTH = 480;
  *  all that is left. The list gives way to its minimum before the pane goes under its own, so
  *  both minimums hold at every width the two fit in. */
 export function columnTemplate(listWidth: number): string {
-  return `minmax(${LIST_MIN_WIDTH}px, ${listWidth}px) auto minmax(${PANE_MIN_WIDTH}px, 1fr)`;
+  return `minmax(${LIST_MIN_WIDTH}px, ${listWidth}px) auto minmax(480px, 600px)`;
 }
 
 /** `width` as a list width the line may stand at: whole pixels, at least the list's minimum and
