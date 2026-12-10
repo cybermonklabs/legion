@@ -572,3 +572,39 @@ func TestMergeBotGroupCheckEarlierPartRequiresTheSuffixCurrentStay(t *testing.T)
 		})
 	}
 }
+
+func TestMergeBotGroupCheckNewestApplicablePrefixSurvivesUnrelatedNewerGroups(t *testing.T) {
+	for _, scenario := range []string{"only_applicable", "newer_not_queued", "newer_applicable", "many_newer_not_queued"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := newTreeHarness(t)
+			queued := mergebot.Member{Number: 9000, Head: "queued-suffix"}
+			applicable := h.staging(append(treeMembers(), queued), "applicable-large-tree", "passed")
+			want := applicable
+			newerCount := 0
+			if scenario == "newer_not_queued" || scenario == "newer_applicable" {
+				newerCount = 1
+			}
+			if scenario == "many_newer_not_queued" {
+				newerCount = 100
+			}
+			for n := range newerCount {
+				suffix := mergebot.Member{Number: 9100 + n, Head: fmt.Sprintf("not-queued-%d", n)}
+				if scenario == "newer_applicable" {
+					suffix = queued
+				}
+				newer := h.staging(append(treeMembers(), suffix), "newer-large-tree", "passed")
+				if scenario == "newer_applicable" {
+					want = newer
+				}
+			}
+			// Isolate merge-group applicability from unrelated head publication work.
+			h.exec(`update merge_bot_stagings set tree_heads_recorded_at=now()`)
+			h.group(treeQueueWithSuffix(queued))
+			h.step()
+			h.assertVerdict("earlier_part", 0)
+			if got := h.row(); got.Staging != want {
+				t.Fatalf("newest applicable staging=%s want=%s", got.Staging, want)
+			}
+		})
+	}
+}
