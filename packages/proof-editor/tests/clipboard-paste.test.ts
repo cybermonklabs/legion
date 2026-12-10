@@ -11,7 +11,7 @@ import {
   cellAlignments,
   cellHolding,
   cellPositions,
-  delimiterCells,
+  delimiterAlignments,
   pasteClipboard,
   pasteHtml,
   pastePlainText,
@@ -212,7 +212,9 @@ for (const [index, [header, pasted]] of (
       const aligned: unknown[] = ["left", "center", "right", "none"];
       aligned[index] = pasted;
       expect(cellAlignments(view.state.doc)[0]).toEqual([aligned, aligned]);
-      expect(delimiterCells(handle.getMarkdown())).toEqual([":---", ":---:", "---:", "---"]);
+      expect(delimiterAlignments(handle.getMarkdown())).toEqual([
+        ["left", "center", "right", null],
+      ]);
       expect(handle.getMarkdown()).toBe(markdown);
     });
   });
@@ -230,7 +232,7 @@ test("a header cell copied from another page keeps the alignment its style sets"
 
     expect(tableRows(view.state.doc)).toEqual([["table_header:A"], ["table_cell:body"]]);
     expect(cellAlignments(view.state.doc)[0]).toEqual([["center"], ["center"]]);
-    expect(delimiterCells(handle.getMarkdown())).toEqual([":---:"]);
+    expect(delimiterAlignments(handle.getMarkdown())).toEqual([["center"]]);
   });
 });
 
@@ -256,7 +258,7 @@ test('a grid paste that adds a column writes "none" in each cell of it and leave
       ];
       expect(cellAlignments(view.state.doc)[0]).toEqual(aligned);
       expect(storedAlignments(ydoc)[0]).toEqual(aligned);
-      expect(delimiterCells(handle.getMarkdown())).toEqual([":---", "---:", "---"]);
+      expect(delimiterAlignments(handle.getMarkdown())).toEqual([["left", "right", null]]);
     }
   );
 });

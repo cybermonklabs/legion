@@ -40,6 +40,7 @@ import { serverBlockSchema } from "./block-schema-fixture";
 import { clipboardOfCells, pressKey, withMarksEditor } from "./marks-editor";
 import {
   type Clipboard,
+  DOM_GLOBALS,
   endOfText,
   pasteHtml,
   pastePlainText,
@@ -109,11 +110,6 @@ const TARGETS: Target[] = [
   { inTheShortTable: false, name: "with the caret in the second table", text: "1" },
   { inTheShortTable: false, name: "with the caret after the tables", text: PARAGRAPH },
 ];
-
-/** The names a copy and a paste of a table reach: `HTMLElement` for the DOM round trip of a
- *  table, and `CSSStyleRule` for prosemirror-view's walk of `document.styleSheets` as it reads
- *  clipboard HTML (tests/paste-matrix.test.ts). */
-const DOM_GLOBALS = ["HTMLElement", "CSSStyleRule"] as const;
 
 const EDITING = { access: "edit", blockSchema: serverBlockSchema } as const;
 

@@ -118,6 +118,11 @@ export function withDomGlobals<T>(names: readonly string[], run: () => T): T {
   }
 }
 
+/** The names a copy and a paste of a table reach (`withDomGlobals`): `HTMLElement` for the DOM
+ *  round trip of a table or a heading, and `CSSStyleRule` for prosemirror-view's walk of
+ *  `document.styleSheets` as it reads clipboard HTML, a spreadsheet's included. */
+export const DOM_GLOBALS = ["HTMLElement", "CSSStyleRule"] as const;
+
 export function withHTMLElementGlobal<T>(run: () => T): T {
   return withDomGlobals(["HTMLElement"], run);
 }
@@ -204,8 +209,44 @@ export function storedAlignments(ydoc: Y.Doc): unknown[][][] {
   );
 }
 
-/** A table's delimiter row: every cell of it dashes, with a colon at either end or none. */
-const DELIMITER_ROW = /^\s*\|(?:\s*:?-+:?\s*\|)+\s*$/;
+/** A table row's cells, split on the `|`s that end a cell: one after an odd run of backslashes is
+ *  the cell's own text (GFM), which is a case of tests/paste-matrix.test.ts in its own right. */
+export function rowCells(row: string): string[] {
+  const cells: string[] = [];
+  let cell = "";
+  let backslashes = 0;
+  for (const character of row) {
+    if (character === "|" && backslashes % 2 === 0) {
+      cells.push(cell);
+      cell = "";
+    } else {
+      cell += character;
+    }
+    backslashes = character === "\\" ? backslashes + 1 : 0;
+  }
+  cells.push(cell);
+  return cells;
+}
+
+/** A line of a Markdown table: its indent, and its cells from the first `|` on. */
+export const TABLE_ROW = /^(\s*)\|(.*\|)\s*$/;
+
+const DELIMITER_CELL = /^\s*:?-+:?\s*$/;
+
+/** Whether the row the `index`th line holds is a table's delimiter row: the row under the
+ *  table's first row, every cell of it a delimiter. */
+export function isDelimiterRow(
+  lines: readonly string[],
+  index: number,
+  cells: readonly string[]
+): boolean {
+  return (
+    index > 0 &&
+    TABLE_ROW.test(lines[index - 1] ?? "") &&
+    !TABLE_ROW.test(lines[index - 2] ?? "") &&
+    cells.every((cell) => DELIMITER_CELL.test(cell))
+  );
+}
 
 /** A delimiter cell without the padding its writer gave it: `:----------` and `:---` are the
  *  same column, aligned left. The colons stay, because they are the column's alignment. */
@@ -214,14 +255,37 @@ export function withoutDelimiterPadding(cell: string): string {
   return `${written.startsWith(":") ? ":" : ""}---${written.endsWith(":") ? ":" : ""}`;
 }
 
-/** The cells of the first delimiter row of `markdown`, each as the alignment it spells without
- *  the padding its writer gave it: `:---` left, `:---:` centre, `---:` right, and `---` none. */
-export function delimiterCells(markdown: string): string[] {
-  const row = markdown.split("\n").find((line) => DELIMITER_ROW.test(line));
-  if (row === undefined) {
-    throw new Error(`the markdown holds no table: ${JSON.stringify(markdown)}`);
+/** A column's alignment, as a cell of the editor's table holds it and as the document service
+ *  reads it off a delimiter row. `null` is a column aligned nowhere, which a writer spells
+ *  `---`. */
+export type ColumnAlignment = "center" | "left" | "right" | null;
+
+/** The alignment a delimiter cell names: `---` none, `:---` left, `---:` right and `:---:`
+ *  centre. The document service reads the same four, and a column goldmark reports as
+ *  `AlignNone` has no alignment at all (`parseTableRow`,
+ *  packages/envoy/internal/dispatch/pmdoc/parse.go), which its writer writes back as `---`
+ *  (`tableAlignment`, render_table.go). */
+function alignmentOf(cell: string): ColumnAlignment {
+  const written = cell.trim();
+  const left = written.startsWith(":");
+  const right = written.endsWith(":");
+  if (left && right) return "center";
+  if (left) return "left";
+  if (right) return "right";
+  return null;
+}
+
+/** Each table of `markdown`, as the alignment its delimiter row gives each column. */
+export function delimiterAlignments(markdown: string): ColumnAlignment[][] {
+  const lines = markdown.split("\n");
+  const tables: ColumnAlignment[][] = [];
+  for (const [index, line] of lines.entries()) {
+    const row = TABLE_ROW.exec(line);
+    if (row === null) continue;
+    const cells = rowCells(row[2] ?? "").slice(0, -1);
+    if (isDelimiterRow(lines, index, cells)) tables.push(cells.map(alignmentOf));
   }
-  return row.trim().slice(1, -1).split("|").map(withoutDelimiterPadding);
+  return tables;
 }
 
 /** The position at the end of the one text node of `doc` that reads `text` whole. */
@@ -244,18 +308,13 @@ export function cellHolding(doc: ProseMirrorNode, text: string): number {
   return $cell.pos;
 }
 
-/** The names a copy of a table's cells reaches: `HTMLElement` for the DOM round trip of a table,
- *  and `CSSStyleRule` for prosemirror-view's walk of `document.styleSheets`
- *  (tests/paste-matrix.test.ts). */
-const COPY_DOM_GLOBALS = ["HTMLElement", "CSSStyleRule"] as const;
-
 /** The clipboard a reader's copy of the editor's selection writes: a real `copy` event on the
  *  editor's own DOM, which prosemirror-view's copy handler answers by writing its clipboard
  *  serialization - for selected cells, the table HTML carrying `data-pm-slice` - into the event's
  *  `DataTransfer`. */
 export function copySelection(view: EditorView): Required<Clipboard> {
   const clipboardData = new window.DataTransfer();
-  withDomGlobals(COPY_DOM_GLOBALS, () =>
+  withDomGlobals(DOM_GLOBALS, () =>
     view.dom.dispatchEvent(
       new window.ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData })
     )

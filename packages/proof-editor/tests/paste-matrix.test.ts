@@ -5,11 +5,17 @@ import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 import {
   type Clipboard,
+  type ColumnAlignment,
   cellPositions,
   copySelection,
+  DOM_GLOBALS,
+  delimiterAlignments,
+  isDelimiterRow,
   pasteClipboard,
   placeCaret,
+  rowCells,
   selectCells,
+  TABLE_ROW,
   withDomGlobals,
   withoutDelimiterPadding,
 } from "./paste";
@@ -23,17 +29,12 @@ import { type PasteCase, type PasteTarget, pasteCases } from "./paste-matrix-cas
  * document service stores for that document, through the writer normaliser
  * (`withoutWriterStyle`); and each column's alignment as the editor holds it, where "none" and
  * `null` both read as aligned nowhere, with the alignment the document service reads off the
- * delimiter rows of `stored` (`columnAlignments` against `storedAlignments`). `stored` is each
+ * delimiter rows of `stored` (`columnAlignments` against `delimiterAlignments`). `stored` is each
  * case's expected markdown as written in paste-matrix-cases.ts: no server runs here.
  *
  * The editor is the one Dispatch runs, with the document service's own block schema, so a pasted
  * `:::ask` or a seeded `:::callout` is the typed block it is there.
  */
-
-/** The names a paste of this matrix reaches: `HTMLElement` for the DOM round trip of a table or a
- *  heading, `CSSStyleRule` for prosemirror-view's walk of `document.styleSheets` when it reads a
- *  spreadsheet's clipboard HTML. */
-const DOM_GLOBALS = ["HTMLElement", "CSSStyleRule"] as const;
 
 /** happy-dom's window, which `withDomWindow` has put on `globalThis` for the editor. */
 function domWindow(): Record<string, unknown> {
@@ -123,29 +124,6 @@ function hardBreakCount(view: EditorView): number {
   return breaks;
 }
 
-/** A table row's cells, split on the `|`s that end a cell: one after an odd run of backslashes is
- *  the cell's own text (GFM), which is a case of this matrix in its own right. */
-function rowCells(row: string): string[] {
-  const cells: string[] = [];
-  let cell = "";
-  let backslashes = 0;
-  for (const character of row) {
-    if (character === "|" && backslashes % 2 === 0) {
-      cells.push(cell);
-      cell = "";
-    } else {
-      cell += character;
-    }
-    backslashes = character === "\\" ? backslashes + 1 : 0;
-  }
-  cells.push(cell);
-  return cells;
-}
-
-const TABLE_ROW = /^(\s*)\|(.*\|)\s*$/;
-
-const DELIMITER_CELL = /^\s*:?-+:?\s*$/;
-
 /** The escaped space the editor writes, against the engine's `&#32;`. */
 const EDITOR_ESCAPED_SPACE = /&#x20;/gi;
 
@@ -156,21 +134,6 @@ const EDITOR_BULLET = /^(\s*)\* /;
 const DIRECTIVE_LINE = /^:::.*$/;
 
 const BARE_ATTRIBUTE = /(?<=[\s{])([A-Za-z_][\w-]*)(?=[\s}])/g;
-
-/** Whether the row the `index`th line holds is a table's delimiter row: the row under the
- *  table's first row, every cell of it a delimiter. */
-function isDelimiterRow(
-  lines: readonly string[],
-  index: number,
-  cells: readonly string[]
-): boolean {
-  return (
-    index > 0 &&
-    TABLE_ROW.test(lines[index - 1] ?? "") &&
-    !TABLE_ROW.test(lines[index - 2] ?? "") &&
-    cells.every((cell) => DELIMITER_CELL.test(cell))
-  );
-}
 
 /**
  * Two writers spell the markdown this file compares: the editor's own serializer writes what
@@ -190,7 +153,7 @@ function isDelimiterRow(
  * A delimiter cell keeps its colons, so a column's alignment is compared rather than collapsed:
  * the padding is the writers' style, the colons are the document. `runCase` compares each
  * column's alignment against the case's own delimiter row as well (`columnAlignments` against
- * `storedAlignments`), which names the column a markdown diff only shows.
+ * `delimiterAlignments`), which names the column a markdown diff only shows.
  *
  * It never touches a cell's own text, the number of cells in a row, the number of rows, or any
  * text outside a table: a wrong cell, a lost cell or a lost row still reports.
@@ -221,37 +184,6 @@ function withoutWriterStyle(markdown: string): string {
     read.push(`${indent}| ${written.join(" | ")} |`);
   }
   return read.join("\n");
-}
-
-/** A column's alignment, as a cell of the editor's table holds it and as the document service
- *  reads it off a delimiter row. `null` is a column aligned nowhere. */
-type ColumnAlignment = "center" | "left" | "right" | null;
-
-/** The alignment a delimiter cell names: `---` none, `:---` left, `---:` right and `:---:`
- *  centre. The document service reads the same four, and a column goldmark reports as
- *  `AlignNone` has no alignment at all (`parseTableRow`,
- *  packages/envoy/internal/dispatch/pmdoc/parse.go), which its writer writes back as `---`
- *  (`tableAlignment`, render_table.go). */
-function alignmentOf(cell: string): ColumnAlignment {
-  const written = cell.trim();
-  const left = written.startsWith(":");
-  const right = written.endsWith(":");
-  if (left && right) return "center";
-  if (left) return "left";
-  if (right) return "right";
-  return null;
-}
-
-function storedAlignments(markdown: string): ColumnAlignment[][] {
-  const lines = markdown.split("\n");
-  const tables: ColumnAlignment[][] = [];
-  for (const [index, line] of lines.entries()) {
-    const row = TABLE_ROW.exec(line);
-    if (row === null) continue;
-    const cells = rowCells(row[2] ?? "").slice(0, -1);
-    if (isDelimiterRow(lines, index, cells)) tables.push(cells.map(alignmentOf));
-  }
-  return tables;
 }
 
 /** Each table's column alignments as the editor holds them: the cells of its header row, which
@@ -302,10 +234,10 @@ test("the writer normaliser reports a column the two writers align differently",
 
 test("a delimiter row reads as the alignment the document service gives each column", () => {
   expect(
-    storedAlignments("| a | b | c | d |\n| --- | :--- | ---: | :---: |\n| 1 | 2 | 3 | 4 |\n")
+    delimiterAlignments("| a | b | c | d |\n| --- | :--- | ---: | :---: |\n| 1 | 2 | 3 | 4 |\n")
   ).toEqual([[null, "left", "right", "center"]]);
-  expect(storedAlignments("| a |\n| --- |\n| --- |\n")).toEqual([[null]]);
-  expect(storedAlignments("Intro end.\n")).toEqual([]);
+  expect(delimiterAlignments("| a |\n| --- |\n| --- |\n")).toEqual([[null]]);
+  expect(delimiterAlignments("Intro end.\n")).toEqual([]);
 });
 
 test("the writer normaliser collapses the escapes, bullets and blank lines of the other writer", () => {
@@ -347,7 +279,7 @@ const [firstCase] = pasteCases;
 test("a seeded column carries the alignment its spec spells", async () => {
   if (firstCase === undefined) throw new Error("the matrix holds no cases");
   const { spec } = firstCase;
-  expect(storedAlignments(spec)).toEqual([[null, null]]);
+  expect(delimiterAlignments(spec)).toEqual([[null, null]]);
   await withMarksEditor(
     spec,
     ({ handle, view }) => {
@@ -374,7 +306,7 @@ function runCase({ clipboard, copyCells, hardBreaks, rows, spec, stored, target 
       // What the stored markdown's delimiter row spells, column by column: a paste that lost or
       // reset a column's alignment names the column here, before the markdown comparison reads
       // the same loss as a changed delimiter row.
-      expect(columnAlignments(view)).toEqual(storedAlignments(stored));
+      expect(columnAlignments(view)).toEqual(delimiterAlignments(stored));
       expect(withoutWriterStyle(handle.getMarkdown())).toBe(withoutWriterStyle(stored));
       if (hardBreaks !== undefined) expect(hardBreakCount(view)).toBe(hardBreaks);
       if (rows !== undefined) expect(drawnRows(view)).toEqual(rows as string[][]);
