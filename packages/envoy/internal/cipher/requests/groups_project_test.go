@@ -15,10 +15,32 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
+
+// withGroupApprovers gives this fixture's policy, decisions, lists and chain verifier the same
+// directory, retaining the fixture's profiles file (empty means no file) so the committed
+// policy identity does not change. Project checks follow the fixture's configured reader.
+func withGroupApprovers(t *testing.T, m *Machine, file string, members ...string) *groupstest.Directory {
+	t.Helper()
+	directory := groupstest.New()
+	directory.Set(approversGroup, members...)
+	loader := policytest.Loader(fixtureStore(m), fixtureService)
+	loader.Configuration.ProjectChecks, loader.Groups = m.Projects != nil, directory
+	if file != "" {
+		loader.Profiles = policytest.Profiles(t, file, fixtureService)
+	}
+	loader = policytest.Bind(loader, m.Store)
+	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+	if err != nil {
+		t.Fatalf("policy.NewCurrent: %v", err)
+	}
+	m.Policy, m.Groups = current, directory
+	m.Chain = NewChainVerifier(m.Store, testAudience, time.Minute, current)
+	m.Chain.Groups = directory
+	return directory
+}
 
 // TestAGroupsSecretOfAPrivateProject: PRIV_GROUP_KEY, the group's human-tier secret tagged PRIV,
 // is asked for by the operator's session naming PRIV. The group lists insider, on PRIV's list,
@@ -28,27 +50,9 @@ import (
 func TestAGroupsSecretOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st := storetest.Open(t)
-	local := memory.New(append(fixtureSecrets(),
-		taggedSecret("PRIV_GROUP_KEY", approversForm, policy.TierHuman, privProject, "priv-group-v1"))...)
-	enrollmentID, key := newEnrollment(t, st, "session", "box-pg-"+t.Name(), new(fixtureOperator), nil)
-	directory := groupstest.New()
-	directory.Set(approversGroup, insider, outsider)
-	loader := policytest.Loader(local, fixtureService)
-	loader.Configuration.ProjectChecks, loader.Groups = true, directory
-	loader = policytest.Bind(loader, st)
-	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
-	if err != nil {
-		t.Fatalf("policy.NewCurrent: %v", err)
-	}
-	m := &Machine{
-		Store: st, Policy: current, Secrets: local, PendingTTL: 12 * time.Hour,
-		Audience: testAudience, Skew: time.Minute, Replay: replayer(st), Groups: directory,
-		ServicesByAccount: map[string]string{fixtureSubject: fixtureService},
-	}
-	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
-	m.Chain.Groups = directory
-	answerFrom(t, m, dispatchRows(publicTeam))
+	m, enrollmentID, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+	retag(t, m, taggedSecret("PRIV_GROUP_KEY", approversForm, policy.TierHuman, privProject, "priv-group-v1"))
+	withGroupApprovers(t, m, rulesProfiles(t, proxyrules.Rules{}), insider, outsider)
 	nameProjects(t, m, enrollmentID, privProject)
 
 	req, err := m.Create(ctx, enrollmentID, signRequest(t, m, key, "PRIV work", "PRIV_GROUP_KEY"), "")

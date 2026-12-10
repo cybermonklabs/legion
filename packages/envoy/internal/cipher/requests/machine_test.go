@@ -438,8 +438,8 @@ func TestDenyOpensNoRecord(t *testing.T) {
 // proves the service: a pod under the service's login running as another account, a pod running
 // as the service's account under a login for a service the broker does not register, the
 // operator's own machine session, and a pod no service's launcher enrolled are each denied it with no
-// record. Nobody approved the service pod's grant and it runs on no one's machine, so it belongs
-// to no person and every signed-in person's grant list holds it.
+// record. Nobody approved the service pod's grant and its session acts for no person, so it
+// belongs to no person and is on nobody's grant list.
 func TestAServicesSecretGoesToItsOwnPodsAlone(t *testing.T) {
 	t.Parallel()
 	m, _, _, operator := newFixture(t)
@@ -486,8 +486,8 @@ func TestAServicesSecretGoesToItsOwnPodsAlone(t *testing.T) {
 	}
 	for _, person := range []string{operator, otherPerson} {
 		grants, err := m.GrantsForApprover(ctx, person)
-		if err != nil || len(grants) != 1 || grants[0].GrantID != *granted.GrantID {
-			t.Errorf("GrantsForApprover(%s) = %+v, %v; want the service pod's grant, which belongs to no person", person, grants, err)
+		if err != nil || len(grants) != 0 {
+			t.Errorf("GrantsForApprover(%s) = %+v, %v; want no grant, including the service pod's automatic grant %s", person, grants, err, *granted.GrantID)
 		}
 	}
 	if grants, err := m.GrantsForApprover(ctx, record.AnyoneApprover); err != nil || len(grants) != 0 {
