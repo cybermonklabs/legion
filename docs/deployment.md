@@ -94,7 +94,7 @@ The accounts are the accounts of each secret's `github-owners` tag the daemon wo
       "accounts": ["example-org", "example-user"],
       "permissions": {
         "actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write",
-        "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read"
+        "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read", "workflows": "write"
       },
       "value": "installations"
     }
