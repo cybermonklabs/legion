@@ -225,6 +225,7 @@ packages/envoy:
       - internal/dispatch/deliveryrank          # 17 s (local Postgres run)
       - clitest                                 # 16 s
       - internal/pglisten                       # 14 s
+      - loadtest/cmd/webhook-corpus             # 12 s (local run on a 2-CPU pod)
       - internal/dispatch/asof                  # 10 s (run 46107251772)
       - tlstimeout                              # 9 s (run 47450597182, the unlisted leg)
       - cmd/merge-window

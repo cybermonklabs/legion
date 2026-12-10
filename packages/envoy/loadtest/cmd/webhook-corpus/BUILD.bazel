@@ -1,0 +1,45 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "webhook-corpus_lib",
+    srcs = [
+        "derived.go",
+        "generate.go",
+        "jsonvalue.go",
+        "main.go",
+        "mix.go",
+        "mixbuild.go",
+        "scan.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/verify",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+    ],
+)
+
+go_binary(
+    name = "webhook-corpus",
+    embed = [":webhook-corpus_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "webhook-corpus_test",
+    srcs = [
+        "corpus_test.go",
+        "derived_test.go",
+        "inputs_test.go",
+        "mixbuild_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/intake/receiver:files_testdata_slack_any",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
+    ],
+    embed = [":webhook-corpus_lib"],
+    deps = [
+        "//packages/envoy/internal/verify",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+    ],
+)
