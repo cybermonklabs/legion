@@ -41,10 +41,10 @@ go_test(
         "timeout_words_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//:github_workflows",  # keep
         "//.github/actions/bazel-test:action.yml",  # keep
         "//.github/actions/dispatch-results:action.yml",  # keep
         "//.github/scripts:reads_ci_report",  # keep
+        "//:github_workflows",  # keep
         "//bazel:bazel-select.sh",  # keep
         "//bazel:bazel_patterns.py",  # keep
         "//packages/envoy-client:dispatch_cli",  # keep
