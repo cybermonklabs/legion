@@ -1749,9 +1749,10 @@ async function askIds(page: Page, selector: string, attribute: string): Promise<
 
 /**
  * Opens A's Conversation as alice under the page clock, with A's Referenced by panel open but on a
- * freshness page, and proves the load: every read the scene names answered, one request each
- * however many references observe it, no other read of the four families, the page cites
- * `DISTINCT_SUMMARY_KEYS` issues, and each ask is read by a card or by references, never both.
+ * freshness page, and proves the load: every page of A's comments read, every read the scene names
+ * answered, one request each however many references observe it, no other read of the four
+ * families, the page cites `DISTINCT_SUMMARY_KEYS` issues, and each ask is read by a card or by
+ * references, never both.
  */
 async function openClassPage(
   page: Page,
@@ -1770,6 +1771,14 @@ async function openClassPage(
     page.locator(`[data-turn="comment:${scene.lastComment}"]`),
     "the load draws the last comment"
   ).toBeVisible();
+  // The Conversation reads A's comments a page at a time and draws an ask only once the pages read
+  // reach its activity (`activityFrontier`). A's asks are older than every comment, so the load is
+  // whole only once the last page is read and the line under the list is gone. `settleReads` waits
+  // on the four families, not that list; this waits while the clock flows, as a person's page does.
+  await expect(
+    page.getByText("Loading older comments…", { exact: true }),
+    "the load reads every page of A's comments"
+  ).toHaveCount(0, { timeout: 60_000 });
   if (!freshness) {
     await openIssueDetails(page);
     const header = page.getByTestId("issue-header");
