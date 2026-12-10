@@ -101,13 +101,20 @@ type serverSearchState struct {
 	// after a meaning timeout with no hedge (searchFallbackAllowance), or the remaining time until
 	// the hedged search's original statement deadline (runHedgedMeaningSearch). A nonzero value
 	// sets that hedged deadline relative to the search's start, without changing the meaning bound.
-	// A search at a cut keeps its own share of the bound (searchBoundsAtACut). Only a test sets it,
-	// so a row that needs the fallback to finish need not race the wall clock.
+	// Only a test sets it, so a row that needs the fallback to finish need not race the wall clock.
+	// A search at a cut keeps its own share of the bound instead (searchBoundsAtACut), which
+	// searchCutKeywordBudget overrides.
 	searchFallbackBudget time.Duration
 	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
 	// statement and keyword fallback (searchBoundsAtACut); zero keeps searchStatementBound.
 	// Only a test sets it.
 	cutStatementBound time.Duration
+	// searchCutKeywordBudget overrides the part of that bound a search at a cut keeps for the
+	// keyword statement its meaning timeout falls back to (searchBoundsAtACut); zero, which every
+	// server the deployment builds leaves it, keeps searchKeywordBudgetAtACut. Only a test sets it,
+	// so a row that needs the fallback to finish need not race the wall clock. A test that wrote
+	// searchKeywordBudgetAtACut instead would change the budget under every test beside it.
+	searchCutKeywordBudget time.Duration
 	// termStats is the per-project term-statistics refreshes a related-item check started
 	// (ensureSearchTermStats), keyed by project, so a project's many checks start one.
 	termStats singleflight.Group
