@@ -414,9 +414,9 @@ export const HANDOFF_BODIES_MAX_IDS = 20;
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
  * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for, or the first attempt was a `POST
- * /api/v1/definitions` that had called its model, whose 5xx is stored and replayed so the model
- * is not called again. Keys belong to the signed-in login that sent them and are kept
- * `IDEMPOTENCY_KEY_TTL_MS`.
+ * /api/v1/definitions` that had called its model, whose 5xx is stored, so a repeat is answered it,
+ * or the definition it committed, and the model is not called again. Keys belong to the signed-in
+ * login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST
@@ -482,12 +482,12 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
 /**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a
- * 5xx, a 408 or a 429, which Dispatch does not store, except a Define's 5xx after its model call,
- * `IDEMPOTENCY_KEY_HEADER`), or
+ * 5xx, a 408 or a 429, which Dispatch does not store, `IDEMPOTENCY_KEY_HEADER`), or
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. Any other answer is Dispatch's verdict, and
  * the same key would be answered with it again. The page and the `dispatch` command both retry by
- * this one rule.
+ * this one rule, but for the one 5xx Dispatch stores, a Define's after its model call, which the
+ * page reads as Dispatch's refusal before it asks this rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   return outage(status) || (status === 409 && code === IDEMPOTENCY_KEY_IN_FLIGHT);

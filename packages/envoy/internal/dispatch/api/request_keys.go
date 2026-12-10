@@ -99,8 +99,9 @@ import (
 //   - An upload keeps its artifact id and version number in its recovery point. A repeat
 //     returns the kept answer byte for byte, or reads that version if the answer is unavailable.
 //   - A Define keeps its definition's id in its recovery point, bound in the transaction that
-//     commits the definition. A repeat returns the kept answer byte for byte, or reads that
-//     definition if the answer is unavailable (replayDefinition), and never defines again.
+//     commits the definition. A repeat returns a kept success byte for byte, or reads that
+//     definition where the key kept none, its answer lost or a 5xx (replayDefinition), and never
+//     defines again.
 //   - A write made of steps that each commit in a transaction of their own, the status change
 //     (status_change.go), keeps its progress as its recovery point instead: each step adds what it
 //     made in its own transaction - the ids of its events and of the asks it withdrew to the head
@@ -1674,8 +1675,8 @@ func versionNumber(version any) (int64, bool) {
 // and a 401 (a session that lapsed mid-write) say only that this attempt was not heard: each
 // leaves the next attempt to run the request again. keepsFailure is set for a run that kept its
 // failure (keepKeyedFailure): it has done what the next attempt must not do again, so a 5xx it
-// answers is the key's answer, and a repeat is answered it. Its 401, 408 and 429 still leave the
-// next attempt to run the request again.
+// answers is the key's answer. Its 401, 408 and 429 still leave the next attempt to run the
+// request again.
 func storedStatus(status int, keepsFailure bool) bool {
 	if keepsFailure && status >= http.StatusInternalServerError {
 		return true
@@ -1687,12 +1688,12 @@ func storedStatus(status int, keepsFailure bool) bool {
 // it, and any other - or any answer of a route that never keeps one (answerHoldsSecret) - releases
 // the key (releaseRequestKey). keepsFailure is whether the run kept its failure (keepKeyedFailure),
 // which makes a 5xx a stored status (storedStatus): the row is finished with it as with a 2xx or a
-// 4xx, and a repeat is answered it. A row another attempt has taken over is left as it is. A
-// failure to record the answer is logged and the caller is still answered, since the handler has
-// run: its row stays in flight, and a repeat past the lease is answered KEY_COMMITTED (or from its
-// recovery point) when the request committed a write, and runs it again when it did not. The
-// answer is kept with the values the handler recorded on r for a /api/v1 answer's Link and with
-// the facts of a marked file-picker upload. Neither is part of the stored answer's public headers.
+// 4xx. A row another attempt has taken over is left as it is. A failure to record the answer is
+// logged and the caller is still answered, since the handler has run: its row stays in flight, and
+// a repeat past the lease is answered KEY_COMMITTED (or from its recovery point) when the request
+// committed a write, and runs it again when it did not. The answer is kept with the values the
+// handler recorded on r for a /api/v1 answer's Link and with the facts of a marked file-picker
+// upload. Neither is part of the stored answer's public headers.
 func (s *server) settleRequestKey(
 	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, keepsFailure bool,
 ) {

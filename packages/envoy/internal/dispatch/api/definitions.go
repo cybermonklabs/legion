@@ -229,10 +229,8 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		}
 		held = heldWords(own, words)
 	}
-	// From here the run calls the model, so a 5xx it answers - the definition's insert refused,
-	// or the Define's bound passed - is its key's answer (keepKeyedFailure): a repeat under the
-	// key is answered that 5xx, which the page reads as the Define's failure, instead of asking
-	// the model again.
+	// From here the run calls the model, which no commit records and a repeat must not make
+	// again, so a 5xx it answers is its key's answer (keepKeyedFailure).
 	keepKeyedFailure(ctx)
 	defined, err := reviewer.Define(ctx, chosen, rd.config.Rules, record, words, reviewer.Answer{})
 	failure := ""
@@ -368,13 +366,14 @@ type definitionRecovery struct {
 	DefinitionID string `json:"definition_id"`
 }
 
-// replayDefinition answers a repeat of a keyed Define whose first answer the key did not keep, its
-// process stopped or its answer failed after the definition committed: the caller's own definition
-// the point names, read now (loadDefinition), under the Define's 201. It makes no model call and
-// writes nothing, so a lost answer makes no second definition and no second Define use. A side
-// question the definition still owes is the delivery sweep's (resumeSideQuestion), as it is for
-// any definition a stopped process left owed. A kept answer is replayed as it was kept before this
-// is reached (replayKeptOrRecovered).
+// replayDefinition answers a repeat of a keyed Define that committed its definition and whose key
+// kept no success to replay: its process stopped or its answer failed after the commit, or it
+// answered a 5xx after the commit, which the key keeps (keepKeyedFailure). It answers the caller's
+// own definition the point names, read now (loadDefinition), under the Define's 201. It makes no
+// model call and writes nothing, so a lost or failed answer makes no second definition and no
+// second Define use. A side question the definition still owes is the delivery sweep's
+// (resumeSideQuestion), as it is for any definition a stopped process left owed. A kept success
+// is replayed as it was kept before this is reached (replayKeptOrRecovered).
 func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point definitionRecovery, _ []byte) {
 	person, ok := s.actingPerson(w, r)
 	if !ok {
