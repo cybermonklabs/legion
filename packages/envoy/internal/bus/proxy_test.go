@@ -16,9 +16,11 @@ import (
 // and the server. Once hold is called it holds each new connection before it dials the server,
 // reporting it on held: the client's dial has connected and waits for the server's INFO, which is
 // how a dial to a server that has not answered yet looks. open relays the connections held and
-// every later one; those still held when the proxy closes are closed. With refuse set it closes
-// each new connection instead of dialling the server, after the hold when there is one, which is
-// how a dial to a NATS that is gone looks.
+// every later one; those still held when the proxy closes are closed. It reports on heldEnded once
+// the relay of a connection it held has ended, whoever closed it: the client, which is how a dial
+// whose handshake failed, or whose connection the client closed once it connected, ends, or the
+// server, or the proxy itself. With refuse set it closes each new connection instead of dialling
+// the server, after the hold when there is one, which is how a dial to a NATS that is gone looks.
 // Once armed, it forwards nothing more the client sends on the connections it relays at that
 // moment, as a failing link loses a request in flight; drop closes every connection it relays, so
 // nats.go reconnects in place, through a relay that forwards again.
@@ -28,10 +30,12 @@ type relayProxy struct {
 	relayed  string
 	holding  atomic.Bool
 	refuse   atomic.Bool
-	// held receives once for each connection the relay holds.
-	held   chan struct{}
-	opened chan struct{}
-	open   func()
+	// held receives once for each connection the relay holds, and heldEnded once for each of those
+	// whose relay has ended (heldLinkEnded).
+	held      chan struct{}
+	heldEnded chan struct{}
+	opened    chan struct{}
+	open      func()
 	// done is closed when the proxy closes, which ends every hold.
 	done chan struct{}
 	// swallowed receives once what an armed connection held back carries the trigger arm named.
@@ -76,6 +80,7 @@ func startRelayProxyFrom(t *testing.T, host, uri string) *relayProxy {
 		target:    server.Host,
 		relayed:   relayed.String(),
 		held:      make(chan struct{}, 16),
+		heldEnded: make(chan struct{}, 16),
 		opened:    opened,
 		open:      sync.OnceFunc(func() { close(opened) }),
 		done:      make(chan struct{}),
@@ -107,6 +112,7 @@ func (p *relayProxy) relay(client net.Conn) {
 	p.links = append(p.links, link)
 	p.mu.Unlock()
 	if p.holding.Load() {
+		defer p.heldLinkEnded()
 		select {
 		case p.held <- struct{}{}:
 		case <-p.done:
@@ -137,6 +143,17 @@ func (p *relayProxy) relay(client net.Conn) {
 		_ = client.Close()
 	}()
 	p.forward(link)
+}
+
+// heldLinkEnded reports on heldEnded that the relay of a connection the proxy held has ended: the
+// proxy closed the connection (its close, refuse, or a dial of the server that failed), or forward
+// returned once the client or the server closed the link, or drop closed it. It gives up once the
+// proxy has closed, so a row that reads no heldEnded leaves no relay waiting past its end.
+func (p *relayProxy) heldLinkEnded() {
+	select {
+	case p.heldEnded <- struct{}{}:
+	case <-p.done:
+	}
 }
 
 // forward copies what the client sends to the server until either side ends, holding it back
