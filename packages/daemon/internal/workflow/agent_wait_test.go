@@ -43,7 +43,7 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var held []record.KeyName
 	for _, task := range tasks {
 		for i, word := range task.steps {
-			role, agentKey, _ := strings.Cut(strings.TrimPrefix(word, plan.JoinMark), ":")
+			role, agentKey, _ := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey})
 			if agentKey != "" {
 				held = append(held, record.KeyName{Name: claim.Agent(agentKey), AgentKey: agentKey, Generation: generation})
@@ -892,9 +892,10 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 // which c's reviewer's row holds no decision, in (2)); a round of the join that is open only once
 // its reviewer's step has reported (its control: pods.JoinedReviewColumn with
 // `and s.position = any(t.join_reported)`, under which the joined (2) finds no decision during the
-// wait); and a join whose start after the wait clears its reviewer's row (its control: clearLater
-// in Engine.startWith without its `waited ||`, under which the joined (2) finds no decision in the
-// round the hand-on starts).
+// wait); and a join whose start after the wait clears its reviewer's row (its control:
+// `waited := false` in place of `waited := s.walk.Wait == record.StepWaitAgent` in Engine.startWith
+// in internal/workflow/effects.go, under which the joined (2) finds no decision in the round the
+// hand-on starts).
 func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T) {
 	t.Parallel()
 	raised := stepClock.Add(-time.Hour)

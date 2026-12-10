@@ -1486,8 +1486,8 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 // (record.PullRequest.ReviewDecision). A request for changes on any of them rejects the round. Else
 // a round stuck on any of them is stuck, the issue's own first, then the others in their order.
 // Else a round still open on any of them is open. Only where each of them is approved is the round
-// approved. The round is open in reviewing and at every join that holds the reviewer's step
-// (Issue.ReviewRoundOpen).
+// approved. The round is judged only where it is open (Issue.ReviewRoundOpen): in reviewing, and,
+// for an issue that is not held and stands at a step, at a join that holds the reviewer's step.
 func (e *Engine) reviewRound(issue record.Issue, row record.PhaseRow, pulls roundPulls) round {
 	if !issue.ReviewRoundOpen() {
 		return round{}

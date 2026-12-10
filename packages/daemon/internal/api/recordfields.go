@@ -304,7 +304,7 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "Running", Column: ColumnWithheld,
 		Reason: "the running steps of each task of the issue, read from its run's plan rows: no contract entry of the state names a key for them, so no surface carries them"},
 	{Field: "JoinedReviewTasks", Column: ColumnWithheld,
-		Reason: "the tasks that stand at a join holding the reviewer's step, whose review round is open there, read from the run's plan rows: no contract entry of the state names a key for them, and what such a round waits on from GitHub is served as the issue's mergeWait"},
+		Reason: "the tasks that stand at a join holding the reviewer's step, read from the run's plan rows: no contract entry of the state names a key for them, and what the review round of such a join waits on from GitHub is served as the issue's mergeWait"},
 	{Field: "ViewTask", Column: ColumnWithheld,
 		Reason: "the task of the plan a copy of the issue is read for inside the workflow, which stands that copy in its task's phase and hold: it has no column, the store refuses to write a copy that names one, and every issue a surface reads is the issue itself, which names none"},
 	{Field: "ObservedStepRole", Column: ColumnAgents, Keys: []string{"stepRole"},

@@ -325,9 +325,11 @@ func RunningColumn(key, generation string) string {
 // record's issueColumns reads with every issue (record.Issue.JoinedReviewTasks). It is the id of
 // each task in the state running or held that stands at a step the plan joins a later step to
 // (plan_steps.together), where that step or one joined to it is the reviewer's, in task id order,
-// and NULL where there is none. It says the task's review round is open there, whether the
-// reviewer's step runs, waits for its agent (plan_tasks.step_wait) or has reported
-// (plan_tasks.join_reported): RunningColumn holds the step in the first case alone.
+// and NULL where there is none. It says where the task stands, whether the reviewer's step runs,
+// waits for its agent (plan_tasks.step_wait) or has reported (plan_tasks.join_reported):
+// RunningColumn holds the step in the first case alone. It does not say the round is open there:
+// record.Issue.ReviewRoundOpen and ReviewRoundStands decide that, so a held task is listed while
+// its round is closed.
 func JoinedReviewColumn(key, generation string) string {
 	return `(select array_agg(t.task order by t.task) from plan_tasks t ` +
 		`where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.state in ('running', 'held') and t.running_kind = 'step' ` +

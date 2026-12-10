@@ -43,13 +43,20 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
 			Needs: task.needs, State: task.state, Place: task.place})
 		for i, word := range task.steps {
-			joined := strings.HasPrefix(word, plan.JoinMark)
-			role, agentKey, _ := strings.Cut(strings.TrimPrefix(word, plan.JoinMark), ":")
+			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
 				Type: roles[role].Type, Agent: task.agents[i], Together: joined})
 		}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutPlan(t.Context(), tx, v, rows, steps) })
+}
+
+// stepWord is one step word of a planTask or a keyedTask: its role, its agent key ("" for none),
+// and whether a leading plan.JoinMark runs it together with the step before it.
+func stepWord(word string) (role, key string, together bool) {
+	together = strings.HasPrefix(word, plan.JoinMark)
+	role, key, _ = strings.Cut(strings.TrimPrefix(word, plan.JoinMark), ":")
+	return role, key, together
 }
 
 // onTask runs act in one transaction, as a fact applies it (applyInTx), on the scope of task of key

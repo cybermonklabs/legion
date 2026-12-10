@@ -450,11 +450,12 @@ type Issue struct {
 	// moves the issue's task (moveTask), and where it sets or clears a hold for children whose
 	// steps are read at another phase than the hold is from (workflow's arrive, StartHeldRetro).
 	Running []RunningStep
-	// JoinedReviewTasks is each task of the issue's run that stands at a join holding the reviewer's
-	// step (pods.JoinedReviewColumn), in task id order, nil for none: the task's review round is open
-	// there whether that step runs, waits for its agent or has reported. Only whether the round is
-	// open reads it (ReviewRoundOpen); whether the reviewer's step runs is Running's. It is read
-	// only, as Running is: PutIssue writes nothing of it.
+	// JoinedReviewTasks is each task of the issue's run, running or held, that stands at a join
+	// holding the reviewer's step (pods.JoinedReviewColumn), in task id order, nil for none,
+	// whether that step runs, waits for its agent or has reported. Where the task stands is all it
+	// says: whether the round is open there is ReviewRoundOpen's and ReviewRoundStands', and whether
+	// the reviewer's step runs is Running's. It is read only, as Running is: PutIssue writes nothing
+	// of it.
 	JoinedReviewTasks []string
 	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
 	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,
@@ -1558,12 +1559,12 @@ func (i Issue) FirstOpenStep() (RunningStep, bool) {
 	return RunningStep{}, false
 }
 
-// ReviewOpen says whether the issue's review round is open where its review step stands: in
-// reviewing, or at a join whose review step runs (a running step of the reviewer at the phase the
-// issue stands in, RunsAt), as tester+reviewer runs at testing. A held issue's round is open
-// neither way: the hold stops the round until the retry restores the phase. So an issue in
-// testing whose plan runs no reviewer beside the tester has no round open. The readers of the
-// reviewer's own work read it; whether the round itself decides, waits or is re-asked, at every
+// ReviewOpen says whether the issue stands where its reviewer's step runs: in reviewing, the phase
+// the reviewer runs as, or at a join whose reviewer's step runs (a running step of the reviewer at
+// the phase the issue stands in, RunsAt), as the reviewer of tester+reviewer runs at testing. A
+// held issue's reviewer runs neither way: the hold stops its step until the retry restores the
+// phase. So in testing, where the plan runs no reviewer beside the tester, no reviewer's step
+// runs. The readers of the reviewer's own work read it; whether the round itself is open, at every
 // join that holds the reviewer's step, is ReviewRoundOpen.
 func (i Issue) ReviewOpen() bool {
 	return i.Phase == phase.Reviewing || i.RunsAt(i.Phase, claim.RoleReviewer)
@@ -1572,10 +1573,11 @@ func (i Issue) ReviewOpen() bool {
 // ReviewRoundOpen says whether the issue's review round is open: ReviewOpen, or, for a copy that
 // is not held and stands at a step, a join of its task (ViewTask, any task for the issue itself)
 // that holds the reviewer's step (JoinedReviewTasks), whether that step runs, waits for its agent
-// or has reported. Every reader of whether a review decides, waits or is re-asked reads it here
-// (the workflow's reviewRound, reaskRound and mergeStateOwed, classify.RoundWaitsOnMergeState and
-// the state's mergeWait through it), so the engine and the state agree on the round of a join
-// whatever its reviewer's step is doing. It starts and marks no step.
+// or has reported. The readers that decide, wait on or re-ask the round read it here (the
+// workflow's reviewRound, reaskRound and mergeStateOwed, classify.RoundWaitsOnMergeState and the
+// state's mergeWait through it), so the engine and the state agree on the round of a join whatever
+// its reviewer's step is doing; the retry of a phase (the workflow's retryPhaseAs) settles the
+// round only where the reviewer's step runs (ReviewOpen). It starts and marks no step.
 func (i Issue) ReviewRoundOpen() bool {
 	return i.ReviewOpen() || i.Hold == nil && standsAtStep(i.Phase) && i.joinsReview()
 }

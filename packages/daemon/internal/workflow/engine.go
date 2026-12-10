@@ -3163,11 +3163,13 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return "", err
 	}
-	// The review's round is read where it is open: in reviewing, and at a join whose review step
-	// runs (record.Issue.ReviewOpen). At a join the round's end is the review step's report
-	// (settleReview), which moves the task only once each step of the join has reported: where the
-	// task still stands at the join after it, the retry goes on and starts the steps that have not
-	// reported, on the plan as that report left it.
+	// The retry settles the review's round only where the reviewer's step runs: in reviewing, and
+	// at a join whose reviewer's step runs (record.Issue.ReviewOpen). At a join whose reviewer waits
+	// for its agent or has reported, the round settles at the join's last report (settleJoin) or,
+	// for a reviewer that waits, at the hand-on that starts it. At a join the round's end is the
+	// review step's report (settleReview), which moves the task only once each step of the join has
+	// reported: where the task still stands at the join after it, the retry goes on and starts the
+	// steps that have not reported, on the plan as that report left it.
 	stuck := ""
 	if issue.ReviewOpen() {
 		reviewer, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)

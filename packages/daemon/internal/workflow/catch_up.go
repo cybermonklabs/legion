@@ -346,8 +346,9 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	role := fact.Role
-	// A reviewer's round is named where it is open: in reviewing, and at a join whose review step
-	// runs (record.Issue.ReviewOpen), which stands in the phase of the join's first step.
+	// A reviewer's round is named where the reviewer's step runs: in reviewing, and at a join whose
+	// reviewer's step runs (record.Issue.ReviewOpen), which stands in the phase of the join's first
+	// step.
 	stood := issue.Phase
 	if issue.ReviewOpen() {
 		stood = phase.Reviewing
