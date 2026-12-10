@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -31,11 +32,11 @@ type TreeSend func(method, path string, body any, session string) TreeAnswer
 // the block of its parent it names (replies_to_block). IDs come from write receipts or the
 // fixture's document identities, never from a tree answer.
 type TreeExpected struct {
-	Kind       string              `json:"kind"`
-	ID         string              `json:"id"`
-	ParentKind string              `json:"parent_kind,omitempty"`
-	ParentID   string              `json:"parent_id,omitempty"`
-	ReplyBlock *model.IssueTreeEnd `json:"replies_to_block,omitempty"`
+	Kind       string                     `json:"kind"`
+	ID         string                     `json:"id"`
+	ParentKind string                     `json:"parent_kind,omitempty"`
+	ParentID   string                     `json:"parent_id,omitempty"`
+	ReplyBlock *displaymodel.IssueTreeEnd `json:"replies_to_block,omitempty"`
 }
 
 // String is the node as a failure prints it: `<kind>:<id> under <kind>:<id> re <kind>:<id>`.
@@ -54,33 +55,33 @@ func (e TreeExpected) String() string {
 // process tests. Order is the exact preorder of the tree nodes; Contexts is the exact set of the
 // nodes a first page answers as context, each `<kind>:<id>`.
 type TreeFixture struct {
-	Issue          string                             `json:"issue"`
-	Spec           string                             `json:"spec"`
-	SpecKey        string                             `json:"spec_key"`
-	Verification   string                             `json:"verification"`
-	Plan           string                             `json:"plan"`
-	Notes          string                             `json:"notes"`
-	Answered       string                             `json:"answered"`
-	Declined       string                             `json:"declined"`
-	Approval       string                             `json:"approval"`
-	Head           string                             `json:"head_comment"`
-	Reply          string                             `json:"reply"`
-	NestedReply    string                             `json:"nested_reply"`
-	BlockReply     string                             `json:"block_reply"`
-	AskComment     string                             `json:"ask_comment"`
-	AskReply       string                             `json:"ask_thread_reply"`
-	TextComment    string                             `json:"text_context_comment"`
-	Message        string                             `json:"message"`
-	MessageBlock   string                             `json:"message_block_reply"`
-	Excluded       []string                           `json:"excluded"`
-	Order          []TreeExpected                     `json:"order"`
-	Contexts       []string                           `json:"contexts"`
-	Documents      model.IssueTreeDocuments           `json:"documents"`
-	Placement      map[string]int64                   `json:"placement"`
-	BlockDocuments map[string]model.IssueTreeDocument `json:"block_documents"`
-	Texts          map[string]string                  `json:"texts"`
-	Authors        map[string]model.Actor             `json:"authors"`
-	MadeAt         map[string]time.Time               `json:"made_at"`
+	Issue          string                                    `json:"issue"`
+	Spec           string                                    `json:"spec"`
+	SpecKey        string                                    `json:"spec_key"`
+	Verification   string                                    `json:"verification"`
+	Plan           string                                    `json:"plan"`
+	Notes          string                                    `json:"notes"`
+	Answered       string                                    `json:"answered"`
+	Declined       string                                    `json:"declined"`
+	Approval       string                                    `json:"approval"`
+	Head           string                                    `json:"head_comment"`
+	Reply          string                                    `json:"reply"`
+	NestedReply    string                                    `json:"nested_reply"`
+	BlockReply     string                                    `json:"block_reply"`
+	AskComment     string                                    `json:"ask_comment"`
+	AskReply       string                                    `json:"ask_thread_reply"`
+	TextComment    string                                    `json:"text_context_comment"`
+	Message        string                                    `json:"message"`
+	MessageBlock   string                                    `json:"message_block_reply"`
+	Excluded       []string                                  `json:"excluded"`
+	Order          []TreeExpected                            `json:"order"`
+	Contexts       []string                                  `json:"contexts"`
+	Documents      displaymodel.IssueTreeDocuments           `json:"documents"`
+	Placement      map[string]int64                          `json:"placement"`
+	BlockDocuments map[string]displaymodel.IssueTreeDocument `json:"block_documents"`
+	Texts          map[string]string                         `json:"texts"`
+	Authors        map[string]model.Actor                    `json:"authors"`
+	MadeAt         map[string]time.Time                      `json:"made_at"`
 }
 
 // SeedTreeFixture writes every fixture object through Dispatch, one request after another, so the
@@ -123,7 +124,7 @@ func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture
 	plan, planKey := upload("plan.md", ":::plan_task{#same}\nShip the read.\n:::\n")
 	f.Verification, f.Plan = verification, plan
 	f.Notes, _ = upload("notes.md", "Notes one.\n\nNotes two.\n")
-	f.Documents = model.IssueTreeDocuments{Spec: &f.Spec, Verification: &f.Verification, Plan: &f.Plan}
+	f.Documents = displaymodel.IssueTreeDocuments{Spec: &f.Spec, Verification: &f.Verification, Plan: &f.Plan}
 	ask := func(question string) string {
 		return decodeID(request(http.MethodPost, "/api/v1/issues/"+f.Issue+"/asks", map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}, "", http.StatusCreated))
 	}
@@ -191,7 +192,7 @@ func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture
 	// A reply's parent is the post it answers; the block it names is its pointer, never its
 	// parent.
 	naming := func(expected TreeExpected, blockKind, blockID string) TreeExpected {
-		expected.ReplyBlock = &model.IssueTreeEnd{Kind: blockKind, ID: blockID}
+		expected.ReplyBlock = &displaymodel.IssueTreeEnd{Kind: blockKind, ID: blockID}
 		return expected
 	}
 	f.Order = []TreeExpected{
@@ -253,7 +254,7 @@ func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture
 		}
 		f.MadeAt[expected.ID] = at
 	}
-	f.BlockDocuments = map[string]model.IssueTreeDocument{}
+	f.BlockDocuments = map[string]displaymodel.IssueTreeDocument{}
 	for _, doc := range []struct {
 		id, key, slug string
 		ids           []string
@@ -282,7 +283,7 @@ func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture
 				}
 				found = true
 				address := doc.key + "#" + id
-				f.BlockDocuments[address] = model.IssueTreeDocument{ArtifactID: doc.id, Slug: doc.slug, Position: position}
+				f.BlockDocuments[address] = displaymodel.IssueTreeDocument{ArtifactID: doc.id, Slug: doc.slug, Position: position}
 				f.Texts[address] = source.Markdown[block.From:block.To]
 			}
 			if !found {
@@ -314,7 +315,7 @@ func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture
 
 // CheckTreeFixture compares a complete first page with the fixture's own manifest. It also checks
 // the encoded presence of false and the absent placement_seq on sources that store none.
-func CheckTreeFixture(t testing.TB, f TreeFixture, answer TreeAnswer) model.IssueTreeRead {
+func CheckTreeFixture(t testing.TB, f TreeFixture, answer TreeAnswer) displaymodel.IssueTreeRead {
 	t.Helper()
 	if answer.Status != http.StatusOK {
 		t.Fatalf("tree status: %d: %s", answer.Status, answer.Body)
@@ -430,7 +431,7 @@ func CheckTreeFixture(t testing.TB, f TreeFixture, answer TreeAnswer) model.Issu
 	if read.Cursor != nil || read.Remaining != nil || read.CommentsBefore != nil {
 		t.Errorf("complete fixture has a cursor: %+v", read)
 	}
-	if len(read.DocumentNodes) != 1 || read.DocumentNodes[0] != (model.IssueTreeDocumentNode{ArtifactID: f.Notes, Slug: "notes-md", BlockCount: 2}) {
+	if len(read.DocumentNodes) != 1 || read.DocumentNodes[0] != (displaymodel.IssueTreeDocumentNode{ArtifactID: f.Notes, Slug: "notes-md", BlockCount: 2}) {
 		t.Errorf("unopened document counts: %+v", read.DocumentNodes)
 	}
 	for _, id := range []string{f.Answered, f.Declined, f.Approval} {
@@ -458,7 +459,7 @@ func CheckTreeFixture(t testing.TB, f TreeFixture, answer TreeAnswer) model.Issu
 }
 
 // treeExpectedOf is node as the manifest names it: its identity, its parent and its pointer.
-func treeExpectedOf(node model.IssueTreeNode) TreeExpected {
+func treeExpectedOf(node displaymodel.IssueTreeNode) TreeExpected {
 	expected := TreeExpected{Kind: node.Kind, ID: node.ID, ReplyBlock: node.RepliesToBlock}
 	if node.Parent != nil {
 		expected.ParentKind, expected.ParentID = node.Parent.Kind, node.Parent.ID
@@ -468,7 +469,7 @@ func treeExpectedOf(node model.IssueTreeNode) TreeExpected {
 
 // CheckTreeContexts fails unless the nodes read answers as context are exactly want, each
 // `<kind>:<id>`: a context node another context imported, or one hidden, is one too many.
-func CheckTreeContexts(t testing.TB, want []string, read model.IssueTreeRead) {
+func CheckTreeContexts(t testing.TB, want []string, read displaymodel.IssueTreeRead) {
 	t.Helper()
 	var got []string
 	for _, node := range read.Nodes {
@@ -597,9 +598,9 @@ func TreeWorkflow(t testing.TB, send TreeSend, issue string) []string {
 }
 
 // TreeJSON decodes one real tree response without deriving any expectation from it.
-func TreeJSON(t testing.TB, answer TreeAnswer) model.IssueTreeRead {
+func TreeJSON(t testing.TB, answer TreeAnswer) displaymodel.IssueTreeRead {
 	t.Helper()
-	var read model.IssueTreeRead
+	var read displaymodel.IssueTreeRead
 	if answer.Status != http.StatusOK {
 		t.Fatalf("tree answer: %d %s", answer.Status, answer.Body)
 	}

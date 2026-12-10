@@ -24,7 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -166,7 +166,7 @@ func TestNodeReadTree(t *testing.T) {
 			keepTreeFixture(t, builds, "legacy-hidden-parent-fixture", apitest.TreeExpected{Kind: "block", ID: ref + "#child", ParentKind: "block", ParentID: ref + "#outer"})
 			answer = send(http.MethodGet, "/api/v1/issues/"+key+"/tree", nil, "")
 			read = apitest.TreeJSON(t, answer)
-			if got := treePageIDs([]model.IssueTreeRead{read}, false); !reflect.DeepEqual(got, []string{"issue:" + key, "block:" + ref + "#outer", "block:" + ref + "#child"}) {
+			if got := treePageIDs([]displaymodel.IssueTreeRead{read}, false); !reflect.DeepEqual(got, []string{"issue:" + key, "block:" + ref + "#outer", "block:" + ref + "#child"}) {
 				t.Errorf("hidden block's tree: got %v", got)
 			}
 			for _, node := range read.Nodes {
@@ -311,7 +311,7 @@ func TestNodeReadTree(t *testing.T) {
 			if len(first.Body) > 2_000_000 {
 				t.Fatal("byte-cap assertion: page exceeds 2000000 bytes")
 			}
-			if got := treePageIDs([]model.IssueTreeRead{page}, true); !reflect.DeepEqual(got, []string{"issue:" + key, "block:" + ref + "#before"}) || page.Cursor == nil {
+			if got := treePageIDs([]displaymodel.IssueTreeRead{page}, true); !reflect.DeepEqual(got, []string{"issue:" + key, "block:" + ref + "#before"}) || page.Cursor == nil {
 				t.Fatalf("page before large node must retain every earlier node once: %v", got)
 			}
 			if node := treeCursorNode(t, *page.Cursor); node != ref+"#large" {
@@ -323,11 +323,11 @@ func TestNodeReadTree(t *testing.T) {
 		}
 		refused := small(http.MethodGet, "/api/v1/issues/"+key+"/tree?"+url.Values{"cursor": {*page.Cursor}}.Encode(), nil, "")
 		var failure struct {
-			Code   string             `json:"code"`
-			Node   model.IssueTreeEnd `json:"node"`
-			Bytes  int                `json:"encoded_bytes"`
-			Bound  int                `json:"bound"`
-			Cursor *string            `json:"cursor"`
+			Code   string                    `json:"code"`
+			Node   displaymodel.IssueTreeEnd `json:"node"`
+			Bytes  int                       `json:"encoded_bytes"`
+			Bound  int                       `json:"bound"`
+			Cursor *string                   `json:"cursor"`
 		}
 		if err := json.Unmarshal(refused.Body, &failure); err != nil {
 			t.Fatal(err)
@@ -399,7 +399,7 @@ func TestNodeReadTree(t *testing.T) {
 		keepTreeFixture(t, builds, "legacy-node-bound-fixture", []string{"issue:" + key, "comment:" + over, "ask:" + ask.ID, "block:" + ref + "#r1"})
 		bounded := apitest.TreeJSON(t, narrow(http.MethodGet, "/api/v1/issues/"+key+"/tree", nil, ""))
 		t.Run("page-before-over-cap-node-ends-at-it", func(t *testing.T) {
-			if got := treePageIDs([]model.IssueTreeRead{bounded}, false); !reflect.DeepEqual(got, []string{"issue:" + key}) || bounded.Cursor == nil {
+			if got := treePageIDs([]displaymodel.IssueTreeRead{bounded}, false); !reflect.DeepEqual(got, []string{"issue:" + key}) || bounded.Cursor == nil {
 				t.Fatalf("page before the over-cap node must retain every earlier node once: %v", got)
 			}
 			if node := treeCursorNode(t, *bounded.Cursor); node != over {
@@ -411,17 +411,17 @@ func TestNodeReadTree(t *testing.T) {
 		}
 		overCap := narrow(http.MethodGet, "/api/v1/issues/"+key+"/tree?"+url.Values{"cursor": {*bounded.Cursor}}.Encode(), nil, "")
 		var capped struct {
-			Code   string             `json:"code"`
-			Node   model.IssueTreeEnd `json:"node"`
-			Count  int                `json:"node_count"`
-			Bound  int                `json:"bound"`
-			Cursor *string            `json:"cursor"`
+			Code   string                    `json:"code"`
+			Node   displaymodel.IssueTreeEnd `json:"node"`
+			Count  int                       `json:"node_count"`
+			Bound  int                       `json:"bound"`
+			Cursor *string                   `json:"cursor"`
 		}
 		if err := json.Unmarshal(overCap.Body, &capped); err != nil {
 			t.Fatal(err)
 		}
 		t.Run("over-cap-node-page-is-413", func(t *testing.T) {
-			if overCap.Status != 413 || capped.Code != "TREE_NODE_CONTEXT_TOO_LARGE" || capped.Node != (model.IssueTreeEnd{Kind: "comment", ID: over}) || capped.Count != 3 || capped.Bound != 2 || capped.Cursor == nil {
+			if overCap.Status != 413 || capped.Code != "TREE_NODE_CONTEXT_TOO_LARGE" || capped.Node != (displaymodel.IssueTreeEnd{Kind: "comment", ID: over}) || capped.Count != 3 || capped.Bound != 2 || capped.Cursor == nil {
 				t.Fatalf("over-cap node must get 413 TREE_NODE_CONTEXT_TOO_LARGE with store id, node count, bound and continuation: %d %s", overCap.Status, overCap.Body)
 			}
 		})
@@ -488,7 +488,7 @@ func treeCursorNode(t *testing.T, cursor string) string {
 	return position.ID
 }
 
-func treePageIDs(pages []model.IssueTreeRead, treeOnly bool) []string {
+func treePageIDs(pages []displaymodel.IssueTreeRead, treeOnly bool) []string {
 	var ids []string
 	for _, page := range pages {
 		for _, node := range page.Nodes {
@@ -500,13 +500,13 @@ func treePageIDs(pages []model.IssueTreeRead, treeOnly bool) []string {
 	return ids
 }
 
-func treeWalkPages(t *testing.T, send apitest.TreeSend, issue, before string, cap int, resume ...string) []model.IssueTreeRead {
+func treeWalkPages(t *testing.T, send apitest.TreeSend, issue, before string, cap int, resume ...string) []displaymodel.IssueTreeRead {
 	t.Helper()
 	cursor := ""
 	if len(resume) > 0 {
 		cursor = resume[0]
 	}
-	var pages []model.IssueTreeRead
+	var pages []displaymodel.IssueTreeRead
 	seen, cursors := map[string]bool{}, map[string]bool{}
 	for {
 		q := url.Values{}

@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRoute(routeDecl{
@@ -32,7 +32,7 @@ var _ = declareRoute(routeDecl{
 	Handler: (*server).getIssueTree,
 	Read:    readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: "Reads existing issue, artifact, conversation, decision and tuple readers, then documents' blocks through the document service (docs.Service.TextWithBlocks, docs.Service.Blocks). " + docsCompactionNote},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: model.IssueTreeRead{}, Params: issueTreeQuery{},
+		Status: http.StatusOK, Response: displaymodel.IssueTreeRead{}, Params: issueTreeQuery{},
 		Refusals: []routeAnswer{
 			{Status: http.StatusRequestEntityTooLarge, Body: issueTreeNodeTooLarge{}},
 			{Status: http.StatusRequestEntityTooLarge, Body: issueTreeNodeContextTooLarge{}},

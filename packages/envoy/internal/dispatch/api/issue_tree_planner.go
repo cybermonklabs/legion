@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -31,11 +31,11 @@ type treePagePlanner struct {
 	asked    treeQuery
 	maxNodes int
 	source   string
-	contexts map[refs.Target]*model.IssueTreeNode
+	contexts map[refs.Target]*displaymodel.IssueTreeNode
 	prepared []bool
 	plan     *treeContextPlan
 	cut      *treePageCut
-	base     model.IssueTreeRead
+	base     displaymodel.IssueTreeRead
 
 	// Each payload is encoded once per representation, even across different owed sets.
 	// The second size includes commas within the tuple group, not before that group.
@@ -78,7 +78,7 @@ func (p *treePagePlanner) page() (treePageResult, error) {
 	}
 	p.plan = newTreeContextPlan(walk)
 	p.cut = p.plan.cut(start, owing)
-	p.contexts = map[refs.Target]*model.IssueTreeNode{}
+	p.contexts = map[refs.Target]*displaymodel.IssueTreeNode{}
 	p.prepared = make([]bool, len(walk.nodes))
 	p.nodeBytes = make([][2]int, len(walk.nodes))
 	p.contextBytes = map[refs.Target][2]int{}
@@ -86,9 +86,9 @@ func (p *treePagePlanner) page() (treePageResult, error) {
 	p.plainContexts = map[refs.Target][2]int{}
 	p.minimumFits = map[int]bool{}
 	p.contextCounts = map[treeTailKey]int{}
-	read := model.IssueTreeRead{
+	read := displaymodel.IssueTreeRead{
 		Issue: walk.key, Documents: &walk.documents,
-		Nodes: []model.IssueTreeNode{}, DocumentNodes: []model.IssueTreeDocumentNode{}, Tuples: []model.IssueTreeTuple{},
+		Nodes: []displaymodel.IssueTreeNode{}, DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{},
 	}
 	if walk.first && asked.cursor == nil {
 		read.DocumentNodes = walk.listed
@@ -98,7 +98,7 @@ func (p *treePagePlanner) page() (treePageResult, error) {
 		read.CommentsBefore = &next
 	}
 	p.base = read
-	p.base.DocumentNodes = []model.IssueTreeDocumentNode{}
+	p.base.DocumentNodes = []displaymodel.IssueTreeDocumentNode{}
 	cut := p.cut
 	nodes := walk.nodes[start:min(len(walk.nodes), start+maxNodes)]
 	var brought []refs.Target
@@ -139,13 +139,13 @@ func (p *treePagePlanner) page() (treePageResult, error) {
 			if !treePageFits(payload, cost) {
 				return treePageResult{tooLarge: &issueTreeNodeTooLarge{
 					Error:        fmt.Sprintf("the %s %s cannot fit with its required context in a tree page bounded to %d bytes; read on from cursor or read the document whole", node.Kind, node.ID, contracts.TreePageMaxBytes),
-					Node:         model.IssueTreeEnd{Kind: node.Kind, ID: node.ID},
+					Node:         displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID},
 					EncodedBytes: cost.size, Bound: contracts.TreePageMaxBytes, Cursor: refused,
 				}}, nil
 			}
 			return treePageResult{contextTooLarge: &issueTreeNodeContextTooLarge{
 				Error:     fmt.Sprintf("the %s %s and the context nodes it brings are %d nodes, past a tree page's bound of %d nodes; read on from cursor", node.Kind, node.ID, cost.taking, maxNodes),
-				Node:      model.IssueTreeEnd{Kind: node.Kind, ID: node.ID},
+				Node:      displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID},
 				NodeCount: cost.taking, Bound: maxNodes, Cursor: refused,
 			}}, nil
 		}
@@ -245,7 +245,7 @@ func (p *treePagePlanner) cursorAt(index int, owing [][2]string) *string {
 	return &encoded
 }
 
-func treeTuplesSize(tuples []model.IssueTreeTuple) (int, error) {
+func treeTuplesSize(tuples []displaymodel.IssueTreeTuple) (int, error) {
 	total := 0
 	for index := range tuples {
 		size, err := encodedLength(&tuples[index])
@@ -257,7 +257,7 @@ func treeTuplesSize(tuples []model.IssueTreeTuple) (int, error) {
 	return total, nil
 }
 
-func (p *treePagePlanner) encoded(node *model.IssueTreeNode, tuples []model.IssueTreeTuple, omitTrees bool) ([2]int, error) {
+func (p *treePagePlanner) encoded(node *displaymodel.IssueTreeNode, tuples []displaymodel.IssueTreeTuple, omitTrees bool) ([2]int, error) {
 	if omitTrees {
 		plain := *node
 		plain.TextTree = nil
@@ -339,9 +339,9 @@ func (p *treePagePlanner) payloadCost(index, count, held int, bringing []refs.Ta
 	return cost, nil
 }
 
-func (p *treePagePlanner) envelope(after int, owing [][2]string, futureContexts int, base model.IssueTreeRead) (model.IssueTreeRead, int, error) {
+func (p *treePagePlanner) envelope(after int, owing [][2]string, futureContexts int, base displaymodel.IssueTreeRead) (displaymodel.IssueTreeRead, int, error) {
 	shell := base
-	shell.Nodes, shell.Tuples = []model.IssueTreeNode{}, []model.IssueTreeTuple{}
+	shell.Nodes, shell.Tuples = []displaymodel.IssueTreeNode{}, []displaymodel.IssueTreeTuple{}
 	shell.Cursor = p.cursorAt(after, owing)
 	shell.Remaining = nil
 	if after < len(p.walk.nodes) {
@@ -523,7 +523,7 @@ func (p *treePagePlanner) contextCount(index int, owing [][2]string) (int, error
 	return p.contextCounts[key], nil
 }
 
-func (p *treePagePlanner) measure(page *treePageCut, index, count, held int, base model.IssueTreeRead) (treePageCost, error) {
+func (p *treePagePlanner) measure(page *treePageCut, index, count, held int, base displaymodel.IssueTreeRead) (treePageCost, error) {
 	cost, err := p.payloadCost(index, count, held, page.bring(index), false)
 	if err != nil {
 		return cost, err

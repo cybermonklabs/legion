@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -250,12 +251,12 @@ func parseTreeCursor(written string) (treeCursor, bool) {
 // can hold, by its store kind and id, the bytes its JSON takes, the bound, and the cursor of the
 // page after it, null where no node follows it.
 type issueTreeNodeTooLarge struct {
-	Code         string             `json:"code"`
-	Error        string             `json:"error"`
-	Node         model.IssueTreeEnd `json:"node"`
-	EncodedBytes int                `json:"encoded_bytes"`
-	Bound        int                `json:"bound"`
-	Cursor       *string            `json:"cursor"`
+	Code         string                    `json:"code"`
+	Error        string                    `json:"error"`
+	Node         displaymodel.IssueTreeEnd `json:"node"`
+	EncodedBytes int                       `json:"encoded_bytes"`
+	Bound        int                       `json:"bound"`
+	Cursor       *string                   `json:"cursor"`
 }
 
 // issueTreeNodeContextTooLarge is the body of 413 TREE_NODE_CONTEXT_TOO_LARGE: the node that, with
@@ -263,12 +264,12 @@ type issueTreeNodeTooLarge struct {
 // id, how many nodes it would hold, the bound in force, and the cursor of the page after it, null
 // where no node follows it.
 type issueTreeNodeContextTooLarge struct {
-	Code      string             `json:"code"`
-	Error     string             `json:"error"`
-	Node      model.IssueTreeEnd `json:"node"`
-	NodeCount int                `json:"node_count"`
-	Bound     int                `json:"bound"`
-	Cursor    *string            `json:"cursor"`
+	Code      string                    `json:"code"`
+	Error     string                    `json:"error"`
+	Node      displaymodel.IssueTreeEnd `json:"node"`
+	NodeCount int                       `json:"node_count"`
+	Bound     int                       `json:"bound"`
+	Cursor    *string                   `json:"cursor"`
 }
 
 // treeDisplayChunk is how many nodes the first display-tree read of a page registers; each later
@@ -490,7 +491,7 @@ func (cut *treePageCut) refusedOwed(bringing []refs.Target) map[refs.Target]bool
 type treePageCost struct {
 	size, add, taking, tuples int
 	bringing                  []refs.Target
-	shell                     model.IssueTreeRead
+	shell                     displaymodel.IssueTreeRead
 	envelope                  int
 }
 
@@ -571,7 +572,7 @@ func treeComma(held int) int {
 // kind's own read answers: a comment's and a message's body in the body mode, a typed block's
 // content as every read of a block's tree reads it (registerBlockTree), and every other text in the
 // latest mode.
-func registerTreeNodeText(trees *displayTreeReader, node *model.IssueTreeNode, source blockTreeSource) {
+func registerTreeNodeText(trees *displayTreeReader, node *displaymodel.IssueTreeNode, source blockTreeSource) {
 	switch node.Kind {
 	case graphstore.KindComment, graphstore.KindMessage:
 		trees.body(&node.TextTree, node.Text)

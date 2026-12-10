@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -383,7 +384,7 @@ func TestTreeNodeAndCommentPagesAreComplete(t *testing.T) {
 		var pageIDs []string
 		cursor := ""
 		var following *string
-		var pages []model.IssueTreeRead
+		var pages []displaymodel.IssueTreeRead
 		for {
 			query := url.Values{}
 			if before != "" {
@@ -631,7 +632,7 @@ func TestTreePageByteLimitIncludesContext(t *testing.T) {
 	for _, id := range blocks {
 		want = append(want, "block:"+document+"#"+id)
 	}
-	var pages []model.IssueTreeRead
+	var pages []displaymodel.IssueTreeRead
 	cursor := ""
 	for len(pages) <= len(want) {
 		path := "/api/v1/issues/" + key + "/tree"
@@ -752,17 +753,17 @@ func TestTreePageWriterCountsContextBytes(t *testing.T) {
 	t.Parallel()
 	// Each large text is below the stored Markdown limit; the contexts and tuples decide the cut.
 	contextID := refs.Target{Kind: "artifact", ID: "BOUND/notes-md"}
-	node := func(id, text string) model.IssueTreeNode {
+	node := func(id, text string) displaymodel.IssueTreeNode {
 		node := treeHandNode("block", id, "tree", text)
 		node.Supertag = "requirement"
 		return node
 	}
 	walk := treeHandWalk("BOUND-1",
-		[]model.IssueTreeNode{node("BOUND/spec#a", strings.Repeat("\"", 450_000)), node("BOUND/spec#b", strings.Repeat("\"", 450_000)), node("BOUND/spec#c", "Last.")},
+		[]displaymodel.IssueTreeNode{node("BOUND/spec#a", strings.Repeat("\"", 450_000)), node("BOUND/spec#b", strings.Repeat("\"", 450_000)), node("BOUND/spec#c", "Last.")},
 		[][]refs.Target{{contextID}, {contextID}, nil},
-		[][]model.IssueTreeTuple{{{Kind: "in_document", From: model.IssueTreeEnd{Kind: "block", ID: "BOUND/spec#a"}, To: model.IssueTreeEnd{Kind: "artifact", ID: contextID.ID}}}, nil, nil},
-		map[refs.Target]model.IssueTreeNode{contextID: treeHandNode("artifact", contextID.ID, "context", strings.Repeat("\"", 150_000))},
-		map[refs.Target][]model.IssueTreeTuple{})
+		[][]displaymodel.IssueTreeTuple{{{Kind: "in_document", From: displaymodel.IssueTreeEnd{Kind: "block", ID: "BOUND/spec#a"}, To: displaymodel.IssueTreeEnd{Kind: "artifact", ID: contextID.ID}}}, nil, nil},
+		map[refs.Target]displaymodel.IssueTreeNode{contextID: treeHandNode("artifact", contextID.ID, "context", strings.Repeat("\"", 150_000))},
+		map[refs.Target][]displaymodel.IssueTreeTuple{})
 	first := treeHandPage(t, walk, nil, contracts.TreePageMaxNodes)
 	read := apitest.TreeJSON(t, apitest.TreeAnswer{Status: first.Code, Body: first.Body.Bytes()})
 	if len(first.Body.Bytes()) > 2_000_000 || first.Body.Bytes()[first.Body.Len()-1] != '\n' {
@@ -785,9 +786,9 @@ func TestTreePageWriterCountsContextBytes(t *testing.T) {
 	}
 	large := node("BOUND/spec#large", strings.Repeat("\"", 1_000_100))
 	walk = treeHandWalk("BOUND-1",
-		[]model.IssueTreeNode{large, node("BOUND/spec#after", "After.")},
-		[][]refs.Target{nil, nil}, [][]model.IssueTreeTuple{nil, nil},
-		map[refs.Target]model.IssueTreeNode{}, map[refs.Target][]model.IssueTreeTuple{})
+		[]displaymodel.IssueTreeNode{large, node("BOUND/spec#after", "After.")},
+		[][]refs.Target{nil, nil}, [][]displaymodel.IssueTreeTuple{nil, nil},
+		map[refs.Target]displaymodel.IssueTreeNode{}, map[refs.Target][]displaymodel.IssueTreeTuple{})
 	refusal := treeHandPage(t, walk, nil, contracts.TreePageMaxNodes)
 	var refused issueTreeNodeTooLarge
 	if err := json.Unmarshal(refusal.Body.Bytes(), &refused); err != nil {
@@ -804,7 +805,7 @@ func TestTreePageWriterCountsContextBytes(t *testing.T) {
 
 // treeHandWalk is a walk built by hand for the page writer: its nodes in order, the context each
 // names, each one's tuples, the context nodes and their own tuples.
-func treeHandWalk(key string, nodes []model.IssueTreeNode, names [][]refs.Target, tuples [][]model.IssueTreeTuple, contexts map[refs.Target]model.IssueTreeNode, contextTuples map[refs.Target][]model.IssueTreeTuple) *issueTreeWalk {
+func treeHandWalk(key string, nodes []displaymodel.IssueTreeNode, names [][]refs.Target, tuples [][]displaymodel.IssueTreeTuple, contexts map[refs.Target]displaymodel.IssueTreeNode, contextTuples map[refs.Target][]displaymodel.IssueTreeTuple) *issueTreeWalk {
 	walk := &issueTreeWalk{key: key, nodes: nodes, at: make(map[refs.Target]int, len(nodes)), names: names, tuples: tuples, contexts: contexts, contextTuples: contextTuples}
 	for index, node := range nodes {
 		walk.at[refs.Target{Kind: node.Kind, ID: node.ID}] = index
@@ -813,13 +814,13 @@ func treeHandWalk(key string, nodes []model.IssueTreeNode, names [][]refs.Target
 }
 
 // treeHandNode is a live, project-visible node alice made, of kind and id, in role, with text.
-func treeHandNode(kind, id, role, text string) model.IssueTreeNode {
-	return model.IssueTreeNode{Kind: kind, ID: id, Role: role, Supertag: kind, Author: []model.Actor{{Kind: "user", ID: "alice"}}, State: "live", Visibility: "project", Attributes: map[string]string{}, Text: text}
+func treeHandNode(kind, id, role, text string) displaymodel.IssueTreeNode {
+	return displaymodel.IssueTreeNode{Kind: kind, ID: id, Role: role, Supertag: kind, Author: []model.Actor{{Kind: "user", ID: "alice"}}, State: "live", Visibility: "project", Attributes: map[string]string{}, Text: text}
 }
 
 // treeHandTuple is the relation kind from from to to.
-func treeHandTuple(kind string, from, to refs.Target) model.IssueTreeTuple {
-	return model.IssueTreeTuple{Kind: kind, From: model.IssueTreeEnd{Kind: from.Kind, ID: from.ID}, To: model.IssueTreeEnd{Kind: to.Kind, ID: to.ID}}
+func treeHandTuple(kind string, from, to refs.Target) displaymodel.IssueTreeTuple {
+	return displaymodel.IssueTreeTuple{Kind: kind, From: displaymodel.IssueTreeEnd{Kind: from.Kind, ID: from.ID}, To: displaymodel.IssueTreeEnd{Kind: to.Kind, ID: to.ID}}
 }
 
 // treeHandPage answers alice the page of walk cursor names, nil for the first, as GET
@@ -859,7 +860,7 @@ func treeHandCursor(t *testing.T, cursor *string) (string, [][2]string) {
 }
 
 // treeHandIDs is the ids of a page's nodes, in order.
-func treeHandIDs(read model.IssueTreeRead) []string {
+func treeHandIDs(read displaymodel.IssueTreeRead) []string {
 	ids := make([]string, len(read.Nodes))
 	for index, node := range read.Nodes {
 		ids[index] = node.ID
@@ -880,15 +881,15 @@ func testTreePageRemainingAroundTheByteBound(t *testing.T) {
 	walkOf := func(size int) *issueTreeWalk {
 		b := refs.Target{Kind: "block", ID: "EDGE/spec#b"}
 		walk := treeHandWalk("EDGE-1",
-			[]model.IssueTreeNode{treeHandNode("block", "EDGE/spec#a", "tree", strings.Repeat("a", 32_000)), treeHandNode("block", b.ID, "tree", strings.Repeat("w", size)), treeHandNode("block", "EDGE/spec#c", "tree", "Last.")},
+			[]displaymodel.IssueTreeNode{treeHandNode("block", "EDGE/spec#a", "tree", strings.Repeat("a", 32_000)), treeHandNode("block", b.ID, "tree", strings.Repeat("w", size)), treeHandNode("block", "EDGE/spec#c", "tree", "Last.")},
 			[][]refs.Target{nil, {notes}, nil},
-			[][]model.IssueTreeTuple{nil, {treeHandTuple("in_document", b, notes)}, nil},
-			map[refs.Target]model.IssueTreeNode{notes: treeHandNode("artifact", notes.ID, "context", "notes.md")},
-			map[refs.Target][]model.IssueTreeTuple{})
-		walk.first, walk.listed = true, []model.IssueTreeDocumentNode{{ArtifactID: "00000000-0000-4000-8000-000000000001", Slug: "notes-md", BlockCount: 2}}
+			[][]displaymodel.IssueTreeTuple{nil, {treeHandTuple("in_document", b, notes)}, nil},
+			map[refs.Target]displaymodel.IssueTreeNode{notes: treeHandNode("artifact", notes.ID, "context", "notes.md")},
+			map[refs.Target][]displaymodel.IssueTreeTuple{})
+		walk.first, walk.listed = true, []displaymodel.IssueTreeDocumentNode{{ArtifactID: "00000000-0000-4000-8000-000000000001", Slug: "notes-md", BlockCount: 2}}
 		return walk
 	}
-	first := func(walk *issueTreeWalk) model.IssueTreeRead {
+	first := func(walk *issueTreeWalk) displaymodel.IssueTreeRead {
 		t.Helper()
 		answer := treeHandPage(t, walk, nil, contracts.TreePageMaxNodes)
 		read := apitest.TreeJSON(t, apitest.TreeAnswer{Status: answer.Code, Body: answer.Body.Bytes()})
@@ -965,11 +966,11 @@ func testTreeContextOwedPastARefusalArrivesWithItsTuple(t *testing.T) {
 	only := refs.Target{Kind: "artifact", ID: "OWED/only-md"}   // named by the refused node alone
 	later := refs.Target{Kind: "artifact", ID: "OWED/later-md"} // named by the last node; its tuple names only
 	walk := treeHandWalk("OWED-1",
-		[]model.IssueTreeNode{treeHandNode("block", "OWED/spec#a", "tree", "First."), treeHandNode("block", refused.ID, "tree", strings.Repeat("\"", 1_000_100)), treeHandNode("block", last.ID, "tree", "Last.")},
+		[]displaymodel.IssueTreeNode{treeHandNode("block", "OWED/spec#a", "tree", "First."), treeHandNode("block", refused.ID, "tree", strings.Repeat("\"", 1_000_100)), treeHandNode("block", last.ID, "tree", "Last.")},
 		[][]refs.Target{nil, {only}, {later}},
-		[][]model.IssueTreeTuple{nil, {treeHandTuple("in_document", refused, only)}, {treeHandTuple("in_document", last, later)}},
-		map[refs.Target]model.IssueTreeNode{only: treeHandNode("artifact", only.ID, "context", "only.md"), later: treeHandNode("artifact", later.ID, "context", "later.md")},
-		map[refs.Target][]model.IssueTreeTuple{later: {treeHandTuple("mentions", later, only)}})
+		[][]displaymodel.IssueTreeTuple{nil, {treeHandTuple("in_document", refused, only)}, {treeHandTuple("in_document", last, later)}},
+		map[refs.Target]displaymodel.IssueTreeNode{only: treeHandNode("artifact", only.ID, "context", "only.md"), later: treeHandNode("artifact", later.ID, "context", "later.md")},
+		map[refs.Target][]displaymodel.IssueTreeTuple{later: {treeHandTuple("mentions", later, only)}})
 	firstAnswer := treeHandPage(t, walk, nil, contracts.TreePageMaxNodes)
 	page := apitest.TreeJSON(t, apitest.TreeAnswer{Status: firstAnswer.Code, Body: firstAnswer.Body.Bytes()})
 	if node, _ := treeHandCursor(t, page.Cursor); !slices.Equal(treeHandIDs(page), []string{"OWED/spec#a"}) || node != refused.ID {
@@ -1121,10 +1122,10 @@ func testTreeFullContinuation(t *testing.T) {
 			contextTarget := func(name string) refs.Target {
 				return refs.Target{Kind: "artifact", ID: contextID(name)}
 			}
-			nodes := make([]model.IssueTreeNode, len(test.nodes))
+			nodes := make([]displaymodel.IssueTreeNode, len(test.nodes))
 			names := make([][]refs.Target, len(nodes))
-			tuples := make([][]model.IssueTreeTuple, len(nodes))
-			contexts := map[refs.Target]model.IssueTreeNode{}
+			tuples := make([][]displaymodel.IssueTreeTuple, len(nodes))
+			contexts := map[refs.Target]displaymodel.IssueTreeNode{}
 			for index, name := range test.nodes {
 				text := "A short node."
 				if slices.Contains(test.large, name) {
@@ -1138,7 +1139,7 @@ func testTreeFullContinuation(t *testing.T) {
 					contexts[target] = treeHandNode(target.Kind, target.ID, "context", named)
 				}
 			}
-			contextTuples := map[refs.Target][]model.IssueTreeTuple{}
+			contextTuples := map[refs.Target][]displaymodel.IssueTreeTuple{}
 			for _, link := range test.links {
 				from, to := contextTarget(link[0]), contextTarget(link[1])
 				contextTuples[from] = append(contextTuples[from], treeHandTuple("mentions", from, to))
@@ -1151,16 +1152,16 @@ func testTreeFullContinuation(t *testing.T) {
 				var next *string
 				if expected.code != "" {
 					var refusal struct {
-						Code      string             `json:"code"`
-						Node      model.IssueTreeEnd `json:"node"`
-						NodeCount int                `json:"node_count"`
-						Bound     int                `json:"bound"`
-						Cursor    *string            `json:"cursor"`
+						Code      string                    `json:"code"`
+						Node      displaymodel.IssueTreeEnd `json:"node"`
+						NodeCount int                       `json:"node_count"`
+						Bound     int                       `json:"bound"`
+						Cursor    *string                   `json:"cursor"`
 					}
 					if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
 						t.Fatal(err)
 					}
-					if answer.Code != http.StatusRequestEntityTooLarge || refusal.Code != expected.code || refusal.Node != (model.IssueTreeEnd{Kind: "block", ID: nodeID(expected.nodes[0])}) {
+					if answer.Code != http.StatusRequestEntityTooLarge || refusal.Code != expected.code || refusal.Node != (displaymodel.IssueTreeEnd{Kind: "block", ID: nodeID(expected.nodes[0])}) {
 						t.Fatalf("answer %d: want %s at %s, got %d %.300s", index, expected.code, expected.nodes[0], answer.Code, answer.Body)
 					}
 					if expected.code == "TREE_NODE_CONTEXT_TOO_LARGE" && (refusal.NodeCount != len(test.names[expected.nodes[0]])+1 || refusal.Bound != test.cap) {
@@ -1233,14 +1234,14 @@ func testTreeFullContinuation(t *testing.T) {
 
 // treeFencedNode holds code in a typed document callout. Fenced content can approach the document
 // byte bound without becoming an oversized ordinary paragraph or an anchored comment.
-func treeFencedNode(id, code string) model.IssueTreeNode {
+func treeFencedNode(id, code string) displaymodel.IssueTreeNode {
 	_, block, _ := strings.Cut(id, "#")
 	node := treeHandNode("block", id, "tree", ":::callout{#"+block+"}\n```text\n"+code+"\n```\n:::\n")
 	node.BlockID, node.Supertag = block, "callout"
 	return node
 }
 
-func treeSizedFencedNode(t *testing.T, id string, want int) model.IssueTreeNode {
+func treeSizedFencedNode(t *testing.T, id string, want int) displaymodel.IssueTreeNode {
 	t.Helper()
 	// '<' occupies one source byte and six response bytes. The remaining ASCII padding occupies
 	// one byte on both sides. The whole document is still below its shared raw Markdown bound.
@@ -1259,14 +1260,14 @@ func treeSizedFencedNode(t *testing.T, id string, want int) model.IssueTreeNode 
 
 // treePayloadBytes measures only array payloads through the response encoder, independently of
 // the planner's cached node and tuple arithmetic.
-func treePayloadBytes(t *testing.T, node, context model.IssueTreeNode, tuple model.IssueTreeTuple) int {
+func treePayloadBytes(t *testing.T, node, context displaymodel.IssueTreeNode, tuple displaymodel.IssueTreeTuple) int {
 	t.Helper()
-	page := model.IssueTreeRead{Nodes: []model.IssueTreeNode{node, context}, Tuples: []model.IssueTreeTuple{tuple}}
+	page := displaymodel.IssueTreeRead{Nodes: []displaymodel.IssueTreeNode{node, context}, Tuples: []displaymodel.IssueTreeTuple{tuple}}
 	whole, err := encodedLength(page)
 	if err != nil {
 		t.Fatal(err)
 	}
-	page.Nodes, page.Tuples = []model.IssueTreeNode{}, []model.IssueTreeTuple{}
+	page.Nodes, page.Tuples = []displaymodel.IssueTreeNode{}, []displaymodel.IssueTreeTuple{}
 	empty, err := encodedLength(page)
 	if err != nil {
 		t.Fatal(err)
@@ -1280,10 +1281,10 @@ func testTreeContinuationCost(t *testing.T) {
 		// entire distinct-context arrangement. Every large text is valid document-shaped code.
 		for _, count := range []int{6, 22} {
 			if !t.Run(fmt.Sprintf("%d-contexts", count), func(t *testing.T) {
-				nodes := []model.IssueTreeNode{treeHandNode("block", "COST/spec#head", "tree", "First.")}
+				nodes := []displaymodel.IssueTreeNode{treeHandNode("block", "COST/spec#head", "tree", "First.")}
 				names := make([][]refs.Target, 1, 1+2*count)
-				tuples := make([][]model.IssueTreeTuple, 1, 1+2*count)
-				contexts := map[refs.Target]model.IssueTreeNode{}
+				tuples := make([][]displaymodel.IssueTreeTuple, 1, 1+2*count)
+				contexts := map[refs.Target]displaymodel.IssueTreeNode{}
 				for index := range count {
 					id := fmt.Sprintf("COST/spec#r%02d", index)
 					target := refs.Target{Kind: "artifact", ID: fmt.Sprintf("COST/c%02d", index)}
@@ -1300,7 +1301,7 @@ func testTreeContinuationCost(t *testing.T) {
 					}
 					nodes = append(nodes, node)
 					names = append(names, []refs.Target{target})
-					tuples = append(tuples, []model.IssueTreeTuple{tuple})
+					tuples = append(tuples, []displaymodel.IssueTreeTuple{tuple})
 					contexts[target] = context
 				}
 				for index := range count {
@@ -1308,9 +1309,9 @@ func testTreeContinuationCost(t *testing.T) {
 					target := refs.Target{Kind: "artifact", ID: fmt.Sprintf("COST/c%02d", index)}
 					nodes = append(nodes, treeHandNode("block", id, "tree", "Later."))
 					names = append(names, []refs.Target{target})
-					tuples = append(tuples, []model.IssueTreeTuple{treeHandTuple("in_document", refs.Target{Kind: "block", ID: id}, target)})
+					tuples = append(tuples, []displaymodel.IssueTreeTuple{treeHandTuple("in_document", refs.Target{Kind: "block", ID: id}, target)})
 				}
-				walk := treeHandWalk("COST-1", nodes, names, tuples, contexts, map[refs.Target][]model.IssueTreeTuple{})
+				walk := treeHandWalk("COST-1", nodes, names, tuples, contexts, map[refs.Target][]displaymodel.IssueTreeTuple{})
 				states := 0
 				observe := func(visited, pending int) {
 					states = visited
@@ -1393,10 +1394,10 @@ func testTreeRemainingDigitBoundaries(t *testing.T) {
 				tuple := treeHandTuple("in_document", refs.Target{Kind: "block", ID: nodeID}, own)
 				reader := treeReaderDigest(model.Actor{Kind: "user", ID: "alice"})
 				cursor := (treeCursor{Issue: "DIGIT-1", Source: strings.Repeat("0", 64), Reader: reader, Kind: "block", ID: "DIGIT/spec#f00"}).encode()
-				expected := model.IssueTreeRead{
-					Issue: "DIGIT-1", Documents: &model.IssueTreeDocuments{},
-					Nodes: []model.IssueTreeNode{node, context}, DocumentNodes: []model.IssueTreeDocumentNode{},
-					Tuples: []model.IssueTreeTuple{tuple}, Cursor: &cursor, Remaining: &lower,
+				expected := displaymodel.IssueTreeRead{
+					Issue: "DIGIT-1", Documents: &displaymodel.IssueTreeDocuments{},
+					Nodes: []displaymodel.IssueTreeNode{node, context}, DocumentNodes: []displaymodel.IssueTreeDocumentNode{},
+					Tuples: []displaymodel.IssueTreeTuple{tuple}, Cursor: &cursor, Remaining: &lower,
 				}
 				var body bytes.Buffer
 				if err := json.NewEncoder(&body).Encode(expected); err != nil {
@@ -1418,10 +1419,10 @@ func testTreeRemainingDigitBoundaries(t *testing.T) {
 				if err := json.NewEncoder(&body).Encode(expected); err != nil || body.Len() != contracts.TreePageMaxBytes+1 {
 					t.Fatalf("higher-digit envelope must exceed the bound by one byte: %d: %v", body.Len(), err)
 				}
-				nodes := []model.IssueTreeNode{treeFencedNode("DIGIT/spec#head", strings.Repeat("w", 32_000)), node}
+				nodes := []displaymodel.IssueTreeNode{treeFencedNode("DIGIT/spec#head", strings.Repeat("w", 32_000)), node}
 				names := [][]refs.Target{nil, {own}}
-				tuples := [][]model.IssueTreeTuple{nil, {tuple}}
-				contexts := map[refs.Target]model.IssueTreeNode{
+				tuples := [][]displaymodel.IssueTreeTuple{nil, {tuple}}
+				contexts := map[refs.Target]displaymodel.IssueTreeNode{
 					own: context, future: treeHandNode(future.Kind, future.ID, "context", "future.md"),
 				}
 				for index := range lower {
@@ -1436,15 +1437,15 @@ func testTreeRemainingDigitBoundaries(t *testing.T) {
 					if delivered && index == lower-1 {
 						named = []refs.Target{future}
 					}
-					var relations []model.IssueTreeTuple
+					var relations []displaymodel.IssueTreeTuple
 					if len(named) != 0 {
-						relations = []model.IssueTreeTuple{treeHandTuple("in_document", refs.Target{Kind: "block", ID: id}, future)}
+						relations = []displaymodel.IssueTreeTuple{treeHandTuple("in_document", refs.Target{Kind: "block", ID: id}, future)}
 					}
 					nodes = append(nodes, tailNode)
 					names = append(names, named)
 					tuples = append(tuples, relations)
 				}
-				walk := treeHandWalk("DIGIT-1", nodes, names, tuples, contexts, map[refs.Target][]model.IssueTreeTuple{})
+				walk := treeHandWalk("DIGIT-1", nodes, names, tuples, contexts, map[refs.Target][]displaymodel.IssueTreeTuple{})
 				first := treeHandPage(t, walk, nil, 3)
 				read := apitest.TreeJSON(t, apitest.TreeAnswer{Status: first.Code, Body: first.Body.Bytes()})
 				if !slices.Equal(treeHandIDs(read), []string{"DIGIT/spec#head"}) || read.Remaining == nil || *read.Remaining != lower+2 {
@@ -1475,13 +1476,13 @@ func testTreeRemainingDigitBoundaries(t *testing.T) {
 
 func testTreeOrdinaryTailWork(t *testing.T) {
 	for _, count := range []int{512, 8192} {
-		nodes := make([]model.IssueTreeNode, count)
+		nodes := make([]displaymodel.IssueTreeNode, count)
 		names := make([][]refs.Target, count)
-		tuples := make([][]model.IssueTreeTuple, count)
+		tuples := make([][]displaymodel.IssueTreeTuple, count)
 		for index := range nodes {
 			nodes[index] = treeHandNode("message", fmt.Sprintf("ordinary-%05d", index), "tree", "Small.")
 		}
-		walk := treeHandWalk("PLAIN-1", nodes, names, tuples, map[refs.Target]model.IssueTreeNode{}, map[refs.Target][]model.IssueTreeTuple{})
+		walk := treeHandWalk("PLAIN-1", nodes, names, tuples, map[refs.Target]displaymodel.IssueTreeNode{}, map[refs.Target][]displaymodel.IssueTreeTuple{})
 		observe := func(states, pending int) {
 			if states > 8 || pending > 8 {
 				t.Fatalf("an ordinary tail must not allocate a frame per node: %d nodes, %d states, %d pending", count, states, pending)
@@ -1496,17 +1497,17 @@ func testTreeOrdinaryTailWork(t *testing.T) {
 	t.Run("already-delivered-context", func(t *testing.T) {
 		const count = 8192
 		target := refs.Target{Kind: "artifact", ID: "SHARED/notes"}
-		nodes := make([]model.IssueTreeNode, count)
+		nodes := make([]displaymodel.IssueTreeNode, count)
 		names := make([][]refs.Target, count)
-		tuples := make([][]model.IssueTreeTuple, count)
+		tuples := make([][]displaymodel.IssueTreeTuple, count)
 		for index := range nodes {
 			id := fmt.Sprintf("shared-%05d", index)
 			nodes[index] = treeHandNode("message", id, "tree", "Small.")
 			names[index] = []refs.Target{target}
-			tuples[index] = []model.IssueTreeTuple{treeHandTuple("mentions", refs.Target{Kind: "message", ID: id}, target)}
+			tuples[index] = []displaymodel.IssueTreeTuple{treeHandTuple("mentions", refs.Target{Kind: "message", ID: id}, target)}
 		}
-		contexts := map[refs.Target]model.IssueTreeNode{target: treeHandNode(target.Kind, target.ID, "context", "notes.md")}
-		walk := treeHandWalk("SHARED-1", nodes, names, tuples, contexts, map[refs.Target][]model.IssueTreeTuple{})
+		contexts := map[refs.Target]displaymodel.IssueTreeNode{target: treeHandNode(target.Kind, target.ID, "context", "notes.md")}
+		walk := treeHandWalk("SHARED-1", nodes, names, tuples, contexts, map[refs.Target][]displaymodel.IssueTreeTuple{})
 		observe := func(states, pending int) {
 			if states > 8 || pending > 8 {
 				t.Fatalf("an answered context must not create a frame per later reference: %d states, %d pending", states, pending)
@@ -1521,19 +1522,19 @@ func testTreeOrdinaryTailWork(t *testing.T) {
 	t.Run("owed-across-an-ordinary-span", func(t *testing.T) {
 		const count = 8192
 		target := refs.Target{Kind: "artifact", ID: "SPAN/notes"}
-		nodes := make([]model.IssueTreeNode, count)
+		nodes := make([]displaymodel.IssueTreeNode, count)
 		names := make([][]refs.Target, count)
-		tuples := make([][]model.IssueTreeTuple, count)
+		tuples := make([][]displaymodel.IssueTreeTuple, count)
 		for index := range nodes {
 			nodes[index] = treeHandNode("message", fmt.Sprintf("span-%05d", index), "tree", "Small.")
 		}
 		nodes[1] = treeFencedNode("SPAN/spec#refused", strings.Repeat("<", 334_000))
 		for _, index := range []int{1, count - 1} {
 			names[index] = []refs.Target{target}
-			tuples[index] = []model.IssueTreeTuple{treeHandTuple("mentions", refs.Target{Kind: nodes[index].Kind, ID: nodes[index].ID}, target)}
+			tuples[index] = []displaymodel.IssueTreeTuple{treeHandTuple("mentions", refs.Target{Kind: nodes[index].Kind, ID: nodes[index].ID}, target)}
 		}
-		contexts := map[refs.Target]model.IssueTreeNode{target: treeHandNode(target.Kind, target.ID, "context", "notes.md")}
-		walk := treeHandWalk("SPAN-1", nodes, names, tuples, contexts, map[refs.Target][]model.IssueTreeTuple{})
+		contexts := map[refs.Target]displaymodel.IssueTreeNode{target: treeHandNode(target.Kind, target.ID, "context", "notes.md")}
+		walk := treeHandWalk("SPAN-1", nodes, names, tuples, contexts, map[refs.Target][]displaymodel.IssueTreeTuple{})
 		observe := func(states, pending int) {
 			if states > 8 || pending > 8 {
 				t.Fatalf("an owed context must skip the ordinary span: %d states, %d pending", states, pending)
@@ -1569,19 +1570,19 @@ func testTreeBatchedTailDisplayReads(t *testing.T) {
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{store: traced, identity: headerIdentity(database), settle: time.Hour})
 	const count = 130
-	nodes := []model.IssueTreeNode{treeHandNode("message", "batch-head", "tree", unshownText("First body."))}
+	nodes := []displaymodel.IssueTreeNode{treeHandNode("message", "batch-head", "tree", unshownText("First body."))}
 	names := make([][]refs.Target, 1, count+1)
-	tuples := make([][]model.IssueTreeTuple, 1, count+1)
-	contexts := map[refs.Target]model.IssueTreeNode{}
+	tuples := make([][]displaymodel.IssueTreeTuple, 1, count+1)
+	contexts := map[refs.Target]displaymodel.IssueTreeNode{}
 	for index := range count {
 		id := fmt.Sprintf("batch-%03d", index)
 		target := refs.Target{Kind: "artifact", ID: fmt.Sprintf("BATCH/doc-%03d", index)}
 		nodes = append(nodes, treeHandNode("message", id, "tree", unshownText("A distinct future body.")))
 		names = append(names, []refs.Target{target})
-		tuples = append(tuples, []model.IssueTreeTuple{treeHandTuple("anchored_to", refs.Target{Kind: "message", ID: id}, target)})
+		tuples = append(tuples, []displaymodel.IssueTreeTuple{treeHandTuple("anchored_to", refs.Target{Kind: "message", ID: id}, target)})
 		contexts[target] = treeHandNode(target.Kind, target.ID, "context", "notes.md")
 	}
-	walk := treeHandWalk("BATCH-1", nodes, names, tuples, contexts, map[refs.Target][]model.IssueTreeTuple{})
+	walk := treeHandWalk("BATCH-1", nodes, names, tuples, contexts, map[refs.Target][]displaymodel.IssueTreeTuple{})
 	request := httptest.NewRequestWithContext(context.WithValue(context.Background(), countedRead{}, true), http.MethodGet, "/api/v1/issues/BATCH-1/tree", nil)
 	originalNodes := slices.Clone(nodes)
 	request.Header.Set("Dispatch-Trees", "1")
@@ -1603,7 +1604,7 @@ func testTreeBatchedTailDisplayReads(t *testing.T) {
 		t.Errorf("cold tail display reads must be batched: %d reads for %d future bodies", reads, count)
 	}
 	// A later page still returns every requested tree, including its context's.
-	walk = treeHandWalk("BATCH-1", originalNodes, names, tuples, contexts, map[refs.Target][]model.IssueTreeTuple{})
+	walk = treeHandWalk("BATCH-1", originalNodes, names, tuples, contexts, map[refs.Target][]displaymodel.IssueTreeTuple{})
 	request = httptest.NewRequest(http.MethodGet, "/api/v1/issues/BATCH-1/tree", nil)
 	request.Header.Set("Dispatch-Trees", "1")
 	position, ok := parseTreeCursor(*page.Cursor)
@@ -1636,14 +1637,14 @@ func testTreeBatchedTailDisplayReads(t *testing.T) {
 		if _, held := pmdoc.HeldDisplayTree(sum, pmdoc.DisplayLatest); held {
 			t.Fatal("future-text fixture was already displayed")
 		}
-		nodes := []model.IssueTreeNode{
+		nodes := []displaymodel.IssueTreeNode{
 			treeHandNode("message", "prefetch-head", "tree", unshownText("Only the head.")),
 			large,
 			treeHandNode("message", "prefetch-last", "tree", unshownText("The later context reference.")),
 		}
 		names := [][]refs.Target{nil, {target}, {target}}
-		tuples := [][]model.IssueTreeTuple{nil, {tuple}, {treeHandTuple("mentions", refs.Target{Kind: "message", ID: "prefetch-last"}, target)}}
-		walk := treeHandWalk("PREFETCH-1", nodes, names, tuples, map[refs.Target]model.IssueTreeNode{target: context}, map[refs.Target][]model.IssueTreeTuple{})
+		tuples := [][]displaymodel.IssueTreeTuple{nil, {tuple}, {treeHandTuple("mentions", refs.Target{Kind: "message", ID: "prefetch-last"}, target)}}
+		walk := treeHandWalk("PREFETCH-1", nodes, names, tuples, map[refs.Target]displaymodel.IssueTreeNode{target: context}, map[refs.Target][]displaymodel.IssueTreeTuple{})
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/PREFETCH-1/tree", nil)
 		request.Header.Set("Dispatch-Trees", "1")
 		answer := httptest.NewRecorder()

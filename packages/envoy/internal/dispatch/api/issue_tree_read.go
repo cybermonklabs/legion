@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -76,15 +77,15 @@ func (s *server) getIssueTree(w http.ResponseWriter, r *http.Request) {
 // comment on returned text) is one of nodes, and names no context.
 type issueTreeWalk struct {
 	key           string
-	documents     model.IssueTreeDocuments
-	nodes         []model.IssueTreeNode
+	documents     displaymodel.IssueTreeDocuments
+	nodes         []displaymodel.IssueTreeNode
 	at            map[refs.Target]int
-	tuples        [][]model.IssueTreeTuple
+	tuples        [][]displaymodel.IssueTreeTuple
 	names         [][]refs.Target
-	contexts      map[refs.Target]model.IssueTreeNode
-	contextTuples map[refs.Target][]model.IssueTreeTuple
+	contexts      map[refs.Target]displaymodel.IssueTreeNode
+	contextTuples map[refs.Target][]displaymodel.IssueTreeTuple
 	sources       map[refs.Target]blockTreeSource
-	listed        []model.IssueTreeDocumentNode
+	listed        []displaymodel.IssueTreeDocumentNode
 	window        treeCommentWindow
 	first         bool
 }
@@ -94,7 +95,7 @@ type issueTreeWalk struct {
 // source names, by its store kind and id, the zero target for the issue's own node; and where it
 // stands among its siblings (treeSibling).
 type issueTreeCandidate struct {
-	node    model.IssueTreeNode
+	node    displaymodel.IssueTreeNode
 	parent  refs.Target
 	sibling treeSibling
 }
@@ -155,9 +156,9 @@ type issueTreeBuilder struct {
 	first       bool
 	refKeys     map[string]string
 	nodes       map[refs.Target]*issueTreeCandidate
-	contexts    map[refs.Target]model.IssueTreeNode
-	documents   model.IssueTreeDocuments
-	listed      []model.IssueTreeDocumentNode
+	contexts    map[refs.Target]displaymodel.IssueTreeNode
+	documents   displaymodel.IssueTreeDocuments
+	listed      []displaymodel.IssueTreeDocumentNode
 	above       map[refs.Target]refs.Target
 	textTargets map[[2]string]refs.Target
 	sources     map[refs.Target]blockTreeSource
@@ -166,7 +167,7 @@ type issueTreeBuilder struct {
 	// pointers the ones the reader may see, answered as the reply's replies_to_block.
 	replied     map[refs.Target]refs.Target
 	replyBlocks map[refs.Target]string
-	pointers    map[refs.Target]*model.IssueTreeEnd
+	pointers    map[refs.Target]*displaymodel.IssueTreeEnd
 	// spans is where each typed block's Markdown stands in its document, which cutHiddenText
 	// reads to take a hidden block's words out of the blocks that hold it.
 	spans map[refs.Target]treeTextSpan
@@ -199,12 +200,12 @@ func (s *server) readIssueTree(ctx context.Context, who model.Actor, key string,
 		issue:       refs.Target{Kind: graphstore.KindIssue, ID: key},
 		refKeys:     map[string]string{},
 		nodes:       map[refs.Target]*issueTreeCandidate{},
-		contexts:    map[refs.Target]model.IssueTreeNode{},
+		contexts:    map[refs.Target]displaymodel.IssueTreeNode{},
 		above:       map[refs.Target]refs.Target{},
 		textTargets: map[[2]string]refs.Target{},
 		replied:     map[refs.Target]refs.Target{},
 		replyBlocks: map[refs.Target]string{},
-		pointers:    map[refs.Target]*model.IssueTreeEnd{},
+		pointers:    map[refs.Target]*displaymodel.IssueTreeEnd{},
 		spans:       map[refs.Target]treeTextSpan{},
 	}
 	asks, err := b.readTreeAsks()
@@ -228,7 +229,7 @@ func (s *server) readIssueTree(ctx context.Context, who model.Actor, key string,
 		return nil, err
 	}
 	if b.first {
-		b.nodes[b.issue] = &issueTreeCandidate{node: model.IssueTreeNode{
+		b.nodes[b.issue] = &issueTreeCandidate{node: displaymodel.IssueTreeNode{
 			Kind: graphstore.KindIssue, ID: key, Supertag: graphstore.KindIssue, Text: title,
 			Attributes: map[string]string{}, Converted: new(bool), Documents: &b.documents,
 		}}
@@ -307,7 +308,7 @@ func (b *issueTreeBuilder) readArtifacts() ([]model.Artifact, error) {
 			b.documents.Plan = &id
 		}
 	}
-	b.listed = []model.IssueTreeDocumentNode{}
+	b.listed = []displaymodel.IssueTreeDocumentNode{}
 	return artifacts, nil
 }
 
@@ -390,7 +391,7 @@ func (b *issueTreeBuilder) readAsks(artifacts []model.Artifact, asks []treeAsk) 
 			count = len(listed)
 		}
 		if b.first && !role && artifact.Kind == "doc" {
-			b.listed = append(b.listed, model.IssueTreeDocumentNode{ArtifactID: artifact.ID, Slug: artifact.Slug, BlockCount: count})
+			b.listed = append(b.listed, displaymodel.IssueTreeDocumentNode{ArtifactID: artifact.ID, Slug: artifact.Slug, BlockCount: count})
 		}
 	}
 	if err := b.resolveBlocks(blocks); err != nil {
@@ -404,7 +405,7 @@ func (b *issueTreeBuilder) readAsks(artifacts []model.Artifact, asks []treeAsk) 
 			// An ask written on no block of a document the read opens stands under the node its
 			// loader names, read with its facts (resolveItems).
 			candidate = &issueTreeCandidate{
-				node:    model.IssueTreeNode{Kind: graphstore.KindAsk, ID: ask.id, Supertag: graphstore.KindAsk, Attributes: map[string]string{}},
+				node:    displaymodel.IssueTreeNode{Kind: graphstore.KindAsk, ID: ask.id, Supertag: graphstore.KindAsk, Attributes: map[string]string{}},
 				sibling: treeSibling{class: treeClassConversation, band: treeNoBand},
 			}
 			b.nodes[target] = candidate
@@ -415,7 +416,7 @@ func (b *issueTreeBuilder) readAsks(artifacts []model.Artifact, asks []treeAsk) 
 		}
 		entered = append(entered, target)
 	}
-	byNode := make(map[refs.Target]model.Decision, len(decisions))
+	byNode := make(map[refs.Target]displaymodel.Decision, len(decisions))
 	for _, decision := range decisions {
 		byNode[refs.Target{Kind: decision.NodeKind, ID: decision.NodeID}] = decision
 	}
@@ -426,7 +427,7 @@ func (b *issueTreeBuilder) readAsks(artifacts []model.Artifact, asks []treeAsk) 
 		if candidate == nil || !decided {
 			continue
 		}
-		candidate.node.Decision = &model.IssueTreeDecision{
+		candidate.node.Decision = &displaymodel.IssueTreeDecision{
 			Decision: decision, Uncertainty: entry.Uncertainty, UncertaintyReason: entry.UncertaintyReason,
 		}
 		if target.Kind == refs.BlockNodeKind {
@@ -437,8 +438,8 @@ func (b *issueTreeBuilder) readAsks(artifacts []model.Artifact, asks []treeAsk) 
 }
 
 // treeAskOf is an ask's wording and answer as its entry of the Decisions read answers them.
-func treeAskOf(entry decisionEntry) *model.IssueTreeAsk {
-	ask := &model.IssueTreeAsk{
+func treeAskOf(entry decisionEntry) *displaymodel.IssueTreeAsk {
+	ask := &displaymodel.IssueTreeAsk{
 		Options: entry.Options, Urgency: deref(entry.Urgency), Multiple: entry.Multiple != nil && *entry.Multiple,
 		AnswerState: deref(entry.AnswerState), Answer: entry.Answer, Selected: entry.Selected,
 		AnsweredBy: entry.AnsweredBy, AnsweredAt: entry.AnsweredAt, Declined: entry.Declined,
@@ -500,11 +501,11 @@ func (b *issueTreeBuilder) readDocument(artifact model.Artifact, band int, role 
 		}
 		address := refs.BlockAddress(artifact.RefKey, block.ID)
 		target := refs.Target{Kind: refs.BlockNodeKind, ID: address}
-		node := model.IssueTreeNode{
+		node := displaymodel.IssueTreeNode{
 			Kind: target.Kind, ID: target.ID, BlockID: block.ID, Supertag: block.Type,
 			Attributes: make(map[string]string, len(block.Attributes)),
 			Text:       sliceMarkdown(markdown, block.From, block.To),
-			Document:   &model.IssueTreeDocument{ArtifactID: artifact.ID, Slug: artifact.Slug, Position: position[block.ID]},
+			Document:   &displaymodel.IssueTreeDocument{ArtifactID: artifact.ID, Slug: artifact.Slug, Position: position[block.ID]},
 		}
 		for _, attribute := range block.Attributes {
 			node.Attributes[attribute.Name] = attribute.Value
@@ -743,7 +744,7 @@ func (b *issueTreeBuilder) readMessages() ([]refs.Target, error) {
 			continue
 		}
 		b.nodes[target] = &issueTreeCandidate{
-			node:    model.IssueTreeNode{Kind: target.Kind, ID: target.ID, Supertag: graphstore.KindMessage, Text: message.Body, Attributes: map[string]string{}},
+			node:    displaymodel.IssueTreeNode{Kind: target.Kind, ID: target.ID, Supertag: graphstore.KindMessage, Text: message.Body, Attributes: map[string]string{}},
 			sibling: treeSibling{class: treeClassConversation, madeAt: message.CreatedAt, band: treeNoBand},
 		}
 		b.recordReply(target, treeMessageParent(message, b.issue), true, message.RepliesToBlock)
@@ -759,7 +760,7 @@ func (b *issueTreeBuilder) addComments(comments []model.Comment) []refs.Target {
 	for _, comment := range comments {
 		target := refs.Target{Kind: graphstore.KindComment, ID: comment.ID}
 		b.nodes[target] = &issueTreeCandidate{
-			node:    model.IssueTreeNode{Kind: target.Kind, ID: target.ID, Supertag: graphstore.KindComment, Text: comment.Body, Attributes: map[string]string{}},
+			node:    displaymodel.IssueTreeNode{Kind: target.Kind, ID: target.ID, Supertag: graphstore.KindComment, Text: comment.Body, Attributes: map[string]string{}},
 			sibling: treeSibling{class: treeClassConversation, madeAt: comment.CreatedAt, band: treeNoBand},
 		}
 		targets = append(targets, target)
@@ -945,8 +946,8 @@ func (b *issueTreeBuilder) resolveContexts() error {
 
 // treeContextNode builds the fields shared by parent context and tuple-import context.
 // Parent context applies its defaults and post marks separately.
-func treeContextNode(target refs.Target, excerpted refs.ExcerptedNode) model.IssueTreeNode {
-	node := model.IssueTreeNode{
+func treeContextNode(target refs.Target, excerpted refs.ExcerptedNode) displaymodel.IssueTreeNode {
+	node := displaymodel.IssueTreeNode{
 		Kind: target.Kind, ID: target.ID, Supertag: target.Kind, Role: treeRoleContext,
 		Author: participantsOrEmpty(excerpted.Node.MadeBy), MadeAt: excerpted.Node.MadeAt,
 		State: excerpted.Node.State, Visibility: excerpted.Node.Visibility, Attributes: map[string]string{},
@@ -995,7 +996,7 @@ func (b *issueTreeBuilder) resolveReplyBlocks() error {
 	}
 	for target, block := range blocks {
 		if node, found := resolved[block]; found && node.State != graphstore.StateGone {
-			b.pointers[target] = &model.IssueTreeEnd{Kind: block.Kind, ID: block.ID}
+			b.pointers[target] = &displaymodel.IssueTreeEnd{Kind: block.Kind, ID: block.ID}
 		}
 	}
 	return nil
@@ -1050,7 +1051,7 @@ func (b *issueTreeBuilder) walk() *issueTreeWalk {
 	slices.SortFunc(roots, compareTreeSiblings)
 	walk := &issueTreeWalk{
 		key: b.key, documents: b.documents, first: b.first, sources: b.sources,
-		contexts: map[refs.Target]model.IssueTreeNode{}, contextTuples: map[refs.Target][]model.IssueTreeTuple{},
+		contexts: map[refs.Target]displaymodel.IssueTreeNode{}, contextTuples: map[refs.Target][]displaymodel.IssueTreeTuple{},
 		at: make(map[refs.Target]int, len(b.nodes)),
 	}
 	if b.first {
@@ -1098,8 +1099,8 @@ func (b *issueTreeBuilder) walk() *issueTreeWalk {
 }
 
 // parentOf names parent as a node of the answer names the node it stands under.
-func (b *issueTreeBuilder) parentOf(parent refs.Target) *model.IssueTreeParent {
-	named := &model.IssueTreeParent{Kind: parent.Kind, ID: parent.ID, Supertag: parent.Kind}
+func (b *issueTreeBuilder) parentOf(parent refs.Target) *displaymodel.IssueTreeParent {
+	named := &displaymodel.IssueTreeParent{Kind: parent.Kind, ID: parent.ID, Supertag: parent.Kind}
 	if candidate, held := b.nodes[parent]; held {
 		named.Supertag, named.FirstLine = candidate.node.Supertag, treeFirstLine(candidate.node.Text)
 	} else if context, held := b.contexts[parent]; held {
@@ -1133,7 +1134,7 @@ func (b *issueTreeBuilder) readTuples(walk *issueTreeWalk) error {
 	for context := range walk.contexts {
 		kinds, ids = append(kinds, context.Kind), append(ids, context.ID)
 	}
-	walk.tuples = make([][]model.IssueTreeTuple, len(walk.nodes))
+	walk.tuples = make([][]displaymodel.IssueTreeTuple, len(walk.nodes))
 	// tree answers whether target is a node of the walk that stands in the tree, not as context.
 	tree := func(target refs.Target) bool {
 		at, held := walk.at[target]
@@ -1142,15 +1143,15 @@ func (b *issueTreeBuilder) readTuples(walk *issueTreeWalk) error {
 	if len(kinds) == 0 {
 		return nil
 	}
-	read := func(kinds, ids []string) ([]model.IssueTreeTuple, error) {
+	read := func(kinds, ids []string) ([]displaymodel.IssueTreeTuple, error) {
 		rows, err := b.s.deps.Store.Pool.Query(b.ctx, issueTreeTuplesStatement, kinds, ids)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
-		var tuples []model.IssueTreeTuple
+		var tuples []displaymodel.IssueTreeTuple
 		for rows.Next() {
-			var tuple model.IssueTreeTuple
+			var tuple displaymodel.IssueTreeTuple
 			if err := rows.Scan(&tuple.From.Kind, &tuple.From.ID, &tuple.Kind, &tuple.To.Kind, &tuple.To.ID); err != nil {
 				return nil, err
 			}
@@ -1291,7 +1292,7 @@ func (b *issueTreeBuilder) readValues(walk *issueTreeWalk) error {
 		if err := rows.Scan(&position, &supertag, &attributes, &values); err != nil {
 			return err
 		}
-		var node *model.IssueTreeNode
+		var node *displaymodel.IssueTreeNode
 		if position <= len(walk.nodes) {
 			node = &walk.nodes[position-1]
 		} else {
