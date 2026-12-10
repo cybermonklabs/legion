@@ -1,0 +1,74 @@
+@milkdown/prose 7.22.1 with one change of the repository's own, in `customInputRules`, the plugin
+that runs every input rule of the editor, in `lib/index.js`, the one build the package loads.
+
+The plugin hands an input rule the text a person puts in before that text is in the document: the
+rule's pattern reads the text before the caret with the new text after it, and its handler gets
+the range of the match that stands in the document. A key typed one by one leaves out only the
+match's last character, which every rule takes as syntax: a mark's closing delimiter, the space
+after a list marker. Text that arrives in one piece, from an input method's commit, autocorrect,
+dictation or a browser's insert, can hold the whole match, words included. The mark rule
+(`markRule`) then deletes delimiters and marks words at positions that hold none of them, and the
+words never reach the document: `**Zed**` put in at the start of the outer item of `- - Bravo`
+leaves `* * Bravo`.
+
+Now a text of more than one character that a rule's pattern matches goes into the document first,
+through the transaction ProseMirror would dispatch for it (`handleTextInput`'s fifth argument),
+and the rules then run at the end of that text with no text pending, as the plugin already runs
+them when a composition ends (`compositionend`). Every rule then reads its whole match in the
+document, as it does after keys typed one by one, whichever rule and whichever words. A text that
+no rule's pattern matches is left to ProseMirror as before, a single character takes the path it
+took before, and when another plugin's appended transaction moves the inserted text, no rule runs
+and the text stays as it came.
+
+Milkdown 7.25.0's `run` hands its rules the same range, so the change stays until upstream holds
+an equivalent.
+
+diff --git a/lib/index.js b/lib/index.js
+index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..236e8ae75844565950af54b7242eb3c4c8414570 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -38,7 +38,7 @@ var browser = /*#__PURE__*/Object.freeze({
+   webkit_version: webkit_version
+ });
+ 
+-function run(view, from, to, text, rules, plugin) {
++function run(view, from, to, text, rules, plugin, insert) {
+   if (view.composing) return false;
+   const state = view.state;
+   const $from = state.doc.resolve(from);
+@@ -52,6 +52,8 @@ function run(view, from, to, text, rules, plugin) {
+   for (let _matcher of rules) {
+     const matcher = _matcher;
+     const match = matcher.match.exec(textBefore);
++    if (match && match[0] && text.length > 1)
++      return insertThenRun(view, from, to, text, rules, plugin, insert);
+     const tr = match && match[0] && matcher.handler(state, match, from - (match[0].length - text.length), to);
+     if (!tr) continue;
+     if (matcher.undoable !== false)
+@@ -61,6 +63,15 @@ function run(view, from, to, text, rules, plugin) {
+   }
+   return false;
+ }
++function insertThenRun(view, from, to, text, rules, plugin, insert) {
++  const tr = (insert ? insert() : view.state.tr.insertText(text, from, to)).scrollIntoView();
++  const end = tr.mapping.map(to);
++  view.dispatch(tr);
++  const { doc } = view.state;
++  if (end <= doc.content.size && doc.textBetween(end - text.length, end, void 0, "\uFFFC") === text)
++    run(view, end, end, "", rules, plugin);
++  return true;
++}
+ const customInputRulesKey = new PluginKey("MILKDOWN_CUSTOM_INPUTRULES");
+ function customInputRules({ rules }) {
+   const plugin = new Plugin({
+@@ -77,8 +88,8 @@ function customInputRules({ rules }) {
+       }
+     },
+     props: {
+-      handleTextInput(view, from, to, text) {
+-        return run(view, from, to, text, rules, plugin);
++      handleTextInput(view, from, to, text, insert) {
++        return run(view, from, to, text, rules, plugin, insert);
+       },
+       handleDOMEvents: {
+         compositionend: (view) => {
