@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -18,6 +19,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -496,16 +498,31 @@ func TestAHistoryCarryResumeOfAFinishedCollectionKeepsEverySavedAnswer(t *testin
 // is: it reads the file once, a line at a time, and holds none of its blocks, so the memory it
 // takes does not grow with the file, which for a busy repository is gigabytes. The directory's
 // git file here is commits' blocks whose every path is a path of its own, so a reader that kept
-// the blocks would hold more than the file itself; the live heap the resume holds at its most may
-// grow by a quarter of the file at most, and the file stays byte for byte with its sha256 in
-// raw.json.
+// the blocks would hold more than the file itself; the live heap the resume holds while it reads
+// the file may grow by a quarter of the file at most, and the resume leaves the file as it stands,
+// its sha256 in raw.json.
 //
-// The heap is read while the resume runs, and each reading counts what the resume held when the
-// reading began (liveHeap): a block it holds is counted in full by every reading after it read
-// the block, and a buffer it makes and drops while a reading runs, as it does of each gathered log
-// file, is not. The test reads the process's heap, so it runs on its own: it is not parallel, and
-// the runner holds every parallel test of the package until the tests that are not parallel have
-// run.
+// The git file is a named pipe the test writes the saved file into, rawFileBuffer bytes at a time,
+// so the resume waits in its read of the file at points the test chooses (pipedResume). The heap
+// is read (liveHeap) once before the resume begins, and then only while the resume waits there,
+// having read every byte written so far: once before the first byte, and once after each part.
+// Nothing allocates while a reading runs, since the resume has not begun or waits for bytes, and
+// the test reads the heap, so a reading counts the objects the process still reaches and no
+// others: a block the resume keeps is counted by every reading after it read the block, and the
+// buffers it read each gathered log file through, which it dropped before it opened the git file,
+// by none. The growth is the most of the readings in the git phase less the reading before the
+// resume.
+//
+// Nothing the resume does before its git phase opens, sizes or hashes the git file: the directory
+// is marked, so its files are whole whatever their times (scanEarlier), and the git phase is the
+// first to open the file (keepGit). A pipe keeps none of the bytes the resume read, so the test
+// holds them to the saved file without reading the file back: the pipe is still the file at the
+// git file's path once the resume has ended, which a resume that wrote the file anew would have
+// replaced; the test wrote the saved file into it whole; and raw.json gives the git file the saved
+// file's sha256, which the resume hashed from the bytes it read through the pipe.
+//
+// The test reads the process's heap, so it runs on its own: it is not parallel, and the runner
+// holds every parallel test of the package until the tests that are not parallel have run.
 func TestAHistoryCarryResumeHoldsNoBlockOfAGitFile(t *testing.T) {
 	fixture, _, _ := historyFixture(t)
 	unscoped := fixture.cfg
@@ -515,39 +532,84 @@ func TestAHistoryCarryResumeHoldsNoBlockOfAGitFile(t *testing.T) {
 	}
 	gitFile := rawPath(raw.RawGitDir, "acme__repo-1.jsonl")
 	size, digest := writeManyPaths(t, fixture.cfg.Out, gitFile, 32<<20)
+	path := filepath.Join(fixture.cfg.Out, filepath.FromSlash(gitFile))
+	saved := filepath.Join(t.TempDir(), "saved.jsonl")
+	if err := os.Rename(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	planted, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.Open(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
 
 	cfg := fixture.cfg
 	cfg.Resume = true
+	resume := newPipedResume()
+	part := make([]byte, rawFileBuffer)
+	written := sha256.New()
+	var wrote int64
 	before := liveHeap()
-	peak := make(chan int64)
-	done := make(chan struct{})
-	go func() {
-		var most int64
-		for {
-			select {
-			case <-done:
-				peak <- most
-				return
-			default:
+	resume.start(cfg)
+	pipe := resume.open(t, path)
+	t.Cleanup(func() {
+		// A resume the test stops early reads the end of the pipe, and returns before the test's
+		// directories are removed.
+		_ = pipe.Close()
+		_ = resume.end()
+	})
+	resume.waits(t)
+	first := liveHeap()
+	most, readings := first, 1
+	for {
+		n, err := io.ReadFull(source, part)
+		if n > 0 {
+			if _, err := pipe.Write(part[:n]); err != nil {
+				_ = pipe.Close()
+				t.Fatalf("write %s: %v; the resume given the scope: %v", gitFile, err, resume.end())
 			}
-			most = max(most, liveHeap())
-			time.Sleep(time.Millisecond)
+			written.Write(part[:n])
+			wrote += int64(n)
+			resume.waits(t)
+			most, readings = max(most, liveHeap()), readings+1
 		}
-	}()
-	_, err := Collect(context.Background(), cfg)
-	close(done)
-	most := <-peak
-	if err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := pipe.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := resume.end(); err != nil {
 		t.Fatalf("the resume given the scope: %v", err)
 	}
 	grew := most - before
-	t.Logf("the resume held %d bytes more of live heap at its most than before it, of a git file of %d bytes", grew, size)
+	t.Logf("the resume held %d bytes more of live heap at its most than before it, of a git file of %d bytes: "+
+		"%d bytes more when it opened the file, then %d readings while it read the file", grew, size, first-before,
+		readings)
 	if grew > size/4 {
 		t.Errorf("the resume held %d bytes more of live heap at its most than before it, of a git file of %d bytes: "+
 			"it holds what it reads of the file rather than streaming it", grew, size)
 	}
-	if got := historySHA(readRaw(t, fixture.cfg.Out, gitFile)); got != digest {
-		t.Errorf("the resume left %s of sha256 %s, want the saved file's %s", gitFile, got, digest)
+	if got := hex.EncodeToString(written.Sum(nil)); wrote != size || got != digest {
+		t.Errorf("the test wrote %d bytes of sha256 %s into the pipe, want the saved file's %d bytes of sha256 %s",
+			wrote, got, size, digest)
+	}
+	if now, err := os.Lstat(path); err != nil {
+		t.Errorf("the resume left no %s: %v", gitFile, err)
+	} else if !os.SameFile(planted, now) {
+		t.Errorf("the resume replaced %s, the named pipe it read, by a file of mode %v: it keeps the git file as it "+
+			"stands", gitFile, now.Mode())
 	}
 	if named := rawManifest(t, fixture.cfg.Out).Files[gitFile]; named != digest {
 		t.Errorf("the resumed %s gives %s the sha256 %s, want the saved file's %s", raw.RawManifestFile, gitFile,
@@ -555,19 +617,136 @@ func TestAHistoryCarryResumeHoldsNoBlockOfAGitFile(t *testing.T) {
 	}
 }
 
-// liveHeap is the bytes of the heap's objects that are still reachable once a collection has run,
-// of those the process had allocated when liveHeap was called. The collection keeps every object
-// allocated while it marks, whether anything reaches it or not, and the heap counts each object
-// allocated after it until the heap is read, so the bytes allocated meanwhile are taken off: what
-// is left is what the process held at the call and still reaches, less any bytes it allocated and
-// freed meanwhile.
+// liveHeap is the bytes the process's heap holds once a collection has run: what its objects that
+// are still reachable take. The collection keeps every object allocated while it marks, and the
+// heap counts each object allocated after it until the heap is read, so that is all it counts only
+// where nothing allocates meanwhile, which its caller sees to.
 func liveHeap() int64 {
+	runtime.GC()
 	var stats runtime.MemStats
 	runtime.ReadMemStats(&stats)
-	allocated := stats.TotalAlloc
-	runtime.GC()
-	runtime.ReadMemStats(&stats)
-	return int64(stats.HeapAlloc) - int64(stats.TotalAlloc-allocated)
+	return int64(stats.HeapAlloc)
+}
+
+// pipedResume is a resume run in a goroutine of its own whose git file is a named pipe the test
+// writes: the resume opens and reads the pipe as it would the file, and waits in its read whenever
+// it has read every byte written so far.
+type pipedResume struct {
+	// header names the resume's goroutine in a dump of every goroutine (goroutineHeader), and
+	// stacks is the buffer each such dump is written into.
+	header string
+	stacks []byte
+	done   chan error
+	ended  bool
+	err    error
+}
+
+// newPipedResume is a resume not yet started, which holds every buffer the test reads it with.
+func newPipedResume() *pipedResume {
+	return &pipedResume{stacks: make([]byte, 1<<20), done: make(chan error, 1)}
+}
+
+// start starts the resume cfg names.
+func (r *pipedResume) start(cfg Config) {
+	headers := make(chan string, 1)
+	go func() {
+		headers <- goroutineHeader()
+		_, err := Collect(context.Background(), cfg)
+		r.done <- err
+	}()
+	r.header = <-headers
+}
+
+// open opens the named pipe at path for writing once the resume has opened it to read, which its
+// git phase is the first to do, and fails the test where the resume returns first. An open for
+// writing that does not wait is refused (ENXIO) while no reader holds the pipe.
+func (r *pipedResume) open(t *testing.T, path string) *os.File {
+	t.Helper()
+	for {
+		pipe, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		switch {
+		case err == nil:
+			return pipe
+		case !errors.Is(err, syscall.ENXIO):
+			t.Fatal(err)
+		case r.returned():
+			t.Fatalf("the resume given the scope returned before it opened %s: %v", path, r.err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// waits returns once the resume waits in its read of the pipe having read every byte written into
+// it, and fails the test where the resume returns first. A dump of every goroutine shows a read
+// that waits (waitsInARead), and a read can still show as waiting just after a write, until the
+// scheduler polls for the bytes; so each dump follows a pause of the test, in which the scheduler
+// polls, and two dumps in a row must show the wait. While it waits, the resume runs nothing until
+// the test writes again.
+func (r *pipedResume) waits(t *testing.T) {
+	t.Helper()
+	for shown := 0; shown < 2; {
+		if r.returned() {
+			t.Fatalf("the resume given the scope returned before it read all the test wrote: %v", r.err)
+		}
+		time.Sleep(time.Millisecond)
+		if r.waitsInARead() {
+			shown++
+		} else {
+			shown = 0
+		}
+	}
+}
+
+// waitsInARead is whether a dump of every goroutine shows the resume's goroutine waiting to read a
+// named pipe (pipeWait).
+func (r *pipedResume) waitsInARead() bool {
+	n := runtime.Stack(r.stacks, true)
+	for n == len(r.stacks) {
+		r.stacks = make([]byte, 2*len(r.stacks))
+		n = runtime.Stack(r.stacks, true)
+	}
+	dump := r.stacks[:n]
+	at := bytes.Index(dump, []byte(r.header))
+	return at >= 0 && bytes.HasPrefix(dump[at+len(r.header):], []byte(pipeWait()))
+}
+
+// returned says whether the resume has returned, without waiting for it.
+func (r *pipedResume) returned() bool {
+	if !r.ended {
+		select {
+		case r.err = <-r.done:
+			r.ended = true
+		default:
+		}
+	}
+	return r.ended
+}
+
+// end waits for the resume to return and answers its error.
+func (r *pipedResume) end() error {
+	if !r.ended {
+		r.err, r.ended = <-r.done, true
+	}
+	return r.err
+}
+
+// pipeWait is the state a dump of every goroutine gives a goroutine waiting to read a named pipe
+// that holds no bytes: the runtime's poller holds such a read ("IO wait"), but Darwin's poller
+// takes no named pipe (os.OpenFile), and there the read waits in its system call.
+func pipeWait() string {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
+		return "syscall"
+	}
+	return "IO wait"
+}
+
+// goroutineHeader is the first line of the calling goroutine's stack dump, "goroutine N [running]:",
+// cut to its "goroutine N [" prefix, which names that goroutine in a dump of every goroutine.
+func goroutineHeader() string {
+	buf := make([]byte, 64)
+	buf = buf[:runtime.Stack(buf, false)]
+	header, _, _ := strings.Cut(string(buf), "[")
+	return header + "["
 }
 
 // writeManyPaths writes the git file name of the raw directory dir as commits' blocks whose every
