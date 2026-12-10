@@ -92,6 +92,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -1344,7 +1345,7 @@ func layOutFault(dir, self, git string, hold bool) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(bin, "git"), body, 0o755); err != nil {
+	if err := programfile.Write(filepath.Join(bin, "git"), os.O_TRUNC, 0o755, bytes.NewReader(body)); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(dir, faultRealGit), []byte(git+"\n"), 0o644); err != nil {

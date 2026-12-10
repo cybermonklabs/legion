@@ -9,6 +9,7 @@ go_library(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/programfile",
         "@org_golang_x_sys//unix",
     ],
 )
