@@ -787,6 +787,85 @@ for (const [how, put] of [
   });
 }
 
+/** Puts `words` in with `put` at the end of `Alpha` in a spec of `spec`, presses `keys` there in
+ *  another such spec, and expects both editors to draw the same paragraphs and the server to save
+ *  the same Markdown for both. Attaches both. */
+async function expectWhatTheKeysGive(
+  page: Page,
+  spec: string,
+  words: string,
+  put: (words: string) => Promise<void>,
+  keys: readonly string[]
+): Promise<void> {
+  await createProject({ key: "CORE", name: "Core" });
+  const open = async (title: string) => {
+    const issue = await createIssue({ project: "CORE", spec, title });
+    await openSpec(page, issue.key, "Other");
+    await placeCaret(page, "after", "Alpha");
+    return async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  };
+  const keysSaved = await open("The keys");
+  for (const key of keys) {
+    if (key === "Enter") await page.keyboard.press(key);
+    else await page.keyboard.type(key);
+  }
+  const drawn = await settledValue("the paragraphs the keys leave", () =>
+    drawnParagraphs(documentEditor(page))
+  );
+  const enter = await settledValue("the Markdown saved for the keys", keysSaved);
+  const wholeSaved = await open("Words put in whole");
+  await put(words);
+  let whole = "";
+  try {
+    await expect.poll(() => drawnParagraphs(documentEditor(page))).toEqual(drawn);
+    whole = await settledValue("the Markdown saved for the words put in whole", wholeSaved);
+  } finally {
+    if (!whole) whole = await wholeSaved();
+    await test.info().attach("markdown keys and words.json", {
+      body: JSON.stringify({ drawn, enter, whole }, null, 2),
+      contentType: "application/json",
+    });
+  }
+  expect(whole).toBe(enter);
+}
+
+/** Blocks whose empty last line Enter ends: the list of a list item, or a quote. */
+const BLOCK_ENDS = [
+  { name: "at the end of a list item", spec: "- Alpha\n\nOther\n" },
+  { name: "at the end of a quote", spec: "> Alpha\n\nOther\n" },
+] as const;
+
+// Each line break with nothing of its paragraph after it does what Enter does there, the second one
+// too: on the empty line the first one leaves in a list item or a quote, Enter ends the list or the
+// quote. A build that splits the block for every such line break leaves an empty item or an empty
+// paragraph of the quote there, and in a list item one that holds a space.
+for (const { name, spec } of BLOCK_ENDS) {
+  // SLOW(>=2s): Opens two real specs, puts the text in and types the keys, and reads what the
+  // server saves for each.
+  // @webkit @firefox: the edit the engine makes for a text inserted in one piece that ends in line
+  // breaks, which Chromium splits the block for unless the editor puts the text in.
+  test(`words that end in two line breaks put in as one inserted text ${name} give what Zed, Enter and Enter give @firefox @webkit`, async ({
+    page,
+  }) => {
+    await expectWhatTheKeysGive(
+      page,
+      spec,
+      "Zed\n\n",
+      (words) => page.keyboard.insertText(words),
+      ["Zed", "Enter", "Enter"]
+    );
+  });
+
+  // SLOW(>=2s): Opens two real specs, composes the text and types the keys, and reads what the
+  // server saves for each.
+  test(`words that end in two line breaks an input method composes ${name} give what Zed, Enter and Enter give`, async ({
+    page,
+  }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await expectWhatTheKeysGive(page, spec, "Zed\n\n", composed(cdp), ["Zed", "Enter", "Enter"]);
+  });
+}
+
 // SLOW(>=2s): Opens a real spec, composes the text, undoes it, and reads the Markdown the server
 // saves after each.
 test("one undo after a composition that holds a line break gives back the document from before it", async ({
