@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `lazySchema` (`@legion/contracts/lazy-schema`): a module-level zod schema built on its first
+  use, behind a Proxy that stands wherever the schema would. The Dispatch API, envelope, Legion
+  API, claim recovery and handoff schemas that no session's start reads now use it, so a bundle
+  that never names one drops it and a process that never parses one never builds it.
+time: 2026-12-10T03:56:51Z
+custom:
+    Issue: INFRA-8725
