@@ -139,6 +139,13 @@ jobs:
               sudo apt-get install -y --no-install-recommends zsh &&
               zsh --version
           fi
+      # The row "a leg that its bound stops" of outside-agent-acceptance.test.ts drives a real tmux
+      # server, detached on a socket of its own, and skips without one. No other row of the job's
+      # acceptance files needs the host's tmux.
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
+      - name: Install tmux for the bound's-stop row of packages/dispatch/e2e/acceptance/outside-agent-acceptance.test.ts
+        timeout-minutes: 5
+        uses: ./.github/actions/install-tmux
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:

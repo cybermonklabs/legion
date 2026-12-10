@@ -807,6 +807,7 @@ job_steps_test(
         ":action_go_cpu_report",
         ":action_go_cpu_start",
         ":action_install_helm",
+        ":action_install_tmux",
         ":action_setup_bazel",
         ":action_setup_bun",
         "//:.github/workflows/ci-job-envoy-go-checks.yaml",
