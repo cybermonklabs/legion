@@ -81,6 +81,14 @@
 #      helm the render passes over for the one it builds with `go run`. That file is read only
 #      where a helm row exists, and then a file that is missing, is not readable as text, or
 #      holds no such line is refused too.
+#      The `promtool` row's `version` is the value of the last `PROMTOOL_VERSION=` line of
+#      packages/envoy/alerts/test-rules.sh, and its `digest` is the value of that file's last
+#      `PROMTOOL_SHA256=` line. .github/actions/install-promtool installs this row's promtool, and
+#      the script runs an installed promtool only where it answers the script's version, else
+#      fetches the release archive and holds it to the script's digest, so a row and a script
+#      that disagree install one release in CI and check another everywhere else. That file is
+#      read only where a promtool row exists, and then a file that is missing, is not readable as
+#      text, or holds no such line for either is refused too.
 #      The `bazel` row's `version` is the content of .bazelversion, which is read where a bazel
 #      row exists or the file does. .github/actions/setup-bazel refuses a mismatch before it
 #      installs the row's binary in bazelisk's cache. After setup, BAZELISK_VERIFY_SHA256 holds
@@ -102,8 +110,8 @@
 #      release of one tool. Such a row with no row of its base name is refused too, since it then
 #      answers to no pin at all. The bun rows are left to the .bun-version clause above, which
 #      holds all three of them, aarch64 one included, to one pin.
-#      Each refusal names both values and both files, and the uv, pulumi-docker and helm ones
-#      name which of the two to move.
+#      Each refusal names both values and both files, and the uv, pulumi-docker, helm and promtool
+#      ones name which of the two to move.
 #
 #   3. No file under .github/ fetches a tool asset no row of this manifest names and no
 #      no_second_source entry of it declines.
@@ -270,6 +278,11 @@ PULUMITEST = Path("packages/envoy/infra/internal/pulumitest/pulumitest.go")
 # where it answers the version this file's HELM= line names, so the row that installs helm
 # carries that version.
 RENDER_NATS = Path("packages/envoy/loadtest/cluster/render-nats.sh")
+# The file promtool's version and digest are pinned in: the alert rules' checks run an installed
+# promtool only where it answers the version its PROMTOOL_VERSION= line names, and otherwise fetch
+# the archive and hold it to its PROMTOOL_SHA256= line, so the row that installs promtool carries
+# both.
+TEST_RULES = Path("packages/envoy/alerts/test-rules.sh")
 GITHUB = Path(".github")
 # Rule 3's npm half reads these two directories and nothing else; its release-asset half and
 # its download-host half read every file under .github/, and so does rule 4.
@@ -437,6 +450,10 @@ DOCKER_PLUGIN_VERSION = re.compile(r'^const\s+DockerPluginVersion\s*=\s*"([^"]*)
 # read the same way: the value of the last `HELM=` line, the module path and its `@v<version>`,
 # whichever major version that path names.
 HELM_MODULE = re.compile(r"""^HELM=["']?(helm\.sh/helm/v\d+/cmd/helm@v[^\s"']+)["']?\s*$""")
+# The promtool version and archive digest test-rules.sh pins, read the same way: the value of the
+# last `PROMTOOL_VERSION=` line, and of the last `PROMTOOL_SHA256=` line.
+PROMTOOL_VERSION = re.compile(r"""^PROMTOOL_VERSION=["']?([^\s"']+)["']?\s*$""")
+PROMTOOL_SHA256 = re.compile(r"""^PROMTOOL_SHA256=["']?([^\s"']+)["']?\s*$""")
 # A URL ends at whitespace or at a quote of any of the three kinds a YAML or a shell line uses.
 # GitHub serves one release asset at many addresses, and a rule that compares text reaches only
 # the ones it spells out. Every form below was measured against github.com on 2026-11-09 with
@@ -820,7 +837,8 @@ if pulumitest_text is None:
 def last_arg(pattern: re.Pattern[str], text: str) -> str:
     """The value the last line of <text> matching <pattern> captures: the last
     `ARG <name>=<value>` the Dockerfile declares, the last `const DockerPluginVersion` the Go
-    file does, or the last `HELM=` line render-nats.sh does. A later bare `ARG <name>`
+    file does, the last `HELM=` line render-nats.sh does, or the last `PROMTOOL_VERSION=` or
+    `PROMTOOL_SHA256=` line test-rules.sh does. A later bare `ARG <name>`
     re-declares the build argument in another stage and carries no value, so it is no match of
     these patterns."""
     found = ""
@@ -917,6 +935,29 @@ if "helm" in rows_by_name:
                 f"HELM=helm.sh/helm/v<major>/cmd/helm@v<version> line, and the helm row of "
                 f"{CI_TOOLS} carries what it pins"
             )
+
+# test-rules.sh is read only where a promtool row exists, for the reason render-nats.sh is.
+promtool_version = promtool_sha256 = ""
+if "promtool" in rows_by_name:
+    test_rules_text = read_text(TEST_RULES)
+    if test_rules_text is None:
+        problems.append(
+            f"{TEST_RULES}:1: this file is missing or is not readable as text, and the promtool "
+            f"row of {CI_TOOLS} carries the version and digest its PROMTOOL_VERSION= and "
+            f"PROMTOOL_SHA256= lines pin"
+        )
+    else:
+        promtool_version = last_arg(PROMTOOL_VERSION, test_rules_text)
+        promtool_sha256 = last_arg(PROMTOOL_SHA256, test_rules_text)
+        for declared, line in (
+            (promtool_version, "PROMTOOL_VERSION=<version>"),
+            (promtool_sha256, "PROMTOOL_SHA256=<sha256>"),
+        ):
+            if not declared:
+                problems.append(
+                    f"{TEST_RULES}:1: this file declares no {line} line, and the promtool row of "
+                    f"{CI_TOOLS} carries what it pins"
+                )
 
 # .bazelversion is read where a bazel row exists or the file does: setup-bazel needs both pins
 # and refuses a mismatch before installing anything.
@@ -1016,6 +1057,22 @@ for row in readable:
             f".github/actions/install-helm installs this row's, so the render passes this row's "
             f"helm over and builds its own with go run: move this row to the HELM= line's "
             f"version, or that line to the row's."
+        )
+    if name == "promtool" and promtool_version and version != promtool_version:
+        problems.append(
+            f"{CI_TOOLS}:{key_line(row, 'version')}: the promtool row's version is {version} and "
+            f"{TEST_RULES} pins PROMTOOL_VERSION={promtool_version}. The script runs an installed "
+            f"promtool only where it answers {promtool_version}, and "
+            f".github/actions/install-promtool installs this row's, so the script passes this "
+            f"row's promtool over and fetches its own: move this row to the script's version, or "
+            f"that line to the row's."
+        )
+    if name == "promtool" and promtool_sha256 and digest != promtool_sha256:
+        problems.append(
+            f"{CI_TOOLS}:{key_line(row, 'digest')}: the promtool row's digest is {digest} and "
+            f"{TEST_RULES} pins PROMTOOL_SHA256={promtool_sha256}. Both check the same release "
+            f"archive, so one of the two admits bytes the other refuses: move this row's digest to "
+            f"the script's, or that line to the row's."
         )
     if name == "bazel" and bazel_pin and version != bazel_pin:
         problems.append(

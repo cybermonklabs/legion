@@ -23,15 +23,13 @@ load("@gazelle//:def.bzl", "gazelle")
 # gazelle:exclude **/testdata/**/*.go
 # gazelle:exclude **/node_modules
 #
-# Go sources outside the modules whose tests a job runs: the Go modules no job tests
-# (scripts/nats-census, and docs/research/temporal-evaluation-2026-11/prototype under the exclude
-# of docs/research; neither is in go.work), sources that the scripts or tests of another language
-# read, and scripts/red-at-base, which its harness builds (scripts/red-at-base/BUILD.bazel holds
-# its sources for it). Bazel still reads their files, as source files of the package that holds
-# them, so a step or a test that reads them can hold them (REPO.bazel says why).
+# Sources outside Gazelle's root-workspace targets: untested modules, source fixtures, and
+# standalone modules whose own harness builds or tests them.
+# Each still declares its files as data, so a source change reaches the harness that reads it.
 # gazelle:exclude .github/scripts
 # gazelle:exclude docs/research
 # gazelle:exclude packages/envoy-client/test/fixtures
+# gazelle:exclude packages/envoy/alerts/check
 # gazelle:exclude packages/pi-legion/scripts/skill-scenarios
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
@@ -634,6 +632,7 @@ filegroup(
         "//.github/actions/install-jj:all_files",
         "//.github/actions/install-model-tools:all_files",
         "//.github/actions/install-omp:all_files",
+        "//.github/actions/install-promtool:all_files",
         "//.github/actions/install-pulumi:all_files",
         "//.github/actions/install-tmux:all_files",
         "//.github/actions/install-uv:all_files",
@@ -776,6 +775,9 @@ filegroup(
         "//packages/envoy:all_files",
         "//packages/envoy-client:all_files",
         "//packages/envoy/agentloop:all_files",
+        "//packages/envoy/alertrules:all_files",
+        "//packages/envoy/alerts:all_files",
+        "//packages/envoy/alerts/check:all_files",
         "//packages/envoy/awsbody:all_files",
         "//packages/envoy/cipheraddr:all_files",
         "//packages/envoy/cipherclient:all_files",
@@ -1244,6 +1246,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
+        "//packages/envoy/alerts:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],

@@ -23,6 +23,10 @@
 # docker provider plugin the envoy-infra live tests install,
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
 # an installed helm only where that helm answers the version the line names,
+# the `packages/envoy/alerts/test-rules.sh#PROMTOOL_VERSION=` and
+# `packages/envoy/alerts/test-rules.sh#PROMTOOL_SHA256=` lines for promtool, whose alert rules'
+# checks run an installed promtool only where it answers that version, and otherwise fetch the
+# archive that digest pins,
 # .bun-version for the three bun rows,
 # and .bazelversion and `packages/daemon/docker/worker.Dockerfile#ARG BAZEL_VERSION` for the two
 # bazel rows, which .github/actions/setup-bazel hands to bazelisk.
@@ -59,9 +63,9 @@
 # has today, which is what every install of it had before this file existed.
 #
 # WHY A ROW'S SECOND SOURCE IS WHAT IT IS.
-# crane, changie, gotestsum, mise and jj publish the exact bytes nowhere but GitHub release
-# assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
-# already publishes that package and reads it with no login for its container images.
+# crane, changie, gotestsum, mise, jj and promtool publish the exact bytes nowhere but GitHub
+# release assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This
+# repository already publishes that package and reads it with no login for its container images.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
 # the npm registry: a different service, one every job already reaches for `bun install`, and one
 # that needs no copy, so it serves the bytes on the day a copy would still be cold.
@@ -617,6 +621,28 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://get.helm.sh/helm-v3.20.2-linux-amd64.tar.gz
+    mirror_member: ""
+
+  # promtool, which .github/actions/install-promtool installs for the envoy-go-checks job, whose
+  # alert rules harness, packages/envoy/alerts/test-rules.sh, checks and tests the alert rules with
+  # it. That script runs an installed promtool only where it answers the version its
+  # PROMTOOL_VERSION= line names, and fetches this archive and holds it to its PROMTOOL_SHA256=
+  # line otherwise, so this row's version and digest are those two lines'. The digest is the one
+  # the release's sha256sums.txt gives for this tarball, which holds the binary beside the
+  # prometheus server, in the directory the tarball is named for. The envoy-go-checks job and the
+  # `tool-fallback` job both run on ubuntu-24.04, so this row has no -aarch64 row beside it.
+  - name: promtool
+    version: 3.16.0
+    digest: 68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34
+    digest_of: the release tarball prometheus-3.16.0.linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/prometheus/prometheus/releases/download/v3.16.0/prometheus-3.16.0.linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/prometheus/prometheus/releases/download/v3.16.0/prometheus-3.16.0.linux-amd64.tar.gz
     mirror_member: ""
 
   # bazelisk, which .github/actions/setup-bazel puts on PATH as `bazel`: it reads .bazelversion

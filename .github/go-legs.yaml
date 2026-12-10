@@ -245,6 +245,7 @@ packages/envoy:
       - internal/webhook                        # 3 s
       - cmd/natsprobe                           # 2 s
       - cmd/envoy-probe/probe
+      - alertrules
       - cmd/dev-proxy-stands                    # 2 s
       - internal/mcpbridge                      # 1 s
       - internal/testwait                       # 1 s
