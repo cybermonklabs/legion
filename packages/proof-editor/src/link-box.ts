@@ -32,6 +32,12 @@ function mayLink(state: EditorState): boolean {
   return (linkBoxKey.get(state)?.spec as LinkBoxSpec | undefined)?.canLink() === true;
 }
 
+/** Whether `node` is a run a link covers: text, or an inline formula, which carries its
+ *  surrounding marks itself while its source takes none (`./math.ts`). */
+export function takesLink(node: ProseMirrorNode): boolean {
+  return node.isText || node.type.name === "math_inline";
+}
+
 /** Matches the existing link renderer's schemes, plus Dispatch's own routed links. */
 export function linkAddress(value: string): string | undefined {
   const address = value.trim();
@@ -77,11 +83,12 @@ export function writeLink(view: EditorView, range: LinkRange, address: string): 
     dispatchAsOwnUndoStep(view, tr.removeStoredMark(mark.type).setMeta(linkBoxKey, null));
     return;
   }
-  // Dispatch stores marks on text alone, never on images, breaks or other inline leaves.
+  // Dispatch stores marks on text and inline formulas alone, never on images, breaks or other
+  // inline leaves. A step over a whole formula marks the formula (`mathInputPlugin`).
   view.state.doc.nodesBetween(range.from, range.to, (node, pos) => {
-    if (node.isText) {
-      tr.addMark(Math.max(range.from, pos), Math.min(range.to, pos + node.nodeSize), mark);
-    }
+    if (!takesLink(node)) return true;
+    tr.addMark(Math.max(range.from, pos), Math.min(range.to, pos + node.nodeSize), mark);
+    return false;
   });
   tr.setSelection(TextSelection.create(tr.doc, range.from, range.to)).setMeta(linkBoxKey, null);
   dispatchAsOwnUndoStep(view, tr);
@@ -176,7 +183,7 @@ function linkBox(view: EditorView) {
       let address: string | undefined;
       let foundText = range.from === range.to;
       view.state.doc.nodesBetween(range.from, range.to, (node) => {
-        if (!foundText && node.isText) {
+        if (!foundText && takesLink(node)) {
           foundText = true;
           address = node.marks.find((mark) => mark.type.name === "link")?.attrs.href;
         }

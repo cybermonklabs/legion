@@ -19,6 +19,7 @@ import {
   hasSection,
   itemAt,
   type OutlineNode,
+  outsideFormula,
   type SiblingView,
   sectionEnd,
 } from "./outliner-structure";
@@ -532,7 +533,7 @@ export function toggleFold(view: EditorView, pos: number): boolean {
 }
 
 export function foldAtSelection(state: EditorState): number | undefined {
-  const { $from } = state.selection;
+  const $from = outsideFormula(state.selection.$from);
   if (foldRange(state.doc, state.selection.from)) return state.selection.from;
   if ($from.parent.type.name === "heading") return $from.before();
   const item = itemAt($from);

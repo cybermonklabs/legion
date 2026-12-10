@@ -12,13 +12,14 @@ import {
 import * as Y from "yjs";
 import { createHeadlessProof } from "../src/lib-headless";
 import { drawFormula, drawMath } from "../src/math-dom";
+import { outlineFoldsKey } from "../src/outliner-folds";
 import {
   measuredRowCeilingMs,
   parsedWithinCostBounds,
   parsedWithinCostBoundsAtThreeSizes,
 } from "./cpu-time";
 import { withDomWindow } from "./dom-window";
-import { withMarksEditor } from "./marks-editor";
+import { press, withMarksEditor } from "./marks-editor";
 
 const table = JSON.parse(
   readFileSync(
@@ -543,6 +544,139 @@ test("selection formatting marks the formula node and never its raw source", asy
       expect(formula?.marks).toEqual([]);
       expect(formula?.firstChild?.marks).toEqual([]);
       expect(handle.getMarkdown()).toContain("$y_2$");
+    },
+    { blockSchema: stagedSchema }
+  );
+});
+
+for (const path of ["the address box", "a pasted address"] as const) {
+  test(`${path} links a selected inline formula with the words around it, as one link`, async () => {
+    const address = "https://example.com/formula";
+    await withMarksEditor(
+      "Link me $y_2$ here.\n",
+      ({ view, handle }) => {
+        const selectFrom = (from: number) => {
+          view.dispatch(
+            view.state.tr.setSelection(
+              TextSelection.create(view.state.doc, from, view.state.doc.content.size - 1)
+            )
+          );
+          view.focus();
+        };
+        const openBox = () => {
+          expect(press(view, "k", { ctrlKey: true })).toBe(true);
+          const form = document.querySelector<HTMLFormElement>(".proof-link-box");
+          const input = form?.querySelector("input");
+          if (!form || !input) throw new Error("Missing link address box");
+          return { form, input };
+        };
+        selectFrom(1);
+        if (path === "the address box") {
+          const { form, input } = openBox();
+          input.value = address;
+          form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+        } else {
+          const event = {
+            clipboardData: {
+              getData: (type: string) => (type === "text/plain" ? address : ""),
+            },
+            preventDefault() {},
+          } as unknown as ClipboardEvent;
+          const taken = view.someProp("handleDOMEvents", (handlers) =>
+            handlers.paste?.(view, event)
+          );
+          expect(taken).toBe(true);
+        }
+        const formula = view.state.doc.firstChild?.child(1);
+        expect(formula?.type.name).toBe("math_inline");
+        expect(formula?.marks.find((mark) => mark.type.name === "link")?.attrs.href).toBe(address);
+        expect(formula?.firstChild?.marks).toEqual([]);
+        expect(view.dom.querySelectorAll(`a[href="${address}"]`)).toHaveLength(1);
+        expect(handle.getMarkdown()).toBe(`[Link me $y_2$ here.](${address})\n`);
+        // The box shows the link of a selection that starts at the formula.
+        selectFrom(1 + "Link me ".length);
+        expect(openBox().input.value).toBe(address);
+      },
+      { blockSchema: stagedSchema }
+    );
+  });
+}
+
+test("a caret in an inline formula's source folds, toggles and shows the control of the block that holds the formula, as a caret beside it does", async () => {
+  await withMarksEditor(
+    "# Heading $h_1$\n\nBody\n\n- [ ] Task $t_1$\n  - Child\n\nWords $w_1$ after.\n",
+    ({ view }) => {
+      const doc = view.state.doc;
+      const control = document.querySelector<HTMLElement>(".proof-outline-controls");
+      const body = doc.child(0).nodeSize + 1;
+      const itemPos = doc.child(0).nodeSize + doc.child(1).nodeSize + 1;
+      const item = () => view.state.doc.nodeAt(itemPos);
+      const caretAt = (pos: number) => {
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
+        view.focus();
+      };
+      const fold = () => press(view, "f", { ctrlKey: true, altKey: true });
+      const toggle = () => press(view, "Enter", { ctrlKey: true });
+      // What the outline does with the caret at `pos`; each change is undone once it is read.
+      const outlineWith = (pos: number) => {
+        // The control serves another block first, so a caret that finds no block leaves it there.
+        caretAt(body);
+        caretAt(pos);
+        const served = control?.dataset.outlineBlockId;
+        const folded = fold();
+        const folds = [...(outlineFoldsKey.getState(view.state)?.folds.keys() ?? [])];
+        if (folded) expect(fold()).toBe(true);
+        const before = item()?.attrs.checked;
+        const toggled = toggle();
+        const checked = item()?.attrs.checked;
+        if (toggled) expect(toggle()).toBe(true);
+        expect(item()?.attrs.checked).toBe(before);
+        expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(0);
+        return { served, folded, folds, toggled, checked };
+      };
+      const formulas: number[] = [];
+      doc.descendants((node, pos) => {
+        if (node.type.name === "math_inline") formulas.push(pos);
+      });
+      const [inHeading, inItem, inParagraph] = formulas;
+      expect(formulas).toHaveLength(3);
+      expect(item()?.type.name).toBe("list_item");
+      for (const { formula, expected } of [
+        {
+          formula: inHeading,
+          expected: {
+            served: doc.child(0).attrs.blockId,
+            folded: true,
+            folds: [0],
+            toggled: false,
+            checked: false,
+          },
+        },
+        {
+          formula: inItem,
+          expected: {
+            served: item()?.attrs.blockId,
+            folded: true,
+            folds: [itemPos],
+            toggled: true,
+            checked: true,
+          },
+        },
+        {
+          formula: inParagraph,
+          expected: {
+            served: doc.child(3).attrs.blockId,
+            folded: false,
+            folds: [],
+            toggled: false,
+            checked: false,
+          },
+        },
+      ]) {
+        // Beside the formula, in its textblock, then inside its source.
+        expect(outlineWith(formula)).toEqual(expected);
+        expect(outlineWith(formula + 2)).toEqual(expected);
+      }
     },
     { blockSchema: stagedSchema }
   );
