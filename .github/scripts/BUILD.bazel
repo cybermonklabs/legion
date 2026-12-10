@@ -1220,8 +1220,10 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The comparator tests run the direct Bazel capture adapter, which reads configuration flags and
-# finds the Go module before converting each result's log to named-case events.
+# The comparator tests run the direct Bazel capture adapter, which reads configuration flags with
+# bazel_patterns.py and finds the Go module before converting each result's log to named-case
+# events. Their selection replay copies bazel_patterns.py too, beside //bazel:bazel-select.sh, and
+# replays the selector's observation over the recorded selection.
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
