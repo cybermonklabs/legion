@@ -1562,13 +1562,16 @@ func joinTexts(nodes []*Node) []*Node {
 	out := nodes[:0]
 	for index := 0; index < len(nodes); {
 		node, end := nodes[index], index+1
+		size := len(node.Text)
 		if node.Type == "text" {
 			for end < len(nodes) && nodes[end].Type == "text" && marksEqual(nodes[end].Marks, node.Marks) {
+				size += len(nodes[end].Text)
 				end++
 			}
 		}
 		if end > index+1 {
 			var text strings.Builder
+			text.Grow(size)
 			for _, piece := range nodes[index:end] {
 				text.WriteString(piece.Text)
 			}

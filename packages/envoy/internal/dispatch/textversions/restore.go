@@ -263,7 +263,8 @@ func (f *filler) restoreTx(ctx context.Context, write func(pgx.Tx) error) error 
 	if err != nil {
 		return fmt.Errorf("keyword spec vector restore: begin a batch: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	// On the batch's context, as a fill batch rolls back (filler.batch).
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, sweepBoundsQuery, statementTimeout(0)); err != nil {
 		return fmt.Errorf("keyword spec vector restore: bound the batch: %w", err)
 	}
