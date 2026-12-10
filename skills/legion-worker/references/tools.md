@@ -11,6 +11,8 @@ Read it before you run a build or tests in your pod or reach for a tool the imag
 - In the pod: compile what you touched, run the tests you added or changed by name (`go test -run '<TestName>' ./internal/<package>/`, `bun test <files>`), build the program a check drives, and vet only the packages you touched (`go vet ./internal/<package>/`).
   For the race detector prefix `CGO_ENABLED=1`; the image sets it to 0.
 
+- Without `-trimpath`, Go's build-cache key includes a package's directory; a new checkout path recompiles it even with a shared `GOCACHE`.
+
 - Bazel in the pod: `bazel` is bazelisk, running the image's `.bazelversion` Bazel.
   Run one small target at a time with bounded resources, then stop the server:
 
