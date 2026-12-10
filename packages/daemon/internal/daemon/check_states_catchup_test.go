@@ -267,7 +267,7 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	if got := statesCursor(t, pool, "ACME-2"); got != 21 {
 		t.Fatalf("ACME-2's cursor after the boot = %d, want 21", got)
 	}
-	if got := board.logReads("ACME-3"); len(got) != 0 {
+	if got := board.issueLogReads("ACME-3"); len(got) != 0 {
 		t.Fatalf("the boot read ACME-3's log %v, want no read of a done issue", got)
 	}
 	if got := heldStates(t, pool, "ACME-3", statesHeadThree); len(got) != 0 || statesCursor(t, pool, "ACME-3") != 0 {

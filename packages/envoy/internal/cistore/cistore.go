@@ -830,16 +830,17 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 // HeadRecord is what one read of the bucket's record of a head under one key says
 // (Writer.ReadHead): what that record alone says of the head (Carriage, by the rule CarriesHead
 // reads each record by, the zero Carriage where the bucket holds no record under the key), whether
-// the bucket holds a record under the head's key at all (Found), and the record's snapshot
-// (Snapshot).
+// the bucket holds a record under the head's key at all (Found), the record's snapshot
+// (Snapshot), and whether the record waits on an end (WaitsOnAnEnd).
 type HeadRecord struct {
 	Carriage
 	// Found says the bucket holds a record under the head's key, which may carry nothing; a head
 	// with no record at all has none.
 	Found bool
-	// state is the record as the read decoded it, which Snapshot fingerprints only when a reader
-	// asks: a reader that compares the record across a write of its own takes the snapshot then,
-	// and one that asks only whether the record carries its head hashes nothing.
+	// state is the record as the read decoded it, which Snapshot fingerprints and WaitsOnAnEnd
+	// reads only when a reader asks: a reader that compares the record across a write of its own
+	// takes the snapshot then, and one that asks only whether the record carries its head hashes
+	// nothing.
 	state State
 }
 
@@ -852,15 +853,24 @@ func (r HeadRecord) Snapshot() [sha256.Size]byte {
 	return r.state.snapshot()
 }
 
+// WaitsOnAnEnd reports whether the record holds its head on something GitHub ends (waitsOnAnEnd):
+// a check run that has not finished, or a suite that holds the head. A reader that finds the end
+// in GitHub's answers knows the record lacks it, whether or not the record carries the head. A
+// head with no record waits on nothing.
+func (r HeadRecord) WaitsOnAnEnd() bool {
+	return waitsOnAnEnd(r.state)
+}
+
 // ReadHead reads the bucket's record of one head under the key of the spelling it is asked alone
 // (Key(owner, repo, number, sha)), with one KV Get, and answers what CarriesHead leaves out
 // (HeadRecord): whether the bucket holds a record under the key at all (Found), which tells a
-// missing record from one that carries nothing, and the record's snapshot (HeadRecord.Snapshot).
-// Its Carriage is what that one record says by CarriesHead's rule (carries), with the record's put
-// as Created where it carries the head; CarriesHead answers the same of the records under every
-// spelling of the repository's name together, so a record under another spelling may carry a head
-// this one leaves uncarried. It writes nothing. An error is a read that failed or a value that does
-// not decode, never an absent record.
+// missing record from one that carries nothing, the record's snapshot (HeadRecord.Snapshot) and
+// whether it waits on an end (HeadRecord.WaitsOnAnEnd). Its Carriage is what that one record says
+// by CarriesHead's rule (carries), with the record's put as Created where it carries the head;
+// CarriesHead answers the same of the records under every spelling of the repository's name
+// together, so a record under another spelling may carry a head this one leaves uncarried. It
+// writes nothing. An error is a read that failed or a value that does not decode, never an absent
+// record.
 func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
 	entry, err := w.store.kv().Get(key)

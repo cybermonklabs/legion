@@ -147,8 +147,10 @@ func caughtUpKey(issue record.Issue) string {
 
 // catchUpAwaiting catches up every root the boot holds (holdForCatchUp), one after another. Each
 // fact's id names what it read (an event's sequence, the request a read found), so a second catch-up
-// of the same state is dropped as processed, and a JetStream redelivery of an event the catch-up
-// already applied finds the mirror row as fresh as itself and changes nothing.
+// of the same state is dropped as processed. A live delivery of an event the catch-up already
+// applied is a duplicate with no read-back where the catch-up marked the event's Dispatch id
+// (applyCatchUp); otherwise, for a fact the live path prepares, it is read back and finds the
+// mirror row as fresh as itself.
 //
 // Each root gets a deadline of its own (bootTimeout), so the catch-up of many roots never has to
 // fit one boot attempt, and a root it finished — caught up, or skipped — is remembered across the
@@ -441,11 +443,15 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 		seq  int64
 		kind string
 		id   string
+		// dispatchID is the event's id in Dispatch's feed, which its live delivery names as
+		// dispatch-<id> (intake.WithDispatchMark).
+		dispatchID int64
 	}
 	var window []windowEvent
 	var ids []string
 	for _, event := range events {
 		var header struct {
+			ID   int64  `json:"id"`
 			Seq  int64  `json:"seq"`
 			Type string `json:"type"`
 		}
@@ -460,7 +466,7 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 			continue
 		}
 		id := fmt.Sprintf("event:%s:%d:%d", root.issue.Key, root.issue.Generation, header.Seq)
-		window = append(window, windowEvent{raw: event, seq: header.Seq, kind: header.Type, id: id})
+		window = append(window, windowEvent{raw: event, seq: header.Seq, kind: header.Type, id: id, dispatchID: header.ID})
 		ids = append(ids, catchUpEventID(id))
 	}
 	applied, err := intake.Applied(ctx, w.pool, catchUpSource, ids)
@@ -482,7 +488,22 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 		if fact == nil {
 			continue
 		}
-		if err := w.applyCatchUp(ctx, event.id, fact); err != nil {
+		// A fact of an event the live path applies with no preparation is applied as its live
+		// delivery would be, so its transaction marks the event's Dispatch id as well
+		// (intake.WithDispatchMark), and that delivery, when it comes, is a duplicate with no
+		// read-back. A fact the live path prepares is never marked: the catch-up applies every fact
+		// unprepared, so its application is not the live one, and the live delivery must still take
+		// its read and its preparation. A person's approval is such a fact
+		// (DispatchArtifact.PersonApproval: its preparation reads the parked listing, so its live
+		// delivery can queue a handover the catch-up cannot), and so is an issue fact
+		// (PrepareRepository), which the catch-up does not apply today; a fact that gains a live
+		// preparation later joins them here (preparedLive). The decoder answers a fact only for an
+		// event whose id is 1 or more (intake.DecodeDispatchEvent), and header read that same id.
+		apply := ctx
+		if !preparedLive(fact) {
+			apply = intake.WithDispatchMark(ctx, event.dispatchID)
+		}
+		if err := w.applyCatchUp(apply, event.id, fact); err != nil {
 			if ctx.Err() != nil {
 				return 0, 0, err
 			}
@@ -514,9 +535,24 @@ const catchUpSource = "daemon"
 
 func catchUpEventID(eventID string) string { return "awaiting-catch-up:" + eventID }
 
+// applyCatchUp applies fact under the catch-up's own id of eventID, with the Dispatch mark ctx
+// carries, where it carries one (catchUpWindow).
 func (w *workflowRuntime) applyCatchUp(ctx context.Context, eventID string, fact intake.Fact) error {
 	if _, err := intake.ApplyFact(ctx, w.pool, catchUpSource, catchUpEventID(eventID), fact, w.handlers...); err != nil {
 		return fmt.Errorf("apply %s: %w", eventID, err)
 	}
 	return nil
+}
+
+// preparedLive says whether the live Dispatch consumer prepares fact before it applies it (the
+// daemon's PrepareRepository and PrepareArtifact): every issue fact, and a person's approval,
+// the one review fact whose preparation reads anything (prepareArtifact).
+func preparedLive(fact intake.Fact) bool {
+	switch fact := fact.(type) {
+	case intake.DispatchIssue:
+		return true
+	case intake.DispatchArtifact:
+		return fact.PersonApproval()
+	}
+	return false
 }

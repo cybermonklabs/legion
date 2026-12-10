@@ -185,11 +185,7 @@ func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string)
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond,
 	})
-	testcleanup.Add(t, func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
 		Identity:    headerIdentity(database),

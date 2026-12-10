@@ -365,7 +365,10 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // next_change_start_head, then 20261204192929_pull_requests_by_repository_and_number's, which keys
 // pull_requests and pull_request_settled_heads by the issue and the branch again, then
 // 20261207052802_status_write_ids, which gives queued next-change-todo status rows of the project
-// the kind ordinary, then 20261206053940_sign_off_wake, then the three claim-token releases,
+// the kind ordinary, then 20261207034849_workspace_no_reader's, which deletes the unsent notices
+// of kind workspace-no-reader, writes idle_release_declines_reason_check again as 20261123050533
+// wrote it, drops workspace_no_reader_observations and workspace_release_confirmations and
+// deletes its version row, then 20261206053940_sign_off_wake, then the three claim-token releases,
 // 20261203182606_release_suspends_claims, then
 // 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent
 // (runTheClaimTokenWaysBack), then the production check of each merge's,
@@ -431,8 +434,11 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	if _, err := conn.run(t, wayBackOf(t, statusWriteIDsVersion, statusWriteIDsRelease), "ACME"); err != nil {
 		t.Fatalf("run the way back of %s for ACME, after the pull-requests-by-repository way back: %v", statusWriteIDsRelease, err)
 	}
+	if _, err := conn.run(t, wayBackOf(t, workspaceNoReaderVersion, workspaceNoReaderRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, after the status-write IDs' way back and before the sign-off wake's: %v", workspaceNoReaderRelease, err)
+	}
 	if _, err := conn.run(t, wayBackOf(t, signOffWakeVersion, "sign-off wake"), ""); err != nil {
-		t.Fatalf("run the way back of the sign-off wake, after the status-write IDs' way back and before the claim-token ways back: %v", err)
+		t.Fatalf("run the way back of the sign-off wake, after the workspace-no-reader way back and before the claim-token ways back: %v", err)
 	}
 	runTheClaimTokenWaysBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, checkOfEachMergeVersion, "production check of each merge"), ""); err != nil {

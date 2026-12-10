@@ -118,7 +118,7 @@ jobs:
       # parse stored events with @legion/contracts' schema through bun
       # (internal/dispatch/api/check_states_publish_test.go): each fails without it.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
