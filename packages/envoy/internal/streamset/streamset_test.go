@@ -350,3 +350,21 @@ func TestDriftNamesImmutableFlags(t *testing.T) {
 	require.False(t, d.Immutable || d.Lowering || d.Raise, "%v", d)
 	require.Empty(t, streamset.Lowerings(stream, info))
 }
+
+// The session consumers' records bucket declares a per-message TTL (its topology row's
+// AllowMsgTTL): deployed with it, Drift names no allow_msg_ttl, so streams check passes the table's
+// own bucket; deployed without it, the TTL is a raise, which nats-server takes in an update; and a
+// row that declares none still reads a deployed TTL as Immutable (TestDriftNamesImmutableFlags).
+func TestADeclaredMessageTTLIsNoDriftAndItsAbsenceARaise(t *testing.T) {
+	t.Parallel()
+	stream := rowWith(t, streamset.Settings{}, "KV_"+topology.SessionConsumersBucket, func(*nats.StreamConfig) {})
+	require.True(t, stream.Config.AllowMsgTTL, "the records bucket's row declares no per-message TTL")
+	info := deployed(stream, 1)
+	for _, d := range streamset.Drift(stream, info) {
+		require.NotEqual(t, "allow_msg_ttl", d.Setting, "a deployed TTL the row declares drifts: %v", d)
+	}
+	info.Config.AllowMsgTTL = false
+	d := limitOf(t, streamset.Drift(stream, info), "allow_msg_ttl")
+	require.Equal(t, streamset.Difference{Setting: "allow_msg_ttl", Want: "true", Got: "false", Raise: true}, d)
+	require.Empty(t, streamset.Lowerings(stream, info))
+}

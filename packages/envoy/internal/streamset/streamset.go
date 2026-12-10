@@ -414,8 +414,15 @@ func Drift(s Stream, info Info) []Difference {
 	if got.Sealed {
 		d.immutable("sealed", false, true)
 	}
-	if got.AllowMsgTTL {
+	// A per-message TTL is a support flag nats-server turns on in an update and never off
+	// (server/stream.go of nats-server 2.15.3 refuses an update from AllowMsgTTL to none): on a
+	// stream whose row declares none it is Immutable, and a row that declares it (the session
+	// consumers' records bucket) raises a stream that lacks it.
+	switch {
+	case got.AllowMsgTTL && !want.AllowMsgTTL:
 		d.immutable("allow_msg_ttl", false, true)
+	case want.AllowMsgTTL && !got.AllowMsgTTL:
+		d.raise("allow_msg_ttl", true, false)
 	}
 	if got.DenyDelete && !want.DenyDelete {
 		d.immutable("deny_delete", false, true)
@@ -594,14 +601,17 @@ func Ensure(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stre
 }
 
 // raise sends one update of got, stream's deployed configuration, with its copies raised to the
-// deployment's count and each raise of its limits set (limitDrift), and nothing when it raises
-// nothing. It lowers nothing, and keeps every other setting and the metadata got holds.
+// deployment's count, each raise of its limits set (limitDrift) and the per-message TTL its row
+// declares turned on, and nothing when it raises nothing. It lowers nothing, and keeps every other
+// setting and the metadata got holds.
 func raise(ctx context.Context, js nats.JetStreamContext, stream Stream, got nats.StreamConfig) error {
 	limits, raised := limitDrift(stream, got)
-	if got.Replicas >= stream.Config.Replicas && !slices.ContainsFunc(limits, func(d Difference) bool { return d.Raise }) {
+	ttl := stream.Config.AllowMsgTTL && !got.AllowMsgTTL
+	if got.Replicas >= stream.Config.Replicas && !ttl && !slices.ContainsFunc(limits, func(d Difference) bool { return d.Raise }) {
 		return nil
 	}
 	raised.Replicas = max(got.Replicas, stream.Config.Replicas)
+	raised.AllowMsgTTL = got.AllowMsgTTL || stream.Config.AllowMsgTTL
 	_, err := js.UpdateStream(&raised, nats.Context(ctx))
 	return err
 }
