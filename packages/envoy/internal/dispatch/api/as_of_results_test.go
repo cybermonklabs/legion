@@ -27,8 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -267,7 +267,7 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	uploaded := uploadDocument(t, handler, owner, "verification.md", respelledCheck)
 	writeHead(t, database, "acme/widgets", 65, headCommit, "open", issue.Key)
 	respellVerification(t, database, uploaded.Artifact.ID, uploaded.Version.Number)
-	record := func(what string) model.CheckResult {
+	record := func(what string) displaymodel.CheckResult {
 		t.Helper()
 		recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil))
 		if recorded.Code != http.StatusCreated {

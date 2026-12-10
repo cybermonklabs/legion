@@ -57,8 +57,8 @@ func (d *closeReadBoard) IssueChildren(context.Context, string) ([]dispatch.Issu
 	return d.children, nil
 }
 
-func (d *closeReadBoard) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return d.approved, nil
+func (d *closeReadBoard) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return d.approved, nil, nil
 }
 
 func (d *closeReadBoard) PlanDocument(_ context.Context, artifactID string, version int) (dispatch.DocumentVersion, error) {
