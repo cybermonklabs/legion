@@ -210,73 +210,65 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
     }
   }
 
-  test(
-    "SessionStart records the session; a waiting message reaches the running turn at its next tool call",
-    async () => {
-      const before = requests.length
-      const publication = Promise.withResolvers<void>()
-      published = publication.promise
-      const exec = Bun.spawn(
-        [
-          codex as string,
-          "exec",
-          "--skip-git-repo-check",
-          "--dangerously-bypass-hook-trust",
-          "RUN: sleep 4; echo slept",
-        ],
-        { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
-      )
-      // A row that ends before its line is in lets the held call go and leaves no codex running.
-      onTestFinished(() => {
-        published = undefined
-        publication.resolve()
-        exec.kill()
-      })
-      // The record lands under the codex process, the hook's parent.
-      const recordFile = codexSessionRecordFile(pluginData, exec.pid)
-      const deadline = Date.now() + WAIT_MS
-      let record = await readCodexSessionRecord(recordFile)
-      while (record === undefined && Date.now() < deadline) {
-        await Bun.sleep(100)
-        record = await readCodexSessionRecord(recordFile)
-      }
-      expect(record).toMatchObject({ codex_home: codexHome, cwd: work, source: "startup" })
-      if (record === undefined) return
-      expect(record.transcript_path).toContain(record.session_id)
-      // Once it has read that record, the plugin's MCP server removes every line waiting in the
-      // session's inbox, as left by an earlier server of the session, so a line put there before
-      // then never reaches the hook. It answers that Envoy is off only once that removal has ended.
-      await until(
-        "the plugin's answer that Envoy is off, which it gives once it has emptied the inbox",
-        () => {
-          const ended = exec.exitCode ?? exec.signalCode
-          if (ended !== null)
-            throw new Error(`codex exec ended (${ended}) before the plugin said Envoy is off`)
-          return requests.slice(before).some((request) => envoyOffAnswered(request.input ?? []))
-        },
-      )
-      const inbox = codexInboxDirectory(pluginData, record.session_id)
-      const name = await putInbox(inbox, { content: "INBOX LINE FOR THE RUNNING TURN" })
+  test("SessionStart records the session; a waiting message reaches the running turn at its next tool call", async () => {
+    const before = requests.length
+    const publication = Promise.withResolvers<void>()
+    published = publication.promise
+    const exec = Bun.spawn(
+      [
+        codex as string,
+        "exec",
+        "--skip-git-repo-check",
+        "--dangerously-bypass-hook-trust",
+        "RUN: sleep 4; echo slept",
+      ],
+      { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
+    )
+    // A row that ends before its line is in lets the held call go and leaves no codex running.
+    onTestFinished(() => {
+      published = undefined
       publication.resolve()
-      expect(await exec.exited).toBe(0)
-      expect(await takenBy(inbox, name)).toBe("hook")
-      const turn = requests.slice(before)
-      const carried = turn.findIndex((request) =>
-        JSON.stringify(request.input).includes("INBOX LINE FOR THE RUNNING TURN"),
-      )
-      // The request after the tool call, not a later turn: it also carries the call's output,
-      // which is the command's own and not the prompt's text.
-      expect(carried).toBeGreaterThan(0)
-      const outputs = (turn[carried]?.input ?? []).filter(
-        (item) => item["type"] === "function_call_output",
-      )
-      expect(JSON.stringify(outputs)).toMatch(/exited with code 0[\s\S]*slept/)
-      // The dispatch-first skill and the session note reach the model only with Dispatch on; this
-      // home has none, so the record is all the session-start hook was asked for.
-      expect(readFileSync(record.transcript_path ?? "", "utf8")).toContain("task_complete")
-    },
-    WAIT_MS * 2,
-  )
+      exec.kill()
+    })
+    // The record lands under the codex process, the hook's parent.
+    const recordFile = codexSessionRecordFile(pluginData, exec.pid)
+    const record = await until("the SessionStart hook's session record", () =>
+      readCodexSessionRecord(recordFile),
+    )
+    expect(record).toMatchObject({ codex_home: codexHome, cwd: work, source: "startup" })
+    expect(record.transcript_path).toContain(record.session_id)
+    // Once it has read that record, the plugin's MCP server removes every line waiting in the
+    // session's inbox, as left by an earlier server of the session, so a line put there before
+    // then never reaches the hook. It answers that Envoy is off only once that removal has ended.
+    await until(
+      "the plugin's answer that Envoy is off, which it gives once it has emptied the inbox",
+      () => {
+        const ended = exec.exitCode ?? exec.signalCode
+        if (ended !== null)
+          throw new Error(`codex exec ended (${ended}) before the plugin said Envoy is off`)
+        return requests.slice(before).some((request) => envoyOffAnswered(request.input ?? []))
+      },
+    )
+    const inbox = codexInboxDirectory(pluginData, record.session_id)
+    const name = await putInbox(inbox, { content: "INBOX LINE FOR THE RUNNING TURN" })
+    publication.resolve()
+    expect(await exec.exited).toBe(0)
+    expect(await takenBy(inbox, name)).toBe("hook")
+    const turn = requests.slice(before)
+    const carried = turn.findIndex((request) =>
+      JSON.stringify(request.input).includes("INBOX LINE FOR THE RUNNING TURN"),
+    )
+    // The request after the tool call, not a later turn: it also carries the call's output,
+    // which is the command's own and not the prompt's text.
+    expect(carried).toBeGreaterThan(0)
+    const outputs = (turn[carried]?.input ?? []).filter(
+      (item) => item["type"] === "function_call_output",
+    )
+    expect(JSON.stringify(outputs)).toMatch(/exited with code 0[\s\S]*slept/)
+    // The dispatch-first skill and the session note reach the model only with Dispatch on; this
+    // home has none, so the record is all the session-start hook was asked for.
+    expect(readFileSync(record.transcript_path ?? "", "utf8")).toContain("task_complete")
+  })
 
   test(
     "a side question runs in an ephemeral fork with the plugin off and leaves the session's transcript alone",
