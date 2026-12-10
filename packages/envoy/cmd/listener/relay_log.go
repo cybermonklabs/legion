@@ -1,8 +1,8 @@
 // The relay log records (docs/architecture.md, "Relay log records"): under ENVOY_RELAY_LOG=1, one
 // INFO line at each point of a relay's life and at each bind of the machine's binding, which a
 // reader outside the process, such as a load harness, joins by its ids. The normal and the
-// observation build write them with this one writer. With the setting off the writer is nil and
-// writes nothing, and nothing here allocates.
+// observation build write them with this one writer. With the setting off the writer is nil,
+// writes nothing, and keeps no registration start-cause tracking; delivery and move state remain.
 
 package main
 
@@ -59,13 +59,26 @@ func startCauseOf(gaining bool, event relayEvent, registering bool) relayStartCa
 // session's relay through the cache's watch before the registration tells the relay
 // (sessionRelays.onChange), so a relay the loop starts for a session that a registration was under
 // way for, since the loop last took its notices, is one the registration made. A nil
-// relayRegistrations keeps none: a delivery with no relay.
+// relayRegistrations keeps none: relay logging is disabled or the delivery has no relay.
 type relayRegistrations struct {
 	mu sync.Mutex
 	// open counts each session's registrations under way, and since holds each session one was
 	// under way for since the last take.
 	open  map[string]int
 	since map[string]struct{}
+}
+
+// setLog installs the writer before registrations or ownership start. Start-cause tracking is
+// needed only for its records; machine-move marks remain enabled independently.
+func (m *sessionRelays) setLog(log *relayLog) {
+	m.eventsMu.Lock()
+	defer m.eventsMu.Unlock()
+	m.log = log
+	m.registrations = nil
+	if log != nil {
+		m.registrations = &relayRegistrations{}
+	}
+	m.delivery.registrations = m.registrations
 }
 
 // begin is a registration of sessionID under way.
@@ -76,7 +89,10 @@ func (r *relayRegistrations) begin(sessionID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.open == nil {
-		r.open, r.since = map[string]int{}, map[string]struct{}{}
+		r.open = map[string]int{}
+	}
+	if r.since == nil {
+		r.since = map[string]struct{}{}
 	}
 	r.open[sessionID]++
 	r.since[sessionID] = struct{}{}
@@ -98,12 +114,21 @@ func (r *relayRegistrations) end(sessionID string) {
 // next window with those still under way. The loop takes it after its notices, so a notice the
 // entry write of a registration made is in a pass whose take holds that registration.
 func (r *relayRegistrations) take() map[string]struct{} {
+	if r == nil {
+		return nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if len(r.since) == 0 {
+		return nil
+	}
 	seen := r.since
-	r.since = make(map[string]struct{}, len(r.open))
-	for sessionID := range r.open {
-		r.since[sessionID] = struct{}{}
+	r.since = nil
+	if len(r.open) > 0 {
+		r.since = make(map[string]struct{}, len(r.open))
+		for sessionID := range r.open {
+			r.since[sessionID] = struct{}{}
+		}
 	}
 	return seen
 }

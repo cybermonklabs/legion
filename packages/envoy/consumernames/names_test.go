@@ -734,6 +734,77 @@ func TestDeleteAnswersTheRoundThatDeletedTheCurrent(t *testing.T) {
 	})
 }
 
+// A Step 0 delete can succeed before the selection record's clear loses a conflict. Every
+// later error must still answer that performed delete, including a failed read and the last
+// allowed conflict. The retry sees an absent consumer and must not claim another deletion.
+func TestASettledDeleteSurvivesAReadFailureOrExhaustedClearConflicts(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		failRead bool
+	}{
+		{"the read after a clear conflict fails", true},
+		{"every clear conflicts", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := newHarness()
+			names := h.names("p1")
+			ctx := context.Background()
+			sel, _, err := names.Ensure(ctx, "ses-1", CreateRequest{Create: h.server.create("ses-1"), First: first(1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.server.setFloor(sel.Record.Current, 17)
+			// Resume an earlier delete that never reached the server. In the exhaustion
+			// row, conflicts hold its floor write until the last allowed Step 0 attempt.
+			record := h.store.record(t, "ses-1")
+			record.Start = 18
+			record.Op = &Op{Kind: OpDelete, Old: record.Current, FloorRecorded: row.failRead, Owner: "p0", ReservedAt: h.clock.Now()}
+			h.store.put("ses-1", record)
+			unreadable := errors.New("selection read failed after the server deleted")
+			clears, floorWrites := 0, 0
+			h.store.beforeWrite = func(_ string, next Record) error {
+				if !row.failRead && next.Op != nil && next.Op.Kind == OpDelete && next.Op.FloorRecorded {
+					floorWrites++
+					if floorWrites <= MaxConflicts {
+						return ErrConflict
+					}
+				}
+				if next.Current != "" || next.Op != nil {
+					return nil
+				}
+				clears++
+				if row.failRead {
+					h.store.mu.Lock()
+					h.store.missing = unreadable
+					h.store.mu.Unlock()
+				}
+				return ErrConflict
+			}
+			deleted, err := names.Delete(ctx, "ses-1", nil)
+			wantErr := error(ErrConflict)
+			if row.failRead {
+				wantErr = unreadable
+			}
+			if !errors.Is(err, wantErr) || !deleted.Deleted || deleted.Floor != 17 || deleted.Info == nil || deleted.Info.Name != sel.Record.Current {
+				t.Fatalf("Delete = %+v, %v; want the performed delete of %s at floor 17 with its info and %v", deleted, err, sel.Record.Current, wantErr)
+			}
+			if h.server.holds(sel.Record.Current) || clears == 0 {
+				t.Fatalf("the server holds the consumer %t after %d clear attempts, want it deleted", h.server.holds(sel.Record.Current), clears)
+			}
+			if !row.failRead && floorWrites != MaxConflicts+1 {
+				t.Fatalf("the delete's floor was saved on attempt %d, want the final allowed attempt %d", floorWrites, MaxConflicts+1)
+			}
+			h.store.mu.Lock()
+			h.store.missing, h.store.beforeWrite = nil, nil
+			h.store.mu.Unlock()
+			again, err := names.Delete(ctx, "ses-1", nil)
+			if err != nil || again.Deleted {
+				t.Fatalf("retry Delete = %+v, %v; want no second performed deletion", again, err)
+			}
+		})
+	}
+}
+
 func TestADeleteKilledBeforeItRecordedTheFloorIsFinishedFromTheConsumersInfo(t *testing.T) {
 	h := newHarness()
 	names := h.names("p1")

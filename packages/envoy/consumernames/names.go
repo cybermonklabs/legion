@@ -351,10 +351,10 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 	var settled *Deletion
 	for conflicts := 0; ; {
 		sel, err := n.read(ctx, logical)
+		sel.Deleted = settled
 		if err != nil {
 			return sel, err
 		}
-		sel.Deleted = settled
 		if op := sel.Record.Op; op != nil {
 			next, err := n.settleOp(ctx, sel, create, func(candidate string) bool {
 				// The wait is measured on this process's clock too, so a reservation stamped by a
@@ -367,6 +367,7 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 			if next.Deleted != nil {
 				settled = next.Deleted
 			}
+			next.Deleted = settled
 			switch {
 			case errors.Is(err, errSettleLater):
 				if err := sleep(ctx, n.cfg.Poll); err != nil {
@@ -375,7 +376,7 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 				continue
 			case errors.Is(err, ErrConflict):
 				if conflicts++; conflicts > MaxConflicts {
-					return sel, err
+					return next, err
 				}
 				continue
 			case err != nil:
@@ -405,6 +406,7 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 			return sel, err
 		}
 		created, err := n.reserve(ctx, sel, start, create, OperationMissingCurrent)
+		created.Deleted = settled
 		if errors.Is(err, ErrConflict) {
 			if conflicts++; conflicts > MaxConflicts {
 				return created, err

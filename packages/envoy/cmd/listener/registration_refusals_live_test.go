@@ -1,11 +1,10 @@
 package main
 
-// registration_refusals_live_test.go is l-v-registrations: one refused registration of each cause
-// docs/architecture.md lists, made on a listener process where a process reaches it and, for each
-// cause the docs mark fault-only, on the listener's own handler chain in this process with the
-// store or connection the fault needs failing; then a registered session whose consumer is deleted
-// while its delivery path needs it, and the restarts of a session's consumer. Every step reads the
-// listener's /metrics after it.
+// These rows make one refused registration of each cause docs/architecture.md lists, on a listener
+// process where a process reaches it and, for each cause the docs mark fault-only, on the listener's
+// own handler chain with the store or connection the fault needs failing. They then delete a
+// registered session's consumer while its delivery path needs it, and exercise consumer restarts.
+// Every step reads the listener's /metrics after it.
 
 import (
 	"context"
@@ -21,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,10 +50,10 @@ type refusalGroup struct {
 	run    func(t *testing.T, binary string, rows *refusalRows)
 }
 
-// Every cause of the docs list is refused once under its own label: the rows make each one where
-// D4 says, the process rows on listener processes of this head's build and each fault-only cause on
-// the listener's handler chain in this process. A cause the code names with no row fails, and so
-// does a row made by the mechanism its fault-only mark does not name. After each row the listener's
+// Every cause of the docs list is refused once under its own label: the process rows run on
+// listener processes of this head's build and each fault-only cause on the listener's handler
+// chain in this process. A cause the code names with no row fails, as does a row made by a
+// mechanism its fault-only mark does not name. After each row the listener's
 // /metrics has grown, under each cause, by exactly the refusals the row counted from the answers
 // it read, and under other by nothing.
 func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
@@ -238,6 +238,14 @@ func dialLive(t *testing.T, address string) net.Conn {
 	return conn
 }
 
+// newListenerTestHTTPClient owns its pool so another parallel test's server cannot close it.
+func newListenerTestHTTPClient(t *testing.T) *http.Client {
+	t.Helper()
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: transport}
+}
+
 // processMetrics is the /metrics a listener process serves on port.
 func processMetrics(port int) func(t *testing.T) string {
 	return func(t *testing.T) string {
@@ -248,7 +256,10 @@ func processMetrics(port int) func(t *testing.T) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		status, body := do(t, request)
+		status, body, err := listenerTestRequest(request)
+		if err != nil {
+			t.Fatalf("GET /metrics: %v", err)
+		}
 		if status != http.StatusOK {
 			t.Fatalf("GET /metrics answered %d: %s", status, body)
 		}
@@ -295,7 +306,16 @@ func sendRegistration(t *testing.T, origin, method, body string, edits ...func(*
 	for _, edit := range edits {
 		edit(request)
 	}
-	response, err := http.DefaultClient.Do(request)
+	return listenerTestRequest(request)
+}
+
+// listenerTestRequest sends request on a pool of its own, reads the complete answer, then closes
+// that pool's idle connections rather than retaining a connection for each polling request.
+func listenerTestRequest(request *http.Request) (int, string, error) {
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	response, err := client.Do(request)
 	if err != nil {
 		return 0, "", err
 	}
@@ -586,9 +606,10 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		from := listener.Output.Len()
 		status, body, err := sendRegistration(t, origin, http.MethodPost, consumerRegistration(sessionID, "epoch-1"), dpop(t, caller, listenerBrokerOrigin, live(sessionID, nil)))
 		if err != nil {
-			if logged := listener.Output.String()[from:]; !strings.Contains(logged, `"msg":"listener: broker token rejected"`) || !strings.Contains(logged, `"reason":"check_failed"`) {
-				t.Fatalf("the registration whose proof the spent-proof store cannot record reached no answer (%v), and the listener logged no check_failed rejection after it:\n%s", err, logged)
-			}
+			testwait.Until(t, fmt.Sprintf("the check_failed rejection after the registration reached no HTTP answer (%v)", err), func() (string, bool) {
+				logged := listener.Output.String()[from:]
+				return logged, strings.Contains(logged, `"msg":"listener: broker token rejected"`) && strings.Contains(logged, `"reason":"check_failed"`)
+			})
 			return oneRefusal(refusedTokenCheckFailed)
 		}
 		requireAnswer(t, "a registration whose proof the spent-proof store cannot record", status, body, http.StatusServiceUnavailable, "this access token could not be checked")
@@ -1013,17 +1034,32 @@ func TestAConsumerMadeAgainAfterItWasLostIsCountedAsALostRestart(t *testing.T) {
 // first.
 func TestARelayRestartWithUnacknowledgedFramesIsCountedRedeliver(t *testing.T) {
 	t.Parallel()
-	s := startRelayedSession(t, "consumer-redeliver", "ses_consumer_redeliver", listenertest.Nothing)
+	var answerCopies atomic.Bool
+	s := startRelayedSession(t, "consumer-redeliver", "ses_consumer_redeliver", func(frame listenertest.Frame) []string {
+		if answerCopies.Load() {
+			return listenertest.Done(frame)
+		}
+		return listenertest.Nothing(frame)
+	})
 	s.store(t, "unanswered until it comes again")
 	s.standIn.Next(t)
 	again := s.standIn.Next(t)
+	answerCopies.Store(true)
 	s.standIn.Reply(again, bus.RelayReplyReceived)
 	s.standIn.Reply(again, bus.RelayReplyDone)
 	if err := s.standIn.Flush(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the stand-in's answer: %v", err)
 	}
+	// Once the consumer has no pending work or acknowledgements and holds an empty pull,
+	// all copies have completed. No unacknowledged message remains to start another pause.
+	testwait.Until(t, "the redelivered message to complete and its consumer to hold an empty pull", func() (string, bool) {
+		info := sessionConsumerInfo(t, s.publisher, s.sessionID)
+		return fmt.Sprintf("pending=%d ack_pending=%d waiting=%d", info.NumPending, info.NumAckPending, info.NumWaiting),
+			info.NumPending == 0 && info.NumAckPending == 0 && info.NumWaiting > 0
+	})
+	copies := s.standIn.Frames()
 	series := readConsumerSeries(t, s.listener.port)
-	requireRestarts(t, "after the copy sent again", series, map[string]float64{consumerRestartRedeliver: float64(s.standIn.Frames() - 1)})
+	requireRestarts(t, "after the copy sent again", series, map[string]float64{consumerRestartRedeliver: float64(copies - 1)})
 	if series.missing != 0 || series.without != 0 {
 		t.Fatalf("the paused session's restarts counted %g finds of no consumer and %g sessions without one, want none", series.missing, series.without)
 	}

@@ -404,7 +404,7 @@ func TestEachFreshBindWritesOneRecordOfItsJudgmentFromTheCurrentsRead(t *testing
 		begun := time.Now()
 		clk := clocktest.New(begun)
 		from := serverNow(t, r.client)
-		done := startBindWith(context.Background(), clk, r.client, r.durable, discard, durableBindInterval, durableBindDeadline, holder.acquire())
+		done := startBindWith(testwait.Context(t), clk, r.client, r.durable, discard, durableBindInterval, durableBindDeadline, holder.acquire())
 		awaitBindRetry(t, clk, done, begun.Add(durableBindInterval), "the retry wait after the attempt the old task's binding refused")
 		to := serverNow(t, r.client)
 		if binds := relayRecordsIn(lines.String(), relayEventBind, nil); len(binds) != 0 {

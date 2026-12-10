@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,6 +118,11 @@ func TestTheProbeSendsEachPathEveryInterval(t *testing.T) {
 	clock := p.clock(t)
 	start := clock.Now
 	first := start.Add(probe.DefaultInterval)
+	clock = testwait.Until(t, "the probe's first send to be armed at "+first.Format(time.RFC3339), func() (controlClock, bool) {
+		p.requireRunning(t)
+		current := p.clock(t)
+		return current, slices.ContainsFunc(current.Armed, first.Equal)
+	})
 	if len(clock.Armed) == 0 || slices.ContainsFunc(clock.Armed, func(at time.Time) bool { return !at.After(start) }) || !slices.ContainsFunc(clock.Armed, first.Equal) {
 		t.Fatalf("before its first interval the probe's clock holds %v at %s, want its first send armed at %s and nothing due", clock.Armed, start, first)
 	}
@@ -172,7 +178,7 @@ func TestTheProbeSendsAsItsSenderSessionNotItsHolder(t *testing.T) {
 		if status := s.call(t, http.MethodPost, "/v1/messages/publish", listenerwire.PublishRequest{
 			MessageBody: listenerwire.MessageBody{SourceSession: from, Message: "a role message the test sends as " + from, IdempotencyKey: id.New()},
 			Topic:       topic,
-		}, nil); status >= http.StatusInternalServerError {
+		}, nil); status/100 != 2 {
 			t.Fatalf("the role message from %s was answered %d", from, status)
 		}
 	}
@@ -451,7 +457,7 @@ func TestTheNormalProbeHasNoTestClockRoute(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		response, err := http.DefaultClient.Do(request)
+		response, err := p.client.Do(request)
 		if err != nil {
 			t.Fatalf("%s /test/clock: %v", method, err)
 		}
@@ -482,6 +488,33 @@ func TestTheNormalProbeRefusesTheControlSetting(t *testing.T) {
 	output := refused.Output.String()
 	if code := refused.Cmd.ProcessState.ExitCode(); code != exitRefused || !strings.Contains(output, probe.ControlAddrSetting) || !strings.Contains(output, observationTag) || strings.Contains(output, `"event":"listening"`) {
 		t.Fatalf("the normal probe given %s exited %d and wrote:\n%s\nwant exit %d naming the setting and the observation build, and no listening line", probe.ControlAddrSetting, code, output, exitRefused)
+	}
+}
+
+// Even an empty query or fragment delimiter changes where concatenated /v1 paths go. Refuse
+// those URLs before the process serves or dials, naming only the setting, never its userinfo.
+func TestTheProbeRefusesListenerURLQueryAndFragmentDelimiters(t *testing.T) {
+	t.Parallel()
+	for _, suffix := range []string{"?", "?query=value", "#", "#fragment"} {
+		t.Run(suffix, func(t *testing.T) {
+			t.Parallel()
+			password := id.New()
+			listener := url.URL{Scheme: "http", Host: "listener.example", User: url.UserPassword("probe", password)}
+			options := probeOptions{
+				binary: probeBinary(t, false), listenerURL: listener.String() + suffix,
+				natsURL: "nats://127.0.0.1:4222", session: "ses_probe_url", sender: "ses_probe_url_sender",
+				role: "probe-url", tokenFile: writeToken(t),
+			}
+			cmd := exec.Command(options.binary)
+			cmd.Env = probeEnvironment(options)
+			refused := cmdtest.Start(t, "the probe with a query or fragment delimiter", cmd)
+			refused.WaitExit(t, "its refusal of the listener URL")
+			output := refused.Output.String()
+			if code := refused.Cmd.ProcessState.ExitCode(); code != exitRefused || !strings.Contains(output, probe.ListenerURLSetting) ||
+				strings.Contains(output, password) || strings.Contains(output, "listener.example") || strings.Contains(output, `"event":"listening"`) {
+				t.Fatalf("the probe with delimiter %q exited %d and wrote:\n%s\nwant exit %d naming only %s, and no listening line", suffix, code, output, exitRefused, probe.ListenerURLSetting)
+			}
+		})
 	}
 }
 

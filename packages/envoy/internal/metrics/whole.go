@@ -239,7 +239,8 @@ type WholeHistogram struct {
 // NewWholeHistogramWithMax creates, registers, and returns a histogram with buckets over labels,
 // and beside it the gauge <name>_max over the same labels: for each series of the histogram, its
 // largest observation in the last two minutes (maxWindowBuild), on clk, as
-// NewFixedHistogramWithMax's is; a nil clk is the real clock.
+// NewFixedHistogramWithMax's is and under its rule that clock readings never go back across
+// observations and reads; a nil clk is the real clock.
 func (r *Registry) NewWholeHistogramWithMax(name, help string, buckets []float64, clk clock.Clock, labels WholeLabels) *WholeHistogram {
 	if clk == nil {
 		clk = clock.Real()

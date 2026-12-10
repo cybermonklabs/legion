@@ -47,12 +47,15 @@ const (
 type stubListener struct {
 	server *httptest.Server
 
-	mu       sync.Mutex
-	status   [len(paths)]int
-	redirect [len(paths)]string
-	texts    [len(paths)][]string
-	released []listenerwire.UnsubscribeRequest
-	during   func(path int, text string)
+	mu            sync.Mutex
+	status        [len(paths)]int
+	redirect      [len(paths)]string
+	texts         [len(paths)][]string
+	released      []listenerwire.UnsubscribeRequest
+	releaseStatus int
+	registrations []listenerwire.SubscribeRequest
+	claims        []listenerwire.RoleSetRequest
+	during        func(path int, text string)
 }
 
 func newStubListener(t *testing.T) *stubListener {
@@ -61,6 +64,28 @@ func newStubListener(t *testing.T) *stubListener {
 	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path, text := -1, ""
 		switch r.URL.Path {
+		case subscribeRoute:
+			var body listenerwire.SubscribeRequest
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				http.Error(w, "unreadable registration", http.StatusBadRequest)
+				return
+			}
+			stub.mu.Lock()
+			stub.registrations = append(stub.registrations, body)
+			stub.mu.Unlock()
+			_, _ = w.Write([]byte("{}"))
+			return
+		case roleSetRoute:
+			var body listenerwire.RoleSetRequest
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				http.Error(w, "unreadable role claim", http.StatusBadRequest)
+				return
+			}
+			stub.mu.Lock()
+			stub.claims = append(stub.claims, body)
+			stub.mu.Unlock()
+			_, _ = w.Write([]byte("{}"))
+			return
 		case sendRoute:
 			var body listenerwire.SendRequest
 			if json.NewDecoder(r.Body).Decode(&body) != nil || body.TargetSession != stateSession || body.SourceSession != stateSender {
@@ -83,7 +108,11 @@ func newStubListener(t *testing.T) *stubListener {
 			}
 			stub.mu.Lock()
 			stub.released = append(stub.released, body)
+			status := stub.releaseStatus
 			stub.mu.Unlock()
+			if status != 0 {
+				w.WriteHeader(status)
+			}
 			_, _ = w.Write([]byte(`{"removed":[]}`))
 			return
 		default:
@@ -158,6 +187,11 @@ func newStateRig(t *testing.T) *stateRig {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	presenting := p.holderHTTP.Transport.(bearer)
+	presenting.base = transport
+	p.holderHTTP.Transport = presenting
 	p.startSending()
 	t.Cleanup(p.stop)
 	return &stateRig{clock: fake, listener: stub, probe: p, out: out}
@@ -522,6 +556,96 @@ func TestAReceiptBeforeItsSendIsAnsweredCompletesTheMessage(t *testing.T) {
 	r.expect(t, map[string]float64{on(OverdueTotalMetric, PathDirect): 0, on(OverdueMetric, PathDirect): 0})
 	if lines := r.out.Lines(`"event":"receipt"`); strings.Count(lines, "\n") != 1 || !strings.Contains(lines, r.probe.messageID(directPath, 1)) {
 		t.Fatalf("the probe wrote receipt lines %q, want one, of its first direct message", lines)
+	}
+}
+
+// ReleaseRole is also called after a successful release. If that second HTTP call fails,
+// the heartbeat must keep registering both sessions without reclaiming the released role.
+func TestAFailedSecondRoleReleaseDoesNotMakeTheHeartbeatClaim(t *testing.T) {
+	t.Parallel()
+	r := newStateRig(t)
+	r.probe.registerAll(testwait.Context(t))
+	if err := r.probe.ReleaseRole(); err != nil {
+		t.Fatal(err)
+	}
+	r.listener.mu.Lock()
+	r.listener.releaseStatus = http.StatusServiceUnavailable
+	r.listener.mu.Unlock()
+	if err := r.probe.ReleaseRole(); err == nil {
+		t.Fatal("the second release succeeded despite the listener's 503")
+	}
+	r.probe.registerAll(testwait.Context(t))
+	r.listener.mu.Lock()
+	registrations, claims, releases := len(r.listener.registrations), len(r.listener.claims), len(r.listener.released)
+	r.listener.mu.Unlock()
+	if registrations != 4 || claims != 1 || releases != 2 {
+		t.Fatalf("two heartbeats and two releases sent %d registrations, %d claims and %d releases; want 4, 1 and 2", registrations, claims, releases)
+	}
+	if err := r.probe.ClaimRole(); err != nil {
+		t.Fatal(err)
+	}
+	r.listener.mu.Lock()
+	defer r.listener.mu.Unlock()
+	if len(r.listener.claims) != 2 {
+		t.Fatalf("ClaimRole sent %d claims in total, want the initial and the explicit claim", len(r.listener.claims))
+	}
+}
+
+type receiptMetricWriter func([]byte) (int, error)
+
+func (w receiptMetricWriter) Write(raw []byte) (int, error) { return w(raw) }
+
+// A receipt line is the consumer's barrier for scraping the final path metrics. Read them
+// inside the stdout write, while complete still holds the probe lock, so a publication after
+// the write cannot accidentally pass. Cover both sides of the bound and a pending send answer.
+func TestAReceiptLineFollowsItsFinalMetricPublication(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		age     time.Duration
+		early   bool
+		overdue float64
+	}{
+		{"received at 58 seconds", 58 * time.Second, false, 0},
+		{"received at 62 seconds", 62 * time.Second, false, 1},
+		{"received before the send answer", 58 * time.Second, true, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStateRig(t)
+			r.probe.PauseSends(true)
+			message, text := r.probe.issue(directPath)
+			snapshots := make(chan string, 1)
+			r.probe.out.w = receiptMetricWriter(func(raw []byte) (int, error) {
+				if strings.Contains(string(raw), `"event":"receipt"`) {
+					snapshots <- string(r.probe.registry.Text(OldestUnreceivedMetric, OverdueMetric, OverdueTotalMetric, SendToReceiptMetric))
+				}
+				return r.out.Write(raw)
+			})
+			if !row.early {
+				r.probe.answered(message, ResultAccepted, http.StatusOK, "")
+			}
+			r.clock.Set(message.sentAt.Add(row.age))
+			r.deliver(t, text)
+			if row.early {
+				select {
+				case <-snapshots:
+					t.Fatal("a receipt line was written before its send was accepted")
+				default:
+				}
+				r.probe.answered(message, ResultAccepted, http.StatusOK, "")
+			}
+			body := testwait.Receive(t, "the receipt line's metric snapshot", snapshots)
+			for series, want := range map[string]float64{
+				on(OldestUnreceivedMetric, PathDirect): 0, on(OverdueMetric, PathDirect): 0,
+				on(OverdueTotalMetric, PathDirect):         row.overdue,
+				on(SendToReceiptMetric+"_sum", PathDirect): row.age.Seconds(), on(SendToReceiptMetric+"_count", PathDirect): 1,
+			} {
+				if got, ok := bodySeriesValue(body, series); !ok || got != want {
+					t.Errorf("at the receipt line %s reads %g (%t), want %g:\n%s", series, got, ok, want, body)
+				}
+			}
+		})
 	}
 }
 

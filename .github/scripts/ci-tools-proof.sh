@@ -366,7 +366,7 @@ RESERVED_SUFFIX=".invalid"
 PROBE_BOUND=15
 
 # The seconds no timed install may reach, read by `report` over the mark `corrupt` wrote. The
-# thirty-one installs whose control accepts a failure are the timed ones; the head's own eleven,
+# thirty-one installs whose control accepts a failure are the timed ones; the head's own installs,
 # which no control lets fail, are not checked against it.
 # Every install of a case carries `continue-on-error: true` and `timeout-minutes: 11`, and a
 # step the runner ends at that bound leaves `outcome=failure` behind it, which is the outcome

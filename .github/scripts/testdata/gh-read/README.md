@@ -110,6 +110,4 @@ The silent-secondary case retains both the response message in the actual trace 
 Those generated scenarios and separately retained captures are not additional committed `.stderr` members.
 
 `.github/scripts/BUILD.bazel` declares the helper's whole capture family and each reading caller's exact members.
-The existing `STEP_TRANSITIVE_READS` inventory in `.github/scripts/ci-bazel-jobs.test.sh` checks those declarations through its `step-transitive-reads` case.
-It also checks equality with the closed sixteen-member `*.stderr` inventory.
 BUILD data declares inputs, not which native harnesses run: the admitted native test job runs its complete suite.

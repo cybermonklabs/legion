@@ -210,6 +210,8 @@ func observedListenerBarriers(t *testing.T) {
 	if first.SessionID != s1 || first.RunID == "" {
 		t.Fatalf("relay-before-restart held %+v, want a run of %s named by its id", first.Point, s1)
 	}
+	const heldMarker = "for s1 while its restart is held"
+	publish(t, publisher, newEnvelope("agent", contracts.LegacyAgentSubject(s1), heldMarker))
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2, "epoch-1"))
 	requireFrameOf(t, two, publisher, s2, "for s2 while s1's restart is held")
 	if frames := one.Frames(); frames != 0 {
@@ -273,6 +275,9 @@ func observedListenerBarriers(t *testing.T) {
 	}
 	if msg := tap.next(t, "the first request of run "+second.RunID); msg.Reply != sent.Request.Inbox {
 		t.Fatalf("the server was sent a request answered on %s, want the published one's %s", msg.Reply, sent.Request.Inbox)
+	}
+	if frame := one.Next(t); !strings.Contains(string(frame.Msg.Data), heldMarker) {
+		t.Fatalf("after its restart's release s1 received %s, want its held marker %q", frame.Msg.Data, heldMarker)
 	}
 	renewHold := control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: s1, RunID: second.RunID})
 

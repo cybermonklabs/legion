@@ -39,7 +39,8 @@ type pacedRegistration struct {
 func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 	t.Helper()
 	b := &pacedBeat{beats: map[string]pacedRegistration{}}
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, stop := context.WithCancel(testwait.Context(t))
+	client := newListenerTestHTTPClient(t)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -53,7 +54,7 @@ func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 			}
 			b.mu.Lock()
 			for sessionID, beat := range b.beats {
-				if status, err := beatRegistration(ctx, beat.port, beat.body); (err != nil || status != http.StatusOK) && ctx.Err() == nil {
+				if status, err := beatRegistration(ctx, client, beat.port, beat.body); (err != nil || status != http.StatusOK) && ctx.Err() == nil {
 					t.Errorf("a heartbeat of %s to port %d answered %d: %v", sessionID, beat.port, status, err)
 				}
 			}
@@ -228,6 +229,7 @@ func (c *gapCase) comesBack(t *testing.T, listener *listenertest.Listener, uri, 
 	c.standIn.Close()
 	c.standIn = listenertest.StartStandIn(t, testnats.Connect(t, uri), c.id, listenertest.Done)
 	gaps := processSeries(t, listener, outcomeSeries(outcomeGap))
+	sent := processSeries(t, listener, outcomeSeries(outcomeSent))
 	answer := registerAnswer(t, listener.Port, c.body(streamID))
 	if *answer.Delivery.Gap != c.answer {
 		t.Errorf("%s: the answer to %s's registration carries delivery.gap %t, want %t: %s", c.name, c.id, *answer.Delivery.Gap, c.answer, answer.raw)
@@ -241,6 +243,7 @@ func (c *gapCase) comesBack(t *testing.T, listener *listenertest.Listener, uri, 
 			t.Errorf("%s: the first frame %s's relay sent after the registration carries Envoy-Gap %q, want a gap %t", c.name, c.id, frame.Msg.Header.Get(relayHeaderGap), c.frame)
 		}
 	}
+	waitProcessSeries(t, listener, outcomeSeries(outcomeSent), sent+float64(len(c.kept)))
 	if got := processSeries(t, listener, outcomeSeries(outcomeGap)) - gaps; got != c.count {
 		t.Errorf("%s: %s's registration and its first frame counted %g gaps, want %g", c.name, c.id, got, c.count)
 	}

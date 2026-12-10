@@ -49,6 +49,13 @@ const (
 	relayHeaderStreamID  = listenerclient.HeaderStreamID
 )
 
+// relayReplyReceived and relayReplyDone are the reply bodies the loop sessions' frame handler
+// sends through busMsg.respond (loopSessions.frames), built once rather than for each reply.
+var (
+	relayReplyReceived = []byte(bus.RelayReplyReceived)
+	relayReplyDone     = []byte(bus.RelayReplyDone)
+)
+
 // relayFrameRec is one relay frame a session got, as relay-frames.csv lists it.
 type relayFrameRec struct {
 	Session   int
