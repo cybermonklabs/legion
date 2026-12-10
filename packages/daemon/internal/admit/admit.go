@@ -103,11 +103,15 @@ type Admission struct {
 	// owed is above paid, and intake.OwedPass runs it (applyOwedPass). lastPass is the pass that
 	// committed last, whose start the owed pass's rest is measured from, and owedTodo is the
 	// controller's todo wake the first unlabelled todo event since the last paying pass owes with
-	// its pass (owedTodoWake). owedTimer is the daemon's timer for the owed pass
+	// its pass (owedTodoWake). unsettled is the last pass whose commit's outcome the store could
+	// not say (unsettle), the zero report for none: its report waits for the store, and the owed
+	// pass rests from it until its report, a pass that began after it, or the owed pass that bounds
+	// its end settles it (passed, bounded). owedTimer is the daemon's timer for the owed pass
 	// (UseOwedPassTimer), told of each change; nil, which a test that registers none leaves, is
 	// told nothing.
 	owed, paid uint64
 	lastPass   PassReport
+	unsettled  PassReport
 	owedTodo   *owedTodoWake
 	owedTimer  OwedPassTimer
 

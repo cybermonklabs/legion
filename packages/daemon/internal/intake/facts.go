@@ -3294,7 +3294,11 @@ func LookIDLine(id string) string {
 // already open on ctx joins that transaction (store.TransactWith) and needs no connection, so it
 // takes no turn: taking one there could wait on the very fact whose transaction it joins. The hooks
 // a handler asks to run before the next fact (OnCommitBeforeNextFact) run within that release,
-// before the turn is handed on.
+// before the turn is handed on. A fact whose commit's outcome the store cannot say hands the turn
+// on when store.Transact returns, without waiting for the store's answer, and its commit hooks,
+// that release's among them, wait for that answer; the hooks a handler registered for that outcome
+// (store.OnCommitOutcomeUnknown), which store.Transact runs before it returns, run while the fact
+// still holds the turn.
 //
 // Before anything else, source, eventID and every string fact carries are given through the
 // store's own rule (storetext.Text, storetext.Strings), so MarkProcessed, settleObserved and every
@@ -3423,8 +3427,10 @@ func beforeNextFact(ctx context.Context, joins bool, turn func()) (context.Conte
 // already hold the turn and the fact lock. So what fn records in memory is there for the next fact
 // to read under the lock. A fact that joins a transaction already open on ctx, and a transaction
 // no ApplyFact opened, run fn as a hook of store.OnCommit. A commit whose outcome was unknown runs
-// it late, with the rest of its hooks (store.OnCommit), so fn must be safe to run late as every
-// commit hook must. It holds the turn while it runs, so it does no I/O and waits on nothing.
+// it late, with the rest of its hooks (store.OnCommit), after the next fact may have taken the turn,
+// so fn must be safe to run late as every commit hook must; what the next fact must read in that
+// case is registered with store.OnCommitOutcomeUnknown, which runs before ApplyFact hands the turn
+// on. It holds the turn while it runs, so it does no I/O and waits on nothing.
 func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
 	if next, _ := ctx.Value(beforeNextFactKey{}).(*nextFactHooks); next != nil {
 		next.hooks = append(next.hooks, fn)

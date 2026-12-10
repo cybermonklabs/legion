@@ -13,7 +13,9 @@ import (
 )
 
 // PassReport is one committed admission pass: the pass a fact's Apply ran, the owed pass's or a
-// fact's own (Apply's pass rule).
+// fact's own (Apply's pass rule). It is also the bound of a pass whose commit's outcome the store
+// could not say, which an owed pass that took the fact lock after it reports (bounded): Ended is
+// then the latest that pass can have committed, and Paid is 0.
 type PassReport struct {
 	// Fact is the type name of the fact whose Apply ran the pass, such as "intake.OwedPass".
 	Fact string
@@ -31,9 +33,10 @@ type PassReport struct {
 // wakeForOwedPasses), as admission tells it what the pass rule owes and which passes ran
 // (UseOwedPassTimer). It is told outside any transaction and never while admission's mutex is
 // held: Owe once a fact or a catch-up release that owes a pass has taken effect, with the owed
-// count after it, and Passed once any pass has committed. A fact's commit tells it before the next
-// fact can take its turn (intake.OnCommitBeforeNextFact), which holds the turn while it runs, so
-// neither may wait on anything.
+// count after it, and Passed once any pass has committed, or once an owed pass has bounded the end
+// of a pass whose commit's outcome the store could not say (bounded). A fact's commit tells it
+// before the next fact can take its turn (intake.OnCommitBeforeNextFact), which holds the turn
+// while it runs, so neither may wait on anything.
 type OwedPassTimer interface {
 	Owe(owed uint64)
 	Passed(report PassReport)
@@ -49,8 +52,9 @@ func (a *Admission) UseOwedPassTimer(timer OwedPassTimer) {
 }
 
 // OwedPasses reads the owed count, the count paid, and the last committed pass (the zero report
-// before the first), for the timer's start and for a caller outside the package that settles an
-// owed pass: a pass is owed while owed is above paid.
+// before the first), or the bound of a pass whose commit's outcome the store could not say
+// (bounded), for the timer's start and for a caller outside the package that settles an owed pass:
+// a pass is owed while owed is above paid.
 func (a *Admission) OwedPasses() (owed, paid uint64, last PassReport) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -126,10 +130,23 @@ func (a *Admission) beginPass() *passRun {
 // between the timer's firing and this fact, a rank read's or a tick's, makes the rest the timer
 // waited a rest from a stale pass, so this runs no pass, pays nothing and judges nothing, and the
 // timer waits its rest from that pass instead. It reports the slots its pass released.
+//
+// A pass that began after Since and whose commit's outcome the store could not say (unsettled)
+// is such a pass too, though neither admission nor the timer has its report: it may have committed
+// at any moment until this fact took the fact lock, which its transaction held until it ended, so
+// the moment its ApplyFact returned is no bound on its end. This runs no pass for it either, pays
+// nothing, judges nothing and writes no line, and its commit reports that pass with this fact's
+// start as its end (bounded), from which the timer waits the rest.
 func (a *Admission) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) ([]string, error) {
 	a.mu.Lock()
+	unsettled := a.unsettled
 	stale, owes := a.lastPass.Began.After(fact.Since), a.owed > a.paid
 	a.mu.Unlock()
+	if unsettled.Began.After(fact.Since) {
+		end := a.fact.began
+		afterCommitBeforeNextFact(ctx, func() { a.bounded(unsettled, end) })
+		return nil, nil
+	}
 	if stale || !owes {
 		return nil, nil
 	}
@@ -160,7 +177,11 @@ func (a *Admission) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func()
 // (afterCommitBeforeNextFact): the pass it owes, which raises the owed count (owe), and the pass it
 // ran, which pays what it read (passed). The pass's line is written once the fact commits, after
 // the turn is handed on, since a hook that holds the turn writes nothing (logPass). A fact whose
-// transaction rolls back records nothing and writes no line.
+// transaction rolls back records nothing and writes no line. A pass whose commit's outcome the
+// store cannot say records that it is unsettled (unsettle) before the fact hands its turn on
+// (store.OnCommitOutcomeUnknown), while its other hooks wait for the store's answer; a joined
+// fact's pass records it on its open transaction's outcome, and not at all where its savepoint
+// rolls back.
 func (a *Admission) endFact(ctx context.Context) {
 	if a.fact.owes {
 		todo := a.fact.todo
@@ -170,6 +191,10 @@ func (a *Admission) endFact(ctx context.Context) {
 		run.reads = a.fact.reads
 		afterCommitBeforeNextFact(ctx, func() { a.passed(run) })
 		afterCommit(ctx, func() { a.logPass(run) })
+		if store.CommitScoped(ctx) {
+			report := run.report
+			store.OnCommitOutcomeUnknown(ctx, func() { a.unsettle(report) })
+		}
 	}
 }
 
@@ -190,8 +215,10 @@ func (a *Admission) owe(todo *owedTodoWake) {
 
 // passed records that run committed, at its end: the count it paid, which only grows, so an owe
 // whose hook ran after the pass began stays owed; the owed todo wake it paid, where no other has
-// taken its place; and the last pass, which an older pass's hook running late never replaces. It
-// tells the timer.
+// taken its place; and the last pass, which an older pass's hook running late never replaces, but
+// which replaces the bound of its own end (bounded). It settles the pass unsettled where run is
+// that pass or began after it, since then run took the fact lock after that pass's transaction
+// ended, and an older pass's hook running late settles nothing. It tells the timer.
 func (a *Admission) passed(run *passRun) {
 	run.report.Ended = a.now()
 	report := run.report
@@ -200,6 +227,45 @@ func (a *Admission) passed(run *passRun) {
 	if a.owedTodo == run.todo {
 		a.owedTodo = nil
 	}
+	if !report.Began.Before(a.lastPass.Began) {
+		a.lastPass = report
+	}
+	if !report.Began.Before(a.unsettled.Began) {
+		a.unsettled = PassReport{}
+	}
+	timer := a.owedTimer
+	a.mu.Unlock()
+	if timer != nil {
+		timer.Passed(report)
+	}
+}
+
+// unsettle records report, the pass of a fact whose commit's outcome the store could not say, as
+// the pass unsettled: it may have committed, and its hooks wait for the store's answer, so the owed
+// pass rests from it (applyOwedPass). It pays nothing and has no end until one settles it. A pass
+// older than the one unsettled, or than the last pass reported, unsettles nothing.
+func (a *Admission) unsettle(report PassReport) {
+	report.Paid = 0
+	a.mu.Lock()
+	if report.Began.After(a.unsettled.Began) && !report.Began.Before(a.lastPass.Began) {
+		a.unsettled = report
+	}
+	a.mu.Unlock()
+}
+
+// bounded records end as the end of report, the pass an owed pass found unsettled under the fact
+// lock, where end is when that owed pass began: report's transaction held the lock until it ended,
+// so end is the latest it can have committed. It settles report, records the bound as the last
+// pass, with nothing paid and no line, and tells the timer, which waits its rest from it. Where
+// report's own hook or a later pass settled it first, the bound records nothing.
+func (a *Admission) bounded(report PassReport, end time.Time) {
+	report.Ended = end
+	a.mu.Lock()
+	if !a.unsettled.Began.Equal(report.Began) {
+		a.mu.Unlock()
+		return
+	}
+	a.unsettled = PassReport{}
 	if !report.Began.Before(a.lastPass.Began) {
 		a.lastPass = report
 	}
