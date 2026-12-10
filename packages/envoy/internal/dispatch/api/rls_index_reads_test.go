@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1837,6 +1838,16 @@ var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 // too: `left join lateral (select case ... end as id offset 0) addressed on true left join
 // artifacts a on a.id = addressed.id` plans an Index Cond on artifacts_pkey, where the case in the
 // join's own condition plans no index path at all (castOfAnotherRelationsColumn).
+//
+// A key compared with any other expression of another relation's column that applies a leaky
+// function - ->> or a cast of its jsonb, store.CastableUUID or store.CanonicalUUID built by a Go
+// call next to the literal, a guarded cast in parentheses (expressionOfAnotherRelationsColumn,
+// builtComparison) - is held leaky the same way. Each such read on the request store computes the
+// expression in a column of a sub-select behind `offset 0` and joins on that column: api/ask_rows.go
+// askRowFrom, asof/shadows_asks.go AsksWordingUnknownStatement and the anchor refresh's reads
+// (docs/anchor_refresh.go, outside the request packages this search reads), each held to its key by
+// requireComputedKeysKeepTheirIndexes; searchAsOfPosts' joins compare text_matched's uid, the cast
+// that CTE computes.
 var plainIndexConditions = map[string]plainIndexCondition{
 	"api/write_advice.go var yourOpenAsksStatement #1": {form: indexFormKept, explain: groupIYourOpenAsks,
 		why: "id::text = any($5) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
@@ -1861,6 +1872,14 @@ var plainIndexConditions = map[string]plainIndexCondition{
 	"api/suggestion_outcomes.go const suggestionActedOnByCitation #4": {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
 	"access/session_projects_fill.go FillSessionProjects #1": {form: indexFormSystem,
 		why: "the start fill of session_projects, which only cmd/dispatch's fillSessionProjects runs, once per database while session_projects_filled holds no row, in a transaction on the system pool; no request reads through it"},
+	"api/delivery_sweep.go var owedKeyedSend #1": {form: indexFormSystem,
+		why: "the delivery sweep's read of the keyed sends with no attempt (owedKeyedSendsQuery), which server.resumeOwedDeliveries runs on the request store's pool under the context api/server.go's ResumeDeliveries marks as system work (store.WithSystemWork), so the pool runs it on the system pool; no request reads through it"},
+	"refs/comment_nodes.go const CommentStoreJoins #1": {form: indexFormSystem,
+		why: "the joins of the comments the store holds a node for, which refs.CommentsNamingNoNode reads for the block-index tick in a transaction of the docs service's system store (docs/block_index_roll.go readEventsAfterCursor, s.store.Pool), and graphcensus's backfill and census read on the system store; no request reads through it"},
+	"api/search_as_of.go var searchAsOfShown #1": {form: indexFormKept, explain: groupISearchAtACut,
+		why: "k.id = store.CanonicalUUID(r.id) is the condition of the page's lateral sub-select of an ask hit (shown_ask), behind offset 0, which PostgreSQL does not pull up into the join: r.id, a column of the ranked page outside the sub-select, reaches it as a parameter rather than a column of the sub-select's own level, and PostgreSQL holds a leaky function applied to no column of that level leakproof, so asks_pkey serves it under row security"},
+	"api/search_as_of.go var searchAsOfShown #2": {form: indexFormKept, explain: groupISearchAtACut,
+		why: "c.id = store.CanonicalUUID(r.id) is the condition of the page's lateral sub-select of a comment hit (shown_comment), behind offset 0, which PostgreSQL does not pull up into the join: r.id, a column of the ranked page outside the sub-select, reaches it as a parameter rather than a column of the sub-select's own level, and PostgreSQL holds a leaky function applied to no column of that level leakproof, so comments_pkey serves it under row security"},
 }
 
 // The priorities read uses these plain indexes, which the sensitive-index catalog does not list.
@@ -1989,7 +2008,10 @@ type sensitiveIndex struct {
 // policy takes from the request role, since it holds no project_key, one holds the keyword legs
 // of a search at a cut to reading each matched post by its key, and that check to refusing a
 // control that compares each post's key with the guarded cast of its matched id
-// (requireSearchAtACutPostsKeyed), one holds the check of a read of a person's words under its
+// (requireSearchAtACutPostsKeyed), one holds each read that compares a table's key with an
+// expression of another relation's column computed apart to reading the table by that key, and
+// that check to refusing a control that compares the key with the expression itself
+// (requireComputedKeysKeepTheirIndexes), one holds the check of a read of a person's words under its
 // keys to refusing two plans that read them without their keys
 // (requirePersonWordsControlsFail), and one holds the check of the walk of a session write's
 // advice count under its keys to refusing that walk run without its lookup under row security
@@ -2088,6 +2110,9 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	})
 	t.Run("a_search_at_a_cut_reads_each_matched_post_by_its_key", func(t *testing.T) {
 		requireSearchAtACutPostsKeyed(t, database)
+	})
+	t.Run("a_key_compared_with_an_expression_computed_apart_keeps_its_index", func(t *testing.T) {
+		requireComputedKeysKeepTheirIndexes(t, database)
 	})
 	t.Run("a_search_at_a_cut_reads_each_later_version_through_its_item_index", func(t *testing.T) {
 		requireIndexKept(t, database, "search_text_versions_item_start", sensitiveIndex{table: "search_text_versions"},
@@ -2456,6 +2481,154 @@ func searchAtACutPostReadProblems(t *testing.T, catalog *planIndexCatalog, plan 
 	for _, table := range searchAtACutPostTables {
 		if !byKey[table] {
 			problems = append(problems, what+": CTE text_posts reads "+table+" by its primary key with an Index Cond nowhere")
+		}
+	}
+	return keyed, problems
+}
+
+// computedKeyRead is one request read that joins a table on its key compared with an expression of
+// another relation's column computed in a column of a sub-select behind `offset 0` (form F1),
+// where a join on the expression itself is what group I's search finds
+// (expressionOfAnotherRelationsColumn, builtComparison): explain is the read over a fixture that
+// holds groupCRows rows of table, aliases the read's aliases of table that join on the computed
+// key, index the table's index of that key, and fixed the text of the read's statement that
+// computes the key apart, which the control replaces with old, the join on the expression itself.
+type computedKeyRead struct {
+	at           string
+	explain      *indexExplain
+	table, index string
+	aliases      []string
+	fixed, old   string
+}
+
+// askRowFromJoiningTheExpressions is askRowFrom with the anchor's and the approval request's
+// documents joined on the guarded cast and the cast of the ask's jsonb themselves: the control's
+// form of its joins.
+var askRowFromJoiningTheExpressions = `from asks a
+	left join artifacts ba on ba.id = a.block_artifact_id
+	left join artifacts aa on aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + `
+	left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid`
+
+// anchorRefreshRead is the computedKeyRead of the anchor refresh's read statement
+// (docs.AnchorRefreshedAsksStatement, docs.AnchorRefreshedCommentsStatement) of the row of groupCID
+// kind and number groupCRead, whose table's alias is row: its join of artifacts aa on its anchor's
+// document, computed apart, and that join on store.CastableUUID itself.
+func anchorRefreshRead(at, statement, row, kind string) computedKeyRead {
+	cast := store.CastableUUID(row + `.anchor->>'artifact_id'`)
+	return computedKeyRead{at: at, explain: groupCStatement(statement, []string{groupCID(kind, groupCRead)}),
+		table: "artifacts", index: "artifacts_pkey", aliases: []string{"aa"},
+		fixed: "\n\t\tcross join lateral (select " + cast + " as id offset 0) anchor_artifact\n\t\tleft join artifacts aa on aa.id = anchor_artifact.id",
+		old:   "\n\t\tleft join artifacts aa on aa.id = " + cast}
+}
+
+// computedKeyReads are the request reads that compare a table's key with an expression of another
+// relation's column computed apart. askRowFrom's row explains a document's ask list
+// (listArtifactAsksQueryAll) of groupCArtifact, which no fixture ask is on, so the read is of few
+// asks and each join a probe of artifacts' 2,000 rows.
+var computedKeyReads = []computedKeyRead{
+	{at: "api/ask_rows.go var askRowFrom, read by api/asks.go var listArtifactAsksQueryAll", explain: groupCStatement(listArtifactAsksQueryAll, groupCArtifact),
+		table: "artifacts", index: "artifacts_pkey", aliases: []string{"aa", "pa"}, fixed: askRowFrom, old: askRowFromJoiningTheExpressions},
+	{at: "asof/shadows_asks.go var AsksWordingUnknownStatement", explain: groupDAtCut(asof.AsksWordingUnknownStatement, []string{groupCAsk}, groupACut),
+		table: "asks", index: "asks_pkey", aliases: []string{"r"},
+		fixed: "\n\tcross join lateral (select case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end as uuid offset 0) a_id\n\tjoin public.asks r on r.id = a_id.uuid",
+		old:   "\n\tjoin public.asks r on r.id = (case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)"},
+	anchorRefreshRead("docs/anchor_refresh.go var AnchorRefreshedAsksStatement", docs.AnchorRefreshedAsksStatement, "a", "a"),
+	anchorRefreshRead("docs/anchor_refresh.go var AnchorRefreshedCommentsStatement", docs.AnchorRefreshedCommentsStatement, "c", "c"),
+}
+
+// requireComputedKeysKeepTheirIndexes holds each read of computedKeyReads to reading its table, as
+// each alias that joins on the computed key, by the key's index with an Index Cond
+// (computedKeyReadProblems), under dispatch_app with the read's viewer, over its fixture. A
+// control of each puts the read's old join back (fixed replaced by old), and the check must fail
+// it: the expression's functions are not leakproof, so under row security the join on it keeps no
+// index of the key, and the plan reads the table another way, with a Seq Scan where the planner is
+// free to choose. Each read's plan and its control's are explained in one transaction of the request
+// store under the read's viewer, after one write of its fixture, and the transaction is rolled back.
+func requireComputedKeysKeepTheirIndexes(t *testing.T, database *store.Store) {
+	t.Helper()
+	catalog := newPlanIndexCatalog(database)
+	for _, read := range computedKeyReads {
+		t.Run(read.at, func(t *testing.T) {
+			explain := read.explain
+			if held := strings.Count(explain.statement, read.fixed); held != 1 {
+				t.Fatalf("%s holds %d of its join on the computed key, want 1: the control plants on it", read.at, held)
+			}
+			ctx := context.Background()
+			tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, explain.viewer))
+			if err != nil {
+				t.Fatalf("begin the read's transaction under its viewer: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			setLocalRole(t, tx, "none")
+			for _, statement := range explain.fixture {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					t.Fatalf("write the read's fixture (%s): %v", statement, err)
+				}
+			}
+			setLocalRole(t, tx, store.RequestRole)
+			_, planJSON := explainedPlan(t, tx, explain.statement, explain.arguments, "")
+			plan := explaintest.OnePlan(t, []byte(planJSON))
+			keyed, problems := computedKeyReadProblems(t, catalog, plan, read, read.at)
+			if len(problems) > 0 {
+				t.Errorf("under dispatch_app the read joins %s on its computed key with no key on the row:\n  %s\n%s",
+					read.table, strings.Join(problems, "\n  "), explaintest.Outline(t, plan))
+			} else {
+				t.Logf("%s reads %s by its key:\n  %s", read.at, read.table, strings.Join(keyed, "\n  "))
+			}
+			subject := read.at + ", with " + read.table + "' key compared with the expression itself"
+			_, controlJSON := explainedPlan(t, tx, strings.Replace(explain.statement, read.fixed, read.old, 1), explain.arguments, "")
+			controlPlan := explaintest.OnePlan(t, []byte(controlJSON))
+			_, refused := computedKeyReadProblems(t, catalog, controlPlan, read, subject)
+			explaintest.RequireControlFails(t, subject, "the control", "a join on "+read.index+" from a read of "+read.table+" that no key serves",
+				controlPlan, func(tb testing.TB) {
+					for _, problem := range refused {
+						tb.Errorf("%s", problem)
+					}
+				})
+		})
+	}
+}
+
+// computedKeyReadProblems reads each read of read's table under one of read's aliases in plan, and
+// answers those that are a scan of read's index with an Index Cond and a phrase naming what for
+// each other: a Seq Scan, which reads every row, or a scan of an index with no Index Cond, which
+// reads the whole index, or of another index. An alias the plan reads by the index with an Index
+// Cond nowhere is a problem too. A Bitmap Index Scan names no relation and no alias: its table is
+// its index's (planIndexCatalog), and its alias the Bitmap Heap Scan's above it. Other reads of
+// the table, a table's policy among them, are not judged.
+func computedKeyReadProblems(t *testing.T, catalog *planIndexCatalog, plan json.RawMessage, read computedKeyRead, what string) (keyed, problems []string) {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	byKey := map[string]bool{}
+	for _, scan := range nodes {
+		indexed := slices.Contains(searchIndexScanTypes, scan.Type)
+		if scan.Type != "Seq Scan" && !indexed {
+			continue
+		}
+		table := scan.Relation
+		if indexed && table == "" {
+			table, _ = catalog.of(t, scan.Index)
+		}
+		alias := scan.Alias
+		for above := scan.Parent; alias == "" && above >= 0; above = nodes[above].Parent {
+			if nodes[above].Type == "Bitmap Heap Scan" {
+				alias = nodes[above].Alias
+			}
+		}
+		if table != read.table || !slices.Contains(read.aliases, alias) {
+			continue
+		}
+		described := fmt.Sprintf("%s as %s (Index Cond: %s)", scan, alias, scan.IndexCond)
+		if !indexed || scan.Index != read.index || scan.IndexCond == "" {
+			problems = append(problems, what+": "+described)
+			continue
+		}
+		byKey[alias] = true
+		keyed = append(keyed, described)
+	}
+	for _, alias := range read.aliases {
+		if !byKey[alias] {
+			problems = append(problems, what+": the plan reads "+read.table+" as "+alias+" by "+read.index+" with an Index Cond nowhere")
 		}
 	}
 	return keyed, problems
@@ -2957,7 +3130,23 @@ func plainIndexColumns(t *testing.T, database *store.Store) map[string]bool {
 // column compared with a cast of another relation's column (castOfAnotherColumn: to a type other
 // than text, which castOnTheRightSide reads, or a parenthesised one to text) or with a case whose
 // branch casts one (caseOfAnotherColumn), on the right of the comparison: a cast of a parameter
-// alone names no column, and one behind `offset 0` is compared with its sub-select's column.
+// alone names no column, and one behind `offset 0` is compared with its sub-select's column. And a
+// qualified column compared with an expression of another relation's column that applies a
+// function PostgreSQL holds leaky (expressionOfAnotherRelationsColumn): a parenthesised expression,
+// cast or not, whose inside names a column and applies ->, ->>, a cast, a regex (~), `||` or a
+// call to it (`pa.id = (a.approval->>'artifact_id')::uuid`, `r.id = (case when
+// pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)`), or a column's jsonb field (`i.key =
+// w.kept->>'issue_key'`). The operand may be the SQL a Go call next to the literal builds: a
+// literal that ends with the comparison and is followed, in its concatenation, by
+// store.CanonicalUUID or store.CastableUUID of a string literal (builtComparison), which is read
+// as the SQL that call builds (`aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`)). Under
+// row security PostgreSQL tests such a condition after the table's policy, since the function
+// leaks the other relation's column, so the compared key keeps no index. An expression of
+// parameters alone names no column, one computed behind `offset 0` or in its own column is compared
+// as that column, and a case over null tests of plain columns calls nothing, so none matches. A
+// parenthesised sub-select is no such operand: its own comparisons are read where they stand. A
+// comparison inside an `exists` matches as any other does, since PostgreSQL pulls a simple `exists`
+// up into a semi-join, where the outer relation's column is a column of the join's condition.
 var (
 	sqlStatementShape       = regexp.MustCompile(`(?is)\b(select|update|delete|insert|where|join)\b`)
 	appliedToColumn         = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(not\s+like\b|like\b|ilike\b|~\*|!~\*?|~|@>|\?\|\s|\?&\s|\?\s*'|->>\s*'[^']*'\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|\bis\b)|::\s*text\b\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|~))`)
@@ -2967,6 +3156,23 @@ var (
 	functionOfAnotherColumn = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*(?:any\s*\(\s*)?\b(?:split_part|lower|upper|substr|substring|left|right|btrim|ltrim|rtrim|replace|regexp_replace|concat|concat_ws|format|md5)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)`)
 	castOfAnotherColumn     = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*(?:\(\s*[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\s*\)\s*::\s*(?:text|uuid|int|integer|bigint|smallint|numeric|jsonb|json|timestamptz|timestamp|date|boolean)|[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\s*::\s*(?:uuid|int|integer|bigint|smallint|numeric|jsonb|json|timestamptz|timestamp|date|boolean))\b`)
 	caseOfAnotherColumn     = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*case\b[^;]*?\bthen\s+\(?\s*[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\s*\)?\s*::\s*[a-z_][a-z0-9_]*`)
+	// comparedColumn is a qualified column compared (=, <>, !=) where the operand after it begins,
+	// and comparisonAtTheEnd one that ends a string literal, whose operand the Go call after the
+	// literal builds; comparedOperand is the operand at the start of a run of SQL: a parenthesised
+	// expression of up to three levels of parentheses, or a column's jsonb field, either one cast or
+	// not.
+	comparedColumn     = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*`)
+	comparisonAtTheEnd = regexp.MustCompile(`(?i)\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\s*(?:=|<>|!=)\s*$`)
+	comparedOperand    = regexp.MustCompile(`(?i)^(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*(?:\s*->>?\s*'[^']*')+)(?:\s*::\s*[a-z_][a-z0-9_]*)?`)
+	// leakyOperator is an operator PostgreSQL holds leaky over its operands: ->, ->>, a cast, a
+	// regex match, `||`. sqlCall is a word called as a function, which leaks too unless
+	// sqlCallKeywords names it, and subSelect a parenthesised expression's inside that is a
+	// sub-select.
+	leakyOperator   = regexp.MustCompile(`->|::|~|\|\|`)
+	sqlCall         = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s*\(`)
+	sqlCallKeywords = map[string]bool{"select": true, "exists": true, "in": true, "any": true, "all": true, "array": true, "row": true,
+		"case": true, "when": true, "then": true, "else": true, "end": true, "and": true, "or": true, "not": true, "is": true, "null": true}
+	subSelect = regexp.MustCompile(`(?i)^\s*select\b`)
 	// qualifiedColumn is a column named with its relation, as an argument of a function of
 	// another relation's column names it.
 	qualifiedColumn = regexp.MustCompile(`(?i)\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\b`)
@@ -3077,6 +3283,221 @@ func TestTheGroupISearchFindsAKeyComparedWithACastOfAnotherRelationsColumn(t *te
 	}
 }
 
+// expressionOfAnotherRelationsColumn is each place in text where a qualified column is compared
+// (comparedColumn) with an operand (comparedOperand) that leakyExpression holds leaky, as
+// [comparison, relation, column, operand], the compared column at index 2 as every other shape's
+// match holds it. Each comparison's operand is read where it begins, so a comparison inside another
+// one's operand is read too.
+func expressionOfAnotherRelationsColumn(text string) [][]string {
+	var matches [][]string
+	for _, at := range comparedColumn.FindAllStringSubmatchIndex(text, -1) {
+		operand := comparedOperand.FindString(text[at[1]:])
+		if operand == "" || !leakyExpression(operand) {
+			continue
+		}
+		matches = append(matches, []string{text[at[0]:at[1]] + operand, text[at[2]:at[3]], text[at[4]:at[5]], operand})
+	}
+	return matches
+}
+
+// leakyExpression reports whether operand, a match of comparedOperand, applies a function
+// PostgreSQL holds leaky to a column of a relation: a column's jsonb field always does, and a
+// parenthesised expression does where its inside, quoted literals left out, names a column
+// (qualifiedColumn) and applies a leaky operator (leakyOperator) or calls a function (sqlCall) to
+// it. A parenthesised column alone, cast or not, is castOfAnotherColumn's to read, and a
+// parenthesised sub-select is none.
+func leakyExpression(operand string) bool {
+	if operand[0] != '(' {
+		return true
+	}
+	inside := sqlLiteral.ReplaceAllString(operand[1:strings.LastIndexByte(operand, ')')], "''")
+	if subSelect.MatchString(inside) || !qualifiedColumn.MatchString(inside) {
+		return false
+	}
+	if leakyOperator.MatchString(inside) {
+		return true
+	}
+	for _, call := range sqlCall.FindAllStringSubmatch(inside, -1) {
+		if !sqlCallKeywords[strings.ToLower(call[1])] {
+			return true
+		}
+	}
+	return false
+}
+
+// uuidBuilders are the functions of package store that build SQL over the text they are given,
+// each a guarded cast to uuid whose regex or pg_input_is_valid, and whose cast, PostgreSQL holds
+// leaky.
+var uuidBuilders = map[string]func(string) string{"CanonicalUUID": store.CanonicalUUID, "CastableUUID": store.CastableUUID}
+
+// builtComparison is the match of expressionOfAnotherRelationsColumn in the comparison text ends
+// with (comparisonAtTheEnd), read with the SQL that next builds as its operand, where next is a
+// call of a function of uuidBuilders whose one argument is a string literal: the SQL that function
+// builds over the literal, which the search builds with the same function. It is nil for any other
+// next, and where the operand is not leaky: one of a parameter alone names no column.
+func builtComparison(text string, next ast.Expr) []string {
+	call, ok := next.(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return nil
+	}
+	function, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	if pkg, ok := function.X.(*ast.Ident); !ok || pkg.Name != "store" {
+		return nil
+	}
+	builder, ok := uuidBuilders[function.Sel.Name]
+	if !ok {
+		return nil
+	}
+	argument, ok := call.Args[0].(*ast.BasicLit)
+	if !ok || argument.Kind != token.STRING {
+		return nil
+	}
+	operand, err := strconv.Unquote(argument.Value)
+	compared := comparisonAtTheEnd.FindString(text)
+	if err != nil || compared == "" {
+		return nil
+	}
+	matches := expressionOfAnotherRelationsColumn(compared + builder(operand))
+	if len(matches) == 0 {
+		return nil
+	}
+	return matches[0]
+}
+
+// TestTheGroupISearchFindsAKeyComparedWithAnExpressionOfAnotherRelationsColumn holds the search of
+// group I (groupIConditions, over a planted Go file whose one var holds a statement) to the shape
+// of expressionOfAnotherRelationsColumn and builtComparison. A key compared with a cast of another
+// relation's jsonb field, with store.CastableUUID or store.CanonicalUUID of another relation's
+// column built by a Go call next to the literal, whether the call ends the statement or another
+// literal follows it, with a guarded cast in parentheses, with a jsonb field, or with a cast inside
+// an `exists`, which PostgreSQL pulls up into a semi-join, is found, naming the key. The same casts
+// computed in their own columns behind `offset 0` (the forms of askDocumentArtifactsQuery and
+// AskEventsAtCut), casts of a parameter alone, written in the literal or built by
+// store.CanonicalUUID, and a case over null tests of plain columns, which calls no function, are
+// not.
+func TestTheGroupISearchFindsAKeyComparedWithAnExpressionOfAnotherRelationsColumn(t *testing.T) {
+	t.Parallel()
+	for _, planted := range []struct {
+		// declaration is the planted file's one declaration, the statement as Go source; column is
+		// the compared column the search names, empty where it must find nothing.
+		name, declaration, column string
+	}{
+		{"a cast of a jsonb field in a join", `var read = "select pa.id from asks a left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid"`, "id"},
+		{"store.CastableUUID of a jsonb field, a Go call after the literal",
+			`var read = "select aa.id from asks a left join artifacts aa on aa.id = " + store.CastableUUID("a.anchor->>'artifact_id'")`, "id"},
+		{"store.CanonicalUUID of another relation's column, a Go call between two literals",
+			`var read = "select c.id from text_matched v join comments c on c.id = " + store.CanonicalUUID("v.id") + " where v.kind = 'comment'"`, "id"},
+		{"a guarded cast in parentheses", `var read = "select a.id from unnest($1::text[]) as a(id) join asks r on r.id = (case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)"`, "id"},
+		{"a jsonb field", `var read = "select i.title from walked w left join issues i on i.key = w.kept->>'issue_key'"`, "key"},
+		{"a cast of a jsonb field inside an exists",
+			`var read = "select k.id from request_keys k where exists (select 1 from messages m where m.id = (k.recovery ->> 'message_id')::uuid)"`, "id"},
+		{"the casts in their own columns behind offset 0",
+			`var read = "select aa.id from (select a.id, " + store.CastableUUID("a.anchor->>'artifact_id'") + " as anchor_artifact, (a.approval->>'artifact_id')::uuid as approval_artifact from asks a where a.id = any($1::text[]::uuid[]) offset 0) a left join artifacts aa on aa.id = a.anchor_artifact left join artifacts pa on pa.id = a.approval_artifact"`, ""},
+		{"the guarded cast in its own column of a lateral behind offset 0",
+			`var read = "select k.id from unnest($1::text[]) as u(id) cross join lateral (select case when pg_input_is_valid(u.id, 'uuid') then u.id::uuid end as uuid offset 0) u_id join asks k on k.id = u_id.uuid"`, ""},
+		{"a guarded cast of a parameter alone", `var read = "select a.id from artifacts a where a.id = (case when pg_input_is_valid($1, 'uuid') then $1::uuid end)"`, ""},
+		{"store.CanonicalUUID of a parameter alone, a Go call", `var read = "select a.id from artifacts a where a.id = " + store.CanonicalUUID("$1")`, ""},
+		{"a case over null tests of plain columns",
+			`var read = "select a.id from asks k left join artifacts a on a.id = (case when k.artifact_id is null then k.block_artifact_id else k.artifact_id end)"`, ""},
+	} {
+		file, err := parser.ParseFile(token.NewFileSet(), "planted.go", "package planted\n\n"+planted.declaration+"\n", parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("%s: parse the planted file: %v", planted.name, err)
+		}
+		var matches [][]string
+		for _, decl := range file.Decls {
+			for _, unit := range declarationUnits(decl) {
+				for _, condition := range groupIConditions(unit.node) {
+					matches = append(matches, condition.match)
+				}
+			}
+		}
+		if found := len(matches) > 0; found != (planted.column != "") {
+			t.Errorf("%s: the search found %q, want found=%t", planted.name, matches, planted.column != "")
+		}
+		for _, match := range matches {
+			if match[2] != planted.column {
+				t.Errorf("%s: the search names the compared column %q, want %s", planted.name, match[2], planted.column)
+			}
+		}
+	}
+}
+
+// groupICondition is one place in a string literal where the search of group I finds a shape: the
+// literal, and the shape's match, whose compared column is at index 2.
+type groupICondition struct {
+	literal *ast.BasicLit
+	match   []string
+}
+
+// groupIConditions is every place in root's string literals that read as SQL where a shape of
+// group I applies, literal by literal in the order the walk meets them, and within a literal shape
+// by shape: an operator that is not leakproof applied to a column, a column cast to text on the
+// right, a concatenation on the left and on the right, a function, a cast or a case of another
+// relation's column, an expression of another relation's column, and last the comparison the
+// literal ends with where the operand after the literal in its concatenation (+) is a call that
+// builtComparison reads.
+func groupIConditions(root ast.Node) []groupICondition {
+	followedBy := map[*ast.BasicLit]ast.Expr{}
+	var found []groupICondition
+	ast.Inspect(root, func(node ast.Node) bool {
+		if sum, ok := node.(*ast.BinaryExpr); ok && sum.Op == token.ADD {
+			operands := concatenatedOperands(sum)
+			for i := range len(operands) - 1 {
+				if literal, ok := operands[i].(*ast.BasicLit); ok && literal.Kind == token.STRING {
+					followedBy[literal] = operands[i+1]
+				}
+			}
+			return true
+		}
+		literal, ok := node.(*ast.BasicLit)
+		if !ok || literal.Kind != token.STRING {
+			return true
+		}
+		text, err := strconv.Unquote(literal.Value)
+		if err != nil || !sqlStatementShape.MatchString(text) {
+			return true
+		}
+		matches := append(appliedToColumn.FindAllStringSubmatch(text, -1), castOnTheRightSide.FindAllStringSubmatch(text, -1)...)
+		matches = append(matches, concatenatedOnTheLeft.FindAllStringSubmatch(text, -1)...)
+		for _, match := range concatenatedOnTheRight.FindAllStringSubmatch(text, -1) {
+			if concatenatesAColumn(match[3]) {
+				matches = append(matches, match)
+			}
+		}
+		matches = append(matches, functionOfAnotherRelationsColumn(text)...)
+		matches = append(matches, castOfAnotherRelationsColumn(text)...)
+		matches = append(matches, expressionOfAnotherRelationsColumn(text)...)
+		if built := builtComparison(text, followedBy[literal]); built != nil {
+			matches = append(matches, built)
+		}
+		for _, match := range matches {
+			found = append(found, groupICondition{literal: literal, match: match})
+		}
+		return true
+	})
+	return found
+}
+
+// concatenatedOperands is the operands of expr, a string concatenation, left to right: an operand
+// that is itself a concatenation, in parentheses or not, gives its own operands in its place.
+func concatenatedOperands(expr ast.Expr) []ast.Expr {
+	switch typed := expr.(type) {
+	case *ast.ParenExpr:
+		if inner, ok := typed.X.(*ast.BinaryExpr); ok && inner.Op == token.ADD {
+			return concatenatedOperands(inner)
+		}
+	case *ast.BinaryExpr:
+		if typed.Op == token.ADD {
+			return append(concatenatedOperands(typed.X), concatenatedOperands(typed.Y)...)
+		}
+	}
+	return []ast.Expr{expr}
+}
+
 // plainIndexCondition site is one statement of group I the search found.
 type plainIndexConditionSite struct {
 	key, text string
@@ -3084,8 +3505,8 @@ type plainIndexConditionSite struct {
 }
 
 // plainIndexConditionSites is every statement of group I in the request packages' non-test files:
-// each string literal that reads as SQL, each place in it where an operator that is not leakproof
-// is applied to a column of columns, keyed "<package>/<file> <function> #<ordinal>".
+// each place in a string literal that reads as SQL where a shape of group I applies to a column of
+// columns (groupIConditions), keyed "<package>/<file> <function> #<ordinal>".
 func plainIndexConditionSites(t *testing.T, columns map[string]bool) []plainIndexConditionSite {
 	t.Helper()
 	var sites []plainIndexConditionSite
@@ -3104,37 +3525,17 @@ func plainIndexConditionSites(t *testing.T, columns map[string]bool) []plainInde
 			for _, decl := range file.Decls {
 				for _, unit := range declarationUnits(decl) {
 					counts := 0
-					ast.Inspect(unit.node, func(node ast.Node) bool {
-						literal, ok := node.(*ast.BasicLit)
-						if !ok || literal.Kind != token.STRING {
-							return true
+					for _, condition := range groupIConditions(unit.node) {
+						if !columns[strings.ToLower(condition.match[2])] {
+							continue
 						}
-						text, err := strconv.Unquote(literal.Value)
-						if err != nil || !sqlStatementShape.MatchString(text) {
-							return true
-						}
-						matches := append(appliedToColumn.FindAllStringSubmatch(text, -1), castOnTheRightSide.FindAllStringSubmatch(text, -1)...)
-						matches = append(matches, concatenatedOnTheLeft.FindAllStringSubmatch(text, -1)...)
-						for _, match := range concatenatedOnTheRight.FindAllStringSubmatch(text, -1) {
-							if concatenatesAColumn(match[3]) {
-								matches = append(matches, match)
-							}
-						}
-						matches = append(matches, functionOfAnotherRelationsColumn(text)...)
-						matches = append(matches, castOfAnotherRelationsColumn(text)...)
-						for _, match := range matches {
-							if !columns[strings.ToLower(match[2])] {
-								continue
-							}
-							counts++
-							sites = append(sites, plainIndexConditionSite{
-								key:  fmt.Sprintf("%s/%s %s #%d", pkg, name, unit.name, counts),
-								text: strings.TrimSpace(match[0]),
-								line: fset.Position(literal.Pos()).Line,
-							})
-						}
-						return true
-					})
+						counts++
+						sites = append(sites, plainIndexConditionSite{
+							key:  fmt.Sprintf("%s/%s %s #%d", pkg, name, unit.name, counts),
+							text: strings.TrimSpace(condition.match[0]),
+							line: fset.Position(condition.literal.Pos()).Line,
+						})
+					}
 				}
 			}
 		}
