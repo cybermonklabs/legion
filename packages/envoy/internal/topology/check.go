@@ -170,23 +170,23 @@ func lowers[N number](declared, deployed N) bool {
 
 // The reasons Apply gives for a difference it leaves as the hub holds it.
 const (
-	loweredBytes      = "Apply never lowers a byte limit: the server deletes the stored messages past a lower one"
-	loweredMessages   = "Apply never lowers a message limit: the server deletes the stored messages past a lower one"
-	loweredPerSubject = "Apply never lowers a per-subject message limit, a bucket's history: the server deletes the stored messages past a lower one at once"
-	loweredAge        = "Apply never lowers an age: the server deletes the stored messages older than a lower one"
-	loweredReplicas   = "Apply never lowers a replica count: the hub would keep fewer copies of what it stores"
-	changedRetention  = "Apply never changes retention: a change from limits to interest deletes the stored messages no consumer wants"
-	changedStorage    = "nats-server changes no stream's storage in place"
-	deleteAllowed     = "nats-server turns no stream's deny delete off in place"
-	purgeAllowed      = "nats-server turns no stream's deny purge off in place"
-	notDurable        = "nats-server makes no consumer of another name or durability in place"
-	pushOrPull        = "nats-server turns no pull consumer into a push consumer, or back, and changes no push consumer's deliver subject, in place"
-	changedAckPolicy  = "nats-server changes no consumer's ack policy in place"
-	changedConsumer   = "nats-server changes no consumer's storage in place"
+	loweredBytes           = "Apply never lowers a byte limit: the server deletes the stored messages past a lower one"
+	loweredMessages        = "Apply never lowers a message limit: the server deletes the stored messages past a lower one"
+	loweredPerSubject      = "Apply never lowers a per-subject message limit, a bucket's history: the server deletes the stored messages past a lower one at once"
+	loweredAge             = "Apply never lowers an age: the server deletes the stored messages older than a lower one"
+	loweredReplicas        = "Apply never lowers a replica count: the hub would keep fewer copies of what it stores"
+	changedRetention       = "Apply never changes retention: a change from limits to interest deletes the stored messages no consumer wants"
+	changedStorage         = "nats-server changes no stream's storage in place"
+	deleteAllowed          = "nats-server turns no stream's deny delete off in place"
+	purgeAllowed           = "nats-server turns no stream's deny purge off in place"
+	notDurable             = "nats-server makes no consumer of another name or durability in place"
+	pushOrPull             = "nats-server turns no pull consumer into a push consumer, or back, and changes no push consumer's deliver subject, in place"
+	changedAckPolicy       = "nats-server changes no consumer's ack policy in place"
+	changedConsumerStorage = "nats-server changes no consumer's storage in place"
 )
 
-// streamFields are the fields of step 6 of the table's rules in which deployed, a stream's
-// configuration on the hub, differs from declared, its row's, in this order: subjects (as a set),
+// streamFields are the compared fields in which deployed, a stream's configuration on the hub,
+// differs from declared, its row's, in this order: subjects (as a set),
 // retention, storage, replicas, discard, age, byte limit, message limit, per-subject message limit,
 // message size, duplicate window, roll-ups, deny delete, deny purge, direct gets, mirror direct
 // gets, each metadata key the row declares, and any source, mirror, republish or subject transform,
@@ -319,8 +319,8 @@ func sourceNames(sources []*nats.StreamSource) []string {
 	return names
 }
 
-// consumerFields are the fields of step 6 of the table's rules in which deployed, a consumer's
-// configuration on the hub, differs from declared, its row's, in this order: durable name,
+// consumerFields are the compared fields in which deployed, a consumer's configuration on the hub,
+// differs from declared, its row's, in this order: durable name,
 // deliver subject (a pull consumer has none), ack policy, filter subjects, ack wait, redelivery
 // limit, replicas and storage. Every other field is not compared. declared is first given the
 // server's defaults (withConsumerDefaults), and a replica count of 0 on either side is the
@@ -350,7 +350,7 @@ func consumerFields(declared, deployed nats.ConsumerConfig, streamReplicas int) 
 	}
 	limit(&f, "num_replicas", replicasOf(declared, streamReplicas), replicasOf(deployed, streamReplicas), loweredReplicas, func(c *nats.ConsumerConfig) { c.Replicas = declared.Replicas })
 	if declared.MemoryStorage != deployed.MemoryStorage {
-		f.add("mem_storage", declared.MemoryStorage, deployed.MemoryStorage, changedConsumer, nil)
+		f.add("mem_storage", declared.MemoryStorage, deployed.MemoryStorage, changedConsumerStorage, nil)
 	}
 	return f
 }

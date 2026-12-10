@@ -543,8 +543,8 @@ func topologyPublish(t *testing.T) []string {
 	return publish
 }
 
-// The topology service's grant changes only the stores topology.Declared() holds (R5 of
-// dispatch://INFRA-8492). Its publish list is topologyPublish's, entry for entry and in order, so a
+// The topology service's grant changes only the stores topology.Declared() holds.
+// Its publish list is topologyPublish's, entry for entry and in order, so a
 // store or consumer of the table without each of its entries, or an entry of no store of the
 // table, fails here; the walk reaches a bucket and a consumer, since the table holds the listener
 // state bucket and the revisions stream with Dispatch's durable. No publish entry collides, by
@@ -1143,13 +1143,12 @@ func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []s
 
 // A grant that holds the create or the update of a stream outside topology.Declared() can give
 // that stream a configuration whose source is ENVOY_CI_REVISIONS, and read the copies through any
-// read of that stream it holds (the comment on natsgrant.Measure): the indirect path of R7 of
-// dispatch://INFRA-8492, which stays open until the production cut. This inventory names, for each
-// row of grantTable that holds such a call (undeclaredStreamChanges), the cut that takes it away:
-// dispatch://INFRA-8495's in production and dispatch://INFRA-7052's task s-grant-cut in natsgrant,
-// which take every stream create and update off the serving grants. The held operator's grant
-// keeps them, since after the cut it alone makes and changes a stream, inside a writer hold that
-// refuses every other client, and R7 excepts it. Topology() is walked and holds none, since each
+// read of that stream it holds (the comment on natsgrant.Measure). This indirect read stays open
+// until the production cut. This inventory names, for each row of grantTable that holds such a
+// call (undeclaredStreamChanges), the cut that removes stream creates and updates from serving
+// grants in production and in the grant table. The held operator keeps those calls: after the
+// cut it alone makes and changes a stream, inside a writer hold that refuses every other client.
+// Topology() is walked and holds none, since each
 // of its stream calls names a declared stream. So a grant that gains such a call, or one that
 // loses its last, fails here, naming it. It asserts no read: whether a read through such a source
 // succeeds is no claim of it. The control is the reader itself: a wildcard over the JetStream API

@@ -22,11 +22,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// fileStoreLimit is the file store limit of each member of a test's cluster
-// (testnats.FileStoreLimit): the revisions stream reserves its byte limit, about 47 GiB, on each of
-// its three copies, past what a member that takes 75% of a test machine's free disk holds.
-const fileStoreLimit = 1 << 40
-
 // revisionsMaxBytes is R2's byte limit at the fixture's readings: ⌈3,600 × 10 × r × s ÷ 0.7⌉,
 // rounded up to 48,424 MiB.
 const revisionsMaxBytes = 50_776_244_224
@@ -56,8 +51,8 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// hub is a test's own three-member cluster, each member taking fileStoreLimit, with the
-// connection the topology's calls take and the test's own admin connection.
+// hub is a test's own three-member cluster, each member taking testnats.LargeFileStoreLimit,
+// with the connection the topology's calls take and the test's own admin connection.
 type hub struct {
 	cluster *testnats.Cluster
 	// js is the topology's connection's JetStream context. Its connection is to member 0, where
@@ -74,7 +69,7 @@ type hub struct {
 // startHub starts a test's hub.
 func startHub(t *testing.T) *hub {
 	t.Helper()
-	cluster := testnats.FileStoreLimit(fileStoreLimit).StartCluster(t, 3)
+	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -286,9 +281,9 @@ func (w *writeWatch) requireNone(t *testing.T, call string) {
 	}
 }
 
-// On an empty hub the apply makes the revisions stream and Dispatch's durable with R1's settings,
-// field by field, and the topology metadata on the stream, and returns one change for each store
-// and consumer it made.
+// On an empty hub the apply makes the revisions stream and Dispatch's durable with the declared
+// settings, field by field, and the topology metadata on the stream, and returns one change for
+// each store and consumer it made.
 func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)

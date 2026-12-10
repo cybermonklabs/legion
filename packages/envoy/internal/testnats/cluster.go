@@ -77,6 +77,10 @@ func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 // limit in the store without writing it.
 type FileStoreLimit int64
 
+// LargeFileStoreLimit is a limit nats-server takes as given, above the revisions stream's
+// reservation on each member.
+const LargeFileStoreLimit FileStoreLimit = 1 << 40
+
 // noFileStoreLimit is the limit of a cluster StartCluster, StartClusterConfig or
 // StartClusterWithCallout starts: its members' configurations name none, as `jetstream {}`.
 const noFileStoreLimit FileStoreLimit = 0
@@ -84,14 +88,8 @@ const noFileStoreLimit FileStoreLimit = 0
 // StartCluster is StartCluster with each member taking l as its file store limit.
 func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
-	return l.StartClusterConfig(t, n, "")
-}
-
-// StartClusterConfig is StartClusterConfig with each member taking l as its file store limit.
-func (l FileStoreLimit) StartClusterConfig(t testing.TB, n int, config string) *Cluster {
-	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, n, config)
+	cluster := l.startCluster(t, n, "")
 	cluster.AwaitReady(t)
 	return cluster
 }

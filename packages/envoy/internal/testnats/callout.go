@@ -4,6 +4,8 @@ package testnats
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -67,6 +69,18 @@ func MakeCalloutKeys() (CalloutKeys, error) {
 	return keys, nil
 }
 
+// WriteSeeds writes the service, issuer and curve seeds into dir, each readable by its owner alone.
+func (k CalloutKeys) WriteSeeds(dir string) error {
+	for name, seed := range map[string]string{
+		"service.seed": k.ServiceSeed, "issuer.seed": k.IssuerSeed, "xkey.seed": k.XKeySeed,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(seed), 0o600); err != nil {
+			return fmt.Errorf("write %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
 // StaticUser is an nkey user a callout server admits by its own configuration, listed in the
 // callout's auth_users so the server never asks the service about it, with the grant the server
 // holds it to.
@@ -108,10 +122,10 @@ func CalloutAccountsConfig(keys CalloutKeys, accounts CalloutAccounts, static ..
 	return calloutConfig(keys, &accounts, static)
 }
 
-// calloutAuthorization is CalloutConfig's authorization block alone, every user in the global
+// CalloutAuthorization is CalloutConfig's authorization block alone, every user in the global
 // account, which a cluster member's configuration takes after its own JetStream and cluster blocks
 // (StartClusterWithCallout).
-func calloutAuthorization(keys CalloutKeys, static ...StaticUser) string {
+func CalloutAuthorization(keys CalloutKeys, static ...StaticUser) string {
 	return strings.TrimPrefix(calloutConfig(keys, nil, static), "jetstream {}\n")
 }
 
@@ -283,7 +297,7 @@ func (l FileStoreLimit) startClusterWithCallout(t testing.TB, n int, keys Callou
 	t.Helper()
 	readySeed, readyKey := User(t)
 	ready := StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}}
-	cluster := l.startCluster(t, n, calloutAuthorization(keys, append(slices.Clone(static), ready)...))
+	cluster := l.startCluster(t, n, CalloutAuthorization(keys, append(slices.Clone(static), ready)...))
 	cluster.readySeed = readySeed
 	cluster.AwaitReady(t)
 	for _, server := range cluster.Servers {

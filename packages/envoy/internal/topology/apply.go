@@ -131,11 +131,11 @@ func applyStore(ctx context.Context, js nats.JetStreamContext, updater Updater, 
 			return changes, nil, nil
 		}
 		for _, consumer := range store.Consumers {
-			config := consumer.Config
-			if _, err := js.AddConsumer(name, &config, nats.Context(ctx)); err != nil {
-				return changes, nil, fmt.Errorf("make %s: %w", named(name, config.Durable), err)
+			change, err := makeConsumer(ctx, js, name, consumer)
+			if err != nil {
+				return changes, nil, err
 			}
-			changes = append(changes, Change{Stream: name, Consumer: config.Durable})
+			changes = append(changes, change)
 		}
 		return changes, nil, nil
 	}
@@ -178,11 +178,11 @@ func applyConsumer(ctx context.Context, js nats.JetStreamContext, updater Update
 		if names == FreshNames {
 			return nil, nil, nil
 		}
-		config := consumer.Config
-		if _, err := js.AddConsumer(stream, &config, nats.Context(ctx)); err != nil {
-			return nil, nil, fmt.Errorf("make %s: %w", named(stream, durable), err)
+		change, err := makeConsumer(ctx, js, stream, consumer)
+		if err != nil {
+			return nil, nil, err
 		}
-		return []Change{{Stream: stream, Consumer: durable}}, nil, nil
+		return []Change{change}, nil, nil
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
@@ -206,6 +206,15 @@ func applyConsumer(ctx context.Context, js nats.JetStreamContext, updater Update
 		}
 	}
 	return changes, refusals, nil
+}
+
+// makeConsumer creates consumer on stream and returns the change naming it.
+func makeConsumer(ctx context.Context, js nats.JetStreamContext, stream string, consumer topology.Consumer) (Change, error) {
+	config := consumer.Config
+	if _, err := js.AddConsumer(stream, &config, nats.Context(ctx)); err != nil {
+		return Change{}, fmt.Errorf("make %s: %w", named(stream, config.Durable), err)
+	}
+	return Change{Stream: stream, Consumer: config.Durable}, nil
 }
 
 // readConsumer reads the consumer durable on stream through updater: a pull consumer through

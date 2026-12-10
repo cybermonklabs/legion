@@ -8,7 +8,6 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -48,9 +47,9 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// The table holds the four stores and one durable of R1, in R1's order and with R1's settings, each
-// row naming its owner and the source of its settings; the revisions subjects lie outside the
-// notification stream's.
+// The table holds exactly four stores and one durable in declaration order, with the declared
+// settings, each row naming its owner and the source of its settings; the revisions subjects
+// lie outside the notification stream's.
 func TestTheTableDeclaresExactlyTheFourStoresAndOneDurable(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
@@ -123,24 +122,10 @@ func TestTheTableDeclaresExactlyTheFourStoresAndOneDurable(t *testing.T) {
 
 	notifications := bus.NotificationTopicPrefix + ">"
 	for _, subject := range append(slices.Clone(revisions.Subjects), durable.FilterSubject) {
-		if subjectsOverlap(subject, notifications) {
+		if bus.SubjectsOverlap(subject, notifications) {
 			t.Errorf("revisions subject %s overlaps %s, the notification stream's", subject, notifications)
 		}
 	}
-}
-
-// subjectsOverlap reports whether some subject matches both filters a and b.
-func subjectsOverlap(a, b string) bool {
-	as, bs := strings.Split(a, "."), strings.Split(b, ".")
-	for i := 0; i < len(as) && i < len(bs); i++ {
-		if as[i] == ">" || bs[i] == ">" {
-			return true
-		}
-		if as[i] != bs[i] && as[i] != "*" && bs[i] != "*" {
-			return false
-		}
-	}
-	return len(as) == len(bs)
 }
 
 // measuredReading is one reading of topology/testdata/revisions-measured.json.

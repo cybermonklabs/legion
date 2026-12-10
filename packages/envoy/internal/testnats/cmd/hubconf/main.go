@@ -11,9 +11,9 @@
 // cluster members as n<i>/nats.conf, with its JetStream store in n<i>/store. Each member listens
 // for clients, routes and monitoring on ports of one loopback address, names every member's route
 // (nats-server ignores the route to itself, and counts the routes to size the JetStream meta group
-// when it starts), takes fileStoreLimit as its file store limit, and takes the authorization of
-// testnats.CalloutConfig with those static users, so the hub's authorization is the one every
-// callout test of the module starts. Every file is readable by its owner alone.
+// when it starts), takes testnats.LargeFileStoreLimit as its file store limit, and takes
+// testnats.CalloutAuthorization with those static users, so the hub's authorization is the one
+// every callout test of the module starts. Every file is readable by its owner alone.
 //
 // Each argument names one static user by its grant: admin, every subject; revisions, the CI
 // revisions reader and writer (revisionsGrant); topology, natsgrant.Topology(); and
@@ -58,18 +58,12 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
-
-// fileStoreLimit is each member's JetStream max_file_store, 1 TiB as the topology tests give
-// their clusters. The revisions stream reserves its byte limit on each of its 3 copies, past what a
-// test machine's disk gives, and a member started without a limit takes 75% of its disk's free
-// space and is given no copy of such a stream; nats-server takes an explicit limit as given, with
-// no read of the disk (testnats.FileStoreLimit says where).
-const fileStoreLimit testnats.FileStoreLimit = 1 << 40
 
 // The subject spaces of NATS itself that a JetStream request and a consumer's acknowledgements are
 // sent in, as natsgrant writes them: nats.go exports no name for them.
@@ -143,9 +137,10 @@ func run(args []string, out io.Writer) error {
 		return fmt.Errorf("make the auth callout's keys: %w", err)
 	}
 	keysDir := filepath.Join(dir, "keys")
-	if err := writeFiles(keysDir, map[string]string{
-		"service.seed": keys.ServiceSeed, "issuer.seed": keys.IssuerSeed, "xkey.seed": keys.XKeySeed,
-	}); err != nil {
+	if err := os.MkdirAll(keysDir, 0o700); err != nil {
+		return err
+	}
+	if err := keys.WriteSeeds(keysDir); err != nil {
 		return err
 	}
 	lines = append(lines, "keys "+keysDir)
@@ -154,11 +149,7 @@ func run(args []string, out io.Writer) error {
 		return err
 	}
 	lines = append(lines, userLines...)
-	authorization, ok := strings.CutPrefix(testnats.CalloutConfig(keys, users...), "jetstream {}\n")
-	if !ok {
-		return errors.New("testnats.CalloutConfig no longer begins with its own jetstream block, which each member's configuration replaces with one naming its store")
-	}
-	memberLines, err := writeMembers(dir, *members, authorization)
+	memberLines, err := writeMembers(dir, *members, testnats.CalloutAuthorization(keys, users...))
 	if err != nil {
 		return err
 	}
@@ -243,7 +234,7 @@ cluster {
   no_advertise: true
   routes: [ %s ]
 }
-%s`, name, client, monitor, filepath.Join(memberDir, "store"), int64(fileStoreLimit), route, strings.Join(routes, ", "), authorization)
+%s`, name, client, monitor, filepath.Join(memberDir, "store"), int64(testnats.LargeFileStoreLimit), route, strings.Join(routes, ", "), authorization)
 		if err := writeFiles(memberDir, map[string]string{"nats.conf": config}); err != nil {
 			return nil, err
 		}
@@ -305,21 +296,6 @@ func topologyWithoutConsumerCreate() (natsgrant.Permissions, error) {
 func dispatchPullsRevisions() bool {
 	grant := natsgrant.Dispatch(dispatchMachine)
 	pull := revisionsPull()
-	admits := func(pattern string) bool { return matches(pattern, pull) }
+	admits := func(pattern string) bool { return bus.SubjectContains(pattern, pull) }
 	return slices.ContainsFunc(grant.Publish, admits) && !slices.ContainsFunc(grant.PublishDeny, admits)
-}
-
-// matches reports whether pattern admits subject, which holds no wildcard, as nats-server reads a
-// permission: * stands for one token, and a > that ends the pattern for one or more.
-func matches(pattern, subject string) bool {
-	want, got := strings.Split(pattern, "."), strings.Split(subject, ".")
-	for i, token := range want {
-		if token == ">" && i == len(want)-1 {
-			return len(got) > i
-		}
-		if i >= len(got) || (token != "*" && token != got[i]) {
-			return false
-		}
-	}
-	return len(want) == len(got)
 }

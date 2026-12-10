@@ -49,7 +49,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 		return routes.Command(ctx, args[1:], stdout, stderr, open)
 	}
 	if len(args) > 0 && args[0] == "topology" {
-		return topology.Command(ctx, args[1:], stdout, stderr)
+		return topology.Command(ctx, args[1:], stdout, stderr, os.Getenv)
 	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
@@ -67,7 +67,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
 	render.Command([]string{"--help"}, stdout, stderr)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
-	topology.Command(ctx, []string{"--help"}, stdout, stderr)
+	topology.Command(ctx, []string{"--help"}, stdout, stderr, os.Getenv)
 	if help {
 		return 0
 	}

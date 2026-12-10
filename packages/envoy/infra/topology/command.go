@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -44,14 +43,9 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
 const admissionInterval = 10 * time.Second
 
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
-// exit code. It reads the consumer-name mode once from the process environment before connecting.
-func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return CommandWithEnv(ctx, args, stdout, stderr, os.Getenv)
-}
-
-// CommandWithEnv is Command with a caller-owned environment lookup. A caller can run commands
-// with different consumer-name modes concurrently without changing the process environment.
-func CommandWithEnv(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+// exit code. It reads the consumer-name mode once through the caller's environment lookup before
+// connecting, so concurrent calls need not change the process environment.
+func Command(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	word := ""
 	if len(args) > 0 {
 		word = args[0]
@@ -104,7 +98,7 @@ func CommandWithEnv(ctx context.Context, args []string, stdout, stderr io.Writer
 		return usage(err.Error())
 	}
 	names := reconcile.FixedNames
-	if value == "fresh" {
+	if value == reconcile.FreshNames.String() {
 		names = reconcile.FreshNames
 	}
 
@@ -189,6 +183,9 @@ func connect(servers, tokenFile, seedFile string, handler nats.Option) (*nats.Co
 // wait passes. A cancelled context interrupts the wait without another connection attempt.
 func awaitAdmission(ctx context.Context, servers, tokenFile, seedFile string, wait time.Duration, stderr io.Writer, handler nats.Option) (*nats.Conn, error) {
 	end := time.Now().Add(wait)
+	ended := func(err error) error {
+		return fmt.Errorf("admission wait of %s ended; last refusal: %w", wait, err)
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -206,7 +203,7 @@ func awaitAdmission(ctx context.Context, servers, tokenFile, seedFile string, wa
 		}
 		remaining := time.Until(end)
 		if remaining <= 0 {
-			return nil, fmt.Errorf("admission wait of %s ended; last refusal: %w", wait, err)
+			return nil, ended(err)
 		}
 		timer := time.NewTimer(min(admissionInterval, remaining))
 		select {
@@ -216,7 +213,7 @@ func awaitAdmission(ctx context.Context, servers, tokenFile, seedFile string, wa
 		case <-timer.C:
 		}
 		if !time.Now().Before(end) {
-			return nil, fmt.Errorf("admission wait of %s ended; last refusal: %w", wait, err)
+			return nil, ended(err)
 		}
 	}
 }

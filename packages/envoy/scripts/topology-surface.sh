@@ -420,12 +420,13 @@ token_file() {
   printf '%s/tokens/%s' "$cluster_dir" "$(account "$1")"
 }
 
-# natscli_argv sets argv to natscli as the identity, through server: a static user (user <grant>)
-# by its seed file, or a listed service (service <kind>) as the CONNECT user service with its
-# account's token as password, which env_password holds for NATS_PASSWORD, never a word of argv.
+# natscli_argv sets argv and envs to natscli as the identity, through server: a static user
+# (user <grant>) by its seed file, or a listed service (service <kind>) as the CONNECT user service
+# with its account's token as NATS_PASSWORD, never a word of argv.
 natscli_argv() {
   local how=$1 who=$2 server=$3
   argv=("$nats_bin" --no-context --server "$server" --timeout "$nats_timeout")
+  envs=("HOME=$run_dir/home")
   env_password=""
   if [[ "$how" == user ]]; then
     argv+=(--nkey "${user_seed[$who]}" --inbox-prefix "${user_inbox[$who]}")
@@ -433,6 +434,7 @@ natscli_argv() {
     argv+=(--user service --inbox-prefix "${service_inbox[$who]}")
     env_password=$(<"$(token_file "$who")")
   fi
+  if [[ -n "$env_password" ]]; then envs+=("NATS_PASSWORD=$env_password"); fi
 }
 
 nats_timeout=10s
@@ -445,9 +447,7 @@ nats_as() {
   shift 2
   natscli_argv "$how" "$who" "${member_url[0]}"
   argv+=("$@")
-  local -a envs=("HOME=$run_dir/home")
   if [[ -n "$env_password" ]]; then
-    envs+=("NATS_PASSWORD=$env_password")
     note="  # as $who; NATS_PASSWORD holds the token of $(account "$who")"
   else
     note="  # as the static user $who"
@@ -461,11 +461,7 @@ nats_quiet() {
   shift 3
   natscli_argv "$how" "$who" "$server"
   argv+=("$@")
-  if [[ -n "$env_password" ]]; then
-    env HOME="$run_dir/home" NATS_PASSWORD="$env_password" "${argv[@]}" 2>/dev/null </dev/null
-  else
-    env HOME="$run_dir/home" "${argv[@]}" 2>/dev/null </dev/null
-  fi
+  env "${envs[@]}" "${argv[@]}" 2>/dev/null </dev/null
 }
 
 consumer_names=""
@@ -553,15 +549,17 @@ await_members() {
 # member current.
 meta_ready() {
   local i leader="" named
+  local -a replies=()
   for i in "${!members[@]}"; do
-    named=$(curl -fsS --max-time 2 "${member_monitor[$i]}/jsz" | jq -r '.meta_cluster.leader // ""') || return 1
+    replies[$i]=$(curl -fsS --max-time 2 "${member_monitor[$i]}/jsz") || return 1
+    named=$(jq -r '.meta_cluster.leader // ""' <<<"${replies[$i]}") || return 1
     if [[ -z "$named" || (-n "$leader" && "$named" != "$leader") ]]; then return 1; fi
     leader=$named
   done
   for i in "${!members[@]}"; do
     if [[ "${members[$i]}" == "$leader" ]]; then
-      curl -fsS --max-time 2 "${member_monitor[$i]}/jsz" |
-        jq -e --argjson n "${#members[@]}" '[.meta_cluster.replicas[]? | select(.current)] | length == $n - 1' >/dev/null
+      jq -e --argjson n "${#members[@]}" '[.meta_cluster.replicas[]? | select(.current)] | length == $n - 1' \
+        <<<"${replies[$i]}" >/dev/null
       return
     fi
   done
@@ -582,13 +580,17 @@ jetstream_answers() {
 # testnats' replyRoutesReady).
 reply_routes_ready() {
   local i j wildcards routed wildcard
+  local -a routes=()
+  for j in "${!members[@]}"; do
+    routes[$j]=$(curl -fsS --max-time 2 "${member_monitor[$j]}/routez?subs=1" | jq -r '.routes[]?.subscriptions_list[]?') || return 1
+  done
   for i in "${!members[@]}"; do
     wildcards=$(curl -fsS --max-time 2 "${member_monitor[$i]}/subsz?subs=1&acc=%24SYS&limit=100000" |
       jq -r '.subscriptions_list[]?.subject | select(test("^_R_\\.[^.]+\\.>$"))') || return 1
     if [[ -z "$wildcards" ]]; then return 1; fi
     for j in "${!members[@]}"; do
       if ((j == i)); then continue; fi
-      routed=$(curl -fsS --max-time 2 "${member_monitor[$j]}/routez?subs=1" | jq -r '.routes[]?.subscriptions_list[]?') || return 1
+      routed=${routes[$j]}
       while read -r wildcard; do
         if ! grep -qxF -- "$wildcard" <<<"$routed"; then return 1; fi
       done <<<"$wildcards"
@@ -791,8 +793,8 @@ stored_count() {
 # await_count reads the count as the jsread service until it is want, at most 20 times half a second
 # apart: an acknowledgement or a consumer's delete leaves the stream a moment after it is sent.
 await_count() {
-  local want=$1 try
-  for try in $(seq 20); do
+  local want=$1
+  for _ in $(seq 20); do
     stored_count
     if [[ "$count" == "$want" ]]; then return 0; fi
     sleep 0.5
@@ -807,8 +809,6 @@ background_sub() {
   shift 3
   natscli_argv "$how" "$who" "${member_url[0]}"
   argv+=(subscribe "$@")
-  local -a envs=("HOME=$run_dir/home")
-  if [[ -n "$env_password" ]]; then envs+=("NATS_PASSWORD=$env_password"); fi
   start_process "$log" env "${envs[@]}" "${argv[@]}"
   bg_pid=$started_pid
   printf '\n$ %s &  # as %s, pid %s\n' "$(shown "${argv[@]}")" "$who" "$bg_pid"
@@ -817,8 +817,8 @@ background_sub() {
 # await_marker publishes subject as the admin until the subscription whose output log holds
 # receives it, at most 20 times: proof the subscription reached the server before what follows.
 await_marker() {
-  local subject=$1 log=$2 try
-  for try in $(seq 20); do
+  local subject=$1 log=$2
+  for _ in $(seq 20); do
     nats_as user admin publish "$subject" "surface marker"
     sleep 0.25
     if grep -qF -- "Received on \"$subject\"" "$log"; then return 0; fi
@@ -971,8 +971,8 @@ step_4() {
   if ! await_marker "$pull_inbox" "$reader_log"; then fault "the revisions user's subscription of $pull_inbox never received the admin's marker"; fi
   nats_as user revisions publish "$pull_subject" '{"batch":10,"expires":30000000000}' --reply "$pull_inbox"
   want_rc "the pull" 0
-  local try received=0
-  for try in $(seq 60); do
+  local received=0
+  for _ in $(seq 60); do
     received=$(grep -c 'Received on "envoy\.ci\.revisions\.' "$reader_log" || true)
     if ((received >= 10)); then break; fi
     sleep 0.5
@@ -1046,7 +1046,7 @@ step_7() {
   local line
   while read -r line; do
     stamps+=("$(date -d "${line%% *}" +%s.%N)")
-  done < <(grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z refused: ' "$err" || true)
+  done < <(grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2}) refused: ' "$err" || true)
   printf 'refusals logged: %s\n' "${#stamps[@]}"
   if ((${#stamps[@]} < 2 || ${#stamps[@]} > 3)); then fault "the log shows ${#stamps[@]} refusal(s), not 2 or 3"; fi
   local i gap
@@ -1173,7 +1173,7 @@ control_direct_get() {
   start_calloutd "${service_kinds[@]}"
   apply_as_topology "setup"
   admin_update "direct gets allowed" ENVOY_CI_REVISIONS '.allow_direct = true'
-  local payload try
+  local payload
   payload="surface-known-revision-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   nats_as user admin request "envoy.ci.revisions.rig.repo.$(revision_sha known)" "$payload" --raw
   local seq

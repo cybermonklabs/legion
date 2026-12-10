@@ -36,6 +36,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -86,7 +87,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	tokens := &serviceTokens{accounts: accounts, refuseFor: *refuseFor, ready: make(chan struct{})}
+	tokens := &serviceTokens{accounts: accounts, refuseFor: *refuseFor}
 	sessions := noIntrospection
 	if *introspect != "" {
 		sessions = introspector(*introspect)
@@ -130,9 +131,8 @@ const serviceTokenLife = 50 * time.Minute
 type serviceTokens struct {
 	accounts  map[string]identity.Account
 	refuseFor time.Duration
-	// ready is closed once readyAt holds the moment of the ready line, which refuseFor counts from.
-	ready   chan struct{}
-	readyAt time.Time
+	// readyAt holds the moment of the ready line, or nil before the service is ready.
+	readyAt atomic.Pointer[time.Time]
 }
 
 // readServiceTokens reads dir, whose every file is named by an account, written as
@@ -192,19 +192,15 @@ func (s *serviceTokens) refusing() bool {
 	if s.refuseFor <= 0 {
 		return false
 	}
-	select {
-	case <-s.ready:
-		return time.Since(s.readyAt) < s.refuseFor
-	default:
-		return true
-	}
+	readyAt := s.readyAt.Load()
+	return readyAt == nil || time.Since(*readyAt) < s.refuseFor
 }
 
 // readyNow records now as the moment of the ready line, which run prints right after, so the
 // line a caller reads comes no earlier than the moment refuseFor counts from.
 func (s *serviceTokens) readyNow() {
-	s.readyAt = time.Now()
-	close(s.ready)
+	now := time.Now()
+	s.readyAt.Store(&now)
 }
 
 // noIntrospection is the introspection of a calloutd started with no -introspect: an error, over

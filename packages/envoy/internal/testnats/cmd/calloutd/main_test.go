@@ -49,9 +49,7 @@ func startHub(t *testing.T, static ...testnats.StaticUser) hub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	dir := t.TempDir()
-	for name, seed := range map[string]string{"service.seed": keys.ServiceSeed, "issuer.seed": keys.IssuerSeed, "xkey.seed": keys.XKeySeed} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(seed), 0o600))
-	}
+	require.NoError(t, keys.WriteSeeds(dir))
 	return hub{url: testnats.StartWithCallout(t, keys, static...), keys: dir}
 }
 

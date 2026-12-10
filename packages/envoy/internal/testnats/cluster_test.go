@@ -32,10 +32,6 @@ func TestEveryClusterMemberTakesTheConfigItIsGiven(t *testing.T) {
 	}
 }
 
-// testFileStoreLimit is the file store limit the cluster of
-// TestAClusterMemberTakesTheFileStoreLimitItIsGiven gives each member: 1 TiB.
-const testFileStoreLimit = 1 << 40
-
 // largeStreamBytes is the byte limit of the stream that test creates: 64 GiB on each of three
 // copies, which a member that takes 75% of the free disk holds only where the disk has more than
 // about 85 GiB free.
@@ -62,14 +58,14 @@ func TestAClusterMemberTakesTheFileStoreLimitItIsGiven(t *testing.T) {
 	large := natsgo.StreamConfig{Name: "LARGE", Subjects: []string{"large.>"}, Replicas: 3, Storage: natsgo.FileStorage, MaxBytes: largeStreamBytes}
 	t.Run("limit", func(t *testing.T) {
 		t.Parallel()
-		cluster := FileStoreLimit(testFileStoreLimit).StartCluster(t, 3)
+		cluster := LargeFileStoreLimit.StartCluster(t, 3)
 		for i, server := range cluster.Servers {
-			if got := memberFileStore(t, server); got != testFileStoreLimit {
-				t.Fatalf("member %s reports a file store limit of %d bytes, want the %d it was given", cluster.Name(i), got, int64(testFileStoreLimit))
+			if got := memberFileStore(t, server); got != int64(LargeFileStoreLimit) {
+				t.Fatalf("member %s reports a file store limit of %d bytes, want the %d it was given", cluster.Name(i), got, int64(LargeFileStoreLimit))
 			}
 		}
 		if err := createOnCluster(t, cluster, large); err != nil {
-			t.Fatalf("create a three-copy stream of %d bytes on members with %d bytes of file store each: %v", large.MaxBytes, int64(testFileStoreLimit), err)
+			t.Fatalf("create a three-copy stream of %d bytes on members with %d bytes of file store each: %v", large.MaxBytes, int64(LargeFileStoreLimit), err)
 		}
 	})
 	t.Run("no limit", func(t *testing.T) {

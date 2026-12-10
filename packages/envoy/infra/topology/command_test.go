@@ -75,13 +75,15 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	keysDir, tokensDir := t.TempDir(), t.TempDir()
-	for name, seed := range map[string]string{"service.seed": keys.ServiceSeed, "issuer.seed": keys.IssuerSeed, "xkey.seed": keys.XKeySeed} {
-		writeFile(t, keysDir, name, seed)
-	}
+	require.NoError(t, (testnats.CalloutKeys{
+		ServiceSeed: keys.ServiceSeed + "\n",
+		IssuerSeed:  keys.IssuerSeed + "\n",
+		XKeySeed:    keys.XKeySeed + "\n",
+	}).WriteSeeds(keysDir))
 	adminSeed, adminKey := testnats.User(t)
 	seed, public := testnats.User(t)
 	grant := natsgrant.Topology()
-	cluster := testnats.FileStoreLimit(1<<40).StartClusterWithCallout(t, 3, keys,
+	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
 	url := cluster.Servers[0].URL()
@@ -129,7 +131,7 @@ func (h *commandHub) args(word string, extra ...string) []string {
 // run invokes the command with an environment owned by this call rather than changing the
 // process environment, which other tests can read concurrently.
 func run(ctx context.Context, args []string, mode string, stdout, stderr io.Writer) int {
-	return command.CommandWithEnv(ctx, args, stdout, stderr, func(name string) string {
+	return command.Command(ctx, args, stdout, stderr, func(name string) string {
 		if name == core.EnvConsumerNames {
 			return mode
 		}
@@ -156,10 +158,10 @@ func lines(text string) []string {
 	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 }
 
-// writeSubjects cover the JetStream creates, updates and deletes of streams and consumers.
+// writeSubjects cover stream creates, updates and deletes, and consumer creates and deletes.
 var writeSubjects = []string{
 	"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>",
-	"$JS.API.CONSUMER.CREATE.>", "$JS.API.CONSUMER.UPDATE.>",
+	"$JS.API.CONSUMER.CREATE.>",
 	"$JS.API.CONSUMER.DURABLE.CREATE.>", "$JS.API.CONSUMER.DELETE.>",
 }
 
@@ -334,8 +336,14 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					if row == "A3" {
 						refuseFor = 20 * time.Second
 					}
-					h := startHub(t, binary, refuseFor, word == "check" && (row == "A1" || row == "A3"))
-					watch := h.watchWrites(t)
+					var h *commandHub
+					var watch *writeWatch
+					if row == "A5" {
+						h = &commandHub{tokenFile: writeFile(t, t.TempDir(), listedAccount, listedToken)}
+					} else {
+						h = startHub(t, binary, refuseFor, word == "check" && (row == "A1" || row == "A3"))
+						watch = h.watchWrites(t)
+					}
 					args := h.args(word)
 					ctx, cancel := context.WithCancel(testwait.Context(t))
 					defer cancel()
@@ -414,7 +422,9 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						require.Len(t, watch.take(t), 5)
 					} else {
 						require.Empty(t, stdout.String())
-						require.Empty(t, watch.take(t))
+						if row != "A5" {
+							require.Empty(t, watch.take(t))
+						}
 					}
 				})
 			}
@@ -506,7 +516,7 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"--help"}, {"apply", "--help"}, {"check", "--help"}} {
 		var stdout, stderr bytes.Buffer
-		require.Equal(t, 0, command.Command(context.Background(), args, &stdout, &stderr))
+		require.Equal(t, 0, run(context.Background(), args, "", &stdout, &stderr))
 		require.Empty(t, stdout.String())
 		for _, text := range []string{"apply", "check", "--servers", "--token-file", "--seed-file", "--admit-wait"} {
 			require.Contains(t, stderr.String(), text)

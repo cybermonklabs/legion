@@ -25,6 +25,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -92,15 +93,13 @@ func startIsolationHub(t *testing.T, binary string, services []isolationService,
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	keysDir, tokensDir := t.TempDir(), t.TempDir()
-	for name, seed := range map[string]string{"service.seed": keys.ServiceSeed, "issuer.seed": keys.IssuerSeed, "xkey.seed": keys.XKeySeed} {
-		require.NoError(t, os.WriteFile(filepath.Join(keysDir, name), []byte(seed), 0o600))
-	}
+	require.NoError(t, keys.WriteSeeds(keysDir))
 	admin := staticIdentity(t, "admin", natsgrant.ReplyRoot+".isolation-admin", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}})
 	users := []testnats.StaticUser{admin.user}
 	for _, identity := range static {
 		users = append(users, identity.user)
 	}
-	cluster := testnats.FileStoreLimit(fileStoreLimit).StartClusterWithCallout(t, 3, keys, users...)
+	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys, users...)
 	var entries []string
 	for _, service := range services {
 		entries = append(entries, service.entry.Text)
@@ -288,7 +287,7 @@ type isolationRequest struct {
 	body          []byte
 }
 
-// revisionsRequests constructs spec R7's five fixed-mode requests on Dispatch's durable
+// revisionsRequests constructs five fixed-mode requests on Dispatch's durable
 // (durableRequests), all answerable once sequence is stored.
 func revisionsRequests(t *testing.T, sequence uint64) []isolationRequest {
 	t.Helper()
@@ -329,9 +328,9 @@ func requestNamed(t *testing.T, requests []isolationRequest, name string) isolat
 }
 
 // freshDurableName is a fresh name of Dispatch's durable as the fresh consumer-name mode's creator
-// spells one: topology.DispatchCIRevisionsDurable, "~" and a nuid, here a nats.go inbox's suffix.
+// spells one: topology.DispatchCIRevisionsDurable, "~" and a nuid.
 func freshDurableName() string {
-	return topology.DispatchCIRevisionsDurable + "~" + strings.TrimPrefix(nats.NewInbox(), nats.InboxPrefix)
+	return topology.DispatchCIRevisionsDurable + "~" + nuid.Next()
 }
 
 // acknowledgement is the acknowledgement of delivered, a revision that durable delivered: "+ACK"
@@ -387,12 +386,12 @@ func requireIsolationRefusal(t *testing.T, conn *nats.Conn, errs <-chan error, r
 }
 
 // Every service kind is exercised through calloutd, plus the session and static host grants, in
-// spec R7's fixed consumer-name mode and then on a fresh name of Dispatch's durable.
+// fixed consumer-name mode and then on a fresh name of Dispatch's durable.
 //
 // In the fixed mode every identity is refused five requests: a create of Dispatch's durable, a
-// pull from it, a direct get, a stored-message get and a delete of it. The topology kind, R5's
-// provisioning identity, may create the durable (TestApplyUnderTheTopologyGrantAloneSucceeds), so
-// it is probed for the delete alone, which it is refused. The held operator is excluded because
+// pull from it, a direct get, a stored-message get and a delete of it. The topology service may
+// create its declared durable (TestApplyUnderTheTopologyGrantAloneSucceeds), so it is probed for
+// the delete alone, which it is refused. The held operator is excluded because
 // calloutd reads no hold row and therefore answers its listed operator with the released grant
 // (natsgrant.OperatorPhase), which is exercised here instead; the held grant's consumer delete is
 // the one exception kept. Dispatch has no revisions binding yet: its row must refuse all five
