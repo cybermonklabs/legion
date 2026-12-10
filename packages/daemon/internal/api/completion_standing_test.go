@@ -106,7 +106,7 @@ func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
 }
 
 func TestTheClaimedRecordRefusesIncompleteSnapshots(t *testing.T) {
-	for _, failed := range []string{"source", "issue", "rows", "plan", "retro", "commit"} {
+	for _, failed := range []string{"source", "claim", "issue", "rows", "plan", "retro", "commit"} {
 		t.Run(failed, func(t *testing.T) {
 			c := supervise.Claim{Token: "legion-legion-legion-208-tester", Project: "legion", Issue: "LEGION-208", Role: claim.RoleTester}
 			tx := &fakeTx{}
@@ -116,11 +116,14 @@ func TestTheClaimedRecordRefusesIncompleteSnapshots(t *testing.T) {
 			records := &completionRecords{issues: map[string]record.Issue{"LEGION-208": {Key: "LEGION-208", Phase: phase.Implementing}}, fail: failed}
 			opts := completionRecordOptions(phase.Implementing, c, records)
 			opts.StateTransactions = &fakeStateTransactions{tx: tx}
-			if failed == "source" {
-				src := opts.State.(fakeSource)
+			src := opts.State.(fakeSource)
+			switch failed {
+			case "source":
 				src.err = errors.New("source failed")
-				opts.State = src
+			case "claim":
+				src.claimErr = errors.New("claim read failed")
 			}
+			opts.State = src
 			handler := NewServer("127.0.0.1", 0, opts).Handler
 			response := asked(t, handler, "192.0.2.1:1", "/legion/v1/issues/LEGION-208/record?claim="+string(c.Token), DaemonAPIVersion())
 			if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "completionPhase") || strings.Contains(response.Body.String(), "completionRetroReport") {

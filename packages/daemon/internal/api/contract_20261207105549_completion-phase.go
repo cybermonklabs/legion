@@ -5,11 +5,11 @@ import "github.com/sjawhar/legion/daemon/internal/phase"
 // 20261207105549 completion-phase: `GET /legion/v1/issues/{key}/record?claim=<token>` adds optional
 // completion metadata for a stored claim of that issue in this daemon's project, including retired
 // claims. The stored role, project and issue identify the claim, never its token's role suffix.
-// The claim, issue, phases rows, plan and NewestRetroAfterClose share the state's repeatable-read
-// snapshot; completionStanding owns the retro read for both routes. The completion route reads
-// those inputs in its own snapshot and recomputes the selection. GET and POST agree for the same
-// stored state, not across a state change between requests. One rule, selectCompletion, supplies
-// both selections:
+// The claim, issue, phases rows, plan and NewestRetroAfterClose share the record's repeatable-read
+// snapshot (recordState); completionStanding owns the retro read for both routes. The completion
+// route reads those inputs in its own snapshot and recomputes the selection. GET and POST agree for
+// the same stored state, not across a state change between requests. One rule, selectCompletion,
+// supplies both selections:
 //
 //   - completionPhase is phase.Of(role, scopedIssue.Phase), falling back to scopedIssue.Phase when
 //     phase.Of names none, including the architect's fallback. completionStanding scopes a plan of
