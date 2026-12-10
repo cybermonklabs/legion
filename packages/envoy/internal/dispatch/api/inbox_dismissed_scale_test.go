@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -562,9 +562,9 @@ func timeDismissedScaleRequest(
 	return taken, response
 }
 
-func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecorder) model.MyRepliesResponse {
+func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecorder) displaymodel.MyRepliesResponse {
 	t.Helper()
-	var page model.MyRepliesResponse
+	var page displaymodel.MyRepliesResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
 		t.Fatalf("decode the Inbox read: %v", err)
 	}

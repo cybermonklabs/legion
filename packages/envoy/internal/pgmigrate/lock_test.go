@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"reflect"
 	"slices"
@@ -26,12 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lockTimeoutSetting is the zero Locking's lock_timeout as Postgres takes it, production's 5000ms,
-// which the census's tests pass as a migration's bound and expect where a migration sets none.
+// lockTimeoutSetting is the zero Locking's lock_timeout as Postgres takes it, production's 5000ms.
 var lockTimeoutSetting = Locking{}.timeoutSetting()
 
 // The zero Locking is production's discipline: Postgres's lock_timeout at LockTimeout, five
-// seconds, which Pin, PinSession and Census set as 5000ms, the first lock's timeout at
+// seconds, which Pin and PinSession set as 5000ms, the first lock's timeout at
 // FirstLockTimeout, two seconds (2000ms), a concurrent build's and its drop's at
 // IndexBuildLockTimeout, five minutes (300000ms), the retries' budget at LockTimeoutRetryBudget,
 // three minutes, the runner's timers on the wall clock, and the lock watch reading every 200 ms, a
@@ -67,10 +65,8 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	if got := watchInterval(zero.indexBuildTimeout()); got != 12*time.Second {
 		t.Errorf("the zero Locking's watch reads a build every %v, want 12s", got)
 	}
-	for name, settings := range map[string][]setting{"Pin's and PinSession's": zero.pinSettings(), "Census's": zero.censusSettings()} {
-		if !slices.Contains(settings, setting{"lock_timeout", "5000ms"}) {
-			t.Errorf("the zero Locking's %s settings %v hold no lock_timeout of 5000ms", name, settings)
-		}
+	if settings := zero.pinSettings(); !slices.Contains(settings, setting{"lock_timeout", "5000ms"}) {
+		t.Errorf("the zero Locking's settings %v hold no lock_timeout of 5000ms", settings)
 	}
 	if got := zero.clock(); got != clock.Real() {
 		t.Errorf("the zero Locking's clock is %#v, want clock.Real()", got)
@@ -135,12 +131,11 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 // Beside those rows are one of 1.5 ms, which lock_timeout would take as 1ms while the errors said
 // 1.5ms, and one of 1 ms, which Pin takes. pg_settings shows the lock_timeout that Pin and
 // PinSession pin as a whole number of milliseconds. Under a Locking that Pin refuses, PinSession,
-// ExecNonTransactional and Census return the same refusal, none of them a *LockTimeoutError:
-// PinSession leaves the session's lock_timeout as it was, ExecNonTransactional builds no index,
-// and Census returns no report. Under a Locking that Pin takes, PinSession pins the same positive
-// number of milliseconds, and that bound is the one the errors name: Exec's *LockTimeoutError holds
-// it as its Timeout, the census refuses a table that another session holds in ACCESS EXCLUSIVE as
-// not read within it, and ExecNonTransactional either builds the index or gives up with a
+// ExecNonTransactional returns the same refusal, not a *LockTimeoutError: PinSession leaves the
+// session's lock_timeout as it was and ExecNonTransactional builds no index. Under a Locking that
+// Pin takes, PinSession pins the same positive number of milliseconds, and that bound is the one
+// the errors name: Exec's *LockTimeoutError holds it as its Timeout, and ExecNonTransactional
+// either builds the index or gives up with a
 // *LockTimeoutError whose Timeout is the Locking's IndexBuildTimeout, the bound it runs the build
 // under.
 //
@@ -157,7 +152,7 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 	if _, err := conn.Exec(ctx, "create table held (id integer)"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(ctx, "create table schema_migrations (version bigint primary key); insert into schema_migrations values (1); create table guarded (id integer); create table things (kind text)"); err != nil {
+	if _, err := conn.Exec(ctx, "create table things (kind text)"); err != nil {
 		t.Fatal(err)
 	}
 	holder, err := connect(t, ctx, url).Begin(ctx)
@@ -166,14 +161,6 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
 	if _, err := holder.Exec(ctx, "lock table held in access share mode"); err != nil {
-		t.Fatal(err)
-	}
-	guard, err := connect(t, ctx, url).Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = guard.Rollback(context.Background()) })
-	if _, err := guard.Exec(ctx, "lock table guarded in access exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
 	// lockTimeoutMillis reads the lock_timeout in force as pg_settings shows it, in milliseconds.
@@ -268,19 +255,6 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 			}
 			if pinErr == nil && timedOut != nil && timedOut.Timeout != pinnedTimeout {
 				t.Errorf("Exec under a Locking of %s, which pins lock_timeout %d ms, gave up with a *LockTimeoutError whose Timeout is %v, want %v, the bound Postgres ran under", row.name, pinnedMillis, timedOut.Timeout, pinnedTimeout)
-			}
-			report, censusErr := locking.Census(ctx, conn, []Migration{{Version: 2, Name: "0002_note.up.sql", SQL: "alter table guarded add column note text"}}, "schema_migrations", CensusOptions{})
-			if pinErr != nil {
-				if !errors.Is(censusErr, errUnpinnableTimeout) || isLockTimeout(censusErr) || report != nil {
-					t.Errorf("Census under a Locking of %s, which Pin refused, returned %v and a report %v, want Pin's refusal and no report", row.name, censusErr, report != nil)
-				}
-			} else {
-				want := "could not read guarded within " + pinnedTimeout.String()
-				if censusErr != nil {
-					t.Errorf("Census under a Locking of %s, which pins lock_timeout %d ms: %v", row.name, pinnedMillis, censusErr)
-				} else if len(report.Pending) != 1 || !slices.ContainsFunc(report.Pending[0].Refusals, func(refusal string) bool { return strings.Contains(refusal, want) }) {
-					t.Errorf("Census under a Locking of %s, which pins lock_timeout %d ms, read %+v, want one pending migration with a refusal containing %q", row.name, pinnedMillis, report.Pending, want)
-				}
 			}
 			buildErr := locking.ExecNonTransactional(ctx, conn, indexMigration(), nil)
 			if pinErr != nil {
@@ -727,16 +701,18 @@ func driveRetry(t *testing.T, fake *clocktest.Fake, done <-chan error) (pauses [
 // A Locking's Timeout is the lock_timeout Postgres runs a transactional migration under, and its
 // IndexBuildTimeout the one a concurrent build runs under: the zero Locking's are production's five
 // seconds and five minutes, and a Locking's Timeout does not shorten the build's. Exec's migration
-// writes the lock_timeout it runs under into a table, and ExecNonTransactional's build runs under an
+// writes the lock_timeout and statement_timeout it runs under into a table, and the statement bound
+// is MigrationStatementTimeout under every Locking. ExecNonTransactional's build runs under an
 // event trigger that refuses it where its session's lock_timeout is not the row's build bound, its
-// maintenance_work_mem is not IndexBuildMaintenanceWorkMem or it allows a parallel maintenance
-// worker; the session's own lock_timeout, 7s, maintenance_work_mem, 7MB, and
-// max_parallel_maintenance_workers, 3, are its again once ExecNonTransactional returns. The Lockings
-// of 300 ms run on a fake clock that the row never moves, so their lock watch never dials the row's
-// database: a concurrent build waits for each backend there that holds an older snapshot, and a
-// watch's would be one. Each row and each control has a database of its own, so no other row's
-// session holds a snapshot where a build runs. Postgres lets only a superuser create an event
-// trigger, so the build rows need the test database's login to be one, as CI's is.
+// statement_timeout is not 0, its maintenance_work_mem is not IndexBuildMaintenanceWorkMem or it
+// allows a parallel maintenance worker; the session's own lock_timeout, 7s, maintenance_work_mem,
+// 7MB, and max_parallel_maintenance_workers, 3, are its again once
+// ExecNonTransactional returns. The Lockings of 300 ms run on a fake clock that the row never moves,
+// so their lock watch never dials the row's database: a concurrent build waits for each backend
+// there that holds an older snapshot, and a watch's would be one. Each row and each control has a
+// database of its own, so no other row's session holds a snapshot where a build runs. Postgres lets
+// only a superuser create an event trigger, so the build rows need the test database's login to be
+// one, as CI's is.
 func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -754,25 +730,28 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 		t.Run("Exec under "+row.name, func(t *testing.T) {
 			t.Parallel()
 			conn := connect(t, ctx, testpg.URL(t))
-			if _, err := conn.Exec(ctx, "create table seen (lock_timeout text)"); err != nil {
+			if _, err := conn.Exec(ctx, "create table seen (lock_timeout text, statement_timeout text)"); err != nil {
 				t.Fatal(err)
 			}
 			tx, err := conn.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := row.locking.Exec(ctx, tx, Migration{Version: 1, Name: "0001_seen.up.sql", SQL: "insert into seen select current_setting('lock_timeout')"}, nil); err != nil {
+			if err := row.locking.Exec(ctx, tx, Migration{Version: 1, Name: "0001_seen.up.sql", SQL: "insert into seen select current_setting('lock_timeout'), current_setting('statement_timeout')"}, nil); err != nil {
 				t.Fatalf("Exec: %v", err)
 			}
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit: %v", err)
 			}
-			var seen string
-			if err := conn.QueryRow(ctx, "select lock_timeout from seen").Scan(&seen); err != nil {
-				t.Fatalf("read the lock_timeout the migration ran under: %v", err)
+			var seen, statementTimeout string
+			if err := conn.QueryRow(ctx, "select lock_timeout, statement_timeout from seen").Scan(&seen, &statementTimeout); err != nil {
+				t.Fatalf("read the timeouts the migration ran under: %v", err)
 			}
 			if seen != row.want {
 				t.Errorf("the migration ran under lock_timeout %q, want %q", seen, row.want)
+			}
+			if statementTimeout != "5min" {
+				t.Errorf("the migration ran under statement_timeout %q, want 5min", statementTimeout)
 			}
 		})
 		t.Run("ExecNonTransactional under "+row.name, func(t *testing.T) {
@@ -784,6 +763,9 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 					if current_setting('lock_timeout') <> '`+row.wantBuild+`' then
 						raise exception 'build ran under lock_timeout %', current_setting('lock_timeout');
 					end if;
+					if current_setting('statement_timeout') <> '0' then
+						raise exception 'build ran under statement_timeout %', current_setting('statement_timeout');
+					end if;
 					if current_setting('maintenance_work_mem') <> '`+IndexBuildMaintenanceWorkMem+`' then
 						raise exception 'build ran under maintenance_work_mem %', current_setting('maintenance_work_mem');
 					end if;
@@ -793,6 +775,7 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 				end $fn$;
 				create event trigger check_build_lock_timeout on ddl_command_start when tag in ('CREATE INDEX') execute function check_build_lock_timeout();
 				set lock_timeout = '7s';
+				set statement_timeout = '0';
 				set maintenance_work_mem = '7MB';
 				set max_parallel_maintenance_workers = 3`); err != nil {
 				t.Fatal(err)
@@ -804,11 +787,92 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 			if want := (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}); got != want {
 				t.Errorf("things_kind = %+v, want %+v", got, want)
 			}
-			var restored, restoredMemory, restoredWorkers string
-			if err := conn.QueryRow(ctx, "select current_setting('lock_timeout'), current_setting('maintenance_work_mem'), current_setting('max_parallel_maintenance_workers')").Scan(&restored, &restoredMemory, &restoredWorkers); err != nil || restored != "7s" || restoredMemory != "7MB" || restoredWorkers != "3" {
-				t.Errorf("after ExecNonTransactional the session's lock_timeout is %q, maintenance_work_mem %q and max_parallel_maintenance_workers %q, %v; want 7s, 7MB and 3, as the session set them", restored, restoredMemory, restoredWorkers, err)
+			var restored, restoredStatement, restoredMemory, restoredWorkers string
+			if err := conn.QueryRow(ctx, "select current_setting('lock_timeout'), current_setting('statement_timeout'), current_setting('maintenance_work_mem'), current_setting('max_parallel_maintenance_workers')").Scan(&restored, &restoredStatement, &restoredMemory, &restoredWorkers); err != nil || restored != "7s" || restoredStatement != "0" || restoredMemory != "7MB" || restoredWorkers != "3" {
+				t.Errorf("after ExecNonTransactional the session's lock_timeout is %q, statement_timeout %q, maintenance_work_mem %q and max_parallel_maintenance_workers %q, %v; want 7s, 0, 7MB and 3, as the session set them", restored, restoredStatement, restoredMemory, restoredWorkers, err)
 			}
 		})
+	}
+}
+
+// A transactional migration may change MigrationStatementTimeout for itself with SET LOCAL: one
+// second cancels a two-second sleep with SQLSTATE 57014 and an error naming the migration, while
+// ten seconds lets the same sleep apply.
+func TestAMigrationCanSetItsOwnStatementTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, row := range []struct {
+		name, timeout string
+		cancelled     bool
+	}{
+		{name: "a shorter bound", timeout: "1s", cancelled: true},
+		{name: "a longer bound", timeout: "10s"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn := connect(t, ctx, testpg.URL(t))
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+			migration := Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "set local statement_timeout = '" + row.timeout + "'; select pg_sleep(2)"}
+			err = Exec(ctx, tx, migration, nil)
+			if !row.cancelled {
+				if err != nil {
+					t.Fatalf("Exec under statement_timeout %s: %v", row.timeout, err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatalf("commit under statement_timeout %s: %v", row.timeout, err)
+				}
+				return
+			}
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "57014" || !strings.Contains(err.Error(), migration.Name) {
+				t.Fatalf("Exec under statement_timeout %s = %v, want SQLSTATE 57014 naming %s", row.timeout, err, migration.Name)
+			}
+		})
+	}
+}
+
+// A statement Postgres cancels for its statement_timeout is no lock timeout, and the runner does
+// not try the migration again: a migration that sets its own bound of 100 ms and then sleeps a
+// second, applied through a run's RetryLockTimeouts as Dispatch's store applies each migration,
+// fails after one attempt with SQLSTATE 57014 and Postgres's statement-timeout message, in an
+// error that holds no *LockTimeoutError. The lock watch's cancel of a wait past its attempt's cut
+// ends a statement with the same SQLSTATE (queryCanceled), and watchExec reads a 57014 as a cut
+// only where the watch sent that cancel and the message is not a statement timeout's
+// (isStatementTimeout). The Locking runs on the wall clock under a RetryBudget of threeAttempts,
+// which holds an attempt after the first pause of 2 s, so a runner that took the cancellation for
+// a lock timeout would try again and the count would read more than one. The migration names no
+// table, so it takes no first lock, and it waits on no lock.
+func TestAStatementTimeoutIsNoLockTimeoutAndIsNotRetried(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	runner := connect(t, ctx, testpg.URL(t))
+	migration := Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "set local statement_timeout = '100ms'; select pg_sleep(1)"}
+	run := Locking{RetryBudget: threeAttempts}.ForRun()
+	attempts := 0
+	err := run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+		attempts++
+		return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+			return run.Exec(ctx, tx, migration, nil)
+		})
+	})
+	if attempts != 1 {
+		t.Errorf("RetryLockTimeouts ran its attempt %d times, want once: a statement timeout is no lock timeout to try again", attempts)
+	}
+	var timedOut *LockTimeoutError
+	if errors.As(err, &timedOut) {
+		t.Fatalf("RetryLockTimeouts = %v, which holds a *LockTimeoutError; want Postgres's statement-timeout cancellation", err)
+	}
+	const message = "canceling statement due to statement timeout"
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled || pgErr.Message != message {
+		t.Fatalf("RetryLockTimeouts = %v, want SQLSTATE %s with the message %q", err, queryCanceled, message)
+	}
+	if !strings.Contains(err.Error(), migration.Name) {
+		t.Errorf("RetryLockTimeouts = %v, want it to name %s", err, migration.Name)
 	}
 }
 
@@ -836,99 +900,6 @@ func TestAConcurrentBuildKeepsALargerMaintenanceMemory(t *testing.T) {
 	var restored string
 	if err := conn.QueryRow(ctx, "select current_setting('maintenance_work_mem')").Scan(&restored); err != nil || restored != "2GB" {
 		t.Errorf("after ExecNonTransactional the session's maintenance_work_mem is %q, %v; want 2GB", restored, err)
-	}
-}
-
-// A Locking's census reads under the Locking's Timeout, as its runner waits under it: a table that
-// another session holds in ACCESS EXCLUSIVE, which the census's reads of the table's size and rows
-// wait behind, is refused once that wait outlasts the Locking's 300 ms, and the refusal and the
-// table's Unread name 300 ms, not production's 5 s. The census runs no lock watch, and the held
-// lock is the one lock any of its statements waits for.
-func TestALockingsCensusReadsItsTimeout(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	url := testpg.URL(t)
-	conn := connect(t, ctx, url)
-	if _, err := conn.Exec(ctx, "create table schema_migrations (version bigint primary key); insert into schema_migrations values (1); create table held (id integer)"); err != nil {
-		t.Fatal(err)
-	}
-	holder := connect(t, ctx, url)
-	tx, err := holder.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(ctx, "lock table held in access exclusive mode"); err != nil {
-		t.Fatal(err)
-	}
-	short := Locking{Timeout: 300 * time.Millisecond}
-	report, err := short.Census(ctx, conn, []Migration{{Version: 2, Name: "0002_note.up.sql", SQL: "alter table held add column note text"}}, "schema_migrations", CensusOptions{})
-	if err != nil {
-		t.Fatalf("census: %v", err)
-	}
-	if len(report.Pending) != 1 {
-		t.Fatalf("the census read %d pending migrations, want 1: %+v", len(report.Pending), report.Pending)
-	}
-	entry := report.Pending[0]
-	if want := "could not read held within 300ms (SQLSTATE 55P03)"; len(entry.Refusals) != 1 || !strings.HasPrefix(entry.Refusals[0], want) {
-		t.Errorf("refusals = %q, want one starting %q", entry.Refusals, want)
-	}
-	i := slices.IndexFunc(entry.Tables, func(table TableCensus) bool { return table.Name == "held" })
-	if want := "its lock was not granted within 300ms"; i < 0 || entry.Tables[i].Unread != want {
-		t.Errorf("tables = %+v, want held with Unread %q", entry.Tables, want)
-	}
-}
-
-// A Locking's census runs under the Locking's Timeout, the lock_timeout its runner sets, and does
-// not only name it: the migration's own census, which runs inside the census's transaction, counts
-// a row wherever current_setting('lock_timeout') is not the Locking's. A census whose transaction
-// kept production's 5 s under a Locking of 300 ms counts 1 here, and still passes
-// TestALockingsCensusReadsItsTimeout, which writes its refusal's words from the Locking and waits
-// the held table out at whatever lock_timeout Postgres was given.
-//
-// A Locking of 1 ms runs its census under 1ms, the shortest lock_timeout Postgres takes as a
-// bound. A Locking of 500 µs, 10 ns or -1 ns, which lock_timeout would take as 0, no bound at all,
-// or of 1.5 ms, which it would take as 1ms, is one Postgres cannot take: Census returns its
-// refusal and no report, so no census runs under another bound than the one its refusals name.
-// The census's own reads take the Timeout alone, so a Locking whose IndexBuildTimeout is 300 ms
-// still runs it under 5s; and an IndexBuildTimeout that Postgres cannot take is refused as such a
-// Timeout is, since the census judges a non-transactional migration's holders against it.
-func TestALockingsCensusRunsUnderItsTimeout(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	conn := connect(t, ctx, testpg.URL(t))
-	if _, err := conn.Exec(ctx, "create table schema_migrations (version bigint primary key); insert into schema_migrations values (1)"); err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range []struct {
-		locking Locking
-		want    string
-	}{
-		{Locking{Timeout: 300 * time.Millisecond}, "300ms"}, {Locking{}, "5s"}, {Locking{Timeout: time.Millisecond}, "1ms"},
-		{Locking{IndexBuildTimeout: 300 * time.Millisecond}, "5s"},
-		// A bound that Postgres cannot take has no lock_timeout to run under: want is empty.
-		{Locking{Timeout: 500 * time.Microsecond}, ""}, {Locking{Timeout: 10 * time.Nanosecond}, ""},
-		{Locking{Timeout: -time.Nanosecond}, ""}, {Locking{Timeout: 1500 * time.Microsecond}, ""},
-		{Locking{IndexBuildTimeout: 500 * time.Microsecond}, ""}, {Locking{IndexBuildTimeout: -time.Nanosecond}, ""},
-		{Locking{IndexBuildTimeout: 1500 * time.Microsecond}, ""}, {Locking{IndexBuildTimeout: 2147483648 * time.Millisecond}, ""},
-	} {
-		census := fmt.Sprintf("select count(*) from (select 1) as one where current_setting('lock_timeout') <> '%s'", row.want)
-		report, err := row.locking.Census(ctx, conn, []Migration{{Version: 2, Name: "0002_note.up.sql", SQL: "select 1", Census: census, CensusName: "0002_note.census.sql"}}, "schema_migrations", CensusOptions{})
-		if row.want == "" {
-			if !errors.Is(err, errUnpinnableTimeout) || report != nil {
-				t.Errorf("the census under a Locking of Timeout %v and IndexBuildTimeout %v returned %v and a report %v, want its refusal of a bound Postgres cannot take and no report", row.locking.Timeout, row.locking.IndexBuildTimeout, err, report != nil)
-			}
-			continue
-		}
-		if err != nil {
-			t.Fatalf("census under lock_timeout %s: %v", row.want, err)
-		}
-		if len(report.Pending) != 1 {
-			t.Fatalf("the census under lock_timeout %s read %d pending migrations, want 1", row.want, len(report.Pending))
-		}
-		if entry := report.Pending[0]; entry.Count == nil || *entry.Count != 0 || len(entry.Refusals) != 0 {
-			t.Errorf("a census that counts a row where lock_timeout is not %s refused %q: the census's transaction did not run under the Locking's Timeout", row.want, entry.Refusals)
-		}
 	}
 }
 
@@ -1274,21 +1245,21 @@ func TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish(t *testing.T) {
 	}
 }
 
-// Exec reads a migration as the census read it, whatever the runner's connection carries, because
+// Exec reads a migration as libpg_query reads it, whatever the runner's connection carries, because
 // it sets the text settings (textSettings) transaction-local before the migration runs. Each row
-// gives the runner's connection one setting at a value the census does not read under: a session
+// gives the runner's connection one setting at a value libpg_query does not read under: a session
 // SET, which an earlier migration can leave on a pooled connection, a connection option, or a
-// database default. The row's migration is one insert of one string constant to the census's
-// parser, and under that setting Postgres reads it as two inserts, or refuses it. Each row applies
-// the migration through Exec in a transaction and commits, then reads the table on a connection of
-// its own in UTF-8: it must hold one row, the constant the census's parser read. A connection left
-// in SJIS cannot read Á back, so the runner's connection does not read the table. The runner's
+// database default. The row's migration is one insert of one string constant to libpg_query, and
+// under that setting Postgres reads it as two inserts, or refuses it. Each row applies the
+// migration through Exec in a transaction and commits, then reads the table on a connection of
+// its own in UTF-8: it must hold one row, the constant libpg_query read. A connection left in SJIS
+// cannot read Á back, so the runner's connection does not read the table. The runner's
 // connection must still carry the row's setting after the commit, since Exec's settings end with
 // its transaction.
-func TestExecReadsAMigrationAsTheCensusReadsIt(t *testing.T) {
+func TestExecReadsAMigrationUnderItsTextSettings(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The census's parser reads each text below as one insert of the one constant after it. Under
+	// libpg_query reads each text below as one insert of the one constant after it. Under
 	// standard_conforming_strings off, \' escapes the quote after it: 'a\'' is a', and the rest of
 	// the text is a second insert and a comment.
 	const backslashBeforeQuote = `insert into r values ('a\'');insert into r values ($$x$$);--')`
@@ -1317,7 +1288,7 @@ func TestExecReadsAMigrationAsTheCensusReadsIt(t *testing.T) {
 		runner func(t *testing.T, url string) *pgx.Conn
 		// setting is the setting the row changes, and value its value on the runner's connection.
 		setting, value string
-		// want is the one constant the census's parser reads in sql.
+		// want is the one constant libpg_query reads in sql.
 		sql, want string
 	}{
 		{"a session set of standard_conforming_strings off", sessionSet("set standard_conforming_strings = off"), "standard_conforming_strings", "off", backslashBeforeQuote, backslashBeforeQuoteValue},
@@ -1348,14 +1319,18 @@ func TestExecReadsAMigrationAsTheCensusReadsIt(t *testing.T) {
 		{"a session set of backslash_quote off", sessionSet("set backslash_quote = off"), "backslash_quote", "off", escapedQuote, escapedQuoteValue},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			statements, ok := parseStatements(row.sql)
-			if !ok || len(statements) != 1 {
-				t.Fatalf("the census's parser read %d statements (ok %v), want one", len(statements), ok)
+			tree, err := parseTree(row.sql)
+			if err != nil {
+				t.Fatalf("libpg_query refused %q: %v", row.sql, err)
 			}
-			var census []string
-			stringConstants(statements[0].tree, &census)
-			if !reflect.DeepEqual(census, []string{row.want}) {
-				t.Fatalf("the census's parser read the string constants %q, want %q", census, row.want)
+			statements, ok := statementsOf(row.sql, tree)
+			if !ok || len(statements) != 1 {
+				t.Fatalf("libpg_query read %d statements (ok %v), want one", len(statements), ok)
+			}
+			var parsed []string
+			stringConstants(statements[0], &parsed)
+			if !reflect.DeepEqual(parsed, []string{row.want}) {
+				t.Fatalf("libpg_query read the string constants %q, want %q", parsed, row.want)
 			}
 
 			url := testpg.URL(t)
@@ -1402,18 +1377,18 @@ func TestExecReadsAMigrationAsTheCensusReadsIt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(stored, census) {
-				t.Fatalf("r holds %q, want %q, the one constant the census's parser read", stored, census)
+			if !reflect.DeepEqual(stored, parsed) {
+				t.Fatalf("r holds %q, want %q, the one constant libpg_query read", stored, parsed)
 			}
 		})
 	}
 }
 
 // Exec resolves a migration's names under the values that RESET gives session_authorization,
-// role and search_path (resetSettings), as the census resolves them, whatever the runner's
+// role and search_path (resetSettings), whatever the runner's
 // connection carries. An earlier migration can leave each of them changed on a pooled connection,
 // by a session SET or through stored code that calls set_config, and a name can then resolve to
-// another object than the census read: search_path lists the schemas a lookup searches, "$user"
+// another object: search_path lists the schemas a lookup searches, "$user"
 // in it names the schema of the session user, and the current user's privileges decide which
 // schemas a lookup can use. Each row changes one or all three for the session of the runner's
 // connection: a SET of search_path, a SET ROLE, and a superuser's SET SESSION AUTHORIZATION to
@@ -1959,21 +1934,19 @@ create trigger b_held_noop after insert on b_held for each statement execute fun
 	}
 }
 
-// The runner's first lock, and the census's first-lock bound, take each table whose autovacuum can
-// hold up a statement that does not name the table (firstLockNames): a plain drop index locks its
-// index's table ACCESS EXCLUSIVE, an alter index … set (fastupdate = …) locks its GIN index ACCESS
-// EXCLUSIVE, which waits for the ROW EXCLUSIVE a vacuum of the table holds on the index, and a
-// drop table locks each table its foreign keys reference ACCESS EXCLUSIVE as it drops them. Each
-// row reads the tables the census judges against the first lock's bound (lockBoundsOf over the
-// catalog's foreign keys, as Census reads them), then applies the migration with Exec in a
+// The runner's first lock takes each table whose autovacuum can hold up a statement that does not
+// name the table (firstLockNames): a plain drop index locks its index's table ACCESS EXCLUSIVE, an
+// alter index … set (fastupdate = …) locks its GIN index ACCESS EXCLUSIVE, which waits for the ROW
+// EXCLUSIVE a vacuum of the table holds on the index, and a drop table locks each table its foreign
+// keys reference ACCESS EXCLUSIVE as it drops them. Each row applies the migration with Exec in a
 // transaction and reads, before its rollback, the tables its backend holds SHARE UPDATE EXCLUSIVE
-// on, which only the first lock takes: both are the index's table in the two index rows, and the
-// dropped table and the table it references in the other.
+// on, which only the first lock takes: the index's table in the two index rows, and the dropped
+// table and the table it references in the other.
 func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, fixture, sql string
-		// want names the tables both read.
+		// want names the tables the first lock takes.
 		want []string
 	}{
 		{"a plain drop index", "create table things (id integer, kind text); create index things_kind on things (kind)",
@@ -1995,28 +1968,6 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 				t.Fatal(err)
 			}
 			migration := Migration{Version: 1, Name: "0001_drop.up.sql", SQL: row.sql}
-			code := readMigration(migration.SQL).code
-
-			census, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-			if err != nil {
-				t.Fatal(err)
-			}
-			keys, err := foreignKeys(ctx, census)
-			if err != nil {
-				t.Fatal(err)
-			}
-			entry := &MigrationCensus{Migration: migration}
-			bounds, err := Locking{}.lockBoundsOf(ctx, census, entry, code, matchedTouches(code), keys)
-			if err != nil {
-				t.Fatalf("lockBoundsOf: %v", err)
-			}
-			if err := census.Rollback(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if judged := slices.Sorted(maps.Keys(bounds.firstLocked)); !slices.Equal(judged, want) {
-				t.Errorf("the census judges the holders of the tables %v against the first lock's bound, want %v (%v)", judged, want, row.want)
-			}
-
 			tx, err := conn.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -2034,6 +1985,55 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 				t.Errorf("the runner's first lock took SHARE UPDATE EXCLUSIVE on the tables %v, want %v (%v)", locked, want, row.want)
 			}
 		})
+	}
+}
+
+// A session of another role shows its pid, role and application, and Postgres hides its state
+// and transaction age from a role without pg_read_all_stats; the report says each is hidden
+// rather than printing an empty field. A session that is idle and shows no transaction start was
+// in no transaction, and says so rather than that its age is hidden; one whose state says it is in
+// a transaction or running and that shows none (a WAL sender, whose transaction start Postgres
+// never records) has an age the runner cannot see, and says that. A transaction's age is printed
+// as Postgres measured it, to the microsecond, never rounded.
+func TestSessionStringSaysWhatPostgresHides(t *testing.T) {
+	t.Parallel()
+	age := 59*time.Second + 500123*time.Microsecond
+	for session, want := range map[Session]string{
+		{PID: 79, User: "other"}: `pid 79 (user other, application "", state not visible, transaction age not visible)`,
+		{PID: 464}:               `pid 464 (user not visible, application "", state not visible, transaction age not visible)`,
+		{PID: 85, User: "dispatch", State: "idle"}:                               `pid 85 (user dispatch, application "", idle, in no transaction when read)`,
+		{PID: 82, User: "dispatch", State: "disabled"}:                           `pid 82 (user dispatch, application "", disabled, transaction age not visible)`,
+		{PID: 86, User: "dispatch", State: "idle in transaction"}:                `pid 86 (user dispatch, application "", idle in transaction, transaction age not visible)`,
+		{PID: 87, User: "dispatch", State: "active"}:                             `pid 87 (user dispatch, application "", active, transaction age not visible)`,
+		{PID: 80, User: "dispatch", State: "idle in transaction", XactAge: &age}: `pid 80 (user dispatch, application "", idle in transaction, transaction open 59.500123s)`,
+	} {
+		if got := session.String(); got != want {
+			t.Errorf("Session.String() = %q, want %q", got, want)
+		}
+	}
+}
+
+// Postgres hides a session's query from a role that may not see it by answering the placeholder
+// <insufficient privilege> rather than null, as it does for every other column of that session,
+// so the diagnosis says the query is not visible for both - the three ways a statement can be
+// unreadable read alike. No value is involved: the placeholder holds no literal, number or
+// comment for the redactor to take out. A query that is visible is printed only as redactedQuery
+// leaves it, quoted.
+func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
+	t.Parallel()
+	hidden := "<insufficient privilege>"
+	shown := "select 'ghp_SECRET' from asks where id = 42"
+	for name, tc := range map[string]struct {
+		query *string
+		want  string
+	}{
+		"null, as Postgres answers for a session that has ended": {nil, "not visible"},
+		"the placeholder, for a session the role may not see":    {&hidden, "not visible"},
+		"a query the role may see":                               {&shown, `"select ? from asks where id = ?"`},
+	} {
+		if got := visibleQuery(tc.query); got != tc.want {
+			t.Errorf("%s: visibleQuery() = %q, want %q", name, got, tc.want)
+		}
 	}
 }
 
@@ -2746,58 +2746,64 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 	t.Parallel()
 	t.Run("dial cut at D does not record watchErr and starts cutting reading at D", func(t *testing.T) {
 		t.Parallel()
-		start := time.Unix(0, 0).UTC()
-		fake := clocktest.New(start)
-		const (
-			interval = 200 * time.Millisecond
-			budget   = 1 * time.Second
-		)
-		deadline := start.Add(budget)
-		dialStarted := make(chan struct{}, 1)
-		dialCancelled := make(chan error, 1)
-		secondDial := make(chan struct{}, 1)
-		stopped := make(chan struct{})
-		var dialCount atomic.Int32
-		dial := func(ctx context.Context) (*pgx.Conn, error) {
-			if dialCount.Add(1) == 1 {
-				dialStarted <- struct{}{}
+		testwait.Bubble(t, func(t testing.TB) {
+			start := time.Unix(0, 0).UTC()
+			fake := clocktest.New(start)
+			const (
+				interval = 200 * time.Millisecond
+				budget   = 1 * time.Second
+			)
+			deadline := start.Add(budget)
+			dialStarted := make(chan struct{}, 1)
+			dialCancelled := make(chan error, 1)
+			secondDial := make(chan struct{}, 1)
+			stopped := make(chan struct{})
+			var dialCount atomic.Int32
+			dial := func(ctx context.Context) (*pgx.Conn, error) {
+				if dialCount.Add(1) == 1 {
+					dialStarted <- struct{}{}
+					<-ctx.Done()
+					dialCancelled <- ctx.Err()
+					return nil, ctx.Err()
+				}
+				select {
+				case secondDial <- struct{}{}:
+				default:
+				}
+				// End the cutting dial on the watch's stop, not its own deadline, so this test
+				// controls when that dial returns.
+				<-stopped
 				<-ctx.Done()
-				dialCancelled <- ctx.Err()
-				return nil, ctx.Err()
+				return nil, context.Canceled
 			}
-			select {
-			case secondDial <- struct{}{}:
-			default:
+			w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true)
+			// stop ends the watch's context before it lets the cutting dial return, so the dial ends
+			// on the stop and not on its own bound, and a test that fails early still ends the watch.
+			var release sync.Once
+			stop := func() error {
+				w.cancel()
+				release.Do(func() { close(stopped) })
+				_, _, err := w.stop()
+				return err
 			}
-			// A cutting dial's own bound is deadlineCancelTimeout on the wall clock, which a
-			// stalled runner can outlast, so this one ends on the watch's stop instead (stop).
-			<-stopped
-			<-ctx.Done()
-			return nil, context.Canceled
-		}
-		w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true)
-		// stop ends the watch's context before it lets the cutting dial return, so the dial ends
-		// on the stop and not on its own bound, and a test that fails early still ends the watch.
-		var release sync.Once
-		stop := func() error {
-			w.cancel()
-			release.Do(func() { close(stopped) })
-			_, _, err := w.stop()
-			return err
-		}
-		defer stop()
-		fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
-		fake.Advance(interval)
-		testwait.Receive(t, "the pre-D dial to start", dialStarted)
-		fake.AwaitArmedCountAt(t, "the watch's deadline timer and the pre-D reading's deadline", deadline, 2)
-		fake.Advance(budget - interval)
-		if err := testwait.Receive(t, "the pre-D dial to be cancelled at D", dialCancelled); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("pre-D dial cancelled with %v, want context.DeadlineExceeded", err)
-		}
-		testwait.Receive(t, "the cutting reading to start immediately at D", secondDial)
-		if watchErr := stop(); watchErr != nil {
-			t.Fatalf("watchErr = %v, want nil (pre-D dial cut at D must not record a watch failure)", watchErr)
-		}
+			defer stop()
+			fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
+			// The watch arms the cut after arming its first tick timer. A move between
+			// reading the fake and arming the cut could put it an interval past D, so wait
+			// for the cut at D before the first move.
+			fake.AwaitArmedAt(t, "the attempt's cut", deadline)
+			fake.Advance(interval)
+			testwait.Receive(t, "the pre-D dial to start", dialStarted)
+			fake.AwaitArmedCountAt(t, "the watch's deadline timer and the pre-D reading's deadline", deadline, 2)
+			fake.Advance(budget - interval)
+			if err := testwait.Receive(t, "the pre-D dial to be cancelled at D", dialCancelled); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("pre-D dial cancelled with %v, want context.DeadlineExceeded", err)
+			}
+			testwait.Receive(t, "the cutting reading to start immediately at D", secondDial)
+			if watchErr := stop(); watchErr != nil {
+				t.Fatalf("watchErr = %v, want nil (pre-D dial cut at D must not record a watch failure)", watchErr)
+			}
+		})
 	})
 
 	t.Run("pre-D reading cut by D leaves no watch failure in LockTimeoutError", func(t *testing.T) {
@@ -2959,15 +2965,25 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 }
 
 // stringConstants appends to found every string constant of a parse tree: the sval of each String
-// message the walk meets.
+// message under node.
 func stringConstants(node *pg_query.Node, found *[]string) {
-	_, m, ok := nodeOf(node)
-	if !ok {
-		return
-	}
-	walk(m, func(msg protoreflect.Message) {
-		if s, ok := msg.Interface().(*pg_query.String); ok {
+	var visit func(protoreflect.Message)
+	visit = func(m protoreflect.Message) {
+		if s, ok := m.Interface().(*pg_query.String); ok {
 			*found = append(*found, s.GetSval())
 		}
-	})
+		m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+			switch {
+			case fd.Kind() != protoreflect.MessageKind:
+			case fd.IsList():
+				for i := range v.List().Len() {
+					visit(v.List().Get(i).Message())
+				}
+			default:
+				visit(v.Message())
+			}
+			return true
+		})
+	}
+	visit(node.ProtoReflect())
 }
