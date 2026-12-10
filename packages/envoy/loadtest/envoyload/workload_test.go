@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +41,10 @@ type workloadTestRig struct {
 	sequence      atomic.Uint64
 	probes        atomic.Int64
 	frames        atomic.Int64
+	webhooks      atomic.Int64
+	// secretFile, which mu guards, is where the listener's program writes the run's webhook
+	// secret; where set, the stub is ready once it exists and refuses a delivery signed otherwise.
+	secretFile string
 }
 
 func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
@@ -48,6 +53,12 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 		switch req.URL.Path {
 		case "/readyz":
+			if file := r.webhookSecretFile(); file != "" {
+				if _, err := os.Stat(file); err != nil {
+					http.Error(w, err.Error(), http.StatusServiceUnavailable)
+					return
+				}
+			}
 			_, _ = w.Write([]byte(`{"status":"serving"}`))
 		case "/v1", "/metrics":
 			r.probes.Add(1)
@@ -131,9 +142,21 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			}
 			_, _ = w.Write([]byte(`{}`))
 		case "/webhook/github", "/webhook/slack":
+			r.webhooks.Add(1)
 			if req.Header.Get("X-Hub-Signature-256") == "" && req.Header.Get("X-Slack-Signature") == "" {
 				http.Error(w, "no signature", 401)
 				return
+			}
+			if file := r.webhookSecretFile(); file != "" {
+				signed, err := signedWithSecretIn(req, file)
+				if err != nil {
+					http.Error(w, err.Error(), 500)
+					return
+				}
+				if !signed {
+					http.Error(w, "signed with another secret", 401)
+					return
+				}
 			}
 			_, _ = w.Write([]byte(`{}`))
 		default:
@@ -142,6 +165,36 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 	}))
 	t.Cleanup(server.Close)
 	return server
+}
+
+// webhookSecretFile is the file the listener's program writes the run's webhook secret to, or ""
+// where the stub accepts any signature.
+func (r *workloadTestRig) webhookSecretFile() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.secretFile
+}
+
+// signedWithSecretIn reports whether req carries its route's signature under the secret in file:
+// GitHub's over the body, Slack's over its timestamp and body.
+func signedWithSecretIn(req *http.Request, file string) (bool, error) {
+	secret, err := os.ReadFile(file)
+	if err != nil {
+		return false, err
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return false, err
+	}
+	if req.URL.Path == "/webhook/github" {
+		return req.Header.Get("X-Hub-Signature-256") == SignGitHubDelivery(string(secret), body), nil
+	}
+	ts, err := strconv.ParseInt(req.Header.Get("X-Slack-Request-Timestamp"), 10, 64)
+	if err != nil {
+		return false, nil
+	}
+	_, signature := SignSlackDelivery(string(secret), time.Unix(ts, 0), body)
+	return req.Header.Get("X-Slack-Signature") == signature, nil
 }
 
 func (r *workloadTestRig) deliver(subject, original, role, sender string, recipients []string) error {
@@ -478,6 +531,8 @@ type workloadTestRun struct {
 	rig       *workloadTestRig
 	effective *EffectiveRun
 	options   WorkloadRuntimeOptions
+	// meta, where set, is the record's run in place of testRecorder's.
+	meta *RunMeta
 }
 
 func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEvent) *workloadTestRun {
@@ -592,6 +647,9 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 func (r *workloadTestRun) run(ctx context.Context, t *testing.T, runID string) EndRecord {
 	t.Helper()
 	rec := testRecorder(r.store, runID, "pod-1", time.Now().UTC(), ExecutorLoad)
+	if r.meta != nil {
+		rec.Run = *r.meta
+	}
 	attempt := &runAttempt{eff: r.effective, rec: rec, workDir: t.TempDir(), controlsDir: t.TempDir(), bound: 3 * time.Second,
 		fetch: r.options.Fetch, build: r.options.Build, workload: buildLoadWorkload}
 	end, err := attempt.run(WithWorkloadRuntimeOptions(ctx, r.options))
@@ -828,5 +886,157 @@ func TestLoadWorkloadDriveHooksSupplyEveryDrive(t *testing.T) {
 	}
 	if through.Scheme != "nats" || through.Host != "127.0.0.1:14220" || through.User.Username() != HarnessAdminUser {
 		t.Errorf("the hand-back's NATS URL reaches %s://%s as %q, want nats://127.0.0.1:14220 as %s", through.Scheme, through.Host, through.User.Username(), HarnessAdminUser)
+	}
+}
+
+// stagedCorpusClient is a client of the bucket corpus-bucket, which holds the corpus in dir staged
+// under prefix, each object at generation 7 as change makes it from the file's bytes where change is
+// set; reads counts the objects' bytes it served.
+func stagedCorpusClient(t *testing.T, dir, prefix string, change func(name string, data []byte) []byte) (client *StorageClient, reads *atomic.Int64) {
+	t.Helper()
+	reads = &atomic.Int64{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		object, inBucket := strings.CutPrefix(r.URL.Path, "/storage/v1/b/corpus-bucket/o/")
+		name, staged := strings.CutPrefix(object, prefix)
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
+		if r.Method != http.MethodGet || !inBucket || !staged || err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if change != nil {
+			data = change(name, data)
+		}
+		if r.URL.Query().Get("alt") == "media" {
+			reads.Add(1)
+			_, _ = w.Write(data)
+			return
+		}
+		writeAnswer(w, http.StatusOK, workloadRaw(StorageObject{Name: object, Bucket: "corpus-bucket", Generation: 7, Size: uint64(len(data))}))
+	}))
+	t.Cleanup(server.Close)
+	return storageTestClient(server), reads
+}
+
+// A phase with replay_rate_per_s replays the run's staged corpus in place of the profile's webhook
+// axis: the workload reads the corpus back from the run's input folder, signs the knob
+// foreign_secret's one delivery with another secret, and records the replay that h-v-replay judges,
+// which fails only replay.signature, the run's expected failure.
+func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	dir, manifest := replayFixtureCorpus(t)
+	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const folder = "load-replay"
+	prefix := StageInputPrefix(folder, "corpus/"+manifest.Name)
+	client, reads := stagedCorpusClient(t, dir, prefix, nil)
+	run := newWorkloadTestRun(ctx, t, nil)
+	rate := 30.0
+	rf := &run.effective.Run
+	rf.Checks, rf.ResultsFolder, rf.ExpectFail = []string{"h-v-replay"}, folder, []string{"replay.signature"}
+	rf.Corpus = &RunCorpus{Name: manifest.Name, ManifestSHA256: sha256Hex(raw)}
+	rf.Phases[0].ReplayRatePerS = &rate
+	rf.Knobs = map[string]any{"foreign_secret": 1}
+	meta, err := run.effective.Meta("runs/h-v-replay.yaml", []byte("replay run file"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.meta = &meta
+	run.options.CorpusClient, run.options.CorpusBucket = client, "corpus-bucket"
+	// The listener's program hands the stub listeners the run's webhook secret, so they refuse a
+	// delivery signed with any other, as the intake does.
+	secretFile := filepath.Join(t.TempDir(), "webhook-secret")
+	run.rig.mu.Lock()
+	run.rig.secretFile = secretFile
+	run.rig.mu.Unlock()
+	run.options.Build = func(_ context.Context, _ BuildSpec, out string) error {
+		script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' \"$ENVOY_GITHUB_WEBHOOK_SECRET\" > '%[1]s.'\"$ENVOY_INSTANCE_ID\"\nmv '%[1]s.'\"$ENVOY_INSTANCE_ID\" '%[1]s'\nexec sleep 60\n", secretFile)
+		return os.WriteFile(out, []byte(script), 0o755)
+	}
+	schedule := run.options.Schedule
+	run.options.Schedule = func(resolved ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
+		s, err := schedule(resolved, seed, duration)
+		// Two seconds keep the replay's pacing well within 5% of its rate. The profile's webhook is
+		// the replay's to replace.
+		s.Duration, s.Webhooks = 2*time.Second, []ProfileWebhook{{At: 100 * time.Millisecond, Route: "github", Event: "push"}}
+		return s, err
+	}
+	end := run.run(ctx, t, "load-replay")
+	if end.Status != StatusComplete {
+		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
+	}
+	if got, want := reads.Load(), int64(len(manifest.Files)+1); got != want {
+		t.Errorf("the workload read %d staged objects, want manifest.json and its %d files", got, len(manifest.Files))
+	}
+	var replay jvReplay
+	if err := json.Unmarshal(end.LoadSections.Replay, &replay); err != nil {
+		t.Fatalf("the record's replay does not read: %v (%s)", err, end.LoadSections.Replay)
+	}
+	if c := replay.Corpus; c.ManifestObject != prefix+"manifest.json" || string(c.ManifestObjectGeneration) != `"7"` || !c.FilesVerified || c.Deliveries != len(manifest.Deliveries) {
+		t.Errorf("the replay's corpus is %+v, want %smanifest.json at generation 7, each file checked", c, prefix)
+	}
+	if replay.Sent != 60 || replay.ForeignSecret.Sent != 1 || replay.ForeignSecret.Refused != 1 || replay.Answers.ByStatus["401"] != 1 || replay.Answers.ByStatus["200"] != 59 {
+		t.Errorf("the replay sent %d, answered %v, with foreign_secret %+v; want 60 at 30/s for 2s, its one foreign-secret delivery refused with 401", replay.Sent, replay.Answers.ByStatus, replay.ForeignSecret)
+	}
+	if got := run.rig.webhooks.Load(); got != int64(replay.Sent) {
+		t.Errorf("the listeners took %d webhook deliveries and the replay sent %d: the profile's webhook was not replaced", got, replay.Sent)
+	}
+	published := storedEnd(t, run.store, resultsObject)
+	report, err := JudgeRecord(ctx, "h-v-replay", &published, JudgeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Passed {
+		t.Errorf("h-v-replay reads %s (%s)\n%s", report.Status, report.Error, verdictText(report))
+	}
+}
+
+// The workload refuses a staged corpus, before any program starts, where its manifest is not the
+// one the run names or a staged file differs from the manifest, and records no replay.
+func TestLoadWorkloadRefusesAStagedCorpusThatDiffersFromItsRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(name string, data []byte) []byte
+		want   string
+	}{
+		{"manifest", func(name string, data []byte) []byte {
+			if name == "manifest.json" {
+				return append(slices.Clone(data), '\n')
+			}
+			return data
+		}, "the run names"},
+		{"file", func(name string, data []byte) []byte {
+			if strings.HasPrefix(name, "bodies/") {
+				data = slices.Clone(data)
+				data[len(data)/2] ^= 1 // Same length: only the hash can catch this change.
+			}
+			return data
+		}, "actual SHA-256"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, manifest := replayFixtureCorpus(t)
+			raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, _ := stagedCorpusClient(t, dir, StageInputPrefix("load-replay", "corpus/"+manifest.Name), tc.change)
+			rate := 30.0
+			w := &loadWorkload{
+				oc: &ObserverContext{WorkDir: t.TempDir(), Run: &EffectiveRun{
+					Run: RunFile{ResultsFolder: "load-replay", Corpus: &RunCorpus{Name: manifest.Name, ManifestSHA256: sha256Hex(raw)},
+						Phases: []RunPhase{{Name: "replay", ReplayRatePerS: &rate}}},
+					Phases: []EffectivePhase{{Name: "replay", Profiles: []ResolvedProfile{{}}}},
+				}},
+				opts: WorkloadRuntimeOptions{CorpusClient: client, CorpusBucket: "corpus-bucket"},
+			}
+			if err := w.readCorpus(context.Background()); err == nil || !strings.Contains(err.Error(), tc.want) || w.replay != nil {
+				t.Fatalf("readCorpus answered %v with replay %+v, want a refusal naming %q and no replay", err, w.replay, tc.want)
+			}
+		})
 	}
 }

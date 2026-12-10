@@ -204,8 +204,8 @@ spec:
         - name: {{.}}
           image: {{q $.Image}}
           resources:
-            requests: {cpu: 500m, memory: 1Gi, ephemeral-storage: 2Gi}
-            limits: {cpu: 500m, memory: 1Gi, ephemeral-storage: 2Gi}
+            requests: {cpu: "2", memory: 2Gi, ephemeral-storage: 4Gi}
+            limits: {cpu: "2", memory: 2Gi, ephemeral-storage: 4Gi}
           volumeMounts:
             - {name: work, mountPath: /work}
           env:

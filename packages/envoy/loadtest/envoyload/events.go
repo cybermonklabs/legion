@@ -842,6 +842,9 @@ type ScheduleRunOptions struct {
 	// Message executes one stored message with all its resolved recipients.
 	// It is required for service-durable and other non-session recipients.
 	Message func(context.Context, ProfileMessage) error
+	// StartConcurrency bounds parallel initial session starts and role binds
+	// when greater than 1. Zero or 1 runs them sequentially.
+	StartConcurrency int
 }
 
 // RunScheduleOnSessions merges all schedule operations and events stably by
@@ -868,7 +871,9 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	if len(e.liveReplicas()) == 0 {
 		return nil, errors.New("schedule: no session assignment replicas")
 	}
-	ids := map[int]string{}
+	ids := make(map[int]string, len(sched.Sessions))
+	specs := make([]SessionSpec, len(sched.Sessions))
+	replicas := e.liveReplicas()
 	for i, session := range sched.Sessions {
 		id := fmt.Sprintf("load-session-%08d", session.ID)
 		ids[session.ID] = id
@@ -890,20 +895,70 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 		default:
 			return nil, fmt.Errorf("schedule: unknown answer policy %q", session.AnswerPolicy)
 		}
-		replicas := e.liveReplicas()
-		spec := SessionSpec{ID: id, Listener: replicas[i%len(replicas)].InstanceID, Policy: policy, RegistrationInterval: session.RegistrationInterval, Topics: scheduleTopics(session.Topics)}
-		if err := sessions.StartSession(ctx, spec); err != nil {
-			return nil, err
-		}
-		e.SessionSpecs = append(e.SessionSpecs, spec)
+		specs[i] = SessionSpec{ID: id, Listener: replicas[i%len(replicas)].InstanceID, Policy: policy, RegistrationInterval: session.RegistrationInterval, Topics: scheduleTopics(session.Topics)}
 	}
-	for _, role := range sched.Roles {
-		if opts.BindRole == nil {
-			return nil, errors.New("schedule: roles need a role-binding executor")
+	if len(sched.Roles) > 0 && opts.BindRole == nil {
+		return nil, errors.New("schedule: roles need a role-binding executor")
+	}
+	runBounded := func(n int, fn func(int) error) error {
+		if n == 0 {
+			return nil
 		}
-		if err := opts.BindRole(ctx, fmt.Sprintf("load-role-%d", role.ID), ids[role.Session]); err != nil {
-			return nil, err
+		workers := min(max(opts.StartConcurrency, 1), n)
+		if workers == 1 {
+			for i := range n {
+				if err := fn(i); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
+		workCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		ch := make(chan int, n)
+		for i := range n {
+			ch <- i
+		}
+		close(ch)
+		var (
+			mu       sync.Mutex
+			firstErr error
+			wg       sync.WaitGroup
+		)
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range ch {
+					if workCtx.Err() != nil {
+						return
+					}
+					if err := fn(idx); err != nil {
+						mu.Lock()
+						if firstErr == nil {
+							firstErr = err
+							cancel()
+						}
+						mu.Unlock()
+						return
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		return firstErr
+	}
+	if err := runBounded(len(specs), func(i int) error {
+		return sessions.StartSession(ctx, specs[i])
+	}); err != nil {
+		return nil, err
+	}
+	e.SessionSpecs = append(e.SessionSpecs, specs...)
+	if err := runBounded(len(sched.Roles), func(i int) error {
+		role := sched.Roles[i]
+		return opts.BindRole(ctx, fmt.Sprintf("load-role-%d", role.ID), ids[role.Session])
+	}); err != nil {
+		return nil, err
 	}
 	type action struct {
 		at  time.Duration

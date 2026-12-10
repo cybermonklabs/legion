@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"net"
 	"net/http"
@@ -82,6 +83,10 @@ type WorkloadRuntimeOptions struct {
 	// DriveHooks replaces the hooks of a step's drives. Nil builds them over the run's own
 	// programs, sessions and NATS.
 	DriveHooks *DriveHooks
+	// CorpusClient and CorpusBucket read the run's staged corpus. A nil client reads the bucket of
+	// the recorder's GCSAttemptStore with its client, where the Job writes its results.
+	CorpusClient *StorageClient
+	CorpusBucket string
 }
 
 type workloadRuntimeKey struct{}
@@ -133,6 +138,8 @@ type loadWorkload struct {
 	questionURL    string
 	beforeCounters map[string]bool
 	audit          *workloadAudit
+	corpusDir      string
+	replay         *workloadReplay
 }
 
 type workloadAnswer struct {
@@ -1151,6 +1158,9 @@ func (w *loadWorkload) sections(cluster map[string]any) LoadSections {
 	if w.audit != nil && w.audit.engine != nil {
 		sections.Audit = workloadRaw(w.audit.engine.Record())
 	}
+	if w.replay != nil {
+		sections.Replay = workloadRaw(w.replay)
+	}
 	return sections
 }
 
@@ -1179,6 +1189,9 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		}
 	}()
 	if err := workCtx.Err(); err != nil {
+		return out, err
+	}
+	if err := w.readCorpus(workCtx); err != nil {
 		return out, err
 	}
 	var err error
@@ -1280,9 +1293,16 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	return out, w.runEndStop(workCtx)
 }
 
+// workloadSessionConcurrency is how many sessions a step starts, binds roles for or deregisters at
+// once: one at a time, a full profile's 2,169 sessions and 2,008 roles take minutes.
+const workloadSessionConcurrency = 32
+
+// workloadSessions is a step's sessions. mu guards specs, roles, registrations and initialStarts,
+// since the schedule starts sessions and binds roles concurrently (StartConcurrency).
 type workloadSessions struct {
 	*ListenerSessions
 	work          *loadWorkload
+	mu            sync.Mutex
 	specs         map[string]SessionSpec
 	roles         map[string]string
 	population    int
@@ -1291,7 +1311,11 @@ type workloadSessions struct {
 }
 
 func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) error {
-	if s.initialStarts < s.population && strings.HasPrefix(spec.ID, "load-session-") {
+	s.mu.Lock()
+	initial := s.initialStarts < s.population
+	s.initialStarts++
+	s.mu.Unlock()
+	if initial && strings.HasPrefix(spec.ID, "load-session-") {
 		number, err := strconv.Atoi(strings.TrimPrefix(spec.ID, "load-session-"))
 		if err != nil {
 			return err
@@ -1311,11 +1335,12 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 			break
 		}
 	}
-	s.initialStarts++
 	if err := s.ListenerSessions.StartSession(ctx, spec); err != nil {
 		return err
 	}
+	s.mu.Lock()
 	s.specs[spec.ID] = spec
+	s.mu.Unlock()
 	s.work.tracker.RecordSessionStart(time.Now().UTC())
 	s.work.ledger.PutSession(SessionRecord{SessionID: spec.ID, Topics: spec.Topics, State: SessionLive, ValidRow: true})
 	return nil
@@ -1325,9 +1350,11 @@ func (s *workloadSessions) StopSession(ctx context.Context, id string) error {
 	if err := s.ListenerSessions.StopSession(ctx, id); err != nil {
 		return err
 	}
+	s.mu.Lock()
 	spec := s.specs[id]
-	s.work.ledger.PutSession(SessionRecord{SessionID: id, Topics: spec.Topics, State: SessionStopped, Retained: true, ValidRow: true})
 	delete(s.specs, id)
+	s.mu.Unlock()
+	s.work.ledger.PutSession(SessionRecord{SessionID: id, Topics: spec.Topics, State: SessionStopped, Retained: true, ValidRow: true})
 	s.work.tracker.RecordSessionEnd(time.Now().UTC())
 	return nil
 }
@@ -1336,9 +1363,11 @@ func (s *workloadSessions) FollowTopics(ctx context.Context, id string, topics [
 	if err := s.ListenerSessions.FollowTopics(ctx, id, topics); err != nil {
 		return err
 	}
+	s.mu.Lock()
 	spec := s.specs[id]
 	spec.Topics = slices.Clone(topics)
 	s.specs[id] = spec
+	s.mu.Unlock()
 	s.work.ledger.PutSession(SessionRecord{SessionID: id, Topics: topics, State: SessionLive, ValidRow: true})
 	return nil
 }
@@ -1352,6 +1381,8 @@ func (s *workloadSessions) MoveSession(ctx context.Context, id, listener string)
 	if err := s.ListenerSessions.MoveSession(ctx, id, listener); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	spec := s.specs[id]
 	spec.Listener = listener
 	s.specs[id] = spec
@@ -1362,6 +1393,8 @@ func (s *workloadSessions) SetAnswerPolicy(id string, policy AnswerPolicy) error
 	if err := s.ListenerSessions.SetAnswerPolicy(id, policy); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	spec := s.specs[id]
 	spec.Policy = policy
 	s.specs[id] = spec
@@ -1370,10 +1403,20 @@ func (s *workloadSessions) SetAnswerPolicy(id string, policy AnswerPolicy) error
 
 func (s *workloadSessions) recordRegistrations() {
 	all := s.Registrations()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, registration := range all[s.registrations:] {
 		s.work.tracker.RecordRegistration(registration.At, len(registration.Topics))
 	}
 	s.registrations = len(all)
+}
+
+// spec is the running session id's spec.
+func (s *workloadSessions) spec(id string) (SessionSpec, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	spec, ok := s.specs[id]
+	return spec, ok
 }
 
 func (w *loadWorkload) liveReplicas() []ReplicaProcess {
@@ -1467,11 +1510,13 @@ func (r workloadReplicas) Wait(ctx context.Context, replica ReplicaProcess) (Rep
 
 func (r workloadReplicas) AssignedSessions(_ context.Context, replica ReplicaProcess) ([]string, error) {
 	ids := []string{}
+	r.sessions.mu.Lock()
 	for id, spec := range r.sessions.specs {
 		if spec.Listener == replica.InstanceID {
 			ids = append(ids, id)
 		}
 	}
+	r.sessions.mu.Unlock()
 	slices.Sort(ids)
 	return ids, nil
 }
@@ -1553,19 +1598,15 @@ func (w *loadWorkload) webhook(ctx context.Context, client *listenerclient.Clien
 		return err
 	}
 	req.Header = w.webhookHeader(hook, id, raw, at)
+	// The transport records each answer's status (answers.webhook.by_status): an HTTP error, such
+	// as a 503 while NATS is contended, is a measured answer. Only a delivery with no answer fails.
 	response, err := w.opts.HTTP.Do(req)
 	if err != nil {
 		return err
 	}
 	defer response.Body.Close()
-	_, readErr := io.Copy(io.Discard, response.Body)
-	if readErr != nil {
-		return readErr
-	}
-	if response.StatusCode/100 != 2 {
-		return fmt.Errorf("webhook %s/%s: HTTP %d", hook.Route, hook.Event, response.StatusCode)
-	}
-	return nil
+	_, err = io.Copy(io.Discard, response.Body)
+	return err
 }
 
 // webhookPayload is the body of the delivery id of hook made at at: a GitHub event's, or a Slack
@@ -1608,6 +1649,209 @@ func (w *loadWorkload) webhookHeader(hook ProfileWebhook, id string, raw []byte,
 	return header
 }
 
+// replayLinesPerPart bounds the webhook_delivery lines of one event part.
+const replayLinesPerPart = 1000
+
+// workloadReplay is the record's replay (R7, README "Results"): the corpus the run read back from
+// its input folder, the stated and offered rates, and the answers of the deliveries it replayed.
+type workloadReplay struct {
+	Corpus        workloadReplayCorpus `json:"corpus"`
+	RatePerS      float64              `json:"rate_per_s"`
+	OfferedPerS   *float64             `json:"offered_per_s"`
+	Sent          int                  `json:"sent"`
+	Answers       AnswerSummary        `json:"answers"`
+	ForeignSecret struct {
+		Sent    int `json:"sent"`
+		Refused int `json:"refused"`
+	} `json:"foreign_secret"`
+}
+
+// workloadReplayCorpus names the replayed corpus by its manifest's name and source, the staged
+// manifest's object, SHA-256 and generation, and its deliveries; FilesVerified holds once each
+// staged file matched the manifest.
+type workloadReplayCorpus struct {
+	Name                     string `json:"name"`
+	Source                   string `json:"source"`
+	ManifestObject           string `json:"manifest_object"`
+	ManifestSHA256           string `json:"manifest_sha256"`
+	ManifestObjectGeneration string `json:"manifest_object_generation"`
+	Deliveries               int    `json:"deliveries"`
+	FilesVerified            bool   `json:"files_verified"`
+}
+
+// replayRate is the replay_rate_per_s of the run file's phase name, 0 where it replays nothing.
+func (w *loadWorkload) replayRate(name string) float64 {
+	for _, phase := range w.oc.Run.Run.Phases {
+		if phase.Name == name && phase.ReplayRatePerS != nil {
+			return *phase.ReplayRatePerS
+		}
+	}
+	return 0
+}
+
+// readCorpus reads the run's staged corpus back into the working directory before any program
+// starts, where a phase replays it (README "corpus"): manifest.json from the run's input folder,
+// refused where its SHA-256 is not the run's, then each file it names, refused where one differs
+// from the manifest.
+func (w *loadWorkload) readCorpus(ctx context.Context) error {
+	steps, rate := 0, 0.0
+	for _, phase := range w.oc.Run.Phases {
+		if r := w.replayRate(phase.Name); r > 0 {
+			steps, rate = steps+len(phase.Profiles), r
+		}
+	}
+	corpus := w.oc.Run.Run.Corpus
+	switch {
+	case steps == 0:
+		return nil
+	case steps > 1:
+		return fmt.Errorf("load workload: %d steps replay the corpus, and the record holds one replay", steps)
+	case corpus == nil:
+		return errors.New("load workload: a phase replays, and the run names no corpus")
+	}
+	client, bucket := w.opts.CorpusClient, w.opts.CorpusBucket
+	if client == nil {
+		store, ok := w.oc.Recorder.Store.(GCSAttemptStore)
+		if !ok {
+			return errors.New("load workload: the corpus is staged in the results bucket, and the recorder writes to no bucket")
+		}
+		client, bucket = store.Client, store.Bucket
+	}
+	folder := w.oc.Run.Run.ResultsFolder
+	if folder == "" {
+		return errors.New("load workload: the corpus is staged under the run's results folder, and the run has none")
+	}
+	prefix := StageInputPrefix(folder, "corpus/"+corpus.Name)
+	raw, object, err := client.GetBytes(ctx, bucket, prefix+"manifest.json", 0)
+	if err != nil {
+		return fmt.Errorf("load workload: corpus: %w", err)
+	}
+	if sum := sha256Hex(raw); sum != corpus.ManifestSHA256 {
+		return fmt.Errorf("load workload: the staged %smanifest.json has SHA-256 %s, and the run names %s", prefix, sum, corpus.ManifestSHA256)
+	}
+	var manifest CorpusManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return fmt.Errorf("load workload: corpus manifest.json: %w", err)
+	}
+	dir := filepath.Join(w.oc.WorkDir, "corpus")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.WriteFile("manifest.json", raw, 0o644); err != nil {
+		return err
+	}
+	names := []string{}
+	seen := map[string]bool{"manifest.json": true}
+	add := func(name string) {
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	for _, file := range manifest.Files {
+		add(file.Path)
+	}
+	for _, delivery := range manifest.Deliveries {
+		add(delivery.BodyFile)
+	}
+	for _, name := range names {
+		if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:") {
+			return fmt.Errorf("load workload: corpus: unsafe relative path %q", name)
+		}
+		data, _, err := client.GetBytes(ctx, bucket, prefix+name, 0)
+		if err != nil {
+			return fmt.Errorf("load workload: corpus: %w", err)
+		}
+		local := filepath.FromSlash(name)
+		if err := root.MkdirAll(filepath.Dir(local), 0o755); err != nil {
+			return err
+		}
+		if err := root.WriteFile(local, data, 0o644); err != nil {
+			return err
+		}
+	}
+	verified, _, err := LoadAndVerifyCorpus(dir)
+	if err != nil {
+		return fmt.Errorf("load workload: %w", err)
+	}
+	w.corpusDir = dir
+	w.replay = &workloadReplay{
+		Corpus: workloadReplayCorpus{Name: verified.Name, Source: verified.Source, ManifestObject: prefix + "manifest.json",
+			ManifestSHA256: corpus.ManifestSHA256, ManifestObjectGeneration: strconv.FormatInt(object.Generation, 10),
+			Deliveries: len(verified.Deliveries), FilesVerified: true},
+		RatePerS: rate, Answers: AnswerSummary{ByStatus: map[string]int{}},
+	}
+	return nil
+}
+
+// replayConfig is a step's replay to the listener at base, at rate over window: each delivery
+// signed with the run's webhook secret, but the knob foreign_secret's count, signed with another.
+func (w *loadWorkload) replayConfig(base string, rate float64, window time.Duration) (ReplayConfig, error) {
+	foreign, err := eventCount(w.oc.Run.Run.Knobs, "foreign_secret", 0)
+	if err != nil {
+		return ReplayConfig{}, fmt.Errorf("load workload: knobs: %w", err)
+	}
+	cfg := ReplayConfig{BaseURL: base, GitHubSecret: w.webhookSecret, SlackSecret: w.webhookSecret,
+		RatePerSec: rate, Duration: window, Seed: w.oc.Run.Run.Seed, Client: w.opts.HTTP}
+	if foreign > 0 {
+		// Any secret but the run's: the listener must refuse each such delivery with 401.
+		cfg.ForeignSecret, cfg.ForeignSecretCount = rand.Text(), foreign
+	}
+	return cfg, nil
+}
+
+// recordReplay keeps the answers of the replayed deliveries: the record's replay, the step's
+// offered webhook deliveries, and a webhook_delivery line of an event part for each (README
+// "Event parts"). A delivery with no HTTP answer is a transport_error.
+func (w *loadWorkload) recordReplay(ctx context.Context, result ReplayResult) error {
+	r := w.replay
+	r.Sent = result.Sent
+	r.ForeignSecret.Sent, r.ForeignSecret.Refused = result.ForeignSecretSent, result.ForeignSecret401Count
+	if result.Sent > 0 {
+		offered := result.AchievedRatePerSec
+		r.OfferedPerS = &offered
+	}
+	latencies := make([]float64, 0, len(result.Deliveries))
+	lines := make([]json.RawMessage, 0, len(result.Deliveries))
+	for i, delivery := range result.Deliveries {
+		var status any = delivery.Status
+		key, outcome := strconv.Itoa(delivery.Status), "accepted"
+		switch {
+		case delivery.Status == 0:
+			status, key, outcome = nil, "transport_error", "transport_error"
+		case delivery.Status/100 != 2:
+			outcome = "refused"
+		}
+		r.Answers.ByStatus[key]++
+		latencies = append(latencies, delivery.LatencyMs)
+		at := delivery.SentAt.UTC()
+		w.tracker.RecordWebhookDelivery(at, strings.TrimPrefix(delivery.Route, "/webhook/"), delivery.Event)
+		line, err := json.Marshal(map[string]any{"at": at, "kind": "webhook_delivery", "value": map[string]any{
+			"index": i, "route": delivery.Route, "event": delivery.Event, "delivery_id": delivery.DeliveryID,
+			"status": status, "answer_ms": delivery.LatencyMs, "outcome": outcome, "foreign_secret": delivery.ForeignSecret,
+		}})
+		if err != nil {
+			return err
+		}
+		lines = append(lines, line)
+	}
+	r.Answers.LatencySummary = latencySummary(latencies)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for part := range slices.Chunk(lines, replayLinesPerPart) {
+		if _, err := w.oc.Recorder.WriteEventPart(ctx, w.part, part); err != nil {
+			return err
+		}
+		w.part++
+	}
+	return nil
+}
+
 func (w *loadWorkload) kvSequences(ctx context.Context) (map[string]uint64, error) {
 	result := map[string]uint64{}
 	for info := range w.legacy.StreamsInfo(nats.Context(ctx)) {
@@ -1644,6 +1888,11 @@ func (w *loadWorkload) answerSummary(start, end time.Time) R3Answers {
 
 func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index int, profile ResolvedProfile, schedule Schedule) (stepErr error) {
 	w.publishAcks, w.fetchTimes = w.publishAcks[:0], w.fetchTimes[:0]
+	replayRate := w.replayRate(phase.Name)
+	if replayRate > 0 {
+		// The corpus replays in place of the profile's webhook axis (README "replay_rate_per_s").
+		schedule.Webhooks = nil
+	}
 	listeners := map[string]*listenerclient.Client{}
 	for _, replica := range w.liveReplicas() {
 		listeners[replica.InstanceID] = w.clients[replica.InstanceID]
@@ -1692,7 +1941,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		result := make([]MovedMessage, 0, count)
 		for i := range count {
 			id := ids[i%len(ids)]
-			spec := sessions.specs[id]
+			spec, _ := sessions.spec(id)
 			fence, err := w.legacy.StreamInfo(bus.Stream, nats.Context(ctx))
 			if err != nil {
 				return result, err
@@ -1739,18 +1988,23 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	assignmentsSynced := false
 	sample := func(ctx context.Context) error {
 		if !assignmentsSynced && len(eventContext.SessionSpecs) >= len(schedule.Sessions) {
+			sessions.mu.Lock()
 			for i, spec := range eventContext.SessionSpecs {
 				if current, ok := sessions.specs[spec.ID]; ok {
 					eventContext.SessionSpecs[i] = current
 				}
 			}
+			sessions.mu.Unlock()
 			assignmentsSynced = true
 		}
 		if !lastSample.IsZero() && time.Since(lastSample) < w.opts.SampleInterval {
 			return nil
 		}
 		sessions.recordRegistrations()
-		w.tracker.RecordGaugeSample(time.Now().UTC(), len(sessions.specs), len(sessions.roles))
+		sessions.mu.Lock()
+		live, held := len(sessions.specs), len(sessions.roles)
+		sessions.mu.Unlock()
+		w.tracker.RecordGaugeSample(time.Now().UTC(), live, held)
 		if err := w.sampleConsumers(ctx); err != nil {
 			return err
 		}
@@ -1802,11 +2056,13 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			w.tracker.RecordEligibleRecipients(message.StreamSeq, w.ledger.EligibleRecipients(message).ByKind)
 		}
 		absent := map[string]bool{}
+		sessions.mu.Lock()
 		for id, spec := range sessions.specs {
 			if spec.Policy.Absent {
 				absent[id] = true
 			}
 		}
+		sessions.mu.Unlock()
 		counts := (DeliveryAccounting{Registrations: sessions.Registrations()}).CountStorageToReceipt(stored, w.ledger, sessions.Transcripts(), absent)
 		kvRates := map[string]float64{}
 		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -1842,17 +2098,21 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		if phase.Fault != nil {
 			fault = phase.Fault.Name
 		}
+		var replayRatePerS any
+		if replayRate > 0 {
+			replayRatePerS = replayRate
+		}
 		w.phases = append(w.phases, map[string]any{
 			"name": phase.Name, "profile": map[string]any{"version": profile.Version, "provisional": profile.Provisional,
 				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
-			"started_at": started, "ramp_end_at": rampEnd, "ended_at": ended,
+			"started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
 			"offered": w.tracker.MeasureSteadyWindow(rampEnd, ended), "counts": counts,
 			"answers": w.answerSummary(rampEnd, ended), "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
 			"events": eventNames, "fault": fault,
 		})
 	}()
-	options := ScheduleRunOptions{Events: eventContext}
+	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: workloadSessionConcurrency}
 	firstClient := func() (*listenerclient.Client, error) {
 		for _, replica := range eventContext.liveReplicas() {
 			if client := w.clients[replica.InstanceID]; client != nil {
@@ -1862,7 +2122,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		return nil, errors.New("load workload: no live listener")
 	}
 	options.BindRole = func(ctx context.Context, role, id string) error {
-		spec, ok := sessions.specs[id]
+		spec, ok := sessions.spec(id)
 		if !ok {
 			return fmt.Errorf("load workload: role holder %s is absent", id)
 		}
@@ -1870,7 +2130,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		if err != nil {
 			return err
 		}
+		sessions.mu.Lock()
 		sessions.roles[role] = id
+		sessions.mu.Unlock()
 		w.ledger.PutRole(RoleRecord{Role: role, HolderSessionID: id, KeptCopy: true})
 		return nil
 	}
@@ -2010,7 +2272,46 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		noJSSince = time.Now()
 	}
+	// A phase with replay_rate_per_s replays the corpus beside the schedule, over the step's steady
+	// window after its ramp.
+	type replayDone struct {
+		result ReplayResult
+		err    error
+	}
+	var replayed chan replayDone
+	replayCtx, stopReplay := context.WithCancel(ctx)
+	defer stopReplay()
+	if replayRate > 0 {
+		client, err := firstClient()
+		if err != nil {
+			return err
+		}
+		window := schedule.Duration - phase.Ramp
+		if w.replay == nil || window <= 0 {
+			return fmt.Errorf("load workload: phase %s replays with no corpus read or no steady window", phase.Name)
+		}
+		cfg, err := w.replayConfig(client.URL, replayRate, window)
+		if err != nil {
+			return err
+		}
+		replayed = make(chan replayDone, 1)
+		go func() {
+			if err := workloadSleep(replayCtx, phase.Ramp); err != nil {
+				replayed <- replayDone{err: err}
+				return
+			}
+			result, err := ReplayCorpus(replayCtx, w.corpusDir, cfg)
+			replayed <- replayDone{result, err}
+		}()
+	}
 	records, err = RunScheduleOnSessions(scheduleCtx, schedule, sessions, events, options)
+	if replayed != nil {
+		if err != nil {
+			stopReplay()
+		}
+		done := <-replayed
+		err = errors.Join(err, done.err, w.recordReplay(ctx, done.result))
+	}
 	for _, record := range records {
 		if emitErr := w.emit(ctx, "event", record); emitErr != nil {
 			err = errors.Join(err, emitErr)
@@ -2052,11 +2353,13 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 	}
 	until := time.Now().Add(bound)
 	absent := map[string]bool{}
+	sessions.mu.Lock()
 	for id, spec := range sessions.specs {
 		if spec.Policy.Absent {
 			absent[id] = true
 		}
 	}
+	sessions.mu.Unlock()
 	for {
 		stored := w.tracker.Stored()
 		first := slices.IndexFunc(stored, func(message StoredMessage) bool { return message.StreamSeq > firstSeq })
@@ -2076,15 +2379,33 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 func (s *workloadSessions) Close() error {
 	// ListenerSessions.Close uses a background context for every deregistration.
 	// Bound their combined time so a broken listener cannot spend the reserve
-	// before the recorder gets to stop children and publish the end record.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// before the recorder gets to stop children and publish the end record; a pool
+	// deregisters a full profile's sessions well within the bound.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	var errs []error
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.specs))
 	for id := range s.specs {
-		errs = append(errs, s.ListenerSessions.StopSession(ctx, id))
-		delete(s.specs, id)
-		s.work.tracker.RecordSessionEnd(time.Now().UTC())
+		ids = append(ids, id)
 	}
+	clear(s.specs)
+	s.mu.Unlock()
+	errs := make([]error, len(ids))
+	next := make(chan int)
+	var workers sync.WaitGroup
+	for range min(workloadSessionConcurrency, len(ids)) {
+		workers.Go(func() {
+			for i := range next {
+				errs[i] = s.ListenerSessions.StopSession(ctx, ids[i])
+				s.work.tracker.RecordSessionEnd(time.Now().UTC())
+			}
+		})
+	}
+	for i := range ids {
+		next <- i
+	}
+	close(next)
+	workers.Wait()
 	return errors.Join(errors.Join(errs...), s.ListenerSessions.Close())
 }
 
@@ -2582,7 +2903,8 @@ func (w *loadWorkload) roleHolderKill(ctx context.Context, e *EventContext, sess
 	if err != nil {
 		return reads, err
 	}
-	client := w.clients[sessions.specs[holder].Listener]
+	holderSpec, _ := sessions.spec(holder)
+	client := w.clients[holderSpec.Listener]
 	for i := range driveRoleMessages {
 		if err := client.Publish(ctx, listenerwire.PublishRequest{
 			MessageBody: listenerwire.MessageBody{Source: "agent", Message: fmt.Sprintf("role_holder_kill %d", i)},
@@ -2701,6 +3023,8 @@ func (w *loadWorkload) roleCopies(ctx context.Context, e *EventContext, sessions
 
 // drivenRole is the step's first bound role, by name, and its holder.
 func (s *workloadSessions) drivenRole() (string, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	names := make([]string, 0, len(s.roles))
 	for name := range s.roles {
 		names = append(names, name)
@@ -2714,6 +3038,8 @@ func (s *workloadSessions) drivenRole() (string, string) {
 
 // otherSession is the first running session, by id, other than except that reads its frames.
 func (s *workloadSessions) otherSession(except string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	ids := make([]string, 0, len(s.specs))
 	for id, spec := range s.specs {
 		if id != except && !spec.Policy.Absent {
@@ -3063,7 +3389,8 @@ func (w *loadWorkload) heldMention(ctx context.Context, e *EventContext, session
 	if err != nil {
 		return reads, err
 	}
-	policy := sessions.specs[target].Policy
+	targetSpec, _ := sessions.spec(target)
+	policy := targetSpec.Policy
 	if err := sessions.SetAnswerPolicy(target, AnswerPolicy{Absent: true}); err != nil {
 		return reads, err
 	}
