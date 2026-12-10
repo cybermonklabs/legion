@@ -9,6 +9,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 const (
@@ -263,12 +265,12 @@ type RoleClaimSweep struct {
 // outside the alphabet) is passed over, uncounted, and the sweep goes on.
 //
 // What a pass weighs is the liveness of the session id a claim's holder registered under,
-// exactly as it did before a claim named the process holding it: a claim whose holder answered
+// whether or not the claim names the process holding it: a claim whose holder answered
 // for it less than liveWindow ago (RoleClaim.LastAnsweredAt, through
 // Registry.ClaimRenewedWithin) is kept, and one whose renewal has lapsed is kept while isAlive
-// reports its holder session alive and freed once that session is gone. That is the rule
-// dispatch://INFRA-392 settled, and it stands here unchanged for a claim that names a process
-// (RoleClaim.ClientInstanceID) and a claim that names none alike: a holder that has stopped
+// reports its holder session alive and freed once that session is gone. The same rule
+// applies to a claim that names a process (RoleClaim.ClientInstanceID) and a claim that names
+// none alike: a holder that has stopped
 // answering keeps its role, and the paths that need a live holder report an unresponsive one
 // rather than taking the role from it.
 //
@@ -310,6 +312,9 @@ type RoleClaimSweep struct {
 // pass still running. The scan itself (roleClaimsUntil) is not under bus.BoundedOn: it
 // reads ctx at each record delivered to it and ends at the first one after ctx has ended, so a
 // scan the bucket delivers nothing to ends at its own idle bound (kvwatch.ScanIdleTimeout) instead.
+// The pass owns that scan's Stop, the delete of the consumer nats.go made for the scan's watch,
+// and waits for it before it reads the scan's claims or returns its error (kvwatch.ScanStops), so
+// a loop that has returned leaves no such delete in flight for the drain to race.
 //
 // The delete of a key this build cannot read carries nats.LastRevision, the revision the pass's
 // scan saw the record at, as releaseReadRoleClaim and releaseReadExpiredRoleClaim do.
@@ -369,7 +374,9 @@ type RoleClaimSweep struct {
 // than that window answers no reader of it (RenewalFailedWithin).
 func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool, sessionTTL, liveWindow time.Duration) (RoleClaimSweep, error) {
 	r.renewalFailures.prune(r.now(), liveWindow)
-	claims, err := r.roleClaimsUntil(ctx)
+	var stops kvwatch.ScanStops
+	claims, err := r.roleClaimsUntil(stops.Context(ctx))
+	stops.Wait()
 	if err != nil {
 		return RoleClaimSweep{}, err
 	}
@@ -432,9 +439,10 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 // a delete). Each pass then collects the chunks no interest record names (collectInterestChunks),
 // within ctx, whether or not the reap failed, since the collection reads only the cache and the
 // reap's failure says nothing about it. Each pass logs how many interests it reaped, how many
-// it stopped, how many chunks it collected and how long it took (elapsed_ms).
+// it stopped, how many chunks it collected and how long it took (elapsed_ms). Its ticks come on
+// the registry's timer clock (WithTimerClock, everyInterval).
 func (r *Registry) StartReaper(ctx context.Context, live func(sessionID string) (bool, error), interval, graceWindow time.Duration) <-chan struct{} {
-	return everyInterval(ctx, interval, func() {
+	return everyInterval(ctx, r.timerClock(), interval, func() {
 		started := time.Now()
 		sweep, reapErr := r.Reap(live, graceWindow)
 		collected, err := r.collectInterestChunks(ctx)
@@ -454,11 +462,13 @@ func (r *Registry) StartReaper(ctx context.Context, live func(sessionID string) 
 // StartRoleClaimReaper expires role holders that stop answering for their claims and fail to
 // re-register after a listener restart. It is independent of interest reaping because a role is
 // a point-to-point route rather than a general subscription. It runs until ctx ends, and the
-// channel it returns is closed once it has returned, as StartReaper's is. Each pass keeps a
+// channel it returns is closed once it has returned, as StartReaper's is: a pass in flight when
+// ctx ends finishes first, its scan's Stop included (ReapRoleClaims). Each pass keeps a
 // claim renewed inside liveWindow, a lapsed claim no hand-back marked whose holder session
 // isAlive reports alive, and a restored claim no hand-back marked inside sessionTTL
 // (ReapRoleClaims), and logs what it reaped beside what it skipped, since only a reaper whose
-// failures are visible from its own line can be read as the backstop it is (RoleClaimSweep).
+// failures are visible from its own line can be read as the backstop it is (RoleClaimSweep). Its
+// ticks come on the registry's timer clock (WithTimerClock, everyInterval).
 //
 // isAlive is given the holder session id of every claim whose renewal has lapsed, and it
 // decides each of them but one: a claim its holder handed back (RoleClaim.HandedBack) is freed
@@ -490,7 +500,7 @@ func (r *Registry) StartReaper(ctx context.Context, live func(sessionID string) 
 // see. What makes a failed pass an ordered shutdown is that this loop's ctx has ended, so that
 // is what the level reads.
 func (r *Registry) StartRoleClaimReaper(ctx context.Context, isAlive func(string) bool, interval, sessionTTL, liveWindow time.Duration) <-chan struct{} {
-	return everyInterval(ctx, interval, func() {
+	return everyInterval(ctx, r.timerClock(), interval, func() {
 		sweep, err := r.ReapRoleClaims(ctx, isAlive, sessionTTL, liveWindow)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -516,25 +526,30 @@ func (r *Registry) StartRoleClaimReaper(ctx context.Context, isAlive func(string
 	})
 }
 
-// everyInterval runs pass in a background goroutine at each tick of interval until ctx ends, and
-// returns a channel closed once the goroutine has returned.
-func everyInterval(ctx context.Context, interval time.Duration, pass func()) <-chan struct{} {
+// everyInterval runs pass in a background goroutine at each tick of interval on c until ctx ends,
+// and returns a channel closed once the goroutine has returned. c is the registry's timer clock
+// (WithTimerClock): clock.Real() unless a test hands it a clocktest fake, which the test moves past
+// a tick once the loop has armed it. Each tick after the first is armed only once the pass before
+// it has returned (clock.Ticker), so a test that sees it armed knows that pass is done.
+func everyInterval(ctx context.Context, c clock.Clock, interval time.Duration, pass func()) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+		ticks := clock.NewTicker(c, interval, false)
+		defer ticks.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-ticks.C():
+				ticks.Took()
 			}
 			// A tick and the end can both be ready, and select picks either.
 			if ctx.Err() != nil {
 				return
 			}
 			pass()
+			ticks.Next()
 		}
 	}()
 	return done

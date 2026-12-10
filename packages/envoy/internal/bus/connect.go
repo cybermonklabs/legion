@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -624,14 +623,12 @@ const (
 // within its caller's ctx. lines is the writer of the connection's lines, which the caller builds
 // for this connect alone (newCallbackLines) and every attempt of it shares (connectTrying).
 //
-// A connect through a proxy that fails names the setting and the proxy, whatever failed: its ten
-// attempts ran out, the credential was refused, or ctx ended first (a publish's own deadline). A
-// dial error comes back with the proxy's address but not the setting, and a refused dial as
-// nats.go's ErrNoServers alone, which names neither, so the proxy's own dial error stands in for
-// it. The address carries no credentials: CheckSOCKS5Proxy admits only an IP address with no zone
-// or a DNS name. A failed connect prints as its class alone (natsconn.ConnectionError): a
-// dial's error names the server by the host its URL spells, the proxy's among them, and that host
-// can be a piece of a credential (refuseRemoteNATS).
+// A failed connect through a proxy names the setting and proxy address, whether its attempts
+// ran out, its credential was refused, or ctx ended first. nats.go returns only ErrNoServers
+// for a refused dial, so the proxy's own dial error is joined with nats.go's error, keeping
+// both identities. CheckSOCKS5Proxy admits only an IP address without a zone or a DNS name,
+// so the address carries no credentials. natsconn.ConnectionError prints the failure as its
+// class alone: a dial error can name a server host that holds a credential (refuseRemoteNATS).
 func connectWithContext(ctx context.Context, lines *callbackLines, name string, urls []string, settings nats.Option, dialer *socks5Dialer, dialClock clock.Clock, callbacks connectCallbacks, now func() time.Time) (*nats.Conn, error) {
 	return connectTrying(ctx, connectTries, connectRetryWait, dialClock, lines, name, urls, settings, dialer, callbacks, now)
 }
@@ -728,7 +725,9 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		}
 	}
 	if dialer != nil && errors.Is(lastErr, nats.ErrNoServers) {
-		lastErr = cmp.Or(dialer.LastError(), lastErr)
+		if dialErr := dialer.LastError(); dialErr != nil {
+			lastErr = errors.Join(dialErr, lastErr)
+		}
 	}
 	return nil, natsconn.ConnectionError(lastErr)
 }

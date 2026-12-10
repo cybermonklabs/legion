@@ -176,9 +176,9 @@ type scannedRoleClaim struct {
 }
 
 // roleClaimsUntil lists every role claim the role bucket holds, sorted by role, from one scan of
-// its existing keys (kvwatch.ScanExistingKeys) with delete markers left out: nats.go's Keys runs
-// its legacy watcher (bus.KeyValue says why none may run). An empty bucket lists no claim. A scan
-// short of the bucket fails the caller rather than list part of it, where nats.go's Keys would
+// its existing keys (kvwatch.ScanExistingKeysOn), which hands over no delete marker: nats.go's Keys
+// runs its legacy watcher (bus.KeyValue says why none may run). An empty bucket lists no claim. A
+// scan short of the bucket fails the caller rather than list part of it, where nats.go's Keys would
 // hand over what had arrived when its watcher gave up, so a sweep never takes a partial list for
 // every claim.
 //
@@ -187,14 +187,20 @@ type scannedRoleClaim struct {
 // stored claim per pass against the bucket whose read load is what this reads one pass of instead.
 //
 // It refuses at the first key it is handed once ctx has ended, so a listing its caller walked
-// away from ends there. The scan must end on its own account, because it has a context of its
-// own (kvwatch.ScanExistingKeys builds one): one left running goes on holding an ordered
-// consumer and appending to a map nobody reads until the bucket's last key arrives or its idle
-// bound elapses (kvwatch.ScanIdleTimeout, 10 s), while the client's retry starts a second scan
+// away from ends there. The scan must end on its own account, because its context does not end
+// with ctx: it runs under context.WithoutCancel(ctx), which keeps ctx's values, a caller's
+// kvwatch.ScanStops among them, and drops its cancellation and its deadline. One left running goes
+// on holding an ordered consumer and appending to a map nobody reads until the bucket's last key
+// arrives or its idle bound elapses (kvwatch.ScanIdleTimeout, 10 s, on the registry's timer clock,
+// timerClock, which is clock.Real() in production), while the client's retry starts a second scan
 // of the whole bucket - against the bucket already too far behind to serve the claim view, which
-// is the only reason the deregistration's listing runs at all. The error a visit returns ends
-// the scan, and the scan then stops and drains its watcher (kvwatch.drainScan), so the listing
-// costs the bucket nothing past the answer its caller already has.
+// is the only reason the deregistration's listing runs at all. The error a visit returns ends the
+// scan, which returns while its retirement stops and drains its watcher on a goroutine of its own
+// (kvwatch.scanFirstDelivery, through drainScan). No claim is processed after the scan returns.
+// Retirement still discards updates while Stop runs and through the bounded tail after it.
+// A caller that must outlast that stop owns it through ctx (kvwatch.ScanStops), as the role claim
+// reaper's pass does (ReapRoleClaims). The request fallbacks, which answer under bus.Bounded, own
+// none and do not wait for it.
 //
 // The claims are collected into a map keyed by the stored key, the higher revision winning, and
 // only then sorted into a slice. The map is what makes a key delivered twice one claim: an ordered
@@ -210,7 +216,7 @@ type scannedRoleClaim struct {
 // under about 1 MB.
 func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, error) {
 	claims := map[string]scannedRoleClaim{}
-	_, err := kvwatch.ScanExistingKeys(context.Background(), r.roles(), jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.logger(), func(entry kvwatch.Entry) error {
+	_, err := kvwatch.ScanExistingKeysOn(context.WithoutCancel(ctx), r.roles(), jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.timerClock(), r.logger(), func(entry kvwatch.Entry) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -221,7 +227,7 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 		claim.Revision, claim.Created = entry.Revision, entry.Created
 		claims[entry.Key] = scannedRoleClaim{Role: entry.Key, Claim: claim, Err: decodeErr}
 		return nil
-	}, jetstream.IgnoreDeletes())
+	})
 	if err != nil {
 		return nil, err
 	}
