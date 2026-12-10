@@ -694,6 +694,26 @@ function noPluginServer(started: readonly ServerStart[]): string | undefined {
   return `no plugin server started, so no process of ${codexVersion} is known to have served the case`
 }
 
+/** When live process `pid` started: field 22 of `/proc/<pid>/stat`, the only file it reads.
+ *  Undefined once no process has that pid (ENOENT, ESRCH) or the process has exited (state Z or
+ *  X). Any other failed read throws, a refused read of a live process's stat among them. */
+function liveProcessStart(pid: number): string | undefined {
+  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`invalid cleanup PID ${pid}`)
+  let stat: string
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOENT" || code === "ESRCH") return undefined
+    throw error
+  }
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+  if (fields[0] === "Z" || fields[0] === "X") return undefined
+  const started = fields[19]
+  if (!started) throw new Error(`missing start time for cleanup PID ${pid}`)
+  return started
+}
+
 interface TeardownProcess {
   readonly pid: number
   readonly started: string
@@ -703,15 +723,14 @@ interface TeardownProcess {
 }
 
 // Cleanup uses neither withinProductBound() nor untilFound(): a failed model request ends both
-// at once, and it must not prevent stopping owned processes.
+// at once, and it must not prevent stopping owned processes. A wait for a process's exit calls
+// liveProcessStart(), which reads stat alone: once the process has exited, its environ is owned
+// by root and unreadable, so this read, which also opens environ, can throw instead of seeing
+// the exit.
 function teardownProcess(pid: number): TeardownProcess | undefined {
-  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`invalid cleanup PID ${pid}`)
+  const started = liveProcessStart(pid)
+  if (started === undefined) return undefined
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
-    if (fields[0] === "Z" || fields[0] === "X") return undefined
-    const started = fields[19]
-    if (!started) throw new Error(`missing start time for cleanup PID ${pid}`)
     const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
     return {
       pid,
@@ -742,7 +761,7 @@ async function teardownFinished(promise: Promise<unknown>, milliseconds: number)
 }
 
 async function stopTeardownProcess(known: TeardownProcess) {
-  if (teardownProcess(known.pid)?.started !== known.started) return
+  if (liveProcessStart(known.pid) !== known.started) return
   console.error(`native cleanup: SIGKILL PID ${known.pid}: ${known.command}`)
   try {
     process.kill(known.pid, "SIGKILL")
@@ -750,7 +769,7 @@ async function stopTeardownProcess(known: TeardownProcess) {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error
   }
   const deadline = Date.now() + 5_000
-  while (teardownProcess(known.pid)?.started === known.started) {
+  while (liveProcessStart(known.pid) === known.started) {
     if (Date.now() >= deadline)
       throw new Error(`cleanup PID ${known.pid} did not exit after SIGKILL`)
     await Bun.sleep(20)
@@ -798,13 +817,13 @@ async function stopDaemon(home: Home) {
     // A successful stop command is not proof that its managed server has exited.
     while (
       managed !== undefined &&
-      teardownProcess(managed.pid)?.started === managed.started &&
+      liveProcessStart(managed.pid) === managed.started &&
       Date.now() < deadline
     ) {
       await Bun.sleep(20)
     }
     const managedRunning =
-      managed !== undefined && teardownProcess(managed.pid)?.started === managed.started
+      managed !== undefined && liveProcessStart(managed.pid) === managed.started
     if (!commandFinished || managedRunning) {
       fallback = true
       const plugins = [...launches(), ...launches(true)].flatMap((launch) => {
@@ -880,7 +899,10 @@ async function stopAppServer(home: Home, appServer: number) {
   children.add(child)
   void child.exited.then(() => children.delete(child))
   // The managed server is no child of this process: /proc is its only exit signal.
-  while (teardownProcess(appServer)?.started === known.started) {
+  // The poll reads its stat alone: once the server has exited, its environ is owned by root and
+  // unreadable, so a read that also opened environ (teardownProcess) could throw instead of
+  // seeing the exit.
+  while (liveProcessStart(appServer) === known.started) {
     if (Date.now() >= startedAt + bound) {
       console.error(
         `CODEX_SHARED_STOP_HANG: shared app server ${appServer} still running ` +
@@ -1996,12 +2018,12 @@ function serverEntries(
       continue
     }
     const started = typeof fields.started === "string" ? fields.started : null
-    const running = teardownProcess(pid)
+    const runningStart = liveProcessStart(pid)
     entries.push({
       seq: Number(seq),
       pid,
       started,
-      live: started === null ? running !== undefined : running?.started === started,
+      live: started === null ? runningStart !== undefined : runningStart === started,
       standby: launched.some((launch) => launch.standby && launch.pid === pid),
       pluginServer: launched.some(
         (launch) => !launch.standby && launch.pid === pid && launch.parent === appServer,
