@@ -1,0 +1,263 @@
+{
+  "document": "witness-list-kind-and-tab-one-process-md",
+  "heading": "K-tab a-first, 1 process(es)",
+  "seed": "0122a88ce9ed0a0007010b70726f73656d6972726f7203097061726167726170680700a88ce9ed0a00060400a88ce9ed0a0105496e74726f2800a88ce9ed0a0007626c6f636b496401772463356362333732342d363866612d343264302d613762632d37663265306237626438656587a88ce9ed0a00030b62756c6c65745f6c6973740700a88ce9ed0a0803096c6973745f6974656d0700a88ce9ed0a0903097061726167726170680700a88ce9ed0a0a060400a88ce9ed0a0b064b46495253542800a88ce9ed0a0a07626c6f636b496401772462623636376635362d643435342d343534362d623433372d6261306639306166306632362800a88ce9ed0a0907626c6f636b496401772463643463386265302d633836632d343836382d623162332d6466326235663533353133642800a88ce9ed0a09056c6162656c017703e280a22800a88ce9ed0a09086c6973745479706501770662756c6c65742800a88ce9ed0a0906737072656164017987a88ce9ed0a0903096c6973745f6974656d0700a88ce9ed0a1703097061726167726170680700a88ce9ed0a18060400a88ce9ed0a19074b5441524745542800a88ce9ed0a1807626c6f636b496401772438353737346163352d356530312d343631632d383564362d6464386263373766373430642800a88ce9ed0a1707626c6f636b496401772461353066376434342d616437382d346263382d616434652d3137653164333836376434652800a88ce9ed0a17056c6162656c017703e280a22800a88ce9ed0a17086c6973745479706501770662756c6c65742800a88ce9ed0a1706737072656164017987a88ce9ed0a1703096c6973745f6974656d0700a88ce9ed0a2603097061726167726170680700a88ce9ed0a27060400a88ce9ed0a28054b4c4153542800a88ce9ed0a2707626c6f636b496401772434356162323332622d333161332d346632352d396538372d3961663239333564636363392800a88ce9ed0a2607626c6f636b496401772435363837643532312d326634622d343335382d613635622d6364343466313737653431642800a88ce9ed0a26056c6162656c017703e280a22800a88ce9ed0a26086c6973745479706501770662756c6c65742800a88ce9ed0a260673707265616401792800a88ce9ed0a0807626c6f636b496401772438353039323639662d336536612d346539302d613764382d3163633730656131363164662800a88ce9ed0a0806737072656164017900",
+  "pages": {
+    "A": {
+      "client": 410149338,
+      "frames": [
+        {
+          "direction": "out",
+          "at": 1796915750362,
+          "fate": "released",
+          "hex": "010cdac3c9c3010087a88ce9ed0a0a030b62756c6c65745f6c6973740700dac3c9c3010003096c6973745f6974656d0700dac3c9c3010103097061726167726170680700dac3c9c30102060400dac3c9c30103074b5441524745542800dac3c9c3010207626c6f636b496401772438353737346163352d356530312d343631632d383564362d6464386263373766373430642800dac3c9c30101056c6162656c017703e280a22800dac3c9c30101086c6973745479706501770662756c6c65742800dac3c9c301010673707265616401792800dac3c9c3010107626c6f636b496401772461353066376434342d616437382d346263382d616434652d3137653164333836376434652800dac3c9c301000673707265616401792800dac3c9c3010007626c6f636b496401772439326163353735612d666136322d343464662d626330632d63623061393230396664326201a88ce9ed0a01170f"
+        },
+        {
+          "direction": "in",
+          "at": 1796915751331,
+          "fate": "released",
+          "hex": "010397e9c8a0040084a88ce9ed0a20014bc6a88ce9ed0a2097e9c8a004000d70726f6f66417574686f7265641c7b226279223a2268756d616e3a626f62222c226964223a6e756c6c7d8697e9c8a004000d70726f6f66417574686f726564046e756c6c00"
+        },
+        {
+          "direction": "in",
+          "at": 1796915751331,
+          "fate": "released",
+          "hex": "010197e9c8a00403c497e9c8a0040097e9c8a00402014500"
+        },
+        {
+          "direction": "in",
+          "at": 1796915751336,
+          "fate": "released",
+          "hex": "010197e9c8a00404c497e9c8a0040397e9c8a00402015000"
+        },
+        {
+          "direction": "in",
+          "at": 1796915751337,
+          "fate": "released",
+          "hex": "010197e9c8a00405c497e9c8a0040497e9c8a00402015400"
+        }
+      ]
+    },
+    "B": {
+      "client": 1142043799,
+      "frames": [
+        {
+          "direction": "out",
+          "at": 1796915750894,
+          "fate": "released",
+          "hex": "010397e9c8a0040084a88ce9ed0a20014bc6a88ce9ed0a2097e9c8a004000d70726f6f66417574686f7265641c7b226279223a2268756d616e3a626f62222c226964223a6e756c6c7d8697e9c8a004000d70726f6f66417574686f726564046e756c6c00"
+        },
+        {
+          "direction": "out",
+          "at": 1796915750909,
+          "fate": "released",
+          "hex": "010197e9c8a00403c497e9c8a0040097e9c8a00402014500"
+        },
+        {
+          "direction": "out",
+          "at": 1796915750917,
+          "fate": "released",
+          "hex": "010197e9c8a00404c497e9c8a0040397e9c8a00402015000"
+        },
+        {
+          "direction": "out",
+          "at": 1796915750928,
+          "fate": "released",
+          "hex": "010197e9c8a00405c497e9c8a0040497e9c8a00402015400"
+        },
+        {
+          "direction": "in",
+          "at": 1796915751199,
+          "fate": "released",
+          "hex": "010cdac3c9c3010087a88ce9ed0a0a030b62756c6c65745f6c6973740700dac3c9c3010003096c6973745f6974656d0700dac3c9c3010103097061726167726170680700dac3c9c30102060400dac3c9c30103074b5441524745542800dac3c9c3010207626c6f636b496401772438353737346163352d356530312d343631632d383564362d6464386263373766373430642800dac3c9c30101056c6162656c017703e280a22800dac3c9c30101086c6973745479706501770662756c6c65742800dac3c9c301010673707265616401792800dac3c9c3010107626c6f636b496401772461353066376434342d616437382d346263382d616434652d3137653164333836376434652800dac3c9c301000673707265616401792800dac3c9c3010007626c6f636b496401772439326163353735612d666136322d343464662d626330632d63623061393230396664326201a88ce9ed0a01170f"
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "at": 1796915745959,
+      "what": "seeded the fixture as an agent",
+      "detail": {
+        "issue": "WIT-1",
+        "seed": "witness-K-bullet"
+      }
+    },
+    {
+      "at": 1796915750023,
+      "what": "stored the seed",
+      "detail": {
+        "head": 1,
+        "rows": 1
+      }
+    },
+    {
+      "at": 1796915750023,
+      "what": "held every writer's frames both ways"
+    },
+    {
+      "at": 1796915750590,
+      "what": "A made its step",
+      "detail": {
+        "producer": "keyboard-tab",
+        "updates": 1
+      }
+    },
+    {
+      "at": 1796915751179,
+      "what": "B made its step",
+      "detail": {
+        "producer": "keyboard-type",
+        "updates": 4
+      }
+    },
+    {
+      "at": 1796915751182,
+      "what": "released A's outgoing frames",
+      "detail": {
+        "sent": 4
+      }
+    },
+    {
+      "at": 1796915751304,
+      "what": "A's append",
+      "detail": {
+        "head": 2,
+        "stored": true
+      }
+    },
+    {
+      "at": 1796915751317,
+      "what": "released B's outgoing frames",
+      "detail": {
+        "sent": 6
+      }
+    },
+    {
+      "at": 1796915751443,
+      "what": "B's append",
+      "detail": {
+        "head": 6,
+        "stored": true
+      }
+    },
+    {
+      "at": 1796915751451,
+      "what": "released A's incoming frames",
+      "detail": {
+        "sent": 10
+      }
+    },
+    {
+      "at": 1796915751458,
+      "what": "released B's incoming frames",
+      "detail": {
+        "sent": 10
+      }
+    }
+  ],
+  "tree": {
+    "content": [
+      {
+        "type": "paragraph",
+        "attrs": {
+          "blockId": "c5cb3724-68fa-42d0-a7bc-7f2e0b7bd8ee"
+        },
+        "content": [
+          {
+            "text": "Intro",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "type": "bullet_list",
+        "attrs": {
+          "blockId": "8509269f-3e6a-4e90-a7d8-1cc70ea161df",
+          "spread": false
+        },
+        "content": [
+          {
+            "type": "list_item",
+            "attrs": {
+              "blockId": "cd4c8be0-c86c-4868-b1b3-df2b5f53513d",
+              "label": "•",
+              "listType": "bullet",
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "blockId": "bb667f56-d454-4546-b437-ba0f90af0f26"
+                },
+                "content": [
+                  {
+                    "text": "KFIRST",
+                    "type": "text"
+                  }
+                ]
+              },
+              {
+                "type": "bullet_list",
+                "attrs": {
+                  "spread": false,
+                  "blockId": "92ac575a-fa62-44df-bc0c-cb0a9209fd2b"
+                },
+                "content": [
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "label": "•",
+                      "listType": "bullet",
+                      "spread": false,
+                      "blockId": "a50f7d44-ad78-4bc8-ad4e-17e1d3867d4e"
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "85774ac5-5e01-461c-85d6-dd8bc77f740d"
+                        },
+                        "content": [
+                          {
+                            "text": "KTARGET",
+                            "type": "text"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "list_item",
+            "attrs": {
+              "blockId": "5687d521-2f4b-4358-a65b-cd44f177e41d",
+              "label": "•",
+              "listType": "bullet",
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "blockId": "45ab232b-31a3-4f25-9e87-9af2935dccc9"
+                },
+                "content": [
+                  {
+                    "text": "KLAST",
+                    "type": "text"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "type": "doc"
+  }
+}

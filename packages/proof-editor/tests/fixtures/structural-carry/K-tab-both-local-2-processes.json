@@ -1,0 +1,308 @@
+{
+  "document": "witness-list-kind-and-tab-two-processes-2-md",
+  "heading": "K-tab both-local, 2 process(es)",
+  "seed": "0122afbabec3070007010b70726f73656d6972726f7203097061726167726170680700afbabec30700060400afbabec3070105496e74726f2800afbabec3070007626c6f636b496401772432336261343139302d373435642d343432312d383361382d36386533666338613432323087afbabec30700030b62756c6c65745f6c6973740700afbabec3070803096c6973745f6974656d0700afbabec3070903097061726167726170680700afbabec3070a060400afbabec3070b064b46495253542800afbabec3070a07626c6f636b496401772463356462363865322d373230382d346562352d396361662d3263323561356663616435322800afbabec3070907626c6f636b496401772464663433636534362d663566302d343237322d623736302d6364356364396331623535382800afbabec30709056c6162656c017703e280a22800afbabec30709086c6973745479706501770662756c6c65742800afbabec3070906737072656164017987afbabec3070903096c6973745f6974656d0700afbabec3071703097061726167726170680700afbabec30718060400afbabec30719074b5441524745542800afbabec3071807626c6f636b496401772432336362326637612d363462302d343863612d383162342d3539383064323566363434642800afbabec3071707626c6f636b496401772437363735313566312d613130642d343463382d393430662d3462343366316535653332632800afbabec30717056c6162656c017703e280a22800afbabec30717086c6973745479706501770662756c6c65742800afbabec3071706737072656164017987afbabec3071703096c6973745f6974656d0700afbabec3072603097061726167726170680700afbabec30727060400afbabec30728054b4c4153542800afbabec3072707626c6f636b496401772463646266373332652d613462612d346566622d613334372d6330656535383635316132322800afbabec3072607626c6f636b496401772439323135623266352d633664622d343736352d393061342d3039643537363038616132652800afbabec30726056c6162656c017703e280a22800afbabec30726086c6973745479706501770662756c6c65742800afbabec307260673707265616401792800afbabec3070807626c6f636b496401772432666536306562362d613235642d346265622d623765332d3335333366356630326430382800afbabec3070806737072656164017900",
+  "pages": {
+    "A": {
+      "client": 574697075,
+      "frames": [
+        {
+          "direction": "out",
+          "at": 1796916320305,
+          "fate": "released",
+          "hex": "010cf3dc8492020087afbabec3070a030b62756c6c65745f6c6973740700f3dc8492020003096c6973745f6974656d0700f3dc8492020103097061726167726170680700f3dc84920202060400f3dc84920203074b5441524745542800f3dc8492020207626c6f636b496401772432336362326637612d363462302d343863612d383162342d3539383064323566363434642800f3dc84920201056c6162656c017703e280a22800f3dc84920201086c6973745479706501770662756c6c65742800f3dc849202010673707265616401792800f3dc8492020107626c6f636b496401772437363735313566312d613130642d343463382d393430662d3462343366316535653332632800f3dc849202000673707265616401792800f3dc8492020007626c6f636b496401772461313033323832392d366431332d343630342d386335352d38313363623834333138613101afbabec30701170f"
+        },
+        {
+          "direction": "in",
+          "at": 1796916321508,
+          "fate": "released",
+          "hex": "0106c8f89ab9060000010001000100010001000100"
+        }
+      ]
+    },
+    "B": {
+      "client": 1730591816,
+      "frames": [
+        {
+          "direction": "out",
+          "at": 1796916320983,
+          "fate": "released",
+          "hex": "0103c8f89ab9060084afbabec30720014bc6afbabec30720c8f89ab906000d70726f6f66417574686f7265641c7b226279223a2268756d616e3a626f62222c226964223a6e756c6c7d86c8f89ab906000d70726f6f66417574686f726564046e756c6c00"
+        },
+        {
+          "direction": "out",
+          "at": 1796916321007,
+          "fate": "released",
+          "hex": "0101c8f89ab90603c4c8f89ab90600c8f89ab90602014500"
+        },
+        {
+          "direction": "out",
+          "at": 1796916321019,
+          "fate": "released",
+          "hex": "0101c8f89ab90604c4c8f89ab90603c8f89ab90602015000"
+        },
+        {
+          "direction": "out",
+          "at": 1796916321037,
+          "fate": "released",
+          "hex": "0101c8f89ab90605c4c8f89ab90604c8f89ab90602015400"
+        },
+        {
+          "direction": "in",
+          "at": 1796916321503,
+          "fate": "released",
+          "hex": "010cf3dc8492020087afbabec3070a030b62756c6c65745f6c6973740700f3dc8492020003096c6973745f6974656d0700f3dc8492020103097061726167726170680700f3dc84920202060400f3dc84920203074b5441524745542800f3dc8492020207626c6f636b496401772432336362326637612d363462302d343863612d383162342d3539383064323566363434642800f3dc84920201056c6162656c017703e280a22800f3dc84920201086c6973745479706501770662756c6c65742800f3dc849202010673707265616401792800f3dc8492020107626c6f636b496401772437363735313566312d613130642d343463382d393430662d3462343366316535653332632800f3dc849202000673707265616401792800f3dc8492020007626c6f636b496401772461313033323832392d366431332d343630342d386335352d38313363623834333138613102afbabec30701170fc8f89ab906010006"
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "at": 1796916314346,
+      "what": "seeded the fixture as an agent",
+      "detail": {
+        "issue": "WIT-1",
+        "seed": "witness-K-bullet"
+      }
+    },
+    {
+      "at": 1796916319922,
+      "what": "stored the seed",
+      "detail": {
+        "head": 1,
+        "rows": 1
+      }
+    },
+    {
+      "at": 1796916319923,
+      "what": "held every writer's frames both ways"
+    },
+    {
+      "at": 1796916320576,
+      "what": "A made its step",
+      "detail": {
+        "producer": "keyboard-tab",
+        "updates": 1
+      }
+    },
+    {
+      "at": 1796916321312,
+      "what": "B made its step",
+      "detail": {
+        "producer": "keyboard-type",
+        "updates": 4
+      }
+    },
+    {
+      "at": 1796916321410,
+      "what": "took the document's advisory lock",
+      "detail": {
+        "gate": [
+          {
+            "at": 1796916321337,
+            "what": "started"
+          },
+          {
+            "at": 1796916321410,
+            "what": "acquired"
+          },
+          {
+            "at": 1796916321488,
+            "what": "committed"
+          },
+          {
+            "at": 1796916321495,
+            "what": "ended",
+            "detail": "code 0, signal null"
+          }
+        ]
+      }
+    },
+    {
+      "at": 1796916321417,
+      "what": "released A's outgoing frames",
+      "detail": {
+        "sent": 4
+      }
+    },
+    {
+      "at": 1796916321422,
+      "what": "released B's outgoing frames",
+      "detail": {
+        "sent": 6
+      }
+    },
+    {
+      "at": 1796916321485,
+      "what": "observed both rooms under the lock",
+      "detail": {
+        "aHoldsB": false,
+        "aHoldsOwn": true,
+        "bHoldsA": false,
+        "bHoldsOwn": true,
+        "lockedHead": 1,
+        "lockedRows": 1,
+        "seedHead": 1,
+        "seedRows": 1,
+        "storedAtSeed": true
+      }
+    },
+    {
+      "at": 1796916321496,
+      "what": "committed the lock holder's transaction",
+      "detail": {
+        "gate": [
+          {
+            "at": 1796916321337,
+            "what": "started"
+          },
+          {
+            "at": 1796916321410,
+            "what": "acquired"
+          },
+          {
+            "at": 1796916321488,
+            "what": "committed"
+          },
+          {
+            "at": 1796916321495,
+            "what": "ended",
+            "detail": "code 0, signal null"
+          }
+        ]
+      }
+    },
+    {
+      "at": 1796916321524,
+      "what": "both appends",
+      "detail": {
+        "A": {
+          "head": 6,
+          "stored": true
+        },
+        "B": {
+          "head": 6,
+          "stored": true
+        }
+      }
+    },
+    {
+      "at": 1796916321531,
+      "what": "released A's incoming frames",
+      "detail": {
+        "sent": 6
+      }
+    },
+    {
+      "at": 1796916321543,
+      "what": "released B's incoming frames",
+      "detail": {
+        "sent": 8
+      }
+    }
+  ],
+  "tree": {
+    "content": [
+      {
+        "type": "paragraph",
+        "attrs": {
+          "blockId": "23ba4190-745d-4421-83a8-68e3fc8a4220"
+        },
+        "content": [
+          {
+            "text": "Intro",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "type": "bullet_list",
+        "attrs": {
+          "blockId": "2fe60eb6-a25d-4beb-b7e3-3533f5f02d08",
+          "spread": false
+        },
+        "content": [
+          {
+            "type": "list_item",
+            "attrs": {
+              "blockId": "df43ce46-f5f0-4272-b760-cd5cd9c1b558",
+              "label": "•",
+              "listType": "bullet",
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "blockId": "c5db68e2-7208-4eb5-9caf-2c25a5fcad52"
+                },
+                "content": [
+                  {
+                    "text": "KFIRST",
+                    "type": "text"
+                  }
+                ]
+              },
+              {
+                "type": "bullet_list",
+                "attrs": {
+                  "spread": false,
+                  "blockId": "a1032829-6d13-4604-8c55-813cb84318a1"
+                },
+                "content": [
+                  {
+                    "type": "list_item",
+                    "attrs": {
+                      "label": "•",
+                      "listType": "bullet",
+                      "spread": false,
+                      "blockId": "767515f1-a10d-44c8-940f-4b43f1e5e32c"
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "23cb2f7a-64b0-48ca-81b4-5980d25f644d"
+                        },
+                        "content": [
+                          {
+                            "text": "KTARGET",
+                            "type": "text"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "list_item",
+            "attrs": {
+              "blockId": "9215b2f5-c6db-4765-90a4-09d57608aa2e",
+              "label": "•",
+              "listType": "bullet",
+              "spread": false
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "blockId": "cdbf732e-a4ba-4efb-a347-c0ee58651a22"
+                },
+                "content": [
+                  {
+                    "text": "KLAST",
+                    "type": "text"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "type": "doc"
+  }
+}
