@@ -336,11 +336,11 @@ func TestTheEnqueueOnceMigrationEnqueuesAMultiVersionInsertOnce(t *testing.T) {
 	}
 }
 
-// What each of the migrations locks above ACCESS SHARE, as the runner's first lock reads it. The
-// re-index names issues alone: it reads each issue's latest primary version through 0140's
-// issue_embedding_spec, under ACCESS SHARE, which the reading leaves out of a migration's tables.
-// 20261124034909 replaces the trigger's function body and 20261128062654 replaces 0140's, and
-// neither names a table.
+// What each of the migrations locks above ACCESS SHARE, as pgmigrate.TouchedTables reads it from
+// the text. The re-index names issues alone: it reads each issue's latest primary version through
+// 0140's issue_embedding_spec, under ACCESS SHARE, which the reading leaves out of a migration's
+// tables. 20261124034909 replaces the trigger's function body and 20261128062654 replaces 0140's,
+// and neither names a table.
 func TestTheIssuesSearchSpecMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 	t.Parallel()
 	for _, migration := range []struct {

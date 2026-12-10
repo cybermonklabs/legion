@@ -175,8 +175,8 @@ func amongTheNine(names []string) []string {
 //   - questionMapRevisionsVersion's forward migration creates, replaces, drops, renames, enables,
 //     disables or ties to an extension no trigger;
 //   - the forward migration of questionMapTriggerVersion(i) names questionMapTriggerTables[i] and
-//     no other of the nine, in its parse tree and in pgmigrate.TouchedTables, the runner's reading
-//     of the tables it first-locks;
+//     no other of the nine, in its parse tree and as pgmigrate.TouchedTables reads it from the
+//     text;
 //   - those nine migrations together create, each with `or replace`, exactly the triggers first
 //     creates on the nine tables, each once, on the same table and with the same definition.
 func questionMapTriggerSplitProblems(set fs.FS, first string) []string {

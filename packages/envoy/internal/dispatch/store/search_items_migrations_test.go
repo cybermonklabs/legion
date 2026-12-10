@@ -12,13 +12,13 @@ import (
 // The search table's first migration, 20261201082431, creates search_items and the fill's record.
 const searchItemsTableVersion = 20261201082431
 
-// What each of the two migrations locks above ACCESS SHARE, as the runner's first lock reads it.
-// 20261201082431 creates two tables and inserts the fill's one row: the only table it names is
-// that new record, which no session can already hold, and the item tables it reads to decide
-// whether the fill is owed are read under ACCESS SHARE alone, which waits behind nothing but an
-// ACCESS EXCLUSIVE. 20261201082432 touches the six tables whose triggers it creates, which is the
-// lock window the test below holds to an order; its queue is a create table naming no table, and
-// it declares no foreign key, which would have named the table it points at.
+// What each of the two migrations locks above ACCESS SHARE, as pgmigrate.TouchedTables reads it
+// from the text. 20261201082431 creates two tables and inserts the fill's one row: the only table
+// it names is that new record, which no session can already hold, and the item tables it reads to
+// decide whether the fill is owed are read under ACCESS SHARE alone, which waits behind nothing
+// but an ACCESS EXCLUSIVE. 20261201082432 touches the six tables whose triggers it creates, which
+// is the lock window the test below holds to an order; its queue is a create table naming no
+// table, and it declares no foreign key, which would have named the table it points at.
 //
 // Negative control: a `references` in either migration, or an update of an item table in the
 // first, adds a name to its list; seen failing with `references issues (key)` on the first

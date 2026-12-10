@@ -235,8 +235,8 @@ func requireMigrationsTakeNoAccessExclusiveLock(t *testing.T, first int, specs [
 		}
 	}
 
-	// Part 2: the tables each migration's statements lock above ACCESS SHARE, as the runner's
-	// first lock reads them.
+	// Part 2: the tables each migration's statements lock above ACCESS SHARE, as
+	// pgmigrate.TouchedTables reads them from the text.
 	for _, spec := range specs {
 		sqlBytes, err := migrationFiles.ReadFile("migrations/" + spec.file)
 		if err != nil {
@@ -372,8 +372,9 @@ func theRunnersPause(fake *clocktest.Fake, move bool) time.Duration {
 // from race.first through race.last, or the test ends there, and pgmigrate.TouchedTables names at
 // most one of race.tables in each of them; a migration that names both fails the test by name, as
 // it does for the block embedding migrations (TestTheBlockEmbeddingMigrationsLockOneTableEach).
-// TouchedTables is the runner's reading of what each migration locks, so this catches the defect
-// the scenario below exercises whatever order the server grants the scenario's locks in.
+// TouchedTables reads from each migration's text the tables its statements lock above ACCESS
+// SHARE, so this catches the defect the scenario below exercises whatever order the server grants
+// the scenario's locks in.
 //
 // The runner's form: each migration is applied through Locking.RetryLockTimeouts around
 // applyMigrationOnce, as applyMigration applies it, so an attempt whose lock wait the lock_timeout

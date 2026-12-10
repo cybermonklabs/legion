@@ -8,11 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// What each of the three migrations locks above ACCESS SHARE, as the runner's first lock reads it. The
-// queue's own migration is one create table, which names no table a session could already hold,
-// and it declares no foreign key, which would have named the table it points at; the columns
-// migration touches the one small table it alters; and the triggers migration touches the four
-// item tables and document_search, which is the lock window the test below holds to an order.
+// What each of the three migrations locks above ACCESS SHARE, as pgmigrate.TouchedTables reads it
+// from the text. The queue's own migration is one create table, which names no table a session
+// could already hold, and it declares no foreign key, which would have named the table it points
+// at; the columns migration touches the one small table it alters; and the triggers migration
+// touches the four item tables and document_search, which is the lock window the test below holds
+// to an order.
 func TestTheSearchTermQueueMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 	t.Parallel()
 	for _, migration := range []struct {
