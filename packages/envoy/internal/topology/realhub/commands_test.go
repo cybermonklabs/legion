@@ -38,6 +38,15 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	}
 	version := runCommand(t, bin.server, []string{"--version"}, cleanEnvironment())
 	version.want(t, 0, "nats-server: v2.15.3")
+	// Case (10) of rev-v-surface and its control are cases only where calloutd takes
+	// -streams-operator-made. This test holds neither, so it fails where the calloutd it was given
+	// takes that flag, and the change that brings the flag adds both cases.
+	t.Run("step_10_owed_where_calloutd_takes_streams_operator_made", func(t *testing.T) {
+		if slices.Contains(calloutFlags(t, bin.callout), "streams-operator-made") {
+			t.Fatal("calloutd takes -streams-operator-made, so case (10) of rev-v-surface and its control are cases of this test, and both are missing")
+		}
+		t.Log("calloutd takes no -streams-operator-made, so case (10) of rev-v-surface and its control are no cases")
+	})
 
 	t.Run("fixed_steps_01_to_07", func(t *testing.T) {
 		h := newHub(t, bin, false)
@@ -79,8 +88,8 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+bus.Stream, stream.Config)
 		})
 	})
-	// The operator-made case and its control require calloutd's -streams-operator-made flag,
-	// which this calloutd does not implement, so neither is a case of this target.
+	// Case (10) and its control are not here: step_10_owed_where_calloutd_takes_streams_operator_made,
+	// at the top of this test, fails where calloutd takes -streams-operator-made.
 	t.Run("step_11_fresh_names_and_invalid_mode", func(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
@@ -117,52 +126,91 @@ func stepApplyCheck(t *testing.T, h *hub) {
 	h.topology(t, "apply", service("topology"), "").want(t, 0)
 }
 
-// stepDeclaredSettings reads each setting through jsread, including the head's byte limit.
+// stepDeclaredSettings reads, as the jsread service, the four streams and the one durable that R1
+// names, by the names R1 gives them, and requires the settings R1 states. Those settings are
+// literals here, not values read from topology.Declared(), so a declaration that drifts from R1
+// fails this step. Only the revisions stream's byte limit is the head's declared value, since R2
+// sizes it from measured readings. topology.Declared() must name exactly these four streams and
+// this one durable, so a table that grows or shrinks fails here too.
 func stepDeclaredSettings(t *testing.T, h *hub) {
-	reader := h.open(t, service("jsread"))
+	var declared []string
+	durables := map[string][]string{}
+	var revisionsBytes int64
 	for _, row := range topology.Declared() {
-		t.Run(row.Name(), func(t *testing.T) {
-			got := reader.stream(t, row.Name())
-			want := row.Config()
-			require.Equal(t, nats.FileStorage, got.Config.Storage)
-			require.Equal(t, 3, got.Config.Replicas)
+		declared = append(declared, row.Name())
+		for _, consumer := range row.Consumers {
+			durables[row.Name()] = append(durables[row.Name()], consumer.Config.Durable)
+		}
+		if row.Name() == "ENVOY_CI_REVISIONS" {
+			revisionsBytes = row.Config().MaxBytes
+		}
+	}
+	streams := []struct {
+		name string
+		want func(*testing.T, nats.StreamConfig)
+	}{
+		{"ENVOY_CI_REVISIONS", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"envoy.ci.revisions.>"}, got.Subjects, "subjects")
+			require.Equal(t, nats.InterestPolicy, got.Retention, "retention")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.Zero(t, got.MaxAge, "age limit")
+			require.Equal(t, 2*time.Minute, got.Duplicates, "duplicate window")
+			require.Equal(t, revisionsBytes, got.MaxBytes, "byte limit declared at the head")
+			require.Contains(t, got.Metadata, "envoy.topology.version", "metadata keys")
+			require.Contains(t, got.Metadata, "envoy.topology.inputs", "metadata keys")
+			require.Equal(t, topology.Version, got.Metadata["envoy.topology.version"], "metadata envoy.topology.version")
+			require.NotEmpty(t, got.Metadata["envoy.topology.inputs"], "metadata envoy.topology.inputs")
+		}},
+		{"KV_envoy_listener", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_listener.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, 20*time.Minute, got.MaxAge, "age")
+		}},
+		{"ENVOY_MEASURE", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"envoy-measure.>"}, got.Subjects, "subjects")
+			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
+			require.Equal(t, int64(1<<20), got.MaxBytes, "byte limit")
+		}},
+		{"KV_legion_tasks", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.legion_tasks.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+		}},
+	}
+	var names []string
+	for _, stream := range streams {
+		names = append(names, stream.name)
+	}
+	require.ElementsMatch(t, names, declared, "the streams topology.Declared() names")
+	require.Equal(t, map[string][]string{"ENVOY_CI_REVISIONS": {"dispatch-ci-revisions"}}, durables,
+		"the durables topology.Declared() names")
+
+	reader := h.open(t, service("jsread"))
+	for _, stream := range streams {
+		t.Run(stream.name, func(t *testing.T) {
+			got := reader.stream(t, stream.name)
+			require.Equal(t, nats.FileStorage, got.Config.Storage, "storage")
+			require.Equal(t, 3, got.Config.Replicas, "replicas")
 			require.NotNil(t, got.Cluster)
 			require.NotEmpty(t, got.Cluster.Leader)
 			require.Len(t, got.Cluster.Replicas, 2)
-			require.Equal(t, want.Subjects, got.Config.Subjects)
-			require.Equal(t, want.Retention, got.Config.Retention)
-			require.Equal(t, want.MaxAge, got.Config.MaxAge)
-			if want.MaxBytes > 0 {
-				require.Equal(t, want.MaxBytes, got.Config.MaxBytes)
-			} else {
-				require.LessOrEqual(t, got.Config.MaxBytes, int64(0))
-			}
-			if row.Bucket != nil {
-				require.Equal(t, int64(1), got.Config.MaxMsgsPerSubject)
-			}
-			if row.Name() == topology.CIRevisionsStream {
-				require.Equal(t, nats.DiscardNew, got.Config.Discard)
-				require.Equal(t, 2*time.Minute, got.Config.Duplicates)
-				for key, value := range want.Metadata {
-					require.NotEmpty(t, value)
-					require.Equal(t, value, got.Config.Metadata[key], "metadata %s", key)
-				}
-			}
+			stream.want(t, got.Config)
 		})
 	}
-	consumer := reader.consumer(t)
-	require.Equal(t, topology.DispatchCIRevisionsDurable, consumer.Config.Durable)
-	require.Empty(t, consumer.Config.DeliverSubject)
-	require.Equal(t, nats.AckExplicitPolicy, consumer.Config.AckPolicy)
+	var consumer nats.ConsumerInfo
+	reader.api(t, jsAPI+"CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions", nil, &consumer)
+	require.Equal(t, "dispatch-ci-revisions", consumer.Config.Durable, "durable name")
+	require.Empty(t, consumer.Config.DeliverSubject, "deliver subject of a pull consumer")
+	require.Equal(t, nats.AckExplicitPolicy, consumer.Config.AckPolicy, "acknowledgement policy")
 	filters := consumer.Config.FilterSubjects
 	if consumer.Config.FilterSubject != "" {
 		filters = append(slices.Clone(filters), consumer.Config.FilterSubject)
 	}
-	require.Equal(t, []string{topology.CIRevisionsSubjectPrefix + ">"}, filters)
-	require.Equal(t, 2*time.Minute, consumer.Config.AckWait)
-	require.LessOrEqual(t, consumer.Config.MaxDeliver, 0)
-	require.Equal(t, 3, consumer.Config.Replicas)
-	require.False(t, consumer.Config.MemoryStorage)
+	require.Equal(t, []string{"envoy.ci.revisions.>"}, filters, "filter subject")
+	require.Equal(t, 2*time.Minute, consumer.Config.AckWait, "acknowledgement wait")
+	require.LessOrEqual(t, consumer.Config.MaxDeliver, 0, "redelivery limit")
+	require.Equal(t, 3, consumer.Config.Replicas, "replicas")
+	require.False(t, consumer.Config.MemoryStorage, "memory storage")
 	require.NotNil(t, consumer.Cluster)
 	require.Len(t, consumer.Cluster.Replicas, 2)
 }

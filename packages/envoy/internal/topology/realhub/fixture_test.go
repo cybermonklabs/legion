@@ -579,6 +579,25 @@ func runCommand(t *testing.T, path string, args, env []string) result {
 	return got
 }
 
+// calloutFlags lists the names of the flags calloutd takes, from the flag list its -h prints. Go's
+// flag package begins the line of each flag in that list with two spaces and a dash, and each line
+// of usage text with spaces and a tab. Every calloutd this test drives takes -services, so output
+// that lists no -services is no flag list: the case fails rather than reading it as a calloutd that
+// lacks a flag.
+func calloutFlags(t *testing.T, path string) []string {
+	t.Helper()
+	help := runCommand(t, path, []string{"-h"}, cleanEnvironment())
+	var names []string
+	for line := range strings.Lines(help.stdout + help.stderr) {
+		rest, ok := strings.CutPrefix(line, "  -")
+		if fields := strings.Fields(rest); ok && len(fields) != 0 {
+			names = append(names, fields[0])
+		}
+	}
+	require.Contains(t, names, "services", "calloutd -h printed no flag list")
+	return names
+}
+
 // topology runs every apply/check through the shipped program, with exactly one credential file.
 func (h *hub) topology(t *testing.T, word string, id identity, mode string, extra ...string) result {
 	t.Helper()
