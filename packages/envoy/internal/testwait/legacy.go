@@ -7,12 +7,17 @@ import (
 )
 
 // This file holds the waits and constants main had before the one wait of testwait.go, with
-// main's behaviour, for the tests of the Envoy module that have not moved to that wait yet. Their
-// callers are tests of other packages (this package's own tests only hold UntilPolling to its pace
-// and sleep a Poll), and internal/testnats, whose waits on a server's own fact keep main's end
-// through Holds at Poll's pace: 30 s before the test binary's deadline, or halfway to it when less
-// than a minute is left (testnats' testDeadline), which is then later than the moment every wait of
-// testwait.go but Eventually gives up.
+// main's behaviour, for the tests of the Envoy module that have not moved to that wait yet, and
+// one wait main did not have: HoldsOnChange, Holds for a condition whose source signals its own
+// changes, which the Legion intake rig's waits use. Their callers are tests of other packages and
+// internal/testnats, whose waits on a server's own fact keep main's end through Holds at Poll's
+// pace: 30 s before the test binary's deadline, or halfway to it when less than a minute is left
+// (testnats' testDeadline), which is then later than the moment every wait of testwait.go but
+// Eventually gives up. This package's own tests hold UntilPolling to its pace
+// (TestUntilPollingAsksAtItsPace), sleep a Poll (TestSpentDeadlineChild), and hold HoldsOnChange
+// to its rules: TestHoldsOnChangeAsksAgainAtAChangeBeforeItsNextPoll,
+// TestHoldsOnChangeAsksAtItsPollAboutAChangeItsSourceDoesNotSignal and
+// TestHoldsOnChangeEndsAtItsBoundAfterItsSignalsAndAsksOnceMore.
 // The change that moves a package's tests onto the one wait moves its callers off these, and each
 // goes with its last caller.
 
@@ -84,22 +89,12 @@ func WithinPolling(t *testing.T, bound, poll time.Duration, what string, conditi
 }
 
 // Holds reports whether condition held before bound passed, asking it every poll, and fails
-// nothing itself. A caller whose condition reads a source that signals its own changes passes
-// changed, which answers the channel the source's next change closes: Holds then asks again at that
-// change or at poll, whichever comes first, so it returns at the change that makes condition hold,
-// and a change the source does not signal is still read at poll's pace. More than one changed is a
-// caller's mistake, which Holds refuses with a panic rather than wait on one source alone.
+// nothing itself. A condition whose source signals its own changes waits through HoldsOnChange,
+// which asks again at each change.
 // Callers not yet moved, internal/testnats's waits on a server's own fact among them, still use
 // this; it goes with its last caller.
-func Holds(bound, poll time.Duration, condition func() bool, changed ...func() <-chan struct{}) bool {
-	if len(changed) > 1 {
-		panic(fmt.Sprintf("testwait.Holds takes one source of changes at most, not %d", len(changed)))
-	}
-	deadline := time.Now().Add(bound)
-	if len(changed) == 0 {
-		return waitUntil(deadline, poll, condition)
-	}
-	return waitUntilChanged(deadline, poll, condition, changed[0])
+func Holds(bound, poll time.Duration, condition func() bool) bool {
+	return waitUntil(time.Now().Add(bound), poll, condition)
 }
 
 // waitUntil asks condition every poll until it holds or deadline passes, reporting which. It
@@ -116,15 +111,19 @@ func waitUntil(deadline time.Time, poll time.Duration, condition func() bool) bo
 	return condition()
 }
 
-// waitUntilChanged is waitUntil for a condition whose source signals its changes: changed answers
-// the channel the source's next change closes. It takes that channel before each question, so a
-// change that comes while condition answers false, or after, closes the channel it then waits on.
-// It waits for that close or for poll, whichever comes first, and for no longer than what is left
-// until deadline; a nil channel never closes, so its wait is poll's. Each question first reads the
-// clock, so signals that keep coming still end at deadline, and it asks once more after the
-// deadline, as waitUntil does. One timer, armed at the first false answer, serves every wait and
-// is stopped as it returns.
-func waitUntilChanged(deadline time.Time, poll time.Duration, condition func() bool, changed func() <-chan struct{}) bool {
+// HoldsOnChange is Holds for a condition whose source signals its own changes: changed answers the
+// channel the source's next change closes. It takes that channel before each question, so a change
+// that comes while condition answers false, or after, closes the channel it then waits on. It
+// waits for that close or for poll, whichever comes first, and for no longer than what is left
+// before bound passes: so it returns at the change that makes condition hold, and a change the
+// source does not signal is still read at poll's pace. A nil channel never closes, so its wait is
+// poll's. Each question first reads the clock, so signals that keep coming still end at bound, and
+// it asks once more after bound has passed, as Holds does. One timer, armed at the first false
+// answer, serves every wait and is stopped as it returns. It fails nothing itself.
+// The Legion intake rig's waits (internal/dispatch/legion's waitFor and runUntil) use this; it
+// goes with its last caller.
+func HoldsOnChange(bound, poll time.Duration, condition func() bool, changed func() <-chan struct{}) bool {
+	deadline := time.Now().Add(bound)
 	var timer *time.Timer
 	defer func() {
 		if timer != nil {

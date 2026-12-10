@@ -875,10 +875,11 @@ func (r *intakeRig) quietBy(end time.Time) (rigState, bool) {
 // redelivery arms would then fall a minute past the clock. It answers false where the rig is quiet
 // with no deadline armed within what is left of jumps. deadline is the wall-clock deadline of the
 // wait, clamped to the binary's deadline (testwait.Bounded), which it hands to the shared wait's
-// bounded form (testwait.Holds) and to quiet's wait for its barriers (quietBy), which answers that
-// the rig is not quiet once that deadline has passed: so runUntil answers false once that deadline
-// passes, a barrier still waiting to run then included. The shared wait asks again at each change
-// the rig signals (rigChanges), and at its pace (testwait.Poll) where none comes.
+// bounded form for a source that signals its changes (testwait.HoldsOnChange) and to quiet's wait
+// for its barriers (quietBy), which answers that the rig is not quiet once that deadline has
+// passed: so runUntil answers false once that deadline passes, a barrier still waiting to run then
+// included. The shared wait asks again at each change the rig signals (rigChanges), and at its
+// pace (testwait.Poll) where none comes.
 func (r *intakeRig) runUntil(cond func() bool, jumps, deadline time.Duration) bool {
 	r.t.Helper()
 	bound := testwait.Bounded(r.t, deadline, testwait.Margin)
@@ -909,15 +910,16 @@ func (r *intakeRig) runUntil(cond func() bool, jumps, deadline time.Duration) bo
 		jumped += by
 		return false
 	}
-	testwait.Holds(bound, testwait.Poll, step, r.changes.next)
+	testwait.HoldsOnChange(bound, testwait.Poll, step, r.changes.next)
 	return held
 }
 
-// waitFor asks done until it holds, again at each change the rig signals (rigChanges) and every
-// 25 ms where none comes, and fails the test with failure's message when within passes.
+// waitFor asks done through testwait.HoldsOnChange until it holds, again at each change the rig
+// signals (rigChanges) and every 25 ms where none comes, and fails the test with failure's message
+// when within passes.
 func (r *intakeRig) waitFor(within time.Duration, done func() bool, failure func() string) {
 	r.t.Helper()
-	if !testwait.Holds(within, 25*time.Millisecond, done, r.changes.next) {
+	if !testwait.HoldsOnChange(within, 25*time.Millisecond, done, r.changes.next) {
 		r.t.Fatal(failure())
 	}
 }
@@ -927,8 +929,8 @@ func (r *intakeRig) waitFor(within time.Duration, done func() bool, failure func
 // (intakeClock.AfterFunc), the hand-backs it parks, hands back, lets go or drops (park, handBack,
 // release, stopping), the wakes it sends and those handled (wakeUp, handledWake), and the stream
 // sequence it records for a publish (publishEnvelope). next answers the channel the next change
-// closes, and the shared wait takes it before each question (testwait.Holds), so a change that
-// lands while a condition reads the rig, or after, wakes the wait at once rather than at its
+// closes, and the shared wait takes it before each question (testwait.HoldsOnChange), so a change
+// that lands while a condition reads the rig, or after, wakes the wait at once rather than at its
 // pace. Each change is signalled once it is in place, after the rig's lock is let go where the
 // change takes it, so the question it wakes reads it; a signal that finds nothing changed costs
 // the wait one more question. What the rig does not own signals nothing here, the durable's counts
