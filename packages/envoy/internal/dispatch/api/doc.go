@@ -91,7 +91,7 @@
 //
 // # Conditional reads
 //
-// Every /api/v2 GET whose answer is JSON, the INFRA-979 rows' and the test hooks' included, is a
+// Every /api/v2 GET whose answer is JSON, the delivery and Legion rows' and the test hooks' included, is a
 // conditional read (conditional_reads.go, tagAnswers). Its 200 carries a strong ETag, the quoted
 // hex SHA-256 of the bytes sent, so a gzip answer and a plain one carry different tags, and
 // Cache-Control: private, no-cache unless its route sets a Cache-Control of its own.

@@ -2816,7 +2816,7 @@ The guard refuses a README edit when the same change adds a setting, an API rout
 Otherwise, README edits are allowed.
 
 The guard runs in `readme-guard`, the second job of `.github/workflows/ci-job-envoy-go-build.yaml`, on a runner of its own.
-When the README changed it builds the base and the head servers with the host Go: 206 s to 472 s, and up to 658 s of CPU, which beside envoy-go-build's Bazel tests and darwin vet took their cores until that job no longer fit its 15-minute limit.
+When the README changed it builds the base and the head servers with the host Go, on a runner of its own, so that the two builds take no cores from envoy-go-build's Bazel tests and darwin vet.
 It is not a job of ci.yaml: ci.yaml calls 45 reusable workflows, the most it may (#two-jobs-that-call-one-file), and its size is near check-workflow-files.sh's limit, so the guard's job is a second job of the file its caller already calls.
 It runs whenever envoy-go-build runs, and envoy-go-build's step target holds the whole envoy tree, so most envoy changes start it.
 Its first steps check out the tree, write the base and read whether the change edits the README, the guard's own first test; where it does not, the job ends there, before setup-go and the cache restore.

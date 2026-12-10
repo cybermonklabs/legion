@@ -409,17 +409,16 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The README guard, on a runner of its own: beside this file's first job its two server builds
-  # took the cores of the Bazel tests and the darwin vet until that job no longer fit its limit
+  # The README guard, on a runner of its own, so that its two server builds take no cores from the
+  # Bazel tests and the darwin vet of this file's first job
   # (.github/ci-notes/ci.md#why-a-job-of-its-own-guards-the-dispatch-server-readme). It runs
-  # whenever its caller does, and it ends after its base step where the README is unchanged, as
+  # whenever its caller does, and it ends after its README step where the README is unchanged, as
   # the guard itself would, before setup-go and the cache restore.
   readme-guard:
     name: readme-guard-share
     runs-on: ubuntu-24.04-arm
-    # The guard took 206 s and 211 s as a plain step of the first job, and 353 s and 472 s in its
-    # harness pool beside the Bazel steps; 20 minutes leaves room for its setup and a slower
-    # runner.
+    # 20 minutes holds the checkout, setup-go, the cache restore and the guard's two server builds,
+    # with room for a slower runner.
     timeout-minutes: 20
     env:
       JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
