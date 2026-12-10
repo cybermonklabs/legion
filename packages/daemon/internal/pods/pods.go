@@ -530,8 +530,8 @@ func DecodeRunning(ctx context.Context, raw []byte) (rows []RunningRow, planned 
 	}
 	for i := range rows {
 		row := &rows[i]
-		row.OfAnotherRole = row.OfAnotherRole || row.Key != "owner" &&
-			ClaimNameReserved(ctx, claim.Agent(row.Agent), claim.Role(row.Role))
+		row.OfAnotherRole = row.OfAnotherRole ||
+			ClaimNameReserved(ctx, plan.StoredAgentName(row.Key, claim.Agent(row.Agent)), claim.Role(row.Role))
 	}
 	return rows, true, nil
 }

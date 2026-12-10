@@ -8,10 +8,22 @@
 -- The earlier daemon names its claim columns explicitly. It can read and write claims with the
 -- column in place, but does not check the task of a parked launch. The way back below keeps the
 -- claim, its phase and generation, and every queued delivery; only the launch's task id is lost.
--- Run it with all daemons that share the database stopped, before any older daemon starts. When
--- rolling back past other migrations, first run the way back of each recorded migration with a
--- higher version that the target release does not hold, in descending version order, such as that
--- of 20261204223521_plan_added, then this block, before the ways back of lower versions.
+-- Run it with all daemons that share the database stopped, before any older daemon starts. Run
+-- each way back only where the store recorded its migration and the destination release does
+-- not hold it. First run these ways back, in this order:
+--   1. 20261209072212_children_wait_owner.
+--   2. 20261208231848_step_run_waits.
+--   3. 20261207052831_step_runs.
+--   4. 20261207052802_status_write_ids, whose conversion runs for each project.
+--   5. 20261206214137_task_attestations.
+-- Then run these five ways back, in descending version order:
+--   1. 20261205170634_claim_role_entries.
+--   2. 20261204223521_plan_added.
+--   3. This block.
+--   4. 20261204104442_task_pull_request_kinds.
+--   5. 20261204062900_join_wait.
+-- Only then run the older releases' ways back, in the order their rollback pages give rather than
+-- by stamp. That order starts with the way back of 20261206053940_sign_off_wake.
 -- Rolling forward adds the blank column again; it cannot recover the task ids removed by the
 -- rollback.
 --

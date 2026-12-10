@@ -419,7 +419,6 @@ type server struct {
 	steps []record.DesignStep
 	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
 	deployment plan.Deployment
-	claimRoles []claim.Role
 	// watchedWorkflows is Options.WatchedWorkflows as the controller's answers carry it
 	// (WatchedWorkflowsOf), nil never.
 	watchedWorkflows []WatchedWorkflow
@@ -530,6 +529,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if opts.Deployment.Roles == nil {
 		opts.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
 	}
+	roles := pods.ClaimRolesOf(opts.Deployment)
 	served := opts.Served
 	if served == nil {
 		served = func(ghrepo.Repository) bool { return false }
@@ -555,7 +555,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		controller:          opts.Controller,
 		steps:               opts.Steps,
 		deployment:          opts.Deployment,
-		claimRoles:          pods.ClaimRolesOf(opts.Deployment),
 		watchedWorkflows:    WatchedWorkflowsOf(opts.WatchedWorkflows),
 		controllerLaunched:  opts.ControllerLaunched,
 		pluginRelaunchable:  opts.PluginRelaunchable,
@@ -625,11 +624,11 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if s.stopping == nil {
 		s.stopping = context.Background()
 	}
-	s.stopping = pods.WithClaimRoles(s.stopping, s.claimRoles)
+	s.stopping = pods.WithClaimRoles(s.stopping, roles)
 	if s.drained == nil {
 		s.drained = context.Background()
 	}
-	s.drained = pods.WithClaimRoles(s.drained, s.claimRoles)
+	s.drained = pods.WithClaimRoles(s.drained, roles)
 	if s.decisions == nil {
 		s.decisions = NewRouteDecisions()
 	}
@@ -641,12 +640,12 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	handler := trackTransactions(noteRequesters(mux))
 	// Served requests derive from base, so the handler finds the catalogue already there and keeps
 	// the request as it is; a caller of Handler.ServeHTTP with a context of its own still gets it.
-	base := pods.WithClaimRoles(context.Background(), s.claimRoles)
+	base := pods.WithClaimRoles(context.Background(), roles)
 	return &http.Server{
 		Addr:        net.JoinHostPort(bind, strconv.Itoa(port)),
 		BaseContext: func(net.Listener) context.Context { return base },
 		Handler: statingContract{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if ctx := pods.WithClaimRoles(r.Context(), s.claimRoles); ctx != r.Context() {
+			if ctx := pods.WithClaimRoles(r.Context(), roles); ctx != r.Context() {
 				r = r.WithContext(ctx)
 			}
 			handler.ServeHTTP(w, r)

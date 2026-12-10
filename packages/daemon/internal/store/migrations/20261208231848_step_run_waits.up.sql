@@ -13,7 +13,7 @@
 -- Rollback discards declarations and their timers, but keeps already queued wake tasks as
 -- ordinary backstop tasks. Workers then use the preceding release's reminder behavior.
 -- Run this way back with every daemon stopped, after the way back of each recorded migration with
--- a higher version that the target release does not hold, in descending version order,
+-- a higher version that the destination release does not hold, in descending version order,
 -- 20261209072212_children_wait_owner among them, and before the way back of
 -- 20261207052831_step_runs. The matching rollback page holds the same block. A roll forward
 -- adds empty wait storage.
