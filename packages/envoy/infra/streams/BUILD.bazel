@@ -6,6 +6,7 @@ go_library(
         "census.go",
         "command.go",
         "jsapi.go",
+        "lower.go",
         "streams.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/streams",
@@ -13,6 +14,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/kvrecords",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/streamset",
         "//packages/envoy/natscred",
@@ -31,6 +33,7 @@ go_test(
         "command_test.go",
         "export_test.go",
         "forcedorder_test.go",
+        "lower_test.go",
         "markers_test.go",
         "streams_test.go",
         "topology_update_test.go",
