@@ -38,7 +38,6 @@ func redStagingJobs() []mergebot.RunJob {
 }
 
 type stagingReads struct {
-	mergebot.GitHubReads
 	mu       sync.Mutex
 	builder  *stagingBuilder
 	jobs     map[int64][]mergebot.RunJob
@@ -192,7 +191,7 @@ func newStagingRig(t *testing.T) *stagingRig {
 	g := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{}, failures: map[int64]mergebot.RunFailures{}, executed: map[int64][]mergebot.ExecutedTarget{}, started: map[int64]time.Time{}, pull: map[int]mergebot.PullRequestState{}}
 	tokens := &stagingTokens{}
 	r := &stagingRig{s: s, p: p, g: g, builder: builder, tokens: tokens}
-	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, GitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p}}
+	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p}}
 	r.b.Log = slog.New(slog.NewTextHandler(&r.logs, nil))
 	r.group = mergebot.Group{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), BaseSHA: "base", Size: 4, Mode: mergebot.ModeStage, Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}, {Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4"}}}
 	r.recordGroup(t)
@@ -414,7 +413,7 @@ func TestMergeBotStagingAnUnreadableChangeCannotDelayAnUnexplainedRun(t *testing
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.jobs[100] = redStagingJobs()
-	r.b.GitHub = refusingStagingChanges{r.g}
+	r.b.StagingGitHub = refusingStagingChanges{r.g}
 	r.step(t)
 	if s := r.first(t); s.Verdict != mergebot.StagingSplits {
 		t.Fatalf("unexplained run waited for irrelevant changes: %+v; %s", s, r.logs.String())

@@ -86,7 +86,7 @@ func TestMergeBotTellsTheIssueOncePerHeadAndGroup(t *testing.T) {
 	r.b.Teller = nil
 	r.step(t)
 	r.b.Teller = teller
-	second := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, GitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: teller}
+	second := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: teller}
 	var wg sync.WaitGroup
 	for _, bot := range []*mergebot.Bot{r.b, second} {
 		wg.Add(1)

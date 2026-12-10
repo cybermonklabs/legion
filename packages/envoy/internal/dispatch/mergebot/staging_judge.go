@@ -108,7 +108,7 @@ type causeCache struct {
 
 // causeOf reads exact run/attempt evidence for known members, without queue
 // inference or the pod clock. A partial file set retains the targets it does know.
-func (b *Bot) causeOf(ctx context.Context, repo string, run GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {
+func causeOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {
 	if cache.failures == nil {
 		cache.failures = map[runKey]RunFailures{}
 	}
@@ -119,7 +119,7 @@ func (b *Bot) causeOf(ctx context.Context, repo string, run GroupRun, members []
 	failures, held := cache.failures[key]
 	if !held {
 		var err error
-		failures, err = b.GitHub.FailedTargets(ctx, repo, run)
+		failures, err = reads.FailedTargets(ctx, repo, run)
 		if err != nil {
 			return Cause{}, err
 		}
@@ -146,7 +146,7 @@ func (b *Bot) causeOf(ctx context.Context, repo string, run GroupRun, members []
 			if cache.change != nil {
 				change, err = cache.change(ctx, m)
 			} else {
-				change, err = b.GitHub.Changes(ctx, repo, m.Number, m.Head)
+				change, err = reads.Changes(ctx, repo, m.Number, m.Head)
 			}
 			if err != nil {
 				cause := FindCause(failures.Files, changes)

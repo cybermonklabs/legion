@@ -12,6 +12,8 @@ import (
 
 type modeStepStore struct {
 	mergebot.BotStore
+	mergebot.StagingStore
+	mergebot.TreeCheckStore
 	groups         []mergebot.Group
 	excluded       map[int][]string
 	exclusionError error
@@ -56,7 +58,7 @@ func TestMergeBotBuildReadsExclusionsOnlyForStageAndLand(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			s := &modeStepStore{excluded: map[int][]string{1: {botHead(1)}}}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s,
-				GitHub: newFakeReads(t), Writes: &modeWritePaths{},
+				Stagings: s, TreeChecks: s, GitHub: newFakeReads(t), TreeGitHub: &treeGitHub{}, Writes: &modeWritePaths{},
 				Now: func() time.Time { return botPassAt }, Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
 				}}
@@ -89,7 +91,7 @@ func TestMergeBotBuildReadsExclusionsOnlyForStageAndLand(t *testing.T) {
 
 func TestMergeBotBuildWaitsWhenExclusionsAreUnreadable(t *testing.T) {
 	s := &modeStepStore{exclusionError: errors.New("exclusions unavailable")}
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, Now: func() time.Time { return botPassAt }}
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, Stagings: s, Now: func() time.Time { return botPassAt }}
 	in := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)
 	in.Evaluation.Judgement = 1
 	bot.OnEvaluation(t.Context(), botRepo, in.Snapshot, in.Evaluation)

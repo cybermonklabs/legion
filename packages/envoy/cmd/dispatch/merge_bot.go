@@ -45,18 +45,24 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 // outside the merge window's evaluation passes.
 func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps) *mergebot.Bot {
 	gate := api.NewGateReader(deps)
+	records := mergebotstore.New(pool)
+	reads := mergebotgithub.New(gitHub)
 	return &mergebot.Bot{
-		Modes:      boot.MergeBotModes,
-		GroupSizes: boot.MergeBotGroupSizes,
-		Store:      mergebotstore.New(pool),
-		GitHub:     mergebotgithub.New(gitHub),
-		Results:    gate.ResultsAt,
-		Log:        slog.Default(),
-		Builder:    conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
-		Tokens:     mergeBotTokens{client: gitHub},
-		Teller:     api.NewMergeBotTeller(deps),
-		Flaky:      mergebotgithub.FlakyRecordFor(boot.MergeBotRetryRecord, gitHub),
-		Writes:     mergebotgithub.NewLandWrites(gitHub, pool),
+		Modes:         boot.MergeBotModes,
+		GroupSizes:    boot.MergeBotGroupSizes,
+		Store:         records,
+		GitHub:        &reads,
+		Stagings:      records,
+		StagingGitHub: &reads,
+		TreeChecks:    records,
+		TreeGitHub:    &reads,
+		Results:       gate.ResultsAt,
+		Log:           slog.Default(),
+		Builder:       conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
+		Tokens:        mergeBotTokens{client: gitHub},
+		Teller:        api.NewMergeBotTeller(deps),
+		Flaky:         mergebotgithub.FlakyRecordFor(boot.MergeBotRetryRecord, gitHub),
+		Writes:        mergebotgithub.NewLandWrites(gitHub, pool),
 	}
 }
 

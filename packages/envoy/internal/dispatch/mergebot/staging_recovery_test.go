@@ -122,7 +122,7 @@ func cancelRecoveryThreeTimes(t *testing.T, r *stagingRig, jobs []mergebot.RunJo
 	for _, run := range []int64{100, 200, 300} {
 		r.g.jobs[run] = jobs
 		// A fresh process must use persisted counts, not a process-local counter.
-		r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, GitHub: r.g, Builder: r.builder,
+		r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder,
 			Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
 		r.step(t)
 	}
@@ -236,7 +236,7 @@ func TestMergeBotRecoveryAFailFastCancelOfUnrelatedFailureCountsThrice(t *testin
 	for n, run := range []int64{100, 200, 300} {
 		r.g.jobs[run] = jobs
 		r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: run, Attempt: 2, Completed: true, Conclusion: "failure"}, Branch: fmt.Sprintf("automation/merge-bot/%s/%d", r.first(t).ID, n+1)}}
-		r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, GitHub: r.g, Builder: r.builder,
+		r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder,
 			Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
 		r.step(t)
 	}
@@ -351,7 +351,7 @@ func TestMergeBotStagingTwoOverlappingPodsCountEachCancelOnce(t *testing.T) {
 		}
 	}
 	pod := func() *mergebot.Bot {
-		return &mergebot.Bot{Modes: r.b.Modes, Store: r.s, GitHub: r.g,
+		return &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g,
 			Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller}
 	}
 	finished := make(chan struct{})

@@ -899,7 +899,7 @@ The selector omits that prefix and all its upper layers while other ready units 
 A candidate unit that is a strict part of the held unit is not held.
 A hold from a multi-unit staging, read by `(*mergebotstore.Store).StagingHold`, applies only to the exact whole candidate's member numbers and heads.
 Both [store reads](../../internal/dispatch/mergebot/mergebotstore) return `mergebot.StagingHold`, whose `Holds(base)` applies the base and third-ending bounds.
-[`Bot.advanceStaging`](../../internal/dispatch/mergebot/staging.go) calls `BotStore.EndUnknownStaging` for the unsplittable unknown result.
+[`Bot.advanceStaging`](../../internal/dispatch/mergebot/staging.go) calls `StagingStore.EndUnknownStaging` for the unsplittable unknown result.
 A typed `stale_stack` refusal removes the upper member with reason `mergebot.LeftStaleStack` and holds it until its head changes.
 
 If a member becomes held or draft, the staging ends `not_ready` (`mergebot.StagingNotReady`), excludes nobody and lets the next step select current ready members.
@@ -923,7 +923,9 @@ Any other value refuses startup.
 `merge_bot_run_causes` keeps the cause of each failed merge-group run attempt apart from head outcomes (`mergebotstore.Store.RecordRunCause`).
 
 The core `internal/dispatch/mergebot` package imports `mergewindow`, not `delivery`; neither the window nor delivery imports the bot core.
-The composition root supplies its Postgres `mergebotstore`, its read-only `mergebot.GitHubReads` adapter (`mergebotgithub`), the gate's answer for each issue at the pull-request head (`api.GateReader.ResultsAt`), the conflict worker's staging client, a repository-scoped contents-write token adapter, the issue teller, the selected retry record reader and land-mode writes.
+The composition root wires the same Postgres `mergebotstore.Store` into `mergebot.BotStore`, `mergebot.StagingStore` and `mergebot.TreeCheckStore`, and the same read-only `mergebotgithub.Reads` adapter into `mergebot.GitHubReads`, `mergebot.StagingReads` and `mergebot.TreeCheckReads`.
+The report handlers use the read-only `api.MergeBotRecords` surface, with each helper accepting only its own reader.
+The composition root also supplies the gate's answer for each issue at the pull-request head (`api.GateReader.ResultsAt`), the conflict worker's staging client, a repository-scoped contents-write token adapter, the issue teller, the selected retry record reader and land-mode writes.
 The evaluator's `OnEvaluation` hook keeps the evaluated snapshot before check publication; `OnPass` supplies liveness on unchanged passes, and `WantsJudgement` limits optional recording metadata to enabled bot repositories.
 The bot's own loop performs the GitHub reads outside the evaluator's passes.
 Its candidate readiness requires an affirmative mergeability answer at the current pull-request head and base branch, not merely the window's queued readiness.

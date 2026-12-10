@@ -14,7 +14,7 @@ import (
 func TestMergeBotTreeStepUsesTheSharedDatabaseClaim(t *testing.T) {
 	s := &modeStepStore{}
 	for range 2 {
-		bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeLand}, Store: s, GitHub: newFakeReads(t), Writes: &modeWritePaths{}, Now: func() time.Time { return botPassAt }}
+		bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeLand}, Store: s, Stagings: s, TreeChecks: s, GitHub: newFakeReads(t), TreeGitHub: &treeGitHub{}, Writes: &modeWritePaths{}, Now: func() time.Time { return botPassAt }}
 		bot.OnPass(t.Context(), botRepo)
 		bot.Step(t.Context())
 	}
@@ -24,21 +24,21 @@ func TestMergeBotTreeStepUsesTheSharedDatabaseClaim(t *testing.T) {
 }
 
 type countingTreeReads struct {
-	mergebot.GitHubReads
+	mergebot.TreeCheckReads
 	reads int
 }
 
 func (g *countingTreeReads) PullRequest(ctx context.Context, repo string, number int) (mergebot.PullRequestState, error) {
 	g.reads++
-	return g.GitHubReads.PullRequest(ctx, repo, number)
+	return g.TreeCheckReads.PullRequest(ctx, repo, number)
 }
 func (g *countingTreeReads) TreeCheckRuns(ctx context.Context, repo, head, name, external string) ([]githubapp.CheckRun, error) {
 	g.reads++
-	return g.GitHubReads.TreeCheckRuns(ctx, repo, head, name, external)
+	return g.TreeCheckReads.TreeCheckRuns(ctx, repo, head, name, external)
 }
 func (g *countingTreeReads) IntentRuns(ctx context.Context, repo, head, intent string) ([]mergebot.StagingRun, error) {
 	g.reads++
-	return g.GitHubReads.IntentRuns(ctx, repo, head, intent)
+	return g.TreeCheckReads.IntentRuns(ctx, repo, head, intent)
 }
 
 func TestMergeBotGroupCheckReconciliationReadBudgetRotates(t *testing.T) {
@@ -53,8 +53,8 @@ func TestMergeBotGroupCheckReconciliationReadBudgetRotates(t *testing.T) {
 		}
 		h.gh.checkRuns[run] = githubapp.CheckRun{ID: run, Name: "merge-bot", HeadSHA: head, ExternalID: id.String(), Status: "in_progress"}
 	}
-	counted := &countingTreeReads{GitHubReads: h.gh}
-	h.bot.GitHub = counted
+	counted := &countingTreeReads{TreeCheckReads: h.gh}
+	h.bot.TreeGitHub = counted
 	for pass := range 3 {
 		before := counted.reads
 		h.step()

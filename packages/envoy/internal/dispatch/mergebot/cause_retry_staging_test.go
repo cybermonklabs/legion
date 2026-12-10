@@ -251,7 +251,7 @@ func TestMergeBotRedGroupTheFailureStartIsAttemptOnesOnGitHub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.b.GitHub = attemptReadingStaging{stagingReads: r.g, attempt: mergebotgithub.New(client)}
+	r.b.StagingGitHub = attemptReadingStaging{stagingReads: r.g, attempt: mergebotgithub.New(client)}
 	requireNoRetry(t, r, mergebot.StagingLeaves)
 	if s := r.first(t); s.FirstFailure.Attempt != 1 || !s.FirstFailure.StartedAt.Equal(start) {
 		t.Fatalf("lost attempt-one start %+v", s.FirstFailure)
@@ -292,7 +292,7 @@ func TestMergeBotRedGroupARecordOfAnotherVersionAdmitsNothing(t *testing.T) {
 
 type attemptReadingStaging struct {
 	*stagingReads
-	attempt mergebot.GitHubReads
+	attempt mergebot.StagingReads
 }
 
 func (g attemptReadingStaging) AttemptStarted(ctx context.Context, repo string, run int64, attempt int) (time.Time, error) {

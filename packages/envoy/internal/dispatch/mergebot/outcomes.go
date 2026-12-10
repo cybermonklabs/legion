@@ -388,7 +388,7 @@ func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []Qu
 			return cached.change, err
 		},
 	}
-	cause, err := b.causeOf(ctx, repo, run, members, &cache)
+	cause, err := causeOf(ctx, b.GitHub, repo, run, members, &cache)
 	if !cause.Complete && cause.Unknown == "" {
 		cause.Unknown = "the failed jobs do not explain their complete work"
 	}

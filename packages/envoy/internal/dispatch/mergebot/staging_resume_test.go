@@ -29,12 +29,12 @@ func (s *stagingStop) check(at string) error {
 }
 
 type stoppingStagingStore struct {
-	mergebot.BotStore
+	mergebot.StagingStore
 	stop *stagingStop
 }
 
 func (s *stoppingStagingStore) StartStaging(ctx context.Context, st mergebot.Staging) (bool, error) {
-	ok, err := s.BotStore.StartStaging(ctx, st)
+	ok, err := s.StagingStore.StartStaging(ctx, st)
 	if err == nil && ok {
 		err = s.stop.check("after_start")
 	}
@@ -44,14 +44,14 @@ func (s *stoppingStagingStore) RecordStagingBuild(ctx context.Context, repo stri
 	if err := s.stop.check("after_build_answer"); err != nil {
 		return false, err
 	}
-	ok, err := s.BotStore.RecordStagingBuild(ctx, repo, id, sha, tree, commits)
+	ok, err := s.StagingStore.RecordStagingBuild(ctx, repo, id, sha, tree, commits)
 	if err == nil && ok {
 		err = s.stop.check("after_record_build")
 	}
 	return ok, err
 }
 func (s *stoppingStagingStore) IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, run int64, push mergebot.StagingPush) (bool, error) {
-	ok, err := s.BotStore.IntendPush(ctx, repo, id, after, run, push)
+	ok, err := s.StagingStore.IntendPush(ctx, repo, id, after, run, push)
 	if err == nil && ok {
 		err = s.stop.check(fmt.Sprintf("after_intent_%d", push.N))
 	}
@@ -61,14 +61,14 @@ func (s *stoppingStagingStore) MarkPushSent(ctx context.Context, repo string, id
 	if err := s.stop.check("after_send"); err != nil {
 		return false, err
 	}
-	ok, err := s.BotStore.MarkPushSent(ctx, repo, id, n)
+	ok, err := s.StagingStore.MarkPushSent(ctx, repo, id, n)
 	if err == nil && ok {
 		err = s.stop.check("after_mark_sent")
 	}
 	return ok, err
 }
 func (s *stoppingStagingStore) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (map[string]int, bool, error) {
-	counts, ok, err := s.BotStore.ObserveCancels(ctx, repo, id, n, run, works)
+	counts, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works)
 	if err == nil && ok {
 		err = s.stop.check("after_observe_cancels")
 	}
@@ -78,7 +78,7 @@ func (s *stoppingStagingStore) EndStaging(ctx context.Context, repo string, id u
 	if err := s.stop.check("after_verdict"); err != nil {
 		return false, err
 	}
-	ok, err := s.BotStore.EndStaging(ctx, repo, id, n, run, verdict, left, halves)
+	ok, err := s.StagingStore.EndStaging(ctx, repo, id, n, run, verdict, left, halves)
 	if err == nil && ok {
 		err = s.stop.check("after_end")
 	}
@@ -111,10 +111,10 @@ func stagingResumeRun(t *testing.T, boundary string) stagingResumeSnapshot {
 	r := newStagingRig(t)
 	r.g.noRuns = true
 	gate := &stagingStop{at: boundary}
-	wrapped := &stoppingStagingStore{BotStore: r.s, stop: gate}
+	wrapped := &stoppingStagingStore{StagingStore: r.s, stop: gate}
 	builder := stoppingStagingBuilder{StagingBuilder: r.builder, stop: gate}
 	fresh := func() *mergebot.Bot {
-		return &mergebot.Bot{Modes: r.b.Modes, Store: wrapped, GitHub: r.g, Builder: builder, Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
+		return &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: wrapped, StagingGitHub: r.g, Builder: builder, Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
 	}
 	mergebot.StagingStepForTest(t.Context(), fresh(), stagingRepo)
 	r.group.Members = nil
@@ -177,7 +177,7 @@ func TestMergeBotStagingTwoOverlappingPodsStartOneGroup(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
-			b := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, GitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller}
+			b := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller}
 			mergebot.StagingStepForTest(t.Context(), b, stagingRepo)
 		})
 	}
@@ -247,7 +247,7 @@ func TestMergeBotStagingTwoOverlappingPodsEndOnce(t *testing.T) {
 		}
 	}
 	newPod := func() *mergebot.Bot {
-		return &mergebot.Bot{Modes: r.b.Modes, Store: r.s, GitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller}
+		return &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller}
 	}
 	finished := make(chan struct{})
 	go func() { defer close(finished); mergebot.StagingStepForTest(t.Context(), newPod(), stagingRepo) }()
