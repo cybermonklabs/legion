@@ -466,7 +466,7 @@ export function useAskAnswerForm({
   // so the focus goes back to this card and to no other place of the request. The key is the
   // request's own, which the header of each document the request names reads too.
   const formRefusalKey = requestRefusalKey(ask.id);
-  const refusalSurface = useRefusalSurface();
+  const refusalSurface = useRefusalSurface("card");
   const takeRefusalFocus = useCallback(
     (root: Element | null) => takeFormRefusalFocus(formRefusalKey, refusalSurface, root),
     [formRefusalKey, refusalSurface]

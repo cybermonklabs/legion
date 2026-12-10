@@ -519,7 +519,7 @@ export function ApprovalChip({
   // focus goes back to the place where the person pressed.
   const { key: formRefusalKey, versions: formRefusalVersions } = approvalRefusalRead(artifact);
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersions);
-  const refusalSurface = useRefusalSurface();
+  const refusalSurface = useRefusalSurface("header");
   const chipRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();

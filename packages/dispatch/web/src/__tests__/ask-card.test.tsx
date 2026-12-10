@@ -1564,7 +1564,11 @@ test("a card of the request that the person did not press shows Dispatch's form 
     act(() =>
       setFormRefusal("ask:ask-1", {
         error: specFormRefusal(),
-        press: { at: Number.MAX_SAFE_INTEGER, surface: 0, versions: undefined },
+        press: {
+          at: Number.MAX_SAFE_INTEGER,
+          surface: { id: 0, kind: "card" },
+          versions: undefined,
+        },
       })
     );
 
@@ -1647,6 +1651,85 @@ for (const pressed of ["header", "card"] as const) {
       await waitFor(() => expect(focused).toHaveFocus());
     } finally {
       createArtifactReview.mockRestore();
+      view.unmount();
+    }
+  });
+}
+
+// When a host removes the pressed place while Approve is out, a later place of the other kind
+// must not take its focus claim. Draw that other place alone before the refusal, then bring the
+// pressed kind back: both show the findings, but only the replacement of the pressed kind focuses.
+for (const pressed of ["card", "header"] as const) {
+  const other = pressed === "card" ? "header" : "card";
+  test(`a form refusal of a removed ${pressed} keeps its focus claim past a later ${other} for its replacement ${pressed}`, async () => {
+    const user = userEvent.setup();
+    const refused = Promise.withResolvers<never>();
+    const createArtifactReview = answerArtifactReviews().mockReturnValue(refused.promise);
+    const answerAsk = answerAskAnswers().mockReturnValue(refused.promise);
+    const { input, document: target } = twoDocumentRequest(4);
+    const places = (header: boolean, card: boolean) => (
+      <>
+        {header ? (
+          <div data-testid="header">
+            <ApprovalChip artifact={target} variant="header" />
+          </div>
+        ) : null}
+        {card ? <AskCard ask={input} getAskThread={emptyThread(input)} variant="compact" /> : null}
+      </>
+    );
+    const { queryClient, view } = renderCard(places(pressed === "header", pressed === "card"));
+
+    try {
+      const original = view.getByTestId(pressed === "header" ? "header" : "ask-ask-1");
+      await user.click(await within(original).findByRole("button", { name: "Approve" }));
+      await waitFor(() =>
+        expect(pressed === "header" ? createArtifactReview : answerAsk).toHaveBeenCalledTimes(1)
+      );
+
+      view.rerender(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            {places(other === "header", other === "card")}
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+      expect(original.isConnected).toBe(false);
+      expect(document.activeElement).toBe(document.body);
+      const competing = view.getByTestId(other === "header" ? "header" : "ask-ask-1");
+      expect(within(competing).queryByRole("alert")).toBeNull();
+
+      await act(async () => {
+        refused.reject(specFormRefusal());
+      });
+      expect((await within(competing).findByRole("alert")).textContent).toBe(
+        other === "header" ? specFormRefusalBody.error : cardRefusal
+      );
+      if (other === "card") {
+        await within(competing).findByRole("button", { name: "Send request for changes" });
+      }
+      expect(document.activeElement).toBe(document.body);
+
+      view.rerender(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>{places(true, true)}</QueryClientProvider>
+        </MemoryRouter>
+      );
+      const replacement = view.getByTestId(pressed === "header" ? "header" : "ask-ask-1");
+      expect(replacement).not.toBe(original);
+      expect((await within(replacement).findByRole("alert")).textContent).toBe(
+        pressed === "header" ? specFormRefusalBody.error : cardRefusal
+      );
+      const focused =
+        pressed === "header"
+          ? within(replacement).getByRole("button", { name: "Approve" })
+          : await within(replacement).findByLabelText("Reason (required)");
+      await waitFor(() => expect(focused).toHaveFocus());
+      expect(competing.contains(document.activeElement)).toBe(false);
+      expect(createArtifactReview).toHaveBeenCalledTimes(pressed === "header" ? 1 : 0);
+      expect(answerAsk).toHaveBeenCalledTimes(pressed === "card" ? 1 : 0);
+    } finally {
+      createArtifactReview.mockRestore();
+      answerAsk.mockRestore();
       view.unmount();
     }
   });

@@ -543,6 +543,10 @@ The column says nothing was approved. It offers the request again with the new v
 For refusals from Dispatch, the card shows Dispatch's reason. A refusal for the form of The Spec
 appears once and fills the request-for-changes reason, keeping your note. **Send request for
 changes** sends those findings to the author.
+After a form refusal, focus returns to the reason box in the card where you pressed **Approve**.
+If you pressed the header's **Approve**, focus returns to that button.
+This also applies when the page redraws the card or header.
+Focus you moved elsewhere stays there.
 
 Where you approved the document before, every block that changed since the version you approved is
 marked, and **Next change** moves the column to the next one.
