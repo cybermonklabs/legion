@@ -1981,6 +1981,22 @@ function act(
   // answer, which went out on the agent stream, is not host knowledge, so a frame or pass of a
   // withdrawn attempt asks Dispatch.
   if (attempt.frameHolds || attempt.commandAnswered || attempt.confirmed) return false;
+  // Claude Code's pass refuses a retry a Stop withdrew before its frame's prepare, which it never
+  // handled and holds no reservation of, once the withdrawal's answer is owed: the Stop's error
+  // reply under the attempt's owner, then its record of the refusal. It asks Dispatch to recover
+  // or accept nothing of that attempt, so Dispatch never holds it accepted
+  // (`createUserTurnRouter`'s `recover`).
+  if (
+    variant.host === "claude" &&
+    entry === "pass" &&
+    attempt !== state &&
+    !(attempt as RetryModel).asked &&
+    attempt.withdrawn &&
+    attempt.stopDue
+  ) {
+    addRequest(state, attempt, "reply", "receipt", "stop-error");
+    return true;
+  }
   // A Codex pass asks nothing of a plain Send this process queued to Codex while Codex has not
   // written it: its native row confirms it (`recoverReservations`' `hostHolds`). A written Send
   // is asked of still, and a restarted process holds nothing it queued (`restartAttempt`).
@@ -2186,8 +2202,9 @@ function walkStep(state: OrderModelState, attempt: AttemptModel, variant: OrderV
  * attempt's receipt on its own (`NativeWriteReceipts.flush`). Claude Code and Codex walk the
  * attempts in order and await a step that started at once (`recoverReservations`), so the retry's
  * attempt waits for that step on attempt 1. Claude Code's pass also walks a retry a Stop withdrew
- * before its frame's prepare once the withdrawal's answer is owed: it handles the attempt first
- * (`createUserTurnRouter`'s `recover`).
+ * before its frame's prepare once the withdrawal's answer is owed: it refuses that attempt with the
+ * Stop's error reply under its owner, and accepts nothing of it (`act`, `createUserTurnRouter`'s
+ * `recover`).
  */
 function recoveryPass(state: OrderModelState, variant: OrderVariant): void {
   const retry = state.retry;
@@ -2852,9 +2869,9 @@ function attemptSettled(attempt: AttemptModel, variant: OrderVariant): boolean {
 }
 /** Whether settlement leaves nothing for `attempt` (`attemptSettled`), and the host's heartbeat
  *  nothing either. Claude Code's walks a retry a Stop withdrew before its frame's prepare, whose
- *  answer is owed, until an answer of Dispatch confirms it or Dispatch refuses it, whatever
- *  Dispatch stored (`recoveryPass`). Oh My Pi's walks a refused attempt's owed withdrawal until
- *  its own refusal finishes it (`piWithdrawalOwed`). */
+ *  answer is owed, until the answer to its refusal confirms it, whatever Dispatch stored
+ *  (`recoveryPass`). Oh My Pi's walks a refused attempt's owed withdrawal until its own refusal
+ *  finishes it (`piWithdrawalOwed`). */
 function settledFor(state: OrderModelState, attempt: AttemptModel, variant: OrderVariant): boolean {
   const retry = state.retry;
   const walked =
@@ -3785,6 +3802,14 @@ const RETRY_OUTCOMES: Readonly<Record<string, readonly RetryOutcomes[]>> = {
     ],
     [
       ["none", false],
+      ["stop-error", false],
+      [
+        [0, 1],
+        [1, 1],
+      ],
+    ],
+    [
+      ["none", false],
       ["stop-error", true],
       [
         [0, 1],
@@ -3823,6 +3848,14 @@ const RETRY_OUTCOMES: Readonly<Record<string, readonly RetryOutcomes[]>> = {
       [
         [0, 0],
         [1, 0],
+      ],
+    ],
+    [
+      ["none", false],
+      ["stop-error", false],
+      [
+        [0, 1],
+        [1, 1],
       ],
     ],
     [
@@ -3870,6 +3903,14 @@ const RETRY_OUTCOMES: Readonly<Record<string, readonly RetryOutcomes[]>> = {
     [
       ["none", false],
       ["ran", true],
+      [
+        [0, 1],
+        [1, 1],
+      ],
+    ],
+    [
+      ["none", false],
+      ["stop-error", false],
       [
         [0, 1],
         [1, 1],
@@ -3936,6 +3977,14 @@ const RETRY_OUTCOMES: Readonly<Record<string, readonly RetryOutcomes[]>> = {
     [
       ["none", false],
       ["ran", true],
+      [
+        [0, 1],
+        [1, 1],
+      ],
+    ],
+    [
+      ["none", false],
+      ["stop-error", false],
       [
         [0, 1],
         [1, 1],
