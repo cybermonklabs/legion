@@ -1,0 +1,13 @@
+# ack-without-obligation: the processor acknowledges a delivery it holds before any publication of it
+# is stored, copied or counted, and a crash before it publishes loses them, violating processedToItsEnd.
+--- a/tests/models/intake-processor/intake_processor.qnt
++++ b/tests/models/intake-processor/intake_processor.qnt
+@@ -181,7 +181,7 @@
+   action ack(d: str): bool = {
+     val h = deliveries.get(d)
+     all {
+-      h.stage == ACK,
++      h.stored,
+       deliveries' = deliveries.set(d, h
+         .with("stored", false).with("stage", IDLE).with("refused", false)
+         .with("ackedOnCopy", h.ackedOnCopy or inPending(d))),

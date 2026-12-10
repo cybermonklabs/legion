@@ -463,5 +463,6 @@ packages/envoy:
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips
     modelreplay/fixturelock: formal-models
+    modelreplay/intakeprocessor: formal-models
   # The leg that runs a package no place names: envoy-go's last, the rest of the module.
   unlisted: envoy-go

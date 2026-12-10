@@ -1145,6 +1145,7 @@ filegroup(
         "//packages/envoy/migrationid:all_files",
         "//packages/envoy/modelreplay:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",
+        "//packages/envoy/modelreplay/intakeprocessor:all_files",
         "//packages/envoy/natsconn:all_files",
         "//packages/envoy/natscred:all_files",
         "//packages/envoy/natsgrant:all_files",

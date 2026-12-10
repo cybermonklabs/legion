@@ -37,6 +37,7 @@ jobs:
       BAZEL_UNIT: formal-models/formal-models
       BAZEL_TARGETS: >-
         //packages/envoy/modelreplay/fixturelock:fixturelock_test
+        //packages/envoy/modelreplay/intakeprocessor:intakeprocessor_test
         //packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
         //packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test
         //packages/envoy/internal/cipher/proxyrules:airlock_model
