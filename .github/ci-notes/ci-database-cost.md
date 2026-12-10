@@ -260,10 +260,13 @@ A successful CREATE opens a lifetime even when a later migration or JIT statemen
 A CREATE span of a retained pre-cutover run with no `strategy` attribute is a file copy.
 One of a current-source run records the strategy of the SQL its emitter ran, and with none its requests read `not read`.
 Renames and drops follow that lifetime only on its established server.
-A successful DROP of a named database with no lifetime in the job, on its established server, requests 0 or 1, since `dropdb`'s one return before its `RequestCheckpoint` is `IF EXISTS` of a database that does not exist.
+A successful DROP of a named database with no current established lifetime in the job, on its established server, requests 0 or 1, since `dropdb`'s one return before its `RequestCheckpoint` is `IF EXISTS` of a database that does not exist.
 It reads `0–1 (bound: a successful drop of a name with no lifetime in the job)`, and the name is absent after it.
-A DROP after a CREATE of its name that failed with `55006` counts 0, since `createdb` raises `55006` only after its duplicate-name check passed.
-A CREATE refused with `42P04` shows the name existed, so it clears an absent mark (a live lifetime stays), and a later successful DROP of the name reads the bound.
+Here no lifetime means no current established lifetime on that server, not that no CREATE was attempted; an earlier unknown-outcome operation keeps its own gap.
+A DROP after a CREATE of its name refused at the verified source site `createdb-55006-source-in-use` counts 0, since `createdb` raises `55006` only after its duplicate-name check passed.
+A CREATE refused at the verified source site `createdb-42P04-database-exists` shows the name existed, so it clears an absent mark and a later successful DROP of the name reads the bound.
+A live lifetime stays live through that refusal, and its DROP counts 1.
+A `55006` or `42P04` SQLSTATE without its verified site is a gap, as every unverified failure is.
 A count or sum that holds a bound reads as its labelled range, each reason named once, and a gap in it still makes it a gap.
 A DROP with no established server or an unknown outcome stays a gap.
 An unnamed span on two services is ambiguous, never attributed to the first service.

@@ -135,15 +135,19 @@ started by a test runs is that process's, and is in the test's time only.
 Checkpoint requests come from each ordered attrs.statements entry, never the helper's error or
 attempts attribute. A successful file_copy CREATE requests two, wal_log zero; it opens a
 lifetime even when migration or JIT later fails. Each successful DROP that ends that lifetime
-requests one. A successful DROP of a named database with no lifetime in the job, on its
-established server, requests 0 or 1, since dropdb's one return before its RequestCheckpoint is
+requests one. A successful DROP of a named database with no current established lifetime in the
+job, on its established server, requests 0 or 1, since dropdb's one return before its RequestCheckpoint is
 IF EXISTS of a database that does not exist: it reads `0–1 (bound: a successful drop of a name
-with no lifetime in the job)`, and the name is absent after it. A DROP after a CREATE of its name
-that failed with 55006 counts 0, since createdb raises 55006 only after its duplicate-name check
-passed. A CREATE refused with 42P04 shows the name existed, so it clears an absent mark (a live
-lifetime stays), and a later successful DROP of the name reads the bound. A count or sum that
-holds a bound reads as its labelled range, each reason named once (`bound: straddling
-statements` too), and a gap in it still makes it a gap.
+with no lifetime in the job)`, and the name is absent after it. Here no lifetime means no current
+established lifetime on that server, not that no CREATE was attempted; an earlier unknown-outcome
+operation keeps its own gap. A DROP after a CREATE of its name
+refused at the verified source site createdb-55006-source-in-use counts 0, since createdb raises
+55006 only after its duplicate-name check passed. A CREATE refused at the verified source site
+createdb-42P04-database-exists shows the name existed: it clears an absent mark, so a later
+successful DROP of the name reads the bound, while a live lifetime stays live and its DROP counts
+one. A 55006 or 42P04 SQLSTATE without its verified site is a gap, as every unverified failure is.
+A count or sum that holds a bound reads as its labelled range, each reason named once
+(`bound: straddling statements` too), and a gap in it still makes it a gap.
 Renames carry lifetimes on the same established server. No Statement call is
 not run, not a failed attempt. A failed statement is zero only when its exact recorded build
 or explicitly mapped pinned image, SQLSTATE, file, routine and ereport START line match
@@ -2453,8 +2457,9 @@ def operation_gap(operation: dict, reason: str) -> str:
 
 # Why a request figure is a finite L–U and no point, in the order its label names them. dropdb's one
 # return before its RequestCheckpoint is IF EXISTS of a database that does not exist, so a successful
-# drop of a name with no lifetime in the job requested 0 or 1. PostgreSQL records no instant for a
-# request, so an operation that straddles a window's edge may have made its requests on either side.
+# drop of a name with no current established lifetime in the job requested 0 or 1. PostgreSQL records
+# no instant for a request, so an operation that straddles a window's edge may have made its requests
+# on either side.
 UNLIVED_DROP = "a successful drop of a name with no lifetime in the job"
 STRADDLING = "straddling statements"
 BOUND_REASONS = (UNLIVED_DROP, STRADDLING)
@@ -2574,10 +2579,13 @@ def compute_job_lifetimes(executions: list[Execution]) -> None:
             if name:
                 lifetimes[key] = True
         elif not name:
+            # A drop that names no database is a gap. Its reason keeps its long-standing text, whose
+            # second condition (absent name) is the one that holds; a named drop with no current
+            # established lifetime in the job takes the bound below.
             operation["requests"] = operation_gap(operation, "successful drop has no established lifetime or absent name")
         else:
-            # A name with no lifetime in the job requested 0 or 1 (UNLIVED_DROP); either way the drop
-            # leaves it absent, so a later drop of it on this server counts 0.
+            # A name with no current established lifetime in the job requested 0 or 1 (UNLIVED_DROP);
+            # either way the drop leaves it absent, so a later drop of it on this server counts 0.
             operation["requests"] = int(lifetimes[key]) if key in lifetimes else UNLIVED_DROP_BOUND
             lifetimes[key] = False
 
@@ -2634,7 +2642,7 @@ class SpanWork:
                 self.first_migration[database] = min(self.first_migration.get(database, span["start"]), span["start"])
 
 
-def add_figure(figures: dict, column: str, value: int | float | str) -> None:
+def add_figure(figures: dict, column: str, value: int | float | RequestBound | str) -> None:
     """Propagate a gap rather than turn an absent count into zero."""
     if isinstance(value, str):
         figures[column] = value

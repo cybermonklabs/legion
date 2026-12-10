@@ -8,7 +8,7 @@ body: |-
   `WriteProductionShape` calls the vector write without another span because its outer seed span already includes that work.
   `pgmigrate` reads the reporting clock, builds its report and calls `tx.Conn()` for it only where an observer is set, and reports once for each attempt that reaches the report point.
   Database cost reports distinguish complete source populations from reporting cohorts and retain missing recorder evidence from database-using peers.
-  Database cost reports read a successful drop of a name with no lifetime in the job, on its established server, as `0–1 (bound: a successful drop of a name with no lifetime in the job)`, and each count or sum that holds it as its labelled range; a gap in the same sum still reads as a gap.
+  Database cost reports read a successful drop of a name with no current established lifetime in the job, on its established server, as `0–1 (bound: a successful drop of a name with no lifetime in the job)`, and each count or sum that holds it as its labelled range; a gap in the same sum still reads as a gap.
   Corpus comparisons require complete current records and admit a reviewed historical capture only by its exact stored-byte identity.
 time: 2026-12-08T18:00:00Z
 custom:
