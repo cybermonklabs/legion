@@ -2186,12 +2186,12 @@ func TestAnAdoptionReadWithoutTheInfoGrantIsErrConsumerNotGranted(t *testing.T) 
 			}
 			uri := testnats.StartNkeyGranted(t, public, grants...).URL
 			t.Setenv("NATS_NKEY_SEED", seed)
-			owner, err := ConnectOwningStream([]string{uri})
+			owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect the stream's owner: %v", err)
 			}
 			t.Cleanup(owner.Close)
-			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect session consumers: %v", err)
 			}
