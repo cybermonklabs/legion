@@ -1,0 +1,289 @@
+import { expect, jest, test } from "bun:test";
+import { until } from "@legion/test-fixtures/wait";
+
+import { jump, realClock } from "../../__tests__/fake-clock";
+import {
+  ApiError,
+  REFERENCE_TARGETS_MAX,
+  REFERENCE_TARGETS_MAX_QUERY_CHARS,
+} from "../../api/client";
+import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../../api/query-client";
+import {
+  fullBatches,
+  type ReadMember,
+  type ReadSeveralAnswer,
+  ReadsTogether,
+} from "./reference-reads-together";
+
+/**
+ * One turn of the loader's own flush: a zero-delay timer made after the loader scheduled its
+ * flush fires after that flush, since timers of one delay fire in the order they were made. A row
+ * that asserts a request was not sent waits for this turn, the one the request would have gone
+ * in; a request that was sent is waited for as a fact (`until`).
+ */
+function afterTheLoadersTurn(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, 0);
+  return promise;
+}
+
+/** The query string one request of `paths` writes, as the client writes it. */
+function queryOf(paths: readonly string[]): string {
+  return paths.map((path) => new URLSearchParams({ read: path }).toString()).join("&");
+}
+
+/** A comment's single read, named as its client sends it. */
+const comment = (index: number) =>
+  `/api/v1/comments/${String(index).padStart(8, "0")}-0000-4000-8000-000000000000`;
+
+/** A question map's single read, which a reader holds the page's reads for. */
+const QUESTION_MAP = "/api/v1/references/questions?id=doc-1&kind=artifact";
+
+/** A read of several records whose every member answers 200 with a body naming its read, and
+ *  the reads each request it was sent named. */
+function answeringEach(): {
+  readonly sent: string[][];
+  readonly readSeveral: (reads: readonly string[]) => Promise<ReadSeveralAnswer>;
+} {
+  const sent: string[][] = [];
+  return {
+    readSeveral: (reads) => {
+      sent.push([...reads]);
+      return Promise.resolve({
+        items: reads.map((read): ReadMember => ({ body: { read }, read, status: 200 })),
+      });
+    },
+    sent,
+  };
+}
+
+// Every request but the last is full: one more of the reads would pass the count or the
+// characters of query string the names read keeps (`referenceTargetBatches`), and every read is in
+// exactly one request, in the order the reads came.
+test("reads are packed into requests that are each full but the last, within both bounds", () => {
+  const many = Array.from({ length: REFERENCE_TARGETS_MAX * 2 + 3 }, (_, index) => `/r/${index}`);
+  const byCount = fullBatches(many, (path) => path);
+  expect(byCount.map((batch) => batch.length)).toEqual([
+    REFERENCE_TARGETS_MAX,
+    REFERENCE_TARGETS_MAX,
+    3,
+  ]);
+  expect(byCount.flat()).toEqual(many);
+
+  const comments = Array.from({ length: 400 }, (_, index) => comment(index));
+  const byLength = fullBatches(comments, (path) => path);
+  expect(byLength.length).toBeGreaterThan(1);
+  expect(byLength.flat()).toEqual(comments);
+  const shortest = Math.min(
+    ...comments.map((path) => new URLSearchParams({ read: path }).toString().length)
+  );
+  for (const [index, batch] of byLength.entries()) {
+    expect(queryOf(batch).length).toBeLessThanOrEqual(REFERENCE_TARGETS_MAX_QUERY_CHARS);
+    if (index < byLength.length - 1) {
+      expect(
+        batch.length === REFERENCE_TARGETS_MAX ||
+          queryOf(batch).length + 1 + shortest > REFERENCE_TARGETS_MAX_QUERY_CHARS
+      ).toBe(true);
+    }
+  }
+
+  // A request a later, shorter read still fits takes it rather than closing early.
+  const long = `/r/${"x".repeat(REFERENCE_TARGETS_MAX_QUERY_CHARS - 100)}`;
+  const short = "/r/short";
+  expect(fullBatches([long, long, short], (path) => path)).toEqual([[long, short], [long]]);
+  // A read longer than the whole budget goes alone.
+  const past = `/r/${"x".repeat(REFERENCE_TARGETS_MAX_QUERY_CHARS)}`;
+  expect(fullBatches([short, past], (path) => path)).toEqual([[short], [past]]);
+});
+
+// The page's first wave goes in one flush once the page opens its reads, and every read of it,
+// one read alone included, goes in a read of several: no record the page gathers is read alone.
+test("reads wait for the page to open them, then go together, a lone read among them", async () => {
+  const reads = answeringEach();
+  const together = new ReadsTogether(reads.readSeveral);
+  const answers = [together.read(comment(1)), together.read(comment(2))];
+  await afterTheLoadersTurn();
+  expect(reads.sent).toEqual([]);
+  together.open();
+  expect(await Promise.all(answers)).toEqual([{ read: comment(1) }, { read: comment(2) }]);
+  expect(reads.sent).toEqual([[comment(1), comment(2)]]);
+
+  // A read made once the reads are open - an event's refresh of one record - goes alone in a
+  // read of several, and two queries naming one read share it.
+  const again = [together.read(comment(3)), together.read(comment(3))];
+  expect(await Promise.all(again)).toEqual([{ read: comment(3) }, { read: comment(3) }]);
+  expect(reads.sent).toEqual([[comment(1), comment(2)], [comment(3)]]);
+});
+
+// A member answers what its single read answers: its body, or the refusal its status and body
+// say, as the client makes the error of a refused single read. A member the answer lacks, and a
+// request that failed, fail every read they hold, so each query retries and shows its error as
+// the single read's failure would.
+test("each read is answered by its member, and a failed request fails each read it held", async () => {
+  const together = new ReadsTogether((reads) =>
+    Promise.resolve({
+      items: [
+        { body: { body: "A remark." }, read: reads[0] ?? "", status: 200 },
+        {
+          body: { code: "NOT_FOUND", error: "comment not found" },
+          read: reads[1] ?? "",
+          status: 404,
+        },
+      ],
+    })
+  );
+  together.open();
+  const [found, missing, unanswered] = [
+    together.read(comment(1)),
+    together.read(comment(2)),
+    together.read(comment(3)),
+  ];
+  expect(await found).toEqual({ body: "A remark." });
+  const refusal = await missing.catch((error: unknown) => error);
+  expect(refusal).toBeInstanceOf(ApiError);
+  expect((refusal as ApiError).status).toBe(404);
+  expect((refusal as ApiError).code).toBe("NOT_FOUND");
+  expect(await unanswered.catch((error: unknown) => (error as Error).message)).toContain(
+    comment(3)
+  );
+
+  const failure = new Error("503 Service Unavailable");
+  const failing = new ReadsTogether(() => Promise.reject(failure));
+  failing.open();
+  const held = [failing.read(comment(4)), failing.read(comment(5))];
+  expect(await Promise.all(held.map((read) => read.catch((error: unknown) => error)))).toEqual([
+    failure,
+    failure,
+  ]);
+});
+
+// A member refused for a busy moment carries the Retry-After its single read's route wrote, and
+// the read's failure carries the wait it names: the page's query waits that long before it reads
+// the member again (`queryRetryDelay`), as it waits before it reads the single read again, rather
+// than the page's own short wait. A busy member that names no wait keeps the page's own.
+test("a member refused for a busy moment is read again after the wait its route asked for", async () => {
+  const busy = { code: "DATABASE_BUSY", error: "the database is busy" };
+  const together = new ReadsTogether((reads) =>
+    Promise.resolve({
+      items: [
+        { body: busy, read: reads[0] ?? "", retry_after: "7", status: 503 },
+        { body: busy, read: reads[1] ?? "", status: 503 },
+      ],
+    })
+  );
+  together.open();
+  const [named, unnamed] = await Promise.all(
+    [together.read(comment(1)), together.read(comment(2))].map((read) =>
+      read.catch((error: unknown) => error)
+    )
+  );
+  expect(named).toBeInstanceOf(ApiError);
+  expect((named as ApiError).retryAfterMs).toBe(7_000);
+  expect(queryRetryDelay(0, named, () => 0)).toBe(7_000);
+  expect((unnamed as ApiError).retryAfterMs).toBeUndefined();
+  expect(queryRetryDelay(0, unnamed, () => 0)).toBe(QUERY_RETRY_DELAY_MS);
+});
+
+// Every request is one kind, a read of several records. A reader that waits on an answer which
+// makes more reads - a body whose question map names the ask a `#id` reads, a link whose
+// shortened id's graph read names its record - holds the page's reads until the render that
+// mounts those reads. The first request leads with the question map, since a reader holds until
+// it answers, and is filled with the records already waiting, so it is full; the last request,
+// the rest of the records, waits for every hold, however long the answer or the render takes -
+// here a minute, far past any quiet time a loader could guess - and goes once the last is
+// released, with the reads made meanwhile in it. So only the page's last request is not full. A
+// hold released twice is released once.
+test("the first request is full of the map and the waiting records, and the late reads join the last", async () => {
+  jest.useFakeTimers();
+  try {
+    const reads = answeringEach();
+    const together = new ReadsTogether(reads.readSeveral);
+    const body = together.hold();
+    const link = together.hold();
+    const records = Array.from({ length: REFERENCE_TARGETS_MAX + 2 }, (_, index) => `/r/${index}`);
+    const answers = [
+      ...records.map((path) => together.read(path)),
+      together.read(QUESTION_MAP, true),
+    ];
+    together.open();
+    await jump(60_000);
+    const first = [QUESTION_MAP, ...records.slice(0, REFERENCE_TARGETS_MAX - 1)];
+    expect(reads.sent).toEqual([first]);
+    expect(first).toHaveLength(REFERENCE_TARGETS_MAX);
+
+    // The body draws the `#id` the map named a minute later, and releases its hold twice.
+    answers.push(together.read(comment(3)));
+    body();
+    body();
+    await jump(60_000);
+    expect(reads.sent).toEqual([first]);
+
+    // The shortened id's record, read in the render its graph read answered in.
+    answers.push(together.read(comment(4)));
+    link();
+    await jump(0);
+    expect(reads.sent).toEqual([
+      first,
+      [...records.slice(REFERENCE_TARGETS_MAX - 1), comment(3), comment(4)],
+    ]);
+    expect(await Promise.all(answers)).toEqual(
+      [...records, QUESTION_MAP, comment(3), comment(4)].map((read) => ({ read }))
+    );
+  } finally {
+    realClock();
+  }
+});
+
+// A request that carries a read a reader waits on goes at once, with every record that fits it,
+// whatever holds: holding it would hold the page for ever. A page whose every read fits one
+// request so sends it, and the reads its answers make go in one more, once no reader holds.
+test("a request that carries a read a reader waits on goes at once, and the reads it makes go next", async () => {
+  const reads = answeringEach();
+  const together = new ReadsTogether(reads.readSeveral);
+  const release = together.hold();
+  const answers = [
+    together.read(comment(1)),
+    together.read(QUESTION_MAP, true),
+    together.read(comment(2)),
+  ];
+  together.open();
+  await until("the request carrying the map is sent", () => reads.sent.length === 1);
+  expect(reads.sent).toEqual([[QUESTION_MAP, comment(1), comment(2)]]);
+  answers.push(together.read(comment(3)));
+  await afterTheLoadersTurn();
+  expect(reads.sent).toHaveLength(1);
+  release();
+  await until("the read the map made is sent", () => reads.sent.length === 2);
+  expect(reads.sent[1]).toEqual([comment(3)]);
+  expect(await Promise.all(answers)).toEqual(
+    [comment(1), QUESTION_MAP, comment(2), comment(3)].map((read) => ({ read }))
+  );
+});
+
+// A full request goes at once, whatever holds: only the page's last request waits.
+test("a full request of records goes at once while a reader holds", async () => {
+  const sent: string[][] = [];
+  const together = new ReadsTogether((reads) => {
+    sent.push([...reads]);
+    return Promise.withResolvers<ReadSeveralAnswer>().promise;
+  });
+  together.hold();
+  const records = Array.from({ length: REFERENCE_TARGETS_MAX + 1 }, (_, index) => `/r/${index}`);
+  for (const path of records) void together.read(path);
+  together.open();
+  await until("the full request is sent", () => sent.length === 1);
+  await afterTheLoadersTurn();
+  expect(sent.map((batch) => batch.length)).toEqual([REFERENCE_TARGETS_MAX]);
+});
+
+// A page that unmounts sends whatever it still holds, holds and all, so no query waits on a page
+// that is gone.
+test("a page that is gone sends the reads it held", async () => {
+  const reads = answeringEach();
+  const together = new ReadsTogether(reads.readSeveral);
+  together.hold();
+  const held = together.read(comment(1));
+  together.close();
+  expect(await held).toEqual({ read: comment(1) });
+  expect(reads.sent).toEqual([[comment(1)]]);
+});

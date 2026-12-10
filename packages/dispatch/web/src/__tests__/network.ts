@@ -118,7 +118,83 @@ const shellHandlers: RequestHandler[] = [
       work_under_no_priority: { by_project: {}, count: 0, issues: [] },
     })
   ),
+  // A read of several records (`GET /api/v1/reference-reads`), which a document view sends for
+  // its links (`features/refs/reference-reads-together.ts`), answered as the server answers it:
+  // each member is what that single read answers, here by the api client's own method for that
+  // read, so a test that answers a comment's read - by a spy on `api.getComment` or by a handler
+  // of its route - answers it whether the page sends it alone or inside a read of several. A
+  // test about the read of several itself spies `api.getReferenceReads` above this.
+  http.get("/api/v1/reference-reads", async ({ request }) => {
+    const reads = new URL(request.url).searchParams.getAll("read");
+    const items = await Promise.all(reads.map((read) => answerSingleRead(read)));
+    return Response.json({ items, limit: reads.length, offset: 0, total: reads.length });
+  }),
 ];
+
+/** One member of a read of several records, answered by the api client's method for the single
+ *  read `read` names: its body, or the status, the error body and the `Retry-After` (whole
+ *  seconds, as `retry_after`) of its refusal. A read the server's route answers none of
+ *  (`referenceReadRoutes`) is that member's 400 INVALID_QUERY. */
+async function answerSingleRead(
+  read: string
+): Promise<{ read: string; status: number; body: unknown; retry_after?: string }> {
+  // Imported here rather than at the top: the preload loads this module before any test file,
+  // and the client's module graph (its build, origins and timing modules) must load where a
+  // test's own imports load it, not at the network's enable.
+  const { ApiError, api } = await import("../api/client");
+  const url = new URL(read, TEST_ORIGIN);
+  const [, , , ...path] = url.pathname.split("/").map((segment) => decodeURIComponent(segment));
+  const query = url.searchParams;
+  const single = (): Promise<unknown> | undefined => {
+    const [first, second, third, fourth, fifth] = path;
+    if (first === "asks" && second !== undefined && path.length === 2) return api.getAsk(second);
+    if (first === "comments" && second !== undefined && path.length === 2) {
+      return api.getComment(second);
+    }
+    if (first === "issues" && second !== undefined && third === "messages" && fourth) {
+      return api.getMessage(second, fourth);
+    }
+    if (first === "issues" && second !== undefined && third === "summary") {
+      return api.getIssueSummary(second);
+    }
+    if (first === "projects" && second !== undefined && third === "architecture") {
+      return api.getArchitecture(second);
+    }
+    if (
+      first === "projects" &&
+      second !== undefined &&
+      third === "artifacts" &&
+      fourth !== undefined &&
+      fifth === "summary"
+    ) {
+      return api.getProjectDocumentSummary(second, fourth);
+    }
+    if (first === "agents" && second !== undefined && third === "artifacts" && fourth) {
+      return api.getAgentArtifact(second, fourth);
+    }
+    if (first === "references" && second === undefined) {
+      return api.getReferences(query.get("to") ?? "", { kind: query.get("kind") ?? undefined });
+    }
+    if (first === "references" && second === "questions") {
+      const kind = query.get("kind") as Parameters<typeof api.getReferenceQuestions>[0];
+      return api.getReferenceQuestions(kind, query.get("id") ?? "");
+    }
+    return undefined;
+  };
+  const answer = single();
+  if (answer === undefined) {
+    return { body: { code: "INVALID_QUERY", error: `no single read ${read}` }, read, status: 400 };
+  }
+  try {
+    return { body: await answer, read, status: 200 };
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    const member = { body: { code: error.code, error: error.message }, read, status: error.status };
+    return error.retryAfterMs === undefined
+      ? member
+      : { ...member, retry_after: String(error.retryAfterMs / 1_000) };
+  }
+}
 
 const network = defineNetwork({
   sources: [

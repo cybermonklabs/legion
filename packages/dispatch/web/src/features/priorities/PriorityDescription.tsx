@@ -12,6 +12,7 @@ import { DocumentReferences, useReferenceClick } from "../doc/document-reference
 import { createDoc, type EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema } from "../doc/schema";
+import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import {
   answered,
@@ -581,7 +582,9 @@ export function PriorityDescription({
           onClick={followReference}
         >
           <div ref={root} />
-          <DocumentReferences editor={editor} source={undefined} />
+          <ReadTogether>
+            <DocumentReferences editor={editor} source={undefined} />
+          </ReadTogether>
           <DocumentRefPicker editor={editor} enabled={writes} writing={DESCRIPTION_BOX} />
         </div>
       ) : null}

@@ -8,6 +8,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
@@ -16,6 +17,7 @@ import { statusGlyphElement } from "../../components/status-glyph";
 import { issueReferenceName } from "../refs/issue-reference-name";
 import { isPartyRoute } from "../refs/party-references";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
+import { useReadsTogether } from "../refs/reference-reads-together";
 import {
   fetchReferenceHref,
   needsSpecSlug,
@@ -169,8 +171,16 @@ export function DocumentReferences({
   // not in.
   const [offered, setOffered] = useState<readonly OfferedReference[]>(NO_OFFERS);
   const [names, setNames] = useState<Readonly<Record<string, ReferenceName>>>(NO_NAMES);
+  // How many times the editor has reported its candidates, and the report the rendered titles
+  // were drawn from: the page's reads are let go once the titles of the editor's last report have
+  // mounted (below).
+  const reports = useRef(0);
+  const [drawnReport, setDrawnReport] = useState(0);
+  const together = useReadsTogether();
 
   const onKeys = useCallback((keys: readonly OfferedReference[]) => {
+    reports.current += 1;
+    setDrawnReport(reports.current);
     setOffered((current) =>
       current.length === keys.length &&
       current.every(
@@ -294,9 +304,21 @@ export function DocumentReferences({
     editor?.setReferences(references);
     return () => editor?.setReferences(null);
   }, [editor, references]);
+  // On a page that gathers its reads (`ReadTogether`), its reads go once the editor has built and
+  // the titles of every candidate it reported have mounted, so the link titles, the reads of the
+  // ask blocks drawn while it built and the key and question-map reads of its text go in one
+  // flush (`ReadsTogether.open`). The editor reports its candidates as it is handed the
+  // references (the effect above), and a report renders the titles it names in the next commit,
+  // whose children subscribe before this effect runs; a document with no candidate reports none,
+  // and its reads go at once. The titles a `#id` or a shortened id resolves to mount once the map
+  // or the graph read answers, which `useTextReferences` and `useWholeRouteRead` hold the page's
+  // last request for, so they join it.
+  useEffect(() => {
+    if (editor !== undefined && drawnReport === reports.current) together?.open();
+  }, [drawnReport, editor, together]);
 
-  // One mount per reference, since a title is a query of its own; a reference two candidates
-  // write differently is read once.
+  // One mount per reference, since a title is a query of its own, read through the page's reads
+  // where the page gathers them; a reference two candidates write differently is read once.
   const read = useMemo(() => {
     const distinct = new Map<string, DispatchReferenceRoute>();
     for (const { reference, route } of resolved) {

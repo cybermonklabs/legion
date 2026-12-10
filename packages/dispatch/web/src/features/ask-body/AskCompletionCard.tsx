@@ -128,7 +128,7 @@ export function AskEditHistory({
                 <div className={`font-medium ${tones.ink}`}>
                   {renderText({
                     markdown: edit.previous.question,
-                    source: textSourceOf("ask", ask.id, ask.issue_key),
+                    source: textSourceOf("ask", ask.id, ask.issue_key, ask.block_artifact?.id),
                     surface: "ask-edit-history",
                     tree: edit.previous.question_tree,
                   })}
@@ -138,7 +138,7 @@ export function AskEditHistory({
                   palette={palette}
                   renderText={renderText}
                   selected={[]}
-                  source={textSourceOf("ask", ask.id, ask.issue_key)}
+                  source={textSourceOf("ask", ask.id, ask.issue_key, ask.block_artifact?.id)}
                 />
                 <p className="mt-1">
                   {`${ASK_RECORD_WORDS.reworded_by} `}
@@ -368,7 +368,7 @@ function AnsweredAsk({
             <div className={`font-medium ${tones.answeredInk}`}>
               {renderText({
                 markdown: ask.question,
-                source: textSourceOf("ask", ask.id, ask.issue_key),
+                source: textSourceOf("ask", ask.id, ask.issue_key, ask.block_artifact?.id),
                 surface: "answered-ask",
                 tree: ask.question_tree,
               })}
@@ -391,7 +391,7 @@ function AnsweredAsk({
             palette={palette}
             renderText={renderText}
             selected={chosen}
-            source={textSourceOf("ask", ask.id, ask.issue_key)}
+            source={textSourceOf("ask", ask.id, ask.issue_key, ask.block_artifact?.id)}
           />
           {otherText !== null && otherText !== "" ? (
             <div className="mt-2">
@@ -399,7 +399,7 @@ function AnsweredAsk({
               <div className="mt-1">
                 {renderText({
                   markdown: otherText,
-                  source: textSourceOf("ask", ask.id, ask.issue_key),
+                  source: textSourceOf("ask", ask.id, ask.issue_key, ask.block_artifact?.id),
                   surface: "answered-ask",
                   tree: answer?.text_tree,
                 })}
@@ -409,7 +409,7 @@ function AnsweredAsk({
             <div className="mt-1">
               {renderText({
                 markdown: answer.text,
-                source: textSourceOf("ask", ask.id, ask.issue_key),
+                source: textSourceOf("ask", ask.id, ask.issue_key, ask.block_artifact?.id),
                 surface: "answered-ask",
                 tree: answer.text_tree,
               })}
@@ -493,7 +493,7 @@ function ResolvedAsk({
                   -{" "}
                   {renderText({
                     markdown: reason,
-                    source: textSourceOf("ask", ask.id, ask.issue_key),
+                    source: textSourceOf("ask", ask.id, ask.issue_key, ask.block_artifact?.id),
                     surface: "resolved-ask",
                     tree: ask.resolution.reason_tree,
                     variant: "inline",
@@ -507,7 +507,7 @@ function ResolvedAsk({
             <div className={`font-medium ${tones.ink}`}>
               {renderText({
                 markdown: ask.question,
-                source: textSourceOf("ask", ask.id, ask.issue_key),
+                source: textSourceOf("ask", ask.id, ask.issue_key, ask.block_artifact?.id),
                 surface: "resolved-ask",
                 tree: ask.question_tree,
               })}
@@ -523,7 +523,7 @@ function ResolvedAsk({
             palette={palette}
             renderText={renderText}
             selected={[]}
-            source={textSourceOf("ask", ask.id, ask.issue_key)}
+            source={textSourceOf("ask", ask.id, ask.issue_key, ask.block_artifact?.id)}
           />
           <AskEditHistory
             agentNames={agentNames}

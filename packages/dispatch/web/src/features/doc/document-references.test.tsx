@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import type { OfferedReference } from "@legion/proof-editor";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
@@ -10,6 +10,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -18,9 +19,12 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
-import type { Agent, Ask, AskRead, IssueReferenceSummary } from "../../api/types";
+import { api } from "../../api/client";
+import type { Agent, Ask, AskRead, GraphReferences, IssueReferenceSummary } from "../../api/types";
 import { statusGlyphElement } from "../../components/status-glyph";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { fullBatches } from "../refs/reference-reads-together";
+import { blockQuery } from "../refs/reference-target";
 import { shortForm } from "../refs/routes";
 import { DocumentRuntime } from "./runtime";
 import { VersionView } from "./VersionView";
@@ -584,7 +588,7 @@ function renderVersion(markdown: string = TEXT, at = "/") {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { ...fake, view };
+  return { ...fake, queryClient, view };
 }
 
 test("a past version is told to draw the same three titles over its own text", async () => {
@@ -632,6 +636,234 @@ test("a past version is told to draw the title for a link whose text is its own 
     );
   } finally {
     view.unmount();
+  }
+});
+
+/** Three comments a document links, by whole id, in key order: the order the editor offers its
+ *  candidates in and the titles mount in. */
+const LINKED_COMMENTS = [
+  "1a2b3c4d-0000-4000-8000-000000000001",
+  "1a2b3c4d-0000-4000-8000-000000000002",
+  "1a2b3c4d-0000-4000-8000-000000000003",
+];
+
+/** The read of several records a document view sends, answering each comment's single read as
+ *  the server answers it: the comment, by alice, with no replies. */
+function answerCommentReadsTogether() {
+  return spyOn(api, "getReferenceReads").mockImplementation((reads) =>
+    Promise.resolve({
+      items: reads.map((read) => ({
+        body: {
+          comment: {
+            author: { id: "alice", kind: "user" },
+            body: "A remark.",
+            deleted_at: null,
+            deleted_by: null,
+            edited_at: null,
+            id: read.slice(read.lastIndexOf("/") + 1),
+            issue_key: "CORE-1",
+          },
+          replies: [],
+        },
+        read,
+        status: 200,
+      })),
+      limit: reads.length,
+      offset: 0,
+      total: reads.length,
+    } as never)
+  );
+}
+
+// A document's links read their records together: the titles of every link the editor reports
+// go in one read of several records, whose members are each comment's single read, and no
+// comment is read alone. The records land under their own keys, so an event that refreshes one
+// of them reads it again in a read of several too, never alone.
+test("a document's link titles read their records together, and a refresh of one does too", async () => {
+  await warmMarkdownRenderer();
+  const references = LINKED_COMMENTS.map((id) => `dispatch://CORE-1/comment/${id}`);
+  const getComment = spyOn(api, "getComment");
+  const getReferenceReads = answerCommentReadsTogether();
+  const { editors, queryClient, view } = renderVersion(references.join(" and "));
+
+  try {
+    await waitFor(() => expect(editors[0]?.references).toBeDefined());
+    act(() => {
+      editors[0]?.references?.onKeys(plain(references));
+    });
+    await waitFor(() =>
+      expect(drawnTitles(editors[0]?.references)).toEqual(
+        Object.fromEntries(references.map((reference) => [reference, "CORE-1 · comment by alice"]))
+      )
+    );
+    expect(getReferenceReads.mock.calls).toEqual([
+      [LINKED_COMMENTS.map((id) => `/api/v1/comments/${id}`)],
+    ]);
+    expect(getComment).not.toHaveBeenCalled();
+
+    await act(() => queryClient.invalidateQueries({ queryKey: ["comment", LINKED_COMMENTS[0]] }));
+    await waitFor(() => expect(getReferenceReads).toHaveBeenCalledTimes(2));
+    expect(getReferenceReads.mock.calls[1]).toEqual([[`/api/v1/comments/${LINKED_COMMENTS[0]}`]]);
+    expect(getComment).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    getReferenceReads.mockRestore();
+    getComment.mockRestore();
+  }
+});
+
+/** A comment the document links with a shortened id, as its author wrote it, and the whole id the
+ *  graph read of that prefix answers. */
+const SHORTENED = "dispatch://CORE-1/comment/5e6f7a8b";
+const SHORTENED_WHOLE = "5e6f7a8b-0000-4000-8000-000000000009";
+
+// A link written with a shortened id is resolved by its own graph read, as it always was, and the
+// record behind it is read under its whole id with the page's other records. The page's reads
+// wait for that graph read however late it answers - here a minute, far past any quiet time a
+// loader could guess - so the document's links still take one read of several records, and the
+// record the graph read named is in it rather than in a second request or a read of its own.
+test("a shortened link's record is read with the page's records, however late its graph read answers", async () => {
+  jest.useFakeTimers();
+  await warmMarkdownRenderer();
+  const keys = [...LINKED_COMMENTS.map((id) => `dispatch://CORE-1/comment/${id}`), SHORTENED];
+  const graphRead = Promise.withResolvers<GraphReferences>();
+  const ownGetReferences = api.getReferences.bind(api);
+  const getReferences = spyOn(api, "getReferences").mockImplementation((reference, options) =>
+    reference === SHORTENED ? graphRead.promise : ownGetReferences(reference, options)
+  );
+  const getComment = spyOn(api, "getComment");
+  const getReferenceReads = answerCommentReadsTogether();
+  const { editors, view } = renderVersion(keys.join(" and "));
+
+  try {
+    await waitFor(() => expect(editors[0]?.references).toBeDefined());
+    act(() => {
+      editors[0]?.references?.onKeys(plain(keys));
+    });
+    await waitFor(() =>
+      expect(getReferences.mock.calls.some(([reference]) => reference === SHORTENED)).toBe(true)
+    );
+    await tick(60_000);
+    expect(getReferenceReads).not.toHaveBeenCalled();
+
+    await act(async () => {
+      graphRead.resolve({
+        edges: [],
+        node: graphNode({
+          id: SHORTENED_WHOLE,
+          kind: "comment",
+          ref: `dispatch://CORE-1/comment/${SHORTENED_WHOLE}`,
+        }),
+      });
+    });
+    await waitFor(() =>
+      expect(drawnTitles(editors[0]?.references)[SHORTENED]).toBe("CORE-1 · comment by alice")
+    );
+    expect(getReferenceReads.mock.calls).toEqual([
+      [[...LINKED_COMMENTS, SHORTENED_WHOLE].map((id) => `/api/v1/comments/${id}`)],
+    ]);
+    expect(getComment).not.toHaveBeenCalled();
+  } finally {
+    realClock();
+    view.unmount();
+    getReferences.mockRestore();
+    getReferenceReads.mockRestore();
+    getComment.mockRestore();
+  }
+});
+
+/** A block of a comment the document links, which a delete took with its comment: the block's
+ *  graph read answers 404, and the comment's own read says it was deleted. */
+const DELETED_COMMENT = "9a8b7c6d-0000-4000-8000-000000000010";
+const DELETED_BLOCK = `dispatch://CORE-1/comment/${DELETED_COMMENT}#b-b2`;
+
+/** The single read of comment `id` as the server answers it: by alice, with no replies, and
+ *  deleted where it is `DELETED_COMMENT`. */
+function commentReadOf(id: string) {
+  const deleted = id === DELETED_COMMENT;
+  return {
+    comment: {
+      author: { id: "alice", kind: "user" },
+      body: deleted ? "" : "A remark.",
+      deleted_at: deleted ? "2026-12-10T19:00:00Z" : null,
+      deleted_by: deleted ? { id: "alice", kind: "user" } : null,
+      edited_at: null,
+      id,
+      issue_key: "CORE-1",
+    },
+    replies: [],
+  };
+}
+
+/** Two hundred comments a document links by whole id: more than one read of several records
+ *  holds, by the characters of query string its client keeps each request within. */
+const MANY_COMMENTS = Array.from(
+  { length: 200 },
+  (_, index) => `${String(index).padStart(8, "0")}-0000-4000-8000-00000000abcd`
+);
+
+// A link to a block of a comment or a message whose graph read answers that the block is gone
+// reads that post, to say whether a delete took it. That read is one the block read's answer
+// makes. Every request is one kind, so the block read leads the first request, which the
+// document's comments fill; the last request, the comments that did not fit, waits for the block
+// read however late it answers - here a minute, far past any quiet time a loader could guess -
+// and the post read joins it. So the page sends two requests, the first full, rather than a
+// third, partial one for the post.
+test("a gone block's post read joins the page's last request, however late the block read answers", async () => {
+  jest.useFakeTimers();
+  await warmMarkdownRenderer();
+  const keys = [...MANY_COMMENTS.map((id) => `dispatch://CORE-1/comment/${id}`), DELETED_BLOCK];
+  const blockRead = blockQuery(DELETED_BLOCK).meta?.referenceRead;
+  if (typeof blockRead !== "string") throw new Error("a block's graph read names no single read");
+  const commentReads = MANY_COMMENTS.map((id) => `/api/v1/comments/${id}`);
+  const [first, last, ...beyond] = fullBatches([blockRead, ...commentReads], (read) => read);
+  if (first === undefined || last === undefined || beyond.length > 0) {
+    throw new Error("the document's reads should fill one request and leave a second");
+  }
+  const blockAnswer = Promise.withResolvers<unknown>();
+  const member = (read: string) =>
+    read === blockRead
+      ? { body: { code: "NOT_FOUND", error: "block not found" }, read, status: 404 }
+      : { body: commentReadOf(read.slice(read.lastIndexOf("/") + 1)), read, status: 200 };
+  const answerOf = (reads: readonly string[]) => ({
+    items: reads.map(member),
+    limit: reads.length,
+    offset: 0,
+    total: reads.length,
+  });
+  const getComment = spyOn(api, "getComment");
+  const getReferenceReads = spyOn(api, "getReferenceReads").mockImplementation(
+    (reads) =>
+      (reads.includes(blockRead)
+        ? blockAnswer.promise.then(() => answerOf(reads))
+        : Promise.resolve(answerOf(reads))) as never
+  );
+  const { editors, view } = renderVersion(keys.join(" and "));
+
+  try {
+    await waitFor(() => expect(editors[0]?.references).toBeDefined());
+    act(() => {
+      editors[0]?.references?.onKeys(plain(keys));
+    });
+    await waitFor(() => expect(getReferenceReads).toHaveBeenCalledTimes(1));
+    await tick(60_000);
+    expect(getReferenceReads.mock.calls).toEqual([[first]]);
+
+    await act(async () => {
+      blockAnswer.resolve(undefined);
+    });
+    await waitFor(() => expect(getReferenceReads).toHaveBeenCalledTimes(2));
+    await tick(1_000);
+    expect(getReferenceReads.mock.calls).toEqual([
+      [first],
+      [[...last, `/api/v1/comments/${DELETED_COMMENT}`]],
+    ]);
+    expect(getComment).not.toHaveBeenCalled();
+  } finally {
+    realClock();
+    view.unmount();
+    getReferenceReads.mockRestore();
+    getComment.mockRestore();
   }
 });
 

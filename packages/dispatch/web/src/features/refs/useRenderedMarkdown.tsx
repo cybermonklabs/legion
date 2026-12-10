@@ -125,6 +125,10 @@ export type PaintMarkdown = (
 ) => void;
 
 export interface RenderedMarkdown {
+  /** The references the element's portals were last drawn from: the `references` of the paint
+   *  that last set them, the pending source's included, and undefined before the first. A caller
+   *  whose references have changed since has portals still to mount (`MarkdownBody`). */
+  drawnReferences: ReferenceLinking | undefined;
   /** The element holds literal source because the engine was unavailable, the engine refused
    *  the source, or the final retained paint failed during reconciliation. */
   isFallback: boolean;
@@ -635,6 +639,7 @@ export function useRenderedMarkdown(
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
+  const [drawnReferences, setDrawnReferences] = useState<ReferenceLinking | undefined>(undefined);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
   const [isFallback, setIsFallback] = useState(false);
@@ -721,6 +726,7 @@ export function useRenderedMarkdown(
     function setAnchors(anchors: PortalAnchors): void {
       setReferenceAnchors(anchors.references);
       setPictureAnchors(anchors.pictures);
+      setDrawnReferences(references);
     }
 
     function showSource(): void {
@@ -973,6 +979,7 @@ export function useRenderedMarkdown(
   const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
 
   return {
+    drawnReferences,
     isFallback,
     isPending,
     portals: [

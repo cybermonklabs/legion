@@ -94,6 +94,12 @@ export interface TextSource {
    *  issue's collaborators record the role (`role-holders.ts`), so every record names it, and
    *  none leaves it out by accident. */
   readonly issue: string | undefined;
+  /** The document the record's text belongs to, where the page already holds it: an ask
+   *  block's ask names the document its block stands on (`block_artifact`), which is the first
+   *  document the server's scope reads for an ask (`refs.ScopeOf`), so a `#id` in its text reads
+   *  that document's map with no read of the ask's own (`useQuestionMap`). Undefined where the
+   *  page does not hold it, and for a document's own text, which is its own source. */
+  readonly document?: string;
 }
 
 /** The reference-source kind a string names, or none where it names no source. The route table
@@ -114,15 +120,19 @@ export function textSourceKind(kind: string): TextSource["kind"] | undefined {
 /** The source of one record's own text, or none where there is no record to name it by: a
  *  reply shown without its id, a row of text an issue owns but no record holds, or a kind that
  *  names no reference source (`textSourceKind`). `issue` is the issue the record is on, its own
- *  `issue_key`, and undefined only for a record on none. */
+ *  `issue_key`, and undefined only for a record on none; `document` the document its text belongs
+ *  to, where the page holds it (`TextSource.document`). */
 export function textSourceOf(
   kind: TextSource["kind"] | undefined,
   id: string | null | undefined,
-  issue: string | null | undefined
+  issue: string | null | undefined,
+  document?: string | null
 ): TextSource | undefined {
-  return kind === undefined || id === null || id === undefined || id === ""
-    ? undefined
-    : { id, issue: issue ?? undefined, kind };
+  if (kind === undefined || id === null || id === undefined || id === "") return undefined;
+  const source = { id, issue: issue ?? undefined, kind };
+  return document === undefined || document === null || document === ""
+    ? source
+    : { ...source, document };
 }
 
 /** What a caller already knows about the text. Each is read only where the text holds a

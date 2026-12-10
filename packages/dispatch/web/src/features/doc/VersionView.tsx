@@ -8,6 +8,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
@@ -292,23 +293,26 @@ export function VersionView({
         <div ref={root} />
         {/* The read-only editor paints the version itself and draws its references as
             decorations: why the renderer has no mount here is the reading list's
-            `document-version-body` (`DISPATCH_READING_SURFACES`). */}
-        <DocumentReferences editor={editorHandle} source={textSource} />
-        {askBlockHosts.map((host) => {
-          const blockId = String(host.node.attrs.blockId);
-          return (
-            <AskBlockCard
-              ask={asks.find((candidate) => candidate.block_id === blockId)}
-              host={host}
-              inBody={false}
-              key={host.key}
-              owner={owner}
-              readOnly
-              rowResolution={false}
-              served={recordsAnswerState(host.node.attrs) ? undefined : servedAsk?.(blockId)}
-            />
-          );
-        })}
+            `document-version-body` (`DISPATCH_READING_SURFACES`). Its link titles and ask blocks
+            read their records together (`ReadTogether`), as the live document's do. */}
+        <ReadTogether>
+          <DocumentReferences editor={editorHandle} source={textSource} />
+          {askBlockHosts.map((host) => {
+            const blockId = String(host.node.attrs.blockId);
+            return (
+              <AskBlockCard
+                ask={asks.find((candidate) => candidate.block_id === blockId)}
+                host={host}
+                inBody={false}
+                key={host.key}
+                owner={owner}
+                readOnly
+                rowResolution={false}
+                served={recordsAnswerState(host.node.attrs) ? undefined : servedAsk?.(blockId)}
+              />
+            );
+          })}
+        </ReadTogether>
       </article>
     </section>
   );

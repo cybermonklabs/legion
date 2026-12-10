@@ -1,6 +1,8 @@
 import {
+  type FetchStatus,
   type QueryClient,
   type QueryKey,
+  type QueryMeta,
   QueryObserver,
   type QueryObserverOptions,
   type QueryObserverResult,
@@ -15,6 +17,7 @@ import { useContext } from "react";
 
 import { ApiError, api, artifactVersionPath, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
+import { routeUrl } from "../../api/paths";
 import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
 import type {
   ArchitectureComponentRead,
@@ -47,6 +50,11 @@ import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./po
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
 import { linkTitleMax } from "./reference-names";
 import { ReferenceReadsHeld } from "./reference-reads-held";
+import {
+  type ReadsTogether,
+  useHoldReadsTogether,
+  useReadsTogether,
+} from "./reference-reads-together";
 import { RecordIssue, recordedRoles, roleHolders } from "./role-holders";
 import {
   buildDispatchReference,
@@ -69,11 +77,19 @@ import { prefixReference, routeWithWholeIds, type TextSource } from "./text-refe
  * A reference to an issue or a document reads what it shows through a summary read, never the
  * full issue: an issue and its documents share `issueSummaryQuery`, a project document has
  * `documentSummaryQuery`. A reference to a block of a document reads the block's graph read
- * (`blockQuery`), which carries the block's text. A page can link a hundred of them, so a healthy
- * summary or block read is fetched again only by an event that can change it (`staleTime:
- * Infinity`); the event refresh rules name these keys. Only a read in error is fetched again on
- * window focus (`refetchFailedOnFocus`). An ask, comment or message reference reads its own
- * record alone.
+ * (`blockQuery`), which carries the block's text. An ask, comment or message reference reads its
+ * own record alone (`askReferenceQuery`, `commentReferenceQuery`, `messageReferenceQuery`). A
+ * page can link a hundred of them, so a healthy read of any of these is fetched again only by an
+ * event that can change it (`EVENT_FRESH`); the event refresh rules name these keys. Only a read
+ * in error is fetched again on window focus (`refetchFailedOnFocus`). Under the app's defaults a
+ * tab shown again more than 30 s after its reads answered would read every record it links once
+ * more, though no event changed any of them.
+ *
+ * Each of these reads names the single read it makes (`singleRead`), so a page that draws many
+ * references at once - a document view (`ReadTogether`) - sends them inside reads of several
+ * records, each member the single read's own answer, under the same keys
+ * (`reference-reads-together.ts`), and every read it sends that way is fetched again only as
+ * `EVENT_FRESH` says (`readTogetherOptions`). Every surface elsewhere sends each read alone.
  */
 
 /**
@@ -232,6 +248,50 @@ export const REFERENCE_READ = {
   retryOnMount: notAnsweredMissing,
 } as const;
 
+/** The single read a query of a drawn reference makes, as the path and query its client sends it
+ *  at (`routeUrl`, the one writer of the client's own request URLs), under the query's `meta`: a
+ *  page that gathers its reads (`ReadsTogether`) sends that read inside a read of several records
+ *  (`readTogetherOptions`), whose member is what the single read answers. `enables` marks a read
+ *  whose answer can make more reads - a question map, whose answer names the asks its `#id`s
+ *  read, and a block's graph read, whose 404 for a block of a post reads that post - which its
+ *  readers hold the page's reads for, so such a page sends it whatever holds. A query whose
+ *  values are not all known yet names none, as its single read would address no record. */
+function singleRead(
+  pattern: string,
+  params: Readonly<Record<string, string | undefined>>,
+  query?: Readonly<Record<string, string | undefined>>,
+  enables = false
+): { meta?: { readonly referenceRead: string; readonly referenceReadEnables?: true } } {
+  const values = [...Object.values(params), ...Object.values(query ?? {})];
+  if (values.some((value) => value === undefined || value === "")) return {};
+  const referenceRead = routeUrl(pattern, params, query);
+  return { meta: enables ? { referenceRead, referenceReadEnables: true } : { referenceRead } };
+}
+
+/**
+ * `options` with its read sent through `together`, the reads of the page the query is drawn on,
+ * where that page gathers them and the query names its single read (`singleRead`): the query
+ * keeps its key and every option but how it fetches and when it is fetched again, so the record
+ * lands where its single read lands, and the hover card, the Conversation and the event refresh
+ * rules share it. Every fetch the query makes then goes through the page's reads - the first, a
+ * retry, an event's refresh, the focus read of a failed read and the whole-cache refresh after a
+ * gap in the feed - so none of them is a request of its own. Every such read is fetched again
+ * only by those (`EVENT_FRESH`), whatever its builder gives other surfaces - an agent
+ * conversation's file, a project's architecture - so a tab shown again sends the page no read of
+ * several records for a link nothing changed. Elsewhere, `options` as they are.
+ */
+export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefined }>(
+  options: TOptions,
+  together: ReadsTogether | undefined
+): TOptions {
+  const read = options.meta?.referenceRead;
+  if (together === undefined || typeof read !== "string") return options;
+  const enables = options.meta?.referenceReadEnables === true;
+  // The member is the single read's own body, the data the query's own function answers: the
+  // route answers it by that read's handler (`GET /api/v1/reference-reads`).
+  return { ...options, ...EVENT_FRESH, queryFn: () => together.read(read, enables) } as TOptions;
+}
+
 /**
  * One read a drawn reference makes, or none: `options` while the reference has what the read
  * needs, undefined until then. TanStack reads `retryOnMount` only where an observer subscribes
@@ -243,7 +303,8 @@ export const REFERENCE_READ = {
  * holds to `REFERENCE_READ` as a read made at mount does. A read that says otherwise for itself
  * keeps what it says - the registry, which the shell's poller refreshes, is never read again on
  * mount. Under a hold (`ReferenceReadsHeld`) the observer stays unsubscribed, and subscribes when
- * the hold ends, under the same rule. Undefined while there is no read.
+ * the hold ends, under the same rule. On a page that gathers its reads (`ReadTogether`), the read
+ * goes with the page's others (`readTogetherOptions`). Undefined while there is no read.
  */
 export function useReferenceQuery<
   TQueryFnData,
@@ -253,10 +314,20 @@ export function useReferenceQuery<
   options: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey> | undefined
 ): UseQueryResult<TData, Error> | undefined {
   const held = useContext(ReferenceReadsHeld);
+  const together = useReadsTogether();
   const queries: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey>[] =
-    options === undefined ? [] : [{ ...REFERENCE_READ, ...options }];
+    options === undefined ? [] : [readTogetherOptions({ ...REFERENCE_READ, ...options }, together)];
   const [result] = useQueries({ queries, subscribed: !held });
   return result as UseQueryResult<TData, Error> | undefined;
+}
+
+/** Whether `result`, a read whose answer makes more reads, is still out: asked and not yet
+ *  answered. A read that failed or that is not asked is not, so no reader waits on it. A caller
+ *  under a hold (`ReferenceReadsHeld`) waits on nothing, since its observer asks nothing. */
+export function answerStillOut(
+  result: { readonly data: unknown; readonly fetchStatus: FetchStatus } | undefined
+): boolean {
+  return result !== undefined && result.data === undefined && result.fetchStatus === "fetching";
 }
 
 /** What a reference to an issue, or to one of its documents, shows: the issue's title and status
@@ -267,6 +338,7 @@ export const issueSummaryQuery = (key: string | undefined) =>
   queryOptions({
     queryKey: ["issue-summary", key],
     queryFn: () => api.getIssueSummary(key ?? ""),
+    ...singleRead("/api/v1/issues/{key}/summary", { key }),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
@@ -278,16 +350,19 @@ export const documentSummaryQuery = (project: string | undefined, slug: string |
   queryOptions({
     queryKey: ["doc-summary", project, slug],
     queryFn: () => api.getProjectDocumentSummary(project ?? "", slug ?? ""),
+    ...singleRead("/api/v1/projects/{key}/artifacts/{slug}/summary", { key: project, slug }),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
 
-/** One issue message and its replies, as the Conversation's landing, a reference and the hover
- *  card read it. Outside the `["issue"]` prefix, so a refresh of issue details leaves it alone. */
+/** One issue message and its replies, as the Conversation's landing reads it, and a reference
+ *  and the hover card under its own options (`messageReferenceQuery`). Outside the `["issue"]`
+ *  prefix, so a refresh of issue details leaves it alone. */
 export const messageQuery = (key: string | undefined, id: string | undefined) =>
   queryOptions({
     queryKey: ["issue-message", key, id],
     queryFn: () => api.getMessage(key ?? "", id ?? ""),
+    ...singleRead("/api/v1/issues/{key}/messages/{id}", { id, key }),
   });
 
 /** An artifact of an agent's conversation, by its session and slug. */
@@ -295,6 +370,7 @@ export const agentArtifactQuery = (session: string | undefined, slug: string | u
   queryOptions({
     queryKey: ["agent-artifacts", session, slug],
     queryFn: () => api.getAgentArtifact(session ?? "", slug ?? ""),
+    ...singleRead("/api/v1/agents/{session_id}/artifacts/{slug}", { session_id: session, slug }),
   });
 
 /** Every artifact of an agent's conversation, newest first: what the picker opens under the
@@ -321,6 +397,7 @@ export const askQuery = (id: string | undefined) =>
   queryOptions({
     queryKey: ["ask", id],
     queryFn: () => api.getAsk(id ?? ""),
+    ...singleRead("/api/v1/asks/{id}", { id }),
   });
 
 /** One comment with its replies. */
@@ -328,7 +405,28 @@ export const commentQuery = (id: string | undefined) =>
   queryOptions({
     queryKey: ["comment", id],
     queryFn: () => api.getComment(id ?? ""),
+    ...singleRead("/api/v1/comments/{id}", { id }),
   });
+
+/** The read a drawn reference makes of an ask - its link, its cards, the hover card's warm-up and
+ *  the citation of a part of it - kept fresh by events (`EVENT_FRESH`): the event refresh rules
+ *  name its key (`appendAskReads`, `appendCommentReads` for a reply on the ask, and
+ *  `changedReferenceTargets` for a citation the ask counts). Staleness is the observer's, so a
+ *  page of its own that observes `askQuery`, a landing on the ask (`useItemLanding`) among them,
+ *  keeps the app's defaults. */
+const askReferenceQuery = (id: string | undefined) =>
+  queryOptions({ ...askQuery(id), ...EVENT_FRESH });
+
+/** The read a drawn reference makes of a comment, kept fresh by events as an ask's is
+ *  (`askReferenceQuery`): the event refresh rules name its key (`appendCommentReads`). */
+const commentReferenceQuery = (id: string | undefined) =>
+  queryOptions({ ...commentQuery(id), ...EVENT_FRESH });
+
+/** The read a drawn reference makes of an issue message, kept fresh by events as an ask's is
+ *  (`askReferenceQuery`): every message event of the issue refreshes the issue's message reads,
+ *  by their key's prefix. */
+const messageReferenceQuery = (key: string | undefined, id: string | undefined) =>
+  queryOptions({ ...messageQuery(key, id), ...EVENT_FRESH });
 
 /** A project's architecture, which is where a component's own title is: the one read behind a
  *  component reference, keyed as the picker's own read of the same tree is
@@ -338,6 +436,7 @@ export const architectureQuery = (project: string | undefined) =>
   queryOptions({
     queryKey: ["architecture", project],
     queryFn: () => api.getArchitecture(project ?? ""),
+    ...singleRead("/api/v1/projects/{key}/architecture", { key: project }),
   });
 
 /** `GET /api/v1/references?to=<reference>`: the node a reference names and the edges pointing at
@@ -346,6 +445,7 @@ export const referencesQuery = (reference: string | undefined) =>
   queryOptions({
     queryKey: ["references", "to", reference] as const,
     queryFn: () => api.getReferences(reference ?? ""),
+    ...singleRead("/api/v1/references", {}, { to: reference }),
   });
 
 /** A block reference's graph read, under the Referenced by panel's key: its node carries the
@@ -353,10 +453,15 @@ export const referencesQuery = (reference: string | undefined) =>
  *  to an issue reads its summary, fetched again only by an event that can change it (a version of
  *  the block's document, a citation of the block added or removed, an edit of the comment whose
  *  block it is, or a reply that names the block), or on focus after it failed. A read that answers
- *  that the block is gone shows none of the text it held before (`useReferenceData`). */
+ *  that the block is gone shows none of the text it held before (`useReferenceData`). Its answer
+ *  can make one more read - a gone block of a comment or a message reads that post - so a page
+ *  that gathers its reads puts it first in its next request and sends it whatever holds
+ *  (`singleRead`'s `enables`), and the reader of a post's block holds the page's last request
+ *  until it answers. */
 export const blockQuery = (reference: string | undefined) =>
   queryOptions({
     ...referencesQuery(reference),
+    ...singleRead("/api/v1/references", {}, { to: reference }, true),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
@@ -383,35 +488,56 @@ export const questionsQuery = (source: TextSource | undefined) =>
       }
       return await api.getReferenceQuestions(source.kind, source.id);
     },
+    ...singleRead("/api/v1/references/questions", {}, { id: source?.id, kind: source?.kind }, true),
     retry: false,
     ...EVENT_FRESH,
   });
 
+/** The question map a text's `#id`s resolve against (`useQuestionMap`): its answer, and whether a
+ *  read of it is still out, which a reader on a page that gathers its reads holds them for
+ *  (`useHoldReadsTogether`), since the asks the map names are read once it answers. */
+export interface QuestionMapRead {
+  readonly answer: ReferenceQuestions | undefined;
+  readonly awaiting: boolean;
+}
+
 /**
  * The question map a `#id` in `source`'s text resolves against, read while `enabled` (the text
- * writes a `#id`); undefined until it answers, and for a text that names no source or belongs to
- * no document. The read of the source (`questionsQuery`) names the document its text belongs to.
- * A text of a document is that document's read itself; any other text then reads the document
- * named as a source of its own, under the key a text of the document reads it by, so every text
- * bound to the document shares that one read, and an event that changes the map costs one read
- * for the document rather than one for each source (`questionMapTargets` in
+ * writes a `#id`); its answer is undefined until it answers, and for a text that names no source
+ * or belongs to no document. The read of the source (`questionsQuery`) names the document its
+ * text belongs to. A text of a document is that document's read itself; any other text then
+ * reads the document named as a source of its own, under the key a text of the document reads it
+ * by, so every text bound to the document shares that one read, and an event that changes the
+ * map costs one read for the document rather than one for each source (`questionMapTargets` in
  * `api/event-refresh.ts`). It answers the document's map once that read has answered, and the
- * source's until then. Both are reads a drawn reference makes (`useReferenceQuery`).
+ * source's until then. A source whose document the page already holds (`TextSource.document`,
+ * an ask block's document) reads that document's map alone, the read its source's answer would
+ * have named, so the ask blocks of a document cost that document's one read. Both are reads a
+ * drawn reference makes (`useReferenceQuery`). `awaiting` holds while either read is out.
  */
-export function useQuestionMap(
-  source: TextSource | undefined,
-  enabled: boolean
-): ReferenceQuestions | undefined {
+export function useQuestionMap(source: TextSource | undefined, enabled: boolean): QuestionMapRead {
+  const held = useContext(ReferenceReadsHeld);
+  const known = source?.kind === "artifact" ? undefined : source?.document;
   const sourceRead = useReferenceQuery(
-    enabled && source !== undefined ? questionsQuery(source) : undefined
+    enabled && source !== undefined && known === undefined ? questionsQuery(source) : undefined
   );
-  const document = source?.kind === "artifact" ? undefined : sourceRead?.data?.document;
+  const document =
+    source?.kind === "artifact"
+      ? undefined
+      : known === undefined
+        ? sourceRead?.data?.document
+        : enabled
+          ? known
+          : undefined;
   const documentRead = useReferenceQuery(
     document === undefined
       ? undefined
       : questionsQuery({ id: document, issue: undefined, kind: "artifact" })
   );
-  return documentRead?.data ?? sourceRead?.data;
+  return {
+    answer: documentRead?.data ?? sourceRead?.data,
+    awaiting: !held && (answerStillOut(sourceRead) || answerStillOut(documentRead)),
+  };
 }
 
 /** The question map of a read's answer: each question block id its document declares to the
@@ -540,7 +666,9 @@ export interface ReferenceReadOptions {
  * its id is known; a block's graph read and, for a block of a document, the summary that names its
  * document, and no document text (a block of a comment or message is its graph read alone, whose
  * node carries the block's text); an ask's, comment's or message's own read. Every key comes from
- * the query builders above. */
+ * the query builders above, and a read a link also observes is warmed under the options the link
+ * observes it with, so a hover fetches no read events keep fresh again once it has answered,
+ * however long ago that was. */
 export function prefetchReference(queryClient: QueryClient, route: DispatchReferenceRoute): void {
   const warmText = (
     artifact: Pick<ReferenceArtifact, "id" | "kind"> | undefined,
@@ -576,21 +704,21 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
       return;
     }
     case "message":
-      void queryClient.prefetchQuery(messageQuery(route.key, route.id));
+      void queryClient.prefetchQuery(messageReferenceQuery(route.key, route.id));
       return;
     case "ask":
-      void queryClient.prefetchQuery(askQuery(route.id));
+      void queryClient.prefetchQuery(askReferenceQuery(route.id));
       return;
     case "comment":
-      void queryClient.prefetchQuery(commentQuery(route.id));
+      void queryClient.prefetchQuery(commentReferenceQuery(route.id));
       return;
     case "document": {
       if (route.item?.kind === "ask") {
-        void queryClient.prefetchQuery(askQuery(route.item.id));
+        void queryClient.prefetchQuery(askReferenceQuery(route.item.id));
         return;
       }
       if (route.item?.kind === "comment") {
-        void queryClient.prefetchQuery(commentQuery(route.item.id));
+        void queryClient.prefetchQuery(commentReferenceQuery(route.item.id));
         return;
       }
       const query = documentSummaryQuery(route.project, route.slug);
@@ -662,19 +790,26 @@ export interface WholeRouteRead {
  * matches (`ArtifactDocument`, `useItemLanding`); a caller that wants the route alone reads
  * `.route`. `observer` is the caller's own options for that read: a drawn reference passes
  * `REFERENCE_READ`, and a page of its own leaves TanStack's defaults. Under a hold
- * (`ReferenceReadsHeld`) the read's observer stays unsubscribed until the hold ends.
+ * (`ReferenceReadsHeld`) the read's observer stays unsubscribed until the hold ends. It is a read
+ * of its own on every page, a page that gathers its reads (`ReadTogether`) among them: a
+ * shortened id is resolved as it always was. On such a page it holds the page's reads while it
+ * is out (`useHoldReadsTogether`), so the record behind it, read under its whole id in the render
+ * the answer lands in, goes in the page's last request, which it held back, however late it
+ * answers.
  */
 export function useWholeRouteRead(
   route: DispatchReferenceRoute | undefined,
   observer: Partial<typeof REFERENCE_READ> = {}
 ): WholeRouteRead {
   const prefix = route === undefined ? undefined : prefixReference(route);
+  const held = useContext(ReferenceReadsHeld);
   const resolution = useQuery({
     ...referencesQuery(prefix),
     ...observer,
     enabled: prefix !== undefined,
-    subscribed: !useContext(ReferenceReadsHeld),
+    subscribed: !held,
   });
+  useHoldReadsTogether(!held && answerStillOut(resolution));
   return {
     prefix,
     resolution,
@@ -738,6 +873,14 @@ export function useReferenceData(
   // delete marks.
   const goneBlockPost =
     blockGone && blockItem !== undefined && blockItem.kind !== "ask" ? blockItem : undefined;
+  // On a page that gathers its reads, that post read is one the block read's answer makes, so
+  // the reader of a block of a comment or a message holds the page's last request while its block
+  // read is out, and the post read, made in the render the 404 lands in, joins the request the
+  // hold kept back (`useHoldReadsTogether`). A block read that answers releases it
+  // with no post read at all.
+  const held = useContext(ReferenceReadsHeld);
+  const postBlock = blockItem !== undefined && blockItem.kind !== "ask";
+  useHoldReadsTogether(!held && postBlock && answerStillOut(block));
   const message =
     record?.kind === "message"
       ? record
@@ -766,7 +909,7 @@ export function useReferenceData(
     summaryKey === undefined ? undefined : issueSummaryQuery(summaryKey)
   );
   const messageQueryResult = useReferenceQuery(
-    message === undefined ? undefined : messageQuery(message.key, message.id)
+    message === undefined ? undefined : messageReferenceQuery(message.key, message.id)
   );
   const projectDocument = useReferenceQuery(
     document === undefined ? undefined : documentSummaryQuery(document.project, document.slug)
@@ -790,8 +933,10 @@ export function useReferenceData(
   const text = useReferenceQuery(
     options.text && artifact?.kind === "doc" ? artifactTextQuery(artifact.id, version) : undefined
   );
-  const ask = useReferenceQuery(askId === undefined ? undefined : askQuery(askId));
-  const comment = useReferenceQuery(commentId === undefined ? undefined : commentQuery(commentId));
+  const ask = useReferenceQuery(askId === undefined ? undefined : askReferenceQuery(askId));
+  const comment = useReferenceQuery(
+    commentId === undefined ? undefined : commentReferenceQuery(commentId)
+  );
   // TanStack keeps a query's last data through a failed refetch, so a link or card open when an
   // edit deletes its block would go on showing text its document or item no longer holds. The
   // read answers 404 `NOT_FOUND` for that block (`blockGone`), and the link and card then read as
@@ -819,7 +964,6 @@ export function useReferenceData(
   const sessionRoute = route?.kind === "agent-session" ? route : undefined;
   const roleRoute = route?.kind === "role" ? route : undefined;
   const readsRegistry = sessionRoute !== undefined || roleRoute !== undefined;
-  const held = useContext(ReferenceReadsHeld);
   useRegistryPolling(readsRegistry && !held);
   const registry = useReferenceQuery(
     readsRegistry ? { ...agentsQuery(), refetchOnMount: false } : undefined
@@ -1142,10 +1286,10 @@ export function useReferenceTarget(
  * What a post's citation names it by (`CitedPost`): its maker, from the target's own read
  * (`cited`), beside what is read for the label alone, so the peek and a card read nothing for
  * it: for a part of an ask, its type, from the ask's own read, the one the page shares
- * (`askQuery`, `askPartType`); for an item of a project document, a part or a block of one
- * included, the document's name, from its summary (`documentSummaryQuery`). Neither read is made
- * for any other route. A part of an ask names no maker while its type is unread, where it reads
- * as a question: the maker of an answer part is the person who answered, who asked nothing.
+ * (`askReferenceQuery`, `askPartType`); for an item of a project document, a part or a block of
+ * one included, the document's name, from its summary (`documentSummaryQuery`). Neither read is
+ * made for any other route. A part of an ask names no maker while its type is unread, where it
+ * reads as a question: the maker of an answer part is the person who answered, who asked nothing.
  */
 function useCitedPost(
   route: DispatchReferenceRoute | undefined,
@@ -1157,7 +1301,7 @@ function useCitedPost(
       ? { ask: item.id, id: route.block.id }
       : undefined;
   const owner = route?.kind === "document" && route.item !== undefined ? route : undefined;
-  const ask = useReferenceQuery(part === undefined ? undefined : askQuery(part.ask));
+  const ask = useReferenceQuery(part === undefined ? undefined : askReferenceQuery(part.ask));
   const summary = useReferenceQuery(
     owner === undefined ? undefined : documentSummaryQuery(owner.project, owner.slug)
   );
