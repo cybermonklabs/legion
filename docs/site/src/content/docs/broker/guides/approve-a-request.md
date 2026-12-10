@@ -63,7 +63,10 @@ requests**, one row per request: **Secret request** with the secrets' names, or 
 with a machine's host name ([log a machine in](/legion/broker/guides/log-a-machine-in/) covers
 those). The section is absent when nothing is listed for you, and hidden entirely when the
 deployment has no broker connected. The agent's own output names the same page: `waiting for <you>
-to approve it on the secrets broker: <url>`.
+to approve it on the secrets broker: <url>` for a request decided whole, and `waiting for each
+unresolved key's authorized person on the secrets broker: <url>` for one decided key by key, such
+as one the model judge handed to people, which names nobody since each key waits on its own
+person.
 
 A **Secret request** row is a link to the request's page on the broker,
 `<broker>/approve/<record>`. Click it. When you signed in to the broker within the last day (a
