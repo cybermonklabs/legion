@@ -37,6 +37,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -139,7 +140,7 @@ type besideView struct {
 // openBesideView opens p's live socket as the test's login and reads it until the test ends.
 func openBesideView(t *testing.T, p *dispatchProcess, name string) *besideView {
 	t.Helper()
-	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live", asUser(dispatchTestLogin))
+	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", asUser(dispatchTestLogin))
 	if err != nil {
 		status := "no response"
 		if response != nil {
