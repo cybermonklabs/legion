@@ -3066,7 +3066,9 @@ describe("EnvoyClient", () => {
     const milliseconds = new Map<number, number>();
     for (const { attempts } of sessions) {
       expect(attempts).toHaveLength(2);
-      const delay = attempts[1]! - attempts[0]!;
+      const [first, second] = attempts;
+      if (first === undefined || second === undefined) throw new Error("both attempts must start");
+      const delay = second - first;
       expect(delay).toBeGreaterThanOrEqual(125);
       expect(delay).toBeLessThanOrEqual(LISTENER_CALL_RETRY_DELAY_MS);
       milliseconds.set(delay, (milliseconds.get(delay) ?? 0) + 1);
@@ -3107,7 +3109,8 @@ describe("EnvoyClient", () => {
         jest.advanceTimersByTime(1);
         await turn();
       }
-      const wait = attempts[1] === undefined ? undefined : attempts[1] - attempts[0]!;
+      const [first, second] = attempts;
+      const wait = first === undefined || second === undefined ? undefined : second - first;
       const expected = [125, 188, 250][index];
       if (expected !== undefined) expect({ draw, wait }).toEqual({ draw, wait: expected });
       expect(attempts).toHaveLength(2);
