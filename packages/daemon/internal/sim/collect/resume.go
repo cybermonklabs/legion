@@ -267,7 +267,9 @@ func collectorsOf(listed []string, named string) []string {
 // names, or, of a directory a collector finished before collections marked theirs, those its
 // manifest names. A refresh of the gathered logs (Config.RefreshLogs) holds the files it is given
 // to the daemon's log of the directory, so it refuses a directory with no marker, whose log no
-// collection of this collector marked as the window's, and one with no whole log.
+// collection of this collector marked as the window's, and one with no whole log. A resume that
+// keeps every saved answer (keepsAnswers) refuses a directory that lacks a file its raw.json
+// names: it would otherwise read that answer again or leave the window without it.
 func (c *collection) readEarlier() error {
 	wrote, finished, err := c.readFinished()
 	if err != nil {
@@ -319,6 +321,14 @@ func (c *collection) readEarlier() error {
 		// The migration's whole proof reads the directory and the files given, and writes nothing.
 		if err := c.prepareNativeMigration(records); err != nil {
 			return err
+		}
+	}
+	if c.keepsAnswers() {
+		if lacked := c.lackedFiles(); len(lacked) > 0 {
+			return fmt.Errorf("collect: the history scope adds the history carry to the finished collection in %s and "+
+				"keeps every answer of GitHub and Dispatch it saved, and the directory does not hold %d of the files "+
+				"its %s names: %s. The resume wrote nothing and sent no request; resume a whole copy of the collection",
+				c.in(), len(lacked), raw.RawManifestFile, someNames(lacked))
 		}
 	}
 	// Refusal above is read-only. Only an accepted resume cleans cut files and records.

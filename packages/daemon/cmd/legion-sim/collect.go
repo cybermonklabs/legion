@@ -300,7 +300,7 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"the answers of its walk of the base branches and the blocks of each repository's git readings and pair "+
 			"verdicts with them, and no request is sent and no merge made again for what one of them holds; the "+
 			"merge queue's settings of each base branch are read again, but --native-evidence-manifest keeps them and "+
-			"reads none. Every resume, including a finished collection, "+
+			"reads none, and so does --history-scope on a finished collection. Every resume, including a finished collection, "+
 			"requires the gathered daemon source logs and their manifests to recompute generation-fenced physical phase carry. "+
 			"Changed phase carry can change stretch ends and git wants. What git failed to give, each merge a "+
 			"collection run with --merges none or a smaller --merges cap left, each commit the clone did not hold "+
@@ -335,7 +335,10 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"issues and union.file_list; only listed gathered files and named subjects contribute, with no request "+
 			"for missing files. Requires --history-scope-sha256. Writes carried/history.jsonl and "+
 			"carried/history-scope.json; without this option a resume or refresh keeps any existing history carry "+
-			"unchanged")
+			"unchanged. With --resume on a copy of a finished collection, with or without --refresh-logs, it keeps "+
+			"every answer of GitHub and Dispatch the directory holds, the merge queue's settings and each input "+
+			"listed as unread among them, and sends either no request; a directory that lacks a file its raw.json "+
+			"names is refused before any write or request")
 	cmd.Flags().StringVar(&flags.historyScopeSHA256, "history-scope-sha256", "",
 		"the required SHA-256 of the complete --history-scope file; a mismatch or incomplete scope is refused "+
 			"before any write or request")

@@ -8,13 +8,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 func TestTheHistoryCarryKeepsOnlyTheScopesIssuesFromItsListedFiles(t *testing.T) {
@@ -198,6 +202,177 @@ func TestTheHistoryCarryRecordsItsScopeAndCoverage(t *testing.T) {
 	}
 }
 
+// A resume of a finished collection given the history scope adds the history carry and changes
+// nothing else the directory saved. It keeps every answer of GitHub and Dispatch the directory
+// holds and sends either no request: not for the merge queue's settings, which an ordinary resume
+// reads again, nor for a repository's name, nor for an issue Dispatch did not have, nor for a pull
+// request, a timeline or the walk of a base branch GitHub gave the collection none of. The window
+// names acme/repo-1 by a name GitHub renamed it from, a repository of another owner whose branch
+// GitHub gave no commit and no rules of, and one whose owner the collection holds no token of.
+// The collection GitHub refused the queue's ruleset, #77 and the timeline of #20, and GitHub now
+// serves all three, at a later moment; a plain resume and a refresh of the gathered logs alike
+// keep the saved settings file byte for byte, list each input the collection could not read as
+// the saved raw.json lists it, and finish with a GitHub and a Dispatch that refuse every request.
+// Every other file stays byte for byte: the two history files are those a collection given the
+// scope from the start writes, raw.json is the saved one with those two files named, which is
+// that collection's own, and collect.json is the saved one naming them. A copy that lacks a file
+// raw.json names is refused before any write or request: the resume would otherwise read that
+// answer again or leave the window without it. The rows count one pair of fake servers' requests,
+// so they run one after another.
+func TestAHistoryCarryResumeOfAFinishedCollectionKeepsEverySavedAnswer(t *testing.T) {
+	t.Parallel()
+	fixture, want, _ := withHistory(t, newFixtureNamed(t, filepath.Join(t.TempDir(), "raw"), "acme-old/repo-1",
+		"other/repo-2", "third/repo-3"))
+	fixture.cfg.GitHubTokens = map[string]string{"acme": fixture.tokens["acme"], "acme-old": fixture.tokens["acme-old"],
+		"other": fixture.tokens["other"]}
+	dirs := t.TempDir()
+	scoped, finished := filepath.Join(dirs, "scoped"), filepath.Join(dirs, "finished")
+	fixture.refuseRuleset(true)
+	fixture.withhold(true)
+	fresh := fixture.cfg
+	fresh.Out = scoped
+	if _, err := Collect(context.Background(), fresh); err != nil {
+		t.Fatalf("the collection given the scope: %v", err)
+	}
+	unscoped := fixture.cfg
+	unscoped.Out, unscoped.HistoryScope, unscoped.HistoryScopeSHA256 = finished, "", ""
+	if _, err := Collect(context.Background(), unscoped); err != nil {
+		t.Fatalf("the collection without the scope: %v", err)
+	}
+	carried, saved := rawFiles(t, scoped), rawFiles(t, finished)
+	history := []string{raw.RawCarriedHistoryFile, raw.RawHistoryScopeFile}
+	for _, name := range history {
+		if _, held := saved[name]; held {
+			t.Fatalf("the collection without the scope wrote %s: this test means nothing", name)
+		}
+	}
+	if lines := linesOf(carried[raw.RawCarriedHistoryFile]); len(lines) != len(want) {
+		t.Fatalf("the collection given the scope carried %d lines of history, want %d", len(lines), len(want))
+	}
+	var savedManifest raw.RawManifest
+	decodeRaw(t, saved[raw.RawManifestFile], &savedManifest)
+	for _, kind := range []string{"ruleset", "pull-request", "timeline", "repository"} {
+		if !slices.ContainsFunc(savedManifest.Unread, func(input window.UnreadableInput) bool { return input.Kind == kind }) {
+			t.Fatalf("the saved %s lists no %s among the inputs it lacks: this test means nothing", raw.RawManifestFile, kind)
+		}
+	}
+	if !slices.Equal(savedManifest.Renamed, []raw.RawRenamed{{From: "acme-old/repo-1", To: "acme/repo-1"}}) {
+		t.Fatalf("the saved %s records the renames %v: this test means nothing", raw.RawManifestFile, savedManifest.Renamed)
+	}
+	for _, name := range []string{rawPath(raw.RawMergesDir, "other__repo-2.jsonl"), rawPath(raw.RawRulesetsDir, "other__repo-2", "main.json")} {
+		if _, held := saved[name]; held {
+			t.Fatalf("the collection wrote %s: this test means nothing", name)
+		}
+	}
+	wantManifest := savedManifest
+	wantManifest.Files = maps.Clone(savedManifest.Files)
+	for _, name := range history {
+		wantManifest.Files[name] = historySHA(carried[name])
+	}
+	manifest, err := json.MarshalIndent(wantManifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest = append(manifest, '\n')
+	if !bytes.Equal(manifest, carried[raw.RawManifestFile]) {
+		t.Fatalf("the saved %s naming the history files is\n%s\nand the collection given the scope wrote\n%s",
+			raw.RawManifestFile, manifest, carried[raw.RawManifestFile])
+	}
+	var wantMarker marker
+	decodeRaw(t, saved[collectMarkerFile], &wantMarker)
+	wantMarker.CarriedHistory, wantMarker.HistoryScope = raw.RawCarriedHistoryFile, raw.RawHistoryScopeFile
+	marked, err := json.MarshalIndent(wantMarker, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked = append(marked, '\n')
+
+	// One server stands for a GitHub and a Dispatch that refuse every request, as a deployment's
+	// broker refuses the reads of a collection whose grant has ended.
+	refusing := &served{}
+	refuser := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refusing.record(r)
+		http.Error(w, `{"message":"Bad credentials: the request carries no live grant"}`, http.StatusUnauthorized)
+	}))
+	t.Cleanup(refuser.Close)
+	fixture.refuseRuleset(false)
+	fixture.withhold(false)
+	later := fixture.cfg.Now().Add(24 * time.Hour)
+	for _, row := range []struct {
+		name             string
+		refresh, refused bool
+	}{
+		{"a resume", false, false},
+		{"a refresh of the gathered logs", true, false},
+		{"a resume that every request is refused to", false, true},
+		{"a refresh that every request is refused to", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "raw")
+			copyRawDir(t, finished, out)
+			cfg := fixture.cfg
+			cfg.Out, cfg.Resume, cfg.RefreshLogs = out, true, row.refresh
+			cfg.Now = func() time.Time { return later }
+			if row.refused {
+				cfg.GitHubAPI, cfg.DispatchURL = refuser.URL, refuser.URL
+			}
+			mark, refusals := fixture.mark(), refusing.count()
+			if _, err := Collect(context.Background(), cfg); err != nil {
+				t.Fatalf("the resume given the scope: %v", err)
+			}
+			for _, sent := range slices.Concat(fixture.since(mark), refusing.since(refusals)) {
+				read := "a read of an answer the directory holds"
+				if strings.Contains(sent.path, "/rules/branches/") || strings.Contains(sent.path, "/rulesets/") {
+					read = "a read of the merge queue's settings"
+				}
+				t.Errorf("the resume sent %s %s?%s, %s", sent.method, sent.path, sent.query, read)
+			}
+			after := rawFiles(t, out)
+			for _, name := range changedFiles(saved, after) {
+				if !slices.Contains(history, name) && name != raw.RawManifestFile && name != collectMarkerFile {
+					t.Errorf("the resume changed %s:\n got %s\nwant %s", name, excerpt(after[name]), excerpt(saved[name]))
+				}
+			}
+			for _, name := range history {
+				if !bytes.Equal(after[name], carried[name]) {
+					t.Errorf("the resume wrote %s\n%s\nwhere the collection given the scope wrote\n%s", name,
+						excerpt(after[name]), excerpt(carried[name]))
+				}
+			}
+			if !bytes.Equal(after[raw.RawManifestFile], manifest) {
+				t.Errorf("the resume wrote %s\n%s\nwant the saved one naming the history files\n%s", raw.RawManifestFile,
+					after[raw.RawManifestFile], manifest)
+			}
+			if !bytes.Equal(after[collectMarkerFile], marked) {
+				t.Errorf("the resume wrote %s\n%s\nwant the saved one naming the history files\n%s", collectMarkerFile,
+					after[collectMarkerFile], marked)
+			}
+			if _, err := raw.Build(out, raw.BuildOptions{}); err != nil {
+				t.Errorf("raw.Build of the resumed directory: %v", err)
+			}
+		})
+	}
+	t.Run("a directory that lacks a file raw.json names", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "raw")
+		copyRawDir(t, finished, out)
+		lacked := rawPath(raw.RawTimelinesDir, raw.RepoDir("acme/repo-1"), "10.jsonl")
+		removeRaw(t, out, lacked)
+		held := rawFiles(t, out)
+		cfg := fixture.cfg
+		cfg.Out, cfg.Resume = out, true
+		mark := fixture.mark()
+		if _, err := Collect(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), lacked) {
+			t.Errorf("the resume of a directory that lacks %s gave %v, want a refusal naming it", lacked, err)
+		}
+		for _, sent := range fixture.since(mark) {
+			t.Errorf("the refused resume sent %s %s?%s", sent.method, sent.path, sent.query)
+		}
+		if changed := changedFiles(held, rawFiles(t, out)); len(changed) > 0 {
+			t.Errorf("the refused resume changed %v", changed)
+		}
+	})
+}
+
 func TestTheHistoryCarryKeepsTheAdoptionsOfItsIssuesAlone(t *testing.T) {
 	t.Parallel()
 	fixture, _, source := historyFixture(t)
@@ -246,7 +421,13 @@ const historyReachLine = `{"time":"2001-03-05T09:00:00Z","msg":"admission: slot 
 
 func historyFixture(t *testing.T) (*fixture, []string, string) {
 	t.Helper()
-	fixture := newFixture(t, filepath.Join(t.TempDir(), "raw"))
+	return withHistory(t, newFixture(t, filepath.Join(t.TempDir(), "raw")))
+}
+
+// withHistory gives the fixture's collection gathered files of pre-reach history and the scope
+// of their carry, and answers the lines the carry keeps and the sha256 of their source file.
+func withHistory(t *testing.T, fixture *fixture) (*fixture, []string, string) {
+	t.Helper()
 	root := t.TempDir()
 	want := []string{
 		`{ "time":"2001-03-05T07:00:00Z", "msg":"admission: a slot held an issue whose worker had no task, so its phase is started again", "issue":"ACME-1", "generation":2 }`,

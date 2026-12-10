@@ -189,6 +189,9 @@ type fixture struct {
 	// rulesetRefused, where set, has the fake GitHub refuse the read of the merge queue's
 	// ruleset, as GitHub refuses a read the token's App holds no permission of.
 	rulesetRefused bool
+	// withheld, where set, has the fake GitHub answer 404 for #77 and for the timeline of #20, as
+	// GitHub answers a pull request it no longer has or a timeline it does not serve.
+	withheld bool
 	// gitArgv is every git command line the collector ran, which its seam records.
 	gitArgv [][]string
 	mu      sync.Mutex
@@ -414,6 +417,21 @@ func (f *fixture) refusesRuleset() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.rulesetRefused
+}
+
+// withhold has the fake GitHub answer 404 for #77 and for the timeline of #20 where withheld is
+// set, and answer both where it is not.
+func (f *fixture) withhold(withheld bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.withheld = withheld
+}
+
+// withholds says whether the fake GitHub answers 404 for #77 and for the timeline of #20.
+func (f *fixture) withholds() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.withheld
 }
 
 // marks is how many requests each fake has served, which since reads the requests after.
@@ -793,6 +811,8 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 	switch {
 	case path == repo, f.renamed != "" && path == "/repos/"+f.renamed:
 		fmt.Fprint(w, `{"full_name":"acme/repo-1"}`)
+	case f.withholds() && (path == repo+"/pulls/77" || path == repo+"/issues/20/timeline"):
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 	case path == repo+"/pulls/10":
 		fmt.Fprint(w, f.pull10())
 	case path == repo+"/pulls/20":

@@ -102,6 +102,16 @@ Both files belong to `collect.json` and `raw.json`; `build` refuses a history ca
 The option sends no request, changes no window boundary, and leaves the other three carries' rules unchanged.
 Without it, collection output is unchanged; a resume or refresh keeps an existing history carry and scope record byte for byte.
 Keep original collections immutable and run collection on copies when adding this evidence.
+To add the carry to a finished collection, copy its directory and run `collect --resume` on the copy, with `--refresh-logs` or without it, given the flags of that collection and the two options.
+Such a resume keeps every answer of GitHub and Dispatch the directory holds and sends either no request.
+It reads each repository under the name the collection resolved, as `raw.json`'s `renamed` records it, and keeps each `rulesets/<owner>__<repo>/<branch>.json` byte for byte.
+It reads no repository the collection read nothing of, and no pull request, timeline, base-branch walk or queue setting of which the directory holds no file.
+It does not retry the missing issues, the issues with zero kept events or the missing ancestors that `collect-issues.jsonl` and `raw.json` record.
+So each input the collection could not read stays listed as `raw.json` lists it.
+It writes the two history files, and writes `collect.json` and `raw.json` again with them named, and changes no answer of GitHub or Dispatch.
+It still recomputes the physical phase carry, which changes `carried/phases.jsonl` where the current rules read the gathered files otherwise than the collection's collector did.
+It also reads again what git failed to give, as any resume of a finished directory does, so a git file holding a `git-error`, or naming a commit a clone given now holds that none held then, can change.
+A copy that lacks a file its `raw.json` names is refused before any write or request.
 
 
 The daemon's own lines:
@@ -403,7 +413,7 @@ It takes the first issue listing and project-log discovery keys from `collect-is
 The collector writes that metadata before the dependent events file becomes reusable, and keeps it after the collection finishes; it is no input of the simulated window.
 A resume sends neither a detail request nor an events request for an issue whose events file it reuses.
 An issue with no reusable events file still gets a full detail and events read, and a 404 still records a missing issue.
-The merge queue's settings are read again.
+The merge queue's settings are read again, except by a resume given the history scope of a finished collection, which keeps them, as step 1 says.
 Every resume, including one of a finished collection, requires the gathered daemon source logs and their manifests at the configured paths.
 It reads and digest-checks those files again to recompute physical phase carry and its lifecycle fences, even when `log.jsonl` and all carried files are whole.
 It reuses gate and slot carry where present and recovers either missing file from those gathered sources.
@@ -479,7 +489,7 @@ A resume with `--refresh-logs` may be given other files of the gathered lines an
 A resume recomputes physical phase carry from the gathered files and the retained generation boundaries, even when an earlier phase carry exists.
 A directory whose collection finished, which holds `raw.json`, is carried on as well: every file of it is whole, so the resume sends neither GitHub nor Dispatch a request for one of them, and it reads again what git failed to give, each repository a clone is given for now and each repository whose git file names a commit the clone holds now, writing `raw.json` again as it ends.
 For Dispatch, a finished directory's `raw.json.Files` inventory proves the completed events-file set, which the resume reuses and verifies against its recorded digests.
-With first-read metadata, a plain resume retries missing issues and issues with zero kept events.
+With first-read metadata, a plain resume retries missing issues and issues with zero kept events, unless it is given the history scope, as step 1 says.
 It follows one hop of related links from those reads and walks parent chains from the saved discovery seeds, within the same 32-level bound.
 An ancestor that now answers successfully is no longer listed as missing.
 A refresh, or a finished legacy directory without first-read metadata, restores the recorded Dispatch set offline and preserves `missingAncestors`.
@@ -488,6 +498,7 @@ For those directories, standard output reports both the issue total and the miss
 The collector does not invent historical counts or lost edges.
 Such a resume carries the inputs that collection could not read into the manifest it writes, since the answers of its walk, which name some of them, went with the collection as it finished.
 An input it reads again, as it reads the merge queue's settings each time, is listed as that read leaves it: no more where the read is answered, and with this read's own reason where it fails again.
+A resume given the history scope reads none of them again and sends neither GitHub nor Dispatch any request, so each stays listed as `raw.json` listed it.
 
 `collect-walk.jsonl` holds what the walk read, in the fields the collection places a commit by rather than GitHub's answers themselves: the commits of each branch listed, the pull requests listed of each commit, and each pull request read whole for a commit.
 It, the git record, the pairs record and the verdict record of the section that follows are no inputs of the window — `raw.json` names them nowhere and `build` does not read them — and the collection removes all four as it finishes.

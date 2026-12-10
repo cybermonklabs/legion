@@ -132,8 +132,10 @@ func (c *collection) keptIssue(key string) (issueRead, bool) {
 // finishIssueReads leaves one record per issue, in key order, then a completion record. The
 // part-and-rename rule preserves the append log if this replacement stops and makes completed
 // records identical for uninterrupted and resumed collections despite concurrent issue reads.
+// A refresh, and a resume that keeps every saved answer (keepsAnswers), read no issue and leave
+// the records as they stand.
 func (c *collection) finishIssueReads() error {
-	if c.out == "" || c.discovered == nil || c.cfg.RefreshLogs {
+	if c.out == "" || c.discovered == nil || c.cfg.RefreshLogs || c.keepsAnswers() {
 		return nil
 	}
 	file, err := os.CreateTemp(c.out, collectIssuesFile+".*"+partSuffix)
@@ -310,8 +312,13 @@ func savedIssueFacts(key string, read issueRead, content []byte, each func(raw.D
 // restoreDispatch takes a completed Dispatch input set without today's listing or detail reads.
 // A legacy manifest proves the completed file set, not the original edges or no-file outcomes.
 // Held events are reused in place; the issues that still need a read go to one readIssues call
-// after both loops, so no reader writes keptIssues while the second loop reads it.
+// after both loops, so no reader writes keptIssues while the second loop reads it. A plain
+// resume asks Dispatch again for each issue its records hold no events of, a missing one among
+// them, and follows the links of what it reads; a refresh, and a resume that keeps every saved
+// answer (keepsAnswers), restore those outcomes and the missing ancestors as the records hold
+// them and send no request.
 func (c *collection) restoreDispatch(ctx context.Context) error {
+	retries := !c.cfg.RefreshLogs && !c.keepsAnswers()
 	keys := map[string]bool{}
 	var settings bool
 	if c.finished != nil {
@@ -360,7 +367,7 @@ func (c *collection) restoreDispatch(ctx context.Context) error {
 		if keys[key] || read.Events > 0 {
 			continue
 		}
-		if !c.cfg.RefreshLogs {
+		if retries {
 			reads = append(reads, key)
 		} else if read.Missing {
 			c.gone(key)
@@ -375,7 +382,7 @@ func (c *collection) restoreDispatch(ctx context.Context) error {
 	if err := c.readIssues(ctx, reads); err != nil {
 		return err
 	}
-	if !c.cfg.RefreshLogs && c.discovered != nil {
+	if retries && c.discovered != nil {
 		// Reuse the first discovery and held links, but follow the links of issues whose
 		// no-file outcomes were read again. A newly found ancestor is no longer missing.
 		related, err := c.readRelated(ctx, slices.Concat(c.discovered.Lines, reads))

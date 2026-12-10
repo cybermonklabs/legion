@@ -452,10 +452,6 @@ func (c *collection) chooseRepositories(ctx context.Context) error {
 			c.skipped = append(c.skipped, raw.RawSkipped{Repo: repo, Issues: sortedKeys(naming[repo])})
 			continue
 		}
-		if _, held := c.github.tokenFor(ownerOf(repo)); !held {
-			c.cannotRead("repository", repo, ReasonNoToken, fmt.Sprintf("no GitHub token of %s was given", ownerOf(repo)))
-			continue
-		}
 		canonical, read, err := c.resolveName(ctx, repo)
 		if err != nil {
 			return err
@@ -488,10 +484,20 @@ func (c *collection) chooseRepositories(ctx context.Context) error {
 // resolveName is the repository's canonical name, which the collection reads it under: the
 // full_name of GET /repos/<owner>/<name>, the name GitHub gives the repository whichever of its
 // names the read took, since GitHub answers a read of a name it has renamed with a redirect to
-// the repository under the name it has now. read is false for a repository GitHub does not
-// have, which the collection reads nothing more of and the window lists among the inputs it
-// lacks.
+// the repository under the name it has now. read is false for a repository whose owner, or whose
+// canonical name's owner, the collection holds no token of, and for one GitHub does not have:
+// the collection reads nothing more of it and the window lists it among the inputs it lacks. A
+// collection that keeps every saved answer takes the name the finished collection resolved
+// (savedName) and sends no request.
 func (c *collection) resolveName(ctx context.Context, repo string) (canonical string, read bool, err error) {
+	if c.keepsAnswers() {
+		canonical, read = c.savedName(repo)
+		return canonical, read, nil
+	}
+	if _, held := c.github.tokenFor(ownerOf(repo)); !held {
+		c.cannotRead("repository", repo, ReasonNoToken, fmt.Sprintf("no GitHub token of %s was given", ownerOf(repo)))
+		return "", false, nil
+	}
 	c.tried("repository", repo)
 	body, _, err := c.github.read(ctx, ownerOf(repo), c.repository(repo))
 	switch {
@@ -513,6 +519,26 @@ func (c *collection) resolveName(ctx context.Context, repo string) (canonical st
 	return canonical, true, nil
 }
 
+// savedName is resolveName of a collection that keeps every saved answer (keepsAnswers): the
+// name the finished collection read the repository under, and whether it read the repository at
+// all. The name is the one raw.json records the repository renamed to, else its own, and that
+// collection read it where the directory holds its Actions runs, which a collection reads first
+// of each repository it resolves (readRuns). A repository it read nothing of, one GitHub did not
+// have or one whose owner, or whose new name's owner, it held no token of, is read of nothing
+// again, and raw.json's entry of it among the inputs the window lacks stays as raw.json lists it
+// (unreadBefore).
+func (c *collection) savedName(repo string) (string, bool) {
+	canonical := repo
+	for _, renamed := range c.finished.Renamed {
+		if renamed.From == repo {
+			canonical = renamed.To
+			break
+		}
+	}
+	_, read := c.finished.Files[runsFile(canonical, runEvents[0])]
+	return canonical, read
+}
+
 // canonicalRepo is the name the collection reads the repository under: the name GitHub renamed
 // it to where an input names it by a name it had before, else the name given.
 func (c *collection) canonicalRepo(repo string) string {
@@ -524,7 +550,8 @@ func (c *collection) canonicalRepo(repo string) string {
 
 // readGitHub reads each repository the window's inputs name: its Actions runs, each pull request
 // of the window's issues and of the queue's other entries with its timeline, each base branch's
-// commits with the pull request GitHub records as merged as each, and each queue's settings.
+// commits with the pull request GitHub records as merged as each, and each queue's settings. A
+// collection that keeps every saved answer (keepsAnswers) sends none of those reads.
 func (c *collection) readGitHub(ctx context.Context) error {
 	if err := c.chooseRepositories(ctx); err != nil {
 		return err
@@ -546,14 +573,23 @@ func (c *collection) readGitHub(ctx context.Context) error {
 	return nil
 }
 
+// runEvents is each event whose Actions runs a collection reads of a repository, in the order it
+// reads them.
+var runEvents = []string{"merge_group", "pull_request"}
+
+// runsFile is the file of the raw directory that holds the repository's Actions runs of one event.
+func runsFile(repo, event string) string {
+	return rawPath(raw.RawRunsDir, raw.RepoDir(repo), event+".jsonl")
+}
+
 // readRuns reads the Actions runs of the window's reach, of the merge groups and of the pull
 // requests, and writes each page as it was served. A range GitHub's listing would cut at
 // runsBound runs is read as two halves, so no run of the window is left unread. A resume whose
 // directory holds the file of an event takes its pages for the answers they are and sends no
 // request for them.
 func (c *collection) readRuns(ctx context.Context, r *repoReads) error {
-	for _, event := range []string{"merge_group", "pull_request"} {
-		name := rawPath(raw.RawRunsDir, raw.RepoDir(r.name), event+".jsonl")
+	for _, event := range runEvents {
+		name := runsFile(r.name, event)
 		pages, reused, err := c.reuseLines(name)
 		if err != nil {
 			return err
@@ -646,7 +682,9 @@ func createdRange(from, to time.Time) string {
 // an attribution moves and each entry of the queue the window's merge groups hold, with its whole
 // timeline, and writes each as an input of the raw directory. An issue that names the repository
 // by a name GitHub renamed it from names this one, so a pull request of it is read once. A pull
-// request GitHub does not have is an input the window lacks, and its timeline is not read.
+// request GitHub does not have is an input the window lacks, and its timeline is not read. A
+// collection that keeps every saved answer (keepsAnswers) takes a timeline the directory holds no
+// file of as one GitHub did not have, which raw.json lists among the inputs the window lacks.
 func (c *collection) readPullRequests(ctx context.Context, r *repoReads) error {
 	numbers := map[int]bool{}
 	for named := range c.lines.pulls {
@@ -691,6 +729,9 @@ func (c *collection) readPullRequests(ctx context.Context, r *repoReads) error {
 			return err
 		}
 		if !reused {
+			if c.keepsAnswers() {
+				continue
+			}
 			subject := fmt.Sprintf("%s#%d", r.name, number)
 			c.tried("timeline", subject)
 			pages, err = c.github.pages(ctx, r.owner, c.timelineURL(r.name, number))
@@ -730,7 +771,8 @@ func (c *collection) timelineURL(repo string, number int) *url.URL {
 // of which is an input the window lacks, kept so that a second read of that pull request sends
 // no request of its own. The body is the caller's to write, and is nil where the pull request is
 // one this collection has already (a resume's directory holds its file, or another read of the
-// repository read it).
+// repository read it). A collection that keeps every saved answer (keepsAnswers) takes a pull
+// request the directory holds no file of as one of those two, which raw.json lists.
 func (c *collection) readPull(ctx context.Context, r *repoReads, number int) (json.RawMessage, bool, error) {
 	if _, held := r.pulls[number]; held {
 		return nil, true, nil
@@ -754,6 +796,10 @@ func (c *collection) readPull(ctx context.Context, r *repoReads, number int) (js
 			return nil, false, err
 		}
 		return nil, true, nil
+	}
+	if c.keepsAnswers() {
+		r.unread[number] = true
+		return nil, false, nil
 	}
 	c.tried("pull-request", subject)
 	body, _, err := c.github.read(ctx, r.owner, c.repository(r.name).JoinPath("pulls", strconv.Itoa(number)))
@@ -779,6 +825,9 @@ func (c *collection) readPull(ctx context.Context, r *repoReads, number int) (js
 // verdicts of the window's heads rest on. A resume whose directory holds the file of those
 // merges whole takes it and walks nothing (reuseMerges); one that holds the answers of the walk
 // of the collection before it takes every one of them and sends no request for one (replayWalk).
+// A collection that keeps every saved answer (keepsAnswers) walks nothing either: a finished
+// collection that wrote no file of the repository's merges placed none before the inputs' end,
+// and raw.json lists each read of that walk GitHub refused.
 func (c *collection) readMerges(ctx context.Context, r *repoReads) error {
 	branches := map[string]bool{}
 	for _, number := range r.numbers {
@@ -793,7 +842,7 @@ func (c *collection) readMerges(ctx context.Context, r *repoReads) error {
 	}
 	r.branches = sortedKeys(branches)
 	c.replayWalk(r)
-	if reused, err := c.reuseMerges(r); err != nil || reused {
+	if reused, err := c.reuseMerges(r); err != nil || reused || c.keepsAnswers() {
 		return err
 	}
 	var merges []raw.RawMerge
@@ -1031,20 +1080,21 @@ func (c *collection) walkPull(ctx context.Context, r *repoReads, number int) (ra
 // the window names the settings it took and why. A command that writes no raw directory
 // (GitWants) reads none of them: no reading of git rests on them.
 //
-// A native-evidence migration (Config.NativeEvidenceManifest) reads none of them either: it keeps
-// every answer of GitHub the finished directory holds, and the settings GitHub serves now are no
-// answer of that collection's. It takes the settings file of each branch the directory holds whole
-// as its own, and reads no branch it holds no such file of: its preflight refuses a directory that
-// lacks a file its raw.json names (prepareNativeMigration), so such a branch is one that
-// collection wrote no settings of. It tries none of those reads again, so an input that
-// collection could not read is listed as it listed it (unreadBefore).
+// A native-evidence migration (Config.NativeEvidenceManifest) reads none of them either, and nor
+// does a resume that keeps every answer the finished directory holds (keepsAnswers): the
+// settings GitHub serves now are no answer of that collection's. Each takes the settings file of
+// each branch the directory holds whole as its own, and reads no branch it holds no such file of:
+// its preflight refuses a directory that lacks a file its raw.json names (prepareNativeMigration,
+// readEarlier), so such a branch is one that collection wrote no settings of. Neither tries those
+// reads again, so an input that collection could not read is listed as it listed it
+// (unreadBefore).
 func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
 	if c.out == "" {
 		return nil
 	}
 	for _, branch := range r.branches {
 		name := rawPath(raw.RawRulesetsDir, raw.RepoDir(r.name), branch+".json")
-		if c.cfg.NativeEvidenceManifest != "" {
+		if c.cfg.NativeEvidenceManifest != "" || c.keepsAnswers() {
 			if _, _, err := c.reuse(name); err != nil {
 				return err
 			}

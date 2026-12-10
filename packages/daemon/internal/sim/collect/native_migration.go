@@ -351,14 +351,9 @@ func (c *collection) prepareNativeMigration(journal bool) error {
 			c.cfg.Before, c.cfg.After)
 	}
 	if lacked := c.lackedFiles(); len(lacked) > 0 {
-		// The first few name the case; the count says how far it reaches.
-		const shown = 5
-		listed := strings.Join(lacked[:min(len(lacked), shown)], ", ")
-		if len(lacked) > shown {
-			listed += fmt.Sprintf(", and %d more", len(lacked)-shown)
-		}
 		return c.nativeRefused("the directory does not hold %d of the files its %s names, each an answer the collection "+
-			"saved, which the migration keeps as it stands and reads no more: %s", len(lacked), raw.RawManifestFile, listed)
+			"saved, which the migration keeps as it stands and reads no more: %s", len(lacked), raw.RawManifestFile,
+			someNames(lacked))
 	}
 
 	manifests := &sourceAudit{}
@@ -474,8 +469,9 @@ func (c *collection) nativeRefused(format string, args ...any) error {
 }
 
 // lackedFiles is each file the finished directory's raw.json names that the directory does not
-// hold, sorted. A migration keeps every answer the collection saved as it stands, so it would
-// otherwise either read such an answer again or leave the window without it.
+// hold, sorted. A migration, and a resume that keeps every saved answer (keepsAnswers), keep every
+// answer the collection saved as it stands, so either would otherwise read such an answer again or
+// leave the window without it.
 func (c *collection) lackedFiles() []string {
 	var lacked []string
 	for _, name := range sortedKeys(c.finished.Files) {
@@ -484,6 +480,17 @@ func (c *collection) lackedFiles() []string {
 		}
 	}
 	return lacked
+}
+
+// someNames names the first few of names, which name the case, and how many more there are,
+// which says how far it reaches.
+func someNames(names []string) string {
+	const shown = 5
+	listed := strings.Join(names[:min(len(names), shown)], ", ")
+	if len(names) > shown {
+		listed += fmt.Sprintf(", and %d more", len(names)-shown)
+	}
+	return listed
 }
 
 // inventoryDiffers is the first difference of an inventory the manifest gives from the files the
