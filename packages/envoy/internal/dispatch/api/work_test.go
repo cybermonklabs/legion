@@ -101,7 +101,7 @@ func (rig *canonicalRig) selection(id string) canonicalSelectionInput {
 		CompositionIssue:            rig.composition,
 		SelectedVersions:            []workgraph.CanonicalSourceVersion{{Issue: rig.source, Generation: 1}},
 		ExpectedManagementRevisions: map[string]int64{rig.subject.workID(): 0},
-		AgreedVerification:          json.RawMessage(`[{"check":"build","version":1}]`),
+		AgreedVerification:          json.RawMessage(fmt.Sprintf(`[{"issue":%q,"check":"build","version":1}]`, rig.source)),
 		Bindings: []canonicalBindingInput{{Source: rig.subject, ViewIssue: rig.view, SourceWriter: "legion-daemon:ACME",
 			ManagerSession: "manager-a", ManagerClaim: rig.managerClaim, ManagerClaimIssue: rig.source, AssignedAllocation: "allocation-a"}},
 		Reservations: []canonicalReservationChange{{WorkID: rig.subject.workID(), Kind: "management", Action: "acquire",
@@ -977,18 +977,8 @@ func (rig *canonicalRig) makePrivate(t *testing.T, project string) {
 	}
 }
 
-// checkedIssues is the sorted issues the agreed checks of agreed, a JSON array, name: none for an
-// empty value.
-func checkedIssues(t *testing.T, agreed json.RawMessage) []string {
-	t.Helper()
-	var checks []struct {
-		Issue string `json:"issue"`
-	}
-	if len(agreed) != 0 {
-		if err := json.Unmarshal(agreed, &checks); err != nil {
-			t.Fatal(err)
-		}
-	}
+// checkedIssues is the sorted issues the agreed checks name: none for none.
+func checkedIssues(checks []workgraph.CanonicalAgreedCheck) []string {
 	var named []string
 	for _, check := range checks {
 		named = append(named, check.Issue)
@@ -1045,7 +1035,7 @@ func TestAWorkViewOmitsTheSelectionEntriesItsReaderCannotSee(t *testing.T) {
 		for _, disposition := range selection.Dispositions {
 			disposed = append(disposed, disposition.WorkID)
 		}
-		return disposed, checkedIssues(t, selection.AgreedVerification)
+		return disposed, checkedIssues(selection.AgreedVerification)
 	}
 	both := []string{rig.source, foreign}
 	slices.Sort(both)
@@ -1105,11 +1095,11 @@ func TestAnOperationAnswerOmitsTheSelectionEntriesItsReaderCannotSee(t *testing.
 		t.Helper()
 		answered := decodeBody[workgraph.WorkOperationReceipt](t, response)
 		var selection struct {
-			AgreedVerification json.RawMessage `json:"agreed_verification"`
+			AgreedVerification []workgraph.CanonicalAgreedCheck `json:"agreed_verification"`
 		}
 		var decided struct {
 			Decision struct {
-				AgreedVerification json.RawMessage `json:"agreed_verification"`
+				AgreedVerification []workgraph.CanonicalAgreedCheck `json:"agreed_verification"`
 			} `json:"decision"`
 		}
 		if err := json.Unmarshal(answered.Receipt, &selection); err != nil {
@@ -1118,7 +1108,7 @@ func TestAnOperationAnswerOmitsTheSelectionEntriesItsReaderCannotSee(t *testing.
 		if err := json.Unmarshal(answered.Intent, &decided); err != nil {
 			t.Fatal(err)
 		}
-		return checkedIssues(t, selection.AgreedVerification), checkedIssues(t, decided.Decision.AgreedVerification)
+		return checkedIssues(selection.AgreedVerification), checkedIssues(decided.Decision.AgreedVerification)
 	}
 	both := []string{rig.source, foreign}
 	slices.Sort(both)
@@ -1136,6 +1126,42 @@ func TestAnOperationAnswerOmitsTheSelectionEntriesItsReaderCannotSee(t *testing.
 	}
 	if receipt, _ := checksIn(read("manager-a", operation.OperationID)); !reflect.DeepEqual(receipt, []string{rig.source}) {
 		t.Fatalf("manager-a, who cannot see OTHER, read checks on %q in the release's receipt, want %q", receipt, rig.source)
+	}
+}
+
+// TestASelectionRefusesAnAgreedCheckOfAnyOtherShape: an agreed check is {"issue", "check",
+// "version"} with a nonblank issue and check, a version of 1 or more, and no other member, so that
+// every entry names the issue its readers must see. A selection whose agreed_verification holds an
+// entry of any other shape, or is null or no list, answers 400 WORK_INPUT, changes nothing and
+// stores no operation.
+func TestASelectionRefusesAnAgreedCheckOfAnyOtherShape(t *testing.T) {
+	t.Parallel()
+	rig := newCanonicalRig(t, true)
+	for _, refused := range []struct {
+		name, id string
+		agreed   json.RawMessage
+	}{
+		{"holds an entry with an unknown member", "agreed-check-unknown-member",
+			json.RawMessage(fmt.Sprintf(`[{"issue":%q,"check":"build","version":1,"reader":"everyone"}]`, rig.source))},
+		{"holds an entry whose issue is no string", "agreed-check-numbered-issue", json.RawMessage(`[{"issue":1,"check":"build","version":1}]`)},
+		{"holds an entry that names no issue", "agreed-check-no-issue", json.RawMessage(`[{"check":"build","version":1}]`)},
+		{"holds an entry with a blank check", "agreed-check-blank-check", json.RawMessage(fmt.Sprintf(`[{"issue":%q,"check":" ","version":1}]`, rig.source))},
+		{"holds an entry whose version is below 1", "agreed-check-version-zero", json.RawMessage(fmt.Sprintf(`[{"issue":%q,"check":"build","version":0}]`, rig.source))},
+		{"is no list", "agreed-check-object", json.RawMessage(fmt.Sprintf(`{"issue":%q,"check":"build","version":1}`, rig.source))},
+		{"is null", "agreed-check-null", json.RawMessage(`null`)},
+	} {
+		t.Run(refused.id, func(t *testing.T) {
+			selection := rig.selection(refused.id)
+			selection.AgreedVerification = refused.agreed
+			before := rig.structuralState(t)
+			response := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, refused.id)
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("a selection whose agreed_verification %s answered %d %s, want 400 WORK_INPUT", refused.name, response.Code, response.Body.String())
+			}
+			canonicalCode(t, response, http.StatusBadRequest, "WORK_INPUT")
+			rig.unchanged(t, before)
+			canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-operations/"+refused.id, nil, ""), http.StatusNotFound, "WORK_NOT_FOUND")
+		})
 	}
 }
 
@@ -1430,7 +1456,9 @@ func TestCanonicalDispositionSelectionHasOneCommitDecision(t *testing.T) {
 		t.Fatalf("consented selection did not register its new composition: %+v", compositionView)
 	}
 	composition := compositionView.Selection
-	if composition == nil || composition.CompositionRevision != 1 || !strings.Contains(string(composition.AgreedVerification), `"build"`) {
+	if composition == nil || composition.CompositionRevision != 1 || !slices.ContainsFunc(composition.AgreedVerification, func(check workgraph.CanonicalAgreedCheck) bool {
+		return check.Check == "build"
+	}) {
 		t.Fatalf("disposition lost its selected revision or agreed verification: %+v", composition)
 	}
 }

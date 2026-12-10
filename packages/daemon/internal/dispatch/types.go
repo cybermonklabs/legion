@@ -1104,6 +1104,15 @@ type WorkSourceVersion struct {
 	Version    int    `json:"version"`
 }
 
+// WorkAgreedCheck is one check a selection's participants agreed on: the issue it checks, the
+// check's block id there, and the check's version, 1 or more. Dispatch refuses an agreed check
+// with a blank issue or check, or a version below 1.
+type WorkAgreedCheck struct {
+	Issue   string `json:"issue"`
+	Check   string `json:"check"`
+	Version int    `json:"version"`
+}
+
 // WorkBindingInput binds one original to a contextual view issue: the source writer whose
 // consent the original's changes need, and its manager, a session with the claim it manages the
 // work by (a claim-owner issue and an opaque reference), or no manager at all.
@@ -1145,8 +1154,9 @@ type WorkReservationChange struct {
 // WorkSelection is the body of POST /api/v2/work-selections (HTTPClient.PostWorkSelection): under
 // the durable operation OperationID and its prepared source state, the composition workflow's
 // selection of source versions, with the bindings, reservations and dispositions it commits
-// together, each at its expected revision. A nil SelectedVersions is sent as the empty selection
-// it means, [], since Dispatch refuses a null one.
+// together, each at its expected revision, and the agreed checks it adds, none where it names
+// none. A nil SelectedVersions is sent as the empty selection it means, [], since Dispatch refuses
+// a null one.
 type WorkSelection struct {
 	OperationID                 string                  `json:"operation_id"`
 	PreparedState               json.RawMessage         `json:"prepared_state"`
@@ -1155,7 +1165,7 @@ type WorkSelection struct {
 	ExpectedCompositionRevision int64                   `json:"expected_composition_revision"`
 	SelectedVersions            []WorkSourceVersion     `json:"selected_versions"`
 	ExpectedManagementRevisions map[string]int64        `json:"expected_management_revisions"`
-	AgreedVerification          json.RawMessage         `json:"agreed_verification,omitempty"`
+	AgreedVerification          []WorkAgreedCheck       `json:"agreed_verification,omitempty"`
 	Bindings                    []WorkBindingInput      `json:"bindings"`
 	Reservations                []WorkReservationChange `json:"reservations"`
 	Dispositions                []WorkDispositionInput  `json:"dispositions"`
@@ -1337,14 +1347,14 @@ type WorkReservationRecord struct {
 	UpdatedAt        time.Time `json:"updated_at"`
 }
 
-// WorkSelectionRecord is a composition issue's selection at its revision: the selected source
-// versions and the agreed checks as Dispatch keeps them, public coordinate JSON.
+// WorkSelectionRecord is a composition issue's selection at its revision: the source versions it
+// selected and the agreed checks every selection of it has added, public coordinates.
 type WorkSelectionRecord struct {
 	CompositionIssue    string                  `json:"composition_issue"`
 	CompositionWorkID   string                  `json:"composition_work_id"`
 	CompositionRevision int64                   `json:"composition_revision"`
-	SelectedVersions    json.RawMessage         `json:"selected_versions"`
-	AgreedVerification  json.RawMessage         `json:"agreed_verification"`
+	SelectedVersions    []WorkSourceVersion     `json:"selected_versions"`
+	AgreedVerification  []WorkAgreedCheck       `json:"agreed_verification"`
 	Dispositions        []WorkDispositionRecord `json:"dispositions"`
 	OperationID         string                  `json:"operation_id"`
 	UpdatedAt           time.Time               `json:"updated_at"`

@@ -57,17 +57,18 @@ type WorkReservationRecord struct {
 	UpdatedAt        time.Time `json:"updated_at"`
 }
 
-// WorkSelectionRecord keeps the source-version vector and agreed checks as public
-// coordinate JSON. Neither vector contains private task or workflow handles.
+// WorkSelectionRecord is a composition issue's selection at its revision: the source versions it
+// selected and the agreed checks every selection of it has added. Neither holds private task or
+// workflow handles.
 type WorkSelectionRecord struct {
-	CompositionIssue    string                  `json:"composition_issue"`
-	CompositionWorkID   string                  `json:"composition_work_id"`
-	CompositionRevision int64                   `json:"composition_revision"`
-	SelectedVersions    json.RawMessage         `json:"selected_versions"`
-	AgreedVerification  json.RawMessage         `json:"agreed_verification"`
-	Dispositions        []WorkDispositionRecord `json:"dispositions"`
-	OperationID         string                  `json:"operation_id"`
-	UpdatedAt           time.Time               `json:"updated_at"`
+	CompositionIssue    string                   `json:"composition_issue"`
+	CompositionWorkID   string                   `json:"composition_work_id"`
+	CompositionRevision int64                    `json:"composition_revision"`
+	SelectedVersions    []CanonicalSourceVersion `json:"selected_versions"`
+	AgreedVerification  []CanonicalAgreedCheck   `json:"agreed_verification"`
+	Dispositions        []WorkDispositionRecord  `json:"dispositions"`
+	OperationID         string                   `json:"operation_id"`
+	UpdatedAt           time.Time                `json:"updated_at"`
 }
 
 type WorkDispositionRecord struct {
@@ -112,8 +113,8 @@ type WorkConsent struct {
 }
 
 // WorkOperationReceipt is a durable decision, including its public result. An answer of it leaves
-// out the entries its reader cannot see. A pending transition has not activated its prepared
-// disposition.
+// out the entries its reader cannot see (SelectionEntryFilter). A pending transition has not
+// activated its prepared disposition.
 type WorkOperationReceipt struct {
 	OperationID       string          `json:"operation_id"`
 	ActorLogin        string          `json:"actor_login"`

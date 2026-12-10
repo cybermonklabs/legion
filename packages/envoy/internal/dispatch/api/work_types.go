@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 )
@@ -65,6 +67,10 @@ func (in canonicalReservationChange) write() workgraph.ReservationInput {
 		Allocation: in.Allocation, StepRef: in.StepRef}
 }
 
+// canonicalSelectionInput is the body of POST /api/v2/work-selections. AgreedVerification is a
+// list of workgraph.CanonicalAgreedCheck, held as the request sent it so that agreedChecks can
+// refuse any other shape as 400 WORK_INPUT rather than the decoder's INVALID_JSON, and can tell a
+// null from a body that leaves the member out, which adds no check.
 type canonicalSelectionInput struct {
 	OperationID                 string                             `json:"operation_id"`
 	PreparedState               json.RawMessage                    `json:"prepared_state"`
@@ -77,6 +83,24 @@ type canonicalSelectionInput struct {
 	Bindings                    []canonicalBindingInput            `json:"bindings"`
 	Reservations                []canonicalReservationChange       `json:"reservations"`
 	Dispositions                []canonicalDispositionInput        `json:"dispositions"`
+}
+
+// agreedChecks reads the body's agreed checks strictly: none for a body that leaves the member
+// out, and workgraph.ErrInvalidInput for a null, a value that is no list, or an entry that is no
+// {"issue", "check", "version"} object of those types alone, an unknown member among them.
+// workgraph.Intent refuses an entry whose issue or check is blank or whose version is below 1.
+func (in canonicalSelectionInput) agreedChecks() ([]workgraph.CanonicalAgreedCheck, error) {
+	if len(in.AgreedVerification) == 0 {
+		return nil, nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(in.AgreedVerification))
+	decoder.DisallowUnknownFields()
+	var checks []workgraph.CanonicalAgreedCheck
+	if err := decoder.Decode(&checks); err != nil || checks == nil {
+		return nil, fmt.Errorf(`%w: agreed_verification is a list of checks {"issue": "<issue key>", "check": "<block id>", "version": <1 or more>}, each with no other member`,
+			workgraph.ErrInvalidInput)
+	}
+	return checks, nil
 }
 
 // Acknowledgements use this same reservations route. operation_id and digest

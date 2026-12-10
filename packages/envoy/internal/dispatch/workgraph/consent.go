@@ -18,59 +18,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// operationIntent is the envelope an operation stores its decision in, as Intent encodes it: the
+// operation's kind and the decision D, which Intent writes as a Decision and a reader reads as the
+// decision it needs (SelectionRegistrations, SelectionEntryFilter).
+type operationIntent[D any] struct {
+	Kind     string `json:"kind"`
+	Decision D      `json:"decision"`
+}
+
 // Intent canonicalizes the complete requested decision before consent is collected.
 // The authenticated actor and event are not intent. PreparedState is intent: a
 // caller cannot replace its source preparation after another participant agrees.
+// The decision's own prepare names its operation's kind, scope and expected revisions.
 func Intent(input Decision) (preparedOperation, error) {
 	op := preparedOperation{decision: input}
-	var expected any
-	var kind string
-	switch in := input.(type) {
-	case SelectionInput:
-		op.OperationInput, kind = in.Operation, OperationSelection
-		op.workID, op.compositionIssue = in.CompositionWorkID, in.CompositionIssue
-		op.state.ScopeIssues = []string{in.CompositionIssue}
-		for _, version := range in.SelectedVersions {
-			if version.Issue != "" {
-				op.state.ScopeIssues = append(op.state.ScopeIssues, version.Issue)
-			}
-		}
-		for _, registration := range in.Registrations {
-			op.state.ScopeIssues = append(op.state.ScopeIssues, registration.OriginIssue)
-		}
-		expected = map[string]any{"composition_revision": in.ExpectedCompositionRevision, "management_revisions": in.ExpectedManagementRevisions}
-		for _, binding := range in.Bindings {
-			op.state.ScopeIssues = append(op.state.ScopeIssues, binding.ViewIssue)
-			if binding.ManagerClaimIssue != "" {
-				op.state.ScopeIssues = append(op.state.ScopeIssues, binding.ManagerClaimIssue)
-			}
-		}
-		for _, reservation := range in.Reservations {
-			if reservation.HolderClaimIssue != "" {
-				op.state.ScopeIssues = append(op.state.ScopeIssues, reservation.HolderClaimIssue)
-			}
-		}
-	case ReservationInput:
-		op.OperationInput, kind = in.Operation, OperationReservation
-		op.workID = in.WorkID
-		op.reservationKind, op.reservationAction = in.Kind, in.Action
-		if in.HolderClaimIssue != "" {
-			op.state.ScopeIssues = append(op.state.ScopeIssues, in.HolderClaimIssue)
-		}
-		expected = map[string]int64{"reservation_revision": in.ExpectedRevision}
-	case TransitionInput:
-		op.OperationInput, kind = in.Operation, OperationTransition
-		op.workID, op.compositionIssue = in.WorkID, in.CompositionIssue
-		if in.CompositionIssue != "" {
-			op.state.ScopeIssues = []string{in.CompositionIssue}
-		}
-		if in.ManagerClaimIssue != "" {
-			op.state.ScopeIssues = append(op.state.ScopeIssues, in.ManagerClaimIssue)
-		}
-		expected = map[string]any{"management_revision": in.ExpectedManagementRevision,
-			"management_revisions": in.ExpectedManagementRevisions, "composition_revision": in.ExpectedCompositionRevision}
-	default:
-		return preparedOperation{}, invalid("unknown canonical decision")
+	kind, expected, err := input.prepare(&op)
+	if err != nil {
+		return preparedOperation{}, err
 	}
 	if checkActor(op.Actor) != nil {
 		return preparedOperation{}, ErrUnauthorized
@@ -94,10 +58,7 @@ func Intent(input Decision) (preparedOperation, error) {
 			return preparedOperation{}, err
 		}
 	}
-	encoded, err := json.Marshal(struct {
-		Kind     string   `json:"kind"`
-		Decision Decision `json:"decision"`
-	}{kind, input})
+	encoded, err := json.Marshal(operationIntent[Decision]{kind, input})
 	if err != nil {
 		return preparedOperation{}, invalid("intent is not valid JSON")
 	}
@@ -177,6 +138,69 @@ func (in TransitionInput) workIDs() []string {
 		ids = append(ids, *in.Disposition.DestinationWorkID)
 	}
 	return ids
+}
+
+// prepare names a selection's operation, its scope (the composition, each selected version's and
+// registration's issue, each binding's view and manager claim, each reservation's holder claim)
+// and its expected revisions. It refuses an agreed check that does not name its issue, its check
+// and a version of 1 or more, so no stored intent holds one.
+func (in SelectionInput) prepare(op *preparedOperation) (string, any, error) {
+	for _, check := range in.AgreedVerification {
+		if strings.TrimSpace(check.Issue) == "" || strings.TrimSpace(check.Check) == "" || check.Version < 1 {
+			return "", nil, invalid("an agreed check names its issue, its check's block id and a version of 1 or more")
+		}
+	}
+	op.OperationInput = in.Operation
+	op.workID, op.compositionIssue = in.CompositionWorkID, in.CompositionIssue
+	op.state.ScopeIssues = []string{in.CompositionIssue}
+	for _, version := range in.SelectedVersions {
+		if version.Issue != "" {
+			op.state.ScopeIssues = append(op.state.ScopeIssues, version.Issue)
+		}
+	}
+	for _, registration := range in.Registrations {
+		op.state.ScopeIssues = append(op.state.ScopeIssues, registration.OriginIssue)
+	}
+	for _, binding := range in.Bindings {
+		op.state.ScopeIssues = append(op.state.ScopeIssues, binding.ViewIssue)
+		if binding.ManagerClaimIssue != "" {
+			op.state.ScopeIssues = append(op.state.ScopeIssues, binding.ManagerClaimIssue)
+		}
+	}
+	for _, reservation := range in.Reservations {
+		if reservation.HolderClaimIssue != "" {
+			op.state.ScopeIssues = append(op.state.ScopeIssues, reservation.HolderClaimIssue)
+		}
+	}
+	return OperationSelection, map[string]any{"composition_revision": in.ExpectedCompositionRevision,
+		"management_revisions": in.ExpectedManagementRevisions}, nil
+}
+
+// prepare names a reservation change's operation, its scope (the holder's claim issue) and its
+// expected reservation revision.
+func (in ReservationInput) prepare(op *preparedOperation) (string, any, error) {
+	op.OperationInput = in.Operation
+	op.workID = in.WorkID
+	op.reservationKind, op.reservationAction = in.Kind, in.Action
+	if in.HolderClaimIssue != "" {
+		op.state.ScopeIssues = append(op.state.ScopeIssues, in.HolderClaimIssue)
+	}
+	return OperationReservation, map[string]int64{"reservation_revision": in.ExpectedRevision}, nil
+}
+
+// prepare names a transition's operation, its scope (the composition issue and the new manager's
+// claim issue) and its expected revisions.
+func (in TransitionInput) prepare(op *preparedOperation) (string, any, error) {
+	op.OperationInput = in.Operation
+	op.workID, op.compositionIssue = in.WorkID, in.CompositionIssue
+	if in.CompositionIssue != "" {
+		op.state.ScopeIssues = []string{in.CompositionIssue}
+	}
+	if in.ManagerClaimIssue != "" {
+		op.state.ScopeIssues = append(op.state.ScopeIssues, in.ManagerClaimIssue)
+	}
+	return OperationTransition, map[string]any{"management_revision": in.ExpectedManagementRevision,
+		"management_revisions": in.ExpectedManagementRevisions, "composition_revision": in.ExpectedCompositionRevision}, nil
 }
 
 func (in SelectionInput) WithAuthority(actor Actor, sources []string, writers map[string]string, registrations []WorkRegistration) Decision {

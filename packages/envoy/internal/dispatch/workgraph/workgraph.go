@@ -181,10 +181,12 @@ type preparedOperation struct {
 }
 
 // Decision is one of the three canonical mutations. Its private methods seal the
-// set of decisions and keep preparation and commit dispatch inside this package.
+// set of decisions and keep preparation and commit dispatch inside this package:
+// prepare is each decision's part of Intent, and commit its part of Commit.
 type Decision interface {
 	WithAuthority(Actor, []string, map[string]string, []WorkRegistration) Decision
 	workIDs() []string
+	prepare(*preparedOperation) (kind string, expected any, err error)
 	commit(context.Context, pgx.Tx, preparedOperation) (WorkOperationReceipt, error)
 }
 
@@ -197,8 +199,19 @@ type CanonicalSourceVersion struct {
 	Version    int    `json:"version"`
 }
 
+// CanonicalAgreedCheck is one check a selection's participants agreed on: the issue it checks,
+// the check's block id there, and the check's version, 1 or more. A selection's agreed checks are
+// answered only to a reader who sees each one's issue (SelectionEntryFilter). Its name is also the
+// public OpenAPI schema name.
+type CanonicalAgreedCheck struct {
+	Issue   string `json:"issue"`
+	Check   string `json:"check"`
+	Version int    `json:"version"`
+}
+
 // SelectionInput names a canonical composition workflow and its validated sources.
 // Missing originals are registered only after the operation has every consent.
+// AgreedVerification adds checks to those the composition's selection already holds; nil adds none.
 type SelectionInput struct {
 	Operation                   OperationInput           `json:"operation"`
 	CompositionIssue            string                   `json:"composition_issue"`
@@ -208,7 +221,7 @@ type SelectionInput struct {
 	SourceWorkIDs               []string                 `json:"source_work_ids"`
 	Registrations               []WorkRegistration       `json:"registrations"`
 	ExpectedManagementRevisions map[string]int64         `json:"expected_management_revisions"`
-	AgreedVerification          json.RawMessage          `json:"agreed_verification"`
+	AgreedVerification          []CanonicalAgreedCheck   `json:"agreed_verification"`
 	Bindings                    []BindWorkInput          `json:"bindings"`
 	Reservations                []ReservationInput       `json:"reservations"`
 	Dispositions                []WorkDispositionRecord  `json:"dispositions"`

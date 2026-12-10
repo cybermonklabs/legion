@@ -87,8 +87,8 @@ func (s *server) getIssueWork(w http.ResponseWriter, r *http.Request) {
 
 // readVisibleIssueWork reads the canonical control view of the issue key, once caller sees that
 // issue and every issue, document and work the view names. The first that caller does not see
-// answers its refusal. An entry the view's selection embeds is left out instead
-// (visibleSelectionEntries).
+// answers its refusal. An entry the view's selection embeds, an agreed check or a disposition, is
+// left out instead (selectionEntryFilter).
 func readVisibleIssueWork(ctx context.Context, q queryer, caller model.Actor, key string) (workgraph.IssueWorkView, error) {
 	viewer, err := access.Resolve(ctx, q, caller)
 	if err != nil {
@@ -108,7 +108,7 @@ func readVisibleIssueWork(ctx context.Context, q queryer, caller model.Actor, ke
 		if err := canonicalSelectionAccess(ctx, q, viewer, *view.Selection); err != nil {
 			return workgraph.IssueWorkView{}, err
 		}
-		selection, err := visibleSelectionEntries(ctx, q, viewer, *view.Selection)
+		selection, err := selectionEntryFilter(ctx, q, viewer).Selection(*view.Selection)
 		if err != nil {
 			return workgraph.IssueWorkView{}, err
 		}
@@ -166,12 +166,11 @@ func canonicalBindingAccess(ctx context.Context, q queryer, viewer model.Viewer,
 	return nil
 }
 
+// canonicalSelectionAccess checks that viewer sees each source version a selection selected, its
+// issue and its document, and the selection's composition. Its agreed checks and dispositions are
+// selectionEntryFilter's to leave out.
 func canonicalSelectionAccess(ctx context.Context, q queryer, viewer model.Viewer, selection workgraph.WorkSelectionRecord) error {
-	var versions []workgraph.CanonicalSourceVersion
-	if err := json.Unmarshal(selection.SelectedVersions, &versions); err != nil {
-		return err
-	}
-	for _, version := range versions {
+	for _, version := range selection.SelectedVersions {
 		if err := canonicalIssueAccess(ctx, q, viewer, version.Issue); err != nil {
 			return err
 		}
@@ -184,26 +183,28 @@ func canonicalSelectionAccess(ctx context.Context, q queryer, viewer model.Viewe
 	return canonicalWorkAccess(ctx, q, viewer, selection.CompositionWorkID)
 }
 
-// visibleSelectionEntries is selection less each embedded disposition and each agreed check viewer
-// does not see (dispositionVisible, visibleChecks). Its selected versions and composition are
-// canonicalSelectionAccess's.
-func visibleSelectionEntries(ctx context.Context, q queryer, viewer model.Viewer, selection workgraph.WorkSelectionRecord) (workgraph.WorkSelectionRecord, error) {
-	dispositions := make([]workgraph.WorkDispositionRecord, 0, len(selection.Dispositions))
-	for _, disposition := range selection.Dispositions {
-		visible, err := dispositionVisible(ctx, q, viewer, disposition)
-		if err != nil {
-			return workgraph.WorkSelectionRecord{}, err
-		}
-		if visible {
-			dispositions = append(dispositions, disposition)
-		}
+// selectionEntryFilter is workgraph's filter of a selection's entries with viewer's two access
+// predicates: an agreed check is shown to a viewer who sees its issue, each issue's visibility
+// read once however many entries the filter judges, and a disposition as dispositionVisible
+// judges it.
+func selectionEntryFilter(ctx context.Context, q queryer, viewer model.Viewer) workgraph.SelectionEntryFilter {
+	visible := make(map[string]bool)
+	return workgraph.SelectionEntryFilter{
+		Check: func(check workgraph.CanonicalAgreedCheck) (bool, error) {
+			if shown, read := visible[check.Issue]; read {
+				return shown, nil
+			}
+			shown, err := seen(canonicalIssueAccess(ctx, q, viewer, check.Issue))
+			if err != nil {
+				return false, err
+			}
+			visible[check.Issue] = shown
+			return shown, nil
+		},
+		Disposition: func(disposition workgraph.WorkDispositionRecord) (bool, error) {
+			return dispositionVisible(ctx, q, viewer, disposition)
+		},
 	}
-	checks, _, err := visibleChecks(ctx, q, viewer)(selection.AgreedVerification)
-	if err != nil {
-		return workgraph.WorkSelectionRecord{}, err
-	}
-	selection.Dispositions, selection.AgreedVerification = dispositions, checks
-	return selection, nil
 }
 
 // dispositionVisible is whether viewer sees a disposition a selection embeds: its work, its
@@ -216,32 +217,6 @@ func dispositionVisible(ctx context.Context, q queryer, viewer model.Viewer, dis
 	return seen(err)
 }
 
-// visibleChecks is the filter of a JSON array of agreed checks to those viewer sees: a check that
-// names an issue by those who see that issue, and a check that names none by everyone. It reads
-// each issue's visibility once, however many arrays it filters.
-func visibleChecks(ctx context.Context, q queryer, viewer model.Viewer) jsonFilter {
-	visible := make(map[string]bool)
-	return func(checks json.RawMessage) (json.RawMessage, bool, error) {
-		return visibleElements(checks, func(check json.RawMessage) (bool, error) {
-			var named struct {
-				Issue string `json:"issue"`
-			}
-			if json.Unmarshal(check, &named) != nil || named.Issue == "" {
-				return true, nil
-			}
-			if shown, read := visible[named.Issue]; read {
-				return shown, nil
-			}
-			shown, err := seen(canonicalIssueAccess(ctx, q, viewer, named.Issue))
-			if err != nil {
-				return false, err
-			}
-			visible[named.Issue] = shown
-			return shown, nil
-		})
-	}
-}
-
 // seen reads an access check's answer: ErrNotFound is a record the viewer does not see, and any
 // other error is answered.
 func seen(err error) (bool, error) {
@@ -249,69 +224,6 @@ func seen(err error) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
-}
-
-// jsonFilter answers a stored JSON value less what it leaves out, and whether it left anything out.
-// A filter that leaves nothing out answers the value itself, byte for byte.
-type jsonFilter func(json.RawMessage) (json.RawMessage, bool, error)
-
-// visibleElements filters entries, a JSON array, to the elements visible answers true for. An
-// empty value, and a null, are kept as they are.
-func visibleElements(entries json.RawMessage, visible func(json.RawMessage) (bool, error)) (json.RawMessage, bool, error) {
-	if len(entries) == 0 {
-		return entries, false, nil
-	}
-	var elements []json.RawMessage
-	if err := json.Unmarshal(entries, &elements); err != nil {
-		return nil, false, err
-	}
-	kept := make([]json.RawMessage, 0, len(elements))
-	for _, element := range elements {
-		shown, err := visible(element)
-		if err != nil {
-			return nil, false, err
-		}
-		if shown {
-			kept = append(kept, element)
-		}
-	}
-	if len(kept) == len(elements) {
-		return entries, false, nil
-	}
-	encoded, err := json.Marshal(kept)
-	return encoded, true, err
-}
-
-// filterMembers applies each filter of filters to the member of object, a JSON object, that it
-// names. Where one leaves something out, it re-encodes object with that member replaced, every
-// other member keeping its stored bytes; where none does, it answers object itself.
-func filterMembers(object json.RawMessage, filters map[string]jsonFilter) (json.RawMessage, bool, error) {
-	if len(object) == 0 {
-		return object, false, nil
-	}
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(object, &members); err != nil {
-		return nil, false, err
-	}
-	filtered := false
-	for name, filter := range filters {
-		value, held := members[name]
-		if !held {
-			continue
-		}
-		kept, left, err := filter(value)
-		if err != nil {
-			return nil, false, err
-		}
-		if left {
-			members[name], filtered = kept, true
-		}
-	}
-	if !filtered {
-		return object, false, nil
-	}
-	encoded, err := json.Marshal(members)
-	return encoded, true, err
 }
 
 // canonicalDispositionAccess checks that viewer sees the issue of the selection that committed a
@@ -493,41 +405,11 @@ func (s *server) workOperationAccess(r *http.Request, q queryer, operation workg
 
 // visibleWorkOperation is operation as viewer may read it: workOperationAccess checks none of the
 // issues an agreed check names, and none of the earlier selections whose checks a committed
-// selection's receipt carries. So the agreed checks of a selection's intent, the one decision
-// that names them, and a committed selection's receipt's checks and dispositions, hold only the
-// entries viewer sees (visibleChecks, dispositionVisible), one filter of checks serving the
-// intent and the receipt. Only a value that loses an entry is re-encoded; an operation that loses
-// none is answered as stored. Every answer of an operation passes through here.
+// selection's receipt carries. So a selection's intent and committed receipt hold only the agreed
+// checks and dispositions viewer sees (selectionEntryFilter), and an operation that loses none is
+// answered as stored. Every answer of an operation passes through here.
 func visibleWorkOperation(ctx context.Context, q queryer, viewer model.Viewer, operation workgraph.WorkOperationReceipt) (workgraph.WorkOperationReceipt, error) {
-	if operation.OperationKind != workgraph.OperationSelection {
-		return operation, nil
-	}
-	checks := visibleChecks(ctx, q, viewer)
-	intent, _, err := filterMembers(operation.Intent, map[string]jsonFilter{"decision": func(decision json.RawMessage) (json.RawMessage, bool, error) {
-		return filterMembers(decision, map[string]jsonFilter{"agreed_verification": checks})
-	}})
-	if err != nil {
-		return workgraph.WorkOperationReceipt{}, err
-	}
-	operation.Intent = intent
-	if operation.Status != workgraph.StatusCommitted {
-		return operation, nil
-	}
-	receipt, _, err := filterMembers(operation.Receipt, map[string]jsonFilter{"agreed_verification": checks,
-		"dispositions": func(dispositions json.RawMessage) (json.RawMessage, bool, error) {
-			return visibleElements(dispositions, func(entry json.RawMessage) (bool, error) {
-				var disposition workgraph.WorkDispositionRecord
-				if err := json.Unmarshal(entry, &disposition); err != nil {
-					return false, err
-				}
-				return dispositionVisible(ctx, q, viewer, disposition)
-			})
-		}})
-	if err != nil {
-		return workgraph.WorkOperationReceipt{}, err
-	}
-	operation.Receipt = receipt
-	return operation, nil
+	return selectionEntryFilter(ctx, q, viewer).Operation(operation)
 }
 
 type canonicalSourceRegistration struct {
@@ -620,6 +502,10 @@ func (s *server) postWorkSelection(w http.ResponseWriter, r *http.Request) {
 		if body.Composition.Kind != workgraph.KindWorkflow || body.CompositionIssue == "" {
 			return canonicalBuild{}, workgraph.ErrInvalidInput
 		}
+		agreed, err := body.agreedChecks()
+		if err != nil {
+			return canonicalBuild{}, err
+		}
 		compositionID, err := resolveCanonicalSource(ctx, q, body.Composition)
 		if err != nil {
 			return canonicalBuild{}, err
@@ -627,7 +513,7 @@ func (s *server) postWorkSelection(w http.ResponseWriter, r *http.Request) {
 		in := workgraph.SelectionInput{Operation: workgraph.OperationInput{ID: body.OperationID, PreparedState: body.PreparedState},
 			CompositionIssue: body.CompositionIssue, CompositionWorkID: compositionID,
 			ExpectedCompositionRevision: body.ExpectedCompositionRevision, SelectedVersions: body.SelectedVersions,
-			ExpectedManagementRevisions: body.ExpectedManagementRevisions, AgreedVerification: body.AgreedVerification}
+			ExpectedManagementRevisions: body.ExpectedManagementRevisions, AgreedVerification: agreed}
 		built := canonicalBuild{Sources: []canonicalSourceRegistration{{Source: body.Composition, ID: compositionID}}, Issues: []string{body.Composition.Issue, body.CompositionIssue}}
 		for _, version := range body.SelectedVersions {
 			source := canonicalWorkSource{Kind: workgraph.KindWorkflow, Issue: version.Issue, Generation: version.Generation,
@@ -1123,8 +1009,8 @@ const canonicalWriteDescription = "New entry is disabled by default (409 CANONIC
 	"a write that names a work whose binding GET /api/v2/work-operations/{operation} would refuse its caller is refused with the read's refusal, and nothing changes. " +
 	"A binding's view_issue must be an issue whose recorded source writer the caller is itself (the writer of that issue's newest plan, else its project's Legion daemon); " +
 	"writing an original whose issue is that view is no such authority. Any other view is refused 403 WORK_UNAUTHORIZED before any consent is recorded, and nothing changes. " +
-	"In the answer and in a replay of its key, an operation's intent holds only the agreed-verification entries the caller can see, " +
-	"and a committed selection's receipt only the agreed-verification entries and dispositions the caller can see. " +
+	"In the answer and in a replay of its key, an operation's intent holds only the agreed checks whose issue the caller can see, " +
+	"and a committed selection's receipt only the agreed checks whose issue the caller can see and the dispositions whose work, selection issue and destination it can see. " +
 	"Final fact application and scheduling stay in the source daemon."
 
 func canonicalWriteRefusals() []apicode.Refusal {

@@ -1,6 +1,7 @@
 package workgraph
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -214,7 +215,7 @@ func TestWorkSelectionCASIsAtomic(t *testing.T) {
 	selection := SelectionInput{Operation: operation("select-first"), CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
 		Registrations:      registrationsFor(composition, work),
 		SelectedVersions:   []CanonicalSourceVersion{{Issue: "ACME-1", Version: 1}},
-		AgreedVerification: json.RawMessage(`[{"issue":"ACME-1","check":"build","version":1}]`),
+		AgreedVerification: []CanonicalAgreedCheck{{Issue: "ACME-1", Check: "build", Version: 1}},
 		Bindings:           []BindWorkInput{bindingFor(work, "ACME-2")},
 		Reservations:       []ReservationInput{{WorkID: work.WorkID, Kind: ReservationExecution, Action: "acquire", HolderSession: "worker", HolderClaim: "worker-claim", HolderClaimIssue: "ACME-1"}}}
 	absentStale := selection
@@ -285,7 +286,7 @@ func TestWorkSelectionCASIsAtomic(t *testing.T) {
 		t.Fatalf("the losing selection's receipt = %v, want none", err)
 	}
 	latest := issueWork(t, database, "ACME-3").Selection
-	if latest == nil || latest.CompositionRevision != 2 || !strings.Contains(string(latest.AgreedVerification), `"build"`) {
+	if latest == nil || latest.CompositionRevision != 2 || !slices.Contains(latest.AgreedVerification, CanonicalAgreedCheck{Issue: "ACME-1", Check: "build", Version: 1}) {
 		t.Fatalf("latest selection = %+v, want revision 2 retaining the agreed check", latest)
 	}
 	t.Run("unregistered-source", func(t *testing.T) {
@@ -1134,4 +1135,76 @@ func prepareTestConsent(t *testing.T, database *store.Store, input Decision) {
 		return err
 	})
 	acknowledgePending(t, database, pending.OperationID)
+}
+
+// TestASelectionEntryFilterReencodesOnlyTheMembersThatLoseAnEntry: a committed selection the
+// filter leaves whole is answered as stored, byte for byte. One that loses an agreed check of its
+// intent's decision, and an agreed check and a disposition of its receipt, is re-encoded only in
+// those members: the intent's kind, each other member of its decision and of its receipt, and each
+// entry kept keep their stored bytes, compacted as every answer is.
+func TestASelectionEntryFilterReencodesOnlyTheMembersThatLoseAnEntry(t *testing.T) {
+	t.Parallel()
+	kept, hidden := `{"issue": "ACME-1", "check": "build", "version": 1}`, `{"issue": "OTHER-1", "check": "build", "version": 1}`
+	stored := WorkOperationReceipt{OperationID: "filtered-selection", OperationKind: OperationSelection, Status: StatusCommitted,
+		Intent: json.RawMessage(`{"kind": "selection", "decision": {"composition_issue": "ACME-3", "operation": {"prepared_state": {"z": 2, "a": 1}}, ` +
+			`"agreed_verification": [` + kept + `, ` + hidden + `]}}`),
+		Receipt: json.RawMessage(`{"composition_issue": "ACME-3", "composition_revision": 2, "agreed_verification": [` + hidden + `, ` + kept + `], ` +
+			`"dispositions": [{"work_id": "shown-work", "reason": "Kept"}, {"work_id": "hidden-work", "reason": "Left out"}]}`)}
+	filter := func(hides bool) SelectionEntryFilter {
+		return SelectionEntryFilter{
+			Check: func(check CanonicalAgreedCheck) (bool, error) { return !hides || check.Issue != "OTHER-1", nil },
+			Disposition: func(disposition WorkDispositionRecord) (bool, error) {
+				return !hides || disposition.WorkID != "hidden-work", nil
+			},
+		}
+	}
+	whole, err := filter(false).Operation(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(whole.Intent, stored.Intent) || !bytes.Equal(whole.Receipt, stored.Receipt) {
+		t.Fatalf("an operation that loses no entry was re-encoded:\nintent %s\nreceipt %s\nwant\nintent %s\nreceipt %s", whole.Intent, whole.Receipt, stored.Intent, stored.Receipt)
+	}
+	filtered, err := filter(true).Operation(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// members is object's members by name, each compacted.
+	members := func(object string) map[string]string {
+		t.Helper()
+		var held map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(object), &held); err != nil {
+			t.Fatal(err)
+		}
+		compacted := make(map[string]string, len(held))
+		for name, value := range held {
+			var buffer bytes.Buffer
+			if err := json.Compact(&buffer, value); err != nil {
+				t.Fatal(err)
+			}
+			compacted[name] = buffer.String()
+		}
+		return compacted
+	}
+	compact := func(value string) string {
+		t.Helper()
+		var buffer bytes.Buffer
+		if err := json.Compact(&buffer, []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+		return buffer.String()
+	}
+	storedIntent, filteredIntent := members(string(stored.Intent)), members(string(filtered.Intent))
+	wantDecision := members(storedIntent["decision"])
+	wantDecision["agreed_verification"] = compact(`[` + kept + `]`)
+	if filteredIntent["kind"] != storedIntent["kind"] || len(filteredIntent) != len(storedIntent) ||
+		!reflect.DeepEqual(members(filteredIntent["decision"]), wantDecision) {
+		t.Fatalf("the filtered intent is %s, want %s with its decision's agreed checks %s alone", filtered.Intent, stored.Intent, kept)
+	}
+	wantReceipt := members(string(stored.Receipt))
+	wantReceipt["agreed_verification"] = compact(`[` + kept + `]`)
+	wantReceipt["dispositions"] = compact(`[{"work_id": "shown-work", "reason": "Kept"}]`)
+	if got := members(string(filtered.Receipt)); !reflect.DeepEqual(got, wantReceipt) {
+		t.Fatalf("the filtered receipt's members are %q, want %q", got, wantReceipt)
+	}
 }

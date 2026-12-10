@@ -15,6 +15,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"A manager who holds two of these consents gives one, and the caller's own proven authority counts only for what it manages. " +
 			"The selection names the work's current containing workflow and every destination in expected_management_revisions; " +
 			"a disposition whose containing workflow it does not name there is refused 409 WORK_REVISION_CONFLICT before any write, and is never stored pending. " +
+			"Each entry of agreed_verification is a check {\"issue\", \"check\", \"version\"}: the issue it checks, the check's block id and its version, with a nonblank issue and check, a version of 1 or more and no other member. " +
+			"An agreed_verification that is null or no list, or that holds any other entry, is refused 400 WORK_INPUT before any write; a body that leaves it out adds no check. " +
 			"The existing original composition workflow receives one selection fact, including an empty selection. " + canonicalWriteDescription,
 		Handler: s.postWorkSelection, Resource: "work-selections", Kind: kindCollection,
 		Body:     requestBody{Kind: bodyJSON, Type: canonicalSelectionInput{}},

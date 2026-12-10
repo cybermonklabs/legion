@@ -431,13 +431,9 @@ func (ix *composedIndexRig) selectionRace() {
 	if err := json.Unmarshal(answers[winner].receipt.Receipt, &receipt); err != nil {
 		t.Fatalf("decode the winner's receipt %s: %v", answers[winner].receipt.Receipt, err)
 	}
-	var versions []dispatch.WorkSourceVersion
-	if err := json.Unmarshal(selection.SelectedVersions, &versions); err != nil {
-		t.Fatalf("decode the stored selected versions %s: %v", selection.SelectedVersions, err)
-	}
 	if selection.CompositionRevision != 1 || selection.OperationID != won.OperationID || receipt.OperationID != won.OperationID ||
 		receipt.CompositionRevision != 1 || receipt.CompositionWorkID != selection.CompositionWorkID ||
-		!reflect.DeepEqual(versions, won.SelectedVersions) || len(after.Composition.Works) != 1 ||
+		!reflect.DeepEqual(selection.SelectedVersions, won.SelectedVersions) || len(after.Composition.Works) != 1 ||
 		after.Composition.Works[0].WorkID != selection.CompositionWorkID || after.Composition.Works[0].Kind != dispatch.WorkKindWorkflow ||
 		len(after.Composition.Bindings) != 0 || len(after.Composition.Reservations) != 0 || len(after.Child.Works) != 0 {
 		t.Fatalf("%s: the stored state is not %s's selection %s alone: %s", composedSelectionPartial, answers[winner].process, won.OperationID, after.text(t))

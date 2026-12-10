@@ -108,13 +108,126 @@ func SelectionRegistrations(operation WorkOperationReceipt) ([]WorkRegistration,
 	if operation.OperationKind != OperationSelection {
 		return nil, nil
 	}
-	var intent struct {
-		Decision SelectionInput `json:"decision"`
-	}
+	var intent operationIntent[SelectionInput]
 	if err := json.Unmarshal(operation.Intent, &intent); err != nil {
 		return nil, fmt.Errorf("decode canonical selection registrations: %w", err)
 	}
 	return intent.Decision.Registrations, nil
+}
+
+// SelectionEntryFilter leaves out of a selection the entries its reader does not see: each agreed
+// check Check answers false for, and each disposition Disposition answers false for. The caller
+// gives the two access predicates; this package knows where the entries stand in a record.
+type SelectionEntryFilter struct {
+	Check       func(CanonicalAgreedCheck) (bool, error)
+	Disposition func(WorkDispositionRecord) (bool, error)
+}
+
+// Selection is selection less each agreed check and each disposition its reader does not see.
+func (filter SelectionEntryFilter) Selection(selection WorkSelectionRecord) (WorkSelectionRecord, error) {
+	var err error
+	if selection.AgreedVerification, err = visibleEntries(selection.AgreedVerification, filter.Check); err != nil {
+		return WorkSelectionRecord{}, err
+	}
+	if selection.Dispositions, err = visibleEntries(selection.Dispositions, filter.Disposition); err != nil {
+		return WorkSelectionRecord{}, err
+	}
+	return selection, nil
+}
+
+// Operation is operation less the entries its reader does not see. For a selection those are the
+// agreed checks of its intent's decision, and once it has committed, its receipt's agreed checks
+// and dispositions, the receipt being the selection record it wrote; any other operation holds
+// none. An operation that loses no entry is answered as stored, byte for byte. One that loses an
+// entry is re-encoded only in the members that changed: the intent's kind, each other member of its
+// decision and of its receipt, and each entry kept keep their stored bytes (visibleMember).
+func (filter SelectionEntryFilter) Operation(operation WorkOperationReceipt) (WorkOperationReceipt, error) {
+	if operation.OperationKind != OperationSelection {
+		return operation, nil
+	}
+	var intent operationIntent[json.RawMessage]
+	if err := json.Unmarshal(operation.Intent, &intent); err != nil {
+		return WorkOperationReceipt{}, fmt.Errorf("decode canonical selection intent: %w", err)
+	}
+	// agreed_verification and dispositions are the members of SelectionInput and of
+	// WorkSelectionRecord that hold these entries.
+	decision, changed, err := visibleMember(intent.Decision, "agreed_verification", filter.Check)
+	if err != nil {
+		return WorkOperationReceipt{}, err
+	}
+	if changed {
+		intent.Decision = decision
+		if operation.Intent, err = json.Marshal(intent); err != nil {
+			return WorkOperationReceipt{}, err
+		}
+	}
+	if operation.Status != StatusCommitted {
+		return operation, nil
+	}
+	if operation.Receipt, _, err = visibleMember(operation.Receipt, "agreed_verification", filter.Check); err != nil {
+		return WorkOperationReceipt{}, err
+	}
+	if operation.Receipt, _, err = visibleMember(operation.Receipt, "dispositions", filter.Disposition); err != nil {
+		return WorkOperationReceipt{}, err
+	}
+	return operation, nil
+}
+
+// visibleEntries is entries less each one visible answers false for.
+func visibleEntries[T any](entries []T, visible func(T) (bool, error)) ([]T, error) {
+	kept := make([]T, 0, len(entries))
+	for _, entry := range entries {
+		shown, err := visible(entry)
+		if err != nil {
+			return nil, err
+		}
+		if shown {
+			kept = append(kept, entry)
+		}
+	}
+	return kept, nil
+}
+
+// visibleMember is object, a stored JSON object, with its member name, an array of T, less each
+// entry visible answers false for, and whether it left one out. Where it leaves one out, object is
+// re-encoded with that member replaced by the entries kept, each of them and every other member
+// keeping its stored bytes up to the compaction and escaping every answer's encoding applies to a
+// stored value; where it leaves none out, or object holds no such member or a null one, it answers
+// object itself.
+func visibleMember[T any](object json.RawMessage, name string, visible func(T) (bool, error)) (json.RawMessage, bool, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(object, &members); err != nil {
+		return nil, false, fmt.Errorf("decode a canonical selection's %s: %w", name, err)
+	}
+	var entries []json.RawMessage
+	if held, ok := members[name]; ok {
+		if err := json.Unmarshal(held, &entries); err != nil {
+			return nil, false, fmt.Errorf("decode a canonical selection's %s: %w", name, err)
+		}
+	}
+	kept := make([]json.RawMessage, 0, len(entries))
+	for _, entry := range entries {
+		var value T
+		if err := json.Unmarshal(entry, &value); err != nil {
+			return nil, false, fmt.Errorf("decode a canonical selection's %s: %w", name, err)
+		}
+		shown, err := visible(value)
+		if err != nil {
+			return nil, false, err
+		}
+		if shown {
+			kept = append(kept, entry)
+		}
+	}
+	if len(kept) == len(entries) {
+		return object, false, nil
+	}
+	var err error
+	if members[name], err = json.Marshal(kept); err != nil {
+		return nil, false, err
+	}
+	encoded, err := json.Marshal(members)
+	return encoded, true, err
 }
 
 // ReadIssueWork reads a consistent snapshot in one statement, including works

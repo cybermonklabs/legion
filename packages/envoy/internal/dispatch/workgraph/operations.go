@@ -29,9 +29,6 @@ func (in SelectionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOpera
 	if in.SelectedVersions == nil {
 		return WorkOperationReceipt{}, invalid("selection vectors and archival references must be JSON arrays")
 	}
-	if err := checkArray(in.AgreedVerification); err != nil {
-		return WorkOperationReceipt{}, err
-	}
 	if in.CompositionIssue == "" {
 		return WorkOperationReceipt{}, invalid("selection requires a composition issue")
 	}
@@ -207,6 +204,10 @@ func (in SelectionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOpera
 	if err != nil {
 		return WorkOperationReceipt{}, err
 	}
+	agreed := in.AgreedVerification
+	if agreed == nil {
+		agreed = []CanonicalAgreedCheck{}
+	}
 	selection, err := readRecord[WorkSelectionRecord](ctx, tx, `insert into canonical_work_selections
 		(composition_issue, composition_work_id, composition_revision, selected_versions, agreed_verification, dispositions, operation_id)
 		values ($1, $2, $3, $4, $5, $6, $7)
@@ -218,7 +219,7 @@ func (in SelectionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOpera
 				canonical_work_selections.agreed_verification || excluded.agreed_verification) item(v)) obligations),
 		dispositions = excluded.dispositions, operation_id = excluded.operation_id, updated_at = now()
 		returning to_jsonb(canonical_work_selections)`, in.CompositionIssue, composition.WorkID, revision+1,
-		in.SelectedVersions, jsonDefault(in.AgreedVerification, "[]"), dispositionsJSON, op.ID)
+		in.SelectedVersions, agreed, dispositionsJSON, op.ID)
 	if err != nil {
 		return WorkOperationReceipt{}, err
 	}
