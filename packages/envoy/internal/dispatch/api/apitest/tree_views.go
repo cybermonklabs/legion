@@ -1,7 +1,6 @@
 package apitest
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -88,7 +86,6 @@ func TreeRecordResult(t testing.TB, send TreeSend, issue, check, verdict, commit
 
 func SeedTreeViewFixture(t testing.TB, database Database, send TreeSend, project string) TreeViewFixture {
 	t.Helper()
-	ctx := context.Background()
 	TreeRequire(t, send, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "Tree views"}, "", 201)
 	f := TreeViewFixture{Project: project}
 	spec := ":::callout{#memo}\nOpening memo.\n:::\n\n:::callout{#not-memo}\nNot the opening memo.\n:::\n\n" +
@@ -130,12 +127,9 @@ func SeedTreeViewFixture(t testing.TB, database Database, send TreeSend, project
 	if err := json.Unmarshal(approval.Body, &requested); err != nil || requested.Ask.ID == "" {
 		t.Fatalf("approval fixture: %v: %s", err, approval.Body)
 	}
+	// Each ask keeps the time its route stated for it, newer than the one before it, so the walk
+	// orders Open, Answered, Declined and Approval as written.
 	f.Approval = requested.Ask.ID
-	for index, id := range []string{f.Open, f.Answered, f.Declined, f.Approval} {
-		if _, err := database.Exec(ctx, `update asks set created_at = $2 where id = $1::uuid`, id, time.Date(2026, 1, 2, 0, 0, index, 0, time.UTC)); err != nil {
-			t.Fatal(err)
-		}
-	}
 	anchored := func(document, quote string) string {
 		return TreeWriteID(t, TreeRequire(t, send, http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{"body": "On " + quote,
 			"anchor": map[string]any{"artifact": document, "quote": quote}}, "tree-agent", 201))

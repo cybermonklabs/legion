@@ -2,6 +2,7 @@ package apitest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -26,12 +27,34 @@ func CheckTreeKindIdentitiesAndThreads(t testing.TB, database Database, send Tre
 	f.SpecKey = TreeRefKey(t, database, f.Spec)
 	f.QuestionDocument = TreeUploadedDocument(t, send, f.Issue, "questions.md", ":::ask{#q1}\nWhich exact source?\n\n- Keep\n- Change\n:::\n")
 	f.QuestionKey = TreeRefKey(t, database, f.QuestionDocument)
-	// Settlement reconciles document ask blocks asynchronously (and runs with an hour delay here).
-	// Open a real question ask through the route and bind it to the uploaded document's block.
-	f.Ask = TreeWriteID(t, TreeRequire(t, send, http.MethodPost, "/api/v1/issues/"+f.Issue+"/asks", map[string]any{
-		"question": "Which exact source?", "options": []map[string]string{{"label": "Keep"}, {"label": "Change"}}}, "", 201))
-	if _, err := database.Exec(context.Background(), `update asks set block_artifact_id = $1::uuid, block_id = 'q1' where id = $2::uuid`, f.QuestionDocument, f.Ask); err != nil {
-		t.Fatal(err)
+	// The document's settlement makes its question block an ask (docs' reconcileAskBlocks), and
+	// here it would settle an hour after the upload. A close settles every document of its issue
+	// first and withdraws the asks that makes; the reopen restores them, so the ask stands in its
+	// block as the product made it.
+	TreeRequire(t, send, http.MethodPatch, "/api/v1/issues/"+f.Issue, map[string]any{"status": "done"}, "", http.StatusOK)
+	TreeRequire(t, send, http.MethodPatch, "/api/v1/issues/"+f.Issue, map[string]any{"status": "todo"}, "", http.StatusOK)
+	listed := TreeRequire(t, send, http.MethodGet, "/api/v1/issues/"+f.Issue+"/asks", nil, "", http.StatusOK)
+	var asks []struct {
+		ID            string  `json:"id"`
+		BlockID       *string `json:"block_id"`
+		BlockArtifact *struct {
+			ID string `json:"id"`
+		} `json:"block_artifact"`
+	}
+	if err := json.Unmarshal(listed.Body, &asks); err != nil {
+		t.Fatalf("the issue's asks: %v: %s", err, listed.Body)
+	}
+	for _, ask := range asks {
+		if ask.BlockID == nil || *ask.BlockID != "q1" || ask.BlockArtifact == nil || ask.BlockArtifact.ID != f.QuestionDocument {
+			continue
+		}
+		if f.Ask != "" {
+			t.Fatalf("block q1 of %s holds two asks: %s", f.QuestionDocument, listed.Body)
+		}
+		f.Ask = ask.ID
+	}
+	if f.Ask == "" {
+		t.Fatalf("the settlement the close ran made no ask of block q1 of %s: %s", f.QuestionDocument, listed.Body)
 	}
 	askRead := TreeJSON(t, send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?kind=ask", nil, ""))
 	TreeSelection(t, askRead, "tree", []string{"ask:" + f.Ask}, []string{"issue:" + f.Issue})
