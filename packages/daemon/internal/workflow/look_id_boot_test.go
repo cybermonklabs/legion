@@ -406,11 +406,11 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 						t.Fatalf("the boot's task over a read that is not usable =\n%s\nwant it to say %q", start.Task, line)
 					}
 				}
-				if strings.Contains(start.Task, "\nThe newest read of the Verification document names no check for this look to run.") {
+				if strings.Contains(start.Task, checkTaskNamesNoCheck) {
 					t.Fatalf("the boot's task over a read that is not usable =\n%s\nwant no word that the document names no check", start.Task)
 				}
-			case len(tc.listed) == 0 && !strings.Contains(start.Task, "\nThe newest read of the Verification document names no check for this look to run."):
-				t.Fatalf("the boot's task over a decoded read that names no check a look runs =\n%s\nwant it to say %q", start.Task, "\nThe newest read of the Verification document names no check for this look to run.")
+			case len(tc.listed) == 0 && !strings.Contains(start.Task, checkTaskNamesNoCheck):
+				t.Fatalf("the boot's task over a decoded read that names no check a look runs =\n%s\nwant it to say %q", start.Task, checkTaskNamesNoCheck)
 			}
 			for _, line := range append([]string{"your report names it with check_opened_at `" + openedAt + "`.", intake.LookIDLine(id)}, tc.says...) {
 				if !strings.Contains(start.Task, line) {

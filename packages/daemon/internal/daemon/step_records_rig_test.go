@@ -174,15 +174,14 @@ func newStepRecordsRig(t *testing.T, issues int) *stepRecordsRig {
 // (newStepRecordsRigOn).
 func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int) *stepRecordsRig {
 	t.Helper()
-	return newStepRecordsRigOn(t, proof, dispatch, issues, config.Project{}, nil)
+	return newStepRecordsRigOn(t, proof, dispatch, issues, nil)
 }
 
-// newStepRecordsRigOn is newStepRecordsRigWith over a project of the settings project gives, such
-// as the role profile every launch of its first boot runs, with environ the environment every boot's
-// daemon reads (nil for the test process's own).
-func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, environ []string) *stepRecordsRig {
+// newStepRecordsRigOn is newStepRecordsRigWith with environ the environment every boot's daemon
+// reads (nil for the test process's own).
+func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string) *stepRecordsRig {
 	t.Helper()
-	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, project, environ, func(r *stepRecordsRig, created createdIssue, spec string) bool {
+	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, environ, func(r *stepRecordsRig, created createdIssue, spec string) bool {
 		r.seed(created.Rank, created.LastSeq, spec)
 		return true
 	})
@@ -195,18 +194,18 @@ func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatc
 // registers.
 func newStepRecordsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, seed func(*stepRecordsRig, createdIssue, string) bool) *stepRecordsRig {
 	t.Helper()
-	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, config.Project{}, nil, seed)
+	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, nil, seed)
 }
 
 // newStepRecordsRigOnSeeded is newStepRecordsRigOn whose seed of each issue is seed, as
 // newStepRecordsRigSeeded calls it.
-func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, environ []string,
+func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string,
 	seed func(*stepRecordsRig, createdIssue, string) bool) *stepRecordsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
 	proof.cfg.Project = "SR" + randomSuffix(t)[:6]
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: project}
+	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 4
 	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {

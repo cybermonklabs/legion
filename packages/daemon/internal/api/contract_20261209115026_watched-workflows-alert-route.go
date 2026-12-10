@@ -7,12 +7,11 @@ package api
 // entry, contract_20261127193422_watched-workflows.go; that entry and its fixture stay frozen.
 //
 // `POST /legion/v1/controller/secret` (ControllerSecretResponse) always answers
-// `watchedWorkflows: []`, regardless of the configured list. The key stays because
-// `legion controller start` rejects both an absent key and null (fetchControllerSecret).
-// Its prompt builder reads [] as no watched-workflow addressing. The route rejects a request
-// naming another plugin contract before minting, so an older CLI is refused before receiving a
-// secret; a matching-contract CLI receives [] and can start. This answer is unparsed and has no
-// contract-shape record.
+// `watchedWorkflows: []`, regardless of the configured list. The key stays as the
+// watched-workflows entry declared it, never absent: this entry changes its value, not its shape,
+// and nothing reads it. The route rejects a request naming another plugin contract before
+// minting, so an older CLI is refused before receiving a secret; a matching-contract CLI receives
+// [] and can start. This answer is unparsed and has no contract-shape record.
 //
 // The controller's `POST /legion/v1/claims/register` answer (ControllerRegisterResponse) omits
 // `watchedWorkflows` for both daemon and operator launches. This is already a valid answer for

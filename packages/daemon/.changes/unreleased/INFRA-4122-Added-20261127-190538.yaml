@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-    `legion.yaml` takes `projects.<KEY>.watched_workflows`: the workflows whose completed runs on
-    their repository's default branch reach the project's controller. Each entry is
+    `legion.yaml` takes `projects.<KEY>.watched_workflows`: the workflows whose failed runs on
+    their repository's default branch reach the daemon's alert route. Each entry is
     `<owner>/<repo>/<file>`, the file one of the repository's `.github/workflows/`, and can end with
     `@` and the trigger events whose runs count, comma-separated; an entry with no `@` watches
     `schedule` runs alone. Write the owner and the repository as GitHub spells them: a topic is
@@ -16,21 +16,13 @@ body: |-
     prints nothing new for a project that names none. A daemon before this release refuses a file
     that sets the key.
 
-    The daemon gives the list to its controller under the daemon API contract entry
-    20261127193422 (`watched-workflows`). The controller's answer of `POST
-    /legion/v1/claims/register` carries `watchedWorkflows`, one `{owner, repo, workflow, events}`
-    for each entry in the file's order, to the controller the daemon launches (`controller:
-    daemon`) and to the one `legion controller start` launches, whatever the runtime; it is absent
-    for a project that watches none, and a plugin below the entry is served the answer without it.
-    `POST /legion/v1/controller/secret` answers `watchedWorkflows` too, `[]` for none, and `legion
-    controller start` refuses an answer without it, asking to upgrade the daemon. Each launch
-    form's controller prompt carries a `Watched workflows:` line naming each entry with its
-    events and naming the conclusions that make a run failed; a project that watches none gets no line.
-    `GET /legion/v1/state` never carries the list, and no environment variable carries it. Under
-    the sandbox runtime a daemon restarted with another list relaunches its controller into its
-    session, and a controller recorded by a daemon before this release is relaunched only once the
-    project names a list; under the tmux runtime and under `legion controller start` the controller
-    takes a changed list at its next launch.
+    The daemon's GitHub intake hears each entry's completed runs and sends each failed one to the
+    daemon's alert route; no list reaches the controller. The daemon API contract entry
+    20261127193422 (`watched-workflows`) declares `watchedWorkflows` on the controller's answer of
+    `POST /legion/v1/claims/register`, which this daemon leaves out, and on
+    `POST /legion/v1/controller/secret`, which answers `[]`. The controller's prompt has no
+    `Watched workflows:` line, `GET /legion/v1/state` never carries the list, no environment
+    variable carries it, and no change of the list relaunches the controller.
 time: 2026-11-27T19:05:38Z
 custom:
     Issue: INFRA-4122

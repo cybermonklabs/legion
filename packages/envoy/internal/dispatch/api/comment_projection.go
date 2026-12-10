@@ -135,7 +135,6 @@ type commentEventThread struct {
 // (commentEventThread.AskWaitingOn, under the same name the comment's event carries it).
 type commentWriteResponse struct {
 	shapedComment
-	writeRecipientFields
 	AskWaitingOn string `json:"ask_waiting_on,omitempty"`
 }
 

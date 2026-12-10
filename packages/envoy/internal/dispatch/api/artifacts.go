@@ -229,7 +229,6 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 // artifactUploadResponse is the body POST /api/v1/issues/{key}/artifacts,
 // POST /api/v1/projects/{key}/artifacts and POST /api/v1/agents/{session_id}/artifacts answer.
 type artifactUploadResponse struct {
-	writeRecipientFields
 	Artifact model.Artifact `json:"artifact"`
 	Version  model.Version  `json:"version"`
 }
@@ -2001,7 +2000,6 @@ func replaceFieldsRefusal(ops []model.EditOp, body []byte) error {
 // editArtifactResponse is the body POST /api/v1/artifacts/{id}/edits and its issue and project
 // artifact patterns answer, and POST /api/v2/artifacts/{id}/edits answers (editArtifactV2).
 type editArtifactResponse struct {
-	writeRecipientFields
 	Applied int  `json:"applied"`
 	Changed bool `json:"changed"`
 	// LostOps are which operations the live document did not hold once this write reached it: a

@@ -600,10 +600,8 @@ type Notice struct {
 	OpenCapabilities []string `json:"openCapabilities,omitempty"`
 	// Blocked is every issue Legion waits on a Dispatch issue nobody has finished for (INFRA-225),
 	// one it has still to start or one it started that gave its admission slot back for the wait,
-	// with what each still waits on. Only a tick controller
-	// notice carries it, as OpenCapabilities does: the tick is the turn that posts the day's
-	// report, so the controller names each there and takes nothing for it. A tick with nothing
-	// blocked carries none.
+	// with what each still waits on. Only a tick controller notice carries it, as OpenCapabilities
+	// does. A tick with nothing blocked carries none.
 	Blocked []BlockedIssue `json:"blocked,omitempty"`
 	// Held is every issue of the project the daemon's own record holds in the workflow that
 	// stands in neither the active set nor the waiting line, with the one word for why

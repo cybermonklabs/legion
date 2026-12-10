@@ -9,11 +9,7 @@ body: |-
   the daemon reads from GitHub as the implement App (Actions read); a cancelled run whose read
   fails alerts anyway, naming the read it did not make. A run whose alert the topic did not take
   is delivered again, and given up with an `intake-gave-up` wake once the intake's bound is
-  reached. That controller's prompt has no `Watched workflows:` line,
-  `POST /legion/v1/claims/register` names no list, and `POST /legion/v1/controller/secret`
-  answers `watchedWorkflows` as `[]`. A daemon restarted with another list no longer relaunches
-  its controller, under any runtime, and a controller recorded by an earlier daemon is not
-  relaunched when the project names a list.
+  reached.
 
   A controller notice of an alert kind, `claim-write-refused`, `session-store-fault`,
   `worker-stalled` or `stall-stopped`, reaches no controller: the daemon delivers it to the

@@ -2554,7 +2554,8 @@ export type LegionControllerRegistration = z.output<typeof LegionControllerRegis
  * (`gates.design`), in the order it gates them, which `legion controller start` tells the
  * controller (contract 55), and `watchedWorkflows` (contract entry 20261127193422).
  * The workflow list is always empty because the daemon handles the alerts itself (contract entry
- * 20261209115026). The key remains required because `legion controller start` refuses its absence.
+ * 20261209115026). The key stays required, as contract entry 20261127193422 declared it: the later
+ * entry changes its value, not its shape.
  * `repositoryRole` is the text of `.legion/roles/controller.md` of the project's default
  * repository, front matter included
  * (contract entry 20261205222410), and `repositorySkills` the files of that repository's skills at

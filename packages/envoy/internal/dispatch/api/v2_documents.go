@@ -1166,7 +1166,6 @@ func (s *server) uploadBodyV2(ctx context.Context, r *http.Request, artifact mod
 // /api/v2 read answers it, in place of the artifact with every version that /api/v1's
 // artifactUploadResponse answers (dispatch://INFRA-4071/spec R3), and the version the upload wrote.
 type artifactUploadV2 struct {
-	writeRecipientFields
 	Artifact artifactV2    `json:"artifact"`
 	Version  model.Version `json:"version"`
 }

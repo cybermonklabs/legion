@@ -1325,26 +1325,6 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 	}
 }
 
-// The empty watched-workflow list this daemon answers lets the command start, but an answer with
-// no list or a null list is refused before starting the controller.
-func TestControllerSecretWithoutTheWatchedWorkflowListIsRefused(t *testing.T) {
-	t.Parallel()
-	for _, body := range []string{
-		`{"secret":"s","designGateSteps":[]}`,
-		`{"secret":"s","designGateSteps":[],"watchedWorkflows":null}`,
-	} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(body))
-		}))
-		_, err := fetchControllerSecret(context.Background(), server.URL, controllerOperatorToken, api.DaemonAPIVersion())
-		server.Close()
-		if want := "answered no watched workflows (watchedWorkflows); upgrade the daemon"; err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("fetchControllerSecret(%s) error = %v; want it to name %q", body, err, want)
-		}
-	}
-}
-
 func TestControllerStartOmitsTheOptionalPointersTheFileDoesNotSet(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)

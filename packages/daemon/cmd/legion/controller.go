@@ -622,8 +622,8 @@ func writeRepositorySkills(dir string, files []api.RepositorySkillFile) error {
 
 // fetchControllerSecret is `POST /legion/v1/controller/secret` with the operator token as a
 // bearer and the plugin's daemon API contract in the body, answering the capability, the
-// design-gate steps the deployment gates, the project's watched workflows and, where there are
-// any, the controller's repository role file (`repositoryRole`) and its repository's skills
+// design-gate steps the deployment gates and, where there are any, the controller's repository
+// role file (`repositoryRole`) and its repository's skills
 // (`repositorySkills`), each absent for none. A failed request
 // names the daemon URL and never tries another address; a refusal quotes the daemon's `error`,
 // except a daemon from before contract 12, which refuses the contract field itself as unknown, so
@@ -633,10 +633,7 @@ func writeRepositorySkills(dir string, files []api.RepositorySkillFile) error {
 // before contract 55, and one that names a step this release does not know is a daemon beyond
 // it: both are refused rather than guessed at, since the controller would otherwise promise, or
 // withhold, a design approval on an assumption. The empty list is not that case — it is a
-// deployment that gates no step, which the daemon answers as `[]`. An answer that names no
-// workflow list at all (`watchedWorkflows` absent or null) is a daemon from before the
-// watched-workflows entry, and is refused the same way rather than read as a project that watches
-// none, since the controller would then hear nothing the project names; `[]` is that project.
+// deployment that gates no step, which the daemon answers as `[]`.
 func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string, contract int) (api.ControllerSecretResponse, error) {
 	const route = "/legion/v1/controller/secret"
 	status, body, err := operator{base: daemonURL, bearer: operatorToken}.do(ctx, http.MethodPost, route, api.ControllerSecretRequest{PluginContract: contract})
@@ -669,9 +666,6 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 		if !step.Valid() {
 			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered design gate step %q, not %s; upgrade the daemon to this legion's release", daemonURL, route, step, record.StepWords())
 		}
-	}
-	if answer.WatchedWorkflows == nil {
-		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered no watched workflows (watchedWorkflows); upgrade the daemon to this legion's release", daemonURL, route)
 	}
 	return answer, nil
 }

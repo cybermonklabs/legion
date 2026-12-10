@@ -74,7 +74,8 @@ func (e *openAPIEmitter) recipientAnswer(schema map[string]any) (map[string]any,
 
 // declareInPlace answers whether name is an object component, and adds the optional
 // write_recipients member to it where the component lacks one. A component whose Go type writes the
-// member itself (writeRecipientFields) already has it; any other is recorded in writeAnswers.
+// member itself (writeEmptyResponse, the 200 answer that stands for a 204) already has it; any
+// other is recorded in writeAnswers.
 func (e *openAPIEmitter) declareInPlace(name string, recipients map[string]any) bool {
 	properties, ok := e.reflector.SpecEns().ComponentsEns().Schemas[name]["properties"].(map[string]any)
 	if !ok {
