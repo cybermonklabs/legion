@@ -318,7 +318,8 @@ func (f *CodeFlow) AuthURL(ctx context.Context, redirectURL, state, nonce string
 	if err != nil {
 		return "", err
 	}
-	options := append(redirectTo(redirectURL), gooidc.Nonce(nonce))
+	issuer.config.RedirectURL = redirectURL
+	options := []oauth2.AuthCodeOption{gooidc.Nonce(nonce)}
 	if f.hostedDomain != "" {
 		options = append(options, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"), oauth2.SetAuthURLParam("hd", f.hostedDomain))
 	}
