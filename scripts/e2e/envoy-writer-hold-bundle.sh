@@ -130,6 +130,7 @@ printf '%s\n' "$BUILT_FROM_OUT" >"$OUT_DIR/built-from.txt"
 # Build stock upstream nats-server binary for each distinct version.
 NATS_SERVER_MOD='github.com/nats-io/nats-server/v2'
 nats_entries_json="{}"
+declare -A NATS_SRC_DIRS=()
 for ver in "${VERSIONS[@]}"; do
   echo "envoy-writer-hold-bundle: building stock nats-server $ver..." >&2
   src_dir="$(cd "$SCRATCH" && GOWORK=off go list -m -json "$NATS_SERVER_MOD@v$ver" 2>/dev/null | jq -r '.Dir // empty')" || src_dir=""
@@ -141,6 +142,7 @@ for ver in "${VERSIONS[@]}"; do
     echo "envoy-writer-hold-bundle: failed to locate source for $NATS_SERVER_MOD@v$ver" >&2
     exit 1
   fi
+  NATS_SRC_DIRS["$ver"]="$src_dir"
   nats_copy="$SCRATCH/nats-$ver"
   cp -R "$src_dir" "$nats_copy"
   chmod -R u+w "$nats_copy"
@@ -175,6 +177,97 @@ for ver in "${VERSIONS[@]}"; do
         goarch: "amd64",
         cgo_enabled: "0"
       }
+    }}')"
+done
+
+# Build the hooked nats-server of each version testdata/hooked holds hooks for, by
+# packages/envoy/scripts/forced-order.sh's method: a fresh copy of the upstream module, the
+# version's server.patch applied, the shared zz_measure.go and the version's zz_measure_write.go
+# added, and the control socket's patch applied. A version with no hooks gets an entry with no
+# binary (available: false), which the check reads as UNKNOWN. The hooked binary is the forced
+# arrangement's alone: it goes into no image or deployment.
+hooked_entries_json="{}"
+for ver in "${VERSIONS[@]}"; do
+  if ! ewh_has_hooks "$REPO_ROOT" "$ver"; then
+    echo "envoy-writer-hold-bundle: no hooks for nats-server $ver (packages/envoy/internal/testnats/testdata/hooked/v$ver); its hooked entry is unavailable" >&2
+    hooked_entries_json="$(jq -n \
+      --argjson cur "$hooked_entries_json" \
+      --arg ver "$ver" \
+      '$cur + {($ver): {
+        available: false,
+        kind: "hooked",
+        upstream_version: $ver,
+        reason: ("packages/envoy/internal/testnats/testdata/hooked/v" + $ver + " holds no server.patch and zz_measure_write.go")
+      }}')"
+    continue
+  fi
+  echo "envoy-writer-hold-bundle: building hooked nats-server $ver..." >&2
+  inputs_json="{}"
+  for input in "${EWH_HOOKED_INPUTS[@]}"; do
+    input_rel="$(ewh_hooked_input_path "$ver" "$input")"
+    if [ ! -f "$REPO_ROOT/$input_rel" ]; then
+      echo "envoy-writer-hold-bundle: missing hooked input $input_rel" >&2
+      exit 1
+    fi
+    input_sha="$(sha256sum "$REPO_ROOT/$input_rel" | cut -d' ' -f1)"
+    inputs_json="$(jq -n \
+      --argjson cur "$inputs_json" \
+      --arg key "$input" \
+      --arg rel "$input_rel" \
+      --arg sha "$input_sha" \
+      '$cur + {($key + "_path"): $rel, ($key + "_sha256"): $sha}')"
+  done
+  hooked_copy="$SCRATCH/hooked-nats-$ver"
+  cp -R "${NATS_SRC_DIRS[$ver]}" "$hooked_copy"
+  chmod -R u+w "$hooked_copy"
+  if ! grep -qF "VERSION = \"$ver\"" "$hooked_copy/server/const.go"; then
+    echo "envoy-writer-hold-bundle: ${NATS_SRC_DIRS[$ver]} does not declare VERSION = \"$ver\"" >&2
+    exit 1
+  fi
+  server_patch="$REPO_ROOT/$(ewh_hooked_input_path "$ver" server_patch)"
+  if ! patch --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$hooked_copy" <"$server_patch"; then
+    echo "envoy-writer-hold-bundle: $server_patch does not apply to nats-server v$ver's own files" >&2
+    exit 1
+  fi
+  cp "$REPO_ROOT/$(ewh_hooked_input_path "$ver" zz_measure)" "$hooked_copy/server/zz_measure.go"
+  cp "$REPO_ROOT/$(ewh_hooked_input_path "$ver" zz_measure_write)" "$hooked_copy/server/zz_measure_write.go"
+  socket_patch="$REPO_ROOT/$(ewh_hooked_input_path "$ver" socket_patch)"
+  if ! patch --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$hooked_copy" <"$socket_patch"; then
+    echo "envoy-writer-hold-bundle: $socket_patch does not apply to hooked nats-server v$ver" >&2
+    exit 1
+  fi
+  out_hooked="$OUT_DIR/bin/nats-server-hooked-$ver"
+  (
+    cd "$hooked_copy"
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=go1.27.3 GOWORK=off \
+      go build -trimpath -o "$out_hooked" .
+  )
+  hooked_sha="$(sha256sum "$out_hooked" | cut -d' ' -f1)"
+  hooked_entries_json="$(jq -n \
+    --argjson cur "$hooked_entries_json" \
+    --argjson inputs "$inputs_json" \
+    --arg ver "$ver" \
+    --arg path "bin/nats-server-hooked-$ver" \
+    --arg sha "$hooked_sha" \
+    --arg src "$NATS_SERVER_MOD@v$ver" \
+    --arg rev "$SOURCE_REV" \
+    --arg go_ver "$GO_VERSION" \
+    '$cur + {($ver): {
+      available: true,
+      kind: "hooked",
+      upstream_version: $ver,
+      path: $path,
+      sha256: $sha,
+      source_revision: $rev,
+      inputs: ({
+        upstream_module: $src,
+        upstream_version: $ver,
+        kind: "hooked",
+        go_version: $go_ver,
+        goos: "linux",
+        goarch: "amd64",
+        cgo_enabled: "0"
+      } + $inputs)
     }}')"
 done
 
@@ -270,6 +363,7 @@ jq -n \
   --arg broker_sha "$broker_sha" \
   --arg issuer_sha "$issuer_sha" \
   --arg driver_sha "$driver_sha" \
+  --argjson hooked "$hooked_entries_json" \
   --argjson nats "$nats_entries_json" \
   --argjson variants "$variants_json" \
   '{
@@ -320,7 +414,7 @@ jq -n \
       }
     },
     nats_servers: $nats,
-    hooked_nats_servers: {},
+    hooked_nats_servers: $hooked,
     variants: $variants
   }' >"$OUT_DIR/manifest.json"
 

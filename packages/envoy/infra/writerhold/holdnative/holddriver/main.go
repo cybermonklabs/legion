@@ -44,6 +44,11 @@ type driverConfig struct {
 	jsonOut     string
 	pgDSN       string
 	timeout     time.Duration
+
+	// hookedQueuedWork runs the hooked queued-work forced arrangement (hooked_queued_work.go) on
+	// hookedNatsBin instead of a case of the thirteen-case set.
+	hookedQueuedWork bool
+	hookedNatsBin    string
 }
 
 type serverSummary struct {
@@ -82,6 +87,7 @@ type caseReport struct {
 	AuthReplicas   []replicaSummary `json:"auth_replicas,omitempty"`
 	HoldStatus     string           `json:"hold_status,omitempty"`
 	Evidence       map[string]any   `json:"evidence,omitempty"`
+	Hooked         *hookedEvidence  `json:"hooked,omitempty"`
 }
 
 func main() {
@@ -112,6 +118,9 @@ func runMain(args []string) int {
 	}
 
 	runner, ok := caseTable()[cfg.caseName]
+	if cfg.hookedQueuedWork {
+		runner, ok = caseHookedQueuedWork, true
+	}
 	if !ok {
 		fmt.Fprintf(os.Stderr, "holddriver: unknown case %q\n", cfg.caseName)
 		return exitUsage
@@ -137,11 +146,29 @@ func parseFlags(args []string) (driverConfig, int) {
 	fs.StringVar(&cfg.fault, "fault", "", "optional fault variant name")
 	fs.StringVar(&cfg.jsonOut, "json-out", "", "optional path to write JSON report")
 	fs.DurationVar(&cfg.timeout, "timeout", 4*time.Minute, "per-case execution timeout")
+	fs.BoolVar(&cfg.hookedQueuedWork, "hooked-queued-work", false, "run the hooked queued-work forced arrangement instead of a case")
+	fs.StringVar(&cfg.hookedNatsBin, "hooked-nats-bin", "", "absolute path to the prebuilt hooked nats-server binary (--hooked-queued-work)")
 	if err := fs.Parse(args); err != nil {
 		return cfg, exitUsage
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(os.Stderr, "holddriver: unexpected argument %q\n", fs.Arg(0))
+		return cfg, exitUsage
+	}
+	// The hooked arrangement runs on the hooked nats-server alone, under its own name.
+	if cfg.hookedQueuedWork {
+		if cfg.caseName != "" || cfg.natsBin != "" {
+			fmt.Fprintln(os.Stderr, "holddriver: --hooked-queued-work runs on --hooked-nats-bin and takes no --case or --nats-bin")
+			return cfg, exitUsage
+		}
+		if cfg.hookedNatsBin == "" || !filepath.IsAbs(cfg.hookedNatsBin) {
+			fmt.Fprintf(os.Stderr, "holddriver: --hooked-queued-work needs an absolute --hooked-nats-bin: %q\n", cfg.hookedNatsBin)
+			return cfg, exitUsage
+		}
+		cfg.caseName = hookedCaseName
+		cfg.natsBin = cfg.hookedNatsBin
+	} else if cfg.hookedNatsBin != "" {
+		fmt.Fprintln(os.Stderr, "holddriver: --hooked-nats-bin needs --hooked-queued-work")
 		return cfg, exitUsage
 	}
 	for _, req := range []struct{ flagName, val string }{

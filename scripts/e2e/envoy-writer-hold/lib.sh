@@ -180,34 +180,67 @@ ewh_fault_required_pairs() {
   esac
 }
 
-# ewh_judge_forced_arrangements MANIFEST_JSON FAULT VERSIONS...
-# Evaluates the hooked queued-work arrangement ("forced arrangements" section).
-# Until the hooked control-socket arrangement is wired in and built into the
-# bundle, its absence is always UNKNOWN (exit 3), never a pass.
-# Prints structured status lines and returns:
-#   0  forced arrangements present and passed (or satisfied control)
-#   1  forced arrangements present and failed
-#   3  forced arrangements absent or UNKNOWN
-ewh_judge_forced_arrangements() {
-  local manifest="$1"
-  local fault="$2"
-  shift 2
-  local versions=("$@")
+# The four inputs of a hooked nats-server binary, by their manifest keys
+# (hooked_nats_servers[<version>].inputs.<key>_path and .<key>_sha256): the
+# version's server.patch, the shared zz_measure.go and the version's
+# zz_measure_write.go (packages/envoy/internal/testnats/testdata/hooked), and
+# the control socket's patch (envoy-writer-hold/hooked/socket.patch).
+readonly EWH_HOOKED_INPUTS=(server_patch zz_measure zz_measure_write socket_patch)
 
-  local has_hooked
-  has_hooked="$(jq -r 'if (.hooked_nats_servers | type) == "object" and (.hooked_nats_servers | length) > 0 then "yes" else "no" end' "$manifest" 2>/dev/null || echo "no")"
-  echo "forced arrangements:"
-  if [ "$has_hooked" != "yes" ]; then
-    local v
-    for v in "${versions[@]}"; do
-      if [ -n "$fault" ]; then
-        echo "  queued-work-hooked [version=$v fault=$fault]: UNKNOWN (hooked queued-work arrangement not present in bundle; absence is never a pass)"
+# ewh_hooked_input_path VERSION INPUT
+# Prints INPUT's repository-relative path for nats-server VERSION.
+ewh_hooked_input_path() {
+  local hooked="packages/envoy/internal/testnats/testdata/hooked"
+  case "$2" in
+    server_patch) printf '%s\n' "$hooked/v$1/server.patch" ;;
+    zz_measure) printf '%s\n' "$hooked/zz_measure.go" ;;
+    zz_measure_write) printf '%s\n' "$hooked/v$1/zz_measure_write.go" ;;
+    socket_patch) printf '%s\n' "scripts/e2e/envoy-writer-hold/hooked/socket.patch" ;;
+    *) return 1 ;;
+  esac
+}
+
+# ewh_has_hooks REPO_ROOT VERSION
+# Succeeds when the checkout holds hooks for nats-server VERSION: a
+# testdata/hooked/v<VERSION> directory with its server.patch and
+# zz_measure_write.go.
+ewh_has_hooks() {
+  local dir="$1/packages/envoy/internal/testnats/testdata/hooked/v$2"
+  [ -f "$dir/server.patch" ] && [ -f "$dir/zz_measure_write.go" ]
+}
+
+# ewh_judge_hooked_queued_work FAULT STATUS ASSERTION FAILURE_KIND ENGAGED
+# Judges one version's hooked queued-work arrangement (the "forced
+# arrangements" section) from its driver report, and prints one word:
+#   pass      the baseline passed; or, under skip-stream-barrier, the control
+#             failed the queued-work assertion itself by a stale read
+#             (failure_kind stale-read), its fault engaged
+#   fail      the baseline failed; or the control passed, or failed another way
+#   unknown   an UNKNOWN or missing result, or a control whose fault never
+#             engaged: a timeout, a setup failure or a missing barrier request
+#             is never the control's failure
+#   recorded  a run under another fault: recorded, it decides nothing
+ewh_judge_hooked_queued_work() {
+  local fault="$1" status="$2" assertion="$3" kind="$4" engaged="$5"
+  case "$fault" in
+    "")
+      case "$status" in
+        PASS) echo "pass" ;;
+        FAIL) echo "fail" ;;
+        *) echo "unknown" ;;
+      esac
+      ;;
+    skip-stream-barrier)
+      if [ "$status" != "PASS" ] && [ "$status" != "FAIL" ]; then
+        echo "unknown"
+      elif [ "$engaged" != "true" ]; then
+        echo "unknown"
+      elif [ "$status" = "FAIL" ] && [ "$assertion" = "queued-work" ] && [ "$kind" = "stale-read" ]; then
+        echo "pass"
       else
-        echo "  queued-work-hooked [version=$v]: UNKNOWN (hooked queued-work arrangement not present in bundle; absence is never a pass)"
+        echo "fail"
       fi
-    done
-    return 3
-  fi
-  echo "  queued-work-hooked: UNKNOWN (hooked control-socket runner not yet implemented)"
-  return 3
+      ;;
+    *) echo "recorded" ;;
+  esac
 }

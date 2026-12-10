@@ -10,7 +10,7 @@
 #   1  assertion failure (or fault control did not fail its required assertion)
 #   2  usage error (invalid or unsupported flags/values)
 #   3  unavailable resource, digest mismatch, missing/skipped/UNKNOWN case, or
-#      absent forced-arrangements section
+#      an UNKNOWN forced arrangement (hooked queued-work)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -192,6 +192,46 @@ for ver in "${VERSIONS[@]}"; do
   NATS_SHAS["$ver"]="${nats_entry#*	}"
 done
 
+# The hooked nats-server of each required version, for the forced arrangements
+# section. Its binary and its four checked-in inputs are verified against
+# manifest.json before anything runs, and a mismatch is UNKNOWN. A version
+# with no hooks in this checkout, or no available manifest entry, is UNKNOWN in
+# that section, never a pass; the stock cases still run.
+declare -A HOOKED_BINS=()
+declare -A HOOKED_SHAS=()
+declare -A HOOKED_INPUTS_DESC=()
+declare -A HOOKED_MISSING=()
+for ver in "${VERSIONS[@]}"; do
+  if ! ewh_has_hooks "$REPO_ROOT" "$ver"; then
+    HOOKED_MISSING["$ver"]="no hooks in this checkout: packages/envoy/internal/testnats/testdata/hooked/v$ver holds no server.patch and zz_measure_write.go"
+    continue
+  fi
+  if [ "$(jq -r --arg v "$ver" '.hooked_nats_servers[$v].available // false' "$MANIFEST")" != "true" ]; then
+    HOOKED_MISSING["$ver"]="manifest.json has no available hooked_nats_servers[\"$ver\"] entry"
+    continue
+  fi
+  hooked_kind="$(jq -r --arg v "$ver" '.hooked_nats_servers[$v].kind // empty' "$MANIFEST")"
+  hooked_upstream="$(jq -r --arg v "$ver" '.hooked_nats_servers[$v].upstream_version // empty' "$MANIFEST")"
+  if [ "$hooked_kind" != "hooked" ] || [ "$hooked_upstream" != "$ver" ]; then
+    fail_unknown "hooked_nats_servers[$ver] is not a hooked build of upstream nats-server $ver (kind=$hooked_kind upstream_version=$hooked_upstream)"
+  fi
+  hooked_entry="$(ewh_verify_manifest_binary "$BUNDLE_DIR" "$MANIFEST" ".hooked_nats_servers[\"$ver\"]")" || fail_unknown "hooked nats-server $ver binary missing or digest mismatch in bundle"
+  HOOKED_BINS["$ver"]="${hooked_entry%%	*}"
+  HOOKED_SHAS["$ver"]="${hooked_entry#*	}"
+  hooked_desc=""
+  for input in "${EWH_HOOKED_INPUTS[@]}"; do
+    input_rel="$(ewh_hooked_input_path "$ver" "$input")"
+    [ -f "$REPO_ROOT/$input_rel" ] || fail_unknown "missing checked-in hooked input $input_rel"
+    input_sha="$(sha256sum "$REPO_ROOT/$input_rel" | cut -d' ' -f1)"
+    recorded_sha="$(jq -r --arg v "$ver" --arg k "${input}_sha256" '.hooked_nats_servers[$v].inputs[$k] // empty' "$MANIFEST")"
+    if [ "$input_sha" != "$recorded_sha" ]; then
+      fail_unknown "hooked nats-server $ver input $input_rel sha256 mismatch: checked-in=$input_sha manifest=${recorded_sha:-missing}"
+    fi
+    hooked_desc+="${hooked_desc:+ }${input_rel##*/}_sha256=$input_sha"
+  done
+  HOOKED_INPUTS_DESC["$ver"]="$hooked_desc"
+done
+
 if [ -n "${ENVOY_WRITER_HOLD_EVIDENCE_DIR:-}" ]; then
   mkdir -p "$ENVOY_WRITER_HOLD_EVIDENCE_DIR"
   EVIDENCE_DIR="$(cd "$ENVOY_WRITER_HOLD_EVIDENCE_DIR" && pwd)"
@@ -211,6 +251,13 @@ echo "envoy-writer-hold: binary dev-oidc-issuer=$ISSUER_BIN sha256=$ISSUER_SHA"
 echo "envoy-writer-hold: binary holddriver=$DRIVER_BIN sha256=$DRIVER_SHA"
 for ver in "${VERSIONS[@]}"; do
   echo "envoy-writer-hold: binary nats-server-$ver=${NATS_BINS[$ver]} sha256=${NATS_SHAS[$ver]}"
+done
+for ver in "${VERSIONS[@]}"; do
+  if [ -n "${HOOKED_BINS[$ver]+x}" ]; then
+    echo "envoy-writer-hold: binary nats-server-hooked-$ver=${HOOKED_BINS[$ver]} sha256=${HOOKED_SHAS[$ver]} kind=hooked (not upstream) upstream_version=$ver ${HOOKED_INPUTS_DESC[$ver]}"
+  else
+    echo "envoy-writer-hold: binary nats-server-hooked-$ver=unavailable kind=hooked upstream_version=$ver (${HOOKED_MISSING[$ver]})"
+  fi
 done
 if [ -n "$FAULT" ]; then
   echo "envoy-writer-hold: fault=$FAULT patch_sha256=$FAULT_PATCH_SHA variant_sha256=$FAULT_VARIANT_SHA"
@@ -298,6 +345,12 @@ for ver in "${VERSIONS[@]}"; do
     key="${ver}:${c}"
     st="${case_status[$key]:-UNKNOWN}"
     [ "${case_engaged[$key]:-false}" = "true" ] && fault_engaged_any=true
+    # Under skip-stream-barrier the stock queued-work result is recorded and
+    # decides nothing: the stock arrangement cannot force the race, and the
+    # forced arrangements section judges that fault.
+    if [ "$FAULT" = "skip-stream-barrier" ] && [ "$c" = "queued-work" ]; then
+      continue
+    fi
     case "$st" in
       PASS) ;;
       FAIL) stock_fail=$((stock_fail + 1)) ;;
@@ -321,9 +374,77 @@ for ver in "${VERSIONS[@]}"; do
   fi
 done
 
-# Always render and judge the forced arrangements section (hooked queued-work).
-forced_rc=0
-ewh_judge_forced_arrangements "$MANIFEST" "$FAULT" "${VERSIONS[@]}" || forced_rc=$?
+# The forced arrangements: the hooked queued-work arrangement on each required
+# version, inside this run and under its --fault, with this run's broker,
+# issuer and driver binaries (a fault's variant included). It is reported here,
+# never as a case.
+echo "forced arrangements:"
+forced_unknown=0
+forced_fail=0
+for ver in "${VERSIONS[@]}"; do
+  label="queued-work-hooked [version=$ver${FAULT:+ fault=$FAULT}]"
+  if [ -z "${HOOKED_BINS[$ver]+x}" ]; then
+    echo "  $label: UNKNOWN (${HOOKED_MISSING[$ver]}; absence is never a pass)"
+    forced_unknown=$((forced_unknown + 1))
+    continue
+  fi
+  # A short work directory: each hooked server's control socket path, under
+  # it, must fit a Unix socket address.
+  hooked_work="$EVIDENCE_DIR/hk-$ver"
+  mkdir -p "$hooked_work"
+  json_out="$EVIDENCE_DIR/forced-$ver-queued-work-hooked.json"
+  stderr_log="$EVIDENCE_DIR/forced-$ver-queued-work-hooked.stderr"
+  cmd=("$DRIVER_BIN"
+    --hooked-queued-work
+    --hooked-nats-bin "${HOOKED_BINS[$ver]}"
+    --nats-version "$ver"
+    --broker-bin "$BROKER_BIN"
+    --issuer-bin "$ISSUER_BIN"
+    --work-dir "$hooked_work"
+    --json-out "$json_out"
+  )
+  if [ -n "$FAULT" ]; then
+    cmd+=(--fault "$FAULT")
+  fi
+  driver_rc=0
+  "${cmd[@]}" 2>"$stderr_log" || driver_rc=$?
+
+  hooked_status="UNKNOWN"
+  hooked_assertion=""
+  hooked_failure=""
+  hooked_detail="driver exited $driver_rc without valid JSON report"
+  hooked_engaged="false"
+  hooked_valid=false
+  if [ -f "$json_out" ] && jq empty "$json_out" >/dev/null 2>&1; then
+    hooked_valid=true
+    hooked_status="$(jq -r '.status // "UNKNOWN"' "$json_out")"
+    hooked_assertion="$(jq -r '.assertion // ""' "$json_out")"
+    hooked_failure="$(jq -r '.hooked.failure_kind // ""' "$json_out")"
+    hooked_detail="$(jq -r '.detail // ""' "$json_out")"
+    hooked_engaged="$(jq -r '.fault_engaged // false' "$json_out")"
+  fi
+  if [ -n "$FAULT" ] && grep -qF "FAULT $FAULT engaged" "$stderr_log" 2>/dev/null; then
+    hooked_engaged="true"
+  fi
+  judged="$(ewh_judge_hooked_queued_work "$FAULT" "$hooked_status" "$hooked_assertion" "$hooked_failure" "$hooked_engaged")"
+  echo "  $label: status=$hooked_status${hooked_assertion:+ assertion=$hooked_assertion}${hooked_failure:+ failure_kind=$hooked_failure} judged=$judged${FAULT:+ fault_engaged=$hooked_engaged}"
+  echo "    nats-server: kind=hooked (not upstream) path=${HOOKED_BINS[$ver]} sha256=${HOOKED_SHAS[$ver]} upstream_version=$ver"
+  echo "    inputs: ${HOOKED_INPUTS_DESC[$ver]}"
+  if [ "$hooked_valid" = true ]; then
+    echo "    hold: $(jq -r '.hooked | "hold=\(.hold_id // "") phase=\(.hold_phase // "") generations=\(.generations // {} | tojson) leader=\(.leader // "")"' "$json_out")"
+    echo "    parked (the hook's own observation): $(jq -r 'if .hooked.parked then (.hooked.parked | "point=\(.point) server=\(.server) stream=\(.stream) subject=\(.subject) seq=\(.seq) recovering=\(.recovering) at=\(.at)") else "none" end' "$json_out")"
+    echo "    read began: $(jq -r '.hooked | "leader=\(.leader_at_read_start // "") parked=\(.parked_at_read_start) unbarriered_read_while_parked=\(.unbarriered_read_while_parked // "")"' "$json_out")"
+    echo "    barrier: $(jq -r '.hooked | "publishes=\((.barrier_publishes // []) | length) applied_while_parked=\(.barrier_applies_while_parked) read_returned_while_parked=\(.read_returned_while_parked) applied_after_release=\([(.barrier_applies // [])[] | .seq] | tojson)"' "$json_out")"
+    echo "    callback read: $(jq -r '.hooked | "\(.callback_read // "none") read_bucket=\(.read_bucket_result // "")"' "$json_out")"
+    echo "    stored: $(jq -r '.hooked | "value=\(.stored_value // "") seq=\(.stored_seq // 0) write_ack=\(.write_ack // "")"' "$json_out")"
+  fi
+  echo "    detail: $hooked_detail"
+  case "$judged" in
+    pass | recorded) ;;
+    fail) forced_fail=$((forced_fail + 1)) ;;
+    *) forced_unknown=$((forced_unknown + 1)) ;;
+  esac
+done
 
 final_exit=0
 if [ "${#missing_required_cases[@]}" -gt 0 ]; then
@@ -335,38 +456,48 @@ elif [ "$stock_unknown" -gt 0 ]; then
   verdict_detail="$stock_unknown case(s) returned UNKNOWN; evidence=$EVIDENCE_DIR"
   final_exit=3
 elif [ -z "$FAULT" ]; then
+  # The check passes only when all thirteen stock cases and the hooked
+  # queued-work baseline pass on each required version.
   if [ "$stock_fail" -gt 0 ]; then
     verdict_label="FAIL"
     verdict_detail="$stock_fail stock case(s) failed; evidence=$EVIDENCE_DIR"
     final_exit=1
-  elif [ "$forced_rc" -eq 3 ]; then
+  elif [ "$forced_unknown" -gt 0 ]; then
     verdict_label="UNKNOWN"
-    verdict_detail="all 13 stock cases passed on ${VERSIONS[*]}, but forced arrangements (hooked queued-work) is absent/UNKNOWN; evidence=$EVIDENCE_DIR"
+    verdict_detail="all 13 stock cases passed on ${VERSIONS[*]}, but the hooked queued-work baseline is UNKNOWN on $forced_unknown version(s); evidence=$EVIDENCE_DIR"
     final_exit=3
-  elif [ "$forced_rc" -ne 0 ]; then
+  elif [ "$forced_fail" -gt 0 ]; then
     verdict_label="FAIL"
-    verdict_detail="forced arrangements failed; evidence=$EVIDENCE_DIR"
+    verdict_detail="the hooked queued-work baseline failed on $forced_fail version(s); evidence=$EVIDENCE_DIR"
     final_exit=1
   else
-    verdict_detail="all 13 stock cases and forced arrangements passed on ${VERSIONS[*]}; evidence=$EVIDENCE_DIR"
+    verdict_detail="all 13 stock cases and the hooked queued-work baseline passed on ${VERSIONS[*]}; evidence=$EVIDENCE_DIR"
     final_exit=0
   fi
 elif [ "$FAULT" = "skip-stream-barrier" ]; then
-  # Stock queued-work result under skip-stream-barrier is recorded and decides nothing.
-  if [ "$forced_rc" -eq 3 ]; then
+  # Judged in the forced arrangements: the hooked control must fail the
+  # queued-work assertion by a stale read on each required version. The stock
+  # queued-work result is recorded and decides nothing.
+  if [ "$forced_unknown" -gt 0 ]; then
     verdict_label="UNKNOWN"
-    verdict_detail="fault skip-stream-barrier is judged in forced arrangements (hooked queued-work), which is absent/UNKNOWN; evidence=$EVIDENCE_DIR"
+    verdict_detail="fault skip-stream-barrier: the hooked queued-work control is UNKNOWN on $forced_unknown version(s); evidence=$EVIDENCE_DIR"
     final_exit=3
-  elif [ "$forced_rc" -ne 0 ]; then
+  elif [ "$forced_fail" -gt 0 ]; then
     verdict_label="FAIL"
-    verdict_detail="fault skip-stream-barrier failed its forced-arrangements control; evidence=$EVIDENCE_DIR"
+    verdict_detail="fault skip-stream-barrier: the hooked queued-work control did not fail queued-work by a stale read on $forced_fail version(s); evidence=$EVIDENCE_DIR"
     final_exit=1
   else
-    verdict_detail="fault skip-stream-barrier control passed in forced arrangements on ${VERSIONS[*]}; evidence=$EVIDENCE_DIR"
+    verdict_detail="fault skip-stream-barrier control passed: the hooked queued-work arrangement failed queued-work by a stale read on ${VERSIONS[*]}; evidence=$EVIDENCE_DIR"
     final_exit=0
   fi
 else
-  if [ "$fault_engaged_any" != "true" ]; then
+  # The fault's required stock cases decide; the hooked arrangement's result is
+  # recorded, and only its absence leaves the run UNKNOWN.
+  if [ "$forced_unknown" -gt 0 ]; then
+    verdict_label="UNKNOWN"
+    verdict_detail="fault $FAULT: the hooked queued-work arrangement could not run on $forced_unknown version(s); evidence=$EVIDENCE_DIR"
+    final_exit=3
+  elif [ "$fault_engaged_any" != "true" ]; then
     verdict_label="UNKNOWN"
     verdict_detail="fault $FAULT did not emit 'FAULT $FAULT engaged'; evidence=$EVIDENCE_DIR"
     final_exit=3

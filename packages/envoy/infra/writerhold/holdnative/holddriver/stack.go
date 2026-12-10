@@ -69,6 +69,7 @@ type natsServerInfo struct {
 	clusterPort int
 	extraPort   int
 	storeDir    string
+	hookSocket  string
 }
 
 type brokerReplica struct {
@@ -87,6 +88,7 @@ type stackOptions struct {
 	omitLastRestart    bool
 	seedMeasure        bool
 	skipSeed           bool
+	hookSockets        bool
 }
 
 type stack struct {
@@ -292,6 +294,12 @@ func (s *stack) startNATSCluster(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("generate route password: %w", err)
 	}
+	hookDir := filepath.Join(s.run.Dir(), "hooks")
+	if s.opts.hookSockets {
+		if err := os.MkdirAll(hookDir, 0o700); err != nil {
+			return fmt.Errorf("create hook socket dir: %w", err)
+		}
+	}
 
 	s.servers = make([]natsServerInfo, count)
 	routeURLs := make([]string, count)
@@ -309,6 +317,14 @@ func (s *stack) startNATSCluster(ctx context.Context) error {
 			clusterPort: ports[base+2],
 			extraPort:   ports[base+3],
 			storeDir:    storeDir,
+		}
+		if s.opts.hookSockets {
+			sock := filepath.Join(hookDir, name+".sock")
+			if len(sock) > hookSocketPathMax {
+				return fmt.Errorf("hook socket path %s is %d bytes, over the %d a Unix socket address holds: give the run a shorter --work-dir",
+					sock, len(sock), hookSocketPathMax)
+			}
+			s.servers[i].hookSocket = sock
 		}
 		if s.opts.topologyKind == "cluster-no-route-auth" {
 			routeURLs[i] = fmt.Sprintf("%q", fmt.Sprintf("nats-route://127.0.0.1:%d", ports[base+2]))
@@ -348,6 +364,11 @@ func (s *stack) startNATSCluster(ctx context.Context) error {
 		}
 		if needsExtraPort(s.opts.topologyKind) {
 			env = append(env, "HOLD_NATS_EXTRA_ADDR="+strconv.Quote(fmt.Sprintf("127.0.0.1:%d", srv.extraPort)))
+		}
+		if srv.hookSocket != "" {
+			// Read by the hooked server's control socket (hooked/socket.patch) alone; the
+			// configuration names no such variable.
+			env = append(env, hookSocketEnv+"="+srv.hookSocket)
 		}
 		declared[i] = holdnative.Server{
 			Name:        srv.name,

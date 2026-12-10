@@ -20,7 +20,16 @@ It never uses `holdtest.Stack`, `holdtest.Kube`, injected authorization answers,
 `scripts/e2e/envoy-writer-hold-bundle.sh` compiles every required static `linux/amd64` (`CGO_ENABLED=0`) binary into a bundle directory and writes `manifest.json` recording each binary's relative path, SHA-256 digest, source revision, and build inputs.
 `scripts/e2e/envoy-writer-hold.sh` never compiles.
 Before starting any process it verifies the SHA-256 digest of every required binary against `manifest.json`, and under `--fault` it also verifies the checked-in patch's SHA-256 against the manifest's variant entry.
+It also verifies each hooked `nats-server` binary (`hooked_nats_servers`) and the SHA-256 of its four checked-in inputs against the manifest.
 A missing directory, invalid manifest, missing binary, or digest mismatch exits 3 (`UNKNOWN`).
+
+The bundle also builds `bin/nats-server-hooked-<version>` for each required version, by `packages/envoy/scripts/forced-order.sh`'s method.
+It copies upstream `github.com/nats-io/nats-server/v2@v<version>` and checks its `VERSION`.
+It applies `packages/envoy/internal/testnats/testdata/hooked/v<version>/server.patch` and adds the shared `zz_measure.go` and that version's `zz_measure_write.go`.
+Then it applies `scripts/e2e/envoy-writer-hold/hooked/socket.patch`.
+The manifest's `hooked_nats_servers[<version>]` entry records `kind: "hooked"`, the upstream version, the binary's path and SHA-256, and each input's path and SHA-256 (`server_patch`, `zz_measure`, `zz_measure_write`, `socket_patch`).
+A version with no `testdata/hooked/v<version>` directory gets an entry with `available: false` and no binary.
+The hooked binary is the forced arrangement's alone: it goes into no image or deployment, and the output never calls it upstream.
 
 ## Flags and version resolution
 
@@ -58,7 +67,39 @@ Each case runs on a fresh stack without stopping the run on failure, recording c
 
 ## Forced arrangements and exit codes
 
-The output includes a dedicated `forced arrangements` section for the hooked `queued-work` arrangement and its `skip-stream-barrier` control.
-Until that hooked arrangement is built and wired into the bundle, its absence yields `UNKNOWN` (exit 3) rather than a pass, and stock `queued-work` under `--fault skip-stream-barrier` is recorded without deciding the control.
+After the cases, the output has a section of its own, `forced arrangements`, never a case of the case section.
+It runs the hooked `queued-work` arrangement once on each required version, inside the unchanged run and inside each `--fault` run, with no flag of its own.
+The driver runs it as `holddriver --hooked-queued-work --hooked-nats-bin <hooked binary>`, on a fresh stack of three hooked `nats-server` processes, the two brokers and `dev-oidc-issuer`.
 
-Exit codes: `0` all required checks passed; `1` an assertion failed (or a fault control missed a required failure); `2` usage error; `3` unavailable resource, digest mismatch, missing/unknown case, or absent forced arrangements.
+`socket.patch` adds the hooks' control socket, `server/zz_measure_socket.go`.
+Each hooked server listens on a Unix socket in the run's own directory, at the path `ENVOY_HOLD_HOOK_SOCKET` names (`<run>/hooks/<server>.sock`), which each server's declared environment sets.
+The socket takes one JSON request per line: `arm` (a point, a stream and a subject, each empty for any, and whether to park), `wait_parked`, `events` and `release`.
+It only records events and parks goroutines at the hold points `server.patch` adds.
+It writes no message, answers no NATS request and decides no verdict.
+`server.shutdown` releases every parked goroutine, so a server's `Shutdown` never waits on one.
+With `ENVOY_HOLD_HOOK_SOCKET` unset, the hooked server installs no hook.
+A Unix socket address holds at most 107 bytes, so the run's work directory (`<evidence dir>/hk-<version>`) must be short; a longer socket path is `UNKNOWN`.
+
+The arrangement sets a real hold (`hold prepare --workflow buckets-recreate`, then `hold set`) through `heldcmd.Run` and requires `phase=held` and a restart of every server.
+It then finds the leader of `KV_envoy_session_consumers` through `STREAM.INFO`.
+It arms that leader's hook to park `stream.apply` of `$KV.envoy_session_consumers.queued-hooked`, and the operator writes `committed-queued-value` there.
+The hook's own parked event (`point`, `server`, `stream`, `subject`, `seq`) records the write committed and unapplied on the leader, the server that answers the read.
+A `STREAM.MSG.GET` with no barrier must then miss the write, which shows the race is forced.
+With the leader unchanged and the apply still parked, the held command's read begins: `writerhold.ReadBucket` with a callback that reads the key with `STREAM.MSG.GET` (`last_by_subj`).
+
+The baseline passes when the read waits.
+Its barrier publish (`client.publish` on `$KV.envoy_session_consumers.hold.barrier`) must be seen, the read must stay unanswered for two seconds, and the leader must apply no barrier while the write is parked.
+After the release, the callback must read `committed-queued-value` at the parked sequence, and the write's acknowledgement and stored record must match it.
+A read that answers while the write is parked and misses it fails the `queued-work` assertion with `failure_kind` `stale-read`.
+A timeout, a setup failure, or a barrier request that is never seen is `UNKNOWN`, never that failure.
+
+The section prints, for each version, the hooked binary's path and SHA-256 labelled `kind=hooked`, its upstream version, the SHA-256 of its four inputs, the hook's parked event, the barrier observations, the callback's read, and the stored record.
+A version with no hooks in the checkout or no available manifest entry is `UNKNOWN` in the section, never a pass.
+
+The check passes only when all thirteen stock cases pass on each required version, the hooked baseline passes on each required version, and each `--fault` run fails its named assertion.
+An `UNKNOWN` or failed hooked baseline leaves the check `UNKNOWN` or failed.
+`--fault skip-stream-barrier` is judged in the forced arrangements: on each required version, the hooked arrangement must fail `queued-work` by a stale read (`failure_kind` `stale-read`), with the fault engaged.
+Its stock `queued-work` result is recorded and decides nothing, because the stock arrangement cannot force the race.
+Under the other four faults, the hooked result is recorded and decides nothing, and only a hooked arrangement that could not run leaves the run `UNKNOWN`.
+
+Exit codes: `0` all required checks passed; `1` an assertion failed (or a fault control missed a required failure); `2` usage error; `3` unavailable resource, digest mismatch, missing/unknown case, or an `UNKNOWN` forced arrangement.
