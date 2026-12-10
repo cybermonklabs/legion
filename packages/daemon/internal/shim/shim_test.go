@@ -2324,9 +2324,10 @@ func TestARepeatedDeliveryReachesOMPOnceAndIsAnsweredLocally(t *testing.T) {
 // puts a note that names the error (workspace.ReviewCloneErrorEnv) and the clone's directory
 // (LEGION_WORKSPACE) before the message of the first prompt it forwards to OMP, under that prompt's
 // own id and deliveryId, and forwards the next prompt as the daemon sent it. The first prompt's
-// message holds <, > and &, and the line OMP reads holds them as the daemon wrote them, unescaped,
-// as the wire encodes a frame (shimwire.MarshalFrameJSON). The control is a shim told no error,
-// which forwards both prompts as the daemon sent them.
+// message holds <, > and &, and the line the shim writes again with the note holds them as the
+// daemon wrote them, unescaped, as the wire encodes a frame (shimwire.MarshalFrameJSON). The control
+// is a shim told no error, which forwards both prompts as the daemon sent them, its own encoding
+// included.
 func TestTheFirstTaskOfAReviewerWhoseCloneFailedNamesTheError(t *testing.T) {
 	const failure = "review clone of acme/widgets: the head under review is no commit of the shared clone"
 	for _, tc := range []struct {
@@ -2384,7 +2385,7 @@ func TestTheFirstTaskOfAReviewerWhoseCloneFailedNamesTheError(t *testing.T) {
 			if prompts[1] != sent[1] {
 				t.Errorf("OMP's second prompt is %#v, want the daemon's %#v unchanged", prompts[1], sent[1])
 			}
-			if line := child.receivedLine(t, sent[0].ID); !bytes.Contains(line, []byte(sent[0].Message)) {
+			if line := child.receivedLine(t, sent[0].ID); tc.told && !bytes.Contains(line, []byte(sent[0].Message)) {
 				t.Errorf("OMP's first prompt reads the line %s, want the daemon's message %q in it as written, its <, > and & unescaped", line, sent[0].Message)
 			}
 		})
