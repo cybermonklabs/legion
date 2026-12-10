@@ -53,7 +53,7 @@ import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
-import { TYPED_OPENING } from "./paragraph-later-lines.js";
+import { TYPED_OPENING } from "./paragraph-lines.js";
 import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
 // mdast's node types as the handlers take them; this package does not depend on @types/mdast.

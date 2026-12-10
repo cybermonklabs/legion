@@ -454,6 +454,51 @@
       "case": "a list item: `:::` then a tab on its last line, three columns past the item's content",
       "markdown": "- a\n     :::\t\n",
       "refusedLine": 2
+    },
+    {
+      "case": "a one-line paragraph: a no-break space, then `:::` and two spaces",
+      "markdown": "\u00a0:::  \n",
+      "refusedLine": null
+    },
+    {
+      "case": "a paragraph: a no-break space, then `:::` and two spaces, on its last line",
+      "markdown": "a\n\u00a0:::  \n",
+      "refusedLine": null
+    },
+    {
+      "case": "a paragraph in a quote: a no-break space, then `:::` and two spaces, on its last line",
+      "markdown": "> a\n> \u00a0:::  \n",
+      "refusedLine": null
+    },
+    {
+      "case": "a list item: a no-break space, then `:::` and two spaces, on its last line",
+      "markdown": "- a\n  \u00a0:::  \n",
+      "refusedLine": null
+    },
+    {
+      "case": "a one-line paragraph: a no-break space, then `:::a{x=1}` and two spaces",
+      "markdown": "\u00a0:::a{x=1}  \n",
+      "refusedLine": null
+    },
+    {
+      "case": "a paragraph: a no-break space, then `:::a{x=1}` and two spaces, on its last line",
+      "markdown": "a\n\u00a0:::a{x=1}  \n",
+      "refusedLine": null
+    },
+    {
+      "case": "a one-line paragraph: `:::` then two spaces",
+      "markdown": ":::  \n",
+      "refusedLine": 1
+    },
+    {
+      "case": "a one-line list item: `:::` then two spaces",
+      "markdown": "- :::  \n",
+      "refusedLine": 1
+    },
+    {
+      "case": "a one-line quote: `:::` then two spaces",
+      "markdown": "> :::  \n",
+      "refusedLine": 1
     }
   ],
   "namedLines": [

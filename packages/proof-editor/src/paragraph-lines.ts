@@ -1,34 +1,42 @@
 /**
- * Go's readings of a paragraph's later lines: each line after its first, and in a task item's
- * first paragraph the line under a checkbox that ends its line (./task-continuation-line), since
- * Go reads that paragraph's first line from the checkbox. The document service reads a later line
- * three ways, in the order below, and refuses it at the first reading that refuses it; the strict
- * reader judges a later line by these three readings alone.
+ * Go's readings of a paragraph's lines. The document service reads a paragraph line up to three
+ * ways, in the order below, and refuses it at the first reading that refuses it; the strict
+ * reader judges a paragraph line by these readings alone. `firstLineReason` judges a paragraph's
+ * first line, and `laterLineJudge` its later lines: each line after its first, and in a task
+ * item's first paragraph the line under a checkbox that ends its line (./task-continuation-line),
+ * since Go reads that paragraph's first line from the checkbox.
  *
- * Its block parser (pmdoc `unsupportedDirectiveParser`) is offered the line past the prefixes of
- * the containers that match it, in order: a quote's marker and optional spacing, a list item's
- * content indentation, a footnote definition's four columns, and up to a typed block's opening
- * indentation. A missing prefix stops the stripping for a lazy continuation. Only spaces and tabs
- * count as indentation; four columns make indented code, which that parser leaves alone. Under
- * four, it judges the rest of the line up to its LF, trailing whitespace included.
+ * Its block parser (pmdoc `unsupportedDirectiveParser`) is offered each line where a block can
+ * open, a paragraph's first line included, past the prefixes of the containers that match it, in
+ * order: a quote's marker and optional spacing, a list item's content indentation, a footnote
+ * definition's four columns, and up to a typed block's opening indentation. A missing prefix stops
+ * the stripping for a lazy continuation. Only spaces and tabs count as indentation; four columns
+ * make indented code, which that parser leaves alone. Under four, it judges the rest of the line
+ * up to its LF, trailing whitespace included, so it refuses `:::` then spaces on any line. A
+ * paragraph's first line starts in the tree where its text does, past its containers' prefixes
+ * and its indentation, so the parser reads that line from there.
  *
  * Its paragraph reading (pmdoc `paragraphDirectiveReason`) refuses a typed block's opening that
- * continues the paragraph, at any indentation: the line's text past its containers' prefixes and
- * its indentation, up to the line's end in the paragraph, so that only the paragraph's last line
- * is read without its trailing whitespace, as goldmark trims it.
+ * continues the paragraph, at any indentation: a later line's text past its containers' prefixes
+ * and its indentation, up to the line's end in the paragraph. On a paragraph's first line such an
+ * opening is the typed block itself, so this reading leaves that line alone.
  *
  * Its browser reading (pmdoc `browserLineReason`, which `paragraphDirectiveReason` asks) reads the
- * line as the browser's parser does: from its start, its containers' prefixes included, past the
- * whitespace it opens with (`trimStart`), so a quote's marker opening the line keeps it text. It
- * reads up to the line's LF, but on the paragraph's last line four or more columns past its
- * containers' prefixes it stops before the spaces and tabs that end the line, as goldmark trims
- * them. Under four columns it reads the whole line, as the block parser has read it.
+ * line as the browser's parser does, past the whitespace it opens with (`trimStart`, which takes a
+ * no-break space too): a later line from its start, its containers' prefixes included, so a
+ * quote's marker opening the line keeps it text, and the first line from where the paragraph's
+ * text starts. It reads up to the line's end in the paragraph.
  *
- * The judge reads the source's LF view (./line-feeds), as the server's write path reads the text,
+ * A line's end in the paragraph is its LF, but on the paragraph's last line, at any indentation,
+ * it stands before the spaces and tabs that end the line: goldmark trims those of the paragraph's
+ * last line and of no other, while mdast's paragraph ends past them. The paragraph and browser
+ * readings read to that end (`paragraphLineEnd`); the block parser reads to the LF.
+ *
+ * The judges read the source's LF view (./line-feeds), as the server's write path reads the text,
  * so an LF alone ends a line. The tree's offsets count into the source remark parsed: the
  * containers are built from the ancestors' offsets converted with the view's `at`, and the line
- * offsets the judge takes count into the view's text. It reads the judged lines and the enclosing
- * containers' opening lines, not a document prefix.
+ * offsets the judges take count into the view's text. They read the judged lines and the
+ * enclosing containers' opening lines, not a document prefix.
  */
 
 import type { LineFeedText } from "./line-feeds.js";
@@ -139,6 +147,24 @@ function lineEnd(text: string, offset: number): number {
   return offset;
 }
 
+/** Where a paragraph line whose text runs from `from` to its LF at `lineFeed` ends in Go's
+ *  paragraph, which ends at `paragraphEnd`: at the LF, but on the paragraph's last line before the
+ *  spaces and tabs that end it, at any indentation and never before `from`. goldmark trims those
+ *  of the paragraph's last line and of no other, while mdast's paragraph ends past them. Go's
+ *  paragraph reading (`paragraphDirectiveReason`) and its browser reading (`browserLineReason`)
+ *  both read a line to this end. */
+function paragraphLineEnd(
+  text: string,
+  from: number,
+  lineFeed: number,
+  paragraphEnd: number
+): number {
+  if (paragraphEnd > lineFeed) return lineFeed;
+  let end = paragraphEnd;
+  while (end > from && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
+  return end;
+}
+
 /** A list item's content starts after its marker and one to four columns of spacing. A marker
  *  ending its line, or followed by five or more columns, contributes only one spacing column.
  *  mdast's listItem starts at the marker, so its preceding indentation belongs to the width too. */
@@ -215,7 +241,8 @@ function containersOf(source: LineFeedText, ancestors: readonly MarkdownContaine
 export const TYPED_OPENING = /^:::[A-Za-z0-9_-]+\{[^\u2028\u2029]*\}$/;
 
 /** Go's paragraph reading of a later line: the refusal of a typed block's opening written from
- *  `from` to `end` in `text`, the line past its containers' prefixes and its indentation. */
+ *  `from` to `end` in `text`, the line past its containers' prefixes and its indentation, up to
+ *  its end in the paragraph. */
 function typedOpeningReason(text: string, from: number, end: number): string | undefined {
   // The pattern opens with three colons, so a line that does not can match it nowhere.
   if (!text.startsWith(":::", from)) return undefined;
@@ -224,12 +251,39 @@ function typedOpeningReason(text: string, from: number, end: number): string | u
   return `${JSON.stringify(written)} continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it; put it in code to write it as text`;
 }
 
+/** Go's judge of a paragraph's first line, which starts at `offset` in `text`, the LF view's text,
+ *  where the paragraph's text starts: past its containers' prefixes and its indentation. The
+ *  paragraph ends at `paragraphEnd`. It gives the reason Go refuses the line, or undefined where Go
+ *  reads it as the paragraph's text; `judge` is the refusal of a line's text past the whitespace
+ *  it opens with. Go reads a first line two ways, in this order. Its block parser
+ *  (`unsupportedDirectiveParser`) reads the line to its LF, trailing whitespace included, since a
+ *  line it refuses opens a block of its own before a paragraph can; a first line stands less than
+ *  four columns in, or it would be indented code, so that parser always reads it. Then the browser
+ *  reading (`browserLineReason`) reads the line past the whitespace it opens with, to its end in
+ *  the paragraph. The paragraph's typed opening is not read: on a first line, such an opening is
+ *  the typed block itself. */
+export function firstLineReason(
+  text: string,
+  offset: number,
+  paragraphEnd: number,
+  judge: (line: string) => string | undefined
+): string | undefined {
+  const lineFeed = lineEnd(text, offset);
+  return (
+    judge(text.slice(offset, lineFeed)) ??
+    judge(text.slice(offset, paragraphLineEnd(text, offset, lineFeed, paragraphEnd)).trimStart())
+  );
+}
+
 /** Go's judge of a paragraph's later lines inside the containers `ancestors` name, built once for
  *  the paragraph, which ends at `paragraphEnd` in `source.text`. It takes a later line's start
  *  offset in `source.text` and gives the reason Go refuses that line, or undefined where Go reads
  *  it as the paragraph's text. `judge` is the refusal of a line's text past the whitespace it
- *  opens with. The three readings come in Go's order: the block parser's first, since a line it
- *  refuses is a block of its own in Go, then the paragraph's typed opening, then the browser's. */
+ *  opens with. The three readings come in Go's order. The block parser's
+ *  (`unsupportedDirectiveParser`) comes first, since a line it refuses is a block of its own in
+ *  Go: the line past its containers' prefixes and its indentation, to its LF. Then the paragraph's
+ *  typed opening (`paragraphDirectiveReason`), from the same start, and then the browser's
+ *  (`browserLineReason`), from the line's start; both read to the line's end in the paragraph. */
 export function laterLineJudge(
   source: LineFeedText,
   ancestors: readonly MarkdownContainer[],
@@ -242,22 +296,12 @@ export function laterLineJudge(
     const lineFeed = lineEnd(text, line);
     const cursor = pastContainers(text, line, lineFeed, containers);
     const indent = pastIndent(text, cursor, lineFeed);
-    const indented = indent.column - cursor.column >= 4;
-    if (!indented) {
+    // Four or more columns in, the line is indented code to the block parser, which leaves it.
+    if (indent.column - cursor.column < 4) {
       const reason = judge(text.slice(indent.offset, lineFeed));
       if (reason !== undefined) return reason;
     }
-    // mdast's paragraph ends past its last line's trailing whitespace; goldmark trims the spaces
-    // and tabs that end the paragraph's last line, and those of no other line.
-    let end = lineFeed;
-    if (paragraphEnd <= lineFeed) {
-      end = paragraphEnd;
-      while (end > indent.offset && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
-    }
-    const typed = typedOpeningReason(text, indent.offset, end);
-    if (typed !== undefined) return typed;
-    // Four or more columns in, which the block parser leaves alone, the browser reading ends where
-    // Go's paragraph line does; under four, it reads to the LF, as the block parser read the line.
-    return judge(text.slice(line, indented ? end : lineFeed).trimStart());
+    const end = paragraphLineEnd(text, indent.offset, lineFeed, paragraphEnd);
+    return typedOpeningReason(text, indent.offset, end) ?? judge(text.slice(line, end).trimStart());
   };
 }

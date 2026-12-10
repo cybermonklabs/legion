@@ -10,7 +10,7 @@
  * `unsupportedDirectiveReason` in ./block-schema.ts (a copy of the fork's), holds this package's
  * one reading of that grammar, and the writer asks it of each line it wrote, so both read one
  * grammar. Both readers read a paragraph's later line past the markers of the quotes and list
- * items around it and up to three spaces, the strict parse through ./paragraph-later-lines, and
+ * items around it and up to three spaces, the strict parse through ./paragraph-lines, and
  * Go's block parser reads a setext heading's lines that way too; the writer's `blockParserRead`
  * serves both.
  *

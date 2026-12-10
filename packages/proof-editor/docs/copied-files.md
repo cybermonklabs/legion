@@ -249,13 +249,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     In a paragraph outside a table cell, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it, except before inline HTML in a heading, where both handlers write as the defaults do.
 
-73. A paragraph's later lines, a task item's first paragraph, and source lines.
+73. A paragraph's lines, a task item's first paragraph, and source lines.
     `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` keeps an `ancestors` stack of the nodes around each paragraph.
     It builds the document's LF view once per call with `lineFeedText` from `./line-feeds`, Legion's own module, and converts each tree offset it reads into that view with the view's `at`.
     For a task item's first paragraph it calls `taskContinuationLine` from `./task-continuation-line`, Legion's own module, with the view and the paragraph's tree offset, and gets the offset in the view where the line under the checkbox starts, or nothing where the paragraph's first line is the checkbox's, which the document service reads from the checkbox and the loop skips.
     The paragraph loop splits the view's text of the paragraph at LF and tracks each line's offset in the view.
-    It judges a paragraph's first line with `unsupportedDirectiveReason`, past the whitespace it opens with.
-    It judges a later line, which is each line after the first and the line under the checkbox, by the function that `laterLineJudge` from `./paragraph-later-lines`, Legion's own module, returns, which it builds the first time a later line comes, from the view, the ancestors, the paragraph's end in the view and `unsupportedDirectiveReason`.
+    For each paragraph it defines one judge, `unsupportedDirectiveReason` of a line's text at the count of directives around the paragraph, which both the first-line and the later-line readings take.
+    It judges a paragraph's first line by `firstLineReason` from `./paragraph-lines`, Legion's own module, with the view's text, the line's offset in the view, the paragraph's end in the view and the judge.
+    It judges a later line, which is each line after the first and the line under the checkbox, by the function that `laterLineJudge` from `./paragraph-lines` returns, which it builds the first time a later line comes, from the view, the ancestors, the paragraph's end in the view and the judge.
     The loop throws at the first line, in document order, that its judgment refuses, with the line that `lineNumber` from `./line-feeds` gives for that line's offset in the view.
     It calls `lineNumber` only when throwing, so the reported line does not depend on the task extension's line number and costs one document-prefix scan at most.
     `MarkdownNode` carries the list item's `checked` to identify its first paragraph.

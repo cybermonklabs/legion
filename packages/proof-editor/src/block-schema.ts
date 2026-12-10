@@ -28,7 +28,7 @@ import {
   parseMinutesAttribute,
   validateMinutesAttribute,
 } from "./minutes-attribute.js";
-import { laterLineJudge } from "./paragraph-later-lines.js";
+import { firstLineReason, laterLineJudge } from "./paragraph-lines.js";
 import { taskContinuationLine } from "./task-continuation-line.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
@@ -593,18 +593,17 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
         let lineOffset = source.at(start.offset);
         const paragraphEnd = source.at(end.offset);
         let laterLine: ((line: number) => string | undefined) | undefined;
+        const judge = (read: string) => unsupportedDirectiveReason(read, directives);
         for (const [index, line] of text.slice(lineOffset, paragraphEnd).split("\n").entries()) {
           const offset = lineOffset;
           lineOffset += line.length + 1;
           if (index === 0 && opensWithCheckbox && taskLine === undefined) continue;
           let reason: string | undefined;
           if (index > 0 || offset === taskLine) {
-            laterLine ??= laterLineJudge(source, ancestors, paragraphEnd, (read) =>
-              unsupportedDirectiveReason(read, directives)
-            );
+            laterLine ??= laterLineJudge(source, ancestors, paragraphEnd, judge);
             reason = laterLine(offset);
           } else {
-            reason = unsupportedDirectiveReason(line.trimStart(), directives);
+            reason = firstLineReason(text, offset, paragraphEnd, judge);
           }
           if (reason !== undefined) throw new Error(`line ${lineNumber(text, offset)}: ${reason}`);
         }

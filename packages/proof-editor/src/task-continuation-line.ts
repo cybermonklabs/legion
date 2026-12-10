@@ -1,7 +1,7 @@
 /**
  * Where Go's reading of a task item's first paragraph starts its later lines. Go reads that
  * paragraph's first line from the checkbox, so the line under a checkbox that ends its line is a
- * later line of the paragraph (./paragraph-later-lines judges it as one), while text on the
+ * later line of the paragraph (./paragraph-lines judges it as one), while text on the
  * checkbox's own line is the paragraph's first line.
  *
  * The helper reads the source's LF view (./line-feeds), as the server's write path reads the
