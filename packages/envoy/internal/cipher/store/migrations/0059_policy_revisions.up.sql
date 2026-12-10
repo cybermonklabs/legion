@@ -1,4 +1,4 @@
--- packages/envoy/internal/cipher/store/migrations/0058_policy_revisions.up.sql
+-- packages/envoy/internal/cipher/store/migrations/0059_policy_revisions.up.sql
 -- Complete observed snapshots are immutable records. The one head row serializes initialization
 -- and publication; the observation is updated only by a successful full load. These additions
 -- preserve every read and write of the preceding build. Existing requests retain a null revision.

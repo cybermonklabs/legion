@@ -246,10 +246,9 @@ func TestTheProfilesCheckHoldsTheLimitsAtTheMint(t *testing.T) {
 	})
 }
 
-// everyField is a profiles file that sets every field a kind and a profile have: one kind that
-// sets each of its fields, and three profiles, since a profile holds a github block or a google
-// block and never both, and a dpop block alone: GITHUB_READ sets every field but google and the
-// dpop block, GOOGLE_READ sets google, and RESULTS_TOKEN sets the dpop block.
+// everyField sets every kind field and uses separate valid profiles for incompatible blocks:
+// GITHUB_READ has repositories and a token, GITHUB_DELIVERIES selects App operations,
+// GOOGLE_READ sets google, and RESULTS_TOKEN sets the dpop block.
 const everyField = `{"kinds": [
   {"name": "github", "hosts": ["api.github.com"], "headers": ["authorization", "x-github-token"], "variables": ["GH_TOKEN"], "ways": ["swap", "mint"],
    "allow": [{"method": "GET", "pathPrefix": "/repos/"}], "placeholder_prefix": "tml-", "max_grant": "12h"}
@@ -258,6 +257,8 @@ const everyField = `{"kinds": [
    "guidance": "grant the reads the issue's plan names", "target": "github-repository",
    "github": {"accounts": ["example-org"], "repositories": ["example-org/legion"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
    "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/example-org/", "host": "api.github.com"}]},
+  {"name": "GITHUB_DELIVERIES", "source": "LEGION_IMPLEMENT_APP", "proxy": "github",
+   "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app", "operations": "webhook-deliveries"}},
   {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}},
   {"name": "RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}
 ]}`
@@ -267,7 +268,7 @@ const everyField = `{"kinds": [
 // and the value the file gives it. Guidance is written as present or absent, never its text,
 // since no fingerprint holds it (policy.Profile.Guidance).
 var everyFieldLines = map[string][]string{
-	"name":                {`profile "GITHUB_READ": added`, `profile "GOOGLE_READ": added`, `profile "RESULTS_TOKEN": added`},
+	"name":                {`profile "GITHUB_READ": added`, `profile "GITHUB_DELIVERIES": added`, `profile "GOOGLE_READ": added`, `profile "RESULTS_TOKEN": added`},
 	"source":              {`profile "GITHUB_READ": source LEGION_IMPLEMENT_APP`, `profile "GOOGLE_READ": source GCS_READER`},
 	"tier":                {`profile "GITHUB_READ": tier agent`},
 	"requesters":          {`profile "GITHUB_READ": requesters ada@example.com`, `profile "GITHUB_READ": requesters legion-daemon`},
@@ -280,6 +281,7 @@ var everyFieldLines = map[string][]string{
 	"github.repositories": {`profile "GITHUB_READ": github.repositories example-org/legion`},
 	"github.permissions":  {`profile "GITHUB_READ": github.permissions contents read`, `profile "GITHUB_READ": github.permissions metadata read`},
 	"github.value":        {`profile "GITHUB_READ": github.value token`},
+	"github.operations":   {`profile "GITHUB_READ": github.operations none`, `profile "GITHUB_DELIVERIES": github.operations webhook-deliveries`},
 	"google.scopes":       {`profile "GOOGLE_READ": google.scopes devstorage.read_only`},
 	"proxy.hosts":         {`profile "RESULTS_TOKEN": proxy.hosts dispatch.test`},
 	"proxy.headers":       {`profile "RESULTS_TOKEN": proxy.headers Authorization`},
@@ -398,7 +400,7 @@ func TestProfilesCheckReportsEveryField(t *testing.T) {
 	}
 
 	// --against the every-field file, a file that holds the other two profiles alone removes
-	// GITHUB_READ and the kind, and the report holds a line for every field each had.
+	// both GitHub profiles and the kind, and the report holds a line for every field each had.
 	without := profilesFile(t, `{"generation": 1, "profiles": [
   {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}},
   {"name": "RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}
@@ -434,6 +436,57 @@ func TestProfilesCheckReportsEveryField(t *testing.T) {
 	for _, want := range append(everyFieldLines["github.repositories"], everyKindLines["placeholder_prefix"]...) {
 		if !slices.Contains(lines, want) {
 			t.Errorf("the report of the removed profile and kind does not hold %q:\n%s", want, stdout)
+		}
+	}
+}
+
+// TestProfilesCheckReportsChangedAppOperations exposes the selector in --against reporting.
+func TestProfilesCheckReportsChangedAppOperations(t *testing.T) {
+	t.Parallel()
+	const entry = `{"name": "GITHUB_DELIVERIES", "source": "LEGION_IMPLEMENT_APP", "proxy": "github", "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app"%s}}`
+	defaults := policytest.KindsFile(fmt.Sprintf(entry, ""))
+	empty := policytest.KindsFile(fmt.Sprintf(entry, `, "operations": ""`))
+	selected := policytest.KindsFile(fmt.Sprintf(entry, `, "operations": "webhook-deliveries"`))
+	source := policytest.Proxied(policytest.TypeSecret("LEGION_IMPLEMENT_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github")
+	source.Tags[policy.TagGitHubOwners] = "example-org"
+	tags := gcloudList(t, []memory.Secret{source})
+	for _, row := range []struct {
+		now, old    string
+		selectedNew bool
+	}{
+		{selected, defaults, true},
+		{defaults, selected, false},
+		{selected, empty, true},
+		{empty, selected, false},
+	} {
+		// The new file is at a greater generation than the old one, as a changed file must be
+		// (atGeneration).
+		code, stdout, stderr := runCheck(t, profilesFile(t, atGeneration(t, row.now, 1)), "--against", profilesFile(t, row.old), "--secrets-json", tags)
+		if code != 0 || stderr != "" {
+			t.Fatalf("profiles check = %d, stderr %q; want 0:\n%s", code, stderr, stdout)
+		}
+		var change string
+		for _, line := range strings.Split(stdout, "\n") {
+			if scope, found := strings.CutPrefix(line, `profile "GITHUB_DELIVERIES": github.operations `); found {
+				change = scope
+				break
+			}
+		}
+		was, now, found := strings.Cut(change, " → ")
+		if !found {
+			t.Fatalf("the report omits the operations transition:\n%s", stdout)
+		}
+		defaultScope, selectedScope := was, now
+		if !row.selectedNew {
+			defaultScope, selectedScope = now, was
+		}
+		if selectedScope != "webhook-deliveries" {
+			t.Errorf("the selected scope is %q; want webhook-deliveries", selectedScope)
+		}
+		for _, want := range []string{"GET", "HEAD", "/app"} {
+			if !strings.Contains(defaultScope, want) {
+				t.Errorf("the default scope %q omits %q:\n%s", defaultScope, want, stdout)
+			}
 		}
 	}
 }

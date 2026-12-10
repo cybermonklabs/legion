@@ -635,7 +635,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	err := m.Store.Pool.QueryRow(ctx, `select p.grant_id, g.enrollment_id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''),
 		`+grantAndEnrollmentLive("g", "e")+`,
-		e.kind, e.operator, e.subject, e.projects, c.service, coalesce(r.policy_revision::text, '')
+		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service, coalesce(r.policy_revision::text, '')
 		from airlock_placeholders p
 		join grants g on g.id = p.grant_id
 		join enrollments e on e.id = g.enrollment_id
@@ -643,7 +643,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where p.placeholder_sha256 = $1`, placeholder.Hash(presented)).
 		Scan(&conn.GrantID, &conn.EnrollmentID, &conn.RequestID, &conn.Expires, &reason, &decidedBy,
-			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Projects, &enr.Service, &conn.GrantRevision)
+			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service, &conn.GrantRevision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AirlockConnection{}, ErrGrantNotLive
 	}
@@ -716,7 +716,7 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 // rows tie, and the statement answers its rows in one order on every plan.
 var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service,
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service,
 		coalesce(r.policy_revision::text, ''), coalesce(rs.target_account, ''), rs.target_repositories, rs.target_locations
 		from grants g
 		join enrollments e on e.id = g.enrollment_id
@@ -788,7 +788,7 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 		var repositories, locations []string
 		if err := rows.Scan(&row.conn.GrantID, &row.conn.RequestID, &row.conn.Expires, &row.reason, &row.decidedBy,
 			&name, &slot, &placeholder,
-			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Projects, &enr.Service,
+			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service,
 			&row.conn.GrantRevision, &account, &repositories, &locations); err != nil {
 			return nil, err
 		}
@@ -956,8 +956,11 @@ type AirlockSecret struct {
 	Expires time.Time         // zero for a stored value, which no clock ends
 	Type    string
 	// GitHubValue is the profile's github.value, or empty for a name without a GitHub block.
-	// The proxy uses it to hold an App's JSON Web Token to the GitHub API's /app routes.
+	// The proxy holds an App JWT to GET/HEAD under /app unless GitHubOperations selects another scope.
 	GitHubValue string
+	// GitHubOperations is the profile's github.operations: empty for the default App scope,
+	// or githubname.OperationsWebhookDeliveries for only the delivery list and redelivery.
+	GitHubOperations string
 	// Limited says a private project's limit applies to this secret: the grant's credential names
 	// a private project and the secret carries the project-channels tag. The proxy then checks
 	// every request that spends it (proxy's slackPostAllowed). A flag, not a non-nil list:
@@ -1085,12 +1088,16 @@ func (m *Machine) airlockValues(ctx context.Context, set *policy.Set, grantID st
 			Slots: released.split.values, Expires: expires, Type: released.secretType,
 			GitHubValue: released.gitHubValue, Azure: released.split.azure,
 		}
+		served := checked.set.Secrets[released.name]
+		if profile := served.Profile; profile != nil && profile.GitHub != nil {
+			value.GitHubOperations = profile.GitHub.Operations
+		}
 		// The target the request recorded for this name, among the granted names readRelease
 		// read it from in the same order.
 		if i := slices.IndexFunc(checked.granted, func(g requestedSecret) bool { return g.name == released.name }); i >= 0 {
-			value.Target = airlockTarget(checked.set.Secrets[released.name], checked.decidedBy, checked.granted[i].target)
+			value.Target = airlockTarget(served, checked.decidedBy, checked.granted[i].target)
 		}
-		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
+		if served.ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {
 				value.Limited, value.Channels = true, channels
 			}

@@ -98,6 +98,7 @@ go_test(
         "target_test.go",
         "trailer_test.go",
         "upgrade_test.go",
+        "webhook_deliveries_test.go",
         "zone_test.go",
     ],
     data = glob(["testdata/**"]),

@@ -134,9 +134,10 @@ const anotherBroker = "https://another-broker.internal.example"
 // TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending: a database a broker with
 // sign-in on wrote can hold requests still waiting for a person when the broker restarts with
 // sign-in off, or while one replica of a rolling change still has it on. Nobody can sign in to
-// decide them on this pod, so the sweep denies each of them at once, naming the setting, closes
-// its record with a denied event, writes its request.denied audit row and wakes its session,
-// rather than leaving a link to a page that is gone in the approver's Inbox until the deadline.
+// decide them on this pod, so its sweep, at the committed policy head, denies each of them at once,
+// naming the setting, closes its record with a denied event, writes its request.denied audit row
+// and wakes its session, rather than leaving a link to a page that is gone in the approver's Inbox
+// until the deadline.
 // It does so whatever the database's clock says the request was written at, and for one a pod
 // with sign-in on writes while this pod runs too. A grant a person approved before is left as it
 // was, and so is a request signed for another broker sharing the database, which that broker
@@ -242,9 +243,8 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 		t.Fatalf("a second sweep woke %+v; want no one, nothing being pending", woken)
 	}
 
-	// A roll between the two settings: a broker pod with sign-in on, sharing the database and the
-	// public URL, writes a request while this pod runs. This pod's next sweep denies it too, as
-	// operate.md says, since no bound a process takes can tell the overlap apart from a restart.
+	// A request written with sign-in on after the earlier sweeps uses the same database and public
+	// URL. This pod's next sweep, at the committed policy head, denies it too.
 	m.SignInOff = false
 	fresh, err := m.Create(ctx, enr, signRequest(t, m, key, "asked of a pod with sign-in on", "DEEL_API_KEY"), "")
 	m.SignInOff = true
@@ -354,8 +354,7 @@ func TestASignInOffSweepBehindTheHeadDeniesNothing(t *testing.T) {
 // line, which says what the grant-log route's read of the row says. The request.created row keeps
 // the revision the request was asked under.
 //
-// Control: deny without the revision, as the sweep did before its denial was fenced, and the
-// request row keeps the revision it was asked under.
+// Control: deny without the revision, and the request row keeps the revision it was asked under.
 func TestTheSignInOffSweepRecordsTheRevisionItDeniedUnder(t *testing.T) {
 	t.Parallel()
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-signin-off")

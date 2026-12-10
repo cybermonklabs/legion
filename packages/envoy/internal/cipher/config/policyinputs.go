@@ -52,10 +52,12 @@ type PolicyInputs struct {
 	// Secrets is the store's configuration as its backend parsed it, the memory store's file path
 	// among it, which the descriptor leaves out.
 	Secrets secretstore.Config
-	// ServicesByAccount and ServiceLogins are BROKER_SERVICES and BROKER_SERVICE_LOGINS keyed by
-	// account (servicesByAccount), nil when unset.
+	// ServicesByAccount is BROKER_SERVICES keyed by account (servicesByAccount), nil when unset.
 	ServicesByAccount map[string]string
-	ServiceLogins     map[string]string
+	// loginEntries is BROKER_SERVICE_LOGINS as parseServiceAccounts read it, each entry with the
+	// issuer names it lists, which Load resolves against the providers' settings
+	// (serviceLogins).
+	loginEntries []serviceAccountEntry
 	// ServiceEnrollers is BROKER_SERVICE_ENROLLERS, each enroller service to its pod services'
 	// names (parseServiceEnrollers), nil when unset.
 	ServiceEnrollers map[string][]string
@@ -138,7 +140,7 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	if err := secondPrefixRefusal(p.Secrets.Prefix(), p.Secrets.SecondPrefix()); err != nil {
 		return PolicyInputs{}, err
 	}
-	services, err := parseServiceAccounts("BROKER_SERVICES", getenv("BROKER_SERVICES"))
+	services, err := parseServiceAccounts("BROKER_SERVICES", getenv("BROKER_SERVICES"), false)
 	if err != nil {
 		return PolicyInputs{}, err
 	}
@@ -148,13 +150,12 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	// and enrolling itself (agent-secrets enroll --pod). What narrows such a login to one pod is
 	// enroll.Service.podUnderTokenLogin rather than this parse, as Config.ServiceLogins' doc says.
 	// An account BROKER_POD_OPERATORS maps is the exception: Load's mappedAccountRefusal refuses
-	// it.
-	logins, err := parseServiceAccounts("BROKER_SERVICE_LOGINS", getenv("BROKER_SERVICE_LOGINS"))
-	if err != nil {
+	// it. Each login's issuer names are read once the providers' settings are (Load's
+	// serviceLogins).
+	if p.loginEntries, err = parseServiceAccounts("BROKER_SERVICE_LOGINS", getenv("BROKER_SERVICE_LOGINS"), true); err != nil {
 		return PolicyInputs{}, err
 	}
-	p.ServiceLogins = servicesByAccount(logins)
-	if p.ServiceEnrollers, err = parseServiceEnrollers("BROKER_SERVICE_ENROLLERS", getenv("BROKER_SERVICE_ENROLLERS"), p.ServiceLogins, p.ServicesByAccount); err != nil {
+	if p.ServiceEnrollers, err = parseServiceEnrollers("BROKER_SERVICE_ENROLLERS", getenv("BROKER_SERVICE_ENROLLERS"), servicesByAccount(p.loginEntries), p.ServicesByAccount); err != nil {
 		return PolicyInputs{}, err
 	}
 	if c.ServiceAccounts, err = parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_SECRETS", getenv("BROKER_SERVICE_ACCOUNT_SECRETS")); err != nil {

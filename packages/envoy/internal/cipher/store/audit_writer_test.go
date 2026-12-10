@@ -35,9 +35,13 @@ type auditRow struct {
 // to, through the calls that write each site (everyAuditCall), so it is written out here and never
 // read from the code.
 var everyAuditRow = []auditRow{
+	// A token login's row names its issuer where a Kubernetes ServiceAccount's token made it; the
+	// two variants without it are a row that names none, an OAuth machine's or sign-in's.
 	{"launcher_credential.token_login", "enroll.Service.IssueTokenLoginTx", "with pod_uid/operator"},
 	{"launcher_credential.token_login", "enroll.Service.IssueTokenLoginTx", "without pod_uid/operator"},
 	{"launcher_credential.token_login", "enroll.Service.IssueTokenLoginTx", "with operator, without pod_uid"},
+	{"launcher_credential.token_login", "enroll.Service.IssueTokenLoginTx", "with issuer, with pod_uid/operator"},
+	{"launcher_credential.token_login", "enroll.Service.IssueTokenLoginTx", "with issuer, without pod_uid/operator"},
 	{"enrollment.created", "enroll.Service.createAttempt", "with slot/claim"},
 	{"enrollment.created", "enroll.Service.createAttempt", "without slot/claim"},
 	{"enrollment.created", "enroll.Service.createAttempt", "with slot, without claim"},

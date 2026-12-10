@@ -55,18 +55,12 @@ func serviceOn(t testing.TB, st *store.Store) *Service {
 	return svc
 }
 
-// withPodVerifier wires svc to the kubernetes identity provider's pod verifier, backed by a fresh
-// local OIDC issuer, and returns the issuer and its published signing key so a test can mint pod
-// tokens.
 func withPodVerifier(t *testing.T, svc *Service) (*oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
-	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
-	}
-	pods, err := kubernetes.New(kubernetes.Config{Issuer: issuer.URL(), Keys: keys})
+	svc.Issuers = []oidc.NamedIssuer{{URL: issuer.URL()}}
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
@@ -949,7 +943,7 @@ func TestASlotIsRefusedOffAPodAndWhenMalformed(t *testing.T) {
 func TestADaemonLoginEnrolsItsWorkerPods(t *testing.T) {
 	const cachePodAccount = "system:serviceaccount:legion:legion-cache"
 	r := newPodRig(t)
-	r.svc.ServiceLogins = map[string]string{launcherAccount: "legion-daemon"}
+	r.svc.ServiceLogins = map[string]ServiceLogin{launcherAccount: {Service: "legion-daemon"}}
 	r.svc.ServicesByAccount = map[string]string{workerPodAccount: "legion-worker", cachePodAccount: "legion-cache"}
 	daemon := r.login(t, launcherAccount, "pod-uid-daemon")
 
@@ -993,7 +987,7 @@ func TestADaemonLoginEnrolsItsWorkerPods(t *testing.T) {
 func TestADaemonLoginEndsTheWorkerPodsItEnrolled(t *testing.T) {
 	r := newPerPodRig(t)
 	ctx := context.Background()
-	r.svc.ServiceLogins = map[string]string{launcherAccount: "legion-daemon", otherLauncherAccount: "other-launcher"}
+	r.svc.ServiceLogins = map[string]ServiceLogin{launcherAccount: {Service: "legion-daemon"}, otherLauncherAccount: {Service: "other-launcher"}}
 	r.svc.ServicesByAccount = map[string]string{workerPodAccount: "legion-worker"}
 	r.svc.ServiceEnrollers = map[string][]string{"legion-daemon": {"legion-worker"}}
 

@@ -75,8 +75,7 @@ type endedRequest struct {
 
 // endPendingRequestsStatement is one statement: the request rows and their records' events are
 // written together or not at all, and it answers the requests it ended, whose audit rows
-// endPendingRequests then appends in the same transaction. A request's policy_revision moves only
-// for an end that names one ($7, requestEnd.PolicyRevision).
+// endPendingRequests then appends in the same transaction.
 const endPendingRequestsStatement = `with ended as (
 	update requests set state=$2::text, decided_at=coalesce($3::timestamptz, now()), decided_by=$4::text, decision_detail=$5::text,
 		policy_revision=coalesce($7::bigint, policy_revision)

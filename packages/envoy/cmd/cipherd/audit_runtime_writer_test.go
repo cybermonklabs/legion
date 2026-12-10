@@ -965,14 +965,20 @@ func (w *writerRun) claim(c *writerCaptureCase, i int, site string, d map[string
 
 // writerVariant matches a catalog variant against a row's detail and actor. "With/without X/Y"
 // names whether either optional key is present: each key is omitted independently when empty.
+// A token_login variant that starts "with issuer, " claims a row that names its issuer, and the
+// two without that start claim a row that names none, so neither pair claims the other's rows.
 func writerVariant(v string, d map[string]any, actor string) bool {
 	has := func(k string) bool { _, ok := d[k]; return ok }
 	empty := len(d) == 0
 	switch v {
 	case "with pod_uid/operator":
-		return has("pod_uid") || has("operator")
+		return !has("issuer") && (has("pod_uid") || has("operator"))
 	case "without pod_uid/operator":
-		return !has("pod_uid") && !has("operator")
+		return !has("issuer") && !has("pod_uid") && !has("operator")
+	case "with issuer, with pod_uid/operator":
+		return has("issuer") && (has("pod_uid") || has("operator"))
+	case "with issuer, without pod_uid/operator":
+		return has("issuer") && !has("pod_uid") && !has("operator")
 	case "with operator, without pod_uid":
 		return has("operator") && !has("pod_uid")
 	case "with slot/claim":
@@ -1236,6 +1242,43 @@ func writerPolicyChange(v string, d map[string]any) bool {
 		}
 	}
 	return v == "a name served in both revisions, the fields that changed" || len(changes) == len(every)
+}
+
+// TestAuditWriterTokenLoginVariantsPartitionIssuer holds each token_login row to exactly one of
+// its four catalog variants: a row that names its issuer claims a "with issuer, " variant and one
+// that names none claims a variant without it, each split by pod_uid/operator presence.
+func TestAuditWriterTokenLoginVariantsPartitionIssuer(t *testing.T) {
+	t.Parallel()
+	variants := []string{"with pod_uid/operator", "without pod_uid/operator", "with issuer, with pod_uid/operator", "with issuer, without pod_uid/operator"}
+	for _, issuer := range []bool{false, true} {
+		for _, pod := range []bool{false, true} {
+			for _, operator := range []bool{false, true} {
+				detail := map[string]any{"credential_id": "credential", "key_thumbprint": "key", "service": "service", "subject": "subject", "expires_at": "2026-12-08 01:00:00+00", "token_expires_at": "2026-12-08 02:00:00+00"}
+				want := "without pod_uid/operator"
+				if pod || operator {
+					want = "with pod_uid/operator"
+				}
+				if issuer {
+					detail["issuer"], want = "@issuer", "with issuer, "+want
+				}
+				if pod {
+					detail["pod_uid"] = "pod"
+				}
+				if operator {
+					detail["operator"] = "person"
+				}
+				var claimed []string
+				for _, v := range variants {
+					if writerVariant(v, detail, "launcher:credential") {
+						claimed = append(claimed, v)
+					}
+				}
+				if !slices.Equal(claimed, []string{want}) {
+					t.Errorf("issuer=%t pod_uid=%t operator=%t claims %q; want exactly %q", issuer, pod, operator, claimed, want)
+				}
+			}
+		}
+	}
 }
 
 // finish judges the closed source catalog and saves the corpus; a head run then compares it with

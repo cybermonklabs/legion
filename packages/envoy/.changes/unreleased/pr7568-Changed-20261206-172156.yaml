@@ -2,7 +2,7 @@ kind: Changed
 body: |-
     The broker now has a database-only `envoy-broker migrate` command for ordered
     transactional and concurrent-index migrations, timestamp identifiers after the
-    57 unchanged numbered migrations, and bigint version storage. Serving boot
+    unchanged numbered migrations, and bigint version storage. Serving boot
     applies only the transactional prefix before a pending concurrent index.
     Concurrent builds do not hold the serving boot's advisory key. Explicit migration
     commands serialize on the canonical `migration-runner` session class before any

@@ -124,6 +124,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -474,15 +475,22 @@ type Machine struct {
 	// no tagged secret (policy.Configuration.ProjectChecks).
 	Projects projectaccess.Access
 	// Exchange is the broker's token exchange configuration, read for the project an operator's
-	// entry maps a pod's or a machine's account to (exchange.Set.MappedProjects), which is the
-	// project such a credential names. nil names none.
+	// entry maps a pod's account to (exchange.Set.Listed, oidc.NamesIssuer and MappedProjects, for
+	// the issuer the pod's enrollment recorded) or a machine's account to
+	// (exchange.Set.MappedProjects), which is the project such a credential names. nil names none.
 	Exchange *exchange.Set
+	// Issuers is BROKER_K8S_OIDC_ISSUER, the issuers whose tokens a pod enrolls with, in the
+	// setting's order: the value enroll.Service.Issuers takes. A pod's enrollment records the URL
+	// of the issuer whose token enrolled it, and credentialProjects reads that URL as its name
+	// here (oidc.IssuerName): a service's pod names the project its account's Exchange entry maps
+	// only while that entry names the issuer.
+	Issuers []oidc.NamedIssuer
 	// SignInOff is BROKER_SIGNIN=off: the broker signs nobody in and serves no approval page, so
 	// no person can ever decide a request. Create then denies at once every name whose answer
 	// would be an approval, policy.ReasonSignInOff, and writes no pending request, no record and
-	// nothing for the judge (config.Load refuses a judge caller beside it), and the sweep denies
-	// what a broker with sign-in on left or leaves pending (denyUndecidable); every name the
-	// policy grants at once is granted as ever.
+	// nothing for the judge (config.Load refuses a judge caller beside it), and, when this pod
+	// holds the committed policy head, the sweep denies what a broker with sign-in on left or leaves
+	// pending (denyUndecidable); every name the policy grants at once is granted as ever.
 	SignInOff bool
 	// GitHubAppFieldOff is BROKER_GITHUB_APP_FIELD=off: the github_app field of an earlier
 	// agent-secrets is refused (ErrGitHubAppFieldRefused) rather than answered (github_app.go).
@@ -645,10 +653,13 @@ type enrollmentRow struct {
 	// no person. A pod acts for this person only while BROKER_POD_OPERATORS still maps its
 	// account to that person (requester). Service is the service of the launcher credential that
 	// enrolled it, nil for a person's machine. Subject is a pod's verified service account or the
-	// credential subject a machine's session recorded, nil for every other session. Host is that
-	// credential's host.
-	Operator, Service, Subject, Host *string
-	RuntimeID, Slot                  string
+	// credential subject a machine's session recorded, nil for every other session. Issuer is the
+	// URL of the issuer whose token proved a pod's Subject (enrollments.issuer), nil for a pod
+	// enrolled before enrollments recorded one, which was the first issuer's, and for every other
+	// kind: a service's pod names its exchange entry's project only while that entry names this
+	// issuer (credentialProjects). Host is that credential's host.
+	Operator, Service, Subject, Issuer, Host *string
+	RuntimeID, Slot                          string
 	// SessionID is the Envoy session this enrollment recorded, empty for one that names none.
 	// It is read with the rest of the row, rather than looked up when a decision is logged, so
 	// the grant-log line a committed transaction writes names the session it decided for
@@ -845,9 +856,10 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // Two sweeps fall outside that order: each takes no enrollment lock and ends many pending
 // requests in one statement, in whatever order that statement reaches them. One is the sweep's
 // expiry (expirePending, requestsPastDeadline). The other is the sweep's denyUndecidable
-// (requestsByIDs) on a broker of another address that runs with BROKER_SIGNIN=off: it ends
-// the pending requests that verify for that broker, the very requests this broker ends as signed
-// for another broker. An end here takes the rows one at a time in (created_at, id) order
+// (requestsByIDs) on a broker of another address that runs with BROKER_SIGNIN=off: when that broker
+// holds the committed policy head, it ends the pending requests that verify for it, the very
+// requests this broker ends as signed for another broker. An end here takes the rows one at a time
+// in (created_at, id) order
 // (endSignedForAnotherBroker), so when such a sweep ends two stale requests of one session while
 // that session's ask ends them, the two transactions can lock the rows in opposite orders, and
 // Postgres ends one of them with a deadlock error: the sweep's, which its next tick runs again, or
@@ -2053,18 +2065,19 @@ const SignInOffActor = "broker:signin-off"
 // BROKER_SIGNIN=off whose denial (denyUndecidable) found the pod's published set behind the
 // committed policy head, or of a profile generation or configuration that cannot reach it,
 // followed by requests=, how many pending requests it would have denied, and detail=, the fence's
-// answer. That sweep denied nothing, took no policy load and counts no failure: the requests stay
-// pending, left to the pods at the head.
+// answer. That sweep's denial wrote nothing, took no policy load and added no failure of
+// pending-requests. The requests stay pending, left to the pods at the head.
 const SignInOffSweepBehindMessage = "broker sweeper: denied no pending request, since this pod is behind the committed policy head; they are left to the pods at the head"
 
 // denyUndecidable is the sweep's half of SignInOff: Create writes no request pending on a broker
 // that signs nobody in, but the database can hold ones a broker with sign-in on wrote, before a
 // restart with sign-in off or in a roll between the two settings. Each one this broker would list
 // for its approver (PendingForApprover: its signed request verifies for this broker's own
-// audience) is denied here, policy.ReasonSignInOff, with its record's denied event and its
-// request.denied audit row in one statement, rather than left on the approver's list behind a page
-// that is gone until its deadline. The sweep runs expirePending first, so an overdue request is
-// normally expired, not denied; if that expiry fails, this still denies it. No time bounds the
+// audience) is denied here on a pod at the committed policy head, policy.ReasonSignInOff, with its
+// record's denied event and its request.denied audit row in one statement, rather than left on the
+// approver's list behind a page that is gone until its deadline. The sweep runs expirePending
+// first, so an overdue request is normally expired, not denied; if that expiry fails, a pod at the
+// committed policy head still denies it. No time bounds the
 // selection: the database's clock hides no request from it, and one written after this pod
 // started is denied as one written before, since a bound taken per process cannot tell the two
 // apart: a later or restarted pod with sign-in off takes a later one.
@@ -2078,8 +2091,8 @@ const SignInOffSweepBehindMessage = "broker sweeper: denied no pending request, 
 // finds this pod behind the head (errPolicyBehind), or of a profile generation or configuration
 // that cannot reach it (policy.ErrPolicyStale), as a pod with sign-in off is once a roll has
 // turned sign-in back on at a greater generation, the transaction has rolled back with nothing
-// written: the sweep denies nothing, takes no catch-up load (it does not run through fenced),
-// answers no ended request and no error, so it counts no failure, and logs
+// written: the denial writes nothing, takes no catch-up load (it does not run through fenced),
+// answers no ended request and no error, so it adds no failure of pending-requests, and logs
 // SignInOffSweepBehindMessage. The requests stay pending, left to the pods at the head: one with
 // sign-in off denies them at its own sweep, and one with sign-in on lists them for their
 // approvers.
@@ -2935,10 +2948,10 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if err := tx.QueryRow(ctx, `select e.id,
 			e.dormant_since is not null or (e.revoked_at is null
 				and (enrollment_lease_live(e.lease_expires_at) or (`+enrollmentWouldGoDormant+`))),
-			e.kind, e.operator, e.subject, c.service, c.host, e.runtime_id, coalesce(e.session_id,'')
+			e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.runtime_id, coalesce(e.session_id,'')
 		from requests req join enrollments e on e.id = req.enrollment_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where req.record_id=$1 for share of e`, recordID).
-		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID); err != nil {
+		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID); err != nil {
 		return Decision{}, false, err
 	}
 	if m.testAdoptionHook != nil {
@@ -3575,10 +3588,10 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string)
 // enrollment reads a live enrollment (not revoked, lease not lapsed); pgx.ErrNoRows otherwise.
 func (m *Machine) enrollment(ctx context.Context, id string) (enrollmentRow, error) {
 	var e enrollmentRow
-	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,'') from enrollments e
+	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.issuer, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,'') from enrollments e
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)`, id).
-		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim)
+		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Issuer, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim)
 	return e, err
 }
 
