@@ -297,8 +297,7 @@ func (f Form) CopyColumns() []string {
 	return []string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at"}
 }
 
-// CopyRow builds one row of a bulk write matching f.CopyColumns(). On the head schema, it refuses
-// a schemaVersion below 1 through CheckSchemaVersion.
+// CopyRow builds one row of a bulk write matching f.CopyColumns().
 func (f Form) CopyRow(id, artifactID string, number int, markdown, authors string, named bool, createdAt time.Time, schemaVersion int) ([]any, error) {
 	if f.schema == noSchema {
 		return nil, errUnsetForm
@@ -682,8 +681,7 @@ const (
 // id and records the schema version ($n+2) and no delta. Where the caller gave no Returning, the
 // version row's query returns its id alone and the form row's insert is the statement itself,
 // which answers no row; where it gave Returning, the version row's query returns the whole row
-// and the statement answers that select list of it. It refuses a SchemaVersion below 1 through
-// CheckSchemaVersion, so an unparsed or nil tree's DocumentSince (0) is never stored.
+// and the statement answers that select list of it.
 func Insert(p InsertParams) (string, []any, error) {
 	if err := CheckSchemaVersion(p.SchemaVersion); err != nil {
 		return "", nil, err

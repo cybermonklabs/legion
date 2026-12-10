@@ -10,8 +10,8 @@
 -- reads a delta row as a file version.
 --
 -- Every page of Dispatch reads server_processes, so ALTER TABLE server_processes waits for ACCESS
--- EXCLUSIVE behind the previous release's readers, and the migration runner gives up after three
--- attempts. So the fact is a table of its own, not a column of server_processes. The table has no
+-- EXCLUSIVE behind the previous release's readers. The fact therefore lives in a table of its own,
+-- not a column of server_processes. The table has no
 -- foreign key to server_processes: adding one takes SHARE ROW EXCLUSIVE on server_processes, which
 -- waits on the heartbeats. Where an earlier build deletes a server_processes row, that process's
 -- row here stays, and readers ignore it, since each reads from live server_processes rows.

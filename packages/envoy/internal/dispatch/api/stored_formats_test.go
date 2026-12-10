@@ -495,19 +495,19 @@ func storedFormatDifference(recorded, answered []byte) string {
 		strings.Join(want[from:min(at+4, len(want))], "\n\t"), strings.Join(got[from:min(at+4, len(got))], "\n\t"))
 }
 
-// TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase writes the document of each fixture f01
-// to f19 into a database of its own (writeStoredFormat), its three versions each the row a release
-// of that format captured. It reads them through the raw download, the version JSON without and
+// TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase writes each storedFormatFixtures document
+// into a database of its own (writeStoredFormat), its three versions each the row a release of
+// that format captured. It reads them through the raw download, the version JSON without and
 // with its blocks and its tree, the text at a cut between two versions, the changes, the issue's
 // decisions read, the spec-form read and an upload that restores the approved text (answers).
 // Each fixture's answers, each id and time the server makes placed and every other member held
-// whole (stableStoredFormatAnswers), equal its answers.json, which this file wrote at the base
-// commit under -update-stored-formats: so each format is admitted and reads back as at the base.
+// whole (stableStoredFormatAnswers), equal its answers.json, which this file wrote at that fixture's
+// base commit under -update-stored-formats: so each format is admitted and reads back as at its base.
 // No captured row records a schema version, as no row before the record does, so each is
-// admitted by its parse, as at the base.
+// admitted by its parse, as at its base.
 //
-// Beside them, the previous release's document (f19, the format of legion-envoy-v35.153.0) with
-// its version 1 respelled in its lists, as a build of another renderer version could store it,
+// Beside them, the last fixture, the previous release's format, with its version 1 respelled in its
+// lists, as a build of another renderer version could store it,
 // stamped with that renderer version, and declaring the schema version after this build's
 // (pmdoc.SchemaVersion()+1) over text this build reads, which the declaration alone refuses: its
 // blocks and the changes from it answer 409 DOC_NEWER_CONTENT, and the raw download and the
