@@ -509,9 +509,9 @@ func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, n
 // there, is kept over held, the one kept so far, nil where none is. GitHub keeps every attempt of a
 // run, and the newest decides, so the run of the higher id is kept, of any App
 // (classify.mergeAttemptSets in the daemon keeps one name's run the same way). The read of GitHub
-// (readCIRunPages) and the read of the copy (readCICopy) each choose by it, and the comparison
-// tells by it whether GitHub's run is newer than the copy's (ciParity.compare), so a change of the
-// rule changes all three.
+// (readCIRunPages) and the read of the copy (readCICopy) each choose by it, and the comparison takes
+// GitHub's run that it keeps over the copy's as newer than the copy's (ciCopyBehind), so a change of
+// the rule changes all three.
 func newerCIRun(held, candidate *ciRun) bool {
 	return held == nil || candidate.id > held.id
 }

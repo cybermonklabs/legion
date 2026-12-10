@@ -621,10 +621,12 @@ func TestBothResultsRoutesCompare(t *testing.T) {
 }
 
 // TestACopyBehindGitHubIsCountedApart: R4. Where GitHub's chosen run of the name is newer than the
-// copy's by the choice both reads make (newerCIRun), the copy has not yet received the revision: the
+// copy's, of a higher check-run id (newerCIRun) or the same run further on in the CI evidence
+// contract's order (cievidence.CompareRun), the copy has not yet received the revision: the
 // comparison counts copy_behind, not mismatch, and records the outcome's row alone, naming each
-// side's run. A rerun GitHub holds and the copy lacks is one such case, and a run of the name the
-// copy's complete head holds none of is another.
+// side's run. A rerun GitHub holds and the copy lacks is one such case, a run of the name the copy's
+// complete head holds none of is another, and a run the copy's complete head holds in progress that
+// GitHub lists completed is a third.
 func TestACopyBehindGitHubIsCountedApart(t *testing.T) {
 	t.Parallel()
 	rig := newCIParityRig(t)
@@ -639,13 +641,19 @@ func TestACopyBehindGitHubIsCountedApart(t *testing.T) {
 			[]delivery.CopiedCheck{ciCopiedRun(41, "failure")}, [2]string{"41 completed failure", "42 completed success"}},
 		{"a run of the name the copy's complete head holds none of",
 			[]map[string]any{completedRun(43, ciParityRunName, "success")}, nil, [2]string{"", "43 completed success"}},
+		{"a run the copy holds in progress that GitHub lists completed",
+			[]map[string]any{completedRun(44, ciParityRunName, "success")},
+			[]delivery.CopiedCheck{ciCopiedPending(44, "in_progress")}, [2]string{"44 in_progress", "44 completed success"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			issue := rig.issue(t, "Behind: "+row.name)
 			sha := fmt.Sprintf("%040x", 0xbe41d000+index)
 			rig.open(t, issue, 400+index, sha)
 			rig.lists(sha, row.runs...)
-			rig.revise(t, ciParityRevision(sha, 1, row.copied...))
+			// Intake settles a head once each run it holds has completed.
+			rev := ciParityRevision(sha, 1, row.copied...)
+			rev.Settled = !slices.ContainsFunc(row.copied, func(c delivery.CopiedCheck) bool { return c.Status != ciRunCompleted })
+			rig.revise(t, rev)
 			rig.wantOutcome(t, row.name, issue, "copy_behind")
 			rig.wantFields(t, row.name, issue, sha, map[string][2]string{"copy_behind": row.want})
 		})

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -40,8 +41,8 @@ const (
 	ciParityMatched ciParityOutcome = iota
 	// ciParityMismatched: one or more fields differ, each with a row of its own.
 	ciParityMismatched
-	// ciParityCopyBehind: GitHub's chosen run of the name is newer than the copy's by the choice
-	// both reads make (newerCIRun), so the copy has not yet received the revision that holds it.
+	// ciParityCopyBehind: GitHub's chosen run of the name is newer than the copy's (ciCopyBehind),
+	// so the copy has not yet received the revision that holds it.
 	ciParityCopyBehind
 	// ciParityHeadAbsent: the copy holds no revision of the head, which the read enrolls where the
 	// copy has no row of it.
@@ -174,17 +175,17 @@ func (c *ciParity) githubUnreadable() {
 // compare gives the comparison of p at head one outcome, in this order: the copy could not be read;
 // it holds no revision of head, which is enrolled where the copy has no row of it; its head's
 // newest revision is not complete and holds no run of p's name; its chosen run is unresolved;
-// GitHub's chosen run is newer than its own by the choice both reads make (newerCIRun), or its
-// complete head holds no run of a name GitHub has; and else the copy's answer, derived by the rule
-// GitHub's answer is (ciAnswerAtHead), matches GitHub's on every field of the parity list or
-// differs on some. GitHub's answer there is answer, with result, derived from run, GitHub's chosen
-// run of p's name, nil where it has none. Each outcome but a match and copy_unreadable is
-// recorded: the fields that differ each in a row of its own, and the other outcomes each as a row
-// whose field names it, holding each side's run (ciParityRunValue).
+// GitHub's chosen run is newer than its own (ciCopyBehind), or its complete head holds no run of a
+// name GitHub has; and else the copy's answer, derived by the rule GitHub's answer is
+// (ciAnswerAtHead), matches GitHub's on every field of the parity list or differs on some. GitHub's
+// answer there is answer, with result, derived from run, GitHub's chosen run of p's name, nil where
+// it has none. Each outcome but a match and copy_unreadable is recorded: the fields that differ
+// each in a row of its own, and the other outcomes each as a row whose field names it, holding each
+// side's run (ciParityRunValue).
 //
-// Two observations of one run, one check-run id both hold, are compared field by field: the copy
-// keeps no order of observations of its own, and which of them is further on is intake's contract's
-// to decide.
+// Two observations of one run, one check-run id both hold, are compared field by field where the CI
+// evidence contract's order finds them equal, finds that neither settles the other, as of two
+// completed observations that differ, or finds the copy's further on.
 func (c *ciParity) compare(p provedCI, head delivery.NewestHead, job jobAtHead, words lineWords, run *ciRun, answer *model.CheckCI, result *model.CheckResult) {
 	if c == nil {
 		return
@@ -211,7 +212,7 @@ func (c *ciParity) compare(p provedCI, head delivery.NewestHead, job jobAtHead, 
 		outcome = ciParityIncomplete
 	case chosen.run != nil && chosen.unresolved:
 		outcome = ciParityUnresolved
-	case run != nil && newerCIRun(chosen.run, run):
+	case run != nil && ciCopyBehind(chosen.run, run):
 		outcome = ciParityCopyBehind
 	}
 	if outcome != ciParityMatched {
@@ -230,6 +231,23 @@ func (c *ciParity) compare(p provedCI, head delivery.NewestHead, job jobAtHead, 
 		outcome = ciParityMismatched
 	}
 	c.add(outcome, rows...)
+}
+
+// ciCopyBehind reports whether run, GitHub's chosen run of a name at a head, is newer than held, the
+// copy's chosen run there, nil where the copy holds none: of a higher check-run id (newerCIRun), or
+// the same run further on in the CI evidence contract's order (cievidence.CompareRun), such as one
+// completed that the copy holds queued or in progress.
+func ciCopyBehind(held, run *ciRun) bool {
+	return newerCIRun(held, run) || cievidence.CompareRun(ciEvidenceRun(held), ciEvidenceRun(run)) == cievidence.Newer
+}
+
+// ciEvidenceRun is run as the CI evidence contract orders it (cievidence.CompareRun): the fields a
+// ciRun holds of its id, name, status, conclusion and completion time.
+func ciEvidenceRun(run *ciRun) cievidence.CheckRun {
+	return cievidence.CheckRun{
+		ID: run.id, Name: run.name, Status: cievidence.RunStatus(run.status),
+		Conclusion: cievidence.Conclusion(run.conclusion), CompletedAt: run.completedAt,
+	}
 }
 
 // ciParityRunValue is a run as a row of an outcome names it: its check-run id, status and
