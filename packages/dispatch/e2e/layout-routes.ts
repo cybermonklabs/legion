@@ -209,7 +209,7 @@ export interface LayoutRoute {
    *  growing group nobody marked fails rather than passing unmeasured. */
   readonly requiredGroups?: readonly string[];
   /** The fewest elements the page's own region (`[data-testid="main-content"]`) holds once drawn,
-   *  where it is fewer than `MIN_ELEMENTS` (`e2e/layout-check.ts`), with why. The route's ready
+   *  where it is fewer than `MIN_ELEMENTS` (`e2e/layout-judges.ts`), with why. The route's ready
    *  locators still have to be on the screen first, so a sign-in page or a skeleton still fails. */
   readonly minElements?: { readonly count: number; readonly reason: string };
   /** Why the page has no shell column to measure. */

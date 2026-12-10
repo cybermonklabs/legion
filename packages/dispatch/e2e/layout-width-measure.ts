@@ -26,7 +26,7 @@ export interface FrameReading {
  *  the width rule's `c-width` reading (`WidthReadingOptions.parts`): an element inside the part
  *  that is in flow, at least 240 px wide, and generates a box whose display is not `inline`.
  *  The page reads what the rule needs of it, and `judgeListParts`
- *  (`e2e/layout-check.ts`) judges it: whether its content width (condition 2) holds is judged
+ *  (`e2e/layout-judges.ts`) judges it: whether its content width (condition 2) holds is judged
  *  there, from `contentWidth`. */
 export interface ListPart {
   /** A stable path from the column, as a block's (`blockKeyOf`). */

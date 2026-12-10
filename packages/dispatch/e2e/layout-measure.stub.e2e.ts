@@ -1,6 +1,6 @@
 /** @stack stub
  *  The layout instrument's own controls: `measureLayout` (`e2e/layout-measure.ts`) and
- *  `judgeReading` (`e2e/layout-check.ts`) read small pages this file writes into the browser with
+ *  `judgeReading` (`e2e/layout-judges.ts`) read small pages this file writes into the browser with
  *  `page.setContent`, so the rows need no answer at all - no recording, no server, no seed - and
  *  run on every pull request with the stubbed layer (packages/dispatch/e2e/stub/README.md, "The
  *  stubbed layer"). Each defect the layout rule names is drawn once and must be reported, by kind
@@ -14,16 +14,9 @@ import { fileURLToPath } from "node:url";
 
 import { type BrowserContext, expect, type Page, type Route } from "@playwright/test";
 
-import {
-  judgeGrowth,
-  judgeReading,
-  judgeWidths,
-  type LayoutFailure,
-  PINNED_FACE_SHEET,
-  PINNED_FAMILIES,
-  pinFontFaces,
-} from "./layout-check";
+import { PINNED_FACE_SHEET, PINNED_FAMILIES, pinFontFaces } from "./layout-check";
 import { compareIssueBoxes, measureIssueGeometry } from "./layout-issue-measure";
+import { judgeGrowth, judgeReading, judgeWidths, type LayoutFailure } from "./layout-judges";
 import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
 import { installBodyProof, nextBodyInput, readBodyInput } from "./layout-proof";
 import { openCappedGroups } from "./layout-routes";

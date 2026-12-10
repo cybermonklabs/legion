@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { PRESET_ORDER } from "../../web/src/features/issue-page/page-words";
-import { layoutReadsOf, layoutWidthsOf } from "../layout-check";
+import { layoutReadsOf, layoutWidthsOf } from "../layout-reads";
 import { BODY_FRAME_TUPLES, layoutCases, layoutRoutes, layoutUnread } from "../layout-routes";
 import { reviewRoutes } from "../review-routes";
 

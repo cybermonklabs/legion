@@ -12,7 +12,8 @@
  *  Re-record after a change to the stress layer or to what a page reads:
  *  `bun run e2e:stub:record -- layout-rule.stub`. */
 import { expectTimeout } from "./expect-timeout";
-import { checkLayout, layoutRowTimeoutMs } from "./layout-check";
+import { checkLayout } from "./layout-check";
+import { layoutRowTimeoutMs } from "./layout-reads";
 import { layoutCases } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { answerIssueReadMarks, routeLayoutSockets } from "./layout-sockets";

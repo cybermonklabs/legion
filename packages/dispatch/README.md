@@ -453,7 +453,7 @@ At 390 px the comment sheet is a modal dialog, so the row first checks with nati
 The row reads the press's target and stops the press at the window, so the press acts on nothing.
 Then, for each counted-list press, the History reveal and the collaborator disclosure, the row types the draft into the open thread's Reply, closes the sheet with Back and Close, uses that one disclosure, presses the same mark again, and requires the same thread, its Reply's pointer and Tab reach, and the exact draft.
 One `LayoutCase` descriptor supplies the title, route, reading mode and scrollbar context to execution, timeout accounting and listing readers.
-A row's timeout is 6 s for each read it counts, and never under 60 s (`layoutRowTimeoutMs` in `e2e/layout-check.ts`).
+A row's timeout is 6 s for each read it counts, and never under 60 s (`layoutRowTimeoutMs` in `e2e/layout-reads.ts`).
 Each fresh load is a counted read, a pair's reference among them.
 The document route also counts its real work as reads: the document's opening on each load, a route reading's press on the mark that opens the drawer or sheet, and each step of its comment preservation at 390, 900 and 1440 px that waits on the page.
 The 46 standard cases and two pair-only cases all retain `@pr`.
