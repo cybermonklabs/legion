@@ -277,7 +277,6 @@ A span reads nothing from the server for itself, not even the size of the databa
 Recording must not change pool policies.
 Dispatch's and the broker's ordinary stores keep nil `ShouldPing`; the daemon store pings a connection only where `afterAcquireOf(ctx) == nil && params.IdleDuration > pingAfterIdle`.
 Every store keeps its explicit opening Ping and its existing connection settings.
-Envoy's `testdb.OpenAdminPoolConfiguredForTest` still configures Dispatch's native admin-pool application name, size, dialer and bounded connection policy before the pool opens.
 
 `packages/envoy/testdbcost/setunset` retains wire-protocol recording and normalization for the credential and PostgreSQL checks.
 Of a session refused after authentication, the proxy records only the startup database and user and each error's SQLSTATE and message, in order.

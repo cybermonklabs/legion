@@ -78,41 +78,28 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	if template != "" {
 		from, source = " template "+pgx.Identifier{template}.Sanitize(), "template"
 	}
-	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(t, "create", "testdb.DatabaseOn", testdbcost.String("database", "test"),
-		testdbcost.String("from", source), testdbcost.DB(name), testdbcost.Strategy(strategy))
-	conn, err := acquireAdmin(t, pool, adminURL, server.Host, name)
-	if err == nil {
+		testdbcost.String("from", source), testdbcost.DB(name), testdbcost.Strategy(testdbcost.StrategyFileCopy))
+	defer create.End(errStopped)
+	conn := acquireAdmin(t, pool, adminURL, server.Host, name)
+	defer conn.release()
+	// A copy of the source's files: created the default way, through the write-ahead log, an empty
+	// database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
+	adminExec(t, conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy", create)
+	t.Cleanup(func() {
+		ctx, cancel := DropContext(t)
+		defer cancel()
+		drop := testdbcost.Start(t, "drop", "testdb.DatabaseOn", testdbcost.String("database", "test"), testdbcost.DB(name))
+		defer drop.End(errStopped)
+		conn := acquireAdmin(t, pool, adminURL, server.Host, name)
 		defer conn.release()
-		// A copy of the source's files: created the default way, through the write-ahead log, an
-		// empty database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
-		err = create.Statement(func() error {
-			return adminExec(conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy "+strategy)
-		})
-	}
-	if err == nil {
-		t.Cleanup(func() {
-			ctx, cancel := DropContext(t)
-			defer cancel()
-			drop := testdbcost.Start(t, "drop", "testdb.DatabaseOn", testdbcost.String("database", "test"), testdbcost.DB(name))
-			conn, err := acquireAdmin(t, pool, adminURL, server.Host, name)
-			if err == nil {
-				defer conn.release()
-				if err = Drop(ctx, conn.Conn, name, drop); err != nil {
-					err = fmt.Errorf("drop the test database on %s: %w", server.Host, err)
-				}
-			}
-			drop.End(err)
-			if err != nil {
-				t.Fatal(err)
-			}
-		})
-		err = adminExec(conn.Conn, server.Host, WithoutJIT(name))
-	}
-	create.End(err)
-	if err != nil {
-		t.Fatal(err)
-	}
+		if err := Drop(ctx, conn.Conn, name, drop); err != nil {
+			t.Fatalf("drop the test database on %s: %v", server.Host, err)
+		}
+		drop.End(nil)
+	})
+	adminExec(t, conn.Conn, server.Host, WithoutJIT(name), nil)
+	create.End(nil)
 	return DatabaseURL(*server, name, set...)
 }
 
@@ -437,19 +424,8 @@ func (p *AdminPool) DatabaseOn(t testing.TB, template, prefix string, set ...str
 // Close closes the admin pool after every database it made has been dropped.
 func (p *AdminPool) Close() { p.pool.Close() }
 
-// Pool is the pool itself, for a harness that runs statements of its own on it (Dispatch's
-// storetest, whose admin pool OpenAdminPoolConfiguredForTest opens).
-func (p *AdminPool) Pool() *pgxpool.Pool { return p.pool }
-
 // OpenAdminPool opens a pool of up to four connections to adminURL.
 func OpenAdminPool(adminURL string) (*AdminPool, error) {
-	return OpenAdminPoolConfiguredForTest(adminURL, nil)
-}
-
-// OpenAdminPoolConfiguredForTest is OpenAdminPool with configure's change to the configuration it
-// builds, made after its own settings and before the pool opens, and so before its first acquire;
-// with a nil configure it is OpenAdminPool. A harness gives it its own connection settings.
-func OpenAdminPoolConfiguredForTest(adminURL string, configure func(*pgxpool.Config)) (*AdminPool, error) {
 	server, err := url.Parse(adminURL)
 	if err != nil {
 		return nil, fmt.Errorf("the admin URL does not parse")
@@ -471,9 +447,6 @@ func OpenAdminPoolConfiguredForTest(adminURL string, configure func(*pgxpool.Con
 			conn.ConnectTimeout = TimeoutUntil(end)
 		}
 		return nil
-	}
-	if configure != nil {
-		configure(config)
 	}
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
@@ -497,10 +470,8 @@ func (c adminConn) release() {
 	}
 }
 
-// acquireAdmin answers a connection to adminURL for the create, alter or drop of the database
-// name: one of pool's where pool is not nil, else one of its own. Its error names host and name,
-// never adminURL, which carries a credential.
-func acquireAdmin(t testing.TB, pool *pgxpool.Pool, adminURL, host, name string) (adminConn, error) {
+func acquireAdmin(t testing.TB, pool *pgxpool.Pool, adminURL, host, name string) adminConn {
+	t.Helper()
 	ctx := context.Background()
 	timeout := NoDeadlineConnectTimeout
 	end, bounded := ConnectEnd(t)
@@ -515,31 +486,39 @@ func acquireAdmin(t testing.TB, pool *pgxpool.Pool, adminURL, host, name string)
 		defer cancel()
 		conn, err := pool.Acquire(wait)
 		if err != nil {
-			return adminConn{}, fmt.Errorf("acquire an admin connection for database %s: %w", name, pgdsn.ConnectError("admin URL", adminURL, err))
+			t.Fatalf("acquire an admin connection for database %s: %v", name, pgdsn.ConnectError("admin URL", adminURL, err))
 		}
-		return adminConn{Conn: conn.Conn(), pooled: conn}, nil
+		return adminConn{Conn: conn.Conn(), pooled: conn}
 	}
 	config, err := pgx.ParseConfig(adminURL)
 	if err != nil {
-		return adminConn{}, fmt.Errorf("invalid admin connection settings for the Postgres server at %s for database %s", host, name)
+		t.Fatalf("invalid admin connection settings for the Postgres server at %s for database %s", host, name)
 	}
 	config.ConnectTimeout = timeout
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
-		return adminConn{}, fmt.Errorf("get an admin connection for database %s: %w", name, pgdsn.ConnectError("admin URL", adminURL, err))
+		t.Fatalf("get an admin connection for database %s: %v", name, pgdsn.ConnectError("admin URL", adminURL, err))
 	}
-	return adminConn{Conn: conn}, nil
+	return adminConn{Conn: conn}
 }
 
-// adminExec runs one statement on conn: neither create database nor drop database may run inside
-// a transaction or against the database it names. host is that server's host, which its error
-// names in place of the admin URL, which carries a credential.
-func adminExec(conn *pgx.Conn, host, statement string) error {
-	if _, err := conn.Exec(context.Background(), statement); err != nil {
-		return fmt.Errorf("%s on %s: %w", statement, host, err)
+// Neither create database nor drop database may run inside a transaction or against the database
+// it names. Use the host in errors instead of the URL, which carries a credential. The statement
+// runs through span's Statement, so a create's or a drop's is an entry of its span; any other
+// statement passes a nil span.
+func adminExec(t testing.TB, conn *pgx.Conn, host, statement string, span *testdbcost.Span) {
+	t.Helper()
+	if err := span.Statement(func() error {
+		_, err := conn.Exec(context.Background(), statement)
+		return err
+	}); err != nil {
+		t.Fatalf("%s on %s: %v", statement, host, err)
 	}
-	return nil
 }
+
+// errStopped is the result a span ends with where a t.Fatal stopped its helper before the span's
+// own End (databaseOn): testdbcost records only whether a span's result is an error.
+var errStopped = errors.New("stopped before the span ended")
 
 // readingBound bounds a reading of a server's counters, connect included (ServerReading).
 const readingBound = 5 * time.Second

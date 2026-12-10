@@ -214,8 +214,7 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // pool copied from it keeps too. pgxpool's own count would not do: it counts a connection given
 // back closed, busy or inside a transaction as acquired while it destroys it on a goroutine of its
 // own, after Release has returned, so a fill whose statement was cancelled, which closes that
-// statement's connection, failed though it had given every connection back
-// (TestAFillFailsItsTemplateForTheConnectionsItStillHoldsNotThoseItsPoolsAreStillClosing). A
+// statement's connection, failed though it had given every connection back. A
 // connection store.Pool.Listener or Dedicated takes out of its pool (pgxpool's Hijack) is acquired
 // and never released: it stays in the count, which split reads as closed once fill has closed it,
 // and the record takes its backend, since no pool closes it.
@@ -1303,7 +1302,7 @@ func runPackage(run func() int, from []From, filled []Filled) int {
 		}
 		templates.Unlock()
 		for _, name := range names {
-			goDrop(name, true)
+			goDrop(name, "template", func(span *testdbcost.Span) string { return dropThenForce(name, "template database", span) })
 		}
 		if ended = awaitDrops(started, bound); ended {
 			shared.admin.Close()
@@ -1445,34 +1444,30 @@ type teardownKey struct{}
 
 var teardown = context.WithValue(context.Background(), teardownKey{}, true)
 
-// goDrop drops database in the background, through dropThenForce, as one of the drops Run waits
-// for: a test's own, or, where template is true, one of the binary's own templates, which Run
-// drops. A drop that failed leaves the failure Run prints, and until it ends Run names database at
-// its bound (shared.dropping), with the drop's statement before the drop has sent one. The drop is
-// timed as a drop span of no test's, marked background since no test waits for it, which names
-// how many statements it sent.
-func goDrop(database string, template bool) {
-	kind, what := "test", "isolated database"
-	if template {
-		kind, what = "template", "template database"
-	}
-	statement := "drop database " + database
+// goDrop runs drop, the drop of database, in the background, as one of the drops Run waits for:
+// what it answers is a failure Run prints ("" for none), and until it returns Run names database
+// at its bound (shared.dropping).
+// It times drop as a drop span of no test's, of the database kind names ("test" or "template"),
+// marked background since no test waits for it, and hands drop that span for the statements it
+// sends (teardownExec).
+func goDrop(database, kind string, drop func(span *testdbcost.Span) (failure string)) {
 	shared.dropMu.Lock()
 	if shared.dropping == nil {
 		shared.dropping = map[string]string{}
 	}
-	shared.dropping[database] = statement
+	shared.dropping[database] = "drop database " + database
 	shared.dropMu.Unlock()
 	shared.drops.Go(func() {
 		span := testdbcost.Start(nil, "drop", "storetest.dropThenForce", testdbcost.String("database", kind),
 			testdbcost.Bool("background", true), testdbcost.DB(database))
-		failure, attempts := dropThenForce(database, statement, what, span)
-		span.Set(testdbcost.Int("attempts", attempts))
-		var failed error
-		if failure != "" {
-			failed = errors.New(failure)
+		failure := drop(span)
+		if span != nil {
+			var failed error
+			if failure != "" {
+				failed = errors.New(failure)
+			}
+			span.End(failed)
 		}
-		span.End(failed)
 		shared.dropMu.Lock()
 		defer shared.dropMu.Unlock()
 		delete(shared.dropping, database)
@@ -1496,15 +1491,16 @@ func teardownExec(database, statement string, span *testdbcost.Span) error {
 
 // dropDatabase drops name, a test's database, without waiting for it; Main waits for every drop,
 // up to its bound. Drops in flight together share one checkpoint. Run drops each of the binary's
-// own templates the same way (goDrop); it never drops Open's template, which is the server's.
+// own templates the same way (dropThenForce); it never drops Open's template, which is the
+// server's.
 func dropDatabase(name string) {
-	goDrop(name, false)
+	goDrop(name, "test", func(span *testdbcost.Span) string { return dropThenForce(name, "isolated database", span) })
 }
 
 // dropThenForce drops name, a database of the kind what names ("isolated database", a test's, or
-// "template database", one of the binary's own templates, which Run drops), by statement, its plain
-// drop, and answers the failure Run prints for it, "" where the database was dropped, and how many
-// statements it sent.
+// "template database", one of the binary's own templates, which Run drops), and answers the failure
+// Run prints for it, "" where the database was dropped.
+// Each drop it sends runs through span (teardownExec).
 //
 // Postgres ends each backend for `drop database ... with (force)` under TerminateOtherDBBackends's
 // rule: a login may end a backend of a role whose privileges it has, its own among them, or any
@@ -1525,13 +1521,12 @@ func dropDatabase(name string) {
 // the server. The force ends the session. That hides no leak: the template failed as its Fill
 // returned, with an error that named the Filled's key (fillThroughStore, noSessionLeftOpen), and
 // every test that asked for it failed with that error.
-func dropThenForce(name, statement, what string, span *testdbcost.Span) (failure string, attempts int) {
+func dropThenForce(name, what string, span *testdbcost.Span) string {
 	deadline := time.Now().Add(dropWindow)
 	var err error
 	for {
-		attempts++
-		if err = teardownExec(name, statement, span); err == nil {
-			return "", attempts
+		if err = teardownExec(name, "drop database "+name, span); err == nil {
+			return ""
 		}
 		var pgError *pgconn.PgError
 		if !errors.As(err, &pgError) || pgError.Code != "55006" || time.Now().After(deadline) {
@@ -1539,14 +1534,13 @@ func dropThenForce(name, statement, what string, span *testdbcost.Span) (failure
 		}
 		time.Sleep(dropPause)
 	}
-	attempts++
-	forced := teardownExec(name, statement+" with (force)", span)
+	forced := teardownExec(name, "drop database "+name+" with (force)", span)
 	if forced == nil {
-		return "", attempts
+		return ""
 	}
 	// The forced drop is the last attempt, so its error is the one reported; the plain drop's
 	// says what the force was for.
-	return fmt.Sprintf("drop %s %s: %v, after the plain drop answered: %v", what, name, forced, err), attempts
+	return fmt.Sprintf("drop %s %s: %v, after the plain drop answered: %v", what, name, forced, err)
 }
 
 // openAdmin opens the admin pool, on the server raw names, that every test's database and every
@@ -1569,7 +1563,7 @@ func dropThenForce(name, statement, what string, span *testdbcost.Span) (failure
 // ends at its bound, testdb.TeardownGrace past -timeout from the tests' start, before cmd/go's
 // kill (testdb.TeardownGrace says when that comes), and names each drop still in flight, so a
 // database such a drop leaves on the server is named. Without bounded (no deadline) raw's bound
-// stands, pgxpool's two minutes where raw names none. The pool keeps pgxpool's own ping policy.
+// stands, pgxpool's two minutes where raw names none.
 func openAdmin(raw string, end time.Time, bounded bool) error {
 	server, err := url.Parse(raw)
 	if err != nil {
@@ -1577,36 +1571,32 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 		return fmt.Errorf("%s does not parse", DatabaseURLEnv)
 	}
 	shared.server = *server
-	adminURL := databaseURL(shared.server, "postgres")
-	// The shared opener clears connect_timeout and installs a dynamic bound. This harness
-	// instead keeps raw's timeout and dialer without a deadline, as its old opener did.
-	rawConfig, err := pgxpool.ParseConfig(adminURL)
+	ctx := context.Background()
+	config, err := pgxpool.ParseConfig(databaseURL(shared.server, "postgres"))
 	if err != nil {
 		return fmt.Errorf("parse admin database URL: %w", err)
 	}
-	admin, err := testdb.OpenAdminPoolConfiguredForTest(adminURL, func(config *pgxpool.Config) {
-		// The name is this binary's alone, so a test can hold only this pool's logins.
-		config.ConnConfig.RuntimeParams["application_name"] = adminApplicationName()
-		config.MaxConns = 4
-		config.MinConns, config.MinIdleConns = rawConfig.MinConns, rawConfig.MinIdleConns
-		config.ConnConfig.ConnectTimeout = rawConfig.ConnConfig.ConnectTimeout
-		config.ConnConfig.DialFunc = rawConfig.ConnConfig.DialFunc
-		config.BeforeConnect = nil
-		if bounded {
-			config.BeforeConnect = func(asked context.Context, connection *pgx.ConnConfig) error {
-				if asked.Value(teardownKey{}) != nil {
-					connection.ConnectTimeout = testdb.NoDeadlineConnectTimeout
-					return nil
-				}
-				connection.ConnectTimeout = testdb.TimeoutUntil(end)
+	// The name each admin connection gives the server, this binary's alone, so a row can hold
+	// this pool's logins and no other client's (TestALaterAdminConnectionEndsByTheConnectEnd).
+	config.ConnConfig.RuntimeParams["application_name"] = adminApplicationName()
+	// Drops run concurrently on this pool. Its default size is the CPU count, and on a large
+	// machine the packages testing against one server at once would exceed its connection limit.
+	config.MaxConns = 4
+	if bounded {
+		config.BeforeConnect = func(asked context.Context, connection *pgx.ConnConfig) error {
+			if asked.Value(teardownKey{}) != nil {
+				connection.ConnectTimeout = testdb.NoDeadlineConnectTimeout
 				return nil
 			}
+			connection.ConnectTimeout = testdb.TimeoutUntil(end)
+			return nil
 		}
-	})
+	}
+	admin, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return fmt.Errorf("open admin pool: %w", err)
 	}
-	shared.admin = admin.Pool()
+	shared.admin = admin
 	return nil
 }
 
