@@ -352,6 +352,8 @@ While a process is stopped, the proxy sends every request and websocket meant fo
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
+The directory's `ORIGIN` records whether the server and web app came from source or a published release image.
+The script prints that origin when it builds the directory and when it reuses one.
 `--previous-release` builds the newest `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, which is CI's B, and `--commit <sha|tag>` builds any release from `legion-envoy-v30.11.0` on.
 It reads `origin/main` and the release tags, which a clone may have to fetch first, from the repository root:
 

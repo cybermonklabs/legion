@@ -545,6 +545,8 @@ func corpusFiles(t *testing.T, dir string) []string {
 // block_refs (requireEachTriggerOwesTheDocument), a row that stops and restarts both processes and
 // so runs last.
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	env := referenceEnv()
 	builds.startPrevious(t, env)
@@ -578,6 +580,8 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 // under the root, and moves the keeper to a level inside the root. This build's list keeps the
 // definition approved under the root, and its read of the moved issue names that definition.
 func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	project := uniqueProjectKey(t, "XST")
 	root := project + "-1"
@@ -980,6 +984,8 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 // requireApprovalCarriedAcrossBuilds drives it. Where the previous build is this tree's own
 // (dispatch-two-builds-same), its insert names the version itself, and the read is the same.
 func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	env := referenceEnv()
 	builds.startPrevious(t, env)

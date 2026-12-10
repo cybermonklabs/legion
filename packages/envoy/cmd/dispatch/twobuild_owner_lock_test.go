@@ -121,6 +121,7 @@ func skipGateRowBeside(t *testing.T, build previousBuild) {
 // build before the owner lock, passing with the gate untested. The row runs the decision alone,
 // with no build and no database.
 func TestTheOwnerLockRowsDecideTheirCaseByThePreviousBuildsProtocol(t *testing.T) {
+	t.Parallel()
 	for _, report := range []struct {
 		protocol int
 		pairing  ownerLockPairing
@@ -364,6 +365,8 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, pairing ownerLockPairing,
 // lock, and neither process logs that its owner locks take the row, since no earlier build is in
 // the fleet.
 func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	previous := builds.startNamed(t, true, previousApplication)
 	pairing, err := ownerLockPairingOf(registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName(), 30*time.Second))
@@ -520,6 +523,9 @@ var currentLabelWrite = regexp.MustCompile(`update issues set labels`)
 // with, it skips (gateRowSkip): that build takes the owner lock as this build does, so its arrival
 // never takes the gate, and TestTwoBuildsSerialiseOneOwnersWritersBothWays covers that pairing.
 func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing.T) {
+	// Not parallel: load from rows beside it could break queuedBackend's 20 s and held's 3 s.
+	// queuedBackend waits 20 s for the backend of this build's PATCH to queue behind the pause,
+	// and for held, 3 s, the previous build's boot must not serve while the gate is held.
 	build := openPreviousBuild(t)
 	skipGateRowBeside(t, build)
 	builds := newTwoBuildsOf(t, build)
@@ -702,6 +708,10 @@ func watchHeartbeat(t *testing.T, database *store.Store, instance string) (stop 
 // row's reason (gateRowSkip): such a build registers without taking the gate, and
 // TestTwoBuildsSerialiseOneOwnersWritersBothWays covers that pairing.
 func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *testing.T) {
+	// Not parallel: load from rows beside it could break registrationGateBound and LiveWindow.
+	// The previous build must exit within registrationGateBound plus 3 s once its registration
+	// waits for the gate, and this build's heartbeats must keep its row younger than
+	// processes.LiveWindow, 15 s.
 	build := openPreviousBuild(t)
 	skipGateRowBeside(t, build)
 	builds := newTwoBuildsOf(t, build)
