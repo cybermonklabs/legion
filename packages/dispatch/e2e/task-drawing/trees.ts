@@ -95,10 +95,14 @@ export interface FormInput {
 /** The task form of `tree`: its one comment the predicate takes, with the task's state and the
  *  block that follows the comment's paragraph in the task. Throws, naming what the tree holds,
  *  where the predicate takes no comment or more than one: a response that dropped the comment,
- *  its task or its state fails here. */
-export function formInputOf(tree: DocumentJSON, what: string): FormInput {
+ *  its task or its state fails here. With `qualifying` false it reads the tree's first `<!-- -->`
+ *  in a task instead, whether or not the predicate takes it: the form a cut right after that
+ *  comment holds, where words after it in the whole text keep the predicate from taking it. */
+export function formInputOf(tree: DocumentJSON, what: string, qualifying = true): FormInput {
   const occurrences = htmlOccurrences(tree);
-  const taken = occurrences.filter((occurrence) => occurrence.qualifies);
+  const taken = qualifying
+    ? occurrences.filter((occurrence) => occurrence.qualifies)
+    : occurrences.filter((occurrence) => occurrence.value === COMMENT).slice(0, 1);
   if (taken.length !== 1) {
     throw new Error(
       `${what}: the tree holds ${taken.length} task-form comments where it should hold one; ` +

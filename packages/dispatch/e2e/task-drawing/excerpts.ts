@@ -79,7 +79,7 @@ import type { ProbedFunction } from "./paint-probes";
 import { asker, type Carried, commentsShown, expectConsumed, PROJECT, paintInputs } from "./rows";
 import { latestText, postHookOnA, storedVersion, storeVersion, WITH_TREES } from "./seed";
 import { formOf, shownText, type WatchedAnswers } from "./surfaces";
-import { COMMENT, type FormInput, htmlOccurrences } from "./trees";
+import { COMMENT, type FormInput, formInputOf, htmlOccurrences } from "./trees";
 
 /** The longest cut the server stores of a document block's text, in runes (`BlockExcerptRunes`,
  *  `refs/heads.go`): a long block's stored cut is its first this many. */
@@ -174,9 +174,11 @@ function cutAfterComment(fixture: DrawingFixture): string {
   return fixture.markdown.slice(0, at + COMMENT.length);
 }
 
-/** `fixture`'s task with the block after its comment, or with none where the cut drops it. */
+/** `fixture`'s task with the block after its comment, or with none where the cut drops it. The
+ *  comment is the fixture's first `<!-- -->` in a task, which a cut right after it holds alone in
+ *  the task's first paragraph even where words after it in the whole text keep it from the form. */
 function formWith(fixture: DrawingFixture, block: boolean): FormInput {
-  const form = formOf(fixture);
+  const form = formInputOf(fixture.tree, fixture.name, false);
   return block ? form : { ...form, block: null };
 }
 

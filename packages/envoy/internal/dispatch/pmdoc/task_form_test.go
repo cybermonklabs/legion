@@ -696,7 +696,11 @@ var taskBoxQuoteMisses = []struct {
 	path    []int
 	quotes  []string
 }{
+	{"corpus/graph-excerpt-mention-in-an-indexed-callout-title-then-words", []int{0, 0, 0}, []string{"- [x]  AFTER", "- [X]  AFTER"}},
+	{"corpus/graph-excerpt-mention-in-an-unindexed-callout-title-then-words", []int{0, 0, 0}, []string{"- [x]  AFTER", "- [X]  AFTER"}},
 	{"corpus/inline-drawing-after-checked", []int{0, 0}, []string{"- [x]  AFTER", "- [X]  AFTER"}},
+	{"corpus/inline-drawing-after-checked-at-the-answer-head-cut", []int{1, 0}, []string{"- [x]  AFTER", "- [X]  AFTER"}},
+	{"corpus/inline-drawing-after-checked-at-the-item-head-cut", []int{1, 0}, []string{"- [x]  AFTER", "- [X]  AFTER"}},
 	{"corpus/inline-drawing-after-unchecked", []int{0, 0}, []string{"- [ ]  AFTER"}},
 	{"corpus/task-form-noblank-empty-ordered-first-item-checked", []int{0, 0}, []string{
 		"- [x]  1. 2. nested CHARLIE", "- [X]  1. 2. nested CHARLIE",
