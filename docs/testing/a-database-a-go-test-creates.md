@@ -132,6 +132,17 @@ A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
 A `Filled` template that cannot be made fails each test that asks for it, with the error, as under `Main`.
 
+Each store that `storetest` makes runs its migrations on a clock of its own (`migrationClock`, set through `store.Store.SetLockingClockForTest`).
+Those stores are the clones that `Open`, `OpenFrom`, `OpenFilled` and `OpenBuilt` return, the stores that `Reopened`, `SecondProcess`, `SingleConnection`, `LinkedStore`, `TracedStore` and `SentStore` open, the store that migrates a template, and both stores of a `Filled`'s build: the one `throughStore` opens and the one its `Fill` writes through.
+On that clock, each bound that the migration runner arms through `WithTimeout` lasts the longest span a `time.Duration` holds (`pastAnyRun`), longer than any run, so it never ends while the test binary runs.
+Under `-timeout 0`, where the binary has no deadline, such a bound has no end at all.
+These bounds are the one second in which a concurrent build or drop gives its session's settings back (pgmigrate's `diagnosisCleanupTimeout`), and the bounds on the reads (`pgmigrate.LockTimeout`, five seconds) and the cleanup (`diagnosisCleanupTimeout`) of a lock holder's diagnosis.
+A loaded server only slows those statements, so a test that checks a schema or a recorded identity fails on what its migration did, not on how long the server took to answer the restore.
+A statement that never answers ends with the binary, at its deadline where it has one, as any test does, and every bound still ends when the context it was armed on ends.
+Every other reading and timer of the clock is the wall clock's: the lock watch still ticks, the pause between two attempts and the pause between two tries of the migration key stay real, and the retry budget spends real time.
+Each store gets a clock value of its own, so setting it changes no other store, those of a test beside it included, and a test that takes such a store still runs beside the others.
+A store that another package opens itself keeps a deployment's clock and its bounds: a store on the URL that `Empty` answers, and a store that another package's `OpenFrom` migrate or `Build` opens.
+
 `cmd/dispatch`'s supertag-node tests share one validated disk migration set per binary (`loadStoreMigrations`, `supertag_nodes_test.go`).
 Callers must treat the migrations and their `Replaces` slices as read-only.
 The cache stores no database state, so tests still execute backfills and upgrades on their own database copies.

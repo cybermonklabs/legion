@@ -25,8 +25,9 @@ func SecondProcess(t testing.TB, database *store.Store) *store.Store {
 // TracedStore opens a store of its own on the database database is already on, closed after t
 // ends, whose every connection, and every connection of every pool it opens later, reports to
 // tracer: the store opens each later pool from a copy of the configuration tracer is installed on
-// (Traced). pgx hands tracer each pipeline too when it is also a pgx.BatchTracer.
+// (Traced). pgx hands tracer each pipeline too when it is also a pgx.BatchTracer. The store has a
+// migrationClock of its own (withMigrationClock).
 func TracedStore(t testing.TB, database *store.Store, tracer pgx.QueryTracer) *store.Store {
 	t.Helper()
-	return &store.Store{Pool: Traced(t, database.Pool, tracer, nil)}
+	return withMigrationClock(t, &store.Store{Pool: Traced(t, database.Pool, tracer, nil)})
 }

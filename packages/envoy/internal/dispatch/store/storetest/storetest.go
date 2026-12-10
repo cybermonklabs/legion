@@ -160,13 +160,15 @@ func migrateWith(databaseURL string, set fs.FS) error {
 // throughStore runs write on a store opened on the database databaseURL names, and closes the
 // store's pool before it returns, so write leaves the database with no connection of the store's:
 // a template's migrate (migrateWith), and a Filled's Fill, which runs on a second store
-// opened beside this one (fillThroughStore).
+// opened beside this one (fillThroughStore). The store runs its migrations on a build's
+// migrationClock (withBuildMigrationClock).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
 	}
+	withBuildMigrationClock(database)
 	defer database.Pool.Close()
 	return write(ctx, database)
 }
@@ -180,9 +182,10 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 //
 // Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open builds the
 // production configuration and takes no hook, so the store fill is given is a second pool opened
-// from the configuration of throughStore's, with the record added. The pools the given store opens
-// on demand (store.Pool.Rooms and the rest) copy its configuration, record included, as does a
-// pool fill opens from database.Pool.Config(); a pool fill leaves open closes nothing, so its
+// from the configuration of throughStore's, with the record added, and the store takes a build's
+// migration clock, as throughStore's does (withBuildMigrationClock). The pools the given store
+// opens on demand (store.Pool.Rooms and the rest) copy its configuration, record included, as does
+// a pool fill opens from database.Pool.Config(); a pool fill leaves open closes nothing, so its
 // connections are in no record. throughStore's own pool holds only the connection store.Open
 // pinged on, recorded before fill runs, and closes as throughStore returns. A connection no pool
 // closes and the count below does not see is in no record either: one fill opens otherwise and
@@ -236,7 +239,7 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		if err != nil {
 			return fmt.Errorf("open the Fill's pool: %w", err)
 		}
-		database := &store.Store{Pool: store.NewPool(pool)}
+		database := withBuildMigrationClock(&store.Store{Pool: store.NewPool(pool)})
 		// Deferred, so the store is closed after a fill that ends its test (t.Fatal) too.
 		defer func() {
 			open, takenOut := held.split()
@@ -430,7 +433,8 @@ func serverFromEnv() (raw string, set bool, err error) {
 // `storetest: <database> cloned from <template> in <d>` through t, which go test prints under -v
 // or -json, or where t failed: which test of a process opened a database first, and what one
 // clone cost. The store's pool closes before the drop runs (closeThroughTheSharedWait), and the
-// drop, which runs after it, ends the connections still held (dropDatabase's forced drop).
+// drop, which runs after it, ends the connections still held (dropDatabase's forced drop). The
+// store runs each later Migrate on a migrationClock of its own (withMigrationClock).
 //
 // again, where not nil, answers template once more, for Open's template, the server's: where the
 // clone fails because template does not exist (SQLSTATE 3D000), clone has again resolve it, once,
@@ -454,7 +458,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		t.Fatalf("open isolated database: %v", err)
 	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
-	return database
+	return withMigrationClock(t, database)
 }
 
 // createFrom runs create, a create database that copies from, and answers what it copied and its
