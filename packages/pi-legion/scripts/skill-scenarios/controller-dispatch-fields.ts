@@ -252,6 +252,13 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/github/_test/age"],
+      ["POST", "/api/v2/_test/github/age"],
+    ]),
+    fields: exclusions(["github_user_id person repository", "test-only control input"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/definitions"],
       ["POST", "/api/v2/definitions"],
     ]),
