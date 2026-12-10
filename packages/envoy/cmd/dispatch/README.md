@@ -4448,7 +4448,7 @@ It answers what the listing's text answers, which every other listing still send
 Only the page's own statement answers `next_after`, so until then a page that more rows follow carries none, and a caller pages it by `total`, `limit` and `offset` ("Routes").
 A page read from a cursor answers `offset` 0: its issues are the rows after the cursor's row, not those at `[offset, offset+limit)`.
 `graphcensus.CensusPriorityMembers` compares the two values of each row with its issue's beside the seven.
-Each census answers `0`; a rollback leaves the columns, the functions, the trigger and the index, which the triggers keep right whichever build writes.
+A rollback leaves the columns, the functions, the trigger and the index, which the triggers keep right whichever build writes.
 
 The lock of `priority_members`: every writer of the table takes the advisory transaction lock that `priority_members_lock` spells (`hashtext('dispatch-priority-members'), 0`) before it reads a source row, and holds it to the end of its transaction.
 `priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and each batch of the four fills (the membership's, the fields', the order's and `issue_resolved`'s) take it exclusive: two recomputes each read what the other may write, so they run one after the other, and a recompute deletes and inserts the rows of every issue it reaches, which no other writer may update beside it.

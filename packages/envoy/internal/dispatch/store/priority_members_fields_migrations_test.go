@@ -59,10 +59,8 @@ const (
 // priority_members for its catalog write, the rank trigger's SHARE ROW EXCLUSIVE on issues, and the
 // fill's progress row locks no existing table.
 var priorityMembersOrderMigrationFiles = []migrationLockSpec{
-	{"20261206095642_priority_members_order.up.sql", map[string][]string{"priority_members": {"AccessExclusiveLock"}},
-		[]string{"priority_members"}},
-	{"20261206095643_priority_members_rank_trigger.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}},
-		[]string{"issues"}},
+	{"20261206095642_priority_members_order.up.sql", map[string][]string{"priority_members": {"AccessExclusiveLock"}}, []string{"priority_members"}},
+	{"20261206095643_priority_members_rank_trigger.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}, []string{"issues"}},
 	{"20261206095644_priority_members_order_fill.up.sql", map[string][]string{}, []string{"priority_members_order_fill"}},
 }
 

@@ -2,7 +2,7 @@ kind: Removed
 body: |-
   Dispatch no longer has a pre-deploy migration census. `envoy-dispatch census` with no flag
   now exits 2 without reading the database, and says that the census was removed and that
-  `--store` is the graph store census, which stays. The 478 `.census.sql` files are gone, and the
+  `--store` is the graph store census, which stays. Every `.census.sql` file is gone, and the
   migration loader refuses a set that still holds one, naming the file. CI lints each forward
   migration a pull request adds under packages/envoy, outside testdata, with Squawk 2.75.0.
   Findings fail CI. The runner keeps its lock timeouts and retries, and gives each transactional
