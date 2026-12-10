@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import {
   focusManager,
   QueryClient,
@@ -16,16 +16,20 @@ import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
+import { eventRefreshTargets } from "../../api/event-refresh";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
-import type { Agent, GraphReferences, IssueReferenceSummary } from "../../api/types";
-import { refocus } from "../issue-page/window-focus-fixture";
-import { comment as commentFixture } from "../margin/margin-fixture";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import type { Agent, DispatchEvent, GraphReferences, IssueReferenceSummary } from "../../api/types";
+import { appClient, refocus } from "../issue-page/window-focus-fixture";
+import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
 import { agentsQuery } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
+  askQuery,
   blockQuery,
+  commentQuery,
   documentSummaryQuery,
   issueSummaryQuery,
   messageQuery,
@@ -188,6 +192,130 @@ test("a summary or block read that failed is fetched again when the window regai
     blockQuery("dispatch://CORE-1/spec#intro"),
     reads.getReferences
   );
+});
+
+/** A link to an ask, a comment and an issue message of CORE-1. */
+const POST_LINKS: readonly DispatchReferenceRoute[] = [
+  { id: "ask-1", key: "CORE-1", kind: "ask" },
+  { id: "comment-1", key: "CORE-1", kind: "comment" },
+  { id: "m-1", key: "CORE-1", kind: "message" },
+];
+
+/** Has the reads behind `POST_LINKS` answer `words`: the ask's question, the comment's body and
+ *  the message's body, which title the three links. */
+function answerPosts(
+  reads: ReturnType<typeof spyReads>,
+  [ask, comment, message]: readonly [string, string, string]
+): void {
+  reads.getAsk.mockResolvedValue({ ask: { ...anchoredAsk, question: ask } } as never);
+  reads.getComment.mockResolvedValue({
+    comment: { ...commentFixture, body: comment },
+    replies: [],
+  } as never);
+  reads.getMessage.mockResolvedValue({
+    message: { body: message, ...messageCorrectionFields() },
+    replies: [],
+  } as never);
+}
+
+// A link to an ask, a comment or a message reads its post as a link to an issue reads its
+// summary: a read in error - its first load failed, or a refresh failed over the answer it held -
+// is fetched again when the window regains focus, so the link recovers on the open page. That a
+// healthy one is not, however long ago it answered, is a row of `LINKS` in
+// `reference-read-ledger.test.ts`.
+test("a link to an ask, a comment or a message whose read failed is fetched again when the window regains focus", async () => {
+  const reads = spyReads();
+  const titles = ["Should this ship?", "why?", "Ship on Friday."] as const;
+  answerPosts(reads, titles);
+  const posts = [reads.getAsk, reads.getComment, reads.getMessage];
+  const failNext = () => {
+    for (const read of posts) read.mockRejectedValueOnce(new Error("503 Service Unavailable"));
+  };
+  const calls = () => posts.map((read) => read.mock.calls.length);
+  const keys = [
+    askQuery("ask-1").queryKey,
+    commentQuery("comment-1").queryKey,
+    messageQuery("CORE-1", "m-1").queryKey,
+  ];
+  const client = appClient();
+  const statuses = () => keys.map((queryKey) => client.getQueryState(queryKey)?.status);
+  failNext();
+  const links = POST_LINKS.map((route) => renderTarget(client, route));
+  const shown = () => links.map((link) => link.result.current.title);
+  try {
+    await waitFor(() => expect(statuses()).toEqual(["error", "error", "error"]));
+    expect(calls()).toEqual([1, 1, 1]);
+    await act(() => refocus(client));
+    await waitFor(() => expect(shown()).toEqual(titles));
+    expect(calls()).toEqual([2, 2, 2]);
+
+    // An event's refresh fetches each read directly, and here it fails: the read is in error
+    // over the answer it held, which the link goes on showing.
+    failNext();
+    await act(() =>
+      Promise.all(
+        keys.map((queryKey) =>
+          client
+            .getQueryCache()
+            .find({ exact: true, queryKey })
+            ?.fetch()
+            .catch(() => undefined)
+        )
+      )
+    );
+    await waitFor(() => expect(statuses()).toEqual(["error", "error", "error"]));
+    expect(shown()).toEqual(titles);
+    expect(calls()).toEqual([3, 3, 3]);
+    await act(() => refocus(client));
+    await waitFor(() => expect(statuses()).toEqual(["success", "success", "success"]));
+    expect(calls()).toEqual([4, 4, 4]);
+  } finally {
+    for (const link of links) link.unmount();
+  }
+});
+
+// A healthy link to a post is fetched again by an event that can change the post, handed to the
+// scheduler the live feed hands it to (`refreshQueries` of `eventRefreshTargets`): an edit of the
+// ask, of the comment and of the message each brings its link the post's new words.
+test("an event that names an ask, a comment or a message fetches the link to it again", async () => {
+  const reads = spyReads();
+  answerPosts(reads, ["Should this ship?", "why?", "Ship on Friday."]);
+  const client = appClient();
+  const links = POST_LINKS.map((route) => renderTarget(client, route));
+  const shown = () => links.map((link) => link.result.current.title);
+  try {
+    await waitFor(() => expect(shown()).toEqual(["Should this ship?", "why?", "Ship on Friday."]));
+    const edited = ["Should this ship on Monday?", "why not?", "Ship on Monday."] as const;
+    answerPosts(reads, edited);
+    // The edit of ask-1 as the feed carries it; the feed's union is wider than an ask's edit, and
+    // this is the shape its reader reads.
+    const askEdited = {
+      actor: { id: "bob", kind: "user" },
+      created_at: "2026-11-30T00:00:00Z",
+      id: 7,
+      issue_key: "CORE-1",
+      notify: true,
+      payload: { anchor: null, id: "ask-1", issue_key: "CORE-1" },
+      project: "CORE",
+      seq: 7,
+      type: "ask.edited",
+    } as unknown as DispatchEvent;
+    // A second after the loads began, so the scheduler's interval holds no refresh back.
+    setSystemTime(new Date(Date.now() + MIN_REFETCH_INTERVAL_MS));
+    act(() => {
+      for (const event of [
+        askEdited,
+        correction("comment", "comment-1", true),
+        correction("message", "m-1", true),
+      ]) {
+        refreshQueries(client, eventRefreshTargets(event, "alice"));
+      }
+    });
+    await waitFor(() => expect(shown()).toEqual(edited));
+  } finally {
+    for (const link of links) link.unmount();
+    setSystemTime();
+  }
 });
 
 // A target Dispatch answers does not exist is an answer, drawn as the words its writer wrote, so

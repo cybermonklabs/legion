@@ -69,11 +69,13 @@ import { prefixReference, routeWithWholeIds, type TextSource } from "./text-refe
  * A reference to an issue or a document reads what it shows through a summary read, never the
  * full issue: an issue and its documents share `issueSummaryQuery`, a project document has
  * `documentSummaryQuery`. A reference to a block of a document reads the block's graph read
- * (`blockQuery`), which carries the block's text. A page can link a hundred of them, so a healthy
- * summary or block read is fetched again only by an event that can change it (`staleTime:
- * Infinity`); the event refresh rules name these keys. Only a read in error is fetched again on
- * window focus (`refetchFailedOnFocus`). An ask, comment or message reference reads its own
- * record alone.
+ * (`blockQuery`), which carries the block's text. An ask, comment or message reference reads its
+ * own record alone (`askReferenceQuery`, `commentReferenceQuery`, `messageReferenceQuery`). A
+ * page can link a hundred of them, so a healthy read of any of these is fetched again only by an
+ * event that can change it (`EVENT_FRESH`); the event refresh rules name these keys. Only a read
+ * in error is fetched again on window focus (`refetchFailedOnFocus`). Under the app's defaults a
+ * tab shown again more than 30 s after its reads answered would read every record it links once
+ * more, though no event changed any of them.
  */
 
 /**
@@ -282,8 +284,9 @@ export const documentSummaryQuery = (project: string | undefined, slug: string |
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
 
-/** One issue message and its replies, as the Conversation's landing, a reference and the hover
- *  card read it. Outside the `["issue"]` prefix, so a refresh of issue details leaves it alone. */
+/** One issue message and its replies, as the Conversation's landing reads it, and a reference
+ *  and the hover card under its own options (`messageReferenceQuery`). Outside the `["issue"]`
+ *  prefix, so a refresh of issue details leaves it alone. */
 export const messageQuery = (key: string | undefined, id: string | undefined) =>
   queryOptions({
     queryKey: ["issue-message", key, id],
@@ -329,6 +332,26 @@ export const commentQuery = (id: string | undefined) =>
     queryKey: ["comment", id],
     queryFn: () => api.getComment(id ?? ""),
   });
+
+/** The read a drawn reference makes of an ask - its link, its cards, the hover card's warm-up and
+ *  the citation of a part of it - kept fresh by events (`EVENT_FRESH`): the event refresh rules
+ *  name its key (`appendAskReads`, `appendCommentReads` for a reply on the ask, and
+ *  `changedReferenceTargets` for a citation the ask counts). Staleness is the observer's, so a
+ *  page of its own that observes `askQuery`, a landing on the ask (`useItemLanding`) among them,
+ *  keeps the app's defaults. */
+const askReferenceQuery = (id: string | undefined) =>
+  queryOptions({ ...askQuery(id), ...EVENT_FRESH });
+
+/** The read a drawn reference makes of a comment, kept fresh by events as an ask's is
+ *  (`askReferenceQuery`): the event refresh rules name its key (`appendCommentReads`). */
+const commentReferenceQuery = (id: string | undefined) =>
+  queryOptions({ ...commentQuery(id), ...EVENT_FRESH });
+
+/** The read a drawn reference makes of an issue message, kept fresh by events as an ask's is
+ *  (`askReferenceQuery`): every message event of the issue refreshes the issue's message reads,
+ *  by their key's prefix. */
+const messageReferenceQuery = (key: string | undefined, id: string | undefined) =>
+  queryOptions({ ...messageQuery(key, id), ...EVENT_FRESH });
 
 /** A project's architecture, which is where a component's own title is: the one read behind a
  *  component reference, keyed as the picker's own read of the same tree is
@@ -540,7 +563,9 @@ export interface ReferenceReadOptions {
  * its id is known; a block's graph read and, for a block of a document, the summary that names its
  * document, and no document text (a block of a comment or message is its graph read alone, whose
  * node carries the block's text); an ask's, comment's or message's own read. Every key comes from
- * the query builders above. */
+ * the query builders above, and a read a link also observes is warmed under the options the link
+ * observes it with, so a hover fetches no read events keep fresh again once it has answered,
+ * however long ago that was. */
 export function prefetchReference(queryClient: QueryClient, route: DispatchReferenceRoute): void {
   const warmText = (
     artifact: Pick<ReferenceArtifact, "id" | "kind"> | undefined,
@@ -576,21 +601,21 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
       return;
     }
     case "message":
-      void queryClient.prefetchQuery(messageQuery(route.key, route.id));
+      void queryClient.prefetchQuery(messageReferenceQuery(route.key, route.id));
       return;
     case "ask":
-      void queryClient.prefetchQuery(askQuery(route.id));
+      void queryClient.prefetchQuery(askReferenceQuery(route.id));
       return;
     case "comment":
-      void queryClient.prefetchQuery(commentQuery(route.id));
+      void queryClient.prefetchQuery(commentReferenceQuery(route.id));
       return;
     case "document": {
       if (route.item?.kind === "ask") {
-        void queryClient.prefetchQuery(askQuery(route.item.id));
+        void queryClient.prefetchQuery(askReferenceQuery(route.item.id));
         return;
       }
       if (route.item?.kind === "comment") {
-        void queryClient.prefetchQuery(commentQuery(route.item.id));
+        void queryClient.prefetchQuery(commentReferenceQuery(route.item.id));
         return;
       }
       const query = documentSummaryQuery(route.project, route.slug);
@@ -766,7 +791,7 @@ export function useReferenceData(
     summaryKey === undefined ? undefined : issueSummaryQuery(summaryKey)
   );
   const messageQueryResult = useReferenceQuery(
-    message === undefined ? undefined : messageQuery(message.key, message.id)
+    message === undefined ? undefined : messageReferenceQuery(message.key, message.id)
   );
   const projectDocument = useReferenceQuery(
     document === undefined ? undefined : documentSummaryQuery(document.project, document.slug)
@@ -790,8 +815,10 @@ export function useReferenceData(
   const text = useReferenceQuery(
     options.text && artifact?.kind === "doc" ? artifactTextQuery(artifact.id, version) : undefined
   );
-  const ask = useReferenceQuery(askId === undefined ? undefined : askQuery(askId));
-  const comment = useReferenceQuery(commentId === undefined ? undefined : commentQuery(commentId));
+  const ask = useReferenceQuery(askId === undefined ? undefined : askReferenceQuery(askId));
+  const comment = useReferenceQuery(
+    commentId === undefined ? undefined : commentReferenceQuery(commentId)
+  );
   // TanStack keeps a query's last data through a failed refetch, so a link or card open when an
   // edit deletes its block would go on showing text its document or item no longer holds. The
   // read answers 404 `NOT_FOUND` for that block (`blockGone`), and the link and card then read as
@@ -1142,10 +1169,10 @@ export function useReferenceTarget(
  * What a post's citation names it by (`CitedPost`): its maker, from the target's own read
  * (`cited`), beside what is read for the label alone, so the peek and a card read nothing for
  * it: for a part of an ask, its type, from the ask's own read, the one the page shares
- * (`askQuery`, `askPartType`); for an item of a project document, a part or a block of one
- * included, the document's name, from its summary (`documentSummaryQuery`). Neither read is made
- * for any other route. A part of an ask names no maker while its type is unread, where it reads
- * as a question: the maker of an answer part is the person who answered, who asked nothing.
+ * (`askReferenceQuery`, `askPartType`); for an item of a project document, a part or a block of
+ * one included, the document's name, from its summary (`documentSummaryQuery`). Neither read is
+ * made for any other route. A part of an ask names no maker while its type is unread, where it
+ * reads as a question: the maker of an answer part is the person who answered, who asked nothing.
  */
 function useCitedPost(
   route: DispatchReferenceRoute | undefined,
@@ -1157,7 +1184,7 @@ function useCitedPost(
       ? { ask: item.id, id: route.block.id }
       : undefined;
   const owner = route?.kind === "document" && route.item !== undefined ? route : undefined;
-  const ask = useReferenceQuery(part === undefined ? undefined : askQuery(part.ask));
+  const ask = useReferenceQuery(part === undefined ? undefined : askReferenceQuery(part.ask));
   const summary = useReferenceQuery(
     owner === undefined ? undefined : documentSummaryQuery(owner.project, owner.slug)
   );
