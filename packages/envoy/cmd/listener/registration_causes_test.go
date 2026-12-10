@@ -341,8 +341,15 @@ func (r *causeRig) postOK(t *testing.T, path, body string) {
 // registrations reads the rig's registration counter by path.
 func (r *causeRig) registrations(t *testing.T) (full, unchanged int64) {
 	t.Helper()
-	return termCounter(t, r.met, "envoy_listener_registrations_total", `{path="full"}`),
-		termCounter(t, r.met, "envoy_listener_registrations_total", `{path="unchanged"}`)
+	return registrationsOn(t, r.met)
+}
+
+// registrationsOn reads envoy_listener_registrations_total by path on met, a listener's own
+// productionCheckCounters' registry.
+func registrationsOn(t *testing.T, met *metrics.Registry) (full, unchanged int64) {
+	t.Helper()
+	return termCounter(t, met, "envoy_listener_registrations_total", `{path="full"}`),
+		termCounter(t, met, "envoy_listener_registrations_total", `{path="unchanged"}`)
 }
 
 // logCount counts the rig's log lines that carry line and name sessionID.
@@ -359,12 +366,14 @@ func (r *causeRig) logCount(line, sessionID string) int {
 // causeWire reads, off the wire, the JetStream API requests sent in a row's account, as
 // watchTakeoverWire does: a connection of the row's own subscribes every API subject, and a mark
 // it publishes after a registration's answer reaches the channel after every request the server
-// took before it. log holds each subject read so far, in order.
+// took before it. log holds each subject read so far, in order, and data each one's body, at the
+// same index.
 type causeWire struct {
 	conn     *natsgo.Conn
 	messages chan *natsgo.Msg
 	mark     string
 	log      []string
+	data     [][]byte
 }
 
 // subjects defaults to all JetStream API requests. A row that needs a real no-responders answer
@@ -401,7 +410,7 @@ func (w *causeWire) sync(t *testing.T) int {
 		if msg.Subject == w.mark {
 			return len(w.log)
 		}
-		w.log = append(w.log, msg.Subject)
+		w.log, w.data = append(w.log, msg.Subject), append(w.data, msg.Data)
 	}
 }
 
@@ -430,7 +439,7 @@ func (w *causeWire) awaitPull(t *testing.T, consumer string, from int) {
 		if msg.Subject == w.mark {
 			continue
 		}
-		w.log = append(w.log, msg.Subject)
+		w.log, w.data = append(w.log, msg.Subject), append(w.data, msg.Data)
 		if msg.Subject == subject {
 			return
 		}
@@ -485,12 +494,25 @@ func (c *causeCase) registerBody(t *testing.T, s *causeSession, body causeBody, 
 	t.Helper()
 	encoded := s.encoded(t, body)
 	rig := c.a
-	from := c.wire.sync(t)
+	answer, from := registerOnWire(t, c.wire, rig.met, s, what, want, func() *httptest.ResponseRecorder {
+		return rig.send(http.MethodPost, "/v1/interests/subscribe", encoded, s.caller)
+	})
 	c.lastFrom = from
-	fullBefore, unchangedBefore := rig.registrations(t)
-	recorder := rig.send(http.MethodPost, "/v1/interests/subscribe", encoded, s.caller)
-	fullAfter, unchangedAfter := rig.registrations(t)
-	infos := c.wire.count(causeInfoSubject(s.consumer), from, c.wire.sync(t))
+	return answer
+}
+
+// registerOnWire runs send, one registration of s on the listener whose productionCheckCounters
+// met reads, reads the path it took by both of registerBody's oracles on wire and requires want of
+// it. It answers the registration's answer and the wire's log length when the registration began.
+// A listener whose requests go through more than its routes, an edge listener's credential among
+// them, sends its own way.
+func registerOnWire(t *testing.T, wire *causeWire, met *metrics.Registry, s *causeSession, what string, want causeWant, send func() *httptest.ResponseRecorder) (subscribeAnswer, int) {
+	t.Helper()
+	from := wire.sync(t)
+	fullBefore, unchangedBefore := registrationsOn(t, met)
+	recorder := send()
+	fullAfter, unchangedAfter := registrationsOn(t, met)
+	infos := wire.count(causeInfoSubject(s.consumer), from, wire.sync(t))
 	full, unchanged := fullAfter-fullBefore, unchangedAfter-unchangedBefore
 	t.Logf("%s (%s): answered %d; envoy_listener_registrations_total full +%d, unchanged +%d; %d CONSUMER.INFO of its consumer",
 		what, s.id, recorder.Code, full, unchanged, infos)
@@ -527,7 +549,7 @@ func (c *causeCase) registerBody(t *testing.T, s *causeSession, body causeBody, 
 				what, unchanged, full, infos, s.consumer)
 		}
 	}
-	return answer
+	return answer, from
 }
 
 // keep registers s in full, waits for its relay to pull from the consumer that registration
