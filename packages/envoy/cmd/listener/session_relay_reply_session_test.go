@@ -20,7 +20,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -922,11 +921,44 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 	t.Run("a slow re-mark does not block another session's receipt", func(t *testing.T) {
 		relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test")}
 		started, release := make(chan struct{}), make(chan struct{})
+		// naked and done close as the row's own two goroutines return. Each goroutine is marked
+		// started just before its go statement, so the cleanup joins only the ones the row reached.
+		naked, done := make(chan struct{}), make(chan struct{})
+		var nakStarted, doneStarted atomic.Bool
+		joinIfStarted := func(what string, marked *atomic.Bool, returned <-chan struct{}) {
+			if !marked.Load() {
+				return
+			}
+			wait := testwait.UntilGiveUp(t)
+			if t.Failed() {
+				wait = testwait.CleanupShare
+			}
+			if _, joined := testwait.Within(returned, wait); !joined {
+				t.Errorf("%s did not return after the re-mark's release in cleanup", what)
+			}
+		}
 		relays.reMark = func(string) {
 			close(started)
 			<-release
 		}
-		defer close(release)
+		// The cleanup releases the re-mark and then joins the goroutine scheduleReMark runs it on,
+		// which clears the session's in-flight mark as it returns, so the re-mark outlives no exit of
+		// the row. It then joins each of the row's own goroutines that started, which the release lets
+		// return where a Receive below gave up. The two joins are deferred, so they run after the
+		// re-mark's wait even where that wait gives up and ends the cleanup.
+		t.Cleanup(func() {
+			close(release)
+			defer joinIfStarted("the other session's done", &doneStarted, done)
+			defer joinIfStarted("the slow session's nak", &nakStarted, naked)
+			testwait.Until(t, "the slow session's re-mark to finish once released", func() (string, bool) {
+				relays.reMarkMu.Lock()
+				defer relays.reMarkMu.Unlock()
+				if relays.reMarking["ses_slow"] {
+					return "the re-mark is still in flight", false
+				}
+				return "", true
+			})
+		})
 		frameFor(relays, "ses_slow", "TOKENOFTHESLOWSESSIONSFRAME1", "a-gap-mark")
 		otherAcker := frameFor(relays, "ses_other", "TOKENOFTHEOTHERSESSIONFRAME2", "")
 
@@ -934,7 +966,7 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 		// must hand the re-mark off and return for this call to return at once while the re-mark
 		// blocks. Run synchronously (the revert), onReply blocks here, and the row fails with the
 		// message below rather than hanging the package until the go test timeout.
-		naked := make(chan struct{})
+		nakStarted.Store(true)
 		go func() {
 			nak(relays, "ses_slow", "TOKENOFTHESLOWSESSIONSFRAME1")
 			close(naked)
@@ -942,7 +974,7 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 		testwait.Receive(t, "onReply to return without waiting for the gap re-mark", naked)
 		testwait.Receive(t, "the gap re-mark to start", started)
 		// The re-mark is still blocked. The other session's done is acked at once.
-		done := make(chan struct{})
+		doneStarted.Store(true)
 		go func() {
 			relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_other.TOKENOFTHEOTHERSESSIONFRAME2", Data: []byte(relayReplyDone)})
 			close(done)
@@ -1098,10 +1130,24 @@ func TestTwoReMarksOfOneSessionDoNotRunAtOnce(t *testing.T) {
 	}
 	frameFor("TOKENOFTHEFIRSTREMARKFRAME01")
 	frameFor("TOKENOFTHESECONDREMARKFRAME1")
+	unblock := sync.OnceFunc(func() { close(release) })
+	// The cleanup releases the re-marks and then joins the goroutine scheduleReMark runs them on,
+	// which clears the session's in-flight mark as it returns, so neither re-mark outlives an exit of
+	// the row. unblock closes release once, whether the row, which lets the first re-mark finish
+	// with it, or this cleanup calls it first.
+	t.Cleanup(func() {
+		unblock()
+		testwait.Until(t, "the session's re-marks to finish once released", func() (string, bool) {
+			relays.reMarkMu.Lock()
+			defer relays.reMarkMu.Unlock()
+			if relays.reMarking[sessionID] {
+				return "a re-mark is still in flight", false
+			}
+			return "", true
+		})
+	})
 	// The first nak: onReply hands the re-mark to scheduleReMark, whose run blocks on release here.
 	// onReply itself returns at once, so this call does not block.
-	unblock := sync.OnceFunc(func() { close(release) })
-	defer unblock()
 	nak("TOKENOFTHEFIRSTREMARKFRAME01")
 	testwait.Receive(t, "the first re-mark to start", entered)
 	// The second nak of the same session while the first re-mark is in flight: scheduleReMark folds
@@ -1122,14 +1168,10 @@ func TestTwoReMarksOfOneSessionDoNotRunAtOnce(t *testing.T) {
 }
 
 // openOwningStreamRegistry connects an owning-stream client and opens a session registry on it,
-// both closed when the test ends. name labels the pair in any failure.
+// both closed when the test ends. name labels the pair's registry failure.
 func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.SessionRegistry) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
-	if err != nil {
-		t.Fatalf("connect %s: %v", name, err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClient(t)
 	reg, err := session.OpenSessionRegistry(testwait.Context(t), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open %s's registry: %v", name, err)
