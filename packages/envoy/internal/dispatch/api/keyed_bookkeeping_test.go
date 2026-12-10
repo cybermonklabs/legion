@@ -204,15 +204,15 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 					t.Errorf("claim/freed: the key holds digest=%q attempt=%d leased=%t, want digest, 1, true", digest, attempt, leased)
 				}
 			},
-			// The failed insert is answered through refuseKeyed, which for a route with no refusal of
-			// its own goes through writeAuthenticationError to writeHandlerError: a 500 INTERNAL.
+			// The failed insert reaches writeHandlerError through refuseKeyed. The original
+			// request is cancelled, so its context-ending failure is answered 503.
 			expired: func(t *testing.T, end keyedBookkeepingEnd, response *httptest.ResponseRecorder) {
 				t.Helper()
-				if !end.answered || end.claim.attempt != 0 || response.Code != http.StatusInternalServerError ||
-					responseCode(t, response) != "INTERNAL" {
-					t.Errorf("claim/expired: answered=%t attempt=%d status=%d body=%s, want the request answered 500 INTERNAL with no claim",
-						end.answered, end.claim.attempt, response.Code, response.Body.String())
+				if !end.answered || end.claim.attempt != 0 {
+					t.Errorf("claim/expired: answered=%t attempt=%d, want the request answered with no claim",
+						end.answered, end.claim.attempt)
 				}
+				requireDocServiceUnavailable(t, "claim/expired", response)
 			},
 		},
 		{
